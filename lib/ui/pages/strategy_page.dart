@@ -3824,8 +3824,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           height: 5,
                           decoration: BoxDecoration(
                             color: context.palette.borderStrong,
-                            borderRadius:
-                                BorderRadius.circular(AppRadius.pill),
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
                           ),
                         ),
                       ),
@@ -3901,8 +3900,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                         '${policy.id}-${draft[policy.id]}'),
                                     initialValue: draft[policy.id],
                                     isExpanded: true,
-                                    decoration: skyInputDecoration(context,
-                                        label: ''),
+                                    decoration:
+                                        skyInputDecoration(context, label: ''),
                                     items: <DropdownMenuItem<String>>[
                                       for (final d in _behaviourDefs)
                                         DropdownMenuItem<String>(
@@ -3948,16 +3947,15 @@ class _StrategyPageState extends State<StrategyPage> {
                           ),
                           const SizedBox(width: AppSpacing.sm),
                           _primaryButton('保存', () {
-                            for (final FlowPolicy policy
-                                in _profile.policies) {
+                            for (final FlowPolicy policy in _profile.policies) {
                               final String b = draft[policy.id]!;
                               if ((b == 'proxy' ||
                                       b == 'failover' ||
                                       b == 'loadBalance') &&
                                   _profile.poolById(policy.poolId) == null) {
-                                setSheetState(() => error =
-                                    '「${policy.name}」是代理类行为但没有出口池，'
-                                    '先在流策略详情里选出口池');
+                                setSheetState(() =>
+                                    error = '「${policy.name}」是代理类行为但没有出口池，'
+                                        '先在流策略详情里选出口池');
                                 return;
                               }
                             }
@@ -3975,8 +3973,7 @@ class _StrategyPageState extends State<StrategyPage> {
       },
     );
     if (saved != true || !mounted) return;
-    final Map<String, SelectorType> poolSelectors =
-        <String, SelectorType>{};
+    final Map<String, SelectorType> poolSelectors = <String, SelectorType>{};
     final List<FlowPolicy> policies = <FlowPolicy>[
       for (final FlowPolicy policy in _profile.policies)
         () {
@@ -3997,8 +3994,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   selector == SelectorType.loadBalance)) {
             selector = SelectorType.auto;
           }
-          if (action.type == FlowActionType.route &&
-              policy.poolId != null) {
+          if (action.type == FlowActionType.route && policy.poolId != null) {
             poolSelectors[policy.poolId!] = selector;
           }
           return policy.copyWith(action: action, selectorType: selector);
@@ -4206,8 +4202,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                 _classDetail(_profile.policies
                                     .firstWhere(
                                       (FlowPolicy p) =>
-                                          p.id ==
-                                          (classSourceId ?? policy.id),
+                                          p.id == (classSourceId ?? policy.id),
                                       orElse: () => policy,
                                     )
                                     .flowClass),
@@ -4516,14 +4511,13 @@ class _StrategyPageState extends State<StrategyPage> {
         .where((FlowPolicy p) => p.id == classSourceId)
         .firstOrNull;
     if (source == null) return;
-    final FlowClass flowClass =
-        policy != null && classSourceId == policy.id
-            ? policy.flowClass
-            : FlowClass.fromJson(<String, dynamic>{
-                ...source.flowClass.toJson(),
-                'id': 'class-${DateTime.now().millisecondsSinceEpoch}',
-                'name': policy == null ? name : source.flowClass.name,
-              });
+    final FlowClass flowClass = policy != null && classSourceId == policy.id
+        ? policy.flowClass
+        : FlowClass.fromJson(<String, dynamic>{
+            ...source.flowClass.toJson(),
+            'id': 'class-${DateTime.now().millisecondsSinceEpoch}',
+            'name': policy == null ? name : source.flowClass.name,
+          });
     final FlowAction action = switch (behaviour) {
       'direct' => const FlowAction.direct(),
       'block' => const FlowAction.reject(),
