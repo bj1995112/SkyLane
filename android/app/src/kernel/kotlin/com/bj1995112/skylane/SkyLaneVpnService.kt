@@ -105,7 +105,15 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                     // the main thread; the blocking core start runs
                     // on coreExecutor.
                     setState("starting")
-                    startForeground(NOTIFICATION_ID, buildNotification())
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            buildNotification(),
+                            android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                        )
+                    } else {
+                        startForeground(NOTIFICATION_ID, buildNotification())
+                    }
                     coreExecutor.execute { startCore(config) }
                 }
             }
@@ -131,23 +139,36 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         super.onDestroy()
     }
 
+    private fun stageLog(message: String) {
+        Log.i(TAG, message)
+        KernelEvents.emitLog("warn", "[stage] $message")
+        try {
+            File(filesDir, "kernel-stage.log").appendText(
+                "${System.currentTimeMillis()} $message\n",
+            )
+        } catch (_: Exception) {
+        }
+    }
+
     /** Runs on [coreExecutor]; may block while sing-box starts. */
     private fun startCore(configJson: String) {
         try {
-            KernelEvents.emitLog("info", "正在初始化 sing-box 内核…")
+            stageLog("startCore begin")
             ensureLibboxSetup()
             val server = commandServer ?: Libbox.newCommandServer(this, this).also {
                 it.start()
                 commandServer = it
             }
-            KernelEvents.emitLog("info", "正在启动内核服务（建立 TUN）…")
+            stageLog("commandServer ready, startOrReloadService")
             server.startOrReloadService(configJson, OverrideOptions())
             startedAtEpochMs = System.currentTimeMillis()
+            stageLog("startOrReloadService returned")
             setState("running", "内核已启动")
         } catch (e: Throwable) {
             // Throwable, not just Exception: a linkage/native Error
             // must still reach the UI instead of leaving it in
             // "启动中" with no message.
+            stageLog("startCore failed: ${e.javaClass.simpleName}: ${e.message}")
             Log.e(TAG, "start core failed", e)
             setState("error", e.message ?: e.javaClass.simpleName)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -241,11 +262,15 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     override fun openTun(options: TunOptions): Int {
+        stageLog(
+            "openTun mtu=${options.getMTU()} autoRoute=${options.getAutoRoute()}",
+        )
         if (prepare(this) != null) error("android: missing vpn permission")
         val builder = Builder()
             .setSession(profileName ?: "SkyLane")
             .setMtu(options.getMTU())
-            .setBlocking(false)
+            // No setBlocking(false): official client leaves the
+            // default blocking fd; sing-tun/gVisor reads assume it.
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
@@ -326,6 +351,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
         val fd = builder.establish()
             ?: throw IllegalStateException("VpnService.Builder.establish() returned null")
+        stageLog("openTun establish ok fd=${fd.fd}")
         tunFd?.close()
         tunFd = fd
         return fd.fd
@@ -409,6 +435,10 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val linkProperties = connectivity.getLinkProperties(network) ?: return
         val capabilities = connectivity.getNetworkCapabilities(network)
+        // The default-network callback also fires for our own VPN
+        // once established; reporting the TUN as the underlying
+        // default interface loops traffic and can kill the core.
+        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
         val name = linkProperties.interfaceName ?: return
         val index = try {
             JavaNetworkInterface.getByName(name)?.index ?: 0
@@ -432,6 +462,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         for (network in connectivity.allNetworks) {
             val linkProperties = connectivity.getLinkProperties(network) ?: continue
             val capabilities = connectivity.getNetworkCapabilities(network) ?: continue
+            if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
             val name = linkProperties.interfaceName ?: continue
             val javaInterface = javaInterfaces.find { it.name == name } ?: continue
             val type = when {
@@ -586,6 +617,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     // ---- CommandServerHandler（libbox 回调） ----
 
     override fun serviceStop() {
+        stageLog("serviceStop callback from core")
         // Called from a libbox (Go) thread; serialize with start/stop.
         coreExecutor.execute { stopCore() }
     }
