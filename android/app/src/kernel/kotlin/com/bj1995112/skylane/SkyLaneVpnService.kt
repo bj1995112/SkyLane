@@ -4,33 +4,53 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.ProxyInfo
 import android.net.VpnService
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.Process
+import android.system.OsConstants
 import android.util.Log
+import io.nekohasekai.libbox.BridgeOptions
+import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionOwner
+import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.LocalDNSTransport
+import io.nekohasekai.libbox.NeighborUpdateListener
+import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.PlatformUser
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.ShellSession
+import io.nekohasekai.libbox.StringIterator
+import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
+import io.nekohasekai.libbox.WIFIState
 import java.io.File
+import java.net.InetSocketAddress
+import java.net.NetworkInterface as JavaNetworkInterface
+import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
+import io.nekohasekai.libbox.Notification as LibboxNotification
 
 /**
  * SkyLane 的 VPN 前台服务：持有 libbox CommandServer，并实现
  * PlatformInterface 把 Android 侧能力（TUN 建立、socket protect、
- * 日志）回调给 sing-box 内核。
+ * 默认接口监控、接口枚举）回调给 sing-box 内核。
  *
- * 注意：libbox 的确切 API 签名随版本变化，本文件按 sing-box
- * 1.13/1.14 形态手写；正式合并时须对着实际 libbox.aar 的
- * classes.jar 逐方法核对（见 docs/kernel-integration.md 第 4 节）。
- * 标 TODO(libbox-api) 处为已知需核对点。
- * 核对方法（统一）：拿到 CI 产出的 libbox.aar 后
- *   unzip -o libbox.aar classes.jar -d /tmp/libbox
- *   javap -classpath /tmp/libbox/classes.jar io.nekohasekai.libbox.<类名>
- * 逐项比对下方每个 TODO 的类/方法/字段签名，改完删 TODO；
- * 编译期缺实现/签名不符会直接报错，是第一道校验。
+ * libbox API 已按 sing-box v1.14.11 的 gomobile 生成绑定逐项核对
+ * （PlatformInterface 27 方法、TunOptions 迭代器、CommandServerHandler
+ * 7 方法）；升级内核版本时须重新核对，见 docs/kernel-integration.md。
  */
 class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler {
 
@@ -42,10 +62,12 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         const val EXTRA_PROFILE_NAME = "profileName"
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "skylane_vpn"
+        private const val CORE_CHANNEL_ID = "skylane_core"
     }
 
     private var commandServer: CommandServer? = null
     private var tunFd: ParcelFileDescriptor? = null
+    private var setupDone = false
 
     @Volatile
     var state: String = "stopped"
@@ -92,12 +114,10 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         startForeground(NOTIFICATION_ID, buildNotification())
         try {
             ensureLibboxSetup()
-            val server = commandServer ?: CommandServer(this, this).also {
+            val server = commandServer ?: Libbox.newCommandServer(this, this).also {
+                it.start()
                 commandServer = it
             }
-            // TODO(libbox-api): 核对 CommandServer 构造器与
-            // startOrReloadService 签名、OverrideOptions 字段（autoRedirect 等）。
-            // 核对：javap io.nekohasekai.libbox.CommandServer / OverrideOptions
             server.startOrReloadService(configJson, OverrideOptions())
             startedAtEpochMs = System.currentTimeMillis()
             setState("running")
@@ -129,17 +149,16 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     private fun ensureLibboxSetup() {
-        // TODO(libbox-api): 核对 Libbox.setup 的 SetupOptions 字段
-        // （basePath/workingPath/tempPath 等）与是否只需调用一次（可能需
-        // setOnce 守卫，重复 setup 可能抛错）。
-        // 核对：javap io.nekohasekai.libbox.Libbox / SetupOptions
+        if (setupDone) return
         val base = File(filesDir, "libbox").apply { mkdirs() }
-        val options = io.nekohasekai.libbox.SetupOptions().apply {
-            basePath = base.absolutePath
-            workingPath = base.absolutePath
-            tempPath = cacheDir.absolutePath
+        val options = SetupOptions().apply {
+            setBasePath(base.absolutePath)
+            setWorkingPath(base.absolutePath)
+            setTempPath(cacheDir.absolutePath)
+            setFixAndroidStack(true)
         }
         Libbox.setup(options)
+        setupDone = true
     }
 
     private fun setState(newState: String, message: String? = null) {
@@ -184,6 +203,8 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     // ---- PlatformInterface（libbox 回调） ----
 
+    override fun localDNSTransport(): LocalDNSTransport? = null
+
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
@@ -194,52 +215,87 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     override fun openTun(options: TunOptions): Int {
-        // TODO(libbox-api): 核对 TunOptions 的迭代器 API
-        // （getInet4Address/getInet6Address/getDNSServerAddress/
-        // getRouteAddress 等）、mtu 类型与 include/exclude package 字段，
-        // 以及 StringIterator / RoutePrefixIterator 的 hasNext/next 与
-        // prefix.address()/prefix() 返回类型。
-        // 核对：javap io.nekohasekai.libbox.TunOptions 及各 *Iterator 类
+        if (prepare(this) != null) error("android: missing vpn permission")
         val builder = Builder()
             .setSession(profileName ?: "SkyLane")
-            .setMtu(options.mtu)
+            .setMtu(options.getMTU())
             .setBlocking(false)
 
-        val inet4 = options.inet4Address
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+
+        val inet4 = options.getInet4Address()
         while (inet4.hasNext()) {
             val prefix = inet4.next()
             builder.addAddress(prefix.address(), prefix.prefix())
         }
-        val inet6 = options.inet6Address
+        val inet6 = options.getInet6Address()
         while (inet6.hasNext()) {
             val prefix = inet6.next()
             builder.addAddress(prefix.address(), prefix.prefix())
         }
-        val dns = options.dnsServerAddress
-        while (dns.hasNext()) {
-            builder.addDnsServer(dns.next())
+
+        if (options.getAutoRoute()) {
+            if (options.getDNSMode()?.getValue() != Libbox.DNSModeDisabled) {
+                val dns = options.getDNSServerAddress()
+                while (dns.hasNext()) {
+                    builder.addDnsServer(dns.next())
+                }
+            }
+            // RouteRange 是内核预计算的路由范围，各 API 级别都可直接 addRoute，
+            // 无需 API 33 的 excludeRoute。
+            var hasRoute = false
+            val routes4 = options.getInet4RouteRange()
+            while (routes4.hasNext()) {
+                val prefix = routes4.next()
+                builder.addRoute(prefix.address(), prefix.prefix())
+                hasRoute = true
+            }
+            val routes6 = options.getInet6RouteRange()
+            while (routes6.hasNext()) {
+                val prefix = routes6.next()
+                builder.addRoute(prefix.address(), prefix.prefix())
+                hasRoute = true
+            }
+            if (!hasRoute) {
+                builder.addRoute("0.0.0.0", 0)
+                builder.addRoute("::", 0)
+            }
+            val include = options.getIncludePackage()
+            while (include.hasNext()) {
+                try {
+                    builder.addAllowedApplication(include.next())
+                } catch (e: PackageManager.NameNotFoundException) {
+                    Log.w(TAG, "addAllowedApplication failed", e)
+                }
+            }
+            val exclude = options.getExcludePackage()
+            while (exclude.hasNext()) {
+                try {
+                    builder.addDisallowedApplication(exclude.next())
+                } catch (e: PackageManager.NameNotFoundException) {
+                    Log.w(TAG, "addDisallowedApplication failed", e)
+                }
+            }
+            // 自身流量永不进 TUN（protect 之外的第二道防回环）。
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (_: Exception) {
+            }
         }
-        // 路由：libbox 给出 route address 列表时逐条添加；
-        // 为空则走默认全路由（与配置中 tun inbound 的 route_address 对齐）。
-        var hasRoute = false
-        val routes = options.routeAddress
-        while (routes.hasNext()) {
-            val prefix = routes.next()
-            builder.addRoute(prefix.address(), prefix.prefix())
-            hasRoute = true
-        }
-        if (!hasRoute) {
-            builder.addRoute("0.0.0.0", 0)
-            builder.addRoute("::", 0)
-        }
-        // 分应用代理：include/exclude 包名列表（可能为空）。
-        // TODO(libbox-api): 核对 include/exclude package 字段名与迭代方式
-        // 并逐个 addAllowed/DisallowedApplication；包名不存在时抛
-        // NameNotFoundException，需逐个容错（当前仅排除自身包）。
-        // 核对：javap io.nekohasekai.libbox.TunOptions
-        try {
-            builder.addDisallowedApplication(packageName)
-        } catch (_: Exception) {
+
+        if (options.isHTTPProxyEnabled() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val bypass = mutableListOf<String>()
+            val bypassIt = options.getHTTPProxyBypassDomain()
+            while (bypassIt.hasNext()) bypass.add(bypassIt.next())
+            builder.setHttpProxy(
+                ProxyInfo.buildDirectProxy(
+                    options.getHTTPProxyServer(),
+                    options.getHTTPProxyServerPort(),
+                    bypass,
+                ),
+            )
         }
 
         val fd = builder.establish()
@@ -249,44 +305,292 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         return fd.fd
     }
 
-    override fun writeLog(message: String) {
-        KernelEvents.emitLog("info", message)
-    }
-
-    override fun useProcFS(): Boolean = false
-
-    // 以下为进程/包名查询类回调：MVP 返回不支持，sing-box 会降级。
-    // TODO(libbox-api): 核对 PlatformInterface 完整方法集
-    // （findConnectionOwner / packageNameByUid / uidByPackageName /
-    // readWIFIState / localDNSTransport / systemCertificates /
-    // usePlatformAutoDetectInterfaceControl 等随版本增减，缺一编译失败）。
-    // 核对：javap io.nekohasekai.libbox.PlatformInterface
-
     override fun findConnectionOwner(
         ipProtocol: Int,
         sourceAddress: String,
         sourcePort: Int,
         destinationAddress: String,
         destinationPort: Int,
-    ): Int = -1
+    ): ConnectionOwner {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            error("android: findConnectionOwner requires Android 10+")
+        }
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val uid = connectivity.getConnectionOwnerUid(
+            ipProtocol,
+            InetSocketAddress(sourceAddress, sourcePort),
+            InetSocketAddress(destinationAddress, destinationPort),
+        )
+        if (uid == Process.INVALID_UID) error("android: connection owner not found")
+        val packages = packageManager.getPackagesForUid(uid)?.toList() ?: emptyList()
+        return ConnectionOwner().apply {
+            setUserId(uid)
+            setUserName(packages.firstOrNull() ?: "")
+            setProcessPath("")
+            setAndroidPackageNames(ListStringIterator(packages))
+        }
+    }
 
-    override fun packageNameByUid(uid: Int): String = ""
+    // ---- 默认接口监控 ----
 
-    override fun uidByPackageName(packageName: String): Int = -1
+    private var interfaceListener: InterfaceUpdateListener? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        interfaceListener = listener
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = reportDefaultInterface(network)
+            override fun onCapabilitiesChanged(
+                network: Network,
+                capabilities: NetworkCapabilities,
+            ) = reportDefaultInterface(network)
+
+            override fun onLost(network: Network) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setUnderlyingNetworks(null)
+                }
+            }
+        }
+        networkCallback = callback
+        connectivity.registerDefaultNetworkCallback(callback)
+        connectivity.activeNetwork?.let { reportDefaultInterface(it) }
+    }
+
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        networkCallback?.let {
+            try {
+                connectivity.unregisterNetworkCallback(it)
+            } catch (_: Exception) {
+            }
+        }
+        networkCallback = null
+        interfaceListener = null
+    }
+
+    private fun reportDefaultInterface(network: Network) {
+        val listener = interfaceListener ?: return
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val linkProperties = connectivity.getLinkProperties(network) ?: return
+        val capabilities = connectivity.getNetworkCapabilities(network)
+        val name = linkProperties.interfaceName ?: return
+        val index = try {
+            JavaNetworkInterface.getByName(name)?.index ?: 0
+        } catch (_: Exception) {
+            0
+        }
+        val expensive = capabilities?.hasCapability(
+            NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
+        ) != true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // API 29+：告知系统 VPN 的底层网络，计费/切网判定才准确。
+            setUnderlyingNetworks(arrayOf(network))
+        }
+        listener.updateDefaultInterface(name, index, expensive, false)
+    }
+
+    override fun getInterfaces(): NetworkInterfaceIterator {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val javaInterfaces = JavaNetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList()
+        val result = mutableListOf<LibboxNetworkInterface>()
+        for (network in connectivity.allNetworks) {
+            val linkProperties = connectivity.getLinkProperties(network) ?: continue
+            val capabilities = connectivity.getNetworkCapabilities(network) ?: continue
+            val name = linkProperties.interfaceName ?: continue
+            val javaInterface = javaInterfaces.find { it.name == name } ?: continue
+            val type = when {
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                    Libbox.InterfaceTypeWIFI
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                    Libbox.InterfaceTypeCellular
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                    Libbox.InterfaceTypeEthernet
+                else -> Libbox.InterfaceTypeOther
+            }
+            var flags = 0
+            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+            }
+            if (javaInterface.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
+            if (javaInterface.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
+            if (javaInterface.supportsMulticast()) flags = flags or OsConstants.IFF_MULTICAST
+            val addresses = javaInterface.interfaceAddresses.map {
+                "${it.address.hostAddress}/${it.networkPrefixLength}"
+            }
+            val dnsServers = linkProperties.dnsServers.mapNotNull { it.hostAddress }
+            val gateways = linkProperties.routes
+                .filter { it.destination.prefixLength == 0 }
+                .mapNotNull { it.gateway }
+                .filterNot { it.isAnyLocalAddress }
+                .mapNotNull { it.hostAddress }
+            result.add(
+                LibboxNetworkInterface().apply {
+                    setIndex(javaInterface.index)
+                    setMTU(try {
+                        javaInterface.mtu
+                    } catch (_: Exception) {
+                        0
+                    })
+                    setName(name)
+                    setAddresses(ListStringIterator(addresses))
+                    setFlags(flags)
+                    setType(type)
+                    setDNSServer(ListStringIterator(dnsServers))
+                    setGateway(ListStringIterator(gateways))
+                    setMetered(
+                        !capabilities.hasCapability(
+                            NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
+                        ),
+                    )
+                },
+            )
+        }
+        return ListNetworkInterfaceIterator(result)
+    }
+
+    override fun underNetworkExtension(): Boolean = false
+
+    override fun underAppStore(): Boolean = false
+
+    override fun includeAllNetworks(): Boolean = false
+
+    override fun readWIFIState(): WIFIState {
+        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            ?: return WIFIState("", "")
+        @Suppress("DEPRECATION")
+        val info = wifi.connectionInfo ?: return WIFIState("", "")
+        var ssid = info.ssid ?: ""
+        if (ssid == "<unknown ssid>") return WIFIState("", "")
+        if (ssid.startsWith("\"") && ssid.endsWith("\"") && ssid.length >= 2) {
+            ssid = ssid.substring(1, ssid.length - 1)
+        }
+        return WIFIState(ssid, info.bssid ?: "")
+    }
+
+    override fun clearDNSCache() {
+    }
+
+    override fun sendNotification(notification: LibboxNotification) {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    CORE_CHANNEL_ID,
+                    "SkyLane",
+                    NotificationManager.IMPORTANCE_DEFAULT,
+                ),
+            )
+        }
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CORE_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        val built = builder
+            .setContentTitle(notification.getTitle())
+            .setContentText(notification.getBody())
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(notification.getIdentifier(), notification.getTypeID(), built)
+    }
+
+    override fun cancelNotification(identifier: String, typeID: Int) {
+        getSystemService(NotificationManager::class.java).cancel(identifier, typeID)
+    }
+
+    override fun startNeighborMonitor(listener: NeighborUpdateListener) {
+        error("android: neighbor monitor not supported")
+    }
+
+    override fun closeNeighborMonitor(listener: NeighborUpdateListener) {
+    }
+
+    override fun registerMyInterface(name: String) {
+    }
+
+    override fun usePlatformShell(): Boolean = false
+
+    override fun checkPlatformShell() {
+        error("android: platform shell not supported")
+    }
+
+    override fun openShellSession(
+        user: PlatformUser,
+        command: String,
+        environ: StringIterator,
+        term: String,
+        rows: Int,
+        cols: Int,
+    ): ShellSession {
+        error("android: platform shell not supported")
+    }
+
+    override fun lookupUser(username: String): PlatformUser {
+        error("android: lookupUser not supported")
+    }
+
+    override fun lookupSFTPServer(): String {
+        error("android: SFTP server not supported")
+    }
+
+    override fun readSystemSSHHostKey(): String {
+        error("android: system SSH host key not supported")
+    }
+
+    override fun tailscaleHostname(): String = Build.MODEL ?: "SkyLane"
+
+    override fun usePlatformBridge(): Boolean = false
+
+    override fun createBridge(options: BridgeOptions): BridgeSession {
+        error("android: platform bridge not supported")
+    }
 
     // ---- CommandServerHandler（libbox 回调） ----
 
-    // TODO(libbox-api): 核对 CommandServerHandler 完整方法集
-    // （serviceStop / serviceReload / getSystemProxyStatus /
-    // setSystemProxyEnabled / writeDebugMessage 等随版本增减）。
-    // 核对：javap io.nekohasekai.libbox.CommandServerHandler
     override fun serviceStop() {
         stopCore()
     }
 
     override fun serviceReload() {
-        // 配置热重载由 start 通道再次调用 startOrReloadService 完成，
-        // 这里仅记录日志。
         KernelEvents.emitLog("info", "service reload requested by core")
+    }
+
+    override fun getSystemProxyStatus(): SystemProxyStatus = SystemProxyStatus().apply {
+        setAvailable(false)
+        setEnabled(false)
+    }
+
+    override fun setSystemProxyEnabled(enabled: Boolean) {
+    }
+
+    override fun triggerNativeCrash() {
+        throw RuntimeException("debug native crash")
+    }
+
+    override fun writeDebugMessage(message: String) {
+        Log.d(TAG, message)
+        KernelEvents.emitLog("debug", message)
+    }
+
+    override fun connectSSHAgent(): Int = -1
+
+    // ---- libbox 迭代器适配 ----
+
+    private class ListStringIterator(private val items: List<String>) : StringIterator {
+        private var index = 0
+        override fun hasNext(): Boolean = index < items.size
+        override fun len(): Int = items.size
+        override fun next(): String = items[index++]
+    }
+
+    private class ListNetworkInterfaceIterator(
+        private val items: List<LibboxNetworkInterface>,
+    ) : NetworkInterfaceIterator {
+        private var index = 0
+        override fun hasNext(): Boolean = index < items.size
+        override fun next(): LibboxNetworkInterface = items[index++]
     }
 }

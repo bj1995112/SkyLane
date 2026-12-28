@@ -3,6 +3,7 @@ package com.bj1995112.skylane
 import android.app.Activity
 import android.content.Intent
 import android.net.VpnService
+import android.os.Build
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
@@ -99,7 +100,12 @@ object KernelChannel {
                                     SkyLaneVpnService.EXTRA_PROFILE_NAME,
                                     call.argument<String>("profileName"),
                                 )
-                            activity.startForegroundService(intent)
+                            // startForegroundService 为 API 26+，minSdk 24 需守卫。
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                activity.startForegroundService(intent)
+                            } else {
+                                activity.startService(intent)
+                            }
                             result.success(true)
                         }
                     }
