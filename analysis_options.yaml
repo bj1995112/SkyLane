@@ -1,0 +1,22 @@
+# SkyLane analyzer options.
+# Deliberately self-contained: no flutter_lints package dependency, so CI
+# never fails on a missing lint package. Only core analyzer diagnostics
+# plus a small set of built-in lint rules we know the codebase satisfies.
+analyzer:
+  exclude:
+    - "**/*.g.dart"
+    - "**/*.freezed.dart"
+
+linter:
+  rules:
+    - avoid_empty_else
+    - avoid_init_to_null
+    - avoid_print
+    - avoid_return_types_on_setters
+    - empty_catches
+    - prefer_single_quotes
+    - unnecessary_brace_in_string_interps
+    - unnecessary_new
+    - unnecessary_string_interpolations
+    - unnecessary_this
+    - use_key_in_widget_constructors

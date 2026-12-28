@@ -1,0 +1,632 @@
+/// Compiles a [RoutingProfile] + nodes into a sing-box configuration.
+///
+/// Target: sing-box >= 1.12 (typed DNS servers, route-rule `action`
+/// fields: sniff / hijack-dns / reject / route). Field names follow the
+/// official configuration docs (sing-box.sagernet.org). Places where the
+/// upstream format is version-sensitive or where SkyLane approximates a
+/// feature sing-box does not have natively are marked with comments.
+library;
+
+import 'models.dart';
+
+/// Well-known outbound tags emitted by the compiler.
+const String kDirectTag = 'direct';
+const String kBlockTag = 'block';
+const String kDnsOutTag = 'dns-out';
+const String kTunInTag = 'tun-in';
+const String kMixedInTag = 'mixed-in';
+
+/// Compiles [profile] against the currently known [nodes].
+///
+/// Pure function: same input, same output map (JSON-encodable). Unknown
+/// node ids in pools are ignored; a pool that resolves to zero nodes
+/// falls back to `direct` so the generated config always starts.
+Map<String, dynamic> compileConfig(
+  RoutingProfile profile,
+  List<ProxyNode> nodes,
+) {
+  final compiler = _Compiler(profile, nodes);
+  return compiler.compile();
+}
+
+class _Compiler {
+  _Compiler(this.profile, List<ProxyNode> nodes)
+      : nodes = _dedupeNodes(nodes);
+
+  final RoutingProfile profile;
+  final List<ProxyNode> nodes;
+
+  /// node id -> outbound tag (node name, de-duplicated).
+  final Map<String, String> _nodeTags = <String, String>{};
+
+  /// pool id -> outbound tag (pool name, de-duplicated against nodes).
+  final Map<String, String> _poolTags = <String, String>{};
+
+  static List<ProxyNode> _dedupeNodes(List<ProxyNode> input) {
+    final seen = <String>{};
+    final out = <ProxyNode>[];
+    for (final n in input) {
+      if (n.protocol == ProxyProtocol.unknown) continue;
+      if (seen.add(n.id)) out.add(n);
+    }
+    return out;
+  }
+
+  Map<String, dynamic> compile() {
+    _assignTags();
+    final outbounds = <Map<String, dynamic>>[
+      ..._poolOutbounds(),
+      ...nodes.map(_nodeOutbound),
+      <String, dynamic>{'type': 'direct', 'tag': kDirectTag},
+      // Legacy block/dns outbounds: kept for compatibility with older
+      // cores and for FlowActionType.block. Newer sing-box prefers the
+      // reject / hijack-dns route actions, which we also emit.
+      <String, dynamic>{'type': 'block', 'tag': kBlockTag},
+      <String, dynamic>{'type': 'dns', 'tag': kDnsOutTag},
+    ];
+
+    return <String, dynamic>{
+      'log': <String, dynamic>{
+        'level': profile.logLevel,
+        'timestamp': true,
+      },
+      'dns': _dns(),
+      'inbounds': _inbounds(),
+      'outbounds': outbounds,
+      'route': _route(),
+      'experimental': _experimental(),
+    };
+  }
+
+  // -- tags -----------------------------------------------------------------
+
+  void _assignTags() {
+    final used = <String>{kDirectTag, kBlockTag, kDnsOutTag};
+    String claim(String wanted, String fallback) {
+      var base = wanted.trim();
+      if (base.isEmpty) base = fallback;
+      var tag = base;
+      var i = 2;
+      while (!used.add(tag)) {
+        tag = '$base #$i';
+        i++;
+      }
+      return tag;
+    }
+
+    for (final pool in profile.pools) {
+      _poolTags[pool.id] = claim(pool.name, pool.id);
+    }
+    for (final node in nodes) {
+      _nodeTags[node.id] = claim(node.name, node.id);
+    }
+  }
+
+  String get _finalTag {
+    if (profile.finalDirect) return kDirectTag;
+    final pool = profile.poolById(profile.finalPoolId);
+    if (pool != null) return _poolTags[pool.id]!;
+    if (profile.pools.isNotEmpty) return _poolTags[profile.pools.first.id]!;
+    return kDirectTag;
+  }
+
+  // -- pools ----------------------------------------------------------------
+
+  List<ProxyNode> _poolMembers(ExitPool pool) {
+    final ids = <String>{...pool.nodeIds};
+    final members = <ProxyNode>[];
+    for (final node in nodes) {
+      final byId = ids.contains(node.id);
+      final byRegion = node.region != null &&
+          pool.regionFilter
+              .map((r) => r.toUpperCase())
+              .contains(node.region!.toUpperCase());
+      if (pool.includeAll || byId || byRegion) members.add(node);
+    }
+    return members;
+  }
+
+  List<Map<String, dynamic>> _poolOutbounds() {
+    // A pool's selector strategy comes from the first policy bound to it
+    // (the final pool uses auto). This keeps one outbound per pool even
+    // when several policies share it.
+    final strategyByPool = <String, FlowPolicy>{};
+    for (final policy in profile.policies) {
+      if (policy.poolId != null) {
+        strategyByPool.putIfAbsent(policy.poolId!, () => policy);
+      }
+    }
+
+    return profile.pools.map((pool) {
+      final members = _poolMembers(pool);
+      final memberTags = members.isEmpty
+          ? <String>[kDirectTag]
+          : members.map((n) => _nodeTags[n.id]!).toList();
+      final policy = strategyByPool[pool.id];
+      final selector = policy?.selectorType ?? SelectorType.auto;
+      final tag = _poolTags[pool.id]!;
+
+      switch (selector) {
+        case SelectorType.manual:
+          final selected = policy?.selectedNodeId;
+          final defaultTag = (selected != null &&
+                  memberTags.contains(_nodeTags[selected]))
+              ? _nodeTags[selected]!
+              : memberTags.first;
+          return <String, dynamic>{
+            'type': 'selector',
+            'tag': tag,
+            'outbounds': memberTags,
+            'default': defaultTag,
+            'interrupt_exist_connections': false,
+          };
+        case SelectorType.auto:
+          return _urltest(tag, memberTags, interval: '3m', tolerance: 50);
+        case SelectorType.failover:
+          // Approximation: sing-box has no ordered-failover outbound.
+          // Frequent probing + zero tolerance keeps traffic on the best
+          // node and moves it quickly when that node dies.
+          return _urltest(tag, memberTags, interval: '1m', tolerance: 0);
+        case SelectorType.loadBalance:
+          // Approximation: sing-box has no load-balancing outbound;
+          // urltest is the closest native behaviour. Revisit if the
+          // bundled core gains a balancer.
+          return _urltest(tag, memberTags, interval: '3m', tolerance: 50);
+      }
+    }).toList();
+  }
+
+  Map<String, dynamic> _urltest(
+    String tag,
+    List<String> memberTags, {
+    required String interval,
+    required int tolerance,
+  }) {
+    return <String, dynamic>{
+      'type': 'urltest',
+      'tag': tag,
+      'outbounds': memberTags,
+      'url': 'https://www.gstatic.com/generate_204',
+      'interval': interval,
+      'tolerance': tolerance,
+      'idle_timeout': '30m',
+      'interrupt_exist_connections': false,
+    };
+  }
+
+  // -- node outbounds ---------------------------------------------------------
+
+  Map<String, dynamic> _nodeOutbound(ProxyNode node) {
+    final base = <String, dynamic>{
+      'type': node.protocol.wireName,
+      'tag': _nodeTags[node.id],
+      'server': node.server,
+      'server_port': node.port,
+    };
+
+    switch (node.protocol) {
+      case ProxyProtocol.shadowsocks:
+        base['method'] = node.method ?? 'aes-256-gcm';
+        base['password'] = node.password ?? '';
+        final plugin = node.optionString('plugin');
+        if (plugin != null) {
+          base['plugin'] = plugin;
+          base['plugin_opts'] = node.optionString('pluginOpts') ?? '';
+        }
+        break;
+      case ProxyProtocol.vmess:
+        base['uuid'] = node.uuid ?? '';
+        base['security'] = node.optionString('security') ?? 'auto';
+        base['alter_id'] = node.optionInt('alterId') ?? 0;
+        _applyTlsAndTransport(base, node);
+        break;
+      case ProxyProtocol.vless:
+        base['uuid'] = node.uuid ?? '';
+        final flow = node.optionString('flow');
+        if (flow != null) base['flow'] = flow;
+        final packetEncoding = node.optionString('packetEncoding');
+        if (packetEncoding != null) {
+          base['packet_encoding'] = packetEncoding;
+        }
+        _applyTlsAndTransport(base, node);
+        break;
+      case ProxyProtocol.trojan:
+        base['password'] = node.password ?? '';
+        // Trojan is TLS by definition.
+        _applyTlsAndTransport(base, node, forceTls: true);
+        break;
+      case ProxyProtocol.hysteria2:
+        base['password'] = node.password ?? '';
+        final up = node.optionInt('upMbps');
+        final down = node.optionInt('downMbps');
+        if (up != null) base['up_mbps'] = up;
+        if (down != null) base['down_mbps'] = down;
+        final obfsType = node.optionString('obfsType');
+        if (obfsType != null) {
+          base['obfs'] = <String, dynamic>{
+            'type': obfsType,
+            'password': node.optionString('obfsPassword') ?? '',
+          };
+        }
+        final serverPorts = node.options['serverPorts'];
+        if (serverPorts is List && serverPorts.isNotEmpty) {
+          base['server_ports'] =
+              serverPorts.map((e) => e.toString()).toList();
+          // server_port is ignored by sing-box when server_ports is set.
+        }
+        // TLS is required for hysteria2.
+        base['tls'] = _tls(node, force: true);
+        break;
+      case ProxyProtocol.tuic:
+        base['uuid'] = node.uuid ?? '';
+        base['password'] = node.password ?? '';
+        base['congestion_control'] =
+            node.optionString('congestionControl') ?? 'bbr';
+        base['udp_relay_mode'] =
+            node.optionString('udpRelayMode') ?? 'native';
+        base['tls'] = _tls(node, force: true, defaultAlpn: const ['h3']);
+        break;
+      case ProxyProtocol.wireguard:
+        // NOTE: sing-box >= 1.11 moved WireGuard to `endpoints`; the
+        // outbound form is legacy. We still emit it so the node is
+        // routable by tag; verify against the bundled libbox version
+        // and migrate to endpoints if the core rejects it.
+        base['private_key'] = node.optionString('privateKey') ?? '';
+        base['peer_public_key'] = node.optionString('peerPublicKey') ?? '';
+        final preShared = node.optionString('preSharedKey');
+        if (preShared != null) base['pre_shared_key'] = preShared;
+        final local = node.options['localAddress'];
+        base['local_address'] = local is List
+            ? local.map((e) => e.toString()).toList()
+            : <String>['172.16.0.2/32'];
+        final reserved = node.options['reserved'];
+        if (reserved is List && reserved.isNotEmpty) {
+          base['reserved'] =
+              reserved.map((e) => e is num ? e.toInt() : 0).toList();
+        }
+        final mtu = node.optionInt('mtu');
+        if (mtu != null) base['mtu'] = mtu;
+        break;
+      case ProxyProtocol.socks:
+        base['version'] = node.optionString('version') ?? '5';
+        final user = node.optionString('username');
+        if (user != null) base['username'] = user;
+        if (node.password != null) base['password'] = node.password;
+        break;
+      case ProxyProtocol.http:
+        final user = node.optionString('username');
+        if (user != null) base['username'] = user;
+        if (node.password != null) base['password'] = node.password;
+        if (node.optionBool('tls')) base['tls'] = _tls(node, force: true);
+        break;
+      case ProxyProtocol.unknown:
+        break; // filtered out in _dedupeNodes
+    }
+    return base;
+  }
+
+  void _applyTlsAndTransport(
+    Map<String, dynamic> base,
+    ProxyNode node, {
+    bool forceTls = false,
+  }) {
+    final tls = _tls(node, force: forceTls);
+    if (tls != null) base['tls'] = tls;
+    final transport = _transport(node);
+    if (transport != null) base['transport'] = transport;
+  }
+
+  /// Builds the outbound `tls` object, or null when TLS is off.
+  Map<String, dynamic>? _tls(
+    ProxyNode node, {
+    bool force = false,
+    List<String>? defaultAlpn,
+  }) {
+    final realityKey = node.optionString('realityPublicKey');
+    final enabled =
+        force || node.optionBool('tls') || realityKey != null;
+    if (!enabled) return null;
+
+    final tls = <String, dynamic>{
+      'enabled': true,
+      'server_name': node.optionString('sni') ?? node.server,
+      'insecure': node.optionBool('insecure'),
+    };
+
+    final alpn = node.options['alpn'];
+    if (alpn is List && alpn.isNotEmpty) {
+      tls['alpn'] = alpn.map((e) => e.toString()).toList();
+    } else if (defaultAlpn != null) {
+      tls['alpn'] = defaultAlpn;
+    }
+
+    // uTLS fingerprint; REALITY requires uTLS, default to chrome.
+    final fingerprint = node.optionString('fingerprint') ??
+        (realityKey != null ? 'chrome' : null);
+    if (fingerprint != null) {
+      tls['utls'] = <String, dynamic>{
+        'enabled': true,
+        'fingerprint': fingerprint,
+      };
+    }
+
+    if (realityKey != null) {
+      tls['reality'] = <String, dynamic>{
+        'enabled': true,
+        'public_key': realityKey,
+        'short_id': node.optionString('realityShortId') ?? '',
+      };
+    }
+    return tls;
+  }
+
+  /// Builds the V2Ray `transport` object, or null for plain TCP.
+  Map<String, dynamic>? _transport(ProxyNode node) {
+    final type = (node.optionString('transportType') ?? 'tcp').toLowerCase();
+    switch (type) {
+      case 'ws':
+      case 'websocket':
+        final headers = <String, dynamic>{};
+        final host = node.optionString('wsHost');
+        if (host != null) headers['Host'] = host;
+        return <String, dynamic>{
+          'type': 'ws',
+          'path': node.optionString('wsPath') ?? '/',
+          if (headers.isNotEmpty) 'headers': headers,
+        };
+      case 'grpc':
+        return <String, dynamic>{
+          'type': 'grpc',
+          'service_name': node.optionString('grpcServiceName') ?? '',
+        };
+      case 'http':
+      case 'h2':
+        final host = node.optionString('httpHost');
+        return <String, dynamic>{
+          'type': 'http',
+          if (host != null) 'host': <String>[host],
+          'path': node.optionString('httpPath') ?? '/',
+        };
+      case 'httpupgrade':
+        return <String, dynamic>{
+          'type': 'httpupgrade',
+          if (node.optionString('wsHost') != null)
+            'host': node.optionString('wsHost'),
+          'path': node.optionString('wsPath') ?? '/',
+        };
+      case 'quic':
+        return <String, dynamic>{'type': 'quic'};
+      default:
+        return null; // tcp / raw / none
+    }
+  }
+
+  // -- DNS --------------------------------------------------------------------
+
+  Map<String, dynamic> _dns() {
+    final dns = profile.dns;
+    final servers = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'type': 'https',
+        'tag': 'dns-remote',
+        'server': dns.remoteServer,
+        'path': dns.remotePath,
+        // Foreign names resolve through the proxy to avoid pollution.
+        'detour': _finalTag,
+      },
+      <String, dynamic>{
+        'type': 'https',
+        'tag': 'dns-direct',
+        'server': dns.directServer,
+        'path': dns.directPath,
+        'detour': kDirectTag,
+      },
+      if (dns.fakeIpEnabled)
+        <String, dynamic>{
+          'type': 'fakeip',
+          'tag': 'dns-fake',
+          'inet4_range': dns.fakeIpInet4Range,
+          'inet6_range': dns.fakeIpInet6Range,
+        },
+    ];
+
+    final declaredTags = profile.ruleSets.map((r) => r.tag).toSet();
+    final rules = <Map<String, dynamic>>[];
+
+    // Ads: refuse at DNS level too (cheap, stops trackers early).
+    final adsTag = _firstDeclared(declaredTags, const [
+      'geosite-category-ads-all',
+      'geosite-category-ads',
+    ]);
+    if (adsTag != null) {
+      rules.add(<String, dynamic>{
+        'rule_set': <String>[adsTag],
+        'action': 'reject',
+      });
+    }
+
+    // CN + private names resolve directly for correct CDN answers.
+    final directTags = <String>[
+      if (declaredTags.contains('geosite-cn')) 'geosite-cn',
+      if (declaredTags.contains('geosite-private')) 'geosite-private',
+    ];
+    if (directTags.isNotEmpty) {
+      rules.add(<String, dynamic>{
+        'rule_set': directTags,
+        'action': 'route',
+        'server': 'dns-direct',
+      });
+    }
+
+    if (dns.fakeIpEnabled) {
+      rules.add(<String, dynamic>{
+        'query_type': <String>['A', 'AAAA'],
+        'action': 'route',
+        'server': 'dns-fake',
+      });
+    }
+
+    return <String, dynamic>{
+      'servers': servers,
+      'rules': rules,
+      'final': 'dns-remote',
+      'strategy': dns.strategy,
+      // independent_cache was removed in sing-box 1.14 (always on);
+      // do not emit it.
+    };
+  }
+
+  String? _firstDeclared(Set<String> declared, List<String> candidates) {
+    for (final c in candidates) {
+      if (declared.contains(c)) return c;
+    }
+    return null;
+  }
+
+  // -- inbounds ---------------------------------------------------------------
+
+  List<Map<String, dynamic>> _inbounds() {
+    return <Map<String, dynamic>>[
+      if (profile.tunEnabled)
+        <String, dynamic>{
+          'type': 'tun',
+          'tag': kTunInTag,
+          'address': <String>[
+            '172.19.0.1/30',
+            'fdfe:dcba:9876::1/126',
+          ],
+          'auto_route': true,
+          'strict_route': true,
+          // gVisor stack is the safe default on Android/libbox.
+          'stack': 'gvisor',
+          'mtu': 9000,
+        },
+      if (profile.mixedPort > 0)
+        <String, dynamic>{
+          'type': 'mixed',
+          'tag': kMixedInTag,
+          'listen': '127.0.0.1',
+          'listen_port': profile.mixedPort,
+        },
+    ];
+  }
+
+  // -- route ------------------------------------------------------------------
+
+  Map<String, dynamic> _route() {
+    final rules = <Map<String, dynamic>>[
+      // Protocol sniffing first so domain rules can match IP traffic.
+      <String, dynamic>{'action': 'sniff'},
+      <String, dynamic>{
+        'protocol': <String>['dns'],
+        'action': 'hijack-dns',
+      },
+      <String, dynamic>{
+        'ip_is_private': true,
+        'action': 'route',
+        'outbound': kDirectTag,
+      },
+    ];
+
+    for (final policy in profile.policies) {
+      if (!policy.enabled) continue;
+      rules.add(_policyRule(policy));
+    }
+
+    return <String, dynamic>{
+      'rules': rules,
+      'rule_set': profile.ruleSets.map(_ruleSet).toList(),
+      'final': _finalTag,
+      'auto_detect_interface': true,
+      // Resolve outbound server domains with the direct DNS server.
+      'default_domain_resolver': 'dns-direct',
+    };
+  }
+
+  Map<String, dynamic> _policyRule(FlowPolicy policy) {
+    final c = policy.flowClass;
+    final rule = <String, dynamic>{};
+    void addList(String key, List<Object> values) {
+      if (values.isNotEmpty) rule[key] = values;
+    }
+
+    addList('domain', c.domains);
+    addList('domain_suffix', c.domainSuffixes);
+    addList('domain_keyword', c.domainKeywords);
+    addList('domain_regex', c.domainRegexes);
+    addList('ip_cidr', c.ipCidrs);
+    addList('port', c.ports);
+    addList('port_range', c.portRanges);
+    addList('process_name', c.processNames);
+    addList('process_path', c.processPaths);
+    addList('package_name', c.packageNames);
+    addList('protocol', c.protocols);
+    addList('network', c.networks);
+    addList('rule_set', c.ruleSetTags);
+    if (c.invert) rule['invert'] = true;
+
+    switch (policy.action.type) {
+      case FlowActionType.route:
+        final pool = profile.poolById(policy.poolId);
+        rule['action'] = 'route';
+        rule['outbound'] =
+            pool != null ? _poolTags[pool.id] : _finalTag;
+        break;
+      case FlowActionType.direct:
+        rule['action'] = 'route';
+        rule['outbound'] = kDirectTag;
+        break;
+      case FlowActionType.block:
+        rule['action'] = 'route';
+        rule['outbound'] = kBlockTag;
+        break;
+      case FlowActionType.reject:
+        rule['action'] = 'reject';
+        rule['method'] = policy.action.rejectMethod ?? 'default';
+        break;
+      case FlowActionType.dns:
+        rule['action'] = 'hijack-dns';
+        break;
+    }
+    return rule;
+  }
+
+  Map<String, dynamic> _ruleSet(RuleSetRef ref) {
+    if (ref.isRemote) {
+      return <String, dynamic>{
+        'type': 'remote',
+        'tag': ref.tag,
+        'format': ref.format,
+        'url': ref.url,
+        // Direct by default: avoids a first-launch deadlock where the
+        // proxy outbound cannot start until the set is downloaded.
+        'download_detour': ref.downloadDetour ?? kDirectTag,
+        if (ref.updateIntervalHours > 0)
+          'update_interval': '${ref.updateIntervalHours}h',
+      };
+    }
+    return <String, dynamic>{
+      'type': 'local',
+      'tag': ref.tag,
+      'format': ref.format,
+      'path': ref.path ?? '',
+    };
+  }
+
+  // -- experimental -------------------------------------------------------------
+
+  Map<String, dynamic> _experimental() {
+    return <String, dynamic>{
+      'cache_file': <String, dynamic>{
+        'enabled': true,
+        // Persist fake-IP mappings and downloaded rule-sets across runs.
+        'store_fakeip': profile.dns.fakeIpEnabled,
+      },
+      if (profile.clashApiEnabled)
+        'clash_api': <String, dynamic>{
+          'external_controller': '127.0.0.1:${profile.clashApiPort}',
+          'default_mode': 'rule',
+        },
+    };
+  }
+}

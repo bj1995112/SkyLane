@@ -1,0 +1,490 @@
+import 'package:flutter/material.dart';
+
+import '../../app/app_config.dart';
+import '../../app/app_theme.dart';
+import '../widgets/common_widgets.dart';
+import '../widgets/section_card.dart';
+import '../widgets/status_dot.dart';
+
+/// 07 设置 — network inbounds, DNS, core, appearance and backup.
+class SettingsPage extends StatefulWidget {
+  const SettingsPage({
+    super.key,
+    required this.themeMode,
+    required this.onThemeModeChanged,
+  });
+
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+
+  @override
+  State<SettingsPage> createState() => _SettingsPageState();
+}
+
+class _SettingsPageState extends State<SettingsPage> {
+  bool _tunEnabled = true;
+  bool _systemProxyEnabled = false;
+  bool _autoStart = false;
+  bool _ipv6Enabled = true;
+  bool _fakeIpEnabled = true;
+  bool _ruleAutoUpdate = true;
+  String _dnsProvider = 'DoH · Cloudflare';
+  String _language = '简体中文';
+  bool _autoCheckUpdate = true;
+  String _lastUpdateCheck = '尚未检查';
+  String _rulesetUpdatedLabel = '2026-12-28 03:00';
+
+  final TextEditingController _mixedPortController = TextEditingController(
+    text: '${AppConfig.defaultMixedPort}',
+  );
+  final TextEditingController _mtuController =
+      TextEditingController(text: '9000');
+
+  static const List<String> _dnsOptions = <String>[
+    'DoH · Cloudflare',
+    'DoH · AliDNS',
+    'DoT · Quad9',
+    '本地 DNS',
+  ];
+
+  @override
+  void dispose() {
+    _mixedPortController.dispose();
+    _mtuController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(AppSpacing.page),
+      children: <Widget>[
+        const PageHeader(
+          number: '07',
+          title: '设置',
+          subtitle: '网络入站、DNS、内核、外观与备份',
+        ),
+        const SizedBox(height: AppSpacing.xl),
+        _networkCard(),
+        const SizedBox(height: AppSpacing.md),
+        _dnsCard(),
+        const SizedBox(height: AppSpacing.md),
+        ResponsiveGrid(
+          minTileWidth: 360,
+          maxColumns: 2,
+          children: <Widget>[
+            _coreCard(context),
+            _appearanceCard(),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.md),
+        _backupCard(context),
+        const SizedBox(height: AppSpacing.md),
+        _updateCard(context),
+        const SizedBox(height: AppSpacing.md),
+        _aboutCard(),
+      ],
+    );
+  }
+
+  Widget _networkCard() {
+    return SectionCard(
+      title: '网络',
+      subtitle: '流量接管方式与本地入站',
+      accentColor: AppColors.accent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SwitchRow(
+            title: 'TUN 模式',
+            subtitle: '通过虚拟网卡接管全部流量（推荐）',
+            icon: Icons.vpn_lock_outlined,
+            value: _tunEnabled,
+            onChanged: (bool value) => setState(() => _tunEnabled = value),
+          ),
+          Divider(height: 1, color: context.palette.border),
+          SwitchRow(
+            title: '系统代理',
+            subtitle: '把本机代理地址写入系统设置',
+            icon: Icons.settings_system_daydream_outlined,
+            value: _systemProxyEnabled,
+            onChanged: (bool value) =>
+                setState(() => _systemProxyEnabled = value),
+          ),
+          Divider(height: 1, color: context.palette.border),
+          SwitchRow(
+            title: '开机自启',
+            subtitle: '系统启动后自动恢复上次连接状态',
+            icon: Icons.power_settings_new_outlined,
+            value: _autoStart,
+            onChanged: (bool value) => setState(() => _autoStart = value),
+          ),
+          Divider(height: 1, color: context.palette.border),
+          SwitchRow(
+            title: 'IPv6',
+            subtitle: '接管 IPv6 流量，避免绕过代理',
+            icon: Icons.language_outlined,
+            value: _ipv6Enabled,
+            onChanged: (bool value) => setState(() => _ipv6Enabled = value),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          ResponsiveGrid(
+            minTileWidth: 220,
+            maxColumns: 2,
+            children: <Widget>[
+              TextField(
+                controller: _mixedPortController,
+                keyboardType: TextInputType.number,
+                style: AppText.of(context).mono(size: 14),
+                decoration: skyInputDecoration(context, 
+                  label: '混合代理端口',
+                  hint: '${AppConfig.defaultMixedPort}',
+                  icon: Icons.settings_ethernet,
+                ),
+              ),
+              TextField(
+                controller: _mtuController,
+                enabled: _tunEnabled,
+                keyboardType: TextInputType.number,
+                style: AppText.of(context).mono(size: 14),
+                decoration: skyInputDecoration(context, 
+                  label: 'TUN MTU',
+                  hint: '9000',
+                  icon: Icons.straighten_outlined,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            '本地入站地址 127.0.0.1:${_mixedPortController.text.trim()}'
+            '（HTTP / SOCKS5 混合）。修改端口后需重启内核生效。',
+            style: AppText.of(context).caption(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dnsCard() {
+    return SectionCard(
+      title: 'DNS',
+      subtitle: '解析方式与防泄漏设置',
+      accentColor: AppColors.accentMint,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text('上游解析服务', style: AppText.of(context).caption()),
+          const SizedBox(height: AppSpacing.sm),
+          ChoiceChips(
+            options: _dnsOptions,
+            selected: _dnsProvider,
+            onSelected: (String value) =>
+                setState(() => _dnsProvider = value),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          SwitchRow(
+            title: 'Fake-IP',
+            subtitle: '用虚拟 IP 占位解析结果，路由匹配更准确',
+            icon: Icons.badge_outlined,
+            value: _fakeIpEnabled,
+            onChanged: (bool value) =>
+                setState(() => _fakeIpEnabled = value),
+          ),
+          Divider(height: 1, color: context.palette.border),
+          SwitchRow(
+            title: '规则集自动更新',
+            subtitle: '域名 / IP 规则集每日自动拉取最新版本',
+            icon: Icons.update_outlined,
+            value: _ruleAutoUpdate,
+            onChanged: (bool value) =>
+                setState(() => _ruleAutoUpdate = value),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          const InfoRow(
+            label: 'Fake-IP 网段',
+            value: '198.18.0.0/15',
+            monoValue: true,
+          ),
+          const InfoRow(
+            label: '国内域名解析',
+            value: '本地直连解析',
+          ),
+          const InfoRow(
+            label: '海外域名解析',
+            value: '经代理出口解析',
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _coreCard(BuildContext context) {
+    return SectionCard(
+      title: '内核',
+      subtitle: 'sing-box 运行状态',
+      accentColor: AppColors.accentBlue,
+      trailing: const StatusLabel(
+        color: AppColors.success,
+        label: '运行中',
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const InfoRow(
+            label: '内核版本',
+            value: AppConfig.coreVersionLabel,
+            monoValue: true,
+          ),
+          const InfoRow(label: '运行模式', value: 'TUN + 混合入站'),
+          const InfoRow(
+            label: '内存占用',
+            value: '62.4 MB',
+            monoValue: true,
+          ),
+          const InfoRow(
+            label: '运行时长',
+            value: '03:42:18',
+            monoValue: true,
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: <Widget>[
+              OutlinedButton.icon(
+                onPressed: () => showSkySnackBar(context, '内核已重启（模拟）'),
+                icon: const Icon(Icons.restart_alt, size: 17),
+                label: const Text('重启内核'),
+                style: _outlineStyle(),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => showSkySnackBar(context, '日志查看（模拟）'),
+                icon: const Icon(Icons.terminal_outlined, size: 17),
+                label: const Text('查看日志'),
+                style: _outlineStyle(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _appearanceCard() {
+    return SectionCard(
+      title: '外观与语言',
+      subtitle: '浅色暖米与深色蓝灰双主题，切换立即生效',
+      accentColor: AppColors.accentViolet,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text('主题', style: AppText.of(context).caption()),
+          const SizedBox(height: AppSpacing.sm),
+          ChoiceChips(
+            options: const <String>['浅色', '深色', '跟随系统'],
+            selected: _themeModeLabel(widget.themeMode),
+            onSelected: (String value) {
+              widget.onThemeModeChanged(_themeModeFromLabel(value));
+            },
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          Text('界面语言', style: AppText.of(context).caption()),
+          const SizedBox(height: AppSpacing.sm),
+          ChoiceChips(
+            options: const <String>['简体中文', 'English'],
+            selected: _language,
+            onSelected: (String value) =>
+                setState(() => _language = value),
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          const InfoRow(label: '字体', value: 'Inter + JetBrains Mono'),
+          const InfoRow(label: '数字样式', value: '等宽数字（tabular）'),
+        ],
+      ),
+    );
+  }
+
+  Widget _backupCard(BuildContext context) {
+    return SectionCard(
+      title: '备份与恢复',
+      subtitle: '订阅、策略与设置的本地备份文件',
+      accentColor: AppColors.warning,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const InfoRow(label: '上次备份', value: '2026-12-27 21:14'),
+          const InfoRow(
+            label: '备份内容',
+            value: '订阅源 · 策略方案 · 分组选择 · 设置',
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: <Widget>[
+              FilledButton.icon(
+                onPressed: () =>
+                    showSkySnackBar(context, '备份文件已导出（模拟）'),
+                icon: const Icon(Icons.upload_file_outlined, size: 17),
+                label: const Text('导出备份'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.accent,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () =>
+                    showSkySnackBar(context, '选择备份文件恢复（模拟）'),
+                icon: const Icon(Icons.download_outlined, size: 17),
+                label: const Text('导入恢复'),
+                style: _outlineStyle(),
+              ),
+              OutlinedButton.icon(
+                onPressed: () =>
+                    showSkySnackBar(context, 'WebDAV 同步（规划中）'),
+                icon: const Icon(Icons.cloud_sync_outlined, size: 17),
+                label: const Text('WebDAV 同步'),
+                style: _outlineStyle(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _themeModeLabel(ThemeMode mode) {
+    switch (mode) {
+      case ThemeMode.light:
+        return '浅色';
+      case ThemeMode.dark:
+        return '深色';
+      case ThemeMode.system:
+        return '跟随系统';
+    }
+  }
+
+  ThemeMode _themeModeFromLabel(String label) {
+    switch (label) {
+      case '深色':
+        return ThemeMode.dark;
+      case '跟随系统':
+        return ThemeMode.system;
+      default:
+        return ThemeMode.light;
+    }
+  }
+
+  /// App / core version display plus update entry points (UI skeleton;
+  /// real update checks are wired by the platform layer later).
+  Widget _updateCard(BuildContext context) {
+    return SectionCard(
+      title: '版本与更新',
+      subtitle: '应用、内核与规则集的版本状态',
+      accentColor: AppColors.accentBlue,
+      trailing: const TagChip(label: '已是最新', color: AppColors.success),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const InfoRow(
+            label: 'App 版本',
+            value: AppConfig.versionLabel,
+            monoValue: true,
+          ),
+          const InfoRow(
+            label: '内核版本',
+            value: AppConfig.coreVersionLabel,
+            monoValue: true,
+          ),
+          InfoRow(label: '上次检查更新', value: _lastUpdateCheck),
+          InfoRow(
+            label: '规则集版本',
+            value: '2026.12.28 · $_rulesetUpdatedLabel 更新',
+            monoValue: true,
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          SwitchRow(
+            title: '自动检查更新',
+            subtitle: '启动时检查 App 与规则集的新版本',
+            icon: Icons.system_update_outlined,
+            value: _autoCheckUpdate,
+            onChanged: (bool value) =>
+                setState(() => _autoCheckUpdate = value),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: <Widget>[
+              FilledButton.icon(
+                onPressed: () {
+                  setState(() => _lastUpdateCheck = '刚刚');
+                  showSkySnackBar(context, '已是最新版本（模拟）');
+                },
+                icon: const Icon(Icons.system_update_alt, size: 17),
+                label: const Text('检查更新'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.accent,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () {
+                  setState(() => _rulesetUpdatedLabel = '刚刚');
+                  showSkySnackBar(context, '规则集已更新到最新（模拟）');
+                },
+                icon: const Icon(Icons.rule_outlined, size: 17),
+                label: const Text('规则集更新'),
+                style: _outlineStyle(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _aboutCard() {
+    return SectionCard(
+      title: '关于',
+      accentColor: AppColors.neutral,
+      child: Column(
+        children: <Widget>[
+          const InfoRow(label: '应用', value: AppConfig.appName),
+          const InfoRow(
+            label: '版本',
+            value: AppConfig.versionLabel,
+            monoValue: true,
+          ),
+          const InfoRow(
+            label: '包名',
+            value: AppConfig.packageName,
+            monoValue: true,
+          ),
+          const InfoRow(
+            label: '内核',
+            value: AppConfig.coreVersionLabel,
+            monoValue: true,
+          ),
+        ],
+      ),
+    );
+  }
+
+  ButtonStyle _outlineStyle() {
+    return OutlinedButton.styleFrom(
+      foregroundColor: context.palette.textSecondary,
+      side: BorderSide(color: context.palette.borderStrong),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+    );
+  }
+}

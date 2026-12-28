@@ -1,0 +1,88 @@
+import 'package:flutter/material.dart';
+
+import '../../app/app_theme.dart';
+import 'status_dot.dart';
+
+/// Compact metric block: caption label, big tabular value, detail line.
+/// Used for latency / jitter / loss / availability style readouts.
+class MetricTile extends StatelessWidget {
+  const MetricTile({
+    super.key,
+    required this.label,
+    required this.value,
+    this.unit,
+    this.detail,
+    this.accentColor = AppColors.accent,
+    this.icon,
+    this.showDot = false,
+  });
+
+  final String label;
+  final String value;
+  final String? unit;
+  final String? detail;
+  final Color accentColor;
+  final IconData? icon;
+  final bool showDot;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              if (showDot) ...<Widget>[
+                StatusDot(color: accentColor, size: 7),
+                const SizedBox(width: AppSpacing.sm),
+              ] else if (icon != null) ...<Widget>[
+                Icon(icon, size: 15, color: accentColor),
+                const SizedBox(width: AppSpacing.sm),
+              ],
+              Expanded(
+                child: Text(
+                  label,
+                  style: AppText.of(context).caption(),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: <Widget>[
+              Flexible(
+                child: Text(
+                  value,
+                  style: AppText.of(context).numeric(size: 22, color: accentColor),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (unit != null) ...<Widget>[
+                const SizedBox(width: 3),
+                Text(unit!, style: AppText.of(context).caption()),
+              ],
+            ],
+          ),
+          if (detail != null) ...<Widget>[
+            const SizedBox(height: 2),
+            Text(
+              detail!,
+              style: AppText.of(context).caption(),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}

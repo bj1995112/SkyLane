@@ -1,0 +1,280 @@
+/// Built-in routing profiles （预置分流方案）.
+///
+/// Default rule-sets come from SagerNet's sing-geosite / sing-geoip
+/// `rule-set` branches — native sing-box `.srs` binaries, GPL-3.0-or-later
+/// (same licence family as the sing-box core itself). Selection rationale
+/// and the full licence audit live in docs/rulesets.md.
+///
+/// Only categories verified to exist upstream are referenced: a missing
+/// `.srs` (HTTP 404) prevents the core from starting, so new categories
+/// must be checked against the upstream branch before being added here.
+library;
+
+import 'models.dart';
+
+/// URL template for SagerNet geosite rule-sets.
+String geositeUrl(String category) =>
+    'https://raw.githubusercontent.com/SagerNet/sing-geosite/'
+    'rule-set/geosite-$category.srs';
+
+/// URL template for SagerNet geoip rule-sets (country codes).
+String geoipUrl(String country) =>
+    'https://raw.githubusercontent.com/SagerNet/sing-geoip/'
+    'rule-set/geoip-$country.srs';
+
+RuleSetRef _geosite(String category) => RuleSetRef(
+      tag: 'geosite-$category',
+      url: geositeUrl(category),
+    );
+
+RuleSetRef _geoip(String country) => RuleSetRef(
+      tag: 'geoip-$country',
+      url: geoipUrl(country),
+    );
+
+/// The shared "Proxy" exit pool: every imported node, auto-selected.
+ExitPool proxyPool() => ExitPool(
+      id: 'pool-proxy',
+      name: 'Proxy',
+      includeAll: true,
+    );
+
+FlowPolicy _policy({
+  required String id,
+  required String name,
+  required FlowClass flowClass,
+  FlowAction action = const FlowAction.route(),
+  String? poolId = 'pool-proxy',
+  SelectorType selectorType = SelectorType.auto,
+}) {
+  return FlowPolicy(
+    id: id,
+    name: name,
+    flowClass: flowClass,
+    action: action,
+    poolId: action.type == FlowActionType.route ? poolId : null,
+    selectorType: selectorType,
+  );
+}
+
+/// Recommended profile: AI / streaming / social / dev via proxy, CN and
+/// private traffic direct, ads rejected, everything else via proxy.
+///
+/// Policy order matters (first match wins):
+///   ads → private → AI → streaming → social → dev → CN → (final: proxy)
+RoutingProfile recommendedProfile() {
+  final ruleSets = <RuleSetRef>[
+    _geosite('category-ads-all'),
+    _geosite('private'),
+    _geosite('openai'),
+    _geosite('youtube'),
+    _geosite('netflix'),
+    _geosite('spotify'),
+    _geosite('telegram'),
+    _geosite('twitter'),
+    _geosite('facebook'),
+    _geosite('instagram'),
+    _geosite('github'),
+    _geosite('cn'),
+    _geoip('cn'),
+  ];
+
+  final policies = <FlowPolicy>[
+    _policy(
+      id: 'policy-ads',
+      name: '广告拦截',
+      flowClass: FlowClass(
+        id: 'class-ads',
+        name: '广告与追踪',
+        ruleSetTags: const ['geosite-category-ads-all'],
+      ),
+      action: const FlowAction.reject(),
+    ),
+    _policy(
+      id: 'policy-private',
+      name: '局域网直连',
+      flowClass: FlowClass(
+        id: 'class-private',
+        name: '私有网络',
+        ruleSetTags: const ['geosite-private'],
+      ),
+      action: const FlowAction.direct(),
+    ),
+    _policy(
+      id: 'policy-ai',
+      name: 'AI 服务',
+      flowClass: FlowClass(
+        id: 'class-ai',
+        name: 'AI',
+        ruleSetTags: const ['geosite-openai'],
+        // Extra AI domains not covered by the openai category; kept as
+        // explicit suffixes instead of referencing unverified rule-sets.
+        domainSuffixes: const [
+          'claude.ai',
+          'anthropic.com',
+          'gemini.google.com',
+          'generativelanguage.googleapis.com',
+          'aistudio.google.com',
+          'copilot.microsoft.com',
+          'perplexity.ai',
+          'poe.com',
+          'huggingface.co',
+          'midjourney.com',
+        ],
+      ),
+    ),
+    _policy(
+      id: 'policy-streaming',
+      name: '流媒体',
+      flowClass: FlowClass(
+        id: 'class-streaming',
+        name: '流媒体',
+        ruleSetTags: const [
+          'geosite-youtube',
+          'geosite-netflix',
+          'geosite-spotify',
+        ],
+        domainSuffixes: const [
+          'disneyplus.com',
+          'hulu.com',
+          'max.com',
+          'hbomax.com',
+          'primevideo.com',
+          'twitch.tv',
+          'tiktok.com',
+        ],
+      ),
+    ),
+    _policy(
+      id: 'policy-social',
+      name: '社交',
+      flowClass: FlowClass(
+        id: 'class-social',
+        name: '社交',
+        ruleSetTags: const [
+          'geosite-telegram',
+          'geosite-twitter',
+          'geosite-facebook',
+          'geosite-instagram',
+        ],
+        domainSuffixes: const [
+          'discord.com',
+          'discord.gg',
+          'whatsapp.com',
+          'signal.org',
+          'reddit.com',
+          'x.com',
+        ],
+      ),
+    ),
+    _policy(
+      id: 'policy-dev',
+      name: '开发',
+      flowClass: FlowClass(
+        id: 'class-dev',
+        name: '开发工具',
+        ruleSetTags: const ['geosite-github'],
+        domainSuffixes: const [
+          'gitlab.com',
+          'docker.io',
+          'docker.com',
+          'npmjs.org',
+          'pypi.org',
+          'golang.org',
+          'rust-lang.org',
+          'crates.io',
+          'stackoverflow.com',
+        ],
+      ),
+    ),
+    _policy(
+      id: 'policy-cn',
+      name: '国内直连',
+      flowClass: FlowClass(
+        id: 'class-cn',
+        name: '中国大陆',
+        ruleSetTags: const ['geosite-cn', 'geoip-cn'],
+      ),
+      action: const FlowAction.direct(),
+    ),
+  ];
+
+  return RoutingProfile(
+    id: 'preset-recommended',
+    name: '推荐方案',
+    description: 'AI/流媒体/社交/开发走代理，国内与局域网直连，拦截广告，其余走代理。',
+    policies: policies,
+    pools: <ExitPool>[proxyPool()],
+    ruleSets: ruleSets,
+    finalPoolId: 'pool-proxy',
+  );
+}
+
+/// Global profile: everything via proxy except private traffic and ads.
+RoutingProfile globalProfile() {
+  return RoutingProfile(
+    id: 'preset-global',
+    name: '全局代理',
+    description: '除局域网与广告外全部走代理。',
+    policies: <FlowPolicy>[
+      _policy(
+        id: 'policy-ads',
+        name: '广告拦截',
+        flowClass: FlowClass(
+          id: 'class-ads',
+          name: '广告与追踪',
+          ruleSetTags: const ['geosite-category-ads-all'],
+        ),
+        action: const FlowAction.reject(),
+      ),
+      _policy(
+        id: 'policy-private',
+        name: '局域网直连',
+        flowClass: FlowClass(
+          id: 'class-private',
+          name: '私有网络',
+          ruleSetTags: const ['geosite-private'],
+        ),
+        action: const FlowAction.direct(),
+      ),
+    ],
+    pools: <ExitPool>[proxyPool()],
+    ruleSets: <RuleSetRef>[
+      _geosite('category-ads-all'),
+      _geosite('private'),
+    ],
+    finalPoolId: 'pool-proxy',
+  );
+}
+
+/// Direct profile: no proxying (ads still rejected). Useful for debugging
+/// and as a safe fallback when no nodes are imported yet.
+RoutingProfile directProfile() {
+  return RoutingProfile(
+    id: 'preset-direct',
+    name: '全部直连',
+    description: '全部直连，仅拦截广告。',
+    policies: <FlowPolicy>[
+      _policy(
+        id: 'policy-ads',
+        name: '广告拦截',
+        flowClass: FlowClass(
+          id: 'class-ads',
+          name: '广告与追踪',
+          ruleSetTags: const ['geosite-category-ads-all'],
+        ),
+        action: const FlowAction.reject(),
+      ),
+    ],
+    pools: <ExitPool>[proxyPool()],
+    ruleSets: <RuleSetRef>[_geosite('category-ads-all')],
+    finalDirect: true,
+  );
+}
+
+/// All built-in presets, recommended first.
+List<RoutingProfile> presetProfiles() => <RoutingProfile>[
+      recommendedProfile(),
+      globalProfile(),
+      directProfile(),
+    ];

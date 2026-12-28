@@ -1,0 +1,68 @@
+# ---- 签名与密钥（切勿入库）----
+*.keystore
+*.jks
+*.p12
+*.pfx
+key.properties
+**/key.properties
+*.key
+.env
+.env.*
+!.env.example
+secrets.*
+*secret*.json
+
+# ---- Flutter / Dart ----
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+build/
+coverage/
+doc/api/
+*.iml
+.idea/
+.packages
+pubspec.lock.orig
+
+# ---- Android / Gradle ----
+.gradle/
+android/.gradle/
+android/local.properties
+local.properties
+android/captures/
+android/.cxx/
+**/.cxx/
+android/app/.cxx/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+bin/
+gen/
+out/
+# 由 tool/fetch_libbox.sh 在构建时获取的内核 AAR，不随仓库分发
+android/app/libs/libbox*.aar
+
+# ---- IDE / 编辑器 ----
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
+.metadata
+
+# ---- 操作系统 ----
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# ---- 日志与临时文件 ----
+*.log
+*.tmp
+*.bak

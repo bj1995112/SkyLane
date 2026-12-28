@@ -1,0 +1,47 @@
+name: skylane
+description: SkyLane - a visual traffic-routing client powered by sing-box.
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ">=3.5.0 <4.0.0"
+  flutter: ">=3.24.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  # Used by the config/engine layer (route D) to parse Clash-style YAML.
+  yaml: ^3.1.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+
+  # Fonts: the design system references Inter (UI) and JetBrains Mono
+  # (numeric/mono text) by family name with system fallbacks, so the app
+  # builds and renders correctly without bundled font binaries.
+  # To bundle the real fonts later (both are OFL-licensed), download the
+  # TTFs from their upstream releases, place them under assets/fonts/, and
+  # uncomment the block below:
+  #
+  # fonts:
+  #   - family: Inter
+  #     fonts:
+  #       - asset: assets/fonts/Inter-Regular.ttf
+  #         weight: 400
+  #       - asset: assets/fonts/Inter-Medium.ttf
+  #         weight: 500
+  #       - asset: assets/fonts/Inter-SemiBold.ttf
+  #         weight: 600
+  #       - asset: assets/fonts/Inter-Bold.ttf
+  #         weight: 700
+  #   - family: JetBrains Mono
+  #     fonts:
+  #       - asset: assets/fonts/JetBrainsMono-Regular.ttf
+  #         weight: 400
+  #       - asset: assets/fonts/JetBrainsMono-Bold.ttf
+  #         weight: 700

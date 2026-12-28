@@ -1,0 +1,876 @@
+/// SkyLane core data models (route D: engine / rules).
+///
+/// Pure Dart, no platform dependencies. Everything here is JSON
+/// serialisable so profiles, subscriptions and nodes can be persisted as
+/// plain JSON files by the platform layer.
+///
+/// The routing model has four layers, mirroring the product concept:
+///   1. [FlowClass]  — what traffic looks like (match conditions)
+///   2. [FlowAction] — what to do with it (route / direct / block / ...)
+///   3. [FlowPolicy] — binds a class + action to an exit pool + selector
+///   4. [ExitPool]   — a set of nodes traffic can leave through
+library;
+
+// ---------------------------------------------------------------------------
+// JSON helpers (kept private; tolerant of missing / mistyped fields so old
+// persisted files never crash a newer build).
+// ---------------------------------------------------------------------------
+
+String _str(Object? v, [String fallback = '']) =>
+    v == null ? fallback : v.toString();
+
+String? _strOrNull(Object? v) {
+  if (v == null) return null;
+  final s = v.toString();
+  return s.isEmpty ? null : s;
+}
+
+int _int(Object? v, [int fallback = 0]) {
+  if (v is int) return v;
+  if (v is num) return v.toInt();
+  return int.tryParse(_str(v)) ?? fallback;
+}
+
+bool _bool(Object? v, [bool fallback = false]) {
+  if (v is bool) return v;
+  if (v is String) return v.toLowerCase() == 'true';
+  return fallback;
+}
+
+List<String> _strList(Object? v) {
+  if (v is List) {
+    return v.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+  }
+  if (v is String && v.isNotEmpty) return <String>[v];
+  return <String>[];
+}
+
+List<int> _intList(Object? v) {
+  if (v is List) return v.map((e) => _int(e)).toList();
+  if (v is num) return <int>[v.toInt()];
+  return <int>[];
+}
+
+Map<String, dynamic> _map(Object? v) {
+  if (v is Map) {
+    return v.map((k, value) => MapEntry(k.toString(), value));
+  }
+  return <String, dynamic>{};
+}
+
+// ---------------------------------------------------------------------------
+// Proxy nodes & subscriptions
+// ---------------------------------------------------------------------------
+
+/// Protocols SkyLane can import and compile to sing-box outbounds.
+enum ProxyProtocol {
+  shadowsocks,
+  vmess,
+  vless,
+  trojan,
+  hysteria2,
+  tuic,
+  wireguard,
+  socks,
+  http,
+  unknown;
+
+  /// sing-box outbound `type` value (also used as the JSON wire name).
+  String get wireName => name;
+
+  static ProxyProtocol fromWire(String? raw) {
+    switch ((raw ?? '').trim().toLowerCase()) {
+      case 'shadowsocks':
+      case 'ss':
+        return ProxyProtocol.shadowsocks;
+      case 'vmess':
+        return ProxyProtocol.vmess;
+      case 'vless':
+        return ProxyProtocol.vless;
+      case 'trojan':
+        return ProxyProtocol.trojan;
+      case 'hysteria2':
+      case 'hy2':
+      case 'hysteria':
+        return ProxyProtocol.hysteria2;
+      case 'tuic':
+        return ProxyProtocol.tuic;
+      case 'wireguard':
+      case 'wg':
+        return ProxyProtocol.wireguard;
+      case 'socks':
+      case 'socks5':
+      case 'socks4':
+        return ProxyProtocol.socks;
+      case 'http':
+      case 'https':
+        return ProxyProtocol.http;
+      default:
+        return ProxyProtocol.unknown;
+    }
+  }
+}
+
+/// One proxy endpoint.
+///
+/// Common credentials are typed fields ([password], [uuid], [method]);
+/// everything protocol-specific that does not deserve a column (TLS SNI,
+/// REALITY keys, transport options, obfs, plugin options, ...) lives in
+/// [options] with stable camelCase keys understood by the compiler and the
+/// parsers, e.g. `sni`, `insecure`, `flow`, `transportType`, `wsPath`,
+/// `wsHost`, `grpcServiceName`, `realityPublicKey`, `realityShortId`,
+/// `fingerprint`, `alpn`, `plugin`, `pluginOpts`, `obfsType`,
+/// `obfsPassword`, `upMbps`, `downMbps`, `congestionControl`,
+/// `udpRelayMode`, `alterId`, `security`, `privateKey`, `peerPublicKey`,
+/// `preSharedKey`, `localAddress`, `reserved`, `mtu`, `username`.
+class ProxyNode {
+  ProxyNode({
+    required this.id,
+    required this.name,
+    required this.protocol,
+    required this.server,
+    required this.port,
+    this.password,
+    this.uuid,
+    this.method,
+    this.region,
+    List<String>? tags,
+    this.subscriptionId,
+    Map<String, dynamic>? options,
+  })  : tags = tags ?? <String>[],
+        options = options ?? <String, dynamic>{};
+
+  final String id;
+  final String name;
+  final ProxyProtocol protocol;
+  final String server;
+  final int port;
+
+  /// shadowsocks / trojan / hysteria2 / tuic password.
+  final String? password;
+
+  /// vmess / vless / tuic user id.
+  final String? uuid;
+
+  /// shadowsocks cipher, e.g. `aes-256-gcm`, `2022-blake3-aes-128-gcm`.
+  final String? method;
+
+  /// ISO-ish region code guessed from the name (`HK`, `JP`, `US`, ...),
+  /// or set manually. Used by [ExitPool.regionFilter].
+  final String? region;
+
+  final List<String> tags;
+
+  /// Owning subscription, if imported from one.
+  final String? subscriptionId;
+
+  /// Protocol-specific extras; see class doc for the key vocabulary.
+  final Map<String, dynamic> options;
+
+  String? optionString(String key) => _strOrNull(options[key]);
+  bool optionBool(String key, [bool fallback = false]) =>
+      _bool(options[key], fallback);
+  int? optionInt(String key) =>
+      options[key] == null ? null : _int(options[key]);
+
+  ProxyNode copyWith({
+    String? name,
+    String? region,
+    List<String>? tags,
+    String? subscriptionId,
+    Map<String, dynamic>? options,
+  }) {
+    return ProxyNode(
+      id: id,
+      name: name ?? this.name,
+      protocol: protocol,
+      server: server,
+      port: port,
+      password: password,
+      uuid: uuid,
+      method: method,
+      region: region ?? this.region,
+      tags: tags ?? List<String>.of(this.tags),
+      subscriptionId: subscriptionId ?? this.subscriptionId,
+      options: options ?? Map<String, dynamic>.of(this.options),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'protocol': protocol.wireName,
+        'server': server,
+        'port': port,
+        if (password != null) 'password': password,
+        if (uuid != null) 'uuid': uuid,
+        if (method != null) 'method': method,
+        if (region != null) 'region': region,
+        'tags': tags,
+        if (subscriptionId != null) 'subscriptionId': subscriptionId,
+        'options': options,
+      };
+
+  factory ProxyNode.fromJson(Map<String, dynamic> json) => ProxyNode(
+        id: _str(json['id']),
+        name: _str(json['name'], _str(json['server'])),
+        protocol: ProxyProtocol.fromWire(_strOrNull(json['protocol'])),
+        server: _str(json['server']),
+        port: _int(json['port']),
+        password: _strOrNull(json['password']),
+        uuid: _strOrNull(json['uuid']),
+        method: _strOrNull(json['method']),
+        region: _strOrNull(json['region']),
+        tags: _strList(json['tags']),
+        subscriptionId: _strOrNull(json['subscriptionId']),
+        options: _map(json['options']),
+      );
+}
+
+/// How a subscription import treats routing info bundled with the nodes.
+///
+/// When a subscription carries policy groups / rules in addition to
+/// nodes, the UI asks the user to pick one of these (bottom sheet:
+/// 「导入节点（推荐）」 vs 「导入节点和策略」). The choice is remembered
+/// per subscription ([Subscription.lastImportMode]) and offered as the
+/// default on the next update, still changeable.
+enum ImportMode {
+  /// Import nodes only; keep SkyLane's preset routing profile.
+  nodesOnly,
+
+  /// Import nodes and map the subscription's policy groups / rules into
+  /// the four-layer routing model.
+  nodesAndPolicies;
+
+  static ImportMode fromWire(String? raw) {
+    for (final v in ImportMode.values) {
+      if (v.name == raw) return v;
+    }
+    return ImportMode.nodesOnly;
+  }
+}
+
+/// A remote subscription and the nodes last fetched from it.
+class Subscription {
+  Subscription({
+    required this.id,
+    required this.name,
+    required this.url,
+    this.updateIntervalHours = 24,
+    List<ProxyNode>? nodes,
+    this.lastUpdatedAt,
+    this.userAgent,
+    this.lastImportMode = ImportMode.nodesOnly,
+  }) : nodes = nodes ?? <ProxyNode>[];
+
+  final String id;
+  final String name;
+  final String url;
+
+  /// Auto-refresh period; 0 disables auto-refresh.
+  final int updateIntervalHours;
+
+  final List<ProxyNode> nodes;
+  final DateTime? lastUpdatedAt;
+
+  /// Some providers gate the Clash format behind a client User-Agent.
+  final String? userAgent;
+
+  /// Last import mode chosen for this subscription; default for updates.
+  final ImportMode lastImportMode;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'url': url,
+        'updateIntervalHours': updateIntervalHours,
+        'nodes': nodes.map((n) => n.toJson()).toList(),
+        if (lastUpdatedAt != null)
+          'lastUpdatedAt': lastUpdatedAt!.toIso8601String(),
+        if (userAgent != null) 'userAgent': userAgent,
+        'lastImportMode': lastImportMode.name,
+      };
+
+  factory Subscription.fromJson(Map<String, dynamic> json) => Subscription(
+        id: _str(json['id']),
+        name: _str(json['name']),
+        url: _str(json['url']),
+        updateIntervalHours: _int(json['updateIntervalHours'], 24),
+        nodes: (json['nodes'] is List)
+            ? (json['nodes'] as List)
+                .whereType<Map>()
+                .map((e) => ProxyNode.fromJson(_map(e)))
+                .toList()
+            : <ProxyNode>[],
+        lastUpdatedAt: DateTime.tryParse(_str(json['lastUpdatedAt'])),
+        userAgent: _strOrNull(json['userAgent']),
+        lastImportMode:
+            ImportMode.fromWire(_strOrNull(json['lastImportMode'])),
+      );
+}
+
+// ---------------------------------------------------------------------------
+// Four-layer routing model
+// ---------------------------------------------------------------------------
+
+/// Layer 1 — match conditions describing a class of traffic.
+///
+/// Every non-empty field contributes a sing-box route-rule matcher; fields
+/// combine with AND across field types, OR within one list (sing-box
+/// semantics). An all-empty class matches everything (catch-all).
+class FlowClass {
+  FlowClass({
+    required this.id,
+    required this.name,
+    List<String>? domains,
+    List<String>? domainSuffixes,
+    List<String>? domainKeywords,
+    List<String>? domainRegexes,
+    List<String>? ipCidrs,
+    List<int>? ports,
+    List<String>? portRanges,
+    List<String>? processNames,
+    List<String>? processPaths,
+    List<String>? packageNames,
+    List<String>? protocols,
+    List<String>? networks,
+    List<String>? ruleSetTags,
+    this.invert = false,
+  })  : domains = domains ?? <String>[],
+        domainSuffixes = domainSuffixes ?? <String>[],
+        domainKeywords = domainKeywords ?? <String>[],
+        domainRegexes = domainRegexes ?? <String>[],
+        ipCidrs = ipCidrs ?? <String>[],
+        ports = ports ?? <int>[],
+        portRanges = portRanges ?? <String>[],
+        processNames = processNames ?? <String>[],
+        processPaths = processPaths ?? <String>[],
+        packageNames = packageNames ?? <String>[],
+        protocols = protocols ?? <String>[],
+        networks = networks ?? <String>[],
+        ruleSetTags = ruleSetTags ?? <String>[];
+
+  final String id;
+  final String name;
+
+  /// Exact domains (`domain`).
+  final List<String> domains;
+
+  /// Domain suffixes (`domain_suffix`), e.g. `openai.com`.
+  final List<String> domainSuffixes;
+
+  /// Domain keywords (`domain_keyword`).
+  final List<String> domainKeywords;
+
+  /// Domain regexes (`domain_regex`).
+  final List<String> domainRegexes;
+
+  /// Destination CIDRs (`ip_cidr`), v4 and/or v6.
+  final List<String> ipCidrs;
+
+  /// Destination ports (`port`).
+  final List<int> ports;
+
+  /// Destination port ranges (`port_range`), sing-box syntax `1000:2000`.
+  final List<String> portRanges;
+
+  /// Process names (`process_name`); desktop / rooted Android only.
+  final List<String> processNames;
+
+  /// Process paths (`process_path`).
+  final List<String> processPaths;
+
+  /// Android package names (`package_name`) — per-app routing.
+  final List<String> packageNames;
+
+  /// Sniffed application protocols (`protocol`): dns, tls, http, quic,
+  /// stun, bittorrent, ...
+  final List<String> protocols;
+
+  /// Transport networks (`network`): `tcp`, `udp`.
+  final List<String> networks;
+
+  /// Tags of [RuleSetRef]s declared on the profile (`rule_set`).
+  final List<String> ruleSetTags;
+
+  /// Invert the whole match (`invert`).
+  final bool invert;
+
+  bool get isCatchAll =>
+      domains.isEmpty &&
+      domainSuffixes.isEmpty &&
+      domainKeywords.isEmpty &&
+      domainRegexes.isEmpty &&
+      ipCidrs.isEmpty &&
+      ports.isEmpty &&
+      portRanges.isEmpty &&
+      processNames.isEmpty &&
+      processPaths.isEmpty &&
+      packageNames.isEmpty &&
+      protocols.isEmpty &&
+      networks.isEmpty &&
+      ruleSetTags.isEmpty;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'domains': domains,
+        'domainSuffixes': domainSuffixes,
+        'domainKeywords': domainKeywords,
+        'domainRegexes': domainRegexes,
+        'ipCidrs': ipCidrs,
+        'ports': ports,
+        'portRanges': portRanges,
+        'processNames': processNames,
+        'processPaths': processPaths,
+        'packageNames': packageNames,
+        'protocols': protocols,
+        'networks': networks,
+        'ruleSetTags': ruleSetTags,
+        'invert': invert,
+      };
+
+  factory FlowClass.fromJson(Map<String, dynamic> json) => FlowClass(
+        id: _str(json['id']),
+        name: _str(json['name']),
+        domains: _strList(json['domains']),
+        domainSuffixes: _strList(json['domainSuffixes']),
+        domainKeywords: _strList(json['domainKeywords']),
+        domainRegexes: _strList(json['domainRegexes']),
+        ipCidrs: _strList(json['ipCidrs']),
+        ports: _intList(json['ports']),
+        portRanges: _strList(json['portRanges']),
+        processNames: _strList(json['processNames']),
+        processPaths: _strList(json['processPaths']),
+        packageNames: _strList(json['packageNames']),
+        protocols: _strList(json['protocols']),
+        networks: _strList(json['networks']),
+        ruleSetTags: _strList(json['ruleSetTags']),
+        invert: _bool(json['invert']),
+      );
+}
+
+/// Layer 2 — what happens to matched traffic.
+enum FlowActionType {
+  /// Send through the policy's exit pool.
+  route,
+
+  /// Send directly (`direct` outbound).
+  direct,
+
+  /// Send to the `block` outbound (legacy sing-box behaviour).
+  block,
+
+  /// Reject with a route-rule `reject` action (preferred on sing-box
+  /// >= 1.11; replies RST / ICMP unreachable, or drops).
+  reject,
+
+  /// Hand to the internal DNS module (`hijack-dns` action).
+  dns;
+
+  static FlowActionType fromWire(String? raw) {
+    for (final v in FlowActionType.values) {
+      if (v.name == raw) return v;
+    }
+    return FlowActionType.route;
+  }
+}
+
+class FlowAction {
+  const FlowAction(this.type, {this.rejectMethod});
+
+  const FlowAction.route() : this(FlowActionType.route);
+  const FlowAction.direct() : this(FlowActionType.direct);
+  const FlowAction.block() : this(FlowActionType.block);
+  const FlowAction.reject({String? method})
+      : this(FlowActionType.reject, rejectMethod: method);
+  const FlowAction.dns() : this(FlowActionType.dns);
+
+  final FlowActionType type;
+
+  /// sing-box reject method: `default` (RST / ICMP unreachable) or `drop`.
+  final String? rejectMethod;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'type': type.name,
+        if (rejectMethod != null) 'rejectMethod': rejectMethod,
+      };
+
+  factory FlowAction.fromJson(Map<String, dynamic> json) => FlowAction(
+        FlowActionType.fromWire(_strOrNull(json['type'])),
+        rejectMethod: _strOrNull(json['rejectMethod']),
+      );
+}
+
+/// Layer 4 — a set of nodes traffic can leave through.
+///
+/// Membership is [nodeIds] plus, optionally, every node whose
+/// [ProxyNode.region] is in [regionFilter], plus every node when
+/// [includeAll] is set. Filters union; the compiler de-duplicates.
+class ExitPool {
+  ExitPool({
+    required this.id,
+    required this.name,
+    List<String>? nodeIds,
+    List<String>? regionFilter,
+    this.includeAll = false,
+  })  : nodeIds = nodeIds ?? <String>[],
+        regionFilter = regionFilter ?? <String>[];
+
+  final String id;
+  final String name;
+  final List<String> nodeIds;
+
+  /// Region codes (`HK`, `JP`, ...) whose nodes join the pool.
+  final List<String> regionFilter;
+
+  /// Pool contains every known node (the usual "Proxy" pool).
+  final bool includeAll;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'nodeIds': nodeIds,
+        'regionFilter': regionFilter,
+        'includeAll': includeAll,
+      };
+
+  factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
+        id: _str(json['id']),
+        name: _str(json['name']),
+        nodeIds: _strList(json['nodeIds']),
+        regionFilter: _strList(json['regionFilter']),
+        includeAll: _bool(json['includeAll']),
+      );
+}
+
+/// How a pool picks its current node. sing-box natively offers `selector`
+/// (manual) and `urltest` (lowest latency); failover and load balancing
+/// are approximated with urltest by the compiler (see compiler.dart).
+enum SelectorType {
+  /// urltest: lowest measured latency wins.
+  auto,
+
+  /// selector: user-picked node ([FlowPolicy.selectedNodeId]).
+  manual,
+
+  /// urltest with a short interval and zero tolerance: stick to the first
+  /// healthy node, move only when it dies / slows drastically.
+  failover,
+
+  /// No native sing-box load balancer; compiled to urltest for now.
+  loadBalance;
+
+  static SelectorType fromWire(String? raw) {
+    for (final v in SelectorType.values) {
+      if (v.name == raw) return v;
+    }
+    return SelectorType.auto;
+  }
+}
+
+/// Layer 3 — binds a [FlowClass] + [FlowAction] to an [ExitPool] and a
+/// selector strategy. Policies are evaluated top-down; first match wins.
+class FlowPolicy {
+  FlowPolicy({
+    required this.id,
+    required this.name,
+    required this.flowClass,
+    this.action = const FlowAction.route(),
+    this.poolId,
+    this.selectorType = SelectorType.auto,
+    this.selectedNodeId,
+    this.enabled = true,
+  });
+
+  final String id;
+  final String name;
+  final FlowClass flowClass;
+  final FlowAction action;
+
+  /// Target [ExitPool.id]; required when [action] is
+  /// [FlowActionType.route], ignored otherwise.
+  final String? poolId;
+
+  final SelectorType selectorType;
+
+  /// Manually chosen node for [SelectorType.manual] (selector `default`).
+  final String? selectedNodeId;
+
+  final bool enabled;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'flowClass': flowClass.toJson(),
+        'action': action.toJson(),
+        if (poolId != null) 'poolId': poolId,
+        'selectorType': selectorType.name,
+        if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
+        'enabled': enabled,
+      };
+
+  factory FlowPolicy.fromJson(Map<String, dynamic> json) => FlowPolicy(
+        id: _str(json['id']),
+        name: _str(json['name']),
+        flowClass: FlowClass.fromJson(_map(json['flowClass'])),
+        action: FlowAction.fromJson(_map(json['action'])),
+        poolId: _strOrNull(json['poolId']),
+        selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
+        selectedNodeId: _strOrNull(json['selectedNodeId']),
+        enabled: _bool(json['enabled'], true),
+      );
+}
+
+// ---------------------------------------------------------------------------
+// Rule sets, DNS, profiles
+// ---------------------------------------------------------------------------
+
+/// A sing-box rule-set reference (`route.rule_set[]`).
+///
+/// Remote sets are `.srs` binaries fetched from [url]; local sets read
+/// [path] on device. [format] is `binary` (.srs) or `source` (JSON).
+class RuleSetRef {
+  const RuleSetRef({
+    required this.tag,
+    this.url,
+    this.path,
+    this.format = 'binary',
+    this.updateIntervalHours = 24,
+    this.downloadDetour,
+    this.version,
+    this.updatedAt,
+  });
+
+  /// Tag referenced from [FlowClass.ruleSetTags].
+  final String tag;
+
+  /// Remote `.srs` URL (mutually exclusive with [path]).
+  final String? url;
+
+  /// Local file path (mutually exclusive with [url]).
+  final String? path;
+
+  final String format;
+
+  /// Remote refresh period; 0 = sing-box default.
+  final int updateIntervalHours;
+
+  /// Outbound tag used to download the set. Defaults to `direct` in the
+  /// compiler so first launch cannot deadlock on an uncached set; the UI
+  /// may point it at a pool once nodes are known to work.
+  final String? downloadDetour;
+
+  /// Version stamp of the locally cached copy (e.g. upstream commit /
+  /// release date / content hash), set by the ruleset updater.
+  final String? version;
+
+  /// When the local copy was last refreshed.
+  final DateTime? updatedAt;
+
+  bool get isRemote => url != null && url!.isNotEmpty;
+
+  RuleSetRef copyWith({
+    String? url,
+    String? path,
+    String? version,
+    DateTime? updatedAt,
+  }) {
+    return RuleSetRef(
+      tag: tag,
+      url: url ?? this.url,
+      path: path ?? this.path,
+      format: format,
+      updateIntervalHours: updateIntervalHours,
+      downloadDetour: downloadDetour,
+      version: version ?? this.version,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'tag': tag,
+        if (url != null) 'url': url,
+        if (path != null) 'path': path,
+        'format': format,
+        'updateIntervalHours': updateIntervalHours,
+        if (downloadDetour != null) 'downloadDetour': downloadDetour,
+        if (version != null) 'version': version,
+        if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
+      };
+
+  factory RuleSetRef.fromJson(Map<String, dynamic> json) => RuleSetRef(
+        tag: _str(json['tag']),
+        url: _strOrNull(json['url']),
+        path: _strOrNull(json['path']),
+        format: _str(json['format'], 'binary'),
+        updateIntervalHours: _int(json['updateIntervalHours'], 24),
+        downloadDetour: _strOrNull(json['downloadDetour']),
+        version: _strOrNull(json['version']),
+        updatedAt: DateTime.tryParse(_str(json['updatedAt'])),
+      );
+}
+
+/// DNS behaviour compiled into the sing-box `dns` section.
+///
+/// Servers use the typed format of sing-box >= 1.12
+/// (`{type: https, server: ..., path: ...}`); the legacy `address` URI
+/// form was removed upstream, so we do not emit it.
+class DnsSettings {
+  const DnsSettings({
+    this.remoteServer = 'dns.google',
+    this.remotePath = '/dns-query',
+    this.directServer = '223.5.5.5',
+    this.directPath = '/dns-query',
+    this.strategy = 'prefer_ipv4',
+    this.fakeIpEnabled = true,
+    this.fakeIpInet4Range = '198.18.0.0/15',
+    this.fakeIpInet6Range = 'fc00::/18',
+  });
+
+  /// DoH host reached through the proxy pool (foreign names).
+  final String remoteServer;
+  final String remotePath;
+
+  /// DoH host reached directly (CN / private names).
+  final String directServer;
+  final String directPath;
+
+  /// prefer_ipv4 / prefer_ipv6 / ipv4_only / ipv6_only.
+  final String strategy;
+
+  final bool fakeIpEnabled;
+  final String fakeIpInet4Range;
+  final String fakeIpInet6Range;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'remoteServer': remoteServer,
+        'remotePath': remotePath,
+        'directServer': directServer,
+        'directPath': directPath,
+        'strategy': strategy,
+        'fakeIpEnabled': fakeIpEnabled,
+        'fakeIpInet4Range': fakeIpInet4Range,
+        'fakeIpInet6Range': fakeIpInet6Range,
+      };
+
+  factory DnsSettings.fromJson(Map<String, dynamic> json) => DnsSettings(
+        remoteServer: _str(json['remoteServer'], 'dns.google'),
+        remotePath: _str(json['remotePath'], '/dns-query'),
+        directServer: _str(json['directServer'], '223.5.5.5'),
+        directPath: _str(json['directPath'], '/dns-query'),
+        strategy: _str(json['strategy'], 'prefer_ipv4'),
+        fakeIpEnabled: _bool(json['fakeIpEnabled'], true),
+        fakeIpInet4Range: _str(json['fakeIpInet4Range'], '198.18.0.0/15'),
+        fakeIpInet6Range: _str(json['fakeIpInet6Range'], 'fc00::/18'),
+      );
+}
+
+/// A complete routing profile （分流方案）: ordered policies, exit pools,
+/// rule-set references and DNS settings, plus inbound/API switches.
+class RoutingProfile {
+  RoutingProfile({
+    required this.id,
+    required this.name,
+    this.description = '',
+    List<FlowPolicy>? policies,
+    List<ExitPool>? pools,
+    List<RuleSetRef>? ruleSets,
+    this.dns = const DnsSettings(),
+    this.finalPoolId,
+    this.finalDirect = false,
+    this.tunEnabled = true,
+    this.mixedPort = 7890,
+    this.clashApiEnabled = true,
+    this.clashApiPort = 9090,
+    this.logLevel = 'info',
+  })  : policies = policies ?? <FlowPolicy>[],
+        pools = pools ?? <ExitPool>[],
+        ruleSets = ruleSets ?? <RuleSetRef>[];
+
+  final String id;
+  final String name;
+  final String description;
+
+  /// Evaluated top-down, first match wins.
+  final List<FlowPolicy> policies;
+
+  final List<ExitPool> pools;
+  final List<RuleSetRef> ruleSets;
+  final DnsSettings dns;
+
+  /// Pool for traffic no policy matched (`route.final`).
+  final String? finalPoolId;
+
+  /// When true, unmatched traffic goes direct regardless of [finalPoolId].
+  final bool finalDirect;
+
+  final bool tunEnabled;
+
+  /// Local mixed (HTTP + SOCKS) inbound port; 0 disables it.
+  final int mixedPort;
+
+  /// Expose the Clash-compatible API for traffic stats / selector control.
+  final bool clashApiEnabled;
+  final int clashApiPort;
+
+  final String logLevel;
+
+  ExitPool? poolById(String? id) {
+    if (id == null) return null;
+    for (final p in pools) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'description': description,
+        'policies': policies.map((p) => p.toJson()).toList(),
+        'pools': pools.map((p) => p.toJson()).toList(),
+        'ruleSets': ruleSets.map((r) => r.toJson()).toList(),
+        'dns': dns.toJson(),
+        if (finalPoolId != null) 'finalPoolId': finalPoolId,
+        'finalDirect': finalDirect,
+        'tunEnabled': tunEnabled,
+        'mixedPort': mixedPort,
+        'clashApiEnabled': clashApiEnabled,
+        'clashApiPort': clashApiPort,
+        'logLevel': logLevel,
+      };
+
+  factory RoutingProfile.fromJson(Map<String, dynamic> json) =>
+      RoutingProfile(
+        id: _str(json['id']),
+        name: _str(json['name']),
+        description: _str(json['description']),
+        policies: (json['policies'] is List)
+            ? (json['policies'] as List)
+                .whereType<Map>()
+                .map((e) => FlowPolicy.fromJson(_map(e)))
+                .toList()
+            : <FlowPolicy>[],
+        pools: (json['pools'] is List)
+            ? (json['pools'] as List)
+                .whereType<Map>()
+                .map((e) => ExitPool.fromJson(_map(e)))
+                .toList()
+            : <ExitPool>[],
+        ruleSets: (json['ruleSets'] is List)
+            ? (json['ruleSets'] as List)
+                .whereType<Map>()
+                .map((e) => RuleSetRef.fromJson(_map(e)))
+                .toList()
+            : <RuleSetRef>[],
+        dns: DnsSettings.fromJson(_map(json['dns'])),
+        finalPoolId: _strOrNull(json['finalPoolId']),
+        finalDirect: _bool(json['finalDirect']),
+        tunEnabled: _bool(json['tunEnabled'], true),
+        mixedPort: _int(json['mixedPort'], 7890),
+        clashApiEnabled: _bool(json['clashApiEnabled'], true),
+        clashApiPort: _int(json['clashApiPort'], 9090),
+        logLevel: _str(json['logLevel'], 'info'),
+      );
+}

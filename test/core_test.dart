@@ -1,0 +1,474 @@
+/// Core engine tests (route D): models, parsers, compiler, presets.
+///
+/// Run with `flutter test`. No platform channels involved.
+library;
+
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/core/compiler.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/core/parsers.dart';
+import 'package:skylane/core/presets.dart';
+
+String b64(String input) => base64.encode(utf8.encode(input));
+
+ProxyNode sampleNode(String id, String name, {String? region}) {
+  return ProxyNode(
+    id: id,
+    name: name,
+    protocol: ProxyProtocol.vless,
+    server: 'example.com',
+    port: 443,
+    uuid: 'bf000d23-0752-40b4-affe-68f7707a9661',
+    region: region,
+    options: <String, dynamic>{
+      'tls': true,
+      'sni': 'example.com',
+      'flow': 'xtls-rprx-vision',
+      'realityPublicKey': 'test-public-key',
+      'realityShortId': 'abcd',
+      'fingerprint': 'chrome',
+    },
+  );
+}
+
+void main() {
+  group('share link parsers', () {
+    test('ss SIP002 base64 userinfo', () {
+      final link =
+          'ss://${b64('aes-256-gcm:secret')}@hk.example.com:8388#HK%20Node';
+      final node = parseShareLink(link);
+      expect(node.protocol, ProxyProtocol.shadowsocks);
+      expect(node.method, 'aes-256-gcm');
+      expect(node.password, 'secret');
+      expect(node.server, 'hk.example.com');
+      expect(node.port, 8388);
+      expect(node.name, 'HK Node');
+      expect(node.region, 'HK');
+    });
+
+    test('ss plain userinfo with plugin', () {
+      final node = parseShareLink(
+        'ss://chacha20-ietf-poly1305:p%40ss@1.2.3.4:443'
+        '?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com'
+        '#plain',
+      );
+      expect(node.method, 'chacha20-ietf-poly1305');
+      expect(node.password, 'p@ss');
+      expect(node.options['plugin'], 'obfs-local');
+      expect(node.options['pluginOpts'], contains('obfs=http'));
+    });
+
+    test('ss legacy whole-link base64', () {
+      final node = parseShareLink(
+        'ss://${b64('aes-128-gcm:pw@10.0.0.1:1080')}#legacy',
+      );
+      expect(node.server, '10.0.0.1');
+      expect(node.port, 1080);
+      expect(node.password, 'pw');
+    });
+
+    test('vmess base64 JSON with ws+tls', () {
+      final payload = jsonEncode(<String, dynamic>{
+        'v': '2',
+        'ps': 'JP vmess',
+        'add': 'jp.example.com',
+        'port': '443',
+        'id': 'bf000d23-0752-40b4-affe-68f7707a9661',
+        'aid': '0',
+        'scy': 'auto',
+        'net': 'ws',
+        'type': 'none',
+        'host': 'cdn.example.com',
+        'path': '/ws',
+        'tls': 'tls',
+        'sni': 'jp.example.com',
+      });
+      final node = parseShareLink('vmess://${b64(payload)}');
+      expect(node.protocol, ProxyProtocol.vmess);
+      expect(node.name, 'JP vmess');
+      expect(node.region, 'JP');
+      expect(node.options['transportType'], 'ws');
+      expect(node.options['wsPath'], '/ws');
+      expect(node.options['wsHost'], 'cdn.example.com');
+      expect(node.options['tls'], isTrue);
+    });
+
+    test('vless reality', () {
+      final node = parseShareLink(
+        'vless://bf000d23-0752-40b4-affe-68f7707a9661@us.example.com:443'
+        '?security=reality&pbk=PUBKEY&sid=ab12&fp=chrome'
+        '&sni=www.microsoft.com&flow=xtls-rprx-vision&type=tcp#US%201',
+      );
+      expect(node.protocol, ProxyProtocol.vless);
+      expect(node.uuid, 'bf000d23-0752-40b4-affe-68f7707a9661');
+      expect(node.options['realityPublicKey'], 'PUBKEY');
+      expect(node.options['realityShortId'], 'ab12');
+      expect(node.options['flow'], 'xtls-rprx-vision');
+      expect(node.region, 'US');
+    });
+
+    test('trojan with ws', () {
+      final node = parseShareLink(
+        'trojan://pw123@sg.example.com:443?sni=sg.example.com'
+        '&type=ws&host=cdn.example.com&path=%2Ftrojan#SG',
+      );
+      expect(node.protocol, ProxyProtocol.trojan);
+      expect(node.password, 'pw123');
+      expect(node.options['tls'], isTrue);
+      expect(node.options['transportType'], 'ws');
+    });
+
+    test('hysteria2 with obfs and port hopping', () {
+      final node = parseShareLink(
+        'hysteria2://pw@hy.example.com:20000-30000'
+        '?sni=hy.example.com&insecure=1&obfs=salamander'
+        '&obfs-password=obfspw&up=50&down=100#HY2',
+      );
+      expect(node.protocol, ProxyProtocol.hysteria2);
+      expect(node.port, 20000);
+      expect(node.options['serverPorts'], <String>['20000:30000']);
+      expect(node.options['obfsType'], 'salamander');
+      expect(node.options['insecure'], isTrue);
+      expect(node.options['upMbps'], 50);
+    });
+
+    test('tuic', () {
+      final node = parseShareLink(
+        'tuic://bf000d23-0752-40b4-affe-68f7707a9661:pw@tu.example.com:443'
+        '?sni=tu.example.com&congestion_control=bbr#TUIC',
+      );
+      expect(node.protocol, ProxyProtocol.tuic);
+      expect(node.password, 'pw');
+      expect(node.options['congestionControl'], 'bbr');
+    });
+
+    test('bad lines are skipped, good lines survive', () {
+      final result = parseShareLinks(
+        'not-a-link\n'
+        'ss://${b64('aes-256-gcm:pw')}@a.example.com:8388#ok\n'
+        'unknown://whatever\n',
+      );
+      expect(result.nodes, hasLength(1));
+      expect(result.errors, hasLength(2));
+    });
+
+    test('whole-body base64 subscription is auto-detected', () {
+      final body = b64(
+        'trojan://pw@a.example.com:443#A\n'
+        'trojan://pw@b.example.com:443#B\n',
+      );
+      final result = parseSubscription(body);
+      expect(result.format, 'base64-links');
+      expect(result.nodes, hasLength(2));
+    });
+
+    test('base64 tolerance: urlsafe alphabet and missing padding', () {
+      final encoded = base64Url
+          .encode(utf8.encode('aes-256-gcm:pw?>'))
+          .replaceAll('=', '');
+      final node =
+          parseShareLink('ss://$encoded@a.example.com:8388#x');
+      expect(node.password, 'pw?>');
+    });
+  });
+
+  group('clash yaml parser', () {
+    const yaml = '''
+mixed-port: 7890
+proxies:
+  - name: HK SS
+    type: ss
+    server: hk.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: JP VLESS
+    type: vless
+    server: jp.example.com
+    port: 443
+    uuid: bf000d23-0752-40b4-affe-68f7707a9661
+    tls: true
+    servername: jp.example.com
+    flow: xtls-rprx-vision
+    client-fingerprint: chrome
+    reality-opts:
+      public-key: PUBKEY
+      short-id: ab12
+  - name: US VMess WS
+    type: vmess
+    server: us.example.com
+    port: 443
+    uuid: bf000d23-0752-40b4-affe-68f7707a9661
+    alterId: 0
+    cipher: auto
+    tls: true
+    network: ws
+    ws-opts:
+      path: /ws
+      headers:
+        Host: cdn.example.com
+  - name: broken
+    type: nosuchprotocol
+    server: x.example.com
+    port: 1
+rules:
+  - MATCH,DIRECT
+''';
+
+    test('proxies convert, unknown type skipped', () {
+      final result = parseSubscription(yaml);
+      expect(result.format, 'clash-yaml');
+      expect(result.nodes, hasLength(3));
+      expect(result.errors, hasLength(1));
+
+      final ss = result.nodes[0];
+      expect(ss.protocol, ProxyProtocol.shadowsocks);
+      expect(ss.method, 'aes-256-gcm');
+      expect(ss.region, 'HK');
+
+      final vless = result.nodes[1];
+      expect(vless.options['realityPublicKey'], 'PUBKEY');
+      expect(vless.options['fingerprint'], 'chrome');
+
+      final vmess = result.nodes[2];
+      expect(vmess.options['transportType'], 'ws');
+      expect(vmess.options['wsHost'], 'cdn.example.com');
+    });
+  });
+
+  group('sing-box json parser', () {
+    test('outbounds convert, structural entries skipped', () {
+      final config = jsonEncode(<String, dynamic>{
+        'outbounds': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'type': 'selector',
+            'tag': 'Proxy',
+            'outbounds': <String>['node-a'],
+          },
+          <String, dynamic>{
+            'type': 'hysteria2',
+            'tag': 'node-a',
+            'server': 'hy.example.com',
+            'server_port': 443,
+            'password': 'pw',
+            'obfs': <String, dynamic>{
+              'type': 'salamander',
+              'password': 'obfs',
+            },
+            'tls': <String, dynamic>{
+              'enabled': true,
+              'server_name': 'hy.example.com',
+            },
+          },
+          <String, dynamic>{'type': 'direct', 'tag': 'direct'},
+        ],
+      });
+      final result = parseSubscription(config);
+      expect(result.format, 'singbox-json');
+      expect(result.nodes, hasLength(1));
+      expect(result.nodes.single.protocol, ProxyProtocol.hysteria2);
+      expect(result.nodes.single.options['obfsType'], 'salamander');
+      expect(result.nodes.single.options['sni'], 'hy.example.com');
+    });
+  });
+
+  group('model JSON round-trip', () {
+    test('profile survives toJson/fromJson', () {
+      final original = recommendedProfile();
+      final restored = RoutingProfile.fromJson(
+        jsonDecode(jsonEncode(original.toJson())) as Map<String, dynamic>,
+      );
+      expect(restored.id, original.id);
+      expect(restored.policies, hasLength(original.policies.length));
+      expect(restored.ruleSets, hasLength(original.ruleSets.length));
+      expect(restored.policies.first.action.type, FlowActionType.reject);
+      expect(restored.dns.fakeIpEnabled, isTrue);
+      expect(restored.finalPoolId, 'pool-proxy');
+    });
+
+    test('node and subscription survive round-trip', () {
+      final sub = Subscription(
+        id: 'sub-1',
+        name: 'Airport',
+        url: 'https://example.com/sub',
+        nodes: <ProxyNode>[sampleNode('n1', 'HK 01', region: 'HK')],
+      );
+      final restored = Subscription.fromJson(
+        jsonDecode(jsonEncode(sub.toJson())) as Map<String, dynamic>,
+      );
+      expect(restored.nodes.single.region, 'HK');
+      expect(restored.nodes.single.options['realityPublicKey'],
+          'test-public-key');
+    });
+  });
+
+  group('compiler', () {
+    final nodes = <ProxyNode>[
+      sampleNode('n1', 'HK 01', region: 'HK'),
+      sampleNode('n2', 'JP 01', region: 'JP'),
+    ];
+
+    test('recommended profile structure', () {
+      final config = compileConfig(recommendedProfile(), nodes);
+
+      // Top-level sections.
+      expect(config.keys,
+          containsAll(<String>['log', 'dns', 'inbounds', 'outbounds', 'route', 'experimental']));
+
+      // Inbounds: tun + mixed 7890.
+      final inbounds = config['inbounds'] as List<dynamic>;
+      final types = inbounds.map((e) => (e as Map)['type']).toList();
+      expect(types, containsAll(<String>['tun', 'mixed']));
+      final mixed = inbounds.firstWhere(
+        (e) => (e as Map)['type'] == 'mixed',
+      ) as Map;
+      expect(mixed['listen_port'], 7890);
+
+      // Outbounds: pool urltest + nodes + direct/block/dns-out.
+      final outbounds = (config['outbounds'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      final byTag = <String, Map<String, dynamic>>{
+        for (final o in outbounds) o['tag'] as String: o,
+      };
+      expect(byTag['Proxy']?['type'], 'urltest');
+      expect(byTag['Proxy']?['outbounds'],
+          containsAll(<String>['HK 01', 'JP 01']));
+      expect(byTag['direct']?['type'], 'direct');
+      expect(byTag['block']?['type'], 'block');
+      expect(byTag['dns-out']?['type'], 'dns');
+
+      // VLESS node fields incl. REALITY.
+      final vless = byTag['HK 01']!;
+      expect(vless['type'], 'vless');
+      expect(vless['uuid'], isNotEmpty);
+      expect(vless['flow'], 'xtls-rprx-vision');
+      final tls = vless['tls'] as Map<String, dynamic>;
+      expect((tls['reality'] as Map)['public_key'], 'test-public-key');
+      expect((tls['utls'] as Map)['fingerprint'], 'chrome');
+
+      // Route: sniff, hijack-dns, private-direct, then policies in
+      // order (ads reject before CN direct), final = Proxy pool.
+      final route = config['route'] as Map<String, dynamic>;
+      expect(route['final'], 'Proxy');
+      final rules =
+          (route['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
+      expect(rules[0]['action'], 'sniff');
+      expect(rules[1]['action'], 'hijack-dns');
+      expect(rules[2]['ip_is_private'], isTrue);
+
+      int indexOfRuleSet(String tag) => rules.indexWhere(
+            (r) =>
+                r['rule_set'] is List &&
+                (r['rule_set'] as List).contains(tag),
+          );
+      final adsIndex = indexOfRuleSet('geosite-category-ads-all');
+      final aiIndex = indexOfRuleSet('geosite-openai');
+      final cnIndex = indexOfRuleSet('geosite-cn');
+      expect(adsIndex, greaterThan(2));
+      expect(rules[adsIndex]['action'], 'reject');
+      expect(aiIndex, greaterThan(adsIndex));
+      expect(rules[aiIndex]['outbound'], 'Proxy');
+      expect(cnIndex, greaterThan(aiIndex));
+      expect(rules[cnIndex]['outbound'], 'direct');
+
+      // Rule-set definitions are remote .srs with update interval.
+      final ruleSets =
+          (route['rule_set'] as List<dynamic>).cast<Map<String, dynamic>>();
+      expect(ruleSets, isNotEmpty);
+      for (final rs in ruleSets) {
+        expect(rs['type'], 'remote');
+        expect(rs['format'], 'binary');
+        expect(rs['url'], endsWith('.srs'));
+        expect(rs['update_interval'], '24h');
+      }
+
+      // DNS: typed servers + fakeip + ads reject rule.
+      final dns = config['dns'] as Map<String, dynamic>;
+      final servers =
+          (dns['servers'] as List<dynamic>).cast<Map<String, dynamic>>();
+      expect(servers.map((s) => s['type']),
+          containsAll(<String>['https', 'fakeip']));
+      expect(dns['final'], 'dns-remote');
+
+      // Clash API exposed.
+      final experimental = config['experimental'] as Map<String, dynamic>;
+      expect(
+        (experimental['clash_api'] as Map)['external_controller'],
+        '127.0.0.1:9090',
+      );
+    });
+
+    test('manual selector uses selected node as default', () {
+      final profile = RoutingProfile(
+        id: 'p',
+        name: 'manual',
+        pools: <ExitPool>[proxyPool()],
+        policies: <FlowPolicy>[
+          FlowPolicy(
+            id: 'pol',
+            name: 'all',
+            flowClass: FlowClass(id: 'c', name: 'all'),
+            poolId: 'pool-proxy',
+            selectorType: SelectorType.manual,
+            selectedNodeId: 'n2',
+          ),
+        ],
+        finalPoolId: 'pool-proxy',
+      );
+      final config = compileConfig(profile, nodes);
+      final outbounds = (config['outbounds'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      final pool = outbounds.firstWhere((o) => o['tag'] == 'Proxy');
+      expect(pool['type'], 'selector');
+      expect(pool['default'], 'JP 01');
+    });
+
+    test('empty pool falls back to direct, config still valid', () {
+      final config = compileConfig(recommendedProfile(), const []);
+      final outbounds = (config['outbounds'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      final pool = outbounds.firstWhere((o) => o['tag'] == 'Proxy');
+      expect(pool['outbounds'], <String>['direct']);
+      expect((config['route'] as Map)['final'], 'Proxy');
+    });
+
+    test('region-filtered pool only contains matching nodes', () {
+      final profile = RoutingProfile(
+        id: 'p',
+        name: 'region',
+        pools: <ExitPool>[
+          ExitPool(id: 'pool-hk', name: 'HK Pool', regionFilter: ['HK']),
+        ],
+        finalPoolId: 'pool-hk',
+      );
+      final config = compileConfig(profile, nodes);
+      final outbounds = (config['outbounds'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      final pool = outbounds.firstWhere((o) => o['tag'] == 'HK Pool');
+      expect(pool['outbounds'], <String>['HK 01']);
+    });
+
+    test('all preset profiles compile', () {
+      for (final preset in presetProfiles()) {
+        final config = compileConfig(preset, nodes);
+        expect(config['route'], isA<Map<String, dynamic>>());
+        // Every referenced rule-set tag must be declared.
+        final route = config['route'] as Map<String, dynamic>;
+        final declared = (route['rule_set'] as List<dynamic>)
+            .map((e) => (e as Map)['tag'])
+            .toSet();
+        for (final rule in route['rules'] as List<dynamic>) {
+          final refs = (rule as Map)['rule_set'];
+          if (refs is List) {
+            for (final ref in refs) {
+              expect(declared, contains(ref),
+                  reason: '${preset.name} references undeclared $ref');
+            }
+          }
+        }
+      }
+    });
+  });
+}
