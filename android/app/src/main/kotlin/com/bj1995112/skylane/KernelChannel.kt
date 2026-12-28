@@ -1,7 +1,15 @@
 package com.bj1995112.skylane
 
+import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
+import android.os.BatteryManager
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -28,6 +36,67 @@ object KernelState {
     @Volatile var downlinkBps: Long = 0L
     @Volatile var connectionsIn: Int = 0
     @Volatile var connectionsOut: Int = 0
+    // Process CPU share of all cores in percent (0..100), sampled
+    // by CpuSampler; -1 until two samples exist to diff.
+    @Volatile var cpuPercent: Double = -1.0
+}
+
+/**
+ * Real process CPU usage from /proc/self/stat jiffies
+ * (utime + stime; libbox runs in this process, so this includes
+ * the kernel). Each [sample] diffs against the previous call and
+ * returns the share of total CPU capacity (all cores) over that
+ * interval, or -1 when no interval exists yet / /proc is
+ * unreadable. Callers: the 1 s CommandStatus handler while the
+ * kernel runs, and getTrafficStats polls from the system drawer.
+ */
+object CpuSampler {
+    private var lastJiffies: Long = -1L
+    private var lastNanos: Long = 0L
+
+    private val clockTicksPerSecond: Long by lazy {
+        try {
+            android.system.Os.sysconf(android.system.OsConstants._SC_CLK_TCK)
+                .takeIf { it > 0 } ?: 100L
+        } catch (_: Throwable) {
+            100L
+        }
+    }
+
+    private fun processJiffies(): Long? = try {
+        val stat = java.io.File("/proc/self/stat").readText()
+        // comm (field 2) may contain spaces/parens; fields after the
+        // last ')' start at state (field 3), so utime (14) and
+        // stime (15) are indices 11 and 12 of the remainder.
+        val fields = stat.substring(stat.lastIndexOf(')') + 2).split(' ')
+        fields[11].toLong() + fields[12].toLong()
+    } catch (_: Throwable) {
+        null
+    }
+
+    @Synchronized
+    fun sample(): Double {
+        val jiffies = processJiffies() ?: return KernelState.cpuPercent
+        val now = android.os.SystemClock.elapsedRealtimeNanos()
+        val prevJiffies = lastJiffies
+        val prevNanos = lastNanos
+        if (prevJiffies < 0 || now <= prevNanos) {
+            lastJiffies = jiffies
+            lastNanos = now
+            return KernelState.cpuPercent
+        }
+        val elapsedSec = (now - prevNanos) / 1_000_000_000.0
+        // Too-short intervals quantize to 0/100 noise; keep the
+        // baseline so the next call diffs over a longer window.
+        if (elapsedSec < 0.2) return KernelState.cpuPercent
+        lastJiffies = jiffies
+        lastNanos = now
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        val percent = (jiffies - prevJiffies).coerceAtLeast(0L) * 100.0 /
+            (elapsedSec * clockTicksPerSecond * cores)
+        KernelState.cpuPercent = percent.coerceIn(0.0, 100.0)
+        return KernelState.cpuPercent
+    }
 }
 
 /** Kotlin → Dart 事件推送（state / traffic / log）。 */
@@ -72,6 +141,21 @@ object KernelEvents {
     fun emitTraffic(stats: Map<String, Any?>) {
         emit(stats + ("type" to "traffic"))
     }
+
+    /** Outbound groups with per-node urltest delays (CommandGroup). */
+    fun emitGroups(groups: List<Map<String, Any?>>) {
+        emit(mapOf("type" to "groups", "groups" to groups))
+    }
+}
+
+/**
+ * Actions the VPN service (kernel build) registers for the channel
+ * to invoke; null in no-kernel builds / while stopped, in which
+ * case the channel reports false instead of pretending.
+ */
+object KernelActions {
+    /** Trigger a urltest sweep of one group tag; true if accepted. */
+    @Volatile var urlTestGroup: ((String) -> Boolean)? = null
 }
 
 /**
@@ -159,6 +243,13 @@ object KernelChannel {
                                     SkyLaneVpnService.EXTRA_PROFILE_NAME,
                                     call.argument<String>("profileName"),
                                 )
+                            // 开机自连：保存最后配置，BootReceiver /
+                            // Always-on VPN 可无 Dart 侧重启同一隧道。
+                            BootState.saveRunningConfig(
+                                activity,
+                                config,
+                                call.argument<String>("profileName"),
+                            )
                             KernelState.state = "starting"
                             KernelEvents.emitState("starting", "正在启动内核…")
                             // startForegroundService 为 API 26+，minSdk 24 需守卫。
@@ -177,6 +268,8 @@ object KernelChannel {
                         }
                     }
                     "stop" -> {
+                        // 显式停止后开机不再自动恢复。
+                        BootState.markStopped(activity)
                         if (KernelState.state != "stopped") {
                             val intent = Intent(activity, SkyLaneVpnService::class.java)
                                 .setAction(SkyLaneVpnService.ACTION_STOP)
@@ -196,6 +289,30 @@ object KernelChannel {
                     "getTrafficStats" -> result.success(trafficStats())
                     "listInstalledApps" -> listInstalledApps(activity, result)
                     "pickTextFile" -> pickTextFile(activity, result)
+                    "getDeviceState" -> result.success(deviceState(activity))
+                    "requestLocationPermission" ->
+                        requestLocationPermission(activity, result)
+                    "urlTestGroup" -> {
+                        val tag = call.argument<String>("groupTag")
+                        val handler = KernelActions.urlTestGroup
+                        result.success(
+                            tag != null && handler != null &&
+                                try {
+                                    handler(tag)
+                                } catch (e: Exception) {
+                                    false
+                                },
+                        )
+                    }
+                    "syncPlatformSettings" -> {
+                        BootState.syncSettings(
+                            activity,
+                            call.argument<Boolean>("autoConnectOnBoot") ?: false,
+                            call.argument<Boolean>("killSwitchEnabled") ?: true,
+                        )
+                        result.success(null)
+                    }
+                    "installApk" -> installApk(activity, call, result)
                     else -> result.notImplemented()
                 }
             }
@@ -210,6 +327,55 @@ object KernelChannel {
                     KernelEvents.attach(null)
                 }
             })
+    }
+
+    /**
+     * 把下载好的更新 APK 交给系统安装器（FileProvider content://）。
+     * 未授予「安装未知应用」时打开系统设置页并回 "permission"，
+     * Dart 侧提示用户授权后重试；成功拉起安装器回 "installing"。
+     */
+    private fun installApk(
+        activity: Activity,
+        call: io.flutter.plugin.common.MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        val path = call.argument<String>("path")
+        if (path.isNullOrBlank()) {
+            result.error("invalid_path", "path is empty", null)
+            return
+        }
+        val file = java.io.File(path)
+        if (!file.exists()) {
+            result.error("apk_not_found", "APK 文件不存在：$path", null)
+            return
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                !activity.packageManager.canRequestPackageInstalls()
+            ) {
+                val settingsIntent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:" + activity.packageName),
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                activity.startActivity(settingsIntent)
+                result.success("permission")
+                return
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                activity,
+                activity.packageName + ".fileprovider",
+                file,
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(installIntent)
+            result.success("installing")
+        } catch (e: Exception) {
+            result.error("install_failed", e.message, null)
+        }
     }
 
     private fun coreVersion(): String = KernelBackend.coreVersion()
@@ -274,6 +440,9 @@ object KernelChannel {
         "downlinkBps" to KernelState.downlinkBps,
         "connectionsIn" to KernelState.connectionsIn,
         "connectionsOut" to KernelState.connectionsOut,
+        // Sampled on poll so the system drawer shows live CPU even
+        // while the kernel (and its 1 s status stream) is stopped.
+        "cpuPercent" to CpuSampler.sample(),
     )
 
     // ---- SAF 本地文件选择 ----
@@ -360,5 +529,98 @@ object KernelChannel {
         } catch (_: Exception) {
         }
         return uri.lastPathSegment ?: "本地文件"
+    }
+
+    // ---- 自动化信号：Wi-Fi SSID / 充电状态 ----
+
+    /**
+     * 当前设备信号，供 Dart 侧自动化引擎匹配规则。
+     * SSID 在 Android 10+ 需要精确定位权限才可见，否则系统返回
+     * "<unknown ssid>"，这里统一回 null，UI 明确提示授权。
+     * 充电状态读粘性电池广播，无需权限。
+     */
+    private fun deviceState(activity: Activity): Map<String, Any?> {
+        var wifiConnected = false
+        var ssid: String? = null
+        try {
+            val cm = activity.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as ConnectivityManager
+            val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            wifiConnected =
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            if (wifiConnected) {
+                val wifi = activity.applicationContext
+                    .getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                val raw = wifi.connectionInfo?.ssid?.trim('"')
+                if (!raw.isNullOrEmpty() && raw != "<unknown ssid>") {
+                    ssid = raw
+                }
+            }
+        } catch (_: Exception) {
+            // 信号读不到就回未知，时间类规则不受影响。
+        }
+        var charging = false
+        var batteryLevel: Int? = null
+        try {
+            val battery = activity.registerReceiver(
+                null,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+            )
+            val status = battery?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            val level = battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            if (level >= 0 && scale > 0) batteryLevel = level * 100 / scale
+        } catch (_: Exception) {
+        }
+        return mapOf(
+            "ssid" to ssid,
+            "wifiConnected" to wifiConnected,
+            "charging" to charging,
+            "batteryLevel" to batteryLevel,
+        )
+    }
+
+    private val pendingLocationResults = mutableListOf<MethodChannel.Result>()
+    const val LOCATION_REQUEST_CODE = 1004
+
+    /**
+     * 请求精确定位权限（仅用于读取当前 Wi-Fi 名称匹配自动化规则，
+     * 不采集位置）。已授权直接回 true；否则挂起等
+     * onRequestPermissionsResult。
+     */
+    private fun requestLocationPermission(
+        activity: Activity,
+        result: MethodChannel.Result,
+    ) {
+        val granted = activity.checkSelfPermission(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            result.success(true)
+            return
+        }
+        pendingLocationResults.add(result)
+        try {
+            activity.requestPermissions(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION),
+                LOCATION_REQUEST_CODE,
+            )
+        } catch (e: Exception) {
+            pendingLocationResults.remove(result)
+            result.error("location_permission_failed", e.message, null)
+        }
+    }
+
+    /** MainActivity.onRequestPermissionsResult 转发到这里。 */
+    fun onLocationPermissionResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode != LOCATION_REQUEST_CODE) return
+        val granted = grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        val pending = pendingLocationResults.toList()
+        pendingLocationResults.clear()
+        pending.forEach { it.success(granted) }
     }
 }

@@ -4,6 +4,10 @@ publish_to: "none"
 version: 0.1.0+1
 
 environment:
+  # Note: mobile_scanner 7.5.x itself requires Dart ^3.7 /
+  # Flutter >=3.29, enforced by pub at resolve time. The floors
+  # here stay lower so the package language version (and thus
+  # `dart format` style) does not churn the whole tree.
   sdk: ">=3.5.0 <4.0.0"
   flutter: ">=3.27.0"
 
@@ -18,6 +22,11 @@ dependencies:
   path_provider: ^2.1.5
   # SHA-256 for bundled rule-set manifest verification.
   crypto: ^3.0.6
+  # Camera QR scanning for subscription / share-link import
+  # (CameraX + ML Kit on Android; needs CAMERA in the manifest).
+  mobile_scanner: ^7.5.1
+  # QR rendering for node / subscription share sheets.
+  qr_flutter: ^4.1.0
 
 dev_dependencies:
   flutter_test:

@@ -10,6 +10,7 @@ import 'package:skylane/app/app_shell.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/models.dart';
+import 'package:skylane/core/presets.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/ui/pages/strategy_page.dart';
@@ -52,6 +53,16 @@ AppController _seededApp() {
     formatLabel: 'Clash',
     containsStrategy: true,
   );
+  final RoutingProfile templateProfile = recommendedProfile();
+  app.state.subscriptionTemplates.add(SubscriptionTemplate(
+    id: 'sub-template-sub1',
+    subscriptionId: 'sub1',
+    name: '示例机场',
+    profile: RoutingProfile.fromJson(templateProfile.toJson()
+      ..['id'] = 'sub-template-sub1'
+      ..['name'] = '示例机场'),
+    updatedAt: DateTime(2026, 12, 28, 9, 30),
+  ));
   app.state.nodeLatencies.addAll(<String, NodeLatency>{
     'hk1': NodeLatency(latencyMs: 38, checkedAt: DateTime(2026, 12, 28)),
     'jp1': NodeLatency(latencyMs: 72, checkedAt: DateTime(2026, 12, 28)),
@@ -172,6 +183,9 @@ void main() {
     await start(tester, ThemeMode.light);
     await _tapText(tester, '策略');
     await _shot(tester, 'strategy_overview');
+    await tester.drag(find.byType(ListView).first, const Offset(0, -620));
+    await tester.pump(const Duration(milliseconds: 500));
+    await _shot(tester, 'strategy_templates');
     for (final (String label, String name) in <(String, String)>[
       ('出口池', 'strategy_pools'),
       ('规则集', 'strategy_rulesets'),

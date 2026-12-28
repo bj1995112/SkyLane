@@ -35,30 +35,34 @@ CI 中 libbox 构建失败则整包失败，不静默出无内核包。
 - Go（版本以目标 tag 的 `go.mod` 为准，不要用 GOTOOLCHAIN 自动下载覆盖）
 - OpenJDK 17（`JAVA_HOME` 指向它）
 - Android SDK + NDK r28（`28.0.13004108` 为上游 ffi 配置所指版本）
-- SagerNet gomobile/gobind（`make lib_install` 按 Makefile 锁定版本安装，
-  不要用 `golang.org/x/mobile` 原版替代）
-- build tags 由 `cmd/internal/build_libbox/main.go` 的 `sharedTags` 决定，
+- sing-ffi（`go tool sing-ffi`，版本由 go.mod tool 指令锁定；
+  1.15 起替代 gomobile）
+- build tags 由 `experimental/libbox/ffi.json` 决定，
   不要手写/硬编码 tags，升级版本时以该文件为准。
 
 参考命令（CI 中执行，见 `tool/fetch_libbox.sh` 草案）：
 
 ```bash
-git clone --depth 1 --branch v1.14.11 https://github.com/SagerNet/sing-box.git
+git clone --depth 1 --branch v1.15.0-beta.6 https://github.com/SagerNet/sing-box.git
 cd sing-box
-make lib_install
-make lib_android
-cp libbox.aar "$SKYLANE/android/app/libs/"
-sha256sum libbox.aar   # 记录到构建日志/Release 说明
+go tool sing-ffi build experimental/libbox/ffi.json \
+  --set VERSION=1.15.0-beta.6 --set OUT="$PWD/build/ffi" \
+  --platform android-main --target arm64
+cp build/ffi/libbox.aar "$SKYLANE/android/app/libs/"
+sha256sum build/ffi/libbox.aar   # 记录到构建日志/Release 说明
 ```
 
 ### 版本
 
-- 当前稳定线最新：**v1.14.11**（2026-12-23 发布）。
-- 预发布线：v1.15.0-beta.6（2026-12-24），不用于正式包。
-- SkyLane 引擎编译器目标为 sing-box ≥1.12 格式、已按 1.14 调整
-  （见 `lib/core/compiler.dart` 注释），锁定 **v1.14.11** 与之匹配。
+- 当前稳定线最新：v1.14.11（2026-12-23 发布）。
+- SkyLane 锁定预发布线 **v1.15.0-beta.6**（2026-12-24）：
+  libbox API 大改（sing-ffi 绑定、切片代迭代器、顶层函数、
+  LocalDNSTransport suspend 化、ConnectionEvents 不透明化），
+  Kotlin 服务层已按官方客户端用法适配；config 格式兼容
+  （WireGuard `allowed_ips` 弃用、1.17 移除，现仍可用）。
+  正式发版前评估回退稳定线或等 1.15 正式版。
 - 内核版本集中配置：CI 变量/脚本常量 `SING_BOX_VERSION` 一处，
-  设置页显示值由通道 `getCoreVersion` 运行时读取 `Libbox.version()`，
+  设置页显示值由通道 `getCoreVersion` 运行时读取顶层函数 `version()`，
   不在 Dart 侧写死（`app_config.dart` 的 `coreVersionLabel` 仅作占位）。
 
 ### 校验方式
@@ -69,7 +73,7 @@ sha256sum libbox.aar   # 记录到构建日志/Release 说明
 2. 产出后计算 `libbox.aar` 的 SHA-256，写入 CI Step Summary 与
    Release 说明；同版本重建应可复现比对（gomobile 构建含时间戳时
    哈希可能不同，此时以 commit + 工具链版本为可信锚点）。
-3. 运行时用 `Libbox.version()` 回读版本，设置页展示并与锁定值核对。
+3. 运行时用 `version()` 回读版本，设置页展示并与锁定值核对。
 4. 若将来改用任何预下载二进制，必须先有官方公布的 SHA-256 再接入。
 
 ### 许可证
@@ -80,9 +84,8 @@ sing-box / libbox 为 **GPL-3.0-or-later**。SkyLane 以 GPL-3.0 发布、
 
 ### 来源
 
-- sing-box 官方仓库与 Release：https://github.com/SagerNet/sing-box/releases/tag/v1.14.11
-- 上游 Makefile 的 `lib_install` / `lib_android` 目标（raw 镜像）：
-  https://raw.githubusercontent.com/juewuy/sing-box/building/Makefile
+- sing-box 官方仓库与 Release：https://github.com/SagerNet/sing-box/releases/tag/v1.15.0-beta.6
+- 上游 Makefile 的 `lib_android` 目标与 `experimental/libbox/ffi.json`
 - libbox 平台接口结构（第三方整理，接入时以 AAR 内 classes.jar 为准）：
   https://singbox-internals.hidandelion.com/advanced/platform.html
 - 同类开源客户端 CI 自构建 libbox 的实测记录：
@@ -124,6 +127,11 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 | `getStatus` | — | `Map` | `{state, sinceEpochMs, coreVersion, profileName}`，state ∈ `stopped/starting/running/stopping/error` |
 | `getCoreVersion` | — | `String` | `Libbox.version()`；AAR 缺失时返回 `"unavailable"` |
 | `getTrafficStats` | — | `Map` | `{uplinkBytes, downlinkBytes, uplinkBps, downlinkBps}`，累计值 + 近 1s 速率；无数据返回全 0 |
+| `getDeviceState` | — | `Map` | 自动化信号 `{ssid?, wifiConnected, charging, batteryLevel?}`；SSID 在 Android 10+ 无精确定位权限时为 null |
+| `requestLocationPermission` | — | `bool` | 请求精确定位权限（仅为读 Wi-Fi SSID 匹配自动化规则）；挂起等待 `onRequestPermissionsResult` |
+| `urlTestGroup` | `groupTag: String` | `bool` | 触发某出站组（池 tag）的 urltest 扫描；结果经 `groups` 事件上报。内核未运行返回 false |
+| `syncPlatformSettings` | `autoConnectOnBoot: bool`, `killSwitchEnabled: bool` | — | 把开机自连等设置同步到平台 prefs（BootState），BootReceiver 无 Dart 侧也可读 |
+| `installApk` | `path: String` | `String` | FileProvider 把下载的更新 APK 交系统安装器；未授「安装未知应用」时打开系统设置并回 `permission`，成功回 `installing` |
 
 ### 事件（Kotlin → Dart，EventChannel 推送 Map）
 
@@ -132,6 +140,8 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 | `state` | `state`, `message?` | 状态机变化（含 error 原因） |
 | `traffic` | 同 `getTrafficStats` | 运行中约 1s 一次 |
 | `log` | `level`, `message`, `epochMs` | libbox `writeLog` 转发，Dart 侧环形缓冲 |
+| `connections` | `events[]` | 连接增量事件（命中分析） |
+| `groups` | `groups[]`（`tag/type/selected/items[]`，item 含 `urlTestDelayMs/urlTestTimeSec`） | CommandGroup 订阅：经代理 urltest 延迟上报，Dart 按 tag 映射回节点并持久化 |
 
 约定：
 
@@ -140,6 +150,21 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 - 错误统一以 `PlatformException(code, message)` 返回，
   code ∈ `vpn_permission_denied / core_unavailable / invalid_config / internal`。
 - Dart 侧封装见 `lib/platform/kernel_channel.dart`。
+- **设置真消费**：全局设置经 `CompileOptions` 编译进 config
+  （TUN stack/MTU、kill switch=`strict_route`、局域网 mixed
+  `0.0.0.0`+users、分应用 `include/exclude_package`、TLS 全局
+  默认、防泄漏开关），运行中改设置自动热重载。分应用在 openTun
+  映射 `addAllowed/DisallowedApplication`（Android 禁止混用
+  两表，include 模式下自身包名靠不在允许表内排除）。
+- **开机自连**：`start` 把最后配置存 BootState（filesDir +
+  prefs `wasConnected`），显式 `stop` 清除；BootReceiver 在
+  BOOT_COMPLETED 时若开关开启且关机前连接中，直接拉起服务；
+  Always-on VPN 以 null intent 拉起服务时同样恢复保存配置。
+  VPN 授权失效/系统拒绝前台服务时发通知请手动连接。
+- **Wi-Fi SSID 条件**：`wifi_ssid` 路由规则由内核调
+  `readWIFIState()`（API 31+ 优先 transportInfo）；读真实 SSID
+  需精确定位或附近 Wi-Fi 权限，设置页「分应用与 Wi-Fi」可授权
+  并显示当前 SSID。
 
 ## 4. 合并进 CI 前的风险点
 
@@ -167,7 +192,7 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
    断网/切网重连、`onRevoke`、前台通知、每应用代理、DNS 泄漏
    检查——模拟器只能验一部分，必须真机过一遍再发正式包。
 
-## Config 兼容性验证（sing-box 1.14）
+## Config 兼容性验证（sing-box 1.15）
 
 编译器输出以随包内核版本为准：dns/block outbound 已于 sing-box 1.13
 移除，拦截用 route rule `action: reject`，DNS 劫持用 `hijack-dns`，
@@ -182,5 +207,5 @@ sing-box check -c /tmp/config.json   # 版本须与随包内核一致
 
 `tool/gen_check_config.dart` 生成覆盖全部协议、WireGuard endpoint、
 预置策略（含 block→reject）与远程规则集引用的代表性 config；
-`sing-box check` 不下载规则集。2026-12-28 已用 v1.14.11 官方
-linux-amd64 二进制验证通过（含三预置、空节点、FakeIP 开/关变体）。
+`sing-box check` 不下载规则集。2026-12-28 已用 v1.15.0-beta.6 官方
+linux-amd64 二进制验证通过（代表性 config check + run 启动）。

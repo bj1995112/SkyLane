@@ -7,6 +7,7 @@ import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../core/models.dart';
 import '../../core/ruleset_sources.dart';
+import '../../data/app_store.dart' show SubscriptionTemplate;
 import '../../data/node_view.dart';
 import '../../platform/installed_apps.dart';
 import '../mock_data.dart';
@@ -82,7 +83,7 @@ class _StrategyPageState extends State<StrategyPage> {
   String _classDetail(FlowClass c) {
     final List<String> parts = <String>[
       if (c.ruleSetTags.isNotEmpty) '规则集 ${c.ruleSetTags.length} 个',
-      if (c.domainSuffixes.isNotEmpty) '域名后缀 ${c.domainSuffixes.length} 条',
+      if (c.domainSuffixes.isNotEmpty) '后缀 ${c.domainSuffixes.length} 条',
       if (c.domains.isNotEmpty) '域名 ${c.domains.length} 条',
       if (c.domainKeywords.isNotEmpty) '关键词 ${c.domainKeywords.length} 条',
       if (c.domainRegexes.isNotEmpty) '域名正则 ${c.domainRegexes.length} 条',
@@ -173,8 +174,11 @@ class _StrategyPageState extends State<StrategyPage> {
       final String size = ref.sizeBytes == null
           ? ''
           : ' · ${(ref.sizeBytes! / 1024).toStringAsFixed(ref.sizeBytes! >= 102400 ? 0 : 1)} KB';
+      final String host = Uri.tryParse(ref.url ?? '')?.host ?? '';
       final String source = ref.lastSource == null
-          ? (ref.url == null ? '' : ' · ${Uri.tryParse(ref.url!)?.host ?? ''}')
+          ? (host.isEmpty
+              ? ''
+              : ' · ${host == 'raw.githubusercontent.com' ? 'GitHub raw' : host}')
           : ' · 经 ${ref.lastSource}';
       final bool unsupported =
           _engine.unsupportedRuleSetTags.contains(ref.logicalTag);
@@ -188,7 +192,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 : '远程 · .srs'),
         _profile.ruleSets.where((r) => r.logicalTag == ref.logicalTag).length,
         (ref.updatedAt == null
-                ? '未下载（远程引用）'
+                ? '尚未下载'
                 : '更新于 ${ref.updatedAt!.month}/${ref.updatedAt!.day} '
                     '${ref.updatedAt!.hour.toString().padLeft(2, '0')}:'
                     '${ref.updatedAt!.minute.toString().padLeft(2, '0')}') +
@@ -270,12 +274,11 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: _showTemplates,
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 14, vertical: 8),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(AppRadius.pill),
-                      border: Border.all(
-                          color: context.palette.primarySolid),
+                      border: Border.all(color: context.palette.primarySolid),
                     ),
                     child: Text(
                       '模板',
@@ -343,7 +346,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           const SizedBox(width: 8),
           Text(
-            '健康 $percent%',
+            '配置健康 $percent%',
             style: AppText.of(context)
                 .bodySmall(
                   context.palette.textSecondary,
@@ -408,7 +411,7 @@ class _StrategyPageState extends State<StrategyPage> {
       '出口池' => ('候选出口集合，选择器决定池内如何挑节点', '新建', () => _editPool(null)),
       '自定义规则' => ('优先级最高的手动规则', '添加', _addCustomRule),
       '路由链' => ('编译后的真实匹配顺序，自上而下首中即停', null, null),
-      '命中分析' => ('每条策略的命中次数与流量', null, null),
+      '命中分析' => ('每个出口的命中次数与流量', null, null),
       '匹配模拟' => ('输入域名，看看它会走哪条策略', null, null),
       _ => ('', null, null),
     };
@@ -599,12 +602,14 @@ class _StrategyPageState extends State<StrategyPage> {
   Widget _howItWorksCard() {
     const List<(String, String, IconData, Color)> steps =
         <(String, String, IconData, Color)>[
-      ('1 · 流分类', '按域名、IP、应用或规则集把连接归类', Icons.hub_outlined,
-          Color(0xFF4F46E5)),
-      ('2 · 流行为', '决定代理、直连、拦截或故障转移', Icons.alt_route,
-          Color(0xFF0891B2)),
-      ('3 · 出口池', '代理流量从候选节点里挑一个出口', Icons.group_work_outlined,
-          Color(0xFF3E9B4F)),
+      ('1 · 流分类', '按域名、IP、应用或规则集把连接归类', Icons.hub_outlined, Color(0xFF4F46E5)),
+      ('2 · 流行为', '决定代理、直连、拦截或故障转移', Icons.alt_route, Color(0xFF0891B2)),
+      (
+        '3 · 出口池',
+        '代理流量从候选节点里挑一个出口',
+        Icons.group_work_outlined,
+        Color(0xFF3E9B4F)
+      ),
     ];
     return _plainCard(
       child: Column(
@@ -625,8 +630,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           style: AppText.of(context)
                               .body()
                               .copyWith(fontWeight: FontWeight.w600)),
-                      Text(steps[i].$2,
-                          style: AppText.of(context).caption()),
+                      Text(steps[i].$2, style: AppText.of(context).caption()),
                     ],
                   ),
                 ),
@@ -697,7 +701,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           const SizedBox(width: 7),
           Text(
-            '$label ${(share(n) * 100).round()}%',
+            '$label $n 条 · ${(share(n) * 100).round()}%',
             style: AppText.of(context).bodySmall(
               context.palette.textSecondary,
             ),
@@ -711,9 +715,9 @@ class _StrategyPageState extends State<StrategyPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           _cardHeader(
-            '流量去向',
+            '策略去向分布',
             trailing: Text(
-              '覆盖率  $coverage%',
+              '已启用  $coverage%',
               style: AppText.of(context).bodySmall(
                 context.palette.textSecondary,
               ),
@@ -760,7 +764,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           const SizedBox(height: 14),
           Wrap(
-            spacing: 22,
+            spacing: 16,
             runSpacing: 6,
             children: <Widget>[
               legend(proxyColor, '代理', proxy),
@@ -790,7 +794,7 @@ class _StrategyPageState extends State<StrategyPage> {
       _Tile('路由链', '${_chain.length}', '策略匹配顺序', Icons.account_tree_outlined,
           AppColors.accent, '路由链'),
       _Tile('命中分析', '${_profile.policies.where((p) => p.enabled).length}',
-          '逐策略命中统计', Icons.bar_chart_outlined, AppColors.accent, '命中分析'),
+          '逐出口命中统计', Icons.bar_chart_outlined, AppColors.accent, '命中分析'),
       _Tile('自定义规则', '${_profile.customRules.length}', '最高优先级手动规则',
           Icons.tune_outlined, AppColors.accent, '自定义规则'),
     ];
@@ -979,6 +983,27 @@ class _StrategyPageState extends State<StrategyPage> {
             ],
           ),
           const SizedBox(height: 18),
+          if (_engine.subscriptionTemplates.isNotEmpty) ...<Widget>[
+            Text(
+              '订阅模板',
+              style: AppText.of(context)
+                  .bodySmall(context.palette.textSecondary)
+                  .copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 10),
+            for (final SubscriptionTemplate template
+                in _engine.subscriptionTemplates) ...<Widget>[
+              _subscriptionTemplateRow(template),
+              const SizedBox(height: AppSpacing.cardGap),
+            ],
+            Text(
+              '内置模板',
+              style: AppText.of(context)
+                  .bodySmall(context.palette.textSecondary)
+                  .copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 10),
+          ],
           for (int i = 0; i < _engine.presets.length; i++) ...<Widget>[
             _presetRow(_engine.presets[i]),
             if (i != _engine.presets.length - 1)
@@ -1000,7 +1025,31 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  Widget _presetRow(RoutingProfile preset) {
+  Widget _subscriptionTemplateRow(SubscriptionTemplate template) {
+    final bool deleted = _engine.templateSourceDeleted(template);
+    final DateTime? at = template.updatedAt;
+    String two(int v) => v.toString().padLeft(2, '0');
+    final String when = at == null
+        ? ''
+        : ' · 更新于 ${at.month}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}';
+    return _presetRow(
+      template.profile,
+      subtitleOverride: '${deleted ? '来源订阅已删除' : '来源订阅'} · '
+          '${template.profile.policies.length} 策略$when',
+      onApply: () => _engine.applySubscriptionTemplate(template),
+      onDelete: () {
+        _engine.deleteSubscriptionTemplate(template.id);
+        showSkySnackBar(context, '已删除订阅模板「${template.name}」');
+      },
+    );
+  }
+
+  Widget _presetRow(
+    RoutingProfile preset, {
+    String? subtitleOverride,
+    VoidCallback? onApply,
+    VoidCallback? onDelete,
+  }) {
     final bool selected = preset.id == _engine.activePresetId;
     final Color primary = context.palette.primarySolid;
     final int setCount =
@@ -1044,8 +1093,9 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           const SizedBox(height: 5),
           Text(
-            '$setCount 规则集 / ${preset.policies.length} 策略 · '
-            '${preset.description.isEmpty ? '流分类分流' : preset.description}',
+            subtitleOverride ??
+                '$setCount 规则集 / ${preset.policies.length} 策略 · '
+                    '${preset.description.isEmpty ? '流分类分流' : preset.description}',
             style: AppText.of(context).bodySmall(
               context.palette.textSecondary,
             ),
@@ -1067,7 +1117,11 @@ class _StrategyPageState extends State<StrategyPage> {
                       showSkySnackBar(context, '模板「${preset.name}」已在使用中');
                       return;
                     }
-                    _engine.selectPreset(preset.id);
+                    if (onApply != null) {
+                      onApply();
+                    } else {
+                      _engine.selectPreset(preset.id);
+                    }
                     showSkySnackBar(
                       context,
                       '已应用模板「${preset.name}」'
@@ -1119,6 +1173,28 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ),
               ),
+              if (onDelete != null) ...<Widget>[
+                const SizedBox(width: 10),
+                Material(
+                  color: context.palette.surface,
+                  borderRadius: BorderRadius.circular(13),
+                  child: InkWell(
+                    onTap: onDelete,
+                    borderRadius: BorderRadius.circular(13),
+                    child: Container(
+                      height: 40,
+                      width: 44,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(13),
+                        border: Border.all(color: context.palette.border),
+                      ),
+                      child: const Icon(Icons.delete_outline,
+                          size: 18, color: Color(0xFFD64545)),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ],
@@ -1315,8 +1391,8 @@ class _StrategyPageState extends State<StrategyPage> {
   Widget _poolsCard() {
     final List<_Pool> pools = _pools;
     if (pools.isEmpty) {
-      return _emptyState(Icons.group_work_outlined, '暂无出口池',
-          '新建一个出口池，圈定候选节点与挑选方式。',
+      return _emptyState(
+          Icons.group_work_outlined, '暂无出口池', '新建一个出口池，圈定候选节点与挑选方式。',
           actionLabel: '新建出口池', onAction: () => _editPool(null));
     }
     return _plainCard(
@@ -1401,9 +1477,7 @@ class _StrategyPageState extends State<StrategyPage> {
                       style: AppText.of(context).caption(),
                     ),
                     Text(
-                      refCount == 0
-                          ? '未被流策略引用 · 健康 待测速'
-                          : '被 $refCount 条流策略引用 · 健康 待测速',
+                      refCount == 0 ? '未被引用 · 健康待测速' : '引用 $refCount 条 · 健康待测速',
                       style: AppText.of(context).caption(),
                     ),
                   ],
@@ -1761,8 +1835,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${ruleSet.type} · 已勾选 ${ruleSet.enabledCount}/'
-                    '${ruleSet.count} 来源 · ${ruleSet.refCount} 引用',
+                    '${ruleSet.type} · 来源 ${ruleSet.enabledCount}/${ruleSet.count}'
+                    ' · 引用 ${ruleSet.refCount}',
                     style: AppText.of(context).caption(),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -1864,8 +1938,7 @@ class _StrategyPageState extends State<StrategyPage> {
         ),
         const SizedBox(height: AppSpacing.cardGap),
         if (_profile.policies.isEmpty)
-          _emptyState(Icons.hub_outlined, '暂无流分类',
-              '新建一个分类，把连接按域名、IP 或应用归组。',
+          _emptyState(Icons.hub_outlined, '暂无流分类', '新建一个分类，把连接按域名、IP 或应用归组。',
               actionLabel: '新建流分类', onAction: () => _editClass(null))
         else if (_profile.policies
             .where((FlowPolicy p) =>
@@ -2050,7 +2123,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 child: Text(
                   '从上往下依次匹配，首个命中的策略决定去向。'
                   '按住行尾拖拽柄调序并立即生效；兜底固定在最后。'
-                  '点一行编辑详情。',
+                  '点一行编辑详情；搜索时不可拖拽，清空后恢复。',
                   style: AppText.of(context).bodySmall(
                     context.palette.textSecondary,
                   ),
@@ -2065,50 +2138,52 @@ class _StrategyPageState extends State<StrategyPage> {
           onChanged: (String v) => setState(() => _policyQuery = v),
           decoration: skyOutlineInputDecoration(
             context,
-            hint: '搜索流策略（搜索时点行编辑，清空后可拖拽调序）',
+            hint: '搜索流策略',
             icon: Icons.search,
           ),
         ),
         const SizedBox(height: AppSpacing.cardGap),
         if (policies.isEmpty)
-          _emptyState(Icons.alt_route, '暂无流策略',
-              '新建一条策略，把流分类绑定到处置方式与出口池。',
+          _emptyState(Icons.alt_route, '暂无流策略', '新建一条策略，把流分类绑定到处置方式与出口池。',
               actionLabel: '新建流策略', onAction: () => _editPolicy(null))
+        else if (_policyQuery.trim().isNotEmpty &&
+            !policies.any((FlowPolicy p) =>
+                p.name.contains(_policyQuery.trim()) ||
+                p.flowClass.name.contains(_policyQuery.trim())))
+          _emptyState(Icons.search_off, '没有匹配的流策略', '换个关键词试试。')
         else if (_policyQuery.trim().isNotEmpty)
           _rowsCard(<Widget>[
             for (int i = 0; i < policies.length; i++)
               if (policies[i].name.contains(_policyQuery.trim()) ||
-                  policies[i]
-                      .flowClass
-                      .name
-                      .contains(_policyQuery.trim()))
+                  policies[i].flowClass.name.contains(_policyQuery.trim()))
                 _policyRow(policies[i], i, policies.length),
           ])
         else
-        Container(
-          decoration: BoxDecoration(
-            color: context.palette.surface,
-            borderRadius: BorderRadius.circular(AppRadius.card),
-            border: Border.all(color: context.palette.border),
+          Container(
+            decoration: BoxDecoration(
+              color: context.palette.surface,
+              borderRadius: BorderRadius.circular(AppRadius.card),
+              border: Border.all(color: context.palette.border),
+            ),
+            child: ReorderableListView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              buildDefaultDragHandles: false,
+              itemCount: policies.length,
+              onReorderItem: _onPolicyReorder,
+              proxyDecorator:
+                  (Widget child, int index, Animation<double> anim) {
+                return Material(
+                  color: context.palette.surface,
+                  elevation: 6,
+                  borderRadius: BorderRadius.circular(AppRadius.innerCard),
+                  child: child,
+                );
+              },
+              itemBuilder: (BuildContext context, int i) =>
+                  _policyRow(policies[i], i, policies.length),
+            ),
           ),
-          child: ReorderableListView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            buildDefaultDragHandles: false,
-            itemCount: policies.length,
-            onReorderItem: _onPolicyReorder,
-            proxyDecorator: (Widget child, int index, Animation<double> anim) {
-              return Material(
-                color: context.palette.surface,
-                elevation: 6,
-                borderRadius: BorderRadius.circular(AppRadius.innerCard),
-                child: child,
-              );
-            },
-            itemBuilder: (BuildContext context, int i) =>
-                _policyRow(policies[i], i, policies.length),
-          ),
-        ),
         const SizedBox(height: AppSpacing.cardGap),
         // Entries the observation folds into the detail drawer /
         // insights; kept reachable here so no feature is lost.
@@ -2131,7 +2206,7 @@ class _StrategyPageState extends State<StrategyPage> {
             Icons.bar_chart_outlined,
             const Color(0xFFD97706),
             '命中分析',
-            '逐策略命中统计',
+            '逐出口命中统计',
             () => _goTo('命中分析'),
           ),
         ]),
@@ -2377,6 +2452,8 @@ class _StrategyPageState extends State<StrategyPage> {
                 Text(
                   step.detail,
                   style: AppText.of(context).caption(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
@@ -2439,8 +2516,7 @@ class _StrategyPageState extends State<StrategyPage> {
         ),
       );
     }
-    final int totalConnections =
-        hits.fold(0, (sum, h) => sum + h.connections);
+    final int totalConnections = hits.fold(0, (sum, h) => sum + h.connections);
     return _plainCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2681,9 +2757,7 @@ class _StrategyPageState extends State<StrategyPage> {
                       fontWeight: FontWeight.w600,
                     )),
                 Icon(
-                  _simWhy
-                      ? Icons.keyboard_arrow_up
-                      : Icons.keyboard_arrow_down,
+                  _simWhy ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
                   size: 17,
                   color: context.palette.primarySolid,
                 ),
@@ -3413,7 +3487,7 @@ class _StrategyPageState extends State<StrategyPage> {
   /// Policy detail drawer, observation-aligned fields: flow class /
   /// behaviour / exit-pool dropdowns, chain-proxy switch, fallback
   /// dropdown, enabled / log-hits switches, red delete. Fields with
-  /// no model support are shown disabled and labelled 未实现.
+  /// All fields map to real model fields; nothing is a placeholder.
   Future<void> _editPolicy(FlowPolicy? policy) async {
     final TextEditingController nameController =
         TextEditingController(text: policy?.name ?? '');
@@ -3722,8 +3796,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         title: '链式代理（二跳）',
                         subtitle: '先经第二跳出口池拨号，再从本策略出口池出站',
                         value: chainOn,
-                        onChanged: (bool v) =>
-                            setSheetState(() => chainOn = v),
+                        onChanged: (bool v) => setSheetState(() => chainOn = v),
                       ),
                       if (chainOn) ...<Widget>[
                         _dropdownField<String>(
@@ -3762,8 +3835,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         title: '记录命中',
                         subtitle: '在命中分析中统计这条策略出口的连接与流量',
                         value: logHits,
-                        onChanged: (bool v) =>
-                            setSheetState(() => logHits = v),
+                        onChanged: (bool v) => setSheetState(() => logHits = v),
                       ),
                       if (policy != null)
                         Text(
@@ -4203,8 +4275,9 @@ class _StrategyPageState extends State<StrategyPage> {
     final bool enabled = _profile.enabledRulesetSources.contains(source);
     final ({int selected, int total}) selection =
         _engine.sourceSelection(source);
-    final bool partial =
-        enabled && selection.selected > 0 && selection.selected < selection.total;
+    final bool partial = enabled &&
+        selection.selected > 0 &&
+        selection.selected < selection.total;
     final DateTime? updated = _engine.sourceUpdatedAt(source);
     return Material(
       color: context.palette.surfaceMuted.withValues(alpha: 0.55),

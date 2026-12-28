@@ -23,4 +23,14 @@ class MainActivity : FlutterActivity() {
         // SAF 文件选择结果：读取内容回复挂起的 pickTextFile。
         KernelChannel.onPickFileResult(this, requestCode, resultCode, data)
     }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // 定位权限（读 Wi-Fi 名称供自动化匹配）结果回复挂起调用。
+        KernelChannel.onLocationPermissionResult(requestCode, grantResults)
+    }
 }

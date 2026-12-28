@@ -167,6 +167,12 @@ class ProxyNode {
   /// Protocol-specific extras; see class doc for the key vocabulary.
   final Map<String, dynamic> options;
 
+  /// Subscription "info" pseudo-node （剩余流量 / 到期 / 官网 …): it
+  /// carries account metadata in its name, not a usable exit. Such
+  /// nodes stay visible (marked 信息） in the node list but never
+  /// enter exit pools, the compiled config, or default-exit picks.
+  bool get isInfoNode => isInfoNodeName(name);
+
   String? optionString(String key) => _strOrNull(options[key]);
   bool optionBool(String key, [bool fallback = false]) =>
       _bool(options[key], fallback);
@@ -226,6 +232,44 @@ class ProxyNode {
         options: _map(json['options']),
       );
 }
+
+/// Whether [name] looks like a subscription info pseudo-node rather
+/// than a real exit: providers inject entries such as
+/// `剩余流量：655.1 GB`, `到期时间：2027-01-01`, `官网：example.com` or
+/// `Traffic Remaining: 100 GB` into the node list. Matching is by
+/// keyword so existing imports are recognised without re-importing;
+/// ordinary region/protocol names (`香港 01`, `US Los Angeles`) do
+/// not match.
+bool isInfoNodeName(String name) {
+  final String n = name.trim();
+  if (n.isEmpty) return false;
+  for (final String keyword in _infoNodeKeywords) {
+    if (n.contains(keyword)) return true;
+  }
+  return _infoNodePattern.hasMatch(n);
+}
+
+const List<String> _infoNodeKeywords = <String>[
+  // 流量 / 套餐 (simplified + traditional).
+  '剩余流量', '剩餘流量', '已用流量', '总流量', '總流量', '流量剩余',
+  '流量剩餘', '流量已用', '流量重置', '重置时间', '重置時間', '下次重置',
+  '套餐', '账户余额', '帳戶餘額', '剩余', '剩餘',
+  // 到期 / 过期.
+  '到期', '过期', '過期', '有效期',
+  // 官网 / 公告 / 账户.
+  '官网', '官網', '公告', '订阅信息', '訂閱信息', '账户信息', '帳戶信息',
+  '账号信息', '帳號信息', '请更新订阅', '請更新訂閱', '更新订阅', '更新訂閱',
+  '续费', '續費', '充值', '客服',
+];
+
+/// English info-node markers, word-bounded so e.g. `Traffic` in a
+/// plan notice matches but a node merely containing the letters
+/// inside another word does not.
+final RegExp _infoNodePattern = RegExp(
+  r'\b(traffic|expire[sd]?|expiry|expiration|remaining|quota|'
+  r'announcement|official\s+website)\b',
+  caseSensitive: false,
+);
 
 /// How a subscription import treats routing info bundled with the nodes.
 ///
@@ -825,8 +869,7 @@ class FlowPolicy {
           clearSelectedNodeId ? null : (selectedNodeId ?? this.selectedNodeId),
       enabled: enabled ?? this.enabled,
       priority: priority ?? this.priority,
-      chainPoolId:
-          clearChainPoolId ? null : (chainPoolId ?? this.chainPoolId),
+      chainPoolId: clearChainPoolId ? null : (chainPoolId ?? this.chainPoolId),
       logHits: logHits ?? this.logHits,
     );
   }

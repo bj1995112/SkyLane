@@ -484,7 +484,7 @@ rules:
         final sets = (config['route']
             as Map<String, dynamic>)['rule_set'] as List<dynamic>;
         for (final set in sets) {
-          expect((set as Map)['download_detour'], isNot('direct'));
+          expect(((set as Map)['http_client'] as Map)['detour'], isNot('direct'));
         }
       }
     });

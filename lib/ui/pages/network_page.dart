@@ -283,8 +283,13 @@ class _NetworkPageState extends State<NetworkPage> {
               color: SkyTileColors.blue,
               title: 'DNS 配置',
               subtitle: '境外 ${profile.dns.remoteServer} · '
-                  '国内 ${profile.dns.directServer} · '
-                  'FakeIP ${profile.dns.fakeIpEnabled ? '开' : '关'}',
+                  '国内 ${profile.dns.directServer}',
+              trailing: Text(
+                'FakeIP ${profile.dns.fakeIpEnabled ? '开' : '关'}',
+                style: AppText.of(context).bodySmall(
+                  context.palette.textSecondary,
+                ),
+              ),
             ),
             SkyRow(
               icon: Icons.swap_vert_outlined,

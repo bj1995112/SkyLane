@@ -140,8 +140,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     // Pool card shows reference count and honest health state.
-    expect(find.textContaining('未被流策略引用'), findsWidgets);
-    expect(find.textContaining('健康 待测速'), findsWidgets);
+    expect(find.textContaining('未被引用'), findsWidgets);
+    expect(find.textContaining('健康待测速'), findsWidgets);
     final Finder jpCard = find.text('日本').first;
     await tester.ensureVisible(jpCard);
     // Expand the 日本 pool via its chevron, then open the editor.

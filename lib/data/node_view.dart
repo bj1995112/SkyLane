@@ -82,6 +82,7 @@ ExitNode exitNodeOf(ProxyNode node,
     exitIp: node.server,
     sourceName: sourceName,
     tags: node.tags,
+    isInfo: node.isInfoNode,
   );
 }
 

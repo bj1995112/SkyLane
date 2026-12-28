@@ -100,5 +100,7 @@ flutter {
 dependencies {
     if (hasLibbox) {
         implementation(files(libboxAar))
+        // libbox 1.15+ LocalDNSTransport 为 suspend 函数，绑定依赖协程。
+        implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     }
 }

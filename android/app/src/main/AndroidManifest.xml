@@ -10,9 +10,27 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- 读取当前 Wi-Fi 名称（SSID）供自动化规则匹配：Android 10+ 要求
+         精确定位权限才返回真实 SSID。仅在用户使用 Wi-Fi 自动化规则时
+         运行时申请，不采集/上报位置。 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Android 13+ 读取 Wi-Fi SSID 的替代权限（neverForLocation：
+         只读网络名不推断位置）；与精确定位二选一授权即可。 -->
+    <uses-permission
+        android:name="android.permission.NEARBY_WIFI_DEVICES"
+        android:usesPermissionFlags="neverForLocation" />
+    <!-- 开机自连（BootReceiver 读 BootState 保存的最后配置） -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- 检查更新后下载 APK 并拉起系统安装器（FileProvider） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 列出已安装应用供流分类「安卓应用」条件选包名（侧载分发；
          上架 Play 需按政策申报或改用 queries 声明） -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+    <!-- 扫码导入订阅/节点二维码（mobile_scanner；运行时申请，拒绝可改粘贴）。
+         插件清单也声明了同一权限，此处显式写明便于审计。 -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 无相机设备也可安装，扫码页会提示改用手动粘贴 -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
         android:label="SkyLane"
@@ -50,6 +68,29 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="VPN tunnel for user-configured proxy routing" />
         </service>
+
+        <!-- 开机自连接收器 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true"
+            android:enabled="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- 更新 APK 安装：把下载文件以 content:// 交给系统安装器 -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <meta-data
             android:name="flutterEmbedding"

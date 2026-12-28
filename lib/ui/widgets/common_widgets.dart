@@ -66,8 +66,7 @@ class ResponsiveGrid extends StatelessWidget {
         if (columns < 1) columns = 1;
         if (columns > maxColumns) columns = maxColumns;
         if (columns > children.length) columns = children.length;
-        final double tileWidth =
-            (width - spacing * (columns - 1)) / columns;
+        final double tileWidth = (width - spacing * (columns - 1)) / columns;
         return Wrap(
           spacing: spacing,
           runSpacing: spacing,
@@ -114,7 +113,8 @@ class InfoRow extends StatelessWidget {
                       size: 12.5,
                       color: valueColor ?? context.palette.textPrimary,
                     )
-                  : AppText.of(context).bodySmall(valueColor ?? context.palette.textPrimary),
+                  : AppText.of(context)
+                      .bodySmall(valueColor ?? context.palette.textPrimary),
             ),
           ),
         ],
@@ -210,13 +210,16 @@ class ChoiceChips extends StatelessWidget {
               ),
               child: Text(
                 option,
-                style: AppText.of(context).bodySmall(
-                  isSelected
-                      ? context.palette.textPrimary
-                      : context.palette.textSecondary,
-                ).copyWith(
-                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
-                ),
+                style: AppText.of(context)
+                    .bodySmall(
+                      isSelected
+                          ? context.palette.textPrimary
+                          : context.palette.textSecondary,
+                    )
+                    .copyWith(
+                      fontWeight:
+                          isSelected ? FontWeight.w600 : FontWeight.w400,
+                    ),
               ),
             ),
           ),
@@ -286,8 +289,11 @@ class TagChip extends StatelessWidget {
       child: Text(
         label,
         style: mono
-            ? AppText.of(context).mono(size: 10.5, color: color, weight: FontWeight.w700)
-            : AppText.of(context).caption(color).copyWith(fontWeight: FontWeight.w600),
+            ? AppText.of(context)
+                .mono(size: 10.5, color: color, weight: FontWeight.w700)
+            : AppText.of(context)
+                .caption(color)
+                .copyWith(fontWeight: FontWeight.w600),
       ),
     );
   }
@@ -328,7 +334,7 @@ InputDecoration skyInputDecoration(
   );
 }
 
-/// Transient feedback helper (mock actions confirm via snackbar).
+/// Transient feedback helper: short confirmation snackbar.
 void showSkySnackBar(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(
     SnackBar(
@@ -406,11 +412,13 @@ class SegmentedCapsule extends StatelessWidget {
                   child: Text(
                     option,
                     textAlign: TextAlign.center,
-                    style: AppText.of(context).body(
+                    style: AppText.of(context)
+                        .body(
                       isSelected
                           ? context.palette.capsuleSelectedText
                           : context.palette.textSecondary,
-                    ).copyWith(
+                    )
+                        .copyWith(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
                       // Segment counts stay tabular so they do not
@@ -477,8 +485,7 @@ class _DashedBorderPainter extends CustomPainter {
     for (final metric in path.computeMetrics()) {
       double distance = 0;
       while (distance < metric.length) {
-        final double end =
-            (distance + dash).clamp(0, metric.length).toDouble();
+        final double end = (distance + dash).clamp(0, metric.length).toDouble();
         canvas.drawPath(metric.extractPath(distance, end), paint);
         distance += dash + gap;
       }

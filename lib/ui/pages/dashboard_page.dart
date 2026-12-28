@@ -10,12 +10,15 @@ import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../core/models.dart';
+import '../../data/app_controller.dart';
+import '../../data/node_probe.dart';
 import '../../data/node_view.dart' show protocolLabelOf;
 import '../../data/share_link.dart';
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/exit_node_tile.dart';
+import '../widgets/qr_share.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 
@@ -32,6 +35,7 @@ class DashboardPage extends StatefulWidget {
   const DashboardPage({
     super.key,
     required this.engine,
+    required this.controller,
     required this.exits,
     required this.selectedExit,
     required this.onToggleConnection,
@@ -39,6 +43,10 @@ class DashboardPage extends StatefulWidget {
   });
 
   final EngineController engine;
+
+  /// Shared persisted latency store: the proxy page's speed test
+  /// writes here, the home route rows read here (and vice versa).
+  final AppController controller;
 
   /// Real imported nodes as exit views (empty before first import).
   final List<ExitNode> exits;
@@ -64,9 +72,27 @@ class _DashboardPageState extends State<DashboardPage>
   late final AnimationController _pulse;
   Timer? _ticker;
 
-  /// Last TCP-probe latency per node id (ms); null value = probe failed.
-  final Map<String, int?> _latencyMs = <String, int?>{};
+  /// In-flight speed-test results (node id -> ms, null = failed),
+  /// overlaid on the shared store until the sweep lands and is
+  /// recorded into it. Not a second source of truth: once recorded,
+  /// the overlay is cleared and every page reads the same values.
+  final Map<String, int?> _probeOverlay = <String, int?>{};
   bool _probing = false;
+
+  /// Latency per node id from the shared persisted store
+  /// ([AppController.recordLatencies] / `latencyOf`, written by the
+  /// proxy page, this page and kernel urltest reports alike), with
+  /// any in-flight sweep overlaid. A present key with a null value
+  /// means "measured, failed"; an absent key means 未测速.
+  Map<String, int?> get _latencyMs {
+    final Map<String, int?> latencies = <String, int?>{};
+    for (final ProxyNode node in engine.nodes) {
+      final latency = widget.controller.latencyOf(node.id);
+      if (latency != null) latencies[node.id] = latency.latencyMs;
+    }
+    latencies.addAll(_probeOverlay);
+    return latencies;
+  }
 
   /// Whether the current-exit stacked card is expanded to show one
   /// route row per exit pool. Collapsed (default) shows only the
@@ -189,9 +215,9 @@ class _DashboardPageState extends State<DashboardPage>
             children: <Widget>[
               Text(
                 AppConfig.appName,
-                style: AppText.of(context)
-                    .pageTitle()
-                    .copyWith(fontSize: 32, height: 1.15),
+                style: AppText.of(
+                  context,
+                ).pageTitle().copyWith(fontSize: 32, height: 1.15),
               ),
               const SizedBox(height: 2),
               Text(
@@ -225,9 +251,7 @@ class _DashboardPageState extends State<DashboardPage>
               const SizedBox(width: 6),
               Text(
                 '$_stateLabel · $inbound',
-                style: AppText.of(context).caption(
-                  context.palette.textPrimary,
-                ),
+                style: AppText.of(context).caption(context.palette.textPrimary),
               ),
             ],
           ),
@@ -236,18 +260,21 @@ class _DashboardPageState extends State<DashboardPage>
         Stack(
           clipBehavior: Clip.none,
           children: <Widget>[
-            Material(
-              color: context.palette.surface,
-              shape: CircleBorder(
-                side: BorderSide(color: context.palette.border),
-              ),
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: () => _showNotifications(context),
-                child: const SizedBox(
-                  width: 40,
-                  height: 40,
-                  child: Icon(Icons.notifications_none_outlined, size: 20),
+            Tooltip(
+              message: errors > 0 ? '通知（$errors 条错误）' : '通知',
+              child: Material(
+                color: context.palette.surface,
+                shape: CircleBorder(
+                  side: BorderSide(color: context.palette.border),
+                ),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => _showNotifications(context),
+                  child: const SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Icon(Icons.notifications_none_outlined, size: 20),
+                  ),
                 ),
               ),
             ),
@@ -256,8 +283,10 @@ class _DashboardPageState extends State<DashboardPage>
                 right: -2,
                 top: -2,
                 child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 1,
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.danger,
                     borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -354,8 +383,9 @@ class _DashboardPageState extends State<DashboardPage>
                             context.palette.surface,
                             context.palette.backgroundRaised,
                           ),
-                          border:
-                              Border.all(color: context.palette.borderStrong),
+                          border: Border.all(
+                            color: context.palette.borderStrong,
+                          ),
                           boxShadow: <BoxShadow>[
                             BoxShadow(
                               color: context.palette.shadowColor,
@@ -425,8 +455,9 @@ class _DashboardPageState extends State<DashboardPage>
           options: _Mode.values.map((_Mode m) => _modeLabels[m]!).toList(),
           selected: _modeLabels[_mode]!,
           onSelected: (String label) {
-            final _Mode next =
-                _Mode.values.firstWhere((_Mode m) => _modeLabels[m] == label);
+            final _Mode next = _Mode.values.firstWhere(
+              (_Mode m) => _modeLabels[m] == label,
+            );
             _switchMode(next);
           },
         ),
@@ -463,7 +494,8 @@ class _DashboardPageState extends State<DashboardPage>
             ),
             FilledButton(
               style: _blackCapsuleStyle(dialogContext).copyWith(
-                  minimumSize: const WidgetStatePropertyAll(Size(0, 40))),
+                minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
+              ),
               onPressed: () => Navigator.of(dialogContext).pop(true),
               child: const Text('切换'),
             ),
@@ -578,8 +610,9 @@ class _DashboardPageState extends State<DashboardPage>
               Text(label, style: AppText.of(context).caption()),
               Text(
                 _formatRate(bps),
-                style:
-                    AppText.of(context).mono(size: 15, weight: FontWeight.w700),
+                style: AppText.of(
+                  context,
+                ).mono(size: 15, weight: FontWeight.w700),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
               ),
@@ -623,10 +656,13 @@ class _DashboardPageState extends State<DashboardPage>
             child: _sessionStat(
               context,
               label: '连接数',
-              // The kernel channel does not report per-connection
-              // counts yet; show that honestly instead of a fake 0.
-              value: '—',
-              detail: '内核未上报',
+              // CommandStatus connectionsIn/Out, reported ~1/s
+              // while connected; null = not connected / no
+              // sample yet, shown honestly instead of a fake 0.
+              value: engine.connectionsIn?.toString() ?? '—',
+              detail: engine.connectionsIn == null
+                  ? (connected ? '等待上报' : '未连接')
+                  : '入 ${engine.connectionsIn} · 出 ${engine.connectionsOut ?? 0}',
             ),
           ),
         ],
@@ -680,8 +716,10 @@ class _DashboardPageState extends State<DashboardPage>
               if (expandable) ...<Widget>[
                 const SizedBox(width: AppSpacing.sm),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.success.withValues(alpha: 0.13),
                     borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -777,8 +815,9 @@ class _DashboardPageState extends State<DashboardPage>
                                   () => _routesExpanded = !_routesExpanded,
                                 )
                             : () => _showExitPicker(context),
-                        borderRadius:
-                            BorderRadius.circular(AppRadius.innerCard),
+                        borderRadius: BorderRadius.circular(
+                          AppRadius.innerCard,
+                        ),
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(
                             minHeight: AppSpacing.rowHeight,
@@ -861,7 +900,9 @@ class _DashboardPageState extends State<DashboardPage>
                               children: <Widget>[
                                 const SizedBox(height: AppSpacing.md),
                                 Divider(
-                                    height: 1, color: context.palette.border),
+                                  height: 1,
+                                  color: context.palette.border,
+                                ),
                                 const SizedBox(height: AppSpacing.sm),
                                 Row(
                                   children: <Widget>[
@@ -869,9 +910,11 @@ class _DashboardPageState extends State<DashboardPage>
                                       '路线',
                                       style: AppText.of(context)
                                           .caption(
-                                              context.palette.textSecondary)
+                                            context.palette.textSecondary,
+                                          )
                                           .copyWith(
-                                              fontWeight: FontWeight.w700),
+                                            fontWeight: FontWeight.w700,
+                                          ),
                                     ),
                                     const Spacer(),
                                     Text(
@@ -1035,8 +1078,9 @@ class _DashboardPageState extends State<DashboardPage>
     } else {
       final String protocol = current != null
           ? protocolLabelOf(current.protocol)
-          : (members
-                  .every((ProxyNode m) => m.protocol == members.first.protocol)
+          : (members.every(
+              (ProxyNode m) => m.protocol == members.first.protocol,
+            )
               ? protocolLabelOf(members.first.protocol)
               : '多协议');
       protocolLine = '$protocol · ${members.length} 个成员';
@@ -1062,8 +1106,9 @@ class _DashboardPageState extends State<DashboardPage>
                 width: 4,
                 height: 48,
                 decoration: BoxDecoration(
-                  color: AppColors.accentBlue
-                      .withValues(alpha: isFinal ? 1 : 0.55),
+                  color: AppColors.accentBlue.withValues(
+                    alpha: isFinal ? 1 : 0.55,
+                  ),
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                 ),
               ),
@@ -1090,7 +1135,9 @@ class _DashboardPageState extends State<DashboardPage>
                         const SizedBox(width: 6),
                         Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 1),
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
                           decoration: BoxDecoration(
                             color: modeColor.withValues(alpha: 0.13),
                             borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -1120,8 +1167,9 @@ class _DashboardPageState extends State<DashboardPage>
                     const SizedBox(height: 2),
                     Text(
                       nodeLine,
-                      style: AppText.of(context)
-                          .bodySmall(context.palette.textPrimary),
+                      style: AppText.of(
+                        context,
+                      ).bodySmall(context.palette.textPrimary),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -1137,11 +1185,9 @@ class _DashboardPageState extends State<DashboardPage>
               const SizedBox(width: AppSpacing.sm),
               Text(
                 latencyText,
-                style: AppText.of(context).mono(
-                  size: 13,
-                  color: latencyColor,
-                  weight: FontWeight.w700,
-                ),
+                style: AppText.of(
+                  context,
+                ).mono(size: 13, color: latencyColor, weight: FontWeight.w700),
               ),
               Icon(
                 Icons.chevron_right,
@@ -1185,14 +1231,20 @@ class _DashboardPageState extends State<DashboardPage>
               minTileHeight: AppSpacing.rowHeight,
               contentPadding: EdgeInsets.zero,
               leading: RegionBadge(code: member.region ?? '--', size: 38),
-              title: Text(member.name,
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              title: Text(
+                member.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
               subtitle: Text(
                 '${protocolLabelOf(member.protocol)}${_latencyLabel(member.id)}',
               ),
               trailing: manual && member.id == pool.selectedNodeId
-                  ? const Icon(Icons.check_circle,
-                      color: AppColors.success, size: 20)
+                  ? const Icon(
+                      Icons.check_circle,
+                      color: AppColors.success,
+                      size: 20,
+                    )
                   : null,
               onTap: () {
                 _selectPoolNode(pool, member);
@@ -1265,14 +1317,20 @@ class _DashboardPageState extends State<DashboardPage>
               minTileHeight: AppSpacing.rowHeight,
               contentPadding: EdgeInsets.zero,
               leading: RegionBadge(code: exit.regionCode, size: 38),
-              title:
-                  Text(exit.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+              title: Text(
+                exit.name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
               subtitle: Text(
                 '${exit.protocol} · ${exit.regionName}${_latencyLabel(exit.id)}',
               ),
               trailing: exit.id == widget.selectedExit?.id
-                  ? const Icon(Icons.check_circle,
-                      color: AppColors.success, size: 20)
+                  ? const Icon(
+                      Icons.check_circle,
+                      color: AppColors.success,
+                      size: 20,
+                    )
                   : null,
               onTap: () {
                 widget.onExitSelected(exit);
@@ -1433,10 +1491,12 @@ class _DashboardPageState extends State<DashboardPage>
                 children: <Widget>[
                   const _SheetHandle(),
                   const SizedBox(height: AppSpacing.lg),
-                  Text(title,
-                      style: AppText.of(sheetContext)
-                          .pageTitle()
-                          .copyWith(fontSize: 21)),
+                  Text(
+                    title,
+                    style: AppText.of(
+                      sheetContext,
+                    ).pageTitle().copyWith(fontSize: 21),
+                  ),
                   if (subtitle != null) ...<Widget>[
                     const SizedBox(height: 2),
                     Text(subtitle, style: AppText.of(sheetContext).bodySmall()),
@@ -1455,8 +1515,7 @@ class _DashboardPageState extends State<DashboardPage>
   void _showNotifications(BuildContext context) {
     // Warn/error + key app events only; routine core info/debug
     // lines live in the log page, not notifications.
-    final List<EngineLogEntry> events =
-        engine.notifications.reversed.toList();
+    final List<EngineLogEntry> events = engine.notifications.reversed.toList();
     _showSheet(
       context,
       title: '通知',
@@ -1530,10 +1589,9 @@ class _DashboardPageState extends State<DashboardPage>
           const SizedBox(width: AppSpacing.sm),
           Text(
             '${two(entry.at.hour)}:${two(entry.at.minute)}:${two(entry.at.second)}',
-            style: AppText.of(context).mono(
-              size: 11,
-              color: context.palette.textMuted,
-            ),
+            style: AppText.of(
+              context,
+            ).mono(size: 11, color: context.palette.textMuted),
           ),
           const SizedBox(width: AppSpacing.sm),
           Expanded(
@@ -1551,9 +1609,12 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// Real TCP-connect latency probe for every imported node. This is
-  /// a direct handshake to the node server (not through the proxy),
-  /// and the sheet says so.
+  /// Speed test for every real exit node, same source as the proxy
+  /// page: connected = kernel urltest through-proxy delays,
+  /// disconnected = direct TCP handshake probes. Results land in
+  /// the shared persisted store, so both pages (and the home route
+  /// rows) show the same numbers; existing shared results are shown
+  /// as-is instead of re-probing on open.
   void _showSpeedTest(BuildContext context) {
     if (widget.exits.isEmpty) {
       _showSheet(
@@ -1614,16 +1675,15 @@ class _DashboardPageState extends State<DashboardPage>
                           Expanded(
                             child: Text(
                               '节点测速',
-                              style: AppText.of(context)
-                                  .pageTitle()
-                                  .copyWith(fontSize: 21),
+                              style: AppText.of(
+                                context,
+                              ).pageTitle().copyWith(fontSize: 21),
                             ),
                           ),
                           TextButton.icon(
                             onPressed: _probing
                                 ? null
                                 : () {
-                                    _latencyMs.clear();
                                     setSheetState(() {});
                                     _runProbes(() {
                                       if (context.mounted) {
@@ -1637,7 +1697,9 @@ class _DashboardPageState extends State<DashboardPage>
                         ],
                       ),
                       Text(
-                        '直连 TCP 握手延迟（不经代理转发），点按节点设为当前出口。',
+                        connected
+                            ? '经代理 urltest 延迟（与代理页测速同源），点按节点设为当前出口。'
+                            : '直连 TCP 握手延迟（与代理页测速同源），点按节点设为当前出口。',
                         style: AppText.of(context).bodySmall(),
                       ),
                       const SizedBox(height: AppSpacing.md),
@@ -1646,10 +1708,14 @@ class _DashboardPageState extends State<DashboardPage>
                           minTileHeight: AppSpacing.rowHeight,
                           contentPadding: EdgeInsets.zero,
                           leading: RegionBadge(code: exit.regionCode, size: 38),
-                          title: Text(exit.name,
-                              maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle:
-                              Text('${exit.protocol} · ${exit.regionName}'),
+                          title: Text(
+                            exit.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(
+                            '${exit.protocol} · ${exit.regionName}',
+                          ),
                           trailing: _probeTrailing(context, exit.id),
                           onTap: () {
                             widget.onExitSelected(exit);
@@ -1670,6 +1736,9 @@ class _DashboardPageState extends State<DashboardPage>
 
   Widget _probeTrailing(BuildContext context, String nodeId) {
     if (!_latencyMs.containsKey(nodeId)) {
+      if (!_probing) {
+        return Text('未测速', style: AppText.of(context).bodySmall());
+      }
       return const SizedBox(
         width: 16,
         height: 16,
@@ -1694,36 +1763,51 @@ class _DashboardPageState extends State<DashboardPage>
     if (_probing) return;
     _probing = true;
     if (mounted) setState(() {});
-    final List<ProxyNode> nodes = engine.nodes;
-    const int batch = 8;
-    for (int i = 0; i < nodes.length; i += batch) {
-      final List<ProxyNode> chunk =
-          nodes.sublist(i, math.min(i + batch, nodes.length));
-      await Future.wait<void>(chunk.map((ProxyNode node) async {
-        _latencyMs[node.id] = await _probeNode(node);
-        onProgress();
-      }));
-    }
-    _probing = false;
-    onProgress();
-    if (mounted) setState(() {});
-  }
-
-  Future<int?> _probeNode(ProxyNode node) async {
-    final Stopwatch watch = Stopwatch()..start();
-    Socket? socket;
+    // Info pseudo-nodes are not exits and are never probed.
+    final List<ProxyNode> nodes =
+        engine.nodes.where((ProxyNode n) => !n.isInfoNode).toList();
     try {
-      socket = await Socket.connect(
-        node.server,
-        node.port,
-        timeout: const Duration(seconds: 3),
-      );
-      watch.stop();
-      return watch.elapsedMilliseconds;
-    } catch (_) {
-      return null;
+      if (connected) {
+        // Same source as the proxy page while connected: kernel
+        // urltest delays, which the engine already records into
+        // the shared store.
+        final Map<String, int?> delays = await engine.urlTestAll();
+        _probeOverlay.addAll(<String, int?>{
+          for (final ProxyNode n in nodes) n.id: delays[n.id],
+        });
+        onProgress();
+      } else {
+        // Bounded-concurrency TCP probes, overlaying each result
+        // as it lands so the sheet fills in progressively.
+        int index = 0;
+        Future<void> worker() async {
+          while (index < nodes.length) {
+            final ProxyNode node = nodes[index++];
+            final ProbeResult result = await probeNode(node);
+            _probeOverlay[node.id] = result.latencyMs;
+            onProgress();
+          }
+        }
+
+        await Future.wait<void>(<Future<void>>[
+          for (int i = 0; i < 8 && i < nodes.length; i++) worker(),
+        ]);
+        // Persist into the shared store: the proxy page and the
+        // home route rows read the same values from here on.
+        widget.controller.recordLatencies(
+          Map<String, int?>.of(_probeOverlay),
+          source: 'tcp',
+        );
+        onProgress();
+      }
     } finally {
-      socket?.destroy();
+      _probing = false;
+      // The shared store now holds these values (urltest recorded
+      // by the engine, TCP recorded above); drop the overlay so
+      // there is exactly one source of truth.
+      _probeOverlay.clear();
+      onProgress();
+      if (mounted) setState(() {});
     }
   }
 
@@ -1751,9 +1835,9 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// Share the selected node as a standard protocol link. There is
-  /// no QR-generation library in the project yet, so the link text
-  /// is shown for copying and that limitation is stated in the sheet.
+  /// Share the selected node: QR code of its standard protocol
+  /// link (qr_flutter) plus the link text for copying, in the
+  /// shared share drawer.
   void _showShare(BuildContext context) {
     final ExitNode? exit = widget.selectedExit;
     ProxyNode? node;
@@ -1776,47 +1860,15 @@ class _DashboardPageState extends State<DashboardPage>
       );
       return;
     }
-    final String link = shareLinkOf(node);
-    _showSheet(
+    showQrShareSheet(
       context,
       title: '分享节点',
       subtitle: node.name,
-      children: <Widget>[
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: context.palette.surfaceMuted,
-            borderRadius: BorderRadius.circular(AppRadius.innerCard),
-            border: Border.all(color: context.palette.border),
-          ),
-          child: SelectableText(
-            link,
-            style: AppText.of(context).mono(size: 12),
-          ),
-        ),
-        const SizedBox(height: AppSpacing.md),
-        SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            style: _blackCapsuleStyle(context),
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: link));
-              if (context.mounted) {
-                showSkySnackBar(context, '节点链接已复制');
-              }
-            },
-            icon: const Icon(Icons.copy_outlined, size: 17),
-            label: const Text('复制节点链接'),
-          ),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Text(
-          '当前版本尚未集成二维码生成库，暂以标准协议链接文本分享；'
-          '对方在任意客户端粘贴导入即可。链接内含节点凭据，请勿公开传播。',
-          style: AppText.of(context).caption(),
-        ),
-      ],
+      data: shareLinkOf(node),
+      copyLabel: '复制节点链接',
+      copiedMessage: '节点链接已复制（含凭据，勿公开传播）',
+      warning: '对方扫码或在任意客户端粘贴链接即可导入此节点。'
+          '链接内含节点凭据，请勿公开传播。',
     );
   }
 
@@ -1979,11 +2031,13 @@ class _IpCheckSheetState extends State<_IpCheckSheet> {
       final HttpClient client = HttpClient()
         ..connectionTimeout = const Duration(seconds: 8);
       try {
-        final HttpClientRequest request =
-            await client.getUrl(Uri.parse(endpoint));
+        final HttpClientRequest request = await client.getUrl(
+          Uri.parse(endpoint),
+        );
         request.headers.set(HttpHeaders.userAgentHeader, 'SkyLane');
-        final HttpClientResponse response =
-            await request.close().timeout(const Duration(seconds: 10));
+        final HttpClientResponse response = await request.close().timeout(
+              const Duration(seconds: 10),
+            );
         final String body = await response.transform(utf8.decoder).join();
         if (response.statusCode != 200) {
           throw HttpException('HTTP ${response.statusCode}');
@@ -2062,10 +2116,9 @@ class _IpCheckSheetState extends State<_IpCheckSheet> {
                   children: <Widget>[
                     Text(
                       _ip ?? '—',
-                      style: AppText.of(context).mono(
-                        size: 26,
-                        weight: FontWeight.w700,
-                      ),
+                      style: AppText.of(
+                        context,
+                      ).mono(size: 26, weight: FontWeight.w700),
                     ),
                     const SizedBox(height: 4),
                     Text(
@@ -2117,14 +2170,16 @@ class _RingPainter extends CustomPainter {
     final List<(double, Color, double)> rings = <(double, Color, double)>[
       (
         maxRadius - 2,
-        (active ? AppColors.success : palette.borderStrong)
-            .withValues(alpha: active ? 0.25 + 0.35 * breathe : 0.22),
+        (active ? AppColors.success : palette.borderStrong).withValues(
+          alpha: active ? 0.25 + 0.35 * breathe : 0.22,
+        ),
         1.5,
       ),
       (
         maxRadius - 18,
-        (active ? palette.primarySolid : palette.borderStrong)
-            .withValues(alpha: active ? 0.45 : 0.32),
+        (active ? palette.primarySolid : palette.borderStrong).withValues(
+          alpha: active ? 0.45 : 0.32,
+        ),
         2,
       ),
       (

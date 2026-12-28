@@ -1,6 +1,6 @@
 /// Compiles a [RoutingProfile] + nodes into a sing-box configuration.
 ///
-/// Target: sing-box 1.14 (bundled core 1.14.11) (typed DNS servers, route-rule `action`
+/// Target: sing-box 1.15 (bundled core 1.15.0-beta.6) (typed DNS servers, route-rule `action`
 /// fields: sniff / hijack-dns / reject / route). Field names follow the
 /// official configuration docs (sing-box.sagernet.org). Places where the
 /// upstream format is version-sensitive or where SkyLane approximates a
@@ -14,6 +14,149 @@ import 'ruleset_sources.dart' show mirrorUrlFor;
 const String kDirectTag = 'direct';
 const String kTunInTag = 'tun-in';
 const String kMixedInTag = 'mixed-in';
+const String kLanInTag = 'lan-in';
+
+/// Global settings consumed by the compiler (settings page switches).
+///
+/// Defaults reproduce the historical hard-coded config exactly, so
+/// existing callers/tests see no change. The engine builds this from
+/// `AppSettings` on every connect / hot-reload.
+class CompileOptions {
+  const CompileOptions({
+    this.tunStack = 'gvisor',
+    this.tunMtu = 9000,
+    this.killSwitch = true,
+    this.sniffEnabled = true,
+    this.dnsLeakProtection = true,
+    this.ipv6LeakProtection = true,
+    this.webrtcLeakProtection = false,
+    this.dnsRespectRules = true,
+    this.tlsSkipVerify = false,
+    this.tlsFingerprint = '',
+    this.lanShareEnabled = false,
+    this.lanPort = 7890,
+    this.lanAuthEnabled = false,
+    this.lanUsername = '',
+    this.lanPassword = '',
+    this.perAppMode = 'off',
+    this.perAppPackages = const <String>[],
+  });
+
+  /// TUN stack preference (`gvisor` / `system` / `mixed`).
+  /// sing-box 1.15 deprecated the tun `stack` field (sing-tun's
+  /// own stack is the only one in our build), so this is kept
+  /// persisted for rollback but intentionally not emitted; the
+  /// settings UI labels it as such instead of pretending.
+  final String tunStack;
+
+  /// TUN MTU, clamped to 576..9000 at compile time.
+  final int tunMtu;
+
+  /// strict_route on the TUN inbound: unsupported/leaking traffic is
+  /// forced into the tunnel instead of bypassing it.
+  final bool killSwitch;
+
+  /// Emit the `sniff` route action (forced on when
+  /// [webrtcLeakProtection] needs STUN detection).
+  final bool sniffEnabled;
+
+  /// Emit the `hijack-dns` route rule.
+  final bool dnsLeakProtection;
+
+  /// Carry an IPv6 address/route on TUN so v6 cannot bypass it.
+  /// Off removes the v6 TUN address (v6 then goes direct).
+  final bool ipv6LeakProtection;
+
+  /// Reject sniffed STUN (WebRTC ICE) so browsers cannot learn the
+  /// real local/public addresses via WebRTC. Breaks WebRTC calls.
+  final bool webrtcLeakProtection;
+
+  /// DNS server selection follows routing categories (CN/private
+  /// names resolve direct). Off: everything except ads/fake-IP uses
+  /// the remote (proxied) resolver.
+  final bool dnsRespectRules;
+
+  /// Global TLS skip-verify default; a node that explicitly sets
+  /// `insecure` (true or false) keeps its own value.
+  final bool tlsSkipVerify;
+
+  /// Global uTLS fingerprint default; empty = follow each node
+  /// (REALITY nodes still default to chrome).
+  final String tlsFingerprint;
+
+  /// Expose a mixed inbound on 0.0.0.0:[lanPort] for LAN devices.
+  /// When [lanPort] equals the profile mixed port the local mixed
+  /// inbound is widened instead of adding a second listener.
+  final bool lanShareEnabled;
+  final int lanPort;
+  final bool lanAuthEnabled;
+  final String lanUsername;
+  final String lanPassword;
+
+  /// Per-app proxy: `off` / `include` (only these apps enter TUN) /
+  /// `exclude` (these apps bypass TUN). Compiled to the TUN
+  /// inbound's `include_package` / `exclude_package`, which libbox
+  /// hands to `VpnService.Builder.addAllowed/DisallowedApplication`
+  /// in openTun. An empty package list compiles to no restriction.
+  final String perAppMode;
+  final List<String> perAppPackages;
+
+  String get effectiveStack =>
+      const <String>{'gvisor', 'system', 'mixed'}.contains(tunStack)
+          ? tunStack
+          : 'gvisor';
+
+  int get effectiveMtu => tunMtu.clamp(576, 9000).toInt();
+
+  /// De-duplicated, trimmed package names for the active mode.
+  List<String> get effectivePerAppPackages {
+    if (perAppMode != 'include' && perAppMode != 'exclude') {
+      return const <String>[];
+    }
+    final seen = <String>{};
+    return <String>[
+      for (final pkg in perAppPackages)
+        if (pkg.trim().isNotEmpty && seen.add(pkg.trim())) pkg.trim(),
+    ];
+  }
+}
+
+/// Outbound tags the compiler will assign: pool id -> tag and
+/// node id -> tag, using the same claim order as [compileConfig]
+/// (direct reserved, pools first, then nodes). The engine uses this
+/// to map libbox urltest group reports (keyed by tag) back to nodes.
+({Map<String, String> poolTags, Map<String, String> nodeTags}) compileTags(
+  RoutingProfile profile,
+  List<ProxyNode> nodes,
+) {
+  final used = <String>{kDirectTag};
+  String claim(String wanted, String fallback) {
+    var base = wanted.trim();
+    if (base.isEmpty) base = fallback;
+    var tag = base;
+    var i = 2;
+    while (!used.add(tag)) {
+      tag = '$base #$i';
+      i++;
+    }
+    return tag;
+  }
+
+  final poolTags = <String, String>{
+    for (final pool in profile.pools) pool.id: claim(pool.name, pool.id),
+  };
+  final seenIds = <String>{};
+  final nodeTags = <String, String>{};
+  for (final node in nodes) {
+    if (node.protocol == ProxyProtocol.unknown) continue;
+    // Info pseudo-nodes （剩余流量/到期/官网…) are not exits: no tag,
+    // so urltest sweeps never wait on them either.
+    if (node.isInfoNode) continue;
+    if (!seenIds.add(node.id)) continue;
+    nodeTags[node.id] = claim(node.name, node.id);
+  }
+  return (poolTags: poolTags, nodeTags: nodeTags);
+}
 
 /// Compiles [profile] against the currently known [nodes].
 ///
@@ -31,14 +174,22 @@ Map<String, dynamic> compileConfig(
   RoutingProfile profile,
   List<ProxyNode> nodes, {
   Map<String, String> detourByNodeId = const <String, String>{},
+  CompileOptions options = const CompileOptions(),
 }) {
-  final compiler = _Compiler(profile, nodes, detourByNodeId);
+  final compiler = _Compiler(profile, nodes, detourByNodeId, options);
   return compiler.compile();
 }
 
 class _Compiler {
-  _Compiler(this.profile, List<ProxyNode> nodes, this.detourByNodeId)
-      : nodes = _dedupeNodes(nodes);
+  _Compiler(
+    this.profile,
+    List<ProxyNode> nodes,
+    this.detourByNodeId,
+    this.options,
+  ) : nodes = _dedupeNodes(nodes);
+
+  /// Global settings (stack/MTU/TLS/LAN/per-app/...).
+  final CompileOptions options;
 
   /// Chain proxy: node id -> front node id (outbound `detour`).
   final Map<String, String> detourByNodeId;
@@ -59,6 +210,9 @@ class _Compiler {
   final Map<String, List<ProxyNode>> _chainHopsCache =
       <String, List<ProxyNode>>{};
 
+  /// Set by [_ruleSet] when a remote rule-set downloads direct.
+  bool _needsDirectHttpClient = false;
+
   /// pool id -> cloned outbound tag per hop, parallel to [_chainHops].
   final Map<String, List<String>> _chainTagsCache = <String, List<String>>{};
 
@@ -67,6 +221,10 @@ class _Compiler {
     final out = <ProxyNode>[];
     for (final n in input) {
       if (n.protocol == ProxyProtocol.unknown) continue;
+      // Info pseudo-nodes never compile to outbounds / pool members
+      // (a manual pool pinned to one falls back to its first real
+      // member, since the pinned tag is absent from memberTags).
+      if (n.isInfoNode) continue;
       if (seen.add(n.id)) out.add(n);
     }
     return out;
@@ -86,6 +244,7 @@ class _Compiler {
       // the reject route action, DNS hijack is hijack-dns (see _route).
     ];
 
+    final route = _route();
     return <String, dynamic>{
       'log': <String, dynamic>{
         // Kernel startup verified on device; honor the profile's
@@ -96,7 +255,13 @@ class _Compiler {
       'dns': _dns(),
       'inbounds': _inbounds(),
       'outbounds': outbounds,
-      'route': _route(),
+      'route': route,
+      // Explicit direct HTTP client for remote rule-sets whose
+      // download detour resolves to direct (see _ruleSet).
+      if (_needsDirectHttpClient)
+        'http_clients': <Map<String, dynamic>>[
+          <String, dynamic>{'tag': 'ruleset-direct'},
+        ],
       if (_endpoints().isNotEmpty) 'endpoints': _endpoints(),
       'experimental': _experimental(),
     };
@@ -507,7 +672,6 @@ class _Compiler {
             'public_key': node.optionString('peerPublicKey') ?? '',
             if (node.optionString('preSharedKey') != null)
               'pre_shared_key': node.optionString('preSharedKey'),
-            'allowed_ips': <String>['0.0.0.0/0', '::/0'],
             if (reserved is List && reserved.isNotEmpty)
               'reserved':
                   reserved.map((e) => e is num ? e.toInt() : 0).toList(),
@@ -541,7 +705,10 @@ class _Compiler {
     final tls = <String, dynamic>{
       'enabled': true,
       'server_name': node.optionString('sni') ?? node.server,
-      'insecure': node.optionBool('insecure'),
+      // Node-explicit insecure wins; otherwise the global default.
+      'insecure': node.options['insecure'] is bool
+          ? node.optionBool('insecure')
+          : options.tlsSkipVerify,
     };
 
     final alpn = node.options['alpn'];
@@ -551,9 +718,12 @@ class _Compiler {
       tls['alpn'] = defaultAlpn;
     }
 
-    // uTLS fingerprint; REALITY requires uTLS, default to chrome.
+    // uTLS fingerprint: node value, then global default; REALITY
+    // requires uTLS, so it falls back to chrome when neither is set.
     final fingerprint = node.optionString('fingerprint') ??
-        (realityKey != null ? 'chrome' : null);
+        (options.tlsFingerprint.trim().isEmpty
+            ? (realityKey != null ? 'chrome' : null)
+            : options.tlsFingerprint.trim());
     if (fingerprint != null) {
       tls['utls'] = <String, dynamic>{
         'enabled': true,
@@ -682,7 +852,7 @@ class _Compiler {
       if (declaredTags.contains('geosite-cn')) 'geosite-cn',
       if (declaredTags.contains('geosite-private')) 'geosite-private',
     ];
-    if (directTags.isNotEmpty) {
+    if (options.dnsRespectRules && directTags.isNotEmpty) {
       rules.add(<String, dynamic>{
         'rule_set': <String>[
           for (final t in directTags) ...variantsOf(t),
@@ -720,6 +890,24 @@ class _Compiler {
   // -- inbounds ---------------------------------------------------------------
 
   List<Map<String, dynamic>> _inbounds() {
+    final List<String> perApp = options.effectivePerAppPackages;
+    final bool lan = options.lanShareEnabled &&
+        options.lanPort >= 1 &&
+        options.lanPort <= 65535;
+    // LAN sharing on the same port as the local mixed inbound
+    // widens that listener; a different port gets its own inbound
+    // so loopback clients (subscription fetch via proxy, urltest
+    // tooling) keep working without LAN auth.
+    final bool lanSharesMixed = lan && options.lanPort == profile.mixedPort;
+    final List<Map<String, dynamic>> lanUsers =
+        options.lanAuthEnabled && options.lanUsername.trim().isNotEmpty
+            ? <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'username': options.lanUsername.trim(),
+                  'password': options.lanPassword,
+                },
+              ]
+            : const <Map<String, dynamic>>[];
     return <Map<String, dynamic>>[
       if (profile.tunEnabled)
         <String, dynamic>{
@@ -727,20 +915,38 @@ class _Compiler {
           'tag': kTunInTag,
           'address': <String>[
             '172.19.0.1/30',
-            'fdfe:dcba:9876::1/126',
+            if (options.ipv6LeakProtection) 'fdfe:dcba:9876::1/126',
           ],
           'auto_route': true,
-          'strict_route': true,
-          // gVisor stack is the safe default on Android/libbox.
-          'stack': 'gvisor',
-          'mtu': 9000,
+          // Kill switch: strict routing forces traffic into the
+          // tunnel (and makes DNS hijack effective on Android).
+          'strict_route': options.killSwitch,
+          // No `stack`: deprecated in 1.15 (sing-tun own stack is
+          // the default; gvisor/mixed need with_gvisor tag we do
+          // not build). tunStack setting kept for rollback only.
+          'mtu': options.effectiveMtu,
+          // Per-app proxy; libbox passes these to openTun, which
+          // maps them to addAllowed/DisallowedApplication.
+          if (perApp.isNotEmpty && options.perAppMode == 'include')
+            'include_package': perApp,
+          if (perApp.isNotEmpty && options.perAppMode == 'exclude')
+            'exclude_package': perApp,
         },
       if (profile.mixedPort > 0)
         <String, dynamic>{
           'type': 'mixed',
           'tag': kMixedInTag,
-          'listen': '127.0.0.1',
+          'listen': lanSharesMixed ? '0.0.0.0' : '127.0.0.1',
           'listen_port': profile.mixedPort,
+          if (lanSharesMixed && lanUsers.isNotEmpty) 'users': lanUsers,
+        },
+      if (lan && !lanSharesMixed)
+        <String, dynamic>{
+          'type': 'mixed',
+          'tag': kLanInTag,
+          'listen': '0.0.0.0',
+          'listen_port': options.lanPort,
+          if (lanUsers.isNotEmpty) 'users': lanUsers,
         },
     ];
   }
@@ -749,12 +955,22 @@ class _Compiler {
 
   Map<String, dynamic> _route() {
     final rules = <Map<String, dynamic>>[
-      // Protocol sniffing first so domain rules can match IP traffic.
-      <String, dynamic>{'action': 'sniff'},
-      <String, dynamic>{
-        'protocol': <String>['dns'],
-        'action': 'hijack-dns',
-      },
+      // Protocol sniffing first so domain rules can match IP
+      // traffic. WebRTC guard needs STUN detection, so it forces
+      // sniffing on even when the sniff switch is off.
+      if (options.sniffEnabled || options.webrtcLeakProtection)
+        <String, dynamic>{'action': 'sniff'},
+      if (options.webrtcLeakProtection)
+        <String, dynamic>{
+          'protocol': <String>['stun'],
+          'action': 'reject',
+          'method': 'default',
+        },
+      if (options.dnsLeakProtection)
+        <String, dynamic>{
+          'protocol': <String>['dns'],
+          'action': 'hijack-dns',
+        },
       <String, dynamic>{
         'ip_is_private': true,
         'action': 'route',
@@ -933,6 +1149,20 @@ class _Compiler {
     }
   }
 
+  /// http_client for a remote rule-set. Proxy detour inline;
+  /// direct cannot be an (empty) detour — that is fatal
+  /// ("detour to an empty direct outbound") and omitting
+  /// http_client is fatal too (implicit default client), so
+  /// direct downloads reference a top-level explicit client.
+  Map<String, dynamic> _ruleSetHttpClient(RuleSetRef ref) {
+    final detour = ref.downloadDetour ?? _finalTag;
+    if (detour == kDirectTag) {
+      _needsDirectHttpClient = true;
+      return <String, dynamic>{'tag': 'ruleset-direct'};
+    }
+    return <String, dynamic>{'detour': detour};
+  }
+
   Map<String, dynamic> _ruleSet(RuleSetRef ref) {
     // A locally cached copy (filled by the ruleset updater) wins over
     // the remote reference: the core then starts offline and never
@@ -956,9 +1186,11 @@ class _Compiler {
         'url': mirrorUrlFor(ref.url!),
         // Download via the proxy exit when one exists: node outbounds
         // do not depend on rule-sets, so no deadlock; falls back to
-        // direct when the final is direct / no pool.
-        if ((ref.downloadDetour ?? _finalTag) != kDirectTag)
-          'download_detour': ref.downloadDetour ?? _finalTag,
+        // direct when the final is direct / no pool. 1.14+:
+        // `download_detour` is deprecated-fatal, use http_client;
+        // omitting it entirely is also fatal (implicit default
+        // HTTP client), so always emit an explicit detour.
+        'http_client': _ruleSetHttpClient(ref),
         if (ref.updateIntervalHours > 0)
           'update_interval': '${ref.updateIntervalHours}h',
       };

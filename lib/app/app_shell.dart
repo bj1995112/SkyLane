@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 
 import '../core/models.dart';
 import '../data/app_controller.dart';
+import '../data/app_store.dart';
 import '../data/node_view.dart';
+import '../data/update_service.dart';
 import '../ui/widgets/common_widgets.dart';
 import '../ui/mock_data.dart';
 import '../ui/pages/dashboard_page.dart';
@@ -77,6 +79,9 @@ class _AppShellState extends State<AppShell> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _maybeAutoCheckUpdate();
+    });
     _engine.addListener(_onEngineChanged);
     _controller.addListener(_onEngineChanged);
   }
@@ -90,6 +95,31 @@ class _AppShellState extends State<AppShell> {
 
   void _onEngineChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// Auto update check: on startup, when enabled and the last
+  /// check is over a day old. Silent unless a newer release
+  /// exists; the settings drawer then offers download + install.
+  Future<void> _maybeAutoCheckUpdate() async {
+    final AppSettings settings = _controller.settings;
+    if (!settings.autoCheckUpdate) return;
+    final DateTime? last = DateTime.tryParse(settings.lastUpdateCheckAt);
+    if (last != null &&
+        DateTime.now().difference(last) < const Duration(hours: 24)) {
+      return;
+    }
+    final UpdateCheckResult result = await UpdateService().checkLatest();
+    if (!mounted) return;
+    _controller.updateSettings((AppSettings s) {
+      s.lastUpdateCheckAt = DateTime.now().toIso8601String();
+      s.lastUpdateCheckResult = result.summary;
+    });
+    if (result.info != null && result.info!.isNewer) {
+      showSkySnackBar(
+        context,
+        '发现新版本 ${result.info!.tag}，到工具 → 设置里下载安装',
+      );
+    }
   }
 
   Future<void> _toggleConnection() async {
@@ -112,10 +142,15 @@ class _AppShellState extends State<AppShell> {
   }
 
   /// Real exits from imported nodes (empty until the user imports).
+  /// Info pseudo-nodes （剩余流量/到期/官网…) are excluded so they can
+  /// never become the current/default exit; latency comes from the
+  /// shared persisted store the proxy page's speed test writes.
   List<ExitNode> get _exits => _engine.nodes
+      .where((ProxyNode node) => !node.isInfoNode)
       .map((ProxyNode node) => exitNodeOf(
             node,
             sourceName: _sourceNameOf(node),
+            latencyMs: _controller.latencyOf(node.id)?.latencyMs,
           ))
       .toList();
 
@@ -137,6 +172,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   void _selectExit(ExitNode node) {
+    if (node.isInfo) return;
     _controller.setSelectedNodeId(node.id);
     // Manual exit choice also pins the default pool to that node.
     _engine.setPoolSelector(
@@ -150,6 +186,7 @@ class _AppShellState extends State<AppShell> {
     return <Widget>[
       DashboardPage(
         engine: _engine,
+        controller: _controller,
         exits: _exits,
         selectedExit: _selectedExit,
         onToggleConnection: _toggleConnection,
@@ -321,7 +358,8 @@ class _AppShellState extends State<AppShell> {
                     ),
                     Text(
                       _connected && node != null
-                          ? '${node.protocol} · ${node.latencyMs} ms'
+                          ? '${node.protocol} · '
+                              '${node.latencyMs > 0 ? '${node.latencyMs} ms' : '未测速'}'
                           : (node?.protocol ?? '导入订阅后开始'),
                       style: AppText.of(context).mono(
                         size: 11,

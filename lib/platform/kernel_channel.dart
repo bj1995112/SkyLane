@@ -35,6 +35,7 @@ class TrafficStats {
     required this.downlinkBps,
     this.connectionsIn = 0,
     this.connectionsOut = 0,
+    this.cpuPercent,
   });
 
   final int uplinkBytes;
@@ -43,6 +44,11 @@ class TrafficStats {
   final int downlinkBps;
   final int connectionsIn;
   final int connectionsOut;
+
+  /// App-process CPU share of all cores in percent (0..100),
+  /// sampled natively from /proc/self/stat jiffies. Null until
+  /// two samples exist to diff (or on builds without it).
+  final double? cpuPercent;
 }
 
 /// One libbox connection event (CommandConnections subscription).
@@ -80,6 +86,46 @@ class KernelConnectionEvent {
 class KernelConnectionsEvent extends KernelEvent {
   const KernelConnectionsEvent(this.events);
   final List<KernelConnectionEvent> events;
+}
+
+/// One member of a libbox outbound group (CommandGroup stream).
+/// [urlTestDelayMs] is the through-proxy delay the kernel measured
+/// for this outbound (0 = not measured / failed), [urlTestTimeSec]
+/// when it measured it (unix seconds, 0 = never).
+class KernelGroupItem {
+  const KernelGroupItem({
+    required this.tag,
+    required this.type,
+    required this.urlTestDelayMs,
+    required this.urlTestTimeSec,
+  });
+
+  final String tag;
+  final String type;
+  final int urlTestDelayMs;
+  final int urlTestTimeSec;
+}
+
+/// One outbound group (selector/urltest pool) as reported by libbox.
+class KernelGroup {
+  const KernelGroup({
+    required this.tag,
+    required this.type,
+    required this.selected,
+    required this.items,
+  });
+
+  final String tag;
+  final String type;
+
+  /// Tag of the currently selected member ('' when unknown).
+  final String selected;
+  final List<KernelGroupItem> items;
+}
+
+class KernelGroupsEvent extends KernelEvent {
+  const KernelGroupsEvent(this.groups);
+  final List<KernelGroup> groups;
 }
 
 sealed class KernelEvent {
@@ -132,6 +178,40 @@ class KernelChannel {
   static Future<bool> stop() async =>
       await _methods.invokeMethod<bool>('stop') ?? false;
 
+  /// Trigger an immediate urltest sweep of one outbound group
+  /// (pool tag). Results arrive via [KernelGroupsEvent]. Returns
+  /// false when the kernel is not running / group unknown.
+  static Future<bool> urlTestGroup(String groupTag) async =>
+      await _methods.invokeMethod<bool>('urlTestGroup', {
+        'groupTag': groupTag,
+      }) ??
+      false;
+
+  /// Mirror boot-relevant settings into platform prefs so
+  /// BootReceiver (which runs without Flutter) can act on them.
+  static Future<void> syncPlatformSettings({
+    required bool autoConnectOnBoot,
+    required bool killSwitchEnabled,
+  }) async {
+    try {
+      await _methods.invokeMethod<void>('syncPlatformSettings', {
+        'autoConnectOnBoot': autoConnectOnBoot,
+        'killSwitchEnabled': killSwitchEnabled,
+      });
+    } catch (_) {
+      // Non-Android / old build: boot recovery simply stays off.
+    }
+  }
+
+  /// Hand a downloaded APK to the system installer via
+  /// FileProvider. Returns `installing` when the installer was
+  /// launched, `permission` when the user must first allow
+  /// "install unknown apps" (the settings page was opened), or
+  /// throws [PlatformException] on real failure.
+  static Future<String> installApk(String path) async =>
+      await _methods.invokeMethod<String>('installApk', {'path': path}) ??
+      'error';
+
   static Future<KernelStatus> getStatus() async {
     final map = await _methods.invokeMapMethod<String, Object?>('getStatus');
     return KernelStatus(
@@ -158,6 +238,10 @@ class KernelChannel {
         downlinkBps: (map?['downlinkBps'] as num?)?.toInt() ?? 0,
         connectionsIn: (map?['connectionsIn'] as num?)?.toInt() ?? 0,
         connectionsOut: (map?['connectionsOut'] as num?)?.toInt() ?? 0,
+        cpuPercent: switch ((map?['cpuPercent'] as num?)?.toDouble()) {
+          final double v when v >= 0 => v,
+          _ => null,
+        },
       );
 
   static KernelConnectionEvent _parseConnection(Map<String, Object?> map) =>
@@ -177,13 +261,38 @@ class KernelChannel {
   /// SAF 文件选择：返回 (文件名, 文本内容)，用户取消返回 null。
   /// 读取失败抛 PlatformException，调用方必须给用户提示。
   static Future<({String name, String content})?> pickTextFile() async {
-    final map =
-        await _methods.invokeMapMethod<String, Object?>('pickTextFile');
+    final map = await _methods.invokeMapMethod<String, Object?>('pickTextFile');
     if (map == null) return null;
     return (
       name: map['name'] as String? ?? '本地文件',
       content: map['content'] as String? ?? '',
     );
+  }
+
+  static List<KernelGroup> _parseGroups(Map<String, Object?> map) {
+    final List<KernelGroup> groups = <KernelGroup>[];
+    for (final Object? rawGroup in (map['groups'] as List?) ?? const []) {
+      if (rawGroup is! Map) continue;
+      final Map<String, Object?> group = rawGroup.cast<String, Object?>();
+      final List<KernelGroupItem> items = <KernelGroupItem>[];
+      for (final Object? rawItem in (group['items'] as List?) ?? const []) {
+        if (rawItem is! Map) continue;
+        final Map<String, Object?> item = rawItem.cast<String, Object?>();
+        items.add(KernelGroupItem(
+          tag: item['tag'] as String? ?? '',
+          type: item['type'] as String? ?? '',
+          urlTestDelayMs: (item['urlTestDelayMs'] as num?)?.toInt() ?? 0,
+          urlTestTimeSec: (item['urlTestTimeSec'] as num?)?.toInt() ?? 0,
+        ));
+      }
+      groups.add(KernelGroup(
+        tag: group['tag'] as String? ?? '',
+        type: group['type'] as String? ?? '',
+        selected: group['selected'] as String? ?? '',
+        items: items,
+      ));
+    }
+    return groups;
   }
 
   static Stream<KernelEvent>? _eventStream;
@@ -199,6 +308,7 @@ class KernelChannel {
                   .map((e) => _parseConnection(e.cast<String, Object?>()))
                   .toList(),
             ),
+          'groups' => KernelGroupsEvent(_parseGroups(map)),
           'log' => KernelLogEvent(
               map['level'] as String? ?? 'info',
               map['message'] as String? ?? '',

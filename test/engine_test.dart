@@ -58,7 +58,7 @@ void main() {
         expect(ref['type'], 'remote');
         expect(ref['format'], 'binary');
         expect(ref['url'], endsWith('.srs'));
-        expect(ref['download_detour'], 'Proxy');
+        expect((ref['http_client'] as Map)['detour'], 'Proxy');
         expect(ref['update_interval'], '24h');
       }
 
@@ -224,8 +224,7 @@ void main() {
           'info', '[core] \x1B[36mINFO\x1B[0m[0147] router: ok', 0));
       engine.debugIngestKernelEvent(
           const KernelLogEvent('warn', '[core] [33mWARN[0m slow', 0));
-      engine.debugIngestKernelEvent(
-          const KernelLogEvent('info', '已连接', 0));
+      engine.debugIngestKernelEvent(const KernelLogEvent('info', '已连接', 0));
       expect(engine.logs.first.message, '[core] INFO[0147] router: ok');
       expect(engine.logs[1].message, '[core] WARN slow');
       // Core info stays in logs only; warn + app events notify.
@@ -236,8 +235,8 @@ void main() {
     test('connection events aggregate hits per outbound', () {
       final engine = EngineController(store: MemoryEngineStateStore());
       addTearDown(engine.dispose);
-      KernelConnectionEvent ev(int type, String id, int up, int down,
-              String outbound) =>
+      KernelConnectionEvent ev(
+              int type, String id, int up, int down, String outbound) =>
           KernelConnectionEvent(
             type: type,
             id: id,
@@ -250,7 +249,8 @@ void main() {
             destination: 'example.com:443',
             network: 'tcp',
           );
-      engine.debugIngestKernelEvent(KernelConnectionsEvent(<KernelConnectionEvent>[
+      engine.debugIngestKernelEvent(
+          KernelConnectionsEvent(<KernelConnectionEvent>[
         ev(0, 'a', 100, 200, 'HK 01'),
         ev(0, 'b', 0, 50, 'direct'),
         ev(1, 'a', 10, 20, 'HK 01'),
@@ -265,6 +265,78 @@ void main() {
       expect(hits.last.outbound, 'direct');
     });
 
+    test('active connection list aggregates domain/outbound/bytes', () {
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      KernelConnectionEvent ev(int type, String id, int up, int down,
+              String domain, String outbound) =>
+          KernelConnectionEvent(
+            type: type,
+            id: id,
+            uplinkDelta: up,
+            downlinkDelta: down,
+            outbound: outbound,
+            outboundType: 'selector',
+            rule: '',
+            domain: domain,
+            destination: '$domain:443',
+            network: 'tcp',
+          );
+      engine.debugIngestKernelEvent(
+          KernelConnectionsEvent(<KernelConnectionEvent>[
+        ev(0, 'a', 100, 200, 'a.example.com', 'HK 01'),
+        ev(0, 'b', 0, 50, 'b.example.com', 'direct'),
+        ev(1, 'a', 10, 20, 'a.example.com', 'HK 01'),
+        // Update for an unseen id still joins the active list.
+        ev(1, 'c', 1, 2, 'c.example.com', 'HK 01'),
+        ev(2, 'b', 5, 5, 'b.example.com', 'direct'),
+      ]));
+      final list = engine.activeConnectionList;
+      expect(engine.activeConnections, 2);
+      expect(list.first.host, 'a.example.com');
+      expect(list.first.outbound, 'HK 01');
+      expect(list.first.uplinkBytes, 110);
+      expect(list.first.downlinkBytes, 220);
+      expect(list.last.host, 'c.example.com');
+      // Stopping the kernel clears the live list.
+      engine.debugIngestKernelEvent(
+          const KernelStateEvent(KernelState.stopped, null));
+      expect(engine.activeConnectionList, isEmpty);
+    });
+
+    test('connection counts and CPU come from traffic samples', () {
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      // Not connected: counts are null (not a fake 0), CPU unknown.
+      expect(engine.connectionsIn, isNull);
+      expect(engine.cpuPercent, isNull);
+      engine.debugIngestKernelEvent(
+          const KernelStateEvent(KernelState.running, null));
+      engine.debugIngestKernelEvent(const KernelTrafficEvent(TrafficStats(
+        uplinkBytes: 10,
+        downlinkBytes: 20,
+        uplinkBps: 1,
+        downlinkBps: 2,
+        connectionsIn: 7,
+        connectionsOut: 6,
+        cpuPercent: 12.5,
+      )));
+      expect(engine.connectionsIn, 7);
+      expect(engine.connectionsOut, 6);
+      expect(engine.cpuPercent, 12.5);
+      // A sample without CPU (first native sample) keeps the last.
+      engine.debugIngestKernelEvent(const KernelTrafficEvent(TrafficStats(
+        uplinkBytes: 11,
+        downlinkBytes: 21,
+        uplinkBps: 1,
+        downlinkBps: 1,
+        connectionsIn: 8,
+        connectionsOut: 8,
+      )));
+      expect(engine.connectionsIn, 8);
+      expect(engine.cpuPercent, 12.5);
+    });
+
     test('connect without nodes is an explicit error, not fake success',
         () async {
       final engine = EngineController(store: MemoryEngineStateStore());
@@ -276,8 +348,7 @@ void main() {
       expect(engine.lastError, contains('尚未导入节点'));
     });
 
-    test('kernel never reports running: watchdog errors, not hang',
-        () async {
+    test('kernel never reports running: watchdog errors, not hang', () async {
       const channel = MethodChannel('com.bj1995112.skylane/kernel');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -353,8 +424,7 @@ void main() {
       expect(engine.kernelState, KernelState.starting);
     });
 
-    test('vpn permission denied returns to stopped without starting',
-        () async {
+    test('vpn permission denied returns to stopped without starting', () async {
       const channel = MethodChannel('com.bj1995112.skylane/kernel');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

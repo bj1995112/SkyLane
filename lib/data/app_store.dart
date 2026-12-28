@@ -14,12 +14,14 @@ import 'package:path_provider/path_provider.dart';
 
 import '../core/models.dart';
 
-/// One persisted automation rule (Wi-Fi SSID or time-of-day trigger).
+/// One persisted automation rule (Wi-Fi SSID, time-of-day window or
+/// charging-state trigger).
 ///
-/// Rules are stored for real, but the execution engine (Wi-Fi state
-/// listening + background scheduling on the platform side) is not
-/// wired yet, so a saved rule never fires on its own. The UI labels
-/// this explicitly instead of pretending otherwise.
+/// Rules are executed by the in-app automation engine
+/// (lib/app/automation_engine.dart) while the app process is alive:
+/// it re-checks every 30 s and whenever the connection state or the
+/// rule set changes. There is no background service, so a rule does
+/// not fire while the app is killed — the UI says so explicitly.
 class AutomationRule {
   AutomationRule({
     required this.id,
@@ -29,20 +31,27 @@ class AutomationRule {
     this.ssid = '',
     this.startTime = '08:00',
     this.endTime = '23:00',
+    this.chargingWhen = true,
     this.action = 'connect',
   });
 
   final String id;
   String name;
 
-  /// `wifi` (match [ssid]) or `time` (match [startTime]-[endTime]).
+  /// `wifi` (match [ssid]), `time` (match [startTime]-[endTime]) or
+  /// `charging` (match [chargingWhen]).
   String kind;
   bool enabled;
   String ssid;
 
-  /// `HH:mm` local times for `time` rules.
+  /// `HH:mm` local times for `time` rules. A window whose start is
+  /// after its end wraps past midnight (e.g. 23:00-07:00).
   String startTime;
   String endTime;
+
+  /// For `charging` rules: true matches while charging (incl. full),
+  /// false matches while not charging.
+  bool chargingWhen;
 
   /// `connect` or `disconnect`.
   String action;
@@ -55,17 +64,23 @@ class AutomationRule {
         'ssid': ssid,
         'startTime': startTime,
         'endTime': endTime,
+        'chargingWhen': chargingWhen,
         'action': action,
       };
 
   factory AutomationRule.fromJson(Map<String, dynamic> json) => AutomationRule(
         id: json['id']?.toString() ?? '',
         name: json['name']?.toString() ?? '未命名规则',
-        kind: json['kind'] == 'time' ? 'time' : 'wifi',
+        kind: switch (json['kind']) {
+          'time' => 'time',
+          'charging' => 'charging',
+          _ => 'wifi',
+        },
         enabled: json['enabled'] != false,
         ssid: json['ssid']?.toString() ?? '',
         startTime: json['startTime']?.toString() ?? '08:00',
         endTime: json['endTime']?.toString() ?? '23:00',
+        chargingWhen: json['chargingWhen'] != false,
         action: json['action'] == 'disconnect' ? 'disconnect' : 'connect',
       );
 }
@@ -75,9 +90,8 @@ class AutomationRule {
 /// Fields added for the tools/settings redraw (2026-12-28) are all
 /// optional in JSON: [AppSettings.fromJson] falls back to the defaults
 /// below when a key is absent, so state files written by older builds
-/// load unchanged. Several of them are persisted preferences whose
-/// consumer (compiler / kernel / platform) does not read them yet;
-/// those are marked "待内核支持" in the UI and noted per-field here.
+/// load unchanged. The compiler/platform consumers read them via
+/// `CompileOptions` (engine) and the platform channel sync.
 class AppSettings {
   AppSettings({
     this.themeMode = 'light',
@@ -110,8 +124,14 @@ class AppSettings {
     this.dnsRespectRules = true,
     this.webdavUrl = '',
     this.webdavUsername = '',
+    this.webdavPassword = '',
+    this.webdavLastSyncAt = '',
+    this.webdavLastSyncResult = '',
+    this.perAppMode = 'off',
+    List<String>? perAppPackages,
     List<AutomationRule>? automationRules,
-  }) : automationRules = automationRules ?? <AutomationRule>[];
+  })  : automationRules = automationRules ?? <AutomationRule>[],
+        perAppPackages = perAppPackages ?? <String>[];
 
   /// `light` / `dark` / `system` (ThemeMode.name).
   String themeMode;
@@ -133,55 +153,56 @@ class AppSettings {
 
   // -- tools/settings redraw additions (all JSON-optional) ----------
 
-  /// Reconnect after device boot. Persisted only: no boot receiver
-  /// on the platform side yet （待平台支持）.
+  /// Reconnect after device boot: synced to platform prefs, read
+  /// by BootReceiver together with the last saved kernel config.
   bool autoConnectOnBoot;
 
-  /// Block traffic when the tunnel drops. The compiler currently
-  /// always emits `strict_route: true` for TUN, so turning this off
-  /// has no effect until the compiler reads it （待内核支持）.
+  /// Kill switch: compiled to TUN `strict_route`. (True lockdown
+  /// when the tunnel process dies is Android's Always-on VPN +
+  /// "block connections without VPN" system setting.)
   bool killSwitchEnabled;
 
-  /// TUN stack (`gvisor` / `system` / `mixed`). The compiler
-  /// currently hard-codes `gvisor` （待内核支持）.
+  /// TUN stack (`gvisor` / `system` / `mixed`), compiled into the
+  /// TUN inbound; changing it hot-reloads a running kernel.
   String tunStack;
 
-  /// TUN MTU. The compiler currently hard-codes 9000 （待内核支持）.
+  /// TUN MTU (576..9000), compiled into the TUN inbound.
   int tunMtu;
 
-  /// DNS leak guard. The compiler currently always hijacks DNS
-  /// (`hijack-dns`), so off has no effect yet （待内核支持）.
+  /// DNS leak guard: off drops the `hijack-dns` route rule.
   bool dnsLeakProtection;
 
-  /// IPv6 leak guard preference （待内核支持； TUN already carries an
-  /// IPv6 address and DNS strategy lives in the profile).
+  /// IPv6 leak guard: on carries a v6 TUN address/route so v6
+  /// cannot bypass the tunnel; off lets v6 go direct.
   bool ipv6LeakProtection;
 
-  /// WebRTC leak guard preference （待内核支持； WebRTC is decided by
-  /// the browser/app layer, not the tunnel alone).
+  /// WebRTC leak guard: rejects sniffed STUN so ICE cannot expose
+  /// real addresses. Breaks WebRTC calls while on.
   bool webrtcLeakProtection;
 
-  /// Protocol sniffing. The compiler currently always emits the
-  /// `sniff` route action （待内核支持）.
+  /// Protocol sniffing (`sniff` route action). Forced on while
+  /// the WebRTC guard needs STUN detection.
   bool sniffEnabled;
 
-  /// Unified delay measurement for urltest pools （待内核支持）.
+  /// Unified delay: speed tests run two urltest rounds through
+  /// the proxy and report the second (warm) round for every node,
+  /// so numbers share one basis instead of mixing cold/warm.
   bool unifiedDelayEnabled;
 
-  /// Global TLS skip-verify default. Per-node `insecure` options are
-  /// what the compiler reads today （待内核支持）.
+  /// Global TLS skip-verify default; node-explicit `insecure`
+  /// (true or false) wins over it.
   bool tlsSkipVerify;
 
   /// Global uTLS fingerprint default; empty = follow each node
-  /// （待内核支持）.
+  /// (node fingerprint wins, REALITY defaults to chrome).
   String tlsFingerprint;
 
-  /// Check for app updates automatically. Manual check is real
-  /// (GitHub Releases); the automatic schedule is not wired yet.
+  /// Check GitHub Releases on app start when the last check is
+  /// over a day old; a found update is offered for download.
   bool autoCheckUpdate;
 
-  /// Refresh rule-sets automatically. Connecting already backfills
-  /// the local cache; a periodic schedule is not wired yet.
+  /// Refresh rule-sets automatically: connect backfills the cache
+  /// and a maintenance timer refreshes stale sets while running.
   bool rulesetAutoUpdate;
 
   /// ISO time / human result of the last manual update check.
@@ -194,16 +215,31 @@ class AppSettings {
   /// Last DNS drawer segment: `remote` / `direct` / `custom`.
   String dnsSegment;
 
-  /// Whether DNS answers should follow routing rules. The compiler
-  /// always emits DNS rules today （待内核支持）.
+  /// Whether DNS server selection follows routing categories
+  /// (CN/private direct). Off: remote resolver for everything
+  /// except ads rejection and fake-IP.
   bool dnsRespectRules;
 
-  /// WebDAV backup target. Stored for real; the sync engine itself
-  /// is not implemented yet, so no password is collected.
+  /// WebDAV backup target (see lib/data/webdav_sync.dart). The
+  /// password is stored in plain text inside the app-private state
+  /// file — there is no encrypted-storage component yet — so the UI
+  /// warns about that and suggests an app-specific password. The
+  /// password itself is never included in an uploaded backup.
   String webdavUrl;
   String webdavUsername;
+  String webdavPassword;
 
-  /// Automation rules (persisted; execution engine not wired yet).
+  /// Per-app proxy mode: `off` / `include` (only listed apps enter
+  /// the TUN) / `exclude` (listed apps bypass it). Compiled to TUN
+  /// include_package / exclude_package.
+  String perAppMode;
+  final List<String> perAppPackages;
+
+  /// ISO time / human result of the last WebDAV backup or restore.
+  String webdavLastSyncAt;
+  String webdavLastSyncResult;
+
+  /// Automation rules, executed in-app by the automation engine.
   final List<AutomationRule> automationRules;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -237,6 +273,11 @@ class AppSettings {
         'dnsRespectRules': dnsRespectRules,
         'webdavUrl': webdavUrl,
         'webdavUsername': webdavUsername,
+        'perAppMode': perAppMode,
+        'perAppPackages': perAppPackages,
+        'webdavPassword': webdavPassword,
+        'webdavLastSyncAt': webdavLastSyncAt,
+        'webdavLastSyncResult': webdavLastSyncResult,
         'automationRules':
             automationRules.map((AutomationRule r) => r.toJson()).toList(),
       };
@@ -274,6 +315,19 @@ class AppSettings {
         dnsRespectRules: json['dnsRespectRules'] != false,
         webdavUrl: json['webdavUrl']?.toString() ?? '',
         webdavUsername: json['webdavUsername']?.toString() ?? '',
+        perAppMode:
+            const <String>{'include', 'exclude'}.contains(json['perAppMode'])
+                ? json['perAppMode'].toString()
+                : 'off',
+        perAppPackages: json['perAppPackages'] is List
+            ? (json['perAppPackages'] as List)
+                .map((Object? v) => v.toString())
+                .where((String v) => v.isNotEmpty)
+                .toList()
+            : <String>[],
+        webdavPassword: json['webdavPassword']?.toString() ?? '',
+        webdavLastSyncAt: json['webdavLastSyncAt']?.toString() ?? '',
+        webdavLastSyncResult: json['webdavLastSyncResult']?.toString() ?? '',
         automationRules: json['automationRules'] is List
             ? (json['automationRules'] as List)
                 .whereType<Map>()
@@ -344,19 +398,87 @@ class SubscriptionMeta {
 /// Last measured TCP-connect latency for one node (代理页测速）.
 /// [latencyMs] null = probe failed/unsupported at [checkedAt].
 class NodeLatency {
-  NodeLatency({this.latencyMs, this.checkedAt});
+  NodeLatency({this.latencyMs, this.checkedAt, this.source = 'tcp'});
 
   final int? latencyMs;
   final DateTime? checkedAt;
 
+  /// `tcp` = direct TCP connect probe; `urltest` = through-proxy
+  /// delay reported by the kernel. Not comparable; UI labels it.
+  final String source;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         if (latencyMs != null) 'latencyMs': latencyMs,
         if (checkedAt != null) 'checkedAt': checkedAt!.toIso8601String(),
+        'source': source,
       };
 
   factory NodeLatency.fromJson(Map<String, dynamic> json) => NodeLatency(
         latencyMs: (json['latencyMs'] as num?)?.toInt(),
         checkedAt: DateTime.tryParse(json['checkedAt']?.toString() ?? ''),
+        source: json['source'] == 'urltest' ? 'urltest' : 'tcp',
+      );
+}
+
+
+/// A routing template captured from a subscription import
+/// （导入节点和策略 / 路由模板）: shown in the strategy template
+/// list alongside the built-in presets, previewable/applicable
+/// with rollback, and refreshed whenever the source subscription
+/// updates with strategy. Deleting the subscription keeps the
+/// template as a standalone record (source shown as deleted)
+/// until the user deletes the template itself.
+class SubscriptionTemplate {
+  SubscriptionTemplate({
+    required this.id,
+    required this.subscriptionId,
+    required this.name,
+    required this.profile,
+    this.scope = 'nodesAndStrategy',
+    this.updatedAt,
+  });
+
+  /// Stable id, also used as the snapshot profile id so the
+  /// template list can tell which template is currently applied.
+  final String id;
+  final String subscriptionId;
+
+  /// Subscription display name at capture time (kept in sync on
+  /// rename / update).
+  String name;
+
+  /// Import scope that produced it: nodesAndStrategy or
+  /// nodesAndTemplate.
+  String scope;
+
+  /// Strategy snapshot mapped from the subscription payload.
+  RoutingProfile profile;
+  DateTime? updatedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'subscriptionId': subscriptionId,
+        'name': name,
+        'scope': scope,
+        'profile': profile.toJson(),
+        if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
+      };
+
+  factory SubscriptionTemplate.fromJson(Map<String, dynamic> json) =>
+      SubscriptionTemplate(
+        id: json['id']?.toString() ?? '',
+        subscriptionId: json['subscriptionId']?.toString() ?? '',
+        name: json['name']?.toString() ?? '订阅模板',
+        scope: json['scope']?.toString() ?? 'nodesAndStrategy',
+        profile: RoutingProfile.fromJson(
+          json['profile'] is Map
+              ? (json['profile'] as Map).map(
+                  (dynamic k, dynamic v) =>
+                      MapEntry<String, dynamic>(k.toString(), v),
+                )
+              : <String, dynamic>{},
+        ),
+        updatedAt: DateTime.tryParse(json['updatedAt']?.toString() ?? ''),
       );
 }
 
@@ -371,6 +493,7 @@ class StoredState {
     List<String>? favoriteNodeIds,
     Map<String, NodeLatency>? nodeLatencies,
     Map<String, String>? nodeDetours,
+    List<SubscriptionTemplate>? subscriptionTemplates,
     this.activeProfile,
     AppSettings? settings,
   })  : subscriptions = subscriptions ?? <Subscription>[],
@@ -382,6 +505,8 @@ class StoredState {
         favoriteNodeIds = favoriteNodeIds ?? <String>[],
         nodeLatencies = nodeLatencies ?? <String, NodeLatency>{},
         nodeDetours = nodeDetours ?? <String, String>{},
+        subscriptionTemplates =
+            subscriptionTemplates ?? <SubscriptionTemplate>[],
         settings = settings ?? AppSettings();
 
   static const int schemaVersion = 1;
@@ -414,6 +539,10 @@ class StoredState {
   /// (preset for nodes-only, mapped policies otherwise).
   RoutingProfile? activeProfile;
 
+  /// Templates captured from subscription strategy imports, newest
+  /// first; one per source subscription.
+  final List<SubscriptionTemplate> subscriptionTemplates;
+
   final AppSettings settings;
 
   List<ProxyNode> get allNodes => <ProxyNode>[
@@ -430,10 +559,12 @@ class StoredState {
         'scopeBySubscriptionId': scopeBySubscriptionId,
         'groupSelections': groupSelections,
         'favoriteNodeIds': favoriteNodeIds,
-        'nodeLatencies':
-            nodeLatencies.map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
+        'nodeLatencies': nodeLatencies
+            .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
         'nodeDetours': nodeDetours,
         if (activeProfile != null) 'activeProfile': activeProfile!.toJson(),
+        'subscriptionTemplates':
+            subscriptionTemplates.map((t) => t.toJson()).toList(),
         'settings': settings.toJson(),
       };
 
@@ -471,6 +602,10 @@ class StoredState {
         ),
       ),
       nodeDetours: asStringMap(json['nodeDetours']),
+      subscriptionTemplates: asMapList(json['subscriptionTemplates'])
+          .map(SubscriptionTemplate.fromJson)
+          .where((t) => t.id.isNotEmpty)
+          .toList(),
       activeProfile: json['activeProfile'] is Map
           ? RoutingProfile.fromJson(asMap(json['activeProfile']))
           : null,

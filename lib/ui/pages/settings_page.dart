@@ -1,8 +1,8 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
@@ -10,26 +10,23 @@ import '../../app/engine_controller.dart';
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
+import '../../data/update_service.dart';
+import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
+import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
 
 /// 设置抽屉 + 工具页共用的行/卡片/抽屉原语（clean-room 自写文案）。
 ///
-/// 接线原则：能写进 [RoutingProfile] 并被 compiler 消费的开关走
-/// [EngineController.setProfile] 真接（运行中自动热重载）；只能
-/// 持久化、消费者尚未接入的开关写入 [AppSettings] 并在副标题
-/// 明确标注「待内核支持 / 待平台支持」，不假装已生效。
+/// 接线原则：方案级开关走 [EngineController.setProfile]；全局开关
+/// 写入 [AppSettings]，引擎监听后经 CompileOptions 编译进内核
+/// 配置并在运行中热重载（Stack/MTU/TLS/局域网/分应用/防泄漏等），
+/// 开机自连同步到平台 BootState。没有消费者的开关不放进来。
 
-/// Persist [AppController.settings] after an in-place mutation.
-///
-/// AppController has no generic settings-update entry point yet
-/// (app_controller.dart belongs to another route), so re-applying an
-/// unchanged preference is used as the public persist + notify
-/// trigger: it serialises the whole stored state, new fields
-/// included. Replace with a dedicated `updateSettings` when the
-/// data layer grows one.
+/// Persist [AppController.settings] after an in-place mutation
+/// done by the caller (tools page drawers mutate fields directly).
 void persistAppSettings(AppController controller) {
-  controller.setAskImportScope(controller.settings.askImportScope);
+  controller.updateSettings((AppSettings _) {});
 }
 
 /// Icon-tile colours beyond the shared accent set (tint background +
@@ -571,12 +568,43 @@ class _SettingsContentState extends State<_SettingsContent> {
 
   bool _checkingUpdate = false;
   String? _latestReleaseUrl;
+  UpdateInfo? _availableUpdate;
+  bool _downloadingUpdate = false;
+  double? _downloadFraction;
+  String? _lanAddress;
+  DeviceState? _deviceState;
 
   @override
   void initState() {
     super.initState();
     _engine.addListener(_onChanged);
     _controller.addListener(_onChanged);
+    _loadLanAddress();
+    _loadDeviceState();
+  }
+
+  Future<void> _loadLanAddress() async {
+    try {
+      final List<NetworkInterface> interfaces = await NetworkInterface.list(
+        type: InternetAddressType.IPv4,
+        includeLoopback: false,
+      );
+      for (final NetworkInterface iface in interfaces) {
+        for (final InternetAddress addr in iface.addresses) {
+          if (!addr.isLoopback) {
+            if (mounted) setState(() => _lanAddress = addr.address);
+            return;
+          }
+        }
+      }
+    } catch (_) {
+      // No LAN address to show; subtitle falls back to generic text.
+    }
+  }
+
+  Future<void> _loadDeviceState() async {
+    final DeviceState state = await DeviceStateChannel.fetch();
+    if (mounted) setState(() => _deviceState = state);
   }
 
   void _onChanged() {
@@ -597,8 +625,7 @@ class _SettingsContentState extends State<_SettingsContent> {
 
   /// Mutate persisted settings, then flush + notify.
   void _save(void Function(AppSettings settings) mutate) {
-    mutate(_settings);
-    persistAppSettings(_controller);
+    _controller.updateSettings(mutate);
     if (mounted) setState(() {});
   }
 
@@ -649,92 +676,64 @@ class _SettingsContentState extends State<_SettingsContent> {
     return result.isEmpty ? when : '$when · $result';
   }
 
-  /// Real update check against the project's GitHub Releases.
-  /// 404 (no release yet / not publicly readable) and network
-  /// failures are reported as-is, never as "already latest".
+  /// Real update check against the project's GitHub Releases
+  /// (UpdateService). Failures are reported as-is, never as
+  /// "already latest". A newer release with an APK asset offers
+  /// in-app download + system installer below.
   Future<void> _checkUpdate() async {
     if (_checkingUpdate) return;
     setState(() => _checkingUpdate = true);
-    String result;
-    String? releaseUrl;
-    final HttpClient client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 10);
-    try {
-      final HttpClientRequest request = await client
-          .getUrl(
-            Uri.https(
-              'api.github.com',
-              '/repos/bj1995112/SkyLane/releases/latest',
-            ),
-          )
-          .timeout(const Duration(seconds: 12));
-      request.headers
-          .set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
-      request.headers.set(
-        HttpHeaders.userAgentHeader,
-        'SkyLane/${AppConfig.version}',
-      );
-      final HttpClientResponse response =
-          await request.close().timeout(const Duration(seconds: 12));
-      final String body = await response.transform(utf8.decoder).join();
-      if (response.statusCode == 200) {
-        final Object? decoded = jsonDecode(body);
-        final Map<String, dynamic> json = decoded is Map
-            ? decoded.map(
-                (dynamic k, dynamic v) =>
-                    MapEntry<String, dynamic>(k.toString(), v),
-              )
-            : <String, dynamic>{};
-        final String tag = json['tag_name']?.toString() ?? '';
-        releaseUrl = json['html_url']?.toString();
-        if (tag.isEmpty) {
-          result = '发布信息不完整（缺少版本号）';
-        } else if (_isNewer(tag, AppConfig.version)) {
-          result = '发现新版本 $tag（当前 ${AppConfig.version}）';
-        } else {
-          result = '已是最新版本（最新发布 $tag）';
-          releaseUrl = null;
-        }
-      } else if (response.statusCode == 404) {
-        result = '未找到发布信息（仓库可能暂无 Release 或不可公开访问）';
-      } else {
-        result = '检查失败：HTTP ${response.statusCode}';
-      }
-    } catch (e) {
-      result = '检查失败：网络错误（$e）';
-    } finally {
-      client.close(force: true);
-    }
+    final UpdateCheckResult result = await UpdateService().checkLatest();
     if (!mounted) return;
-    _latestReleaseUrl = releaseUrl;
+    _availableUpdate =
+        (result.info != null && result.info!.isNewer) ? result.info : null;
+    _latestReleaseUrl = _availableUpdate?.htmlUrl;
     _save((AppSettings s) {
       s.lastUpdateCheckAt = DateTime.now().toIso8601String();
-      s.lastUpdateCheckResult = result;
+      s.lastUpdateCheckResult = result.summary;
     });
     setState(() => _checkingUpdate = false);
-    showSkySnackBar(context, result);
+    showSkySnackBar(context, result.summary);
   }
 
-  /// Numeric semver-ish comparison; `v1.2.3-custom.1` vs `0.1.0`.
-  bool _isNewer(String tag, String current) {
-    List<int> parse(String v) {
-      final String core =
-          v.trim().replaceFirst(RegExp(r'^v'), '').split('-').first;
-      return core
-          .split('.')
-          .map((String p) =>
-              int.tryParse(p.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
-          .toList();
+  /// Download the release APK and hand it to the system installer
+  /// (FileProvider). Unknown-sources permission is handled by the
+  /// platform side, which opens the system settings page.
+  Future<void> _downloadAndInstall() async {
+    final ApkAsset? apk = _availableUpdate?.apk;
+    if (apk == null || _downloadingUpdate) return;
+    setState(() {
+      _downloadingUpdate = true;
+      _downloadFraction = null;
+    });
+    try {
+      final Directory base = await getTemporaryDirectory();
+      final File file = await UpdateService().downloadApk(
+        apk,
+        Directory('${base.path}/updates'),
+        onProgress: (double? fraction, int received) {
+          if (mounted) setState(() => _downloadFraction = fraction);
+        },
+      );
+      if (!mounted) return;
+      final String status = await KernelChannel.installApk(file.path);
+      if (!mounted) return;
+      showSkySnackBar(
+        context,
+        status == 'permission'
+            ? '请先允许 SkyLane 安装未知应用，授权后再次点「下载并安装」'
+            : '已打开系统安装器，按提示完成更新',
+      );
+    } catch (e) {
+      if (mounted) showSkySnackBar(context, '更新下载失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _downloadingUpdate = false;
+          _downloadFraction = null;
+        });
+      }
     }
-
-    final List<int> a = parse(tag);
-    final List<int> b = parse(current);
-    for (int i = 0; i < a.length || i < b.length; i++) {
-      final int x = i < a.length ? a[i] : 0;
-      final int y = i < b.length ? b[i] : 0;
-      if (x != y) return x > y;
-    }
-    return false;
   }
 
   @override
@@ -743,6 +742,7 @@ class _SettingsContentState extends State<_SettingsContent> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _connectionGroup(),
+        _perAppGroup(),
         _tunGroup(),
         _leakGroup(),
         _coreGroup(),
@@ -767,7 +767,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.power_settings_new,
               color: SkyTileColors.green,
               title: '开机自连',
-              subtitle: '重启后自动恢复连接 · 待支持',
+              subtitle: '关机前连接中则重启后自动恢复（需保持 VPN 授权）',
               value: _settings.autoConnectOnBoot,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.autoConnectOnBoot = v),
@@ -776,7 +776,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.shield_outlined,
               color: SkyTileColors.orange,
               title: 'Kill switch',
-              subtitle: '隧道中断时阻断流量防泄漏',
+              subtitle: '严格路由防泄漏 · 进程被杀时靠系统始终开启 VPN 阻断',
               value: _settings.killSwitchEnabled,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.killSwitchEnabled = v),
@@ -785,7 +785,9 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.lan_outlined,
               color: SkyTileColors.blue,
               title: '允许局域网连接',
-              subtitle: '同网设备经本机端口上网 · 待支持',
+              subtitle: _lanAddress == null
+                  ? '同网设备经本机端口上网 · 热重载'
+                  : '同网设备连 $_lanAddress:${_settings.lanPort} 上网',
               value: lan,
               onChanged: (bool v) => _saveLan(enabled: v),
             ),
@@ -794,7 +796,7 @@ class _SettingsContentState extends State<_SettingsContent> {
                 icon: Icons.settings_ethernet,
                 color: SkyTileColors.blue,
                 title: '局域网端口',
-                subtitle: '待内核支持后生效',
+                subtitle: '局域网 mixed 入站端口 · 热重载',
                 controller: _lanPortController,
                 onApply: () {
                   _saveLan();
@@ -839,6 +841,99 @@ class _SettingsContentState extends State<_SettingsContent> {
     );
   }
 
+  // -- 分应用代理 ---------------------------------------------------------
+
+  Widget _perAppGroup() {
+    final String mode = _settings.perAppMode;
+    final int count = _settings.perAppPackages.length;
+    final String modeLabel = switch (mode) {
+      'include' => count == 0 ? '仅所选应用进隧道（未选=全部）' : '仅 $count 个应用进隧道',
+      'exclude' => count == 0 ? '所选应用绕过隧道（未选=全部进）' : '$count 个应用绕过隧道',
+      _ => '全部进隧道 · 热重载',
+    };
+    final DeviceState? device = _deviceState;
+    final String wifiLabel = device == null
+        ? '读取中…'
+        : device.ssid != null
+            ? '当前 Wi-Fi：${device.ssid}（Wi-Fi 条件可匹配）'
+            : device.wifiConnected
+                ? '已连 Wi-Fi 但读不到名称：需定位权限'
+                : '未连接 Wi-Fi';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('分应用与 Wi-Fi'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkyDropdownRow(
+              icon: Icons.apps_outlined,
+              color: SkyTileColors.purple,
+              title: '分应用代理',
+              subtitle: modeLabel,
+              options: const <(String, String)>[
+                ('off', '关闭'),
+                ('include', '仅所选'),
+                ('exclude', '绕过所选'),
+              ],
+              value: mode,
+              onChanged: (String v) =>
+                  _save((AppSettings s) => s.perAppMode = v),
+            ),
+            if (mode != 'off')
+              SkyRow(
+                icon: Icons.checklist_outlined,
+                color: SkyTileColors.blue,
+                title: '选择应用',
+                subtitle: count == 0 ? '尚未选择' : '已选 $count 个应用',
+                onTap: () async {
+                  final List<String>? picked = await showAppPickerSheet(
+                    context,
+                    initiallySelected: _settings.perAppPackages.toSet(),
+                  );
+                  if (picked == null || !mounted) return;
+                  _save((AppSettings s) {
+                    s.perAppPackages
+                      ..clear()
+                      ..addAll(picked);
+                  });
+                  showSkySnackBar(
+                    context,
+                    '已选 ${picked.length} 个应用，运行中将热重载',
+                  );
+                },
+              ),
+            SkyRow(
+              icon: Icons.wifi_outlined,
+              color: SkyTileColors.teal,
+              title: 'Wi-Fi 名称（SSID）',
+              subtitle: wifiLabel,
+              trailing:
+                  device != null && device.wifiConnected && device.ssid == null
+                      ? TextButton(
+                          onPressed: () async {
+                            final bool granted = await DeviceStateChannel
+                                .requestLocationPermission();
+                            await _loadDeviceState();
+                            if (mounted) {
+                              showSkySnackBar(
+                                context,
+                                granted
+                                    ? '已授权，可读取 Wi-Fi 名称'
+                                    : '未授权：Wi-Fi 条件与自动化规则无法匹配 SSID',
+                              );
+                            }
+                          },
+                          child: const Text('授权定位'),
+                        )
+                      : null,
+              onTap: _loadDeviceState,
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
   // -- TUN -------------------------------------------------------------
 
   Widget _tunGroup() {
@@ -857,24 +952,25 @@ class _SettingsContentState extends State<_SettingsContent> {
               onChanged: (bool v) =>
                   _applyProfile(_profile.copyWith(tunEnabled: v)),
             ),
-            SkyDropdownRow(
+            // sing-box 1.15 removed the tun stack option; show the
+            // fixed stack as information, not a fake dropdown.
+            SkyRow(
               icon: Icons.layers_outlined,
               color: SkyTileColors.purple,
               title: 'Stack',
-              subtitle: 'TUN 网络栈',
-              options: const <(String, String)>[
-                ('gvisor', 'gVisor'),
-                ('system', 'System'),
-                ('mixed', 'Mixed'),
-              ],
-              value: _settings.tunStack,
-              onChanged: (String v) => _save((AppSettings s) => s.tunStack = v),
+              subtitle: '内核 1.15 起固定默认栈，不可切换',
+              trailing: Text(
+                'sing-tun',
+                style: AppText.of(context).bodySmall(
+                  context.palette.textSecondary,
+                ),
+              ),
             ),
             _numberRow(
               icon: Icons.straighten_outlined,
               color: SkyTileColors.slate,
               title: 'MTU',
-              subtitle: '固定 9000',
+              subtitle: 'TUN MTU · 热重载',
               controller: _mtuController,
               onApply: () {
                 final int? mtu = int.tryParse(_mtuController.text.trim());
@@ -883,7 +979,7 @@ class _SettingsContentState extends State<_SettingsContent> {
                   return;
                 }
                 _save((AppSettings s) => s.tunMtu = mtu);
-                showSkySnackBar(context, 'MTU 已保存（待内核支持后生效）');
+                showSkySnackBar(context, 'MTU 已保存，运行中将热重载');
               },
             ),
             _numberRow(
@@ -923,7 +1019,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.dns_outlined,
               color: SkyTileColors.teal,
               title: 'DNS 泄漏防护',
-              subtitle: 'DNS 经隧道解析 · 关闭待支持',
+              subtitle: '劫持 DNS 经隧道解析 · 关闭则不劫持',
               value: _settings.dnsLeakProtection,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.dnsLeakProtection = v),
@@ -932,7 +1028,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.language_outlined,
               color: SkyTileColors.blue,
               title: 'IPv6 泄漏防护',
-              subtitle: '避免 IPv6 绕过隧道 · 待支持',
+              subtitle: 'IPv6 进隧道防绕过 · 关闭则 IPv6 直连',
               value: _settings.ipv6LeakProtection,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.ipv6LeakProtection = v),
@@ -941,7 +1037,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.videocam_outlined,
               color: SkyTileColors.pink,
               title: 'WebRTC 泄漏防护',
-              subtitle: '减少本地地址暴露 · 待支持',
+              subtitle: '拒绝 STUN 防 WebRTC 暴露真实地址（影响通话）',
               value: _settings.webrtcLeakProtection,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.webrtcLeakProtection = v),
@@ -1006,7 +1102,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.travel_explore_outlined,
               color: SkyTileColors.orange,
               title: '协议嗅探',
-              subtitle: '识别域名以便匹配 · 关闭待支持',
+              subtitle: '识别域名以便匹配规则 · 热重载',
               value: _settings.sniffEnabled,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.sniffEnabled = v),
@@ -1015,7 +1111,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.timer_outlined,
               color: SkyTileColors.teal,
               title: 'Unified delay',
-              subtitle: '统一延迟口径选节点 · 待支持',
+              subtitle: '测速跑两轮经代理 urltest，取第二轮统一口径',
               value: _settings.unifiedDelayEnabled,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.unifiedDelayEnabled = v),
@@ -1039,7 +1135,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.verified_user_outlined,
               color: SkyTileColors.orange,
               title: '跳过证书验证',
-              subtitle: '全局默认 · 节点设置优先',
+              subtitle: '全局默认 · 节点显式设置优先 · 热重载',
               value: _settings.tlsSkipVerify,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.tlsSkipVerify = v),
@@ -1048,7 +1144,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.fingerprint,
               color: SkyTileColors.purple,
               title: 'uTLS 指纹',
-              subtitle: '全局默认 · 节点指纹优先',
+              subtitle: '全局默认 · 节点指纹优先 · 热重载',
               options: const <(String, String)>[
                 ('', '跟随节点'),
                 ('chrome', 'Chrome'),
@@ -1104,6 +1200,32 @@ class _SettingsContentState extends State<_SettingsContent> {
                   if (mounted) showSkySnackBar(context, '下载链接已复制');
                 },
               ),
+            if (_availableUpdate?.apk != null)
+              SkyRow(
+                icon: Icons.download_outlined,
+                color: SkyTileColors.green,
+                title: _downloadingUpdate
+                    ? '正在下载 ${_availableUpdate!.tag}…'
+                    : '下载并安装 ${_availableUpdate!.tag}',
+                subtitle: _downloadingUpdate
+                    ? (_downloadFraction == null
+                        ? '下载中…'
+                        : '已下载 ${(_downloadFraction! * 100).toStringAsFixed(0)}%')
+                    : '${_availableUpdate!.apk!.name}'
+                        '${_availableUpdate!.apk!.size > 0 ? ' · ${(_availableUpdate!.apk!.size / 1048576).toStringAsFixed(1)} MB' : ''}'
+                        ' · 下载后打开系统安装器',
+                trailing: _downloadingUpdate
+                    ? SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          value: _downloadFraction,
+                        ),
+                      )
+                    : null,
+                onTap: _downloadingUpdate ? null : _downloadAndInstall,
+              ),
             SkyRow(
               icon: Icons.rule_outlined,
               color: SkyTileColors.green,
@@ -1128,7 +1250,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.autorenew_outlined,
               color: SkyTileColors.slate,
               title: '自动检查更新',
-              subtitle: '自动调度待平台支持',
+              subtitle: '打开 App 时距上次检查超一天自动检查',
               value: _settings.autoCheckUpdate,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.autoCheckUpdate = v),
@@ -1137,7 +1259,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.update_outlined,
               color: SkyTileColors.teal,
               title: '规则集自动更新',
-              subtitle: '连接时补齐缓存 · 定期待支持',
+              subtitle: '连接时补齐缓存，运行中过期自动刷新',
               value: _settings.rulesetAutoUpdate,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.rulesetAutoUpdate = v),

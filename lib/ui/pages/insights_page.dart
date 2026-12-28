@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../core/models.dart';
+import '../../data/daily_traffic.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
@@ -18,8 +19,8 @@ import '../widgets/status_dot.dart';
 /// Per-destination, per-policy traffic and per-connection rows need
 /// kernel connection stats the channel does not report yet, so those
 /// sections show an explicit empty state instead of invented rows.
-/// There is also no per-day history store yet, so 7天/30天 cannot
-/// chart daily bars — the page says that rather than fabricating.
+/// 7天/30天 chart the persisted per-day buckets (real accumulated
+/// deltas, zero-filled); days before the store existed read as 0.
 class InsightsPage extends StatefulWidget {
   const InsightsPage({super.key, required this.engine});
 
@@ -291,16 +292,11 @@ class _InsightsPageState extends State<InsightsPage> {
     );
   }
 
-  /// Bars are real recent throughput samples (today only). There is
-  /// no per-day history yet, so longer ranges get an honest note.
+  /// Today: real recent throughput samples. 7天/30天: stacked
+  /// per-day totals from the persisted daily buckets.
   Widget _barChartArea(BuildContext context) {
     if (_range != _Range.today) {
-      return _chartEmpty(
-        context,
-        '暂无按日流量历史',
-        '当前只保存累计总量与实时采样，${_rangeLabels[_range]}的逐日柱状图'
-            '要等按日统计接入后才会出现，不会用模拟数据填充。',
-      );
+      return _dailyChartArea(context, _range == _Range.week ? 7 : 30);
     }
     final List<TrafficPoint> points = engine.trafficHistory
         .where((TrafficPoint p) => !p.at.isBefore(_rangeStart))
@@ -324,8 +320,16 @@ class _InsightsPageState extends State<InsightsPage> {
       children: <Widget>[
         Row(
           children: <Widget>[
-            Text('今日速率采样（下载+上传）', style: AppText.of(context).caption()),
-            const Spacer(),
+            Expanded(
+              child: Text(
+                '今日速率采样 · 今日累计 '
+                '${_bytes(engine.insights.todayDownlinkBytes + engine.insights.todayUplinkBytes)}',
+                style: AppText.of(context).caption(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
             Text('峰值 ${maxMbps.toStringAsFixed(1)} Mbps',
                 style: AppText.of(context).caption()),
           ],
@@ -336,7 +340,9 @@ class _InsightsPageState extends State<InsightsPage> {
           width: double.infinity,
           child: CustomPaint(
             painter: _BarPainter(
-              points: shown,
+              bars: shown
+                  .map((TrafficPoint p) => (p.downloadMbps, p.uploadMbps))
+                  .toList(),
               palette: context.palette,
             ),
           ),
@@ -350,6 +356,76 @@ class _InsightsPageState extends State<InsightsPage> {
               style: AppText.of(context).caption(),
             ),
             Text('现在', style: AppText.of(context).caption()),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _dailyChartArea(BuildContext context, int days) {
+    final List<DailyTraffic> series = engine.dailyTrafficLastDays(days);
+    final int rangeTotal =
+        series.fold(0, (int sum, DailyTraffic d) => sum + d.totalBytes);
+    if (rangeTotal == 0) {
+      return _chartEmpty(
+        context,
+        '近 $days 天暂无流量记录',
+        '连接并产生流量后，这里会按天累计上下行画出柱状图；'
+            '按日统计上线之前的流量只计入累计总量，不会倒推填充。',
+      );
+    }
+    int peak = 0;
+    for (final DailyTraffic d in series) {
+      if (d.totalBytes > peak) peak = d.totalBytes;
+    }
+    String labelOf(String day) {
+      final List<String> parts = day.split('-');
+      return '${int.parse(parts[1])}/${int.parse(parts[2])}';
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                '近 $days 天按日流量 · 合计 ${_bytes(rangeTotal)}',
+                style: AppText.of(context).caption(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Text('峰值 ${_bytes(peak)}', style: AppText.of(context).caption()),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        SizedBox(
+          height: 110,
+          width: double.infinity,
+          child: CustomPaint(
+            painter: _BarPainter(
+              bars: series
+                  .map((DailyTraffic d) => (
+                        d.downlinkBytes.toDouble(),
+                        d.uplinkBytes.toDouble(),
+                      ))
+                  .toList(),
+              palette: context.palette,
+            ),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: <Widget>[
+            Text(labelOf(series.first.day),
+                style: AppText.of(context).caption()),
+            if (days == 30)
+              Text(labelOf(series[series.length ~/ 2].day),
+                  style: AppText.of(context).caption()),
+            Text('今天', style: AppText.of(context).caption()),
           ],
         ),
       ],
@@ -419,7 +495,7 @@ class _InsightsPageState extends State<InsightsPage> {
       child: total == 0
           ? Text(
               '当前方案没有启用的策略。到「策略」页启用或添加策略后，'
-              '这里会显示动作分布。逐连接的真实决策占比要等内核连接统计接入。',
+              '这里会显示动作分布。',
               style: AppText.of(context).bodySmall(),
             )
           : Row(
@@ -495,8 +571,7 @@ class _InsightsPageState extends State<InsightsPage> {
         context,
         icon: Icons.public_outlined,
         title: '暂无目的地数据',
-        detail: '当前内核通道未上报逐连接统计，无法统计热门域名。'
-            '接入连接事件后这里会按真实流量排序。',
+        detail: '连接并产生流量后，这里会按真实流量排序。',
       ),
     );
   }
@@ -509,8 +584,7 @@ class _InsightsPageState extends State<InsightsPage> {
         context,
         icon: Icons.cable_outlined,
         title: '暂无连接明细',
-        detail: '内核尚未上报逐连接事件，在此之前不展示模拟连接。'
-            '连接与断开的事件记录见下方日志。',
+        detail: '连接后这里会显示逐连接明细；事件记录见下方日志。',
       ),
     );
   }
@@ -575,8 +649,7 @@ class _InsightsPageState extends State<InsightsPage> {
                 ],
                 const SizedBox(height: AppSpacing.sm),
                 Text(
-                  '每条策略的实际流量要等内核逐连接统计接入后显示，'
-                  '目前以「—」标注，不做估算。',
+                  '逐策略流量统计显示前以「—」标注，不做估算。',
                   style: AppText.of(context).caption(),
                 ),
               ],
@@ -744,18 +817,21 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 }
 
-/// Stacked download/upload bars for recent throughput samples.
+/// Stacked download/upload bars. Each bar is a (download, upload)
+/// pair in any unit (Mbps samples for today, bytes for daily
+/// totals); scaling is relative to the tallest stack.
 class _BarPainter extends CustomPainter {
-  const _BarPainter({required this.points, required this.palette});
+  const _BarPainter({required this.bars, required this.palette});
 
-  final List<TrafficPoint> points;
+  final List<(double, double)> bars;
   final SkyPalette palette;
 
   @override
   void paint(Canvas canvas, Size size) {
+    if (bars.isEmpty) return;
     double maxValue = 0.1;
-    for (final TrafficPoint p in points) {
-      maxValue = math.max(maxValue, p.downloadMbps + p.uploadMbps);
+    for (final (double down, double up) in bars) {
+      maxValue = math.max(maxValue, down + up);
     }
     final Paint grid = Paint()
       ..color = palette.border
@@ -765,19 +841,21 @@ class _BarPainter extends CustomPainter {
       canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
     }
 
-    final double slot = size.width / points.length;
+    final double slot = size.width / bars.length;
     final double barWidth = math.min(18, slot * 0.58);
-    for (int i = 0; i < points.length; i++) {
-      final TrafficPoint p = points[i];
+    for (int i = 0; i < bars.length; i++) {
+      final (double down, double up) = bars[i];
       final double x = slot * i + (slot - barWidth) / 2;
-      final double downH = (p.downloadMbps / maxValue) * (size.height - 4);
-      final double upH = (p.uploadMbps / maxValue) * (size.height - 4);
-      final RRect downBar = RRect.fromRectAndCorners(
-        Rect.fromLTWH(x, size.height - downH, barWidth, downH),
-        topLeft: const Radius.circular(3),
-        topRight: const Radius.circular(3),
-      );
-      canvas.drawRRect(downBar, Paint()..color = AppColors.accent);
+      final double downH = (down / maxValue) * (size.height - 4);
+      final double upH = (up / maxValue) * (size.height - 4);
+      if (downH > 0) {
+        final RRect downBar = RRect.fromRectAndCorners(
+          Rect.fromLTWH(x, size.height - downH, barWidth, downH),
+          topLeft: const Radius.circular(3),
+          topRight: const Radius.circular(3),
+        );
+        canvas.drawRRect(downBar, Paint()..color = AppColors.accent);
+      }
       if (upH > 0) {
         final RRect upBar = RRect.fromRectAndCorners(
           Rect.fromLTWH(x, size.height - downH - upH, barWidth, upH),
@@ -791,7 +869,7 @@ class _BarPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _BarPainter oldDelegate) =>
-      oldDelegate.points != points || oldDelegate.palette != palette;
+      oldDelegate.bars != bars || oldDelegate.palette != palette;
 }
 
 /// Donut chart for the decision distribution.

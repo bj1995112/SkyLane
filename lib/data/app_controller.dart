@@ -53,14 +53,40 @@ class AppController extends ChangeNotifier {
   bool get loaded => _loaded;
   AppSettings get settings => _state.settings;
   List<Subscription> get subscriptions => _state.subscriptions;
+
+  /// Templates captured from subscription strategy imports
+  /// （导入节点和策略）, newest first; shown in the strategy
+  /// template list.
+  List<SubscriptionTemplate> get subscriptionTemplates =>
+      List<SubscriptionTemplate>.unmodifiable(_state.subscriptionTemplates);
+
+  SubscriptionTemplate? templateOf(String subscriptionId) {
+    for (final SubscriptionTemplate t in _state.subscriptionTemplates) {
+      if (t.subscriptionId == subscriptionId) return t;
+    }
+    return null;
+  }
+
+  bool templateSourceDeleted(SubscriptionTemplate template) =>
+      !_state.subscriptions.any((s) => s.id == template.subscriptionId);
+
+  void deleteSubscriptionTemplate(String templateId) {
+    _state.subscriptionTemplates.removeWhere((t) => t.id == templateId);
+    _persist();
+  }
+
   List<ProxyNode> get manualNodes => _state.manualNodes;
   List<ProxyNode> get allNodes => _state.allNodes;
 
-  /// Nodes visible in the pool: enabled subscriptions + manual nodes.
+  /// Nodes visible in the pool: enabled subscriptions + manual
+  /// nodes, minus subscription info pseudo-nodes （剩余流量/到期/
+  /// 官网…), which are account notices, not exits. They remain in
+  /// [subscriptions] so the node list can show them marked 信息.
   List<ProxyNode> get visibleNodes => <ProxyNode>[
         for (final Subscription s in _state.subscriptions)
-          if (metaOf(s.id).enabled) ...s.nodes,
-        ..._state.manualNodes,
+          if (metaOf(s.id).enabled)
+            ...s.nodes.where((ProxyNode n) => !n.isInfoNode),
+        ..._state.manualNodes.where((ProxyNode n) => !n.isInfoNode),
       ];
 
   SubscriptionMeta metaOf(String subscriptionId) =>
@@ -92,8 +118,33 @@ class AppController extends ChangeNotifier {
   // Settings / selections
   // ------------------------------------------------------------------
 
+  /// Replaces the whole state with a restored backup and persists
+  /// it. The locally configured WebDAV target is kept when the
+  /// backup carries no password (backups never contain one), so
+  /// restoring does not lock the user out of their own sync target.
+  void replaceState(StoredState restored) {
+    final AppSettings local = _state.settings;
+    final AppSettings incoming = restored.settings;
+    if (incoming.webdavPassword.isEmpty && local.webdavPassword.isNotEmpty) {
+      incoming
+        ..webdavUrl = local.webdavUrl
+        ..webdavUsername = local.webdavUsername
+        ..webdavPassword = local.webdavPassword;
+    }
+    _state = restored;
+    _persist();
+  }
+
   void setThemeMode(String mode) {
     settings.themeMode = mode;
+    _persist();
+  }
+
+  /// Generic settings mutation: apply, persist, notify. The engine
+  /// listens and hot-reloads the kernel when a compiled setting
+  /// (stack/MTU/TLS/LAN/per-app/...) actually changed.
+  void updateSettings(void Function(AppSettings settings) mutate) {
+    mutate(settings);
     _persist();
   }
 
@@ -121,12 +172,21 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
-  /// Records TCP probe results (node id -> latency ms, null =
-  /// failed/unsupported) and persists them.
-  void recordLatencies(Map<String, int?> results) {
+  /// Records probe results (node id -> latency ms, null =
+  /// failed/unsupported) and persists them. This is the single
+  /// shared latency store every page reads （首页路线行 / 代理页节点
+  /// 列表）, so a speed test anywhere shows up everywhere and
+  /// survives restarts. Info pseudo-nodes are never recorded.
+  void recordLatencies(Map<String, int?> results, {String source = 'tcp'}) {
+    final Set<String> infoIds = <String>{
+      for (final ProxyNode n in allNodes)
+        if (n.isInfoNode) n.id,
+    };
     final DateTime now = DateTime.now();
     results.forEach((String id, int? ms) {
-      _state.nodeLatencies[id] = NodeLatency(latencyMs: ms, checkedAt: now);
+      if (infoIds.contains(id)) return;
+      _state.nodeLatencies[id] =
+          NodeLatency(latencyMs: ms, checkedAt: now, source: source);
     });
     _persist();
   }
@@ -254,8 +314,9 @@ class AppController extends ChangeNotifier {
   (List<ProxyNode>, List<String>, int) _applyScope(
     ParseResult parsed,
     String scope,
-    String profileName,
-  ) {
+    String profileName, {
+    String? subscriptionId,
+  }) {
     final ImportOutcome outcome = applyImportMode(
       parsed,
       _modeOf(scope),
@@ -265,7 +326,25 @@ class AppController extends ChangeNotifier {
     // Nodes-only keeps the current profile; strategy/template replace
     // it with the mapped one.
     if (scope != ImportScopeNames.nodesOnly && parsed.hasRoutingInfo) {
-      _state.activeProfile = outcome.profile;
+      RoutingProfile profile = outcome.profile;
+      if (subscriptionId != null) {
+        // Stamp a stable per-subscription identity so the template
+        // list can recognise the applied template, and capture /
+        // refresh the subscription template record shown there.
+        final String templateId = 'sub-template-$subscriptionId';
+        final Map<String, dynamic> json = profile.toJson()
+          ..['id'] = templateId
+          ..['name'] = profileName;
+        profile = RoutingProfile.fromJson(json);
+        _upsertSubscriptionTemplate(
+          templateId: templateId,
+          subscriptionId: subscriptionId,
+          name: profileName,
+          scope: scope,
+          profile: profile.clone(),
+        );
+      }
+      _state.activeProfile = profile;
     }
     final (List<ProxyNode> deduped, int dropped) = dedupeNodes(outcome.nodes);
     final List<String> warnings = <String>[
@@ -275,6 +354,30 @@ class AppController extends ChangeNotifier {
         '该订阅未检测到路由模板，已按仅节点导入',
     ];
     return (deduped, warnings, dropped);
+  }
+
+  void _upsertSubscriptionTemplate({
+    required String templateId,
+    required String subscriptionId,
+    required String name,
+    required String scope,
+    required RoutingProfile profile,
+  }) {
+    final int index = _state.subscriptionTemplates
+        .indexWhere((t) => t.subscriptionId == subscriptionId);
+    final SubscriptionTemplate record = SubscriptionTemplate(
+      id: templateId,
+      subscriptionId: subscriptionId,
+      name: name,
+      scope: scope,
+      profile: profile,
+      updatedAt: DateTime.now(),
+    );
+    if (index >= 0) {
+      _state.subscriptionTemplates[index] = record;
+    } else {
+      _state.subscriptionTemplates.insert(0, record);
+    }
   }
 
   List<ProxyNode> _tagSubscription(
@@ -317,7 +420,7 @@ class AppController extends ChangeNotifier {
         ? name.trim()
         : (fetched.profileTitle ?? Uri.tryParse(url)?.host ?? '订阅');
     final (List<ProxyNode> nodes, List<String> warnings, int dropped) =
-        _applyScope(parsed, scope, displayName);
+        _applyScope(parsed, scope, displayName, subscriptionId: id);
     final Subscription subscription = Subscription(
       id: id,
       name: displayName,
@@ -425,7 +528,8 @@ class AppController extends ChangeNotifier {
         );
       }
       final (List<ProxyNode> nodes, List<String> warnings, int dropped) =
-          _applyScope(parsed, scope, subscription.name);
+          _applyScope(parsed, scope, subscription.name,
+              subscriptionId: subscription.id);
       final int index =
           _state.subscriptions.indexWhere((s) => s.id == subscription.id);
       if (index < 0) {
@@ -468,6 +572,10 @@ class AppController extends ChangeNotifier {
   }
 
   void deleteSubscription(String subscriptionId) {
+    // The captured template is kept as a standalone record (the
+    // template list marks its source as deleted and offers its
+    // own delete), so removing a subscription never silently
+    // destroys a strategy the user may still be running.
     _state.subscriptions.removeWhere((s) => s.id == subscriptionId);
     _state.metaBySubscriptionId.remove(subscriptionId);
     _state.scopeBySubscriptionId.remove(subscriptionId);
@@ -494,6 +602,7 @@ class AppController extends ChangeNotifier {
       userAgent: old.userAgent,
       lastImportMode: old.lastImportMode,
     );
+    templateOf(subscriptionId)?.name = name.trim();
     _persist();
   }
 }

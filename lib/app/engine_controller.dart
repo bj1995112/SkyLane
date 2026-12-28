@@ -32,7 +32,11 @@ import '../core/presets.dart';
 import '../core/ruleset_sources.dart';
 import '../core/ruleset_updater.dart';
 import '../data/app_controller.dart';
+import '../data/app_store.dart';
+import '../data/daily_traffic.dart';
+import '../platform/device_state.dart';
 import '../platform/kernel_channel.dart';
+import 'automation_engine.dart';
 
 // ---------------------------------------------------------------------------
 // Persistence
@@ -149,6 +153,8 @@ class InsightsSnapshot {
     required this.sessionDownlinkBytes,
     required this.totalUplinkBytes,
     required this.totalDownlinkBytes,
+    required this.todayUplinkBytes,
+    required this.todayDownlinkBytes,
     required this.logCount,
     required this.errorCount,
     required this.connectedSince,
@@ -161,6 +167,10 @@ class InsightsSnapshot {
   /// Lifetime totals persisted across runs.
   final int totalUplinkBytes;
   final int totalDownlinkBytes;
+
+  /// Today's per-day bucket (local calendar day).
+  final int todayUplinkBytes;
+  final int todayDownlinkBytes;
   final int logCount;
   final int errorCount;
   final DateTime? connectedSince;
@@ -192,6 +202,54 @@ class OutboundHits {
   int get totalBytes => uplinkBytes + downlinkBytes;
 }
 
+/// One live connection aggregated from CommandConnections events:
+/// identity (domain/destination/outbound) plus byte totals summed
+/// from per-event deltas. Removed when the kernel reports it
+/// closed, so the list is the real active set, not history.
+class ActiveConnection {
+  const ActiveConnection({
+    required this.id,
+    required this.domain,
+    required this.destination,
+    required this.outbound,
+    required this.outboundType,
+    required this.rule,
+    required this.network,
+    required this.uplinkBytes,
+    required this.downlinkBytes,
+    required this.since,
+  });
+
+  final String id;
+  final String domain;
+  final String destination;
+  final String outbound;
+  final String outboundType;
+  final String rule;
+  final String network;
+  final int uplinkBytes;
+  final int downlinkBytes;
+  final DateTime since;
+
+  int get totalBytes => uplinkBytes + downlinkBytes;
+
+  /// Domain when the kernel sniffed one, else the raw destination.
+  String get host => domain.isNotEmpty ? domain : destination;
+}
+
+class _ActiveConnectionAcc {
+  _ActiveConnectionAcc(this.since);
+  final DateTime since;
+  String domain = '';
+  String destination = '';
+  String outbound = '';
+  String outboundType = '';
+  String rule = '';
+  String network = '';
+  int uplinkBytes = 0;
+  int downlinkBytes = 0;
+}
+
 class _HitsAccumulator {
   _HitsAccumulator(this.outbound, this.outboundType, this.rule);
   final String outbound;
@@ -219,8 +277,12 @@ class EngineController extends ChangeNotifier {
     this.startTimeout = const Duration(seconds: 30),
     this.rulesetBudget = const Duration(seconds: 20),
     AssetBytesLoader? bundledAssetLoader,
+    DateTime Function()? clock,
+    DeviceStateFetcher? deviceStateFetcher,
   })  : _app = app,
         _store = store ?? MemoryEngineStateStore(),
+        _clock = clock ?? DateTime.now,
+        _deviceStateFetcher = deviceStateFetcher,
         _bundledAssetLoader = bundledAssetLoader ?? _rootBundleLoader {
     _profile = _app?.state.activeProfile?.clone() ?? recommendedProfile();
     if (_app != null) {
@@ -232,6 +294,10 @@ class EngineController extends ChangeNotifier {
 
   final AppController? _app;
   final EngineStateStore _store;
+
+  /// Injectable clock (per-day traffic buckets, automation windows).
+  final DateTime Function() _clock;
+  final DeviceStateFetcher? _deviceStateFetcher;
 
   /// Loads bundled rule-set assets; injectable for tests. Builds
   /// without generated assets throw here and degrade to downloads.
@@ -253,9 +319,80 @@ class EngineController extends ChangeNotifier {
   final Duration rulesetBudget;
   bool _writingToApp = false;
 
+  String _settingsFingerprint = '';
+
+  /// Fingerprint of the settings the compiler/platform consume;
+  /// a change hot-reloads a running kernel and re-syncs boot prefs.
+  String _computeSettingsFingerprint() {
+    final AppSettings? s = _app?.settings;
+    if (s == null) return '';
+    return jsonEncode(<Object?>[
+      s.tunStack,
+      s.tunMtu,
+      s.killSwitchEnabled,
+      s.sniffEnabled,
+      s.dnsLeakProtection,
+      s.ipv6LeakProtection,
+      s.webrtcLeakProtection,
+      s.dnsRespectRules,
+      s.tlsSkipVerify,
+      s.tlsFingerprint,
+      s.lanShareEnabled,
+      s.lanPort,
+      s.lanAuthEnabled,
+      s.lanUsername,
+      s.lanPassword,
+      s.perAppMode,
+      s.perAppPackages,
+      s.autoConnectOnBoot,
+    ]);
+  }
+
+  /// Global settings as compiler options (defaults when no app).
+  CompileOptions get compileOptions {
+    final AppSettings? s = _app?.settings;
+    if (s == null) return const CompileOptions();
+    return CompileOptions(
+      tunStack: s.tunStack,
+      tunMtu: s.tunMtu,
+      killSwitch: s.killSwitchEnabled,
+      sniffEnabled: s.sniffEnabled,
+      dnsLeakProtection: s.dnsLeakProtection,
+      ipv6LeakProtection: s.ipv6LeakProtection,
+      webrtcLeakProtection: s.webrtcLeakProtection,
+      dnsRespectRules: s.dnsRespectRules,
+      tlsSkipVerify: s.tlsSkipVerify,
+      tlsFingerprint: s.tlsFingerprint,
+      lanShareEnabled: s.lanShareEnabled,
+      lanPort: s.lanPort,
+      lanAuthEnabled: s.lanAuthEnabled,
+      lanUsername: s.lanUsername,
+      lanPassword: s.lanPassword,
+      perAppMode: s.perAppMode,
+      perAppPackages: List<String>.of(s.perAppPackages),
+    );
+  }
+
+  void _syncPlatformSettings() {
+    final AppSettings? s = _app?.settings;
+    if (s == null) return;
+    unawaited(KernelChannel.syncPlatformSettings(
+      autoConnectOnBoot: s.autoConnectOnBoot,
+      killSwitchEnabled: s.killSwitchEnabled,
+    ));
+  }
+
   void _syncFromApp() {
     if (_writingToApp || _app == null) return;
     _nodes = List<ProxyNode>.of(_app.visibleNodes);
+    _syncAutomationRules();
+    final String fingerprint = _computeSettingsFingerprint();
+    if (fingerprint != _settingsFingerprint) {
+      final bool first = _settingsFingerprint.isEmpty;
+      _settingsFingerprint = fingerprint;
+      _syncPlatformSettings();
+      if (!first) _reloadIfRunning();
+    }
     final RoutingProfile? incoming = _app.state.activeProfile;
     if (incoming != null &&
         jsonEncode(incoming.toJson()) != jsonEncode(_profile.toJson())) {
@@ -309,6 +446,9 @@ class EngineController extends ChangeNotifier {
     final ids = pool.nodeIds.toSet();
     return _nodes.where((node) {
       if (node.protocol == ProxyProtocol.unknown) return false;
+      // Info pseudo-nodes （剩余流量/到期/官网…) are not pool members,
+      // even when explicitly listed / includeAll / region-matched.
+      if (node.isInfoNode) return false;
       if (pool.includeAll || ids.contains(node.id)) return true;
       return node.region != null &&
           pool.regionFilter
@@ -507,6 +647,25 @@ class EngineController extends ChangeNotifier {
     _persist();
     notifyListeners();
     _reloadIfRunning();
+  }
+
+  /// Templates captured from subscription strategy imports,
+  /// shown in the strategy template list next to the presets.
+  List<SubscriptionTemplate> get subscriptionTemplates =>
+      _app?.subscriptionTemplates ?? const <SubscriptionTemplate>[];
+
+  bool templateSourceDeleted(SubscriptionTemplate template) =>
+      _app?.templateSourceDeleted(template) ?? false;
+
+  /// Applies a subscription template snapshot (snapshot kept for
+  /// rollback, same as importing a template profile).
+  void applySubscriptionTemplate(SubscriptionTemplate template) {
+    importProfile(template.profile.clone());
+  }
+
+  void deleteSubscriptionTemplate(String templateId) {
+    _app?.deleteSubscriptionTemplate(templateId);
+    notifyListeners();
   }
 
   /// Imports a template profile, keeping a snapshot for rollback.
@@ -812,9 +971,8 @@ class EngineController extends ChangeNotifier {
             rulesetUrlFor(source, logical, customTemplate: customTemplate);
         if (url == null) continue;
         any = true;
-        final tag = source == RulesetSource.sagernet
-            ? logical
-            : '$logical@$source';
+        final tag =
+            source == RulesetSource.sagernet ? logical : '$logical@$source';
         RuleSetRef? old;
         RuleSetRef? sameTag;
         for (final r in current) {
@@ -991,7 +1149,8 @@ class EngineController extends ChangeNotifier {
       }).toList(),
     );
     if (changed > 0) {
-      _log('info', '内置规则集已就绪（$changed 个${fresh > 0 ? '，新解压 $fresh 个' : ''}），无需下载');
+      _log('info',
+          '内置规则集已就绪（$changed 个${fresh > 0 ? '，新解压 $fresh 个' : ''}），无需下载');
       _persist();
       notifyListeners();
     }
@@ -1073,8 +1232,7 @@ class EngineController extends ChangeNotifier {
     try {
       await download.timeout(rulesetBudget);
     } on TimeoutException {
-      _log('warn',
-          '规则集预下载超过 ${rulesetBudget.inSeconds} 秒，先启动内核，未缓存的集后台继续下载');
+      _log('warn', '规则集预下载超过 ${rulesetBudget.inSeconds} 秒，先启动内核，未缓存的集后台继续下载');
     }
   }
 
@@ -1167,6 +1325,52 @@ class EngineController extends ChangeNotifier {
     );
   }
 
+  // -- automation --------------------------------------------------------------
+
+  AutomationEngine? _automation;
+
+  /// The in-app automation runner, created lazily once an enabled
+  /// rule exists. Null when there is nothing to execute (which also
+  /// keeps idle timers out of tests and first-run UI).
+  AutomationEngine? get automation => _automation;
+
+  String _automationRulesJson = '';
+
+  List<AutomationRule> get _automationRules =>
+      _app?.settings.automationRules ?? const <AutomationRule>[];
+
+  /// Starts/stops the runner to match the persisted rule set and
+  /// re-evaluates immediately after an edit.
+  void _syncAutomationRules() {
+    if (_app == null || !_loaded) return;
+    final String json = jsonEncode(
+      _automationRules.map((AutomationRule r) => r.toJson()).toList(),
+    );
+    final bool changed = json != _automationRulesJson;
+    _automationRulesJson = json;
+    final bool anyEnabled =
+        _automationRules.any((AutomationRule r) => r.enabled);
+    if (!anyEnabled) {
+      _automation?.stop();
+      _automation = null;
+      return;
+    }
+    if (_automation == null) {
+      _automation = AutomationEngine(
+        rules: () => _automationRules,
+        isConnected: () => connected,
+        isBusy: () => busy,
+        connect: connect,
+        disconnect: disconnect,
+        log: _log,
+        deviceState: _deviceStateFetcher,
+        clock: _clock,
+      )..start();
+    } else if (changed) {
+      _automation!.rulesChanged();
+    }
+  }
+
   // -- connection --------------------------------------------------------------
 
   KernelState _kernelState = KernelState.stopped;
@@ -1231,7 +1435,7 @@ class EngineController extends ChangeNotifier {
         if (state == KernelState.stopped) {
           _connectedSince = null;
           _hits.clear();
-          _activeConnectionIds.clear();
+          _activeConnections.clear();
         }
         if (state == KernelState.error && message != null) {
           _lastError = message;
@@ -1239,10 +1443,19 @@ class EngineController extends ChangeNotifier {
         if (message != null && message.isNotEmpty) {
           _log(state == KernelState.error ? 'error' : 'info', message);
         }
+        if (state == KernelState.stopped) {
+          // Flush per-day/lifetime totals before the process can die.
+          _persist();
+        }
+        // Connection-state trigger for automation rules.
+        final AutomationEngine? automation = _automation;
+        if (automation != null) unawaited(automation.check());
       case KernelTrafficEvent(:final stats):
         _onTraffic(stats);
       case KernelConnectionsEvent(:final events):
         _onConnectionEvents(events);
+      case KernelGroupsEvent(:final groups):
+        _onGroups(groups);
       case KernelLogEvent(:final level, :final message, :final epochMs):
         _log(
           level,
@@ -1290,8 +1503,8 @@ class EngineController extends ChangeNotifier {
       }
       unawaited(() async {
         try {
-          final status =
-              await KernelChannel.getStatus().timeout(const Duration(seconds: 3));
+          final status = await KernelChannel.getStatus()
+              .timeout(const Duration(seconds: 3));
           if (generation != _connectGeneration ||
               _kernelState != KernelState.starting) {
             return;
@@ -1368,7 +1581,8 @@ class EngineController extends ChangeNotifier {
       if (cancelled()) return false;
       _setStage('编译配置');
       final config = compileConfig(_profileForCompile(), _nodes,
-          detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
+          detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{},
+          options: compileOptions);
       final configJson = jsonEncode(config);
       _setStage('启动内核');
       final accepted = await KernelChannel.start(
@@ -1485,10 +1699,10 @@ class EngineController extends ChangeNotifier {
     if (!connected) return;
     unawaited(() async {
       try {
-        final configJson =
-            jsonEncode(compileConfig(_profileForCompile(), _nodes,
-              detourByNodeId:
-                  _app?.state.nodeDetours ?? const <String, String>{}));
+        final configJson = jsonEncode(compileConfig(
+            _profileForCompile(), _nodes,
+            detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{},
+            options: compileOptions));
         await KernelChannel.start(configJson, profileName: _profile.name);
         _log('info', '配置已热重载');
       } catch (e) {
@@ -1498,6 +1712,118 @@ class EngineController extends ChangeNotifier {
       notifyListeners();
     }());
   }
+
+  // -- urltest delay reporting -------------------------------------------------
+
+  /// Latest through-proxy delays by node id, from libbox group
+  /// reports (urltest history). Persisted into node latencies with
+  /// source `urltest` whenever a value actually changes.
+  final Map<String, int> _urlTestDelays = <String, int>{};
+  Map<String, int> get urlTestDelays =>
+      Map<String, int>.unmodifiable(_urlTestDelays);
+
+  /// Group tag -> selected member tag, from the same reports.
+  final Map<String, String> _groupSelections = <String, String>{};
+  Map<String, String> get groupSelections =>
+      Map<String, String>.unmodifiable(_groupSelections);
+
+  final List<void Function()> _groupsWaiters = <void Function()>[];
+
+  void _onGroups(List<KernelGroup> groups) {
+    final tags = compileTags(_profile, _nodes);
+    final Map<String, String> nodeIdByTag = <String, String>{
+      for (final MapEntry<String, String> e in tags.nodeTags.entries)
+        e.value: e.key,
+    };
+    final Map<String, int?> changed = <String, int?>{};
+    for (final KernelGroup group in groups) {
+      if (group.selected.isNotEmpty) {
+        _groupSelections[group.tag] = group.selected;
+      }
+      for (final KernelGroupItem item in group.items) {
+        final String? nodeId = nodeIdByTag[item.tag];
+        if (nodeId == null || item.urlTestTimeSec <= 0) continue;
+        _urlTestTimes[nodeId] = item.urlTestTimeSec;
+        final int? delay = item.urlTestDelayMs > 0 ? item.urlTestDelayMs : null;
+        if (delay != null && _urlTestDelays[nodeId] != delay) {
+          _urlTestDelays[nodeId] = delay;
+          changed[nodeId] = delay;
+        } else if (delay == null && _urlTestDelays.remove(nodeId) != null) {
+          changed[nodeId] = null;
+        }
+      }
+    }
+    if (changed.isNotEmpty) {
+      _app?.recordLatencies(changed, source: 'urltest');
+    }
+    for (final void Function() waiter
+        in List<void Function()>.of(_groupsWaiters)) {
+      waiter();
+    }
+  }
+
+  /// Triggers a urltest sweep of every pool group and waits for
+  /// fresh delay reports. Returns node id -> delay ms (null = no
+  /// report within [timeout], i.e. unreachable through the proxy).
+  /// With unified delay on, runs a second warm round and reports
+  /// that, so every node is measured on the same basis.
+  /// Requires a running kernel; returns empty when not connected.
+  Future<Map<String, int?>> urlTestAll({
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    if (!connected || _nodes.isEmpty) return const <String, int?>{};
+    final bool unified = _app?.settings.unifiedDelayEnabled ?? false;
+    Map<String, int?> result = await _urlTestRound(timeout);
+    if (unified && connected) {
+      result = await _urlTestRound(timeout);
+    }
+    return result;
+  }
+
+  Future<Map<String, int?>> _urlTestRound(Duration timeout) async {
+    final tags = compileTags(_profile, _nodes);
+    final Set<String> wanted = tags.nodeTags.keys.toSet();
+    final Map<String, int?> results = <String, int?>{
+      for (final String id in wanted) id: null,
+    };
+    // Only reports stamped in/after the trigger second count, so
+    // stale history cannot masquerade as a fresh measurement (a
+    // same-second stamp is at most a second old, which is fresh
+    // enough and avoids waiting out the timeout on fast sweeps).
+    final int triggerSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    final Set<String> reported = <String>{};
+    final Completer<void> done = Completer<void>();
+    void check() {
+      if (done.isCompleted) return;
+      for (final String id in wanted) {
+        final int? at = _urlTestTimes[id];
+        if (at != null && at >= triggerSec) {
+          reported.add(id);
+          results[id] = _urlTestDelays[id];
+        }
+      }
+      if (reported.length >= wanted.length) done.complete();
+    }
+
+    _groupsWaiters.add(check);
+    try {
+      for (final String poolTag in tags.poolTags.values) {
+        unawaited(KernelChannel.urlTestGroup(poolTag)
+            .catchError((Object _) => false));
+      }
+      check();
+      await done.future.timeout(timeout, onTimeout: () {});
+    } finally {
+      _groupsWaiters.remove(check);
+    }
+    // Record the round (including failures) as urltest latencies.
+    _app?.recordLatencies(results, source: 'urltest');
+    notifyListeners();
+    return results;
+  }
+
+  /// node id -> urlTestTime (unix seconds) of the last report.
+  final Map<String, int> _urlTestTimes = <String, int>{};
 
   // -- traffic / logs / insights ----------------------------------------------
 
@@ -1511,8 +1837,55 @@ class EngineController extends ChangeNotifier {
   TrafficStats? _lastTraffic;
   TrafficStats? get lastTraffic => _lastTraffic;
 
+  double? _cpuPercent;
+
+  /// App-process CPU share of all cores (%), from the native
+  /// jiffies sampler riding the traffic stream / system polls.
+  /// Null until two native samples exist.
+  double? get cpuPercent => _cpuPercent;
+
+  /// Kernel-reported live connection counts (CommandStatus).
+  /// Null while not connected or before the first status sample,
+  /// so the UI can tell "0 connections" from "not reported".
+  int? get connectionsIn => connected ? _lastTraffic?.connectionsIn : null;
+  int? get connectionsOut => connected ? _lastTraffic?.connectionsOut : null;
+
+  /// Poll native stats for the system drawer: refreshes CPU even
+  /// while the kernel is stopped (no traffic stream then). Only
+  /// CPU is adopted; session counters stay event-driven so a
+  /// stale post-stop snapshot cannot pollute session totals.
+  Future<void> refreshSystemStats() async {
+    try {
+      final TrafficStats stats = await KernelChannel.getTrafficStats();
+      if (stats.cpuPercent != null && stats.cpuPercent != _cpuPercent) {
+        _cpuPercent = stats.cpuPercent;
+        notifyListeners();
+      }
+    } catch (_) {
+      // No native side (tests / other platforms): CPU stays null
+      // and the UI shows it as still sampling, never a fake 0.
+    }
+  }
+
   int _totalUplinkBytes = 0;
   int _totalDownlinkBytes = 0;
+
+  /// Per-day buckets (`yyyy-MM-dd` -> totals), persisted with the
+  /// engine state; pruned to [dailyTrafficRetentionDays].
+  final Map<String, DailyTraffic> _dailyTraffic = <String, DailyTraffic>{};
+
+  Map<String, DailyTraffic> get dailyTraffic =>
+      Map<String, DailyTraffic>.unmodifiable(_dailyTraffic);
+
+  /// Last [days] calendar days ending today, zero-filled.
+  List<DailyTraffic> dailyTrafficLastDays(int days) =>
+      dailyTrafficSeries(_dailyTraffic, days, now: _clock());
+
+  DailyTraffic get todayTraffic =>
+      _dailyTraffic[trafficDayKey(_clock())] ??
+      DailyTraffic(day: trafficDayKey(_clock()));
+
+  DateTime? _lastTrafficPersistAt;
 
   final List<EngineLogEntry> _logs = <EngineLogEntry>[];
   List<EngineLogEntry> get logs => List<EngineLogEntry>.unmodifiable(_logs);
@@ -1521,15 +1894,35 @@ class EngineController extends ChangeNotifier {
     final previous = _lastTraffic;
     if (previous != null) {
       // Session counters reset on kernel restart; only accumulate
-      // positive deltas into the lifetime totals.
+      // positive deltas into the lifetime and per-day totals.
       final upDelta = stats.uplinkBytes - previous.uplinkBytes;
       final downDelta = stats.downlinkBytes - previous.downlinkBytes;
-      if (upDelta > 0) _totalUplinkBytes += upDelta;
-      if (downDelta > 0) _totalDownlinkBytes += downDelta;
+      if (upDelta > 0 || downDelta > 0) {
+        if (upDelta > 0) _totalUplinkBytes += upDelta;
+        if (downDelta > 0) _totalDownlinkBytes += downDelta;
+        final String day = trafficDayKey(_clock());
+        final DailyTraffic bucket = _dailyTraffic.putIfAbsent(
+          day,
+          () => DailyTraffic(day: day),
+        );
+        if (upDelta > 0) bucket.uplinkBytes += upDelta;
+        if (downDelta > 0) bucket.downlinkBytes += downDelta;
+        // Traffic events arrive ~1/s while connected; persist the
+        // totals at most every 30 s (plus on stop, see state events).
+        final DateTime now = _clock();
+        if (_lastTrafficPersistAt == null ||
+            now.difference(_lastTrafficPersistAt!) >=
+                const Duration(seconds: 30)) {
+          _lastTrafficPersistAt = now;
+          pruneDailyTraffic(_dailyTraffic, now: now);
+          _persist();
+        }
+      }
     }
     _lastTraffic = stats;
+    if (stats.cpuPercent != null) _cpuPercent = stats.cpuPercent;
     _trafficHistory.add(TrafficPoint(
-      at: DateTime.now(),
+      at: _clock(),
       downloadMbps: stats.downlinkBps * 8 / 1000000,
       uploadMbps: stats.uplinkBps * 8 / 1000000,
     ));
@@ -1541,8 +1934,7 @@ class EngineController extends ChangeNotifier {
     }
   }
 
-  static final RegExp _ansiPattern =
-      RegExp(r'\x1B\[[0-9;]*m|\[[0-9;]+m');
+  static final RegExp _ansiPattern = RegExp(r'\x1B\[[0-9;]*m|\[[0-9;]+m');
 
   /// Strip ANSI color escapes core logs carry ([36mINFO[0m ...).
   /// Kotlin strips too; this also cleans entries persisted earlier.
@@ -1576,9 +1968,35 @@ class EngineController extends ChangeNotifier {
   // -- hit analysis (connection events) ------------------------------------
 
   final Map<String, _HitsAccumulator> _hits = <String, _HitsAccumulator>{};
-  final Set<String> _activeConnectionIds = <String>{};
+  final Map<String, _ActiveConnectionAcc> _activeConnections =
+      <String, _ActiveConnectionAcc>{};
 
-  int get activeConnections => _activeConnectionIds.length;
+  /// Live connections tracked from CommandConnections events.
+  int get activeConnections => _activeConnections.length;
+
+  /// Active connection list, busiest first (total bytes desc,
+  /// then oldest first).
+  List<ActiveConnection> get activeConnectionList {
+    final list = _activeConnections.entries
+        .map((e) => ActiveConnection(
+              id: e.key,
+              domain: e.value.domain,
+              destination: e.value.destination,
+              outbound: e.value.outbound,
+              outboundType: e.value.outboundType,
+              rule: e.value.rule,
+              network: e.value.network,
+              uplinkBytes: e.value.uplinkBytes,
+              downlinkBytes: e.value.downlinkBytes,
+              since: e.value.since,
+            ))
+        .toList()
+      ..sort((a, b) {
+        final byBytes = b.totalBytes.compareTo(a.totalBytes);
+        return byBytes != 0 ? byBytes : a.since.compareTo(b.since);
+      });
+    return list;
+  }
 
   /// Hits sorted by traffic desc, then connection count desc.
   List<OutboundHits> get outboundHits {
@@ -1594,19 +2012,56 @@ class EngineController extends ChangeNotifier {
         .toList()
       ..sort((a, b) {
         final byBytes = b.totalBytes.compareTo(a.totalBytes);
-        return byBytes != 0
-            ? byBytes
-            : b.connections.compareTo(a.connections);
+        return byBytes != 0 ? byBytes : b.connections.compareTo(a.connections);
       });
     return list;
   }
 
   void _onConnectionEvents(List<KernelConnectionEvent> events) {
     for (final event in events) {
-      if (event.isNew) _activeConnectionIds.add(event.id);
-      if (event.isClosed) _activeConnectionIds.remove(event.id);
-      final outbound =
-          event.outbound.isEmpty ? '未知出口' : event.outbound;
+      // Active list first: it tracks every live connection even
+      // when hit recording is opted out for its policy below.
+      // Update events for an unseen id (missed new, e.g. UI
+      // attached mid-session) still create the entry.
+      if (event.id.isNotEmpty) {
+        if (event.isClosed) {
+          _activeConnections.remove(event.id);
+        } else {
+          final acc = _activeConnections.putIfAbsent(
+            event.id,
+            () => _ActiveConnectionAcc(_clock()),
+          );
+          if (event.domain.isNotEmpty) acc.domain = event.domain;
+          if (event.destination.isNotEmpty) {
+            acc.destination = event.destination;
+          }
+          if (event.outbound.isNotEmpty) acc.outbound = event.outbound;
+          if (event.outboundType.isNotEmpty) {
+            acc.outboundType = event.outboundType;
+          }
+          if (event.rule.isNotEmpty) acc.rule = event.rule;
+          if (event.network.isNotEmpty) acc.network = event.network;
+          if (event.uplinkDelta > 0) acc.uplinkBytes += event.uplinkDelta;
+          if (event.downlinkDelta > 0) {
+            acc.downlinkBytes += event.downlinkDelta;
+          }
+          // Bound the map if a closed event is ever missed:
+          // evict the oldest entries past the cap.
+          while (_activeConnections.length > 1000) {
+            String? oldestId;
+            DateTime? oldestAt;
+            _activeConnections.forEach((id, value) {
+              if (oldestAt == null || value.since.isBefore(oldestAt!)) {
+                oldestId = id;
+                oldestAt = value.since;
+              }
+            });
+            if (oldestId == null) break;
+            _activeConnections.remove(oldestId);
+          }
+        }
+      }
+      final outbound = event.outbound.isEmpty ? '未知出口' : event.outbound;
       // Respect per-policy 记录命中: skip when every policy bound
       // to this outbound (pool name or `<policy>二跳`) opted out.
       final List<FlowPolicy> bound = _profile.policies.where((pol) {
@@ -1642,6 +2097,8 @@ class EngineController extends ChangeNotifier {
         sessionDownlinkBytes: _lastTraffic?.downlinkBytes ?? 0,
         totalUplinkBytes: _totalUplinkBytes,
         totalDownlinkBytes: _totalDownlinkBytes,
+        todayUplinkBytes: todayTraffic.uplinkBytes,
+        todayDownlinkBytes: todayTraffic.downlinkBytes,
         logCount: _logs.length,
         errorCount: _logs.where((e) => e.level == 'error').length,
         connectedSince: _connectedSince,
@@ -1790,6 +2247,10 @@ class EngineController extends ChangeNotifier {
         _totalUplinkBytes = (state['totalUplinkBytes'] as num?)?.toInt() ?? 0;
         _totalDownlinkBytes =
             (state['totalDownlinkBytes'] as num?)?.toInt() ?? 0;
+        _dailyTraffic
+          ..clear()
+          ..addAll(dailyTrafficFromJson(state['dailyTraffic']));
+        pruneDailyTraffic(_dailyTraffic, now: _clock());
         final logsJson = state['logs'];
         if (logsJson is List) {
           _logs
@@ -1813,10 +2274,42 @@ class EngineController extends ChangeNotifier {
       ),
     );
     _loaded = true;
+    _syncAutomationRules();
+    _syncPlatformSettings();
+    startAutoMaintenance();
     notifyListeners();
     // Extract bundled rule-sets in the background so the strategy
     // page shows local copies and first connect downloads nothing.
     unawaited(_installBundledRulesets());
+  }
+
+  Timer? _maintenanceTimer;
+
+  /// Periodic housekeeping while the app process is alive:
+  /// rule-set auto-update when enabled and the newest cached set
+  /// is over a day old. Idempotent; safe to call from load().
+  void startAutoMaintenance() {
+    if (_app == null) return;
+    _maintenanceTimer ??= Timer.periodic(const Duration(minutes: 30), (_) {
+      unawaited(_maintenanceTick());
+    });
+    unawaited(_maintenanceTick());
+  }
+
+  Future<void> _maintenanceTick() async {
+    final AppSettings? s = _app?.settings;
+    if (s == null || !s.rulesetAutoUpdate || _updatingRuleSets) return;
+    final DateTime? latest = rulesetsUpdatedAt;
+    final bool stale = latest == null ||
+        _clock().difference(latest) > const Duration(hours: 24);
+    if (!stale) return;
+    // Only refresh sets that already have a local cache copy or
+    // when connected: a cold start must not spend its first
+    // minutes downloading (connect backfills within its budget).
+    final bool anyCached = _profile.ruleSets
+        .any((r) => r.enabled && r.path != null && r.path!.isNotEmpty);
+    if (!anyCached && !connected) return;
+    await updateRuleSets(force: false);
   }
 
   void _persist() {
@@ -1828,6 +2321,10 @@ class EngineController extends ChangeNotifier {
       if (_app == null) 'nodes': _nodes.map((n) => n.toJson()).toList(),
       'totalUplinkBytes': _totalUplinkBytes,
       'totalDownlinkBytes': _totalDownlinkBytes,
+      'dailyTraffic': _dailyTraffic.map(
+        (String day, DailyTraffic t) =>
+            MapEntry<String, dynamic>(day, t.toJson()),
+      ),
       'logs': _logs
           .skip(_logs.length > 100 ? _logs.length - 100 : 0)
           .map((e) => e.toJson())
@@ -1840,6 +2337,8 @@ class EngineController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _maintenanceTimer?.cancel();
+    _automation?.stop();
     _cancelWatchdog();
     _app?.removeListener(_syncFromApp);
     unawaited(_eventSub?.cancel());

@@ -1,6 +1,6 @@
 package com.bj1995112.skylane
 
-import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.version
 
 /**
  * 内核后端（有 libbox.aar 时编译，sourceSet 见 android/app/build.gradle.kts）。
@@ -9,11 +9,9 @@ import io.nekohasekai.libbox.Libbox
 object KernelBackend {
     const val available: Boolean = true
 
-    // TODO(libbox-api): 核对 Libbox.version() 签名。
-    // 核对方法：unzip libbox.aar classes.jar 后
-    //   javap -classpath classes.jar io.nekohasekai.libbox.Libbox
+    // sing-ffi 绑定（1.15+）：顶层函数 version()，无 Libbox 类。
     fun coreVersion(): String = try {
-        Libbox.version()
+        version()
     } catch (_: Throwable) {
         "unavailable"
     }

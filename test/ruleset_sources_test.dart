@@ -146,7 +146,7 @@ void main() {
       final sets = (route['rule_set'] as List).cast<Map<String, dynamic>>();
       final cn = sets.firstWhere((s) => s['tag'] == 'geosite-cn');
       expect(cn['url'], contains('cdn.statically.io'));
-      expect(cn['download_detour'], isNot('direct'));
+      expect((cn['http_client'] as Map)['detour'], isNot('direct'));
       // Optional categories disabled by default: not declared.
       expect(sets.any((s) => s['tag'] == 'geosite-category-games'), isFalse);
       expect(jsonEncode(config), isNot(contains('geosite-steam')));

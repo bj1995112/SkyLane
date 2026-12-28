@@ -17,7 +17,9 @@ import '../../data/subscription_service.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/exit_node_tile.dart';
+import '../widgets/qr_share.dart';
 import '../widgets/status_dot.dart';
+import 'qr_scan_page.dart';
 
 /// What to bring in when a subscription also carries strategy data.
 enum ImportScope {
@@ -48,7 +50,7 @@ class SubscriptionsPage extends StatefulWidget {
     required this.askImportScope,
     required this.onAskImportScopeChanged,
     this.engine,
-    this.qrScanner = const UnavailableQrScanner(),
+    this.qrScanner = const MobileQrScanner(),
   });
 
   final AppController controller;
@@ -78,7 +80,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   String _segment = '订阅';
   String _selectedNodeId = '';
   String _query = '';
-  String _sortMode = '评分';
+  String _sortMode = '延迟评分';
 
   /// 全部 segment filter capsule: 全部 / 可用 / 收藏.
   String _nodeFilter = '全部';
@@ -157,11 +159,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     _nodes = <ExitNode>[
       for (final core.Subscription sub in c.subscriptions)
         for (final core.ProxyNode n in sub.nodes)
-          exitNodeOf(n,
-              sourceName: sub.name, latencyMs: c.latencyOf(n.id)?.latencyMs),
+          exitNodeOf(
+            n,
+            sourceName: sub.name,
+            latencyMs: c.latencyOf(n.id)?.latencyMs,
+          ),
       for (final core.ProxyNode n in c.manualNodes)
-        exitNodeOf(n,
-            sourceName: '手动添加', latencyMs: c.latencyOf(n.id)?.latencyMs),
+        exitNodeOf(
+          n,
+          sourceName: '手动添加',
+          latencyMs: c.latencyOf(n.id)?.latencyMs,
+        ),
     ];
     final core.RoutingProfile? profile =
         widget.engine?.profile ?? c.state.activeProfile;
@@ -177,9 +185,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     .where((id) => _nodes.any((n) => n.id == id))
                     .toList()
                 : (pool.includeAll
-                    ? _nodes.map((n) => n.id).toList()
+                    ? _nodes.where((n) => !n.isInfo).map((n) => n.id).toList()
                     : pool.nodeIds
-                        .where((id) => _nodes.any((n) => n.id == id))
+                        .where(
+                            (id) => _nodes.any((n) => n.id == id && !n.isInfo))
                         .toList());
             final String? stored = pool.selectedNodeId ??
                 profile.policies
@@ -232,8 +241,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           }(),
       ];
     } else {
-      final Map<String, List<core.ProxyNode>> byRegion =
-          groupNodesByRegion(c.visibleNodes);
+      final Map<String, List<core.ProxyNode>> byRegion = groupNodesByRegion(
+        c.visibleNodes,
+      );
       _groups = <ExitGroup>[
         for (final MapEntry<String, List<core.ProxyNode>> e in byRegion.entries)
           ExitGroup(
@@ -242,16 +252,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             purpose: '按地区归组',
             mode: '自动最优',
             candidateIds: e.value.map((n) => n.id).toList(),
-            selectedExitId:
-                c.state.groupSelections['region-${e.key}'] ?? e.value.first.id,
+            selectedExitId: e.value.any(
+                    (n) => n.id == c.state.groupSelections['region-${e.key}'])
+                ? c.state.groupSelections['region-${e.key}']!
+                : e.value.first.id,
             ruleCount: 0,
             description: '${e.value.length} 个节点',
             regionCode: e.key,
           ),
       ];
     }
-    if (_selectedNodeId.isEmpty && _nodes.isNotEmpty) {
-      _selectedNodeId = _nodes.first.id;
+    // Default exit is the first real node; a stale selection
+    // pointing at an info pseudo-node （剩余流量/到期…) is corrected.
+    final bool selectionUsable =
+        _nodes.any((n) => n.id == _selectedNodeId && !n.isInfo);
+    if (!selectionUsable) {
+      final List<ExitNode> usable = _nodes.where((n) => !n.isInfo).toList();
+      _selectedNodeId = usable.isEmpty ? '' : usable.first.id;
     }
   }
 
@@ -266,9 +283,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   /// Proxy nodes from enabled sources (the 全部 segment pool).
   List<ExitNode> get _visibleNodes => _nodes
-      .where((ExitNode n) =>
-          n.isProxy && !_disabledSourceNames.contains(n.sourceName))
+      .where(
+        (ExitNode n) =>
+            n.isProxy && !_disabledSourceNames.contains(n.sourceName),
+      )
       .toList();
+
+  /// Visible nodes that are real exits (info pseudo-nodes excluded):
+  /// speed tests, pool/chain/detour candidates and region pools
+  /// draw from here; the flat list still shows info nodes marked.
+  List<ExitNode> get _usableNodes =>
+      _visibleNodes.where((ExitNode n) => !n.isInfo).toList();
 
   ExitNode _nodeById(String id) {
     for (final ExitNode node in _nodes) {
@@ -307,14 +332,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     }
     if (q.isNotEmpty) {
       list = list
-          .where((ExitNode n) =>
-              n.name.toLowerCase().contains(q) ||
-              n.regionName.contains(q) ||
-              n.city.contains(q) ||
-              n.protocol.toLowerCase().contains(q) ||
-              n.sourceName.contains(q))
+          .where(
+            (ExitNode n) =>
+                n.name.toLowerCase().contains(q) ||
+                n.regionName.contains(q) ||
+                n.city.contains(q) ||
+                n.protocol.toLowerCase().contains(q) ||
+                n.sourceName.contains(q),
+          )
           .toList();
     }
+    // Info pseudo-nodes sink to the bottom of the list.
+    list.sort((ExitNode a, ExitNode b) =>
+        (a.isInfo ? 1 : 0).compareTo(b.isInfo ? 1 : 0));
+    final List<ExitNode> infoNodes =
+        list.where((ExitNode n) => n.isInfo).toList();
+    list = list.where((ExitNode n) => !n.isInfo).toList();
     switch (_sortMode) {
       case '延迟':
         list.sort((ExitNode a, ExitNode b) {
@@ -327,7 +360,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       default:
         list.sort((ExitNode a, ExitNode b) => b.score.compareTo(a.score));
     }
-    return list;
+    return <ExitNode>[...list, ...infoNodes];
   }
 
   int _healthyCount(ExitGroup group) {
@@ -350,8 +383,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// name) or a URL whose token contains "template".
   bool _isTemplate(String raw, {required bool isUrl}) {
     if (isUrl) {
-      return RegExp(r'(^|[^a-z])template([^a-z]|$)', caseSensitive: false)
-          .hasMatch(raw);
+      return RegExp(
+        r'(^|[^a-z])template([^a-z]|$)',
+        caseSensitive: false,
+      ).hasMatch(raw);
     }
     return RegExp(
       r'^\s*(routing[-_ ]?template|route[-_ ]?template|template|路由模板)\s*[:：]',
@@ -377,10 +412,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ? ImportScope.nodesOnly
           : _scopeFromName(remembered);
     }
-    return _showScopeSheet(
-      sheetContext ?? context,
-      isTemplate: templateHint,
-    );
+    return _showScopeSheet(sheetContext ?? context, isTemplate: templateHint);
   }
 
   String _scopeSuffix(ImportScope scope) {
@@ -428,8 +460,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   child: Text('· $w', style: AppText.of(context).bodySmall()),
                 ),
               if (warnings.length > 30)
-                Text('…共 ${warnings.length} 条',
-                    style: AppText.of(context).caption()),
+                Text(
+                  '…共 ${warnings.length} 条',
+                  style: AppText.of(context).caption(),
+                ),
             ],
           );
         },
@@ -562,8 +596,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       final ImportScope scope = _scopeFromName(
         widget.controller.rememberedScope(source.id) ?? 'nodesOnly',
       );
-      final ImportReport report = await widget.controller
-          .updateSubscription(subscription, scope: scope.name);
+      final ImportReport report = await widget.controller.updateSubscription(
+        subscription,
+        scope: scope.name,
+      );
       if (!mounted) return;
       showSkySnackBar(
         context,
@@ -595,7 +631,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }) async {
     if (_speedTesting) return;
     final List<core.ProxyNode> coreNodes = <core.ProxyNode>[
-      for (final ExitNode n in targets)
+      for (final ExitNode n in targets.where((ExitNode n) => !n.isInfo))
         if (_coreNodeById(n.id) != null) _coreNodeById(n.id)!,
     ];
     if (coreNodes.isEmpty) {
@@ -607,21 +643,43 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       _speedDone = 0;
       _speedTotal = coreNodes.length;
     });
-    final Map<String, ProbeResult> results = await probeNodes(
-      coreNodes,
-      onProgress: (int done, int total) {
-        if (mounted) {
-          setState(() {
-            _speedDone = done;
-            _speedTotal = total;
-          });
-        }
+    // Connected: through-proxy urltest delays from the kernel
+    // (also covers UDP protocols TCP probing cannot measure).
+    // The sweep covers every pool member; we report the subset
+    // the user asked for.
+    final bool viaUrltest = widget.engine?.connected ?? false;
+    final Map<String, ProbeResult> results;
+    if (viaUrltest) {
+      final Map<String, int?> delays = await widget.engine!.urlTestAll();
+      results = <String, ProbeResult>{
+        for (final core.ProxyNode n in coreNodes)
+          n.id: delays[n.id] == null
+              ? const ProbeResult(error: '经代理未连通')
+              : ProbeResult(latencyMs: delays[n.id]),
+      };
+      if (mounted) {
+        setState(() => _speedDone = coreNodes.length);
+      }
+    } else {
+      results = await probeNodes(
+        coreNodes,
+        onProgress: (int done, int total) {
+          if (mounted) {
+            setState(() {
+              _speedDone = done;
+              _speedTotal = total;
+            });
+          }
+        },
+      );
+    }
+    widget.controller.recordLatencies(
+      <String, int?>{
+        for (final MapEntry<String, ProbeResult> e in results.entries)
+          e.key: e.value.latencyMs,
       },
+      source: viaUrltest ? 'urltest' : 'tcp',
     );
-    widget.controller.recordLatencies(<String, int?>{
-      for (final MapEntry<String, ProbeResult> e in results.entries)
-        e.key: e.value.latencyMs,
-    });
     if (!mounted) return;
     setState(() => _speedTesting = false);
     final List<MapEntry<String, ProbeResult>> ok = results.entries
@@ -644,13 +702,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         '${_nodeById(ok.first.key).name} · ${ok.first.value.latencyMs} ms'
         '${failed > 0 ? '，$failed 个未连通' : ''}'
         '${unsupported > 0 ? '，$unsupported 个 UDP 不支持' : ''}'
-        '（TCP 建连延迟）',
+        '${viaUrltest ? '（经代理 urltest 延迟）' : '（TCP 建连延迟）'}',
       );
     }
   }
 
-  Future<void> _speedTestAll() =>
-      _speedTestNodes(_visibleNodes, scopeLabel: '');
+  Future<void> _speedTestAll() => _speedTestNodes(_usableNodes, scopeLabel: '');
 
   Future<void> _speedTestNode(ExitNode node) =>
       _speedTestNodes(<ExitNode>[node], scopeLabel: '');
@@ -752,50 +809,20 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
+  /// 扫码导入： camera page (MobileQrScanner) decodes one QR code;
+  /// the payload — subscription URL or node share link — goes
+  /// through the same [_importFromRaw] flow as a pasted link,
+  /// including the import-scope sheet. Choosing 手动粘贴 on the scan
+  /// page (or a camera failure there) lands in link import instead.
   Future<void> _startScanImport() async {
-    final String? scanned = await widget.qrScanner.scan();
-    if (!mounted) return;
-    if (scanned != null && scanned.trim().isNotEmpty) {
-      await _importFromRaw(scanned.trim());
+    final QrScanOutcome? outcome = await widget.qrScanner.scan(context);
+    if (!mounted || outcome == null) return;
+    if (outcome.manualPaste) {
+      await _startLinkImport();
       return;
     }
-    // Camera plugin not wired yet (see lib/data/qr_scanner.dart):
-    // fall back to manual paste instead of faking a scan.
-    final String? action = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      builder: (BuildContext sheetContext) {
-        return _SheetScaffold(
-          title: '扫码导入',
-          subtitle: '相机扫码将在内核集成后接入；现在可改用手动粘贴，'
-              '导入流程与扫码一致。',
-          children: <Widget>[
-            Container(
-              height: 150,
-              decoration: BoxDecoration(
-                color: context.palette.surfaceMuted,
-                borderRadius: BorderRadius.circular(AppRadius.innerCard),
-                border: Border.all(color: context.palette.border),
-              ),
-              child: Center(
-                child: Icon(
-                  Icons.qr_code_scanner,
-                  size: 56,
-                  color: context.palette.textMuted,
-                ),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            _GradientButton(
-              label: '手动粘贴链接',
-              onTap: () => Navigator.of(sheetContext).pop('manual'),
-            ),
-          ],
-        );
-      },
-    );
-    if (!mounted) return;
-    if (action == 'manual') await _startLinkImport();
+    final String scanned = outcome.text?.trim() ?? '';
+    if (scanned.isNotEmpty) await _importFromRaw(scanned);
   }
 
   /// 协议地址导入： prefill from the clipboard, then import.
@@ -922,10 +949,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       context: sheetContext,
       isScrollControlled: true,
       builder: (BuildContext context) {
-        return _ImportScopeSheet(
-          isUpdate: isUpdate,
-          isTemplate: isTemplate,
-        );
+        return _ImportScopeSheet(isUpdate: isUpdate, isTemplate: isTemplate);
       },
     );
   }
@@ -997,18 +1021,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         );
         if (picked == null || !mounted) return;
         widget.controller.setUpdateIntervalHours(
-          source.id,
-          switch (picked) {
-            '每小时' => 1,
-            '每 6 小时' => 6,
-            '每天' => 24,
-            _ => 0,
-          },
-        );
-        showSkySnackBar(
-          context,
-          picked == '关闭' ? '已关闭自动更新' : '自动更新：$picked',
-        );
+            source.id,
+            switch (picked) {
+              '每小时' => 1,
+              '每 6 小时' => 6,
+              '每天' => 24,
+              _ => 0,
+            });
+        showSkySnackBar(context, picked == '关闭' ? '已关闭自动更新' : '自动更新：$picked');
       case 'scope':
         // Explicit choice sheet instead of a blind toggle: cancel
         // leaves the remembered scope untouched, and a template
@@ -1023,22 +1043,33 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         if (picked == null || !mounted) return;
         widget.controller.rememberScope(picked.name, source.id);
         showSkySnackBar(
-          context,
-          switch (picked) {
-            ImportScope.nodesOnly => '更新方式：只更新节点，保留本地策略',
-            ImportScope.nodesAndStrategy => '更新方式：节点和策略一起更新',
-            ImportScope.nodesAndTemplate => '更新方式：节点和路由模板一起更新',
-          },
-        );
+            context,
+            switch (picked) {
+              ImportScope.nodesOnly => '更新方式：只更新节点，保留本地策略',
+              ImportScope.nodesAndStrategy => '更新方式：节点和策略一起更新',
+              ImportScope.nodesAndTemplate => '更新方式：节点和路由模板一起更新',
+            });
       case 'export':
         core.Subscription? current;
         for (final core.Subscription sub in widget.controller.subscriptions) {
           if (sub.id == source.id) current = sub;
         }
-        await Clipboard.setData(
-          ClipboardData(text: current?.url ?? source.host),
+        final String url = current?.url.trim() ?? '';
+        if (url.isEmpty) {
+          // 手动添加 has no subscription URL to share.
+          showSkySnackBar(context, '手动添加没有订阅链接，可逐个分享节点');
+          return;
+        }
+        await showQrShareSheet(
+          context,
+          title: '分享订阅',
+          subtitle: source.name,
+          data: url,
+          copyLabel: '复制订阅链接',
+          copiedMessage: '订阅链接已复制（含凭据，勿公开传播）',
+          warning: '对方扫码或粘贴链接即可导入此订阅。'
+              '链接内含订阅凭据，请勿公开传播。',
         );
-        if (mounted) showSkySnackBar(context, '订阅链接已复制到剪贴板');
       case 'delete':
         final bool? confirmed = await showDialog<bool>(
           context: context,
@@ -1067,8 +1098,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         );
         if (confirmed != true || !mounted) return;
         if (source.id == 'manual') {
-          for (final core.ProxyNode n
-              in List<core.ProxyNode>.of(widget.controller.manualNodes)) {
+          for (final core.ProxyNode n in List<core.ProxyNode>.of(
+            widget.controller.manualNodes,
+          )) {
             widget.controller.removeManualNode(n.id);
           }
         } else {
@@ -1111,24 +1143,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               detourId == null ? '设置上游（链式）' : '更换上游',
               'detour',
             ),
-            _menuTile(
-              sheetContext,
-              Icons.bolt_outlined,
-              '测速此节点',
-              'speed',
-            ),
+            _menuTile(sheetContext, Icons.bolt_outlined, '测速此节点', 'speed'),
             _menuTile(
               sheetContext,
               _isFavorite(node.id) ? Icons.star : Icons.star_border,
               _isFavorite(node.id) ? '取消收藏' : '收藏节点',
               'favorite',
             ),
-            _menuTile(
-              sheetContext,
-              Icons.ios_share_outlined,
-              '分享节点链接',
-              'share',
-            ),
+            _menuTile(sheetContext, Icons.ios_share_outlined, '分享节点', 'share'),
             _menuTile(
               sheetContext,
               Icons.delete_outline,
@@ -1158,15 +1180,20 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           showSkySnackBar(context, '节点数据不存在，无法生成分享链接');
           return;
         }
-        await Clipboard.setData(
-          ClipboardData(text: shareLinkOf(coreNode)),
+        await showQrShareSheet(
+          context,
+          title: '分享节点',
+          subtitle: node.name,
+          data: shareLinkOf(coreNode),
+          copyLabel: '复制节点链接',
+          copiedMessage: '节点分享链接已复制（含凭据，勿公开传播）',
+          warning: '对方扫码或在任意客户端粘贴链接即可导入此节点。'
+              '链接内含节点凭据，请勿公开传播。',
         );
-        if (mounted) {
-          showSkySnackBar(context, '节点分享链接已复制（含凭据，勿公开传播）');
-        }
       case 'delete':
-        final bool isManual = widget.controller.manualNodes
-            .any((core.ProxyNode n) => n.id == node.id);
+        final bool isManual = widget.controller.manualNodes.any(
+          (core.ProxyNode n) => n.id == node.id,
+        );
         if (!isManual) {
           showSkySnackBar(context, '订阅节点请通过更新或删除订阅移除');
           return;
@@ -1197,7 +1224,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// Candidates that would form a cycle are disabled.
   Future<void> _pickDetour(ExitNode node) async {
     final List<ExitNode> candidates =
-        _visibleNodes.where((ExitNode n) => n.id != node.id).toList();
+        _usableNodes.where((ExitNode n) => n.id != node.id).toList();
     final String? picked = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -1229,10 +1256,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 contentPadding: EdgeInsets.zero,
                 enabled: !_wouldCycle(node.id, candidate.id),
                 leading: RegionBadge(code: candidate.regionCode, size: 32),
-                title: Text(
-                  candidate.name,
-                  style: AppText.of(context).body(),
-                ),
+                title: Text(candidate.name, style: AppText.of(context).body()),
                 subtitle: Text(
                   _wouldCycle(node.id, candidate.id)
                       ? '会形成环路，不可选'
@@ -1251,9 +1275,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                             : '${candidate.latencyMs} ms',
                         style: AppText.of(context).mono(
                           size: 12,
-                          color: AppColors.latencyColor(
-                            candidate.latencyMs,
-                          ),
+                          color: AppColors.latencyColor(candidate.latencyMs),
                         ),
                       ),
                 onTap: () => Navigator.of(sheetContext).pop(candidate.id),
@@ -1276,6 +1298,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   void _selectNode(ExitNode node) {
+    if (node.isInfo) {
+      showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口');
+      return;
+    }
     setState(() => _selectedNodeId = node.id);
     widget.controller.setSelectedNodeId(node.id);
     showSkySnackBar(context, '已选中 ${node.name}（${node.sourceName}）');
@@ -1324,11 +1350,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// strategy page + compiled config); the legacy groupSelections
   /// map is kept in sync for the network page. Region groups only
   /// use the legacy map.
-  void _writeGroupSelection(
-    String groupId,
-    String mode,
-    String selectedId,
-  ) {
+  void _writeGroupSelection(String groupId, String mode, String selectedId) {
     if (_isPoolGroup(groupId)) {
       widget.engine!.setPoolSelector(
         groupId,
@@ -1372,8 +1394,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       builder: (BuildContext sheetContext) {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter sheetSetState) {
-            final ExitGroup group =
-                _groups.firstWhere((ExitGroup g) => g.id == groupId);
+            final ExitGroup group = _groups.firstWhere(
+              (ExitGroup g) => g.id == groupId,
+            );
             final bool isPool = _isPoolGroup(groupId);
             final List<String> allIds = group.allCandidateIds.isEmpty
                 ? group.candidateIds
@@ -1382,18 +1405,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             final String q = memberQuery.trim().toLowerCase();
             if (q.isNotEmpty) {
               members = members
-                  .where((ExitNode n) =>
-                      n.name.toLowerCase().contains(q) ||
-                      n.regionName.contains(q) ||
-                      n.protocol.toLowerCase().contains(q))
+                  .where(
+                    (ExitNode n) =>
+                        n.name.toLowerCase().contains(q) ||
+                        n.regionName.contains(q) ||
+                        n.protocol.toLowerCase().contains(q),
+                  )
                   .toList();
             }
             switch (memberSort) {
               case '名称':
                 members.sort((a, b) => a.name.compareTo(b.name));
               case '地区':
-                members.sort((a, b) => '${a.regionName}${a.name}'
-                    .compareTo('${b.regionName}${b.name}'));
+                members.sort(
+                  (a, b) => '${a.regionName}${a.name}'.compareTo(
+                    '${b.regionName}${b.name}',
+                  ),
+                );
               default:
                 members.sort((a, b) {
                   final int la = a.latencyMs <= 0 ? 1 << 30 : a.latencyMs;
@@ -1438,9 +1466,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                             Text(
                               '关闭后引用本组的 ${group.ruleCount} 条策略'
                               '不参与匹配（出口池保留）',
-                              style: AppText.of(context)
-                                  .bodySmall()
-                                  .copyWith(fontSize: 13),
+                              style: AppText.of(
+                                context,
+                              ).bodySmall().copyWith(fontSize: 13),
                             ),
                           ],
                         ),
@@ -1476,9 +1504,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                               sheetSetState(() {});
                             },
                       icon: const Icon(Icons.bolt_outlined, size: 16),
-                      label: Text(_speedTesting
-                          ? '测速中 $_speedDone/$_speedTotal'
-                          : '测速本组'),
+                      label: Text(
+                        _speedTesting ? '测速中 $_speedDone/$_speedTotal' : '测速本组',
+                      ),
                     ),
                   ],
                 ),
@@ -1561,10 +1589,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       _writeGroupSelection(group.id, '手动选择', node.id);
                       onChanged();
                       if (wasAuto) {
-                        showSkySnackBar(
-                          context,
-                          '已手动指定 ${node.name}，自动选择暂停',
-                        );
+                        showSkySnackBar(context, '已手动指定 ${node.name}，自动选择暂停');
                       }
                     },
             ),
@@ -1579,8 +1604,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 size: 20,
               ),
               onPressed: () {
-                widget.engine!
-                    .setPoolNodeExcluded(group.id, node.id, !excluded);
+                widget.engine!.setPoolNodeExcluded(
+                  group.id,
+                  node.id,
+                  !excluded,
+                );
                 onChanged();
                 showSkySnackBar(
                   context,
@@ -1605,7 +1633,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         return _SearchSheet(
           sources: _sources,
           groups: _groups,
-          nodes: _visibleNodes,
+          nodes: _usableNodes,
         );
       },
     );
@@ -1618,10 +1646,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           _query = '';
           _queryController.clear();
         });
-        showSkySnackBar(
-          context,
-          '已选中 ${_nodeById(result['id']!).name}',
-        );
+        showSkySnackBar(context, '已选中 ${_nodeById(result['id']!).name}');
       case 'group':
         setState(() => _segment = '分组');
         await _openGroupDetail(result['id']!);
@@ -1683,9 +1708,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         Expanded(
           child: Text(
             '代理',
-            style: AppText.of(context)
-                .pageTitle()
-                .copyWith(fontSize: 32, height: 1.15),
+            style: AppText.of(
+              context,
+            ).pageTitle().copyWith(fontSize: 32, height: 1.15),
           ),
         ),
         _headerIconButton(
@@ -1810,11 +1835,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               shape: BoxShape.circle,
               border: Border.all(color: context.palette.border),
             ),
-            child: Icon(
-              icon,
-              size: 32,
-              color: context.palette.textSecondary,
-            ),
+            child: Icon(icon, size: 32, color: context.palette.textSecondary),
           ),
           const SizedBox(height: AppSpacing.lg),
           Text(
@@ -1831,17 +1852,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             child: Text(
               subtitle,
               textAlign: TextAlign.center,
-              style: AppText.of(context)
-                  .bodySmall()
-                  .copyWith(fontSize: 13, height: 1.5),
+              style: AppText.of(
+                context,
+              ).bodySmall().copyWith(fontSize: 13, height: 1.5),
             ),
           ),
           if (actionLabel != null) ...<Widget>[
             const SizedBox(height: AppSpacing.lg),
-            _BlackCapsuleButton(
-              label: actionLabel,
-              onTap: onAction ?? () {},
-            ),
+            _BlackCapsuleButton(label: actionLabel, onTap: onAction ?? () {}),
           ],
         ],
       ),
@@ -1902,36 +1920,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
                 if (source.containsStrategy) ...<Widget>[
                   const SizedBox(width: AppSpacing.sm),
-                  const TagChip(
-                    label: '含策略',
-                    color: AppColors.accentViolet,
-                  ),
+                  const TagChip(label: '含策略', color: AppColors.accentViolet),
                 ],
                 if (widget.controller
                     .metaOf(source.id)
                     .fetchViaProxy) ...<Widget>[
                   const SizedBox(width: AppSpacing.sm),
-                  const TagChip(
-                    label: '代理拉取',
-                    color: AppColors.accent,
-                  ),
+                  const TagChip(label: '代理拉取', color: AppColors.accent),
                 ],
                 const Spacer(),
-                IconButton(
-                  tooltip: '删除订阅',
-                  visualDensity: VisualDensity.compact,
-                  constraints:
-                      const BoxConstraints(minWidth: 36, minHeight: 36),
-                  padding: EdgeInsets.zero,
-                  icon: const Icon(Icons.delete_outline,
-                      size: 20, color: AppColors.danger),
-                  onPressed: () => _sourceMenuAction(source, 'delete'),
-                ),
                 PopupMenuButton<String>(
                   tooltip: '更多操作',
                   padding: EdgeInsets.zero,
-                  constraints:
-                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  constraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
                   icon: Icon(
                     Icons.more_vert,
                     size: 20,
@@ -1956,17 +1960,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     if (source.containsStrategy)
                       PopupMenuItem<String>(
                         value: 'scope',
-                        child: Text(
-                          switch (scope) {
-                            ImportScope.nodesOnly => '更新方式：只导入节点',
-                            ImportScope.nodesAndStrategy => '更新方式：节点和策略',
-                            ImportScope.nodesAndTemplate => '更新方式：节点和路由模板',
-                          },
-                        ),
+                        child: Text(switch (scope) {
+                          ImportScope.nodesOnly => '更新方式：只导入节点',
+                          ImportScope.nodesAndStrategy => '更新方式：节点和策略',
+                          ImportScope.nodesAndTemplate => '更新方式：节点和路由模板',
+                        }),
                       ),
                     const PopupMenuItem<String>(
                       value: 'export',
-                      child: Text('导出'),
+                      child: Text('分享订阅'),
                     ),
                     const PopupMenuItem<String>(
                       value: 'delete',
@@ -2002,17 +2004,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   Text(
                     '${source.usedGb.toStringAsFixed(1)} / '
                     '${source.totalGb.toStringAsFixed(0)} GB',
-                    style: AppText.of(context).mono(
-                      size: 12,
-                      color: context.palette.textSecondary,
-                    ),
+                    style: AppText.of(
+                      context,
+                    ).mono(size: 12, color: context.palette.textSecondary),
                   ),
                 ],
               )
             else
-              Text('无流量配额信息',
-                  style:
-                      AppText.of(context).bodySmall().copyWith(fontSize: 13)),
+              Text(
+                '无流量配额信息',
+                style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+              ),
             const SizedBox(height: AppSpacing.sm),
             Text(
               '上次更新 ${source.updatedLabel}'
@@ -2065,9 +2067,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       for (final ExitGroup g in _groups) ...g.allCandidateIds,
       for (final ExitGroup g in _groups) ...g.candidateIds,
     };
-    return _visibleNodes
-        .where((ExitNode n) => !grouped.contains(n.id))
-        .toList();
+    return _usableNodes.where((ExitNode n) => !grouped.contains(n.id)).toList();
   }
 
   List<Widget> _groupsTab(BuildContext context) {
@@ -2088,16 +2088,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       Row(
         children: <Widget>[
           _capsuleAction(
-              Icons.add_circle_outline, '新建出口池', () => _openPoolEditor(),
-              expand: true),
+            Icons.add_circle_outline,
+            '新建出口池',
+            () => _openPoolEditor(),
+            expand: true,
+          ),
           const SizedBox(width: AppSpacing.sm),
           _capsuleAction(
-              Icons.alt_route_outlined, '新建代理链', () => _openChainEditor(),
-              expand: true),
+            Icons.alt_route_outlined,
+            '新建代理链',
+            () => _openChainEditor(),
+            expand: true,
+          ),
           const SizedBox(width: AppSpacing.sm),
           _capsuleAction(
-              Icons.public_outlined, '按地区重新生成', _regenerateRegionPools,
-              expand: true),
+            Icons.public_outlined,
+            '按地区生成',
+            _regenerateRegionPools,
+            expand: true,
+          ),
         ],
       ),
       const SizedBox(height: AppSpacing.md),
@@ -2112,8 +2121,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     ];
   }
 
-  Widget _capsuleAction(IconData icon, String label, VoidCallback? onTap,
-      {bool expand = false}) {
+  Widget _capsuleAction(
+    IconData icon,
+    String label,
+    VoidCallback? onTap, {
+    bool expand = false,
+  }) {
     final Widget capsule = Material(
       color: context.palette.surface,
       borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -2121,8 +2134,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
-          padding:
-              EdgeInsets.symmetric(horizontal: expand ? 6 : 14, vertical: 9),
+          padding: EdgeInsets.symmetric(
+            horizontal: expand ? 6 : 14,
+            vertical: 9,
+          ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.pill),
             border: Border.all(color: context.palette.borderStrong),
@@ -2135,13 +2150,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               children: <Widget>[
                 Icon(icon, size: 16, color: context.palette.primarySolid),
                 const SizedBox(width: 5),
-                Text(label,
-                    maxLines: 1,
-                    style: AppText.of(context)
-                        .bodySmall(context.palette.textPrimary)
-                        .copyWith(
-                            fontSize: expand ? 12.5 : null,
-                            fontWeight: FontWeight.w600)),
+                Text(
+                  label,
+                  maxLines: 1,
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textPrimary)
+                      .copyWith(
+                        fontSize: expand ? 12.5 : null,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
               ],
             ),
           ),
@@ -2172,10 +2190,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         color: AppColors.success.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
-      child: Text('$count 节点',
-          style: AppText.of(context)
-              .caption(AppColors.success)
-              .copyWith(fontWeight: FontWeight.w700)),
+      child: Text(
+        '$count 节点',
+        style: AppText.of(
+          context,
+        ).caption(AppColors.success).copyWith(fontWeight: FontWeight.w700),
+      ),
     );
   }
 
@@ -2186,9 +2206,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           InkWell(
-            onTap: () => setState(() => expanded
-                ? _expandedGroups.remove('ungrouped')
-                : _expandedGroups.add('ungrouped')),
+            onTap: () => setState(
+              () => expanded
+                  ? _expandedGroups.remove('ungrouped')
+                  : _expandedGroups.add('ungrouped'),
+            ),
             child: Row(
               children: <Widget>[
                 Container(
@@ -2198,36 +2220,49 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     color: context.palette.surfaceMuted,
                     borderRadius: BorderRadius.circular(11),
                   ),
-                  child: Icon(Icons.folder_outlined,
-                      size: 18, color: context.palette.textSecondary),
+                  child: Icon(
+                    Icons.folder_outlined,
+                    size: 18,
+                    color: context.palette.textSecondary,
+                  ),
                 ),
                 const SizedBox(width: AppSpacing.md),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text('未分组',
-                          style: AppText.of(context).sectionTitle().copyWith(
-                              fontSize: 18, fontWeight: FontWeight.w700)),
-                      Text('不在任何出口池中的节点',
-                          style: AppText.of(context)
-                              .bodySmall()
-                              .copyWith(fontSize: 13)),
+                      Text(
+                        '未分组',
+                        style: AppText.of(context).sectionTitle().copyWith(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                      Text(
+                        '不在任何出口池中的节点',
+                        style: AppText.of(
+                          context,
+                        ).bodySmall().copyWith(fontSize: 13),
+                      ),
                     ],
                   ),
                 ),
                 _countCapsule(nodes.length),
-                Icon(expanded ? Icons.expand_less : Icons.expand_more,
-                    color: context.palette.textMuted),
+                Icon(
+                  expanded ? Icons.expand_less : Icons.expand_more,
+                  color: context.palette.textMuted,
+                ),
               ],
             ),
           ),
           if (expanded) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
             for (int i = 0; i < nodes.length; i++) ...<Widget>[
-              _nodeRow(nodes[i],
-                  selected: nodes[i].id == _selectedNodeId,
-                  onTap: () => _selectNode(nodes[i])),
+              _nodeRow(
+                nodes[i],
+                selected: nodes[i].id == _selectedNodeId,
+                onTap: () => _selectNode(nodes[i]),
+              ),
               if (i != nodes.length - 1) const SizedBox(height: AppSpacing.sm),
             ],
           ],
@@ -2248,16 +2283,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           InkWell(
-            onTap: () => setState(() => expanded
-                ? _expandedGroups.remove(group.id)
-                : _expandedGroups.add(group.id)),
+            onTap: () => setState(
+              () => expanded
+                  ? _expandedGroups.remove(group.id)
+                  : _expandedGroups.add(group.id),
+            ),
             child: Row(
               children: <Widget>[
                 RegionBadge(
-                    code: group.regionCode.isEmpty
-                        ? selected.regionCode
-                        : group.regionCode,
-                    size: AppSpacing.iconTile),
+                  code: group.regionCode.isEmpty
+                      ? selected.regionCode
+                      : group.regionCode,
+                  size: AppSpacing.iconTile,
+                ),
                 const SizedBox(width: AppSpacing.md),
                 Expanded(
                   child: Column(
@@ -2266,22 +2304,26 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       Row(
                         children: <Widget>[
                           Flexible(
-                            child: Text(group.name,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppText.of(context)
-                                    .sectionTitle()
-                                    .copyWith(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w700)),
+                            child: Text(
+                              group.name,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.of(
+                                context,
+                              ).sectionTitle().copyWith(
+                                    fontSize: 18,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
                           ),
                           const SizedBox(width: 6),
                           TagChip(
-                              label: group.isChain
-                                  ? 'Chain'
-                                  : _modeBadgeOf(group.mode),
-                              color: group.isChain
-                                  ? AppColors.accentViolet
-                                  : _modeColorOf(group.mode)),
+                            label: group.isChain
+                                ? 'Chain'
+                                : _modeBadgeOf(group.mode),
+                            color: group.isChain
+                                ? AppColors.accentViolet
+                                : _modeColorOf(group.mode),
+                          ),
                           const SizedBox(width: 6),
                           _countCapsule(group.candidateIds.length),
                         ],
@@ -2294,9 +2336,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                 '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}'
                                 '${group.policiesEnabled == false ? ' · 已停用' : ''}',
                         overflow: TextOverflow.ellipsis,
-                        style: AppText.of(context)
-                            .bodySmall()
-                            .copyWith(fontSize: 13),
+                        style: AppText.of(
+                          context,
+                        ).bodySmall().copyWith(fontSize: 13),
                       ),
                     ],
                   ),
@@ -2312,8 +2354,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     weight: FontWeight.w700,
                   ),
                 ),
-                Icon(expanded ? Icons.expand_less : Icons.expand_more,
-                    color: context.palette.textMuted),
+                Icon(
+                  expanded ? Icons.expand_less : Icons.expand_more,
+                  color: context.palette.textMuted,
+                ),
               ],
             ),
           ),
@@ -2329,30 +2373,44 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     showSkySnackBar(context, '「${group.name}」已切换为手动选择');
                   }),
                 _capsuleAction(
-                    Icons.edit_outlined,
-                    group.isChain ? '编辑代理链' : '编辑成员',
-                    () => group.isChain
-                        ? _openChainEditor(existing: group)
-                        : _openPoolEditor(existing: group)),
-                _capsuleAction(Icons.tune_outlined, '更多',
-                    () => _openGroupDetail(group.id)),
+                  Icons.edit_outlined,
+                  group.isChain ? '编辑代理链' : '编辑成员',
+                  () => group.isChain
+                      ? _openChainEditor(existing: group)
+                      : _openPoolEditor(existing: group),
+                ),
+                _capsuleAction(
+                  Icons.tune_outlined,
+                  '更多',
+                  () => _openGroupDetail(group.id),
+                ),
                 if (_isPoolGroup(group.id) && group.policiesEnabled != null)
-                  Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
-                    Text('启用策略', style: AppText.of(context).caption()),
-                    Switch(
-                      value: group.policiesEnabled!,
-                      onChanged: (bool v) =>
-                          widget.engine!.setPoolPoliciesEnabled(group.id, v),
-                    ),
-                  ]),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text('启用策略', style: AppText.of(context).caption()),
+                      Switch(
+                        value: group.policiesEnabled!,
+                        onChanged: (bool v) =>
+                            widget.engine!.setPoolPoliciesEnabled(
+                          group.id,
+                          v,
+                        ),
+                      ),
+                    ],
+                  ),
               ],
             ),
             const SizedBox(height: AppSpacing.md),
             if (memberIds.isEmpty)
               Text('组内暂无节点，点「编辑成员」添加。', style: AppText.of(context).caption()),
             for (int i = 0; i < memberIds.length; i++) ...<Widget>[
-              _groupMemberRow(group, _nodeById(memberIds[i]),
-                  isPool: _isPoolGroup(group.id), onChanged: () {}),
+              _groupMemberRow(
+                group,
+                _nodeById(memberIds[i]),
+                isPool: _isPoolGroup(group.id),
+                onChanged: () {},
+              ),
               if (i != memberIds.length - 1)
                 const SizedBox(height: AppSpacing.sm),
             ],
@@ -2371,8 +2429,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     }
     final core.ExitPool? oldPool =
         existing == null ? null : widget.engine!.profile.poolById(existing.id);
-    final TextEditingController nameController =
-        TextEditingController(text: existing?.name ?? '');
+    final TextEditingController nameController = TextEditingController(
+      text: existing?.name ?? '',
+    );
     String mode = switch (existing?.mode) {
       '手动选择' => '手动',
       '故障转移' => '故障转移',
@@ -2390,7 +2449,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       builder: (BuildContext sheetContext) {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter sheetSetState) {
-            final List<ExitNode> members = _visibleNodes.where((ExitNode n) {
+            final List<ExitNode> members = _usableNodes.where((ExitNode n) {
               final String q = query.trim().toLowerCase();
               return q.isEmpty ||
                   n.name.toLowerCase().contains(q) ||
@@ -2401,11 +2460,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               title: existing == null ? '新建出口池' : '编辑出口池',
               subtitle: '选择模式与成员，保存后同步策略页与连接配置。',
               children: <Widget>[
-                _sheetField(context,
-                    controller: nameController,
-                    label: '名称',
-                    hint: '如 日本池',
-                    icon: Icons.label_outline),
+                _sheetField(
+                  context,
+                  controller: nameController,
+                  label: '名称',
+                  hint: '如 日本池',
+                  icon: Icons.label_outline,
+                ),
                 Text('选择模式', style: AppText.of(context).caption()),
                 const SizedBox(height: AppSpacing.sm),
                 ChoiceChips(
@@ -2417,18 +2478,26 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 TextField(
                   onChanged: (String v) => sheetSetState(() => query = v),
                   style: AppText.of(context).body(),
-                  decoration: skyInputDecoration(context,
-                      label: '搜索成员', hint: '名称、地区或协议', icon: Icons.search),
+                  decoration: skyInputDecoration(
+                    context,
+                    label: '搜索成员',
+                    hint: '名称、地区或协议',
+                    icon: Icons.search,
+                  ),
                 ),
                 const SizedBox(height: AppSpacing.sm),
-                Text('已选 ${picked.length} 个成员',
-                    style: AppText.of(context).caption()),
+                Text(
+                  '已选 ${picked.length} 个成员',
+                  style: AppText.of(context).caption(),
+                ),
                 const SizedBox(height: AppSpacing.sm),
                 for (final ExitNode node in members)
                   _pickRow(node, picked.contains(node.id), () {
-                    sheetSetState(() => picked.contains(node.id)
-                        ? picked.remove(node.id)
-                        : picked.add(node.id));
+                    sheetSetState(
+                      () => picked.contains(node.id)
+                          ? picked.remove(node.id)
+                          : picked.add(node.id),
+                    );
                   }),
                 const SizedBox(height: AppSpacing.md),
                 _GradientButton(
@@ -2452,19 +2521,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       '故障转移' => core.SelectorType.failover,
       _ => core.SelectorType.auto,
     };
-    widget.engine!.upsertPool(core.ExitPool(
-      id: oldPool?.id ?? 'pool-${DateTime.now().millisecondsSinceEpoch}',
-      name: name,
-      nodeIds: picked.toList(),
-      regionFilter: const <String>[],
-      excludedNodeIds: (oldPool?.excludedNodeIds ?? const <String>[])
-          .where(picked.contains)
-          .toList(),
-      selectorType: selector,
-      selectedNodeId: picked.contains(oldPool?.selectedNodeId)
-          ? oldPool!.selectedNodeId
-          : picked.first,
-    ));
+    widget.engine!.upsertPool(
+      core.ExitPool(
+        id: oldPool?.id ?? 'pool-${DateTime.now().millisecondsSinceEpoch}',
+        name: name,
+        nodeIds: picked.toList(),
+        regionFilter: const <String>[],
+        excludedNodeIds: (oldPool?.excludedNodeIds ?? const <String>[])
+            .where(picked.contains)
+            .toList(),
+        selectorType: selector,
+        selectedNodeId: picked.contains(oldPool?.selectedNodeId)
+            ? oldPool!.selectedNodeId
+            : picked.first,
+      ),
+    );
     showSkySnackBar(context, '出口池「$name」已保存（${picked.length} 个成员）');
   }
 
@@ -2489,21 +2560,28 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(node.name,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.of(context)
-                              .body()
-                              .copyWith(fontWeight: FontWeight.w600)),
-                      Text('${node.protocol} · ${node.regionName}',
-                          style: AppText.of(context)
-                              .bodySmall()
-                              .copyWith(fontSize: 13)),
+                      Text(
+                        node.name,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(
+                          context,
+                        ).body().copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      Text(
+                        '${node.protocol} · ${node.regionName}',
+                        style: AppText.of(
+                          context,
+                        ).bodySmall().copyWith(fontSize: 13),
+                      ),
                     ],
                   ),
                 ),
                 if (picked)
-                  const Icon(Icons.check_circle,
-                      size: 20, color: AppColors.accentBlue),
+                  const Icon(
+                    Icons.check_circle,
+                    size: 20,
+                    color: AppColors.accentBlue,
+                  ),
               ],
             ),
           ),
@@ -2519,8 +2597,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       showSkySnackBar(context, '引擎未就绪，无法编辑代理链');
       return;
     }
-    final TextEditingController nameController =
-        TextEditingController(text: existing?.name ?? '');
+    final TextEditingController nameController = TextEditingController(
+      text: existing?.name ?? '',
+    );
     final List<String> hops = List<String>.of(existing?.chainIds ?? const []);
     final bool? saved = await showModalBottomSheet<bool>(
       context: context,
@@ -2532,13 +2611,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               title: existing == null ? '新建代理链' : '编辑代理链',
               subtitle: '流量按顺序经每一跳转发，最后一跳为出口。',
               children: <Widget>[
-                _sheetField(context,
-                    controller: nameController,
-                    label: '链名',
-                    hint: '如 香港中转日本',
-                    icon: Icons.alt_route_outlined),
-                Text('转发顺序（${hops.length} 跳）',
-                    style: AppText.of(context).caption()),
+                _sheetField(
+                  context,
+                  controller: nameController,
+                  label: '链名',
+                  hint: '如 香港中转日本',
+                  icon: Icons.alt_route_outlined,
+                ),
+                Text(
+                  '转发顺序（${hops.length} 跳）',
+                  style: AppText.of(context).caption(),
+                ),
                 const SizedBox(height: AppSpacing.sm),
                 if (hops.isEmpty)
                   Text('在下方点选节点依次添加。', style: AppText.of(context).caption()),
@@ -2549,17 +2632,24 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       children: <Widget>[
                         CircleAvatar(
                           radius: 13,
-                          backgroundColor:
-                              AppColors.accent.withValues(alpha: 0.15),
-                          child: Text('${i + 1}',
-                              style: AppText.of(context)
-                                  .caption(AppColors.accent)),
+                          backgroundColor: AppColors.accent.withValues(
+                            alpha: 0.15,
+                          ),
+                          child: Text(
+                            '${i + 1}',
+                            style: AppText.of(
+                              context,
+                            ).caption(AppColors.accent),
+                          ),
                         ),
                         const SizedBox(width: AppSpacing.sm),
                         Expanded(
-                            child: Text(_nodeById(hops[i]).name,
-                                overflow: TextOverflow.ellipsis,
-                                style: AppText.of(context).body())),
+                          child: Text(
+                            _nodeById(hops[i]).name,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.of(context).body(),
+                          ),
+                        ),
                         IconButton(
                           tooltip: '上移',
                           icon: const Icon(Icons.arrow_upward, size: 17),
@@ -2594,11 +2684,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 const SizedBox(height: AppSpacing.md),
                 Text('点选添加一跳', style: AppText.of(context).caption()),
                 const SizedBox(height: AppSpacing.sm),
-                for (final ExitNode node in _visibleNodes)
+                for (final ExitNode node in _usableNodes)
                   _pickRow(node, hops.contains(node.id), () {
-                    sheetSetState(() => hops.contains(node.id)
-                        ? hops.remove(node.id)
-                        : hops.add(node.id));
+                    sheetSetState(
+                      () => hops.contains(node.id)
+                          ? hops.remove(node.id)
+                          : hops.add(node.id),
+                    );
                   }),
                 const SizedBox(height: AppSpacing.md),
                 _GradientButton(
@@ -2610,8 +2702,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 if (hops.length < 2)
                   Padding(
                     padding: const EdgeInsets.only(top: AppSpacing.sm),
-                    child:
-                        Text('至少需要两跳。', style: AppText.of(context).caption()),
+                    child: Text(
+                      '至少需要两跳。',
+                      style: AppText.of(context).caption(),
+                    ),
                   ),
               ],
             );
@@ -2623,14 +2717,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final String name = nameController.text.trim().isEmpty
         ? (existing?.name ?? '新代理链')
         : nameController.text.trim();
-    widget.engine!.upsertPool(core.ExitPool(
-      id: existing?.id ?? 'chain-${DateTime.now().millisecondsSinceEpoch}',
-      name: name,
-      nodeIds: List<String>.of(hops),
-      selectorType: core.SelectorType.manual,
-      selectedNodeId: hops.last,
-      chainNodeIds: List<String>.of(hops),
-    ));
+    widget.engine!.upsertPool(
+      core.ExitPool(
+        id: existing?.id ?? 'chain-${DateTime.now().millisecondsSinceEpoch}',
+        name: name,
+        nodeIds: List<String>.of(hops),
+        selectorType: core.SelectorType.manual,
+        selectedNodeId: hops.last,
+        chainNodeIds: List<String>.of(hops),
+      ),
+    );
     showSkySnackBar(context, '代理链「$name」已保存（${hops.length} 跳）');
   }
 
@@ -2644,21 +2740,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
         title: const Text('按地区重新生成'),
-        content: const Text('将按当前节点地区生成/更新地区出口池，'
-            '旧的地区生成池会被替换，其他出口池与策略不受影响。'),
+        content: const Text(
+          '将按当前节点地区生成/更新地区出口池，'
+          '旧的地区生成池会被替换，其他出口池与策略不受影响。',
+        ),
         actions: <Widget>[
           TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('取消')),
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
           TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('生成')),
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('生成'),
+          ),
         ],
       ),
     );
     if (confirmed != true || !mounted) return;
     final Map<String, List<ExitNode>> byRegion = <String, List<ExitNode>>{};
-    for (final ExitNode n in _visibleNodes) {
+    for (final ExitNode n in _usableNodes) {
       if (n.regionCode == '--' || n.regionCode.isEmpty) continue;
       byRegion.putIfAbsent(n.regionCode, () => <ExitNode>[]).add(n);
     }
@@ -2667,17 +2767,20 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       final String id = 'region-pool-$code';
       keep.add(id);
       final core.ExitPool? old = widget.engine!.profile.poolById(id);
-      widget.engine!.upsertPool(core.ExitPool(
-        id: id,
-        name: '${regionNameOf(code)}池',
-        nodeIds: nodes.map((ExitNode n) => n.id).toList(),
-        regionFilter: <String>[code],
-        selectorType: old?.selectorType ?? core.SelectorType.auto,
-        selectedNodeId: old?.selectedNodeId,
-      ));
+      widget.engine!.upsertPool(
+        core.ExitPool(
+          id: id,
+          name: '${regionNameOf(code)}池',
+          nodeIds: nodes.map((ExitNode n) => n.id).toList(),
+          regionFilter: <String>[code],
+          selectorType: old?.selectorType ?? core.SelectorType.auto,
+          selectedNodeId: old?.selectedNodeId,
+        ),
+      );
     });
-    for (final core.ExitPool pool
-        in List<core.ExitPool>.of(widget.engine!.profile.pools)) {
+    for (final core.ExitPool pool in List<core.ExitPool>.of(
+      widget.engine!.profile.pools,
+    )) {
       if (pool.id.startsWith('region-pool-') && !keep.contains(pool.id)) {
         widget.engine!.deletePool(pool.id);
       }
@@ -2736,15 +2839,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             initialValue: _sortMode,
             onSelected: (String value) => setState(() => _sortMode = value),
             itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-              for (final String mode in const <String>['评分', '延迟', '名称'])
+              for (final String mode in const <String>['延迟评分', '延迟', '名称'])
                 PopupMenuItem<String>(
                   value: mode,
                   child: Row(
                     children: <Widget>[
                       Expanded(child: Text(mode)),
                       if (mode == _sortMode)
-                        Icon(Icons.check,
-                            size: 17, color: context.palette.primarySolid),
+                        Icon(
+                          Icons.check,
+                          size: 17,
+                          color: context.palette.primarySolid,
+                        ),
                     ],
                   ),
                 ),
@@ -2759,15 +2865,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Icon(Icons.swap_vert,
-                      size: 15, color: context.palette.textSecondary),
+                  Icon(
+                    Icons.swap_vert,
+                    size: 15,
+                    color: context.palette.textSecondary,
+                  ),
                   const SizedBox(width: 4),
-                  Text(_sortMode,
-                      style: AppText.of(context)
-                          .bodySmall(context.palette.textSecondary)
-                          .copyWith(fontWeight: FontWeight.w600)),
-                  Icon(Icons.expand_more,
-                      size: 15, color: context.palette.textSecondary),
+                  Text(
+                    _sortMode,
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textSecondary)
+                        .copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  Icon(
+                    Icons.expand_more,
+                    size: 15,
+                    color: context.palette.textSecondary,
+                  ),
                 ],
               ),
             ),
@@ -2831,21 +2945,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     required VoidCallback onTap,
   }) {
     final String? detourId = _detourByNodeId[node.id];
-    return Material(
-      color: selected
+    // Info pseudo-nodes are marked, dimmed and not selectable /
+    // long-pressable (no speed test, share or detour for them).
+    final Widget row = Material(
+      color: selected && !node.isInfo
           ? AppColors.accentViolet.withValues(alpha: 0.10)
           : context.palette.surface,
       borderRadius: BorderRadius.circular(AppRadius.innerCard),
       child: InkWell(
-        onTap: onTap,
-        onLongPress: () => _nodeMenu(node),
+        onTap: node.isInfo
+            ? () => showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口')
+            : onTap,
+        onLongPress: node.isInfo ? null : () => _nodeMenu(node),
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         child: Container(
           constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
-          padding: const EdgeInsets.symmetric(
-            horizontal: 14,
-            vertical: 10,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.innerCard),
             border: Border.all(
@@ -2863,22 +2978,56 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: <Widget>[
-                    Text(
-                      node.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context).body().copyWith(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
+                    Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            node.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.of(context).body().copyWith(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                ),
                           ),
+                        ),
+                        if (node.isInfo) ...<Widget>[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 1,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.warning.withValues(alpha: 0.14),
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.pill),
+                              border: Border.all(
+                                color:
+                                    AppColors.warning.withValues(alpha: 0.45),
+                              ),
+                            ),
+                            child: const Text(
+                              '信息',
+                              style: TextStyle(
+                                color: AppColors.warning,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${node.protocol}'
-                      '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
+                      node.isInfo
+                          ? '订阅信息 · 不是可用出口'
+                          : '${node.protocol}'
+                              '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
                       overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: 13),
+                      style: AppText.of(
+                        context,
+                      ).bodySmall().copyWith(fontSize: 13),
                     ),
                   ],
                 ),
@@ -2891,10 +3040,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                 ),
                 child: Text(
-                  node.latencyMs <= 0 ? '未测速' : '${node.latencyMs} ms',
+                  node.isInfo
+                      ? '信息'
+                      : (node.latencyMs <= 0 ? '未测速' : '${node.latencyMs} ms'),
                   style: AppText.of(context).mono(
                     size: 11.5,
-                    color: node.latencyMs <= 0
+                    color: node.isInfo || node.latencyMs <= 0
                         ? context.palette.textMuted
                         : context.palette.textPrimary,
                     weight: FontWeight.w600,
@@ -2906,6 +3057,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
       ),
     );
+    return node.isInfo ? Opacity(opacity: 0.62, child: row) : row;
   }
 
   Widget _dedupeHint(BuildContext context, int duplicateCount) {
@@ -2914,9 +3066,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       decoration: BoxDecoration(
         color: AppColors.warning.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(AppRadius.card),
-        border: Border.all(
-          color: AppColors.warning.withValues(alpha: 0.45),
-        ),
+        border: Border.all(color: AppColors.warning.withValues(alpha: 0.45)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2933,10 +3083,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               children: <Widget>[
                 Text(
                   '发现 $duplicateCount 个疑似重复节点',
-                  style: AppText.of(context).body().copyWith(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
+                  style: AppText.of(
+                    context,
+                  ).body().copyWith(fontSize: 15, fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -2952,9 +3101,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             onPressed: _mergeDuplicates,
             style: OutlinedButton.styleFrom(
               foregroundColor: AppColors.warning,
-              side: BorderSide(
-                color: AppColors.warning.withValues(alpha: 0.6),
-              ),
+              side: BorderSide(color: AppColors.warning.withValues(alpha: 0.6)),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(AppRadius.pill),
               ),
@@ -3048,7 +3195,12 @@ class _FilterCapsule extends StatelessWidget {
 
 class _AddEntry {
   const _AddEntry(
-      this.icon, this.label, this.subtitle, this.action, this.color);
+    this.icon,
+    this.label,
+    this.subtitle,
+    this.action,
+    this.color,
+  );
 
   final IconData icon;
   final String label;
@@ -3129,9 +3281,7 @@ class _AddSheet extends StatelessWidget {
           Row(
             children: <Widget>[
               for (int col = 0; col < 2; col++) ...<Widget>[
-                Expanded(
-                  child: _primaryCard(context, primary[row * 2 + col]),
-                ),
+                Expanded(child: _primaryCard(context, primary[row * 2 + col])),
                 if (col == 0) const SizedBox(width: AppSpacing.md),
               ],
             ],
@@ -3139,10 +3289,12 @@ class _AddSheet extends StatelessWidget {
           if (row == 0) const SizedBox(height: AppSpacing.md),
         ],
         const SizedBox(height: AppSpacing.lg),
-        Text('更多方式',
-            style: AppText.of(context)
-                .caption()
-                .copyWith(fontSize: 13, fontWeight: FontWeight.w700)),
+        Text(
+          '更多方式',
+          style: AppText.of(
+            context,
+          ).caption().copyWith(fontSize: 13, fontWeight: FontWeight.w700),
+        ),
         const SizedBox(height: AppSpacing.sm),
         Container(
           decoration: BoxDecoration(
@@ -3196,9 +3348,9 @@ class _AddSheet extends StatelessWidget {
                 const SizedBox(height: AppSpacing.md),
                 Text(
                   entry.label,
-                  style: AppText.of(context).body().copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                  style: AppText.of(
+                    context,
+                  ).body().copyWith(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 2),
                 Text(
@@ -3240,14 +3392,16 @@ class _AddSheet extends StatelessWidget {
                 children: <Widget>[
                   Text(
                     entry.label,
-                    style: AppText.of(context).body().copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
+                    style: AppText.of(
+                      context,
+                    ).body().copyWith(fontWeight: FontWeight.w600),
                   ),
-                  Text(entry.subtitle,
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: 13)),
+                  Text(
+                    entry.subtitle,
+                    style: AppText.of(
+                      context,
+                    ).bodySmall().copyWith(fontSize: 13),
+                  ),
                 ],
               ),
             ),
@@ -3309,8 +3463,12 @@ class _SheetScaffold extends StatelessWidget {
           constraints: BoxConstraints(maxHeight: maxHeight),
           child: SingleChildScrollView(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(AppSpacing.cardPadding, 10,
-                  AppSpacing.cardPadding, AppSpacing.xl),
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.cardPadding,
+                10,
+                AppSpacing.cardPadding,
+                AppSpacing.xl,
+              ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -3319,14 +3477,17 @@ class _SheetScaffold extends StatelessWidget {
                   const SizedBox(height: AppSpacing.lg),
                   Text(
                     title,
-                    style:
-                        AppText.of(context).pageTitle().copyWith(fontSize: 22),
+                    style: AppText.of(
+                      context,
+                    ).pageTitle().copyWith(fontSize: 22),
                   ),
                   const SizedBox(height: AppSpacing.xs),
-                  Text(subtitle,
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: 13)),
+                  Text(
+                    subtitle,
+                    style: AppText.of(
+                      context,
+                    ).bodySmall().copyWith(fontSize: 13),
+                  ),
                   const SizedBox(height: AppSpacing.lg),
                   ...children,
                   const SizedBox(height: AppSpacing.sm),
@@ -3335,8 +3496,9 @@ class _SheetScaffold extends StatelessWidget {
                       onPressed: () => Navigator.of(context).pop(),
                       child: Text(
                         cancelLabel,
-                        style: AppText.of(context)
-                            .body(context.palette.textSecondary),
+                        style: AppText.of(
+                          context,
+                        ).body(context.palette.textSecondary),
                       ),
                     ),
                   ),
@@ -3379,10 +3541,7 @@ Widget _sheetField(
 
 /// Blue-violet -> cyan gradient primary button.
 class _GradientButton extends StatelessWidget {
-  const _GradientButton({
-    required this.label,
-    required this.onTap,
-  });
+  const _GradientButton({required this.label, required this.onTap});
 
   final String label;
   final VoidCallback? onTap;
@@ -3415,10 +3574,7 @@ class _GradientButton extends StatelessWidget {
 
 /// Solid indigo secondary button.
 class _SolidButton extends StatelessWidget {
-  const _SolidButton({
-    required this.label,
-    required this.onTap,
-  });
+  const _SolidButton({required this.label, required this.onTap});
 
   final String label;
   final VoidCallback onTap;
@@ -3431,10 +3587,7 @@ class _SolidButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(16),
-        child: SizedBox(
-          height: 54,
-          child: Center(child: _buttonLabel(label)),
-        ),
+        child: SizedBox(height: 54, child: Center(child: _buttonLabel(label))),
       ),
     );
   }
@@ -3544,13 +3697,14 @@ class _LinkImportSheetState extends State<_LinkImportSheet> {
               children: <Widget>[
                 Text(
                   title,
-                  style: AppText.of(context).body().copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
+                  style: AppText.of(
+                    context,
+                  ).body().copyWith(fontWeight: FontWeight.w600),
                 ),
-                Text(subtitle,
-                    style:
-                        AppText.of(context).bodySmall().copyWith(fontSize: 13)),
+                Text(
+                  subtitle,
+                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+                ),
               ],
             ),
           ),
@@ -3633,10 +3787,7 @@ class _LinkImportSheetState extends State<_LinkImportSheet> {
 /// Also reused by the card menu to change a subscription's
 /// remembered update scope ([isUpdate]).
 class _ImportScopeSheet extends StatelessWidget {
-  const _ImportScopeSheet({
-    required this.isUpdate,
-    required this.isTemplate,
-  });
+  const _ImportScopeSheet({required this.isUpdate, required this.isTemplate});
 
   final bool isUpdate;
 
@@ -3650,7 +3801,11 @@ class _ImportScopeSheet extends StatelessWidget {
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(
-            AppSpacing.cardPadding, 10, AppSpacing.cardPadding, AppSpacing.xl),
+          AppSpacing.cardPadding,
+          10,
+          AppSpacing.cardPadding,
+          AppSpacing.xl,
+        ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -3691,8 +3846,9 @@ class _ImportScopeSheet extends StatelessWidget {
                 onPressed: () => Navigator.of(context).pop(),
                 child: Text(
                   '取消',
-                  style:
-                      AppText.of(context).body(context.palette.textSecondary),
+                  style: AppText.of(
+                    context,
+                  ).body(context.palette.textSecondary),
                 ),
               ),
             ),
@@ -3718,8 +3874,9 @@ class _ProtocolImportSheet extends StatefulWidget {
 }
 
 class _ProtocolImportSheetState extends State<_ProtocolImportSheet> {
-  late final TextEditingController _controller =
-      TextEditingController(text: widget.initialText);
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialText,
+  );
   bool _busy = false;
 
   @override
@@ -3892,10 +4049,7 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
         ),
         if (_error != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
-          Text(
-            _error!,
-            style: AppText.of(context).bodySmall(AppColors.danger),
-          ),
+          Text(_error!, style: AppText.of(context).bodySmall(AppColors.danger)),
         ],
         const SizedBox(height: AppSpacing.md),
         _GradientButton(
@@ -3910,10 +4064,7 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
 /// 粘贴配置： multi-line paste of a full config payload
 /// (YAML / JSON / base64), prefilled from the clipboard.
 class _PasteConfigSheet extends StatefulWidget {
-  const _PasteConfigSheet({
-    required this.initialText,
-    required this.onImport,
-  });
+  const _PasteConfigSheet({required this.initialText, required this.onImport});
 
   final String initialText;
   final Future<bool> Function(String raw) onImport;
@@ -3923,8 +4074,9 @@ class _PasteConfigSheet extends StatefulWidget {
 }
 
 class _PasteConfigSheetState extends State<_PasteConfigSheet> {
-  late final TextEditingController _controller =
-      TextEditingController(text: widget.initialText);
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialText,
+  );
   bool _busy = false;
 
   @override
@@ -4002,8 +4154,9 @@ class _TextEditSheet extends StatefulWidget {
 }
 
 class _TextEditSheetState extends State<_TextEditSheet> {
-  late final TextEditingController _controller =
-      TextEditingController(text: widget.initial);
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initial,
+  );
 
   @override
   void dispose() {
@@ -4097,17 +4250,21 @@ class _SearchSheetState extends State<_SearchSheet> {
   @override
   Widget build(BuildContext context) {
     final List<SubscriptionSource> sources = widget.sources
-        .where((SubscriptionSource s) => _matches(s.name) || _matches(s.host))
+        .where(
+          (SubscriptionSource s) => _matches(s.name) || _matches(s.host),
+        )
         .toList();
     final List<ExitGroup> groups = widget.groups
         .where((ExitGroup g) => _matches(g.name) || _matches(g.purpose))
         .toList();
     final List<ExitNode> nodes = widget.nodes
-        .where((ExitNode n) =>
-            _matches(n.name) ||
-            _matches(n.regionName) ||
-            _matches(n.protocol) ||
-            _matches(n.sourceName))
+        .where(
+          (ExitNode n) =>
+              _matches(n.name) ||
+              _matches(n.regionName) ||
+              _matches(n.protocol) ||
+              _matches(n.sourceName),
+        )
         .take(30)
         .toList();
     final bool empty = sources.isEmpty && groups.isEmpty && nodes.isEmpty;
@@ -4121,8 +4278,12 @@ class _SearchSheetState extends State<_SearchSheet> {
             maxHeight: MediaQuery.of(context).size.height * 0.72,
           ),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(AppSpacing.cardPadding, 10,
-                AppSpacing.cardPadding, AppSpacing.xl),
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.cardPadding,
+              10,
+              AppSpacing.cardPadding,
+              AppSpacing.xl,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -4239,8 +4400,9 @@ class _SearchSheetState extends State<_SearchSheet> {
                     onPressed: () => Navigator.of(context).pop(),
                     child: Text(
                       '取消',
-                      style: AppText.of(context)
-                          .body(context.palette.textSecondary),
+                      style: AppText.of(
+                        context,
+                      ).body(context.palette.textSecondary),
                     ),
                   ),
                 ),
@@ -4255,10 +4417,12 @@ class _SearchSheetState extends State<_SearchSheet> {
   Widget _sectionLabel(BuildContext context, String label) {
     return Padding(
       padding: const EdgeInsets.only(top: AppSpacing.sm, bottom: 2),
-      child: Text(label,
-          style: AppText.of(context)
-              .caption()
-              .copyWith(fontSize: 13, fontWeight: FontWeight.w700)),
+      child: Text(
+        label,
+        style: AppText.of(
+          context,
+        ).caption().copyWith(fontSize: 13, fontWeight: FontWeight.w700),
+      ),
     );
   }
 }
@@ -4371,8 +4535,9 @@ class _EndpointSheetState extends State<_EndpointSheet> {
   final TextEditingController _endpoint = TextEditingController();
   final TextEditingController _publicKey = TextEditingController();
   final TextEditingController _privateKey = TextEditingController();
-  final TextEditingController _allowedIps =
-      TextEditingController(text: '0.0.0.0/0, ::/0');
+  final TextEditingController _allowedIps = TextEditingController(
+    text: '0.0.0.0/0, ::/0',
+  );
   final TextEditingController _authKey = TextEditingController();
   final TextEditingController _hostname = TextEditingController();
 
@@ -4502,8 +4667,9 @@ class _LanShareSheet extends StatefulWidget {
 class _LanShareSheetState extends State<_LanShareSheet> {
   late bool _enabled = widget.initialEnabled;
   late bool _authEnabled = widget.initialAuthEnabled;
-  late final TextEditingController _port =
-      TextEditingController(text: widget.initialPort);
+  late final TextEditingController _port = TextEditingController(
+    text: widget.initialPort,
+  );
   final TextEditingController _username = TextEditingController();
   final TextEditingController _password = TextEditingController();
 

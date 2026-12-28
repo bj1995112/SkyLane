@@ -136,21 +136,26 @@ class ExitNodeTile extends StatelessWidget {
                               .copyWith(fontSize: 13),
                           overflow: TextOverflow.ellipsis,
                         ),
-                        if (node.tags.isNotEmpty) ...<Widget>[
+                        if (node.isInfo || node.tags.isNotEmpty) ...<Widget>[
                           const SizedBox(height: 5),
                           Wrap(
                             spacing: 5,
                             runSpacing: 4,
-                            children: node.tags
-                                .map(
-                                  (String tag) => TagChip(
-                                    label: tag,
-                                    color: tag == '疑似重复'
-                                        ? AppColors.warning
-                                        : AppColors.neutral,
-                                  ),
-                                )
-                                .toList(),
+                            children: <Widget>[
+                              if (node.isInfo)
+                                const TagChip(
+                                  label: '信息',
+                                  color: AppColors.warning,
+                                ),
+                              ...node.tags.map(
+                                (String tag) => TagChip(
+                                  label: tag,
+                                  color: tag == '疑似重复'
+                                      ? AppColors.warning
+                                      : AppColors.neutral,
+                                ),
+                              ),
+                            ],
                           ),
                         ],
                       ],
