@@ -1,33 +1,196 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/engine_controller.dart';
+import '../../core/models.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 
-/// 04 策略 — the four-layer routing model (classification → behaviour →
-/// policy → exit pool), preset schemes and the ordered route chain.
+/// 03 策略 — four-layer routing model with sub-pages:
+/// 总览 / 出口池 / 规则集 / 流分类 / 流行为 / 流策略 / 路由链 /
+/// 命中分析 / 匹配模拟.
+///
+/// Layout follows the measured component spec: strategy tiles are a
+/// 2-column grid (gap 8, radius 18, padding 12), cards radius 22 /
+/// padding 16, chips fully rounded at 11.5/600 with 6px status dots.
+/// All copy is SkyLane's own; data comes from the live engine model.
 class StrategyPage extends StatefulWidget {
-  const StrategyPage({super.key});
+  const StrategyPage({super.key, required this.engine});
+
+  final EngineController engine;
 
   @override
   State<StrategyPage> createState() => _StrategyPageState();
 }
 
 class _StrategyPageState extends State<StrategyPage> {
-  String _selectedPresetId = MockData.presets.first.id;
-  final List<RouteChainStep> _chain =
-      List<RouteChainStep>.of(MockData.routeChain);
+  static const List<String> _subPages = <String>[
+    '总览',
+    '出口池',
+    '规则集',
+    '流分类',
+    '流行为',
+    '流策略',
+    '路由链',
+    '命中分析',
+    '匹配模拟',
+  ];
 
-  void _moveStep(int index, int delta) {
-    final int target = index + delta;
-    if (target < 0 || target >= _chain.length) return;
-    setState(() {
-      final RouteChainStep step = _chain.removeAt(index);
-      _chain.insert(target, step);
-    });
+  String _subPage = '总览';
+  EngineController get _engine => widget.engine;
+  RoutingProfile get _profile => _engine.profile;
+
+  final TextEditingController _simController = TextEditingController();
+  _SimResult? _simResult;
+  String? _simError;
+
+  /// Expanded pool ids (view-only state).
+  final Set<String> _expandedPools = <String>{};
+
+  static String _selectorLabel(SelectorType type) => switch (type) {
+        SelectorType.auto => '自动',
+        SelectorType.manual => '手动',
+        SelectorType.failover => '故障转移',
+        SelectorType.loadBalance => '负载均衡',
+      };
+
+  static SelectorType _selectorOf(String label) => switch (label) {
+        '手动' => SelectorType.manual,
+        '故障转移' => SelectorType.failover,
+        '负载均衡' => SelectorType.loadBalance,
+        _ => SelectorType.auto,
+      };
+
+  static String _actionLabel(FlowActionType type) => switch (type) {
+        FlowActionType.route => '代理',
+        FlowActionType.direct => '直连',
+        FlowActionType.block => '拦截',
+        FlowActionType.reject => '拦截',
+        FlowActionType.dns => 'DNS',
+      };
+
+  String _classDetail(FlowClass c) {
+    final List<String> parts = <String>[
+      if (c.ruleSetTags.isNotEmpty) '规则集 ${c.ruleSetTags.join(' / ')}',
+      if (c.domainSuffixes.isNotEmpty) '域名后缀 ${c.domainSuffixes.length} 条',
+      if (c.domains.isNotEmpty) '域名 ${c.domains.length} 条',
+      if (c.domainKeywords.isNotEmpty) '关键词 ${c.domainKeywords.length} 条',
+      if (c.ipCidrs.isNotEmpty) 'IP 段 ${c.ipCidrs.length} 条',
+      if (c.packageNames.isNotEmpty) '应用 ${c.packageNames.length} 个',
+    ];
+    return parts.isEmpty ? '兜底匹配全部流量' : parts.join(' · ');
   }
+
+  /// Layer 1 rows derived from the real profile (one class per policy).
+  List<_LayerItem> get _classes => _profile.policies
+      .map((FlowPolicy policy) => _LayerItem(
+            policy.id,
+            policy.flowClass.name,
+            _classDetail(policy.flowClass),
+            1,
+          )..enabled = policy.enabled)
+      .toList();
+
+  /// Layer 2: the five dispositions with real usage counts.
+  List<_LayerItem> get _behaviours {
+    int count(FlowActionType type) =>
+        _profile.policies.where((p) => p.action.type == type).length;
+    return <_LayerItem>[
+      _LayerItem('beh-route', '代理转发', 'Route · 交给流策略挑选出口',
+          count(FlowActionType.route)),
+      _LayerItem('beh-direct', '本地直连', 'Direct · 不经过代理出口',
+          count(FlowActionType.direct)),
+      _LayerItem(
+          'beh-block', '直接拦截', 'Block · 丢弃连接不回复', count(FlowActionType.block)),
+      _LayerItem('beh-reject', '拒绝连接', 'Reject · 回复拒绝让应用快速失败',
+          count(FlowActionType.reject)),
+      _LayerItem('beh-dns', 'DNS 处理', 'DNS · 交给内置 DNS 模块解析',
+          count(FlowActionType.dns)),
+    ];
+  }
+
+  List<_LayerItem> get _policies => _profile.policies.map((FlowPolicy policy) {
+        final ExitPool? pool = _profile.poolById(policy.poolId);
+        return _LayerItem(
+          policy.id,
+          policy.name,
+          policy.action.type == FlowActionType.route
+              ? '出口池 ${pool?.name ?? '未绑定'} · 选择器 '
+                  '${_selectorLabel(policy.selectorType)}'
+              : '行为 ${_actionLabel(policy.action.type)}',
+          pool == null ? 0 : 1,
+          meta: _selectorLabel(policy.selectorType),
+        )..enabled = policy.enabled;
+      }).toList();
+
+  List<_Pool> get _pools => _profile.pools.map((ExitPool pool) {
+        final List<FlowPolicy> bound =
+            _profile.policies.where((p) => p.poolId == pool.id).toList();
+        return _Pool(
+          id: pool.id,
+          name: pool.name,
+          regionCode: pool.includeAll
+              ? 'ALL'
+              : (pool.regionFilter.isEmpty
+                  ? '自定义'
+                  : pool.regionFilter.join('/')),
+          memberIds:
+              _engine.poolMembers(pool).map((ProxyNode n) => n.id).toList(),
+        )
+          ..enabled = bound.isEmpty || bound.any((p) => p.enabled)
+          ..expanded = _expandedPools.contains(pool.id);
+      }).toList();
+
+  List<_RuleSet> get _ruleSets => _profile.ruleSets.map((RuleSetRef ref) {
+        final int refs = _profile.policies
+            .where((p) => p.flowClass.ruleSetTags.contains(ref.tag))
+            .length;
+        return _RuleSet(
+          ref.tag,
+          ref.tag,
+          ref.path != null && ref.path!.isNotEmpty
+              ? '本地缓存 · .srs'
+              : '远程 · .srs',
+          0,
+          ref.updatedAt == null
+              ? '未下载（远程引用）'
+              : '更新于 ${ref.updatedAt!.month}/${ref.updatedAt!.day} '
+                  '${ref.updatedAt!.hour.toString().padLeft(2, '0')}:'
+                  '${ref.updatedAt!.minute.toString().padLeft(2, '0')}',
+          refs,
+        )..enabled = ref.enabled;
+      }).toList();
+
+  /// Route chain = enabled policies in compile order.
+  List<RouteChainStep> get _chain => _profile.policies
+      .map((FlowPolicy policy) => RouteChainStep(
+            id: policy.id,
+            title: policy.name,
+            detail: _classDetail(policy.flowClass),
+            action: _actionLabel(policy.action.type),
+          ))
+      .toList();
+
+  @override
+  void initState() {
+    super.initState();
+    _engine.addListener(_onEngineChanged);
+  }
+
+  void _onEngineChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _engine.removeListener(_onEngineChanged);
+    _simController.dispose();
+    super.dispose();
+  }
+
+  int get _availableExits => _engine.nodes.length;
 
   @override
   Widget build(BuildContext context) {
@@ -39,112 +202,211 @@ class _StrategyPageState extends State<StrategyPage> {
         110,
       ),
       children: <Widget>[
-        const PageHeader(
-          number: '03',
-          title: '策略',
-          subtitle: '四层分流模型：先分类，再决定行为与出口',
+        Text(
+          '策略',
+          style: AppText.of(context)
+              .pageTitle()
+              .copyWith(fontSize: 32, height: 1.15),
         ),
-        const SizedBox(height: AppSpacing.xl),
-        _fourLayerCard(),
-        const SizedBox(height: AppSpacing.md),
-        _presetsCard(context),
-        const SizedBox(height: AppSpacing.md),
-        _routeChainCard(),
+        const SizedBox(height: 18),
+        _subPageBar(),
+        const SizedBox(height: AppSpacing.cardGap),
+        ..._subPageContent(),
       ],
     );
   }
 
+  List<Widget> _subPageContent() {
+    switch (_subPage) {
+      case '出口池':
+        return <Widget>[_poolsCard()];
+      case '规则集':
+        return <Widget>[_ruleSetsCard()];
+      case '流分类':
+        return <Widget>[
+          _layerCard(
+            title: '流分类',
+            subtitle: '按域名、IP 段、进程与协议把连接归入用途分组',
+            items: _classes,
+            accent: AppColors.accent,
+            onNew: () => _editClass(null),
+            onEdit: _editClass,
+          ),
+        ];
+      case '流行为':
+        return <Widget>[
+          _layerCard(
+            title: '流行为',
+            subtitle: '五种处置方式：代理、直连、拦截、拒绝与 DNS',
+            items: _behaviours,
+            accent: AppColors.accentMint,
+            onNew: () => _editBehaviour(null),
+            onEdit: _editBehaviour,
+            togglePolicies: false,
+          ),
+        ];
+      case '流策略':
+        return <Widget>[
+          _layerCard(
+            title: '流策略',
+            subtitle: '绑定出口池，并决定在候选出口中如何挑选',
+            items: _policies,
+            accent: AppColors.accentBlue,
+            onNew: () => _editPolicy(null),
+            onEdit: _editPolicy,
+          ),
+        ];
+      case '路由链':
+        return <Widget>[_routeChainCard()];
+      case '命中分析':
+        return <Widget>[_hitsCard()];
+      case '匹配模拟':
+        return <Widget>[_simulatorCard()];
+      default:
+        return <Widget>[
+          _overviewCard(),
+          const SizedBox(height: AppSpacing.cardGap),
+          _healthCard(),
+          const SizedBox(height: AppSpacing.cardGap),
+          _presetsCard(),
+          const SizedBox(height: AppSpacing.cardGap),
+          _simulatorCard(),
+        ];
+    }
+  }
+
   // ------------------------------------------------------------------
-  // Four-layer model overview
+  // Sub-page switcher: horizontally scrollable segmented capsule
+  // (container radius 14 / padding 4, button radius 10, 13/600).
   // ------------------------------------------------------------------
-  Widget _fourLayerCard() {
-    const List<_Layer> layers = <_Layer>[
-      _Layer(
-        number: 'L1',
-        title: '流分类',
-        icon: Icons.category_outlined,
-        color: AppColors.accent,
-        detail: '按域名集、IP 段与应用把连接归入用途分组',
-        example: 'AI / 流媒体 / 社交 / 国内 / 广告',
-      ),
-      _Layer(
-        number: 'L2',
-        title: '流行为',
-        icon: Icons.call_split_outlined,
-        color: AppColors.accentMint,
-        detail: '决定每类流量的处置方式',
-        example: '代理 / 直连 / 拦截 / 拒绝',
-      ),
-      _Layer(
-        number: 'L3',
-        title: '流策略',
-        icon: Icons.tune_outlined,
-        color: AppColors.accentBlue,
-        detail: '在候选出口中挑选的算法',
-        example: '自动最优 / 手动 / 故障转移',
-      ),
-      _Layer(
-        number: 'L4',
-        title: '出口池',
-        icon: Icons.hub_outlined,
-        color: AppColors.accentViolet,
-        detail: '订阅节点与内置出口组成的候选集合',
-        example: '11 个节点 · 直连 · 拦截',
-      ),
+  Widget _subPageBar() {
+    return Stack(
+      children: <Widget>[
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Container(
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(
+              color: context.palette.capsuleTrack,
+              borderRadius: BorderRadius.circular(AppRadius.seg),
+            ),
+            child: Row(
+              children: _subPages.map((String page) {
+                final bool selected = page == _subPage;
+                return Material(
+                  color: selected
+                      ? context.palette.capsuleSelected
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(AppRadius.segButton),
+                  child: InkWell(
+                    onTap: () => setState(() => _subPage = page),
+                    borderRadius: BorderRadius.circular(AppRadius.segButton),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 9,
+                      ),
+                      child: Text(
+                        page,
+                        style: AppText.of(context)
+                            .body(
+                              selected
+                                  ? context.palette.capsuleSelectedText
+                                  : context.palette.textSecondary,
+                            )
+                            .copyWith(
+                                fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ),
+        // Right-edge fade hints that more sub-pages scroll sideways.
+        Positioned(
+          top: 0,
+          right: 0,
+          bottom: 0,
+          child: IgnorePointer(
+            child: Container(
+              width: 36,
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: <Color>[
+                    context.palette.background.withValues(alpha: 0),
+                    context.palette.background,
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _goTo(String page) => setState(() => _subPage = page);
+
+  // ------------------------------------------------------------------
+  // Overview: four layers + rule-set / exit counts as .ptile tiles
+  // (2-column grid, gap 8, radius 18, padding 12).
+  // ------------------------------------------------------------------
+  Widget _overviewCard() {
+    final List<_Tile> tiles = <_Tile>[
+      _Tile('流分类', '${_classes.length}', '用途分组', Icons.category_outlined,
+          AppColors.accent, '流分类',
+          enabled: _classes.where((_LayerItem i) => i.enabled).length),
+      _Tile('流行为', '${_behaviours.length}', '五种处置', Icons.call_split_outlined,
+          AppColors.accentMint, '流行为',
+          enabled: _behaviours.where((_LayerItem i) => i.enabled).length),
+      _Tile('流策略', '${_policies.length}', '绑池 + 选择器', Icons.tune_outlined,
+          AppColors.accentBlue, '流策略',
+          enabled: _policies.where((_LayerItem i) => i.enabled).length),
+      _Tile('出口池', '${_pools.length}', '按地区组织', Icons.hub_outlined,
+          AppColors.accentViolet, '出口池',
+          enabled: _pools.where((_Pool p) => p.enabled).length),
+      _Tile('规则集', '${_ruleSets.length}', '域名/IP集',
+          Icons.library_books_outlined, AppColors.accent, '规则集',
+          enabled: _ruleSets.where((_RuleSet r) => r.enabled).length),
+      _Tile('可用出口', '$_availableExits', '订阅节点', Icons.public_outlined,
+          AppColors.accentMint, '出口池'),
     ];
     return SectionCard(
-      title: '四层模型总览',
-      subtitle: '一条连接依次经过四层，最终落到具体出口',
+      title: '策略总览',
+      subtitle: '一条连接依次经过四层，最终落到具体出口；点瓷砖进入对应子页',
       accentColor: AppColors.accentViolet,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           LayoutBuilder(
             builder: (BuildContext context, BoxConstraints constraints) {
-              final bool wide = constraints.maxWidth >= 760;
-              if (!wide) {
-                return Column(
-                  children: <Widget>[
-                    for (int i = 0; i < layers.length; i++) ...<Widget>[
-                      _layerCard(layers[i]),
-                      if (i != layers.length - 1)
-                        Padding(
-                          padding: EdgeInsets.symmetric(vertical: 4),
-                          child: Icon(
-                            Icons.arrow_downward,
-                            size: 16,
-                            color: context.palette.textMuted,
-                          ),
-                        ),
-                    ],
-                  ],
-                );
-              }
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  for (int i = 0; i < layers.length; i++) ...<Widget>[
-                    Expanded(child: _layerCard(layers[i])),
-                    if (i != layers.length - 1)
-                      Padding(
-                        padding: EdgeInsets.only(top: 34),
-                        child: Icon(
-                          Icons.arrow_forward,
-                          size: 16,
-                          color: context.palette.textMuted,
-                        ),
-                      ),
-                  ],
-                ],
+              final int columns = constraints.maxWidth >= 760 ? 3 : 2;
+              const double gap = 8;
+              final double tileWidth =
+                  (constraints.maxWidth - gap * (columns - 1)) / columns;
+              return Wrap(
+                spacing: gap,
+                runSpacing: gap,
+                children: tiles
+                    .map(
+                      (_Tile tile) =>
+                          SizedBox(width: tileWidth, child: _tile(tile)),
+                    )
+                    .toList(),
               );
             },
           ),
           const SizedBox(height: AppSpacing.md),
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.all(AppSpacing.md),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: context.palette.surfaceMuted,
-              borderRadius: BorderRadius.circular(AppRadius.md),
+              borderRadius: BorderRadius.circular(AppRadius.tile),
               border: Border.all(color: context.palette.border),
             ),
             child: Wrap(
@@ -152,32 +414,19 @@ class _StrategyPageState extends State<StrategyPage> {
               runSpacing: AppSpacing.sm,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
-                Text('示例链路：', style: AppText.of(context).caption()),
-                const TagChip(label: 'api.openai.com', mono: true),
-                Icon(
-                  Icons.arrow_forward,
-                  size: 14,
-                  color: context.palette.textMuted,
+                Text('当前方案：', style: AppText.of(context).caption()),
+                TagChip(label: _profile.name),
+                _arrow(),
+                TagChip(
+                    label:
+                        '启用策略 ${_profile.policies.where((p) => p.enabled).length} 条'),
+                _arrow(),
+                TagChip(label: '出口池 ${_profile.pools.length} 个'),
+                _arrow(),
+                TagChip(
+                  label: '可用节点 ${_engine.nodes.length} 个',
+                  color: AppColors.accentMint,
                 ),
-                const TagChip(label: '分类 · AI 服务'),
-                Icon(
-                  Icons.arrow_forward,
-                  size: 14,
-                  color: context.palette.textMuted,
-                ),
-                const TagChip(label: '行为 · 代理'),
-                Icon(
-                  Icons.arrow_forward,
-                  size: 14,
-                  color: context.palette.textMuted,
-                ),
-                const TagChip(label: '策略 · 自动最优'),
-                Icon(
-                  Icons.arrow_forward,
-                  size: 14,
-                  color: context.palette.textMuted,
-                ),
-                const TagChip(label: '出口 · 东京 01', color: AppColors.accentMint),
               ],
             ),
           ),
@@ -186,47 +435,128 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  Widget _layerCard(_Layer layer) {
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.md),
-      decoration: BoxDecoration(
-        color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: layer.color.withValues(alpha: 0.4)),
+  Widget _arrow() => Icon(
+        Icons.arrow_forward,
+        size: 14,
+        color: context.palette.textMuted,
+      );
+
+  Widget _tile(_Tile tile) {
+    return Material(
+      color: context.palette.surfaceMuted,
+      borderRadius: BorderRadius.circular(AppRadius.tile),
+      child: InkWell(
+        onTap: () => _goTo(tile.target),
+        borderRadius: BorderRadius.circular(AppRadius.tile),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.tile),
+            border: Border.all(color: tile.color.withValues(alpha: 0.4)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Icon(tile.icon, size: 18, color: tile.color),
+                  const Spacer(),
+                  Text(
+                    tile.count,
+                    style: AppText.of(context).mono(
+                      size: 20,
+                      color: context.palette.textPrimary,
+                      weight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Text(tile.label, style: AppText.of(context).sectionTitle()),
+              const SizedBox(height: 2),
+              Row(
+                children: <Widget>[
+                  StatusDot(color: tile.color, size: 6),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      tile.enabled == null
+                          ? tile.detail
+                          : '${tile.detail} · 启用 ${tile.enabled}',
+                      style: AppText.of(context).caption(),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Health: rule coverage + proxy / direct / block traffic share,
+  // derived from today's hit analysis.
+  // ------------------------------------------------------------------
+  Widget _healthCard() {
+    final int totalPolicies = _profile.policies.length;
+    final int enabledPolicies =
+        _profile.policies.where((p) => p.enabled).length;
+    final int cachedSets = _profile.ruleSets
+        .where((r) => r.path != null && r.path!.isNotEmpty)
+        .length;
+    final double policyFraction =
+        totalPolicies == 0 ? 0 : enabledPolicies / totalPolicies;
+    final double cacheFraction =
+        _profile.ruleSets.isEmpty ? 0 : cachedSets / _profile.ruleSets.length;
+    return SectionCard(
+      title: '策略健康',
+      subtitle: '启用策略与规则集本地缓存情况（真实模型数据）',
+      accentColor: AppColors.accentMint,
+      trailing: TagChip(
+        label: _engine.connected ? '内核运行中' : '内核未运行',
+        color: _engine.connected ? AppColors.success : AppColors.neutral,
+        mono: true,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: <Widget>[
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: layer.color.withValues(alpha: 0.13),
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                ),
-                child: Icon(layer.icon, size: 19, color: layer.color),
+              Text(
+                '${(policyFraction * 100).round()}%',
+                style: AppText.of(context).numeric(size: 30),
               ),
               const SizedBox(width: AppSpacing.sm),
-              Text(
-                layer.number,
-                style: AppText.of(context).mono(
-                  size: 12,
-                  color: layer.color,
-                  weight: FontWeight.w700,
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Text(
+                  '$enabledPolicies / $totalPolicies 条策略启用中',
+                  style: AppText.of(context).caption(),
                 ),
               ),
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
-          Text(layer.title, style: AppText.of(context).sectionTitle()),
-          const SizedBox(height: 2),
-          Text(layer.detail, style: AppText.of(context).bodySmall()),
-          const SizedBox(height: AppSpacing.sm),
+          SkyProgressBar(fraction: policyFraction, color: AppColors.accentMint),
+          const SizedBox(height: AppSpacing.md),
           Text(
-            layer.example,
-            style: AppText.of(context).mono(size: 11, color: context.palette.textMuted),
+            '规则集本地缓存 $cachedSets / ${_profile.ruleSets.length}'
+            '${cachedSets < _profile.ruleSets.length ? '（其余走远程引用，更新后可离线启动）' : ''}',
+            style: AppText.of(context).caption(),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          SkyProgressBar(fraction: cacheFraction, color: AppColors.accentBlue),
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            _engine.nodes.isEmpty
+                ? '尚未导入节点：代理类策略暂无可用出口。'
+                : '可用节点 ${_engine.nodes.length} 个，'
+                    '默认出口池成员 ${_profile.pools.isEmpty ? 0 : _engine.poolMembers(_profile.pools.first).length} 个。',
+            style: AppText.of(context).bodySmall(),
           ),
         ],
       ),
@@ -234,42 +564,50 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   // ------------------------------------------------------------------
-  // Preset schemes
+  // Preset schemes: one tap applies the whole four-layer wiring;
+  // a snapshot of the current wiring is kept first.
   // ------------------------------------------------------------------
-  Widget _presetsCard(BuildContext context) {
+  Widget _presetsCard() {
     return SectionCard(
       title: '预置方案',
-      subtitle: '一键切换整套四层配置，之后仍可逐项微调',
+      subtitle: '一键切换整套四层配置；各池的选择器与选中节点跨方案保留',
       accentColor: AppColors.accent,
       child: Column(
         children: <Widget>[
-          for (int i = 0; i < MockData.presets.length; i++) ...<Widget>[
-            _presetRow(context, MockData.presets[i]),
-            if (i != MockData.presets.length - 1)
-              const SizedBox(height: AppSpacing.sm),
+          for (int i = 0; i < _engine.presets.length; i++) ...<Widget>[
+            _presetRow(_engine.presets[i]),
+            if (i != _engine.presets.length - 1) const SizedBox(height: 8),
           ],
         ],
       ),
     );
   }
 
-  Widget _presetRow(BuildContext context, StrategyPreset preset) {
-    final bool selected = preset.id == _selectedPresetId;
+  Widget _presetRow(RoutingProfile preset) {
+    final bool selected = preset.id == _engine.activePresetId;
     return Material(
       color: selected
           ? AppColors.accent.withValues(alpha: 0.09)
           : context.palette.surfaceMuted,
-      borderRadius: BorderRadius.circular(AppRadius.md),
+      borderRadius: BorderRadius.circular(AppRadius.tile),
       child: InkWell(
         onTap: () {
-          setState(() => _selectedPresetId = preset.id);
-          showSkySnackBar(context, '已应用方案「${preset.name}」');
+          if (selected) {
+            showSkySnackBar(context, '方案「${preset.name}」已在使用中');
+            return;
+          }
+          _engine.selectPreset(preset.id);
+          showSkySnackBar(
+            context,
+            '已应用方案「${preset.name}」'
+            '${_engine.connected ? '，内核已热重载' : ''}',
+          );
         },
-        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderRadius: BorderRadius.circular(AppRadius.tile),
         child: Container(
-          padding: const EdgeInsets.all(AppSpacing.md),
+          padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.md),
+            borderRadius: BorderRadius.circular(AppRadius.tile),
             border: Border.all(
               color: selected
                   ? AppColors.accent.withValues(alpha: 0.55)
@@ -280,9 +618,7 @@ class _StrategyPageState extends State<StrategyPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Icon(
-                selected
-                    ? Icons.check_circle
-                    : Icons.radio_button_unchecked,
+                selected ? Icons.check_circle : Icons.radio_button_unchecked,
                 size: 21,
                 color: selected ? AppColors.accent : context.palette.textMuted,
               ),
@@ -296,13 +632,13 @@ class _StrategyPageState extends State<StrategyPage> {
                         Flexible(
                           child: Text(
                             preset.name,
-                            style: AppText.of(context).body().copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
+                            style: AppText.of(context)
+                                .body()
+                                .copyWith(fontWeight: FontWeight.w600),
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        if (preset.recommended) ...<Widget>[
+                        if (preset.id == 'preset-recommended') ...<Widget>[
                           const SizedBox(width: AppSpacing.sm),
                           const TagChip(
                             label: '推荐',
@@ -311,18 +647,35 @@ class _StrategyPageState extends State<StrategyPage> {
                         ],
                         if (selected) ...<Widget>[
                           const SizedBox(width: AppSpacing.sm),
-                          const StatusLabel(
-                            color: AppColors.success,
-                            label: '使用中',
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              const StatusDot(
+                                color: AppColors.success,
+                                size: 6,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                '使用中',
+                                style: AppText.of(context)
+                                    .caption(AppColors.success)
+                                    .copyWith(fontWeight: FontWeight.w600),
+                              ),
+                            ],
                           ),
                         ],
                       ],
                     ),
                     const SizedBox(height: 2),
-                    Text(preset.description, style: AppText.of(context).bodySmall()),
+                    Text(
+                      preset.description,
+                      style: AppText.of(context).bodySmall(),
+                    ),
                     const SizedBox(height: AppSpacing.xs),
                     Text(
-                      preset.layerSummary,
+                      '策略 ${preset.policies.length} 条 · 出口池 '
+                      '${preset.pools.length} 个 · 规则集 '
+                      '${preset.ruleSets.length} 个',
                       style: AppText.of(context).mono(
                         size: 11,
                         color: context.palette.textMuted,
@@ -332,7 +685,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ),
               const SizedBox(width: AppSpacing.md),
-              Text(preset.updatedLabel, style: AppText.of(context).caption()),
+              Text(selected ? '当前' : '', style: AppText.of(context).caption()),
             ],
           ),
         ),
@@ -341,12 +694,435 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   // ------------------------------------------------------------------
-  // Ordered route chain
+  // Exit pools: auto-generated by region, expandable members.
   // ------------------------------------------------------------------
+  Widget _poolsCard() {
+    final List<_Pool> pools = _pools;
+    return SectionCard(
+      title: '出口池',
+      subtitle: '候选出口集合；选择器决定在池内如何挑节点，改动立即生效并持久化',
+      accentColor: AppColors.accentViolet,
+      child: Column(
+        children: <Widget>[
+          if (_engine.nodes.isEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.md),
+              child: Text(
+                '尚未导入节点，池成员为空。到「代理」页导入订阅后自动填充。',
+                style: AppText.of(context).bodySmall(),
+              ),
+            ),
+          for (int i = 0; i < pools.length; i++) ...<Widget>[
+            _poolRow(pools[i]),
+            if (i != pools.length - 1) const SizedBox(height: 8),
+          ],
+          const SizedBox(height: AppSpacing.md),
+          _newButton('新建出口池', () => _editPool(null)),
+        ],
+      ),
+    );
+  }
+
+  Widget _poolRow(_Pool pool) {
+    final ExitPool? model = _profile.poolById(pool.id);
+    final FlowPolicy? policy = _engine.policyForPool(pool.id);
+    final List<ProxyNode> members =
+        model == null ? <ProxyNode>[] : _engine.poolMembers(model);
+    final SelectorType selector =
+        model?.selectorType ?? policy?.selectorType ?? SelectorType.auto;
+    final String? selectedNodeId =
+        model?.selectedNodeId ?? policy?.selectedNodeId;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.tile),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              TagChip(label: pool.regionCode, mono: true),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      pool.name,
+                      style: AppText.of(context)
+                          .body()
+                          .copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    Text(
+                      '${members.length} 个节点 · 选择器 '
+                      '${_selectorLabel(selector)}'
+                      '${policy == null ? ' · 未被策略绑定' : ''}',
+                      style: AppText.of(context).caption(),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: pool.enabled,
+                onChanged: policy == null
+                    ? null
+                    : (bool v) {
+                        for (final FlowPolicy bound in _profile.policies
+                            .where((p) => p.poolId == pool.id)) {
+                          _engine.setPolicyEnabled(bound.id, v);
+                        }
+                      },
+              ),
+              IconButton(
+                tooltip: pool.expanded ? '收起成员' : '展开成员',
+                onPressed: () => setState(() {
+                  if (pool.expanded) {
+                    _expandedPools.remove(pool.id);
+                  } else {
+                    _expandedPools.add(pool.id);
+                  }
+                }),
+                icon: Icon(
+                  pool.expanded
+                      ? Icons.keyboard_arrow_up
+                      : Icons.keyboard_arrow_down,
+                  size: 20,
+                ),
+                color: context.palette.textSecondary,
+              ),
+            ],
+          ),
+          if (pool.expanded) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Text('选择器', style: AppText.of(context).caption()),
+            const SizedBox(height: AppSpacing.xs),
+            ChoiceChips(
+              options: const <String>['自动', '手动', '故障转移', '负载均衡'],
+              selected: _selectorLabel(selector),
+              onSelected: (String label) {
+                _engine.setPoolSelector(
+                  pool.id,
+                  selectorType: _selectorOf(label),
+                  selectedNodeId: selectedNodeId ??
+                      (members.isEmpty ? null : members.first.id),
+                );
+                showSkySnackBar(
+                  context,
+                  '「${pool.name}」选择器已切换为$label',
+                );
+              },
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            if (members.isEmpty)
+              Text('暂无成员节点', style: AppText.of(context).caption()),
+            for (final ProxyNode node in members)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: <Widget>[
+                    if (selector == SelectorType.manual)
+                      Radio<String>(
+                        value: node.id,
+                        groupValue: selectedNodeId,
+                        onChanged: (String? id) {
+                          if (id == null) return;
+                          _engine.setPoolSelector(
+                            pool.id,
+                            selectorType: SelectorType.manual,
+                            selectedNodeId: id,
+                          );
+                        },
+                      )
+                    else ...<Widget>[
+                      const StatusDot(color: AppColors.neutral, size: 6),
+                      const SizedBox(width: AppSpacing.sm),
+                    ],
+                    Expanded(
+                      child: Text(
+                        node.name,
+                        style: AppText.of(context).bodySmall(
+                          context.palette.textPrimary,
+                        ),
+                      ),
+                    ),
+                    TagChip(label: node.protocol.name, mono: true),
+                    const SizedBox(width: AppSpacing.sm),
+                    Text(
+                      node.region ?? '--',
+                      style: AppText.of(context).mono(
+                        size: 11.5,
+                        color: context.palette.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => _editPool(pool),
+                child: const Text('编辑出口池'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Rule sets: name / type / count / updated / switch / refresh.
+  // ------------------------------------------------------------------
+  Widget _ruleSetsCard() {
+    return SectionCard(
+      title: '规则集',
+      subtitle: '开源 .srs 集合（SagerNet），供流分类引用；下载后本地缓存',
+      accentColor: AppColors.accent,
+      trailing: TextButton.icon(
+        onPressed: _engine.rulesetUpdating
+            ? null
+            : () async {
+                final String message =
+                    await _engine.updateRuleSets(force: true);
+                if (mounted) showSkySnackBar(context, message);
+              },
+        icon: _engine.rulesetUpdating
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              )
+            : const Icon(Icons.cloud_download_outlined, size: 16),
+        label: Text(_engine.rulesetUpdating ? '更新中' : '全部更新'),
+      ),
+      child: Column(
+        children: <Widget>[
+          for (int i = 0; i < _ruleSets.length; i++) ...<Widget>[
+            _ruleSetRow(_ruleSets[i]),
+            if (i != _ruleSets.length - 1) const SizedBox(height: 8),
+          ],
+          const SizedBox(height: AppSpacing.md),
+          _newButton('添加规则集', () => _editRuleSet(null)),
+        ],
+      ),
+    );
+  }
+
+  Widget _ruleSetRow(_RuleSet ruleSet) {
+    return Material(
+      color: context.palette.surfaceMuted,
+      borderRadius: BorderRadius.circular(AppRadius.tile),
+      child: InkWell(
+        onTap: () => _editRuleSet(ruleSet),
+        borderRadius: BorderRadius.circular(AppRadius.tile),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.tile),
+            border: Border.all(color: context.palette.border),
+          ),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      ruleSet.name,
+                      style: AppText.of(context).mono(
+                        size: 12.5,
+                        weight: FontWeight.w700,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 3),
+                    Wrap(
+                      spacing: AppSpacing.sm,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        TagChip(label: ruleSet.type),
+                        Text(
+                          '${ruleSet.updated} · '
+                          '被 ${ruleSet.refCount} 条分类引用',
+                          style: AppText.of(context).caption(),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: '立即更新',
+                onPressed: _engine.rulesetUpdating
+                    ? null
+                    : () async {
+                        final String message =
+                            await _engine.updateRuleSets(force: true);
+                        if (mounted) showSkySnackBar(context, message);
+                      },
+                icon: const Icon(Icons.refresh, size: 18),
+                color: context.palette.textSecondary,
+              ),
+              Switch(
+                value: ruleSet.enabled,
+                onChanged: (bool v) => _engine.setRuleSetEnabled(ruleSet.id, v),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Generic four-layer list: name / detail / reference count / switch,
+  // tap to edit in a bottom sheet, button to create.
+  // ------------------------------------------------------------------
+  Widget _layerCard({
+    required String title,
+    required String subtitle,
+    required List<_LayerItem> items,
+    required Color accent,
+    required VoidCallback onNew,
+    required ValueChanged<_LayerItem> onEdit,
+    bool togglePolicies = true,
+  }) {
+    return SectionCard(
+      title: title,
+      subtitle: subtitle,
+      accentColor: accent,
+      trailing: TagChip(
+        label: '${items.where((_LayerItem i) => i.enabled).length} 启用',
+        mono: true,
+      ),
+      child: Column(
+        children: <Widget>[
+          for (int i = 0; i < items.length; i++) ...<Widget>[
+            _layerRow(items[i], accent, () => onEdit(items[i]),
+                togglePolicies: togglePolicies),
+            if (i != items.length - 1) const SizedBox(height: 8),
+          ],
+          const SizedBox(height: AppSpacing.md),
+          _newButton('新建$title', onNew),
+        ],
+      ),
+    );
+  }
+
+  Widget _layerRow(_LayerItem item, Color accent, VoidCallback onTap,
+      {bool togglePolicies = true}) {
+    return Material(
+      color: context.palette.surfaceMuted,
+      borderRadius: BorderRadius.circular(AppRadius.tile),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.tile),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.tile),
+            border: Border.all(color: context.palette.border),
+          ),
+          child: Row(
+            children: <Widget>[
+              StatusDot(
+                color: item.enabled ? accent : AppColors.neutral,
+                size: 6,
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            item.name,
+                            style: AppText.of(context)
+                                .body()
+                                .copyWith(fontWeight: FontWeight.w600),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (item.meta != null) ...<Widget>[
+                          const SizedBox(width: AppSpacing.sm),
+                          TagChip(label: item.meta!, color: accent),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${item.detail} · 被 ${item.refCount} 处引用',
+                      style: AppText.of(context).caption(),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: item.enabled,
+                onChanged: togglePolicies
+                    ? (bool v) => _engine.setPolicyEnabled(item.id, v)
+                    : null,
+              ),
+              Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: context.palette.textMuted,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _newButton(String label, VoidCallback onPressed) {
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton.icon(
+        onPressed: onPressed,
+        icon: const Icon(Icons.add, size: 17),
+        label: Text(label),
+        style: OutlinedButton.styleFrom(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.tile),
+          ),
+          side: BorderSide(color: context.palette.borderStrong),
+          foregroundColor: context.palette.textPrimary,
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Route chain: compiled match order, first hit wins. Sorting is
+  // priority; the fallback step is pinned to the end.
+  // ------------------------------------------------------------------
+  void _moveStep(int index, int delta) {
+    final int target = index + delta;
+    // The fallback (last step) never moves, and nothing may move past it.
+    if (index == _chain.length - 1 ||
+        target < 0 ||
+        target >= _chain.length - 1) {
+      return;
+    }
+    final List<String> ids =
+        _profile.policies.map((FlowPolicy p) => p.id).toList();
+    final String moved = ids.removeAt(index);
+    ids.insert(target, moved);
+    _engine.reorderPolicies(ids);
+  }
+
   Widget _routeChainCard() {
     return SectionCard(
-      title: '路由链顺序',
-      subtitle: '自上而下匹配，命中即停；用箭头调整优先级',
+      title: '路由链',
+      subtitle: '编译后的真实匹配顺序，自上而下首中即停；排序即优先级',
       accentColor: AppColors.accentMint,
       child: Column(
         children: <Widget>[
@@ -354,7 +1130,7 @@ class _StrategyPageState extends State<StrategyPage> {
             _chainRow(i),
             if (i != _chain.length - 1)
               Padding(
-                padding: EdgeInsets.only(left: 27),
+                padding: const EdgeInsets.only(left: 27),
                 child: SizedBox(
                   height: 18,
                   child: VerticalDivider(
@@ -374,14 +1150,15 @@ class _StrategyPageState extends State<StrategyPage> {
     final RouteChainStep step = _chain[index];
     final bool isFinal = index == _chain.length - 1;
     return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.md,
-        vertical: AppSpacing.sm,
-      ),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: context.palette.border),
+        borderRadius: BorderRadius.circular(AppRadius.tile),
+        border: Border.all(
+          color:
+              isFinal ? context.palette.borderStrong : context.palette.border,
+          width: isFinal ? 1.4 : 1,
+        ),
       ),
       child: Row(
         children: <Widget>[
@@ -410,11 +1187,30 @@ class _StrategyPageState extends State<StrategyPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  step.title,
-                  style: AppText.of(context).body().copyWith(fontWeight: FontWeight.w600),
+                Row(
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        step.title,
+                        style: AppText.of(context)
+                            .body()
+                            .copyWith(fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (isFinal) ...<Widget>[
+                      const SizedBox(width: AppSpacing.sm),
+                      const TagChip(
+                        label: '兜底 · 固定末尾',
+                        color: AppColors.warning,
+                      ),
+                    ],
+                  ],
                 ),
-                Text(step.detail, style: AppText.of(context).caption()),
+                Text(
+                  step.detail,
+                  style: AppText.of(context).caption(),
+                ),
               ],
             ),
           ),
@@ -426,41 +1222,729 @@ class _StrategyPageState extends State<StrategyPage> {
                     ? AppColors.neutral
                     : AppColors.accentMint,
           ),
-          const SizedBox(width: AppSpacing.sm),
-          IconButton(
-            tooltip: '上移',
-            onPressed: index == 0 ? null : () => _moveStep(index, -1),
-            icon: const Icon(Icons.keyboard_arrow_up, size: 20),
-            color: context.palette.textSecondary,
-            disabledColor: context.palette.textMuted.withValues(alpha: 0.4),
-          ),
-          IconButton(
-            tooltip: '下移',
-            onPressed: isFinal ? null : () => _moveStep(index, 1),
-            icon: const Icon(Icons.keyboard_arrow_down, size: 20),
-            color: context.palette.textSecondary,
-            disabledColor: context.palette.textMuted.withValues(alpha: 0.4),
-          ),
+          const SizedBox(width: AppSpacing.xs),
+          if (isFinal)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Icon(
+                Icons.lock_outline,
+                size: 17,
+                color: context.palette.textMuted,
+              ),
+            )
+          else ...<Widget>[
+            IconButton(
+              tooltip: '上移（提高优先级）',
+              onPressed: index == 0 ? null : () => _moveStep(index, -1),
+              icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+              color: context.palette.textSecondary,
+              disabledColor: context.palette.textMuted.withValues(alpha: 0.4),
+            ),
+            IconButton(
+              tooltip: '下移（降低优先级）',
+              onPressed:
+                  index >= _chain.length - 2 ? null : () => _moveStep(index, 1),
+              icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+              color: context.palette.textSecondary,
+              disabledColor: context.palette.textMuted.withValues(alpha: 0.4),
+            ),
+          ],
         ],
       ),
     );
   }
+
+  // ------------------------------------------------------------------
+  // Hit analysis: today / cumulative hits and traffic per policy;
+  // zero-hit rows are visually weakened.
+  // ------------------------------------------------------------------
+  Widget _hitsCard() {
+    return SectionCard(
+      title: '命中分析',
+      subtitle: '每条策略的命中次数与流量（来自内核连接统计）',
+      accentColor: AppColors.accentBlue,
+      child: Text(
+        _engine.connected
+            ? '内核运行中，但当前版本尚未上报逐策略命中统计；'
+                '连接日志与总流量见「洞察」页。'
+            : '暂无数据：连接内核并产生流量后，这里会显示逐策略命中统计。'
+                '当前不会用模拟数据填充。',
+        style: AppText.of(context).bodySmall(),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Match simulator: resident entry on the overview and its own
+  // sub-page. Type a domain, see the hit chain and why.
+  // ------------------------------------------------------------------
+  Widget _simulatorCard() {
+    return SectionCard(
+      title: '匹配模拟',
+      subtitle: '输入域名，预览它会命中哪条分类、行为、策略与出口',
+      accentColor: AppColors.accent,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  controller: _simController,
+                  keyboardType: TextInputType.url,
+                  autocorrect: false,
+                  onSubmitted: (_) => _runSimulation(),
+                  decoration: skyInputDecoration(
+                    context,
+                    label: '域名',
+                    hint: '例如 api.openai.com',
+                    icon: Icons.travel_explore_outlined,
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              _primaryButton('模拟', _runSimulation),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: <String>[
+              'api.openai.com',
+              'www.bilibili.com',
+              'ads.doubleclick.net',
+              'unknown.example.org',
+            ]
+                .map(
+                  (String example) => ActionChip(
+                    label: Text(example),
+                    onPressed: () {
+                      _simController.text = example;
+                      _runSimulation();
+                    },
+                  ),
+                )
+                .toList(),
+          ),
+          if (_simError != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              _simError!,
+              style: AppText.of(context).bodySmall(AppColors.danger),
+            ),
+          ],
+          if (_simResult != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            _simResultView(_simResult!),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _primaryButton(String label, VoidCallback onPressed) {
+    return Material(
+      color: Colors.transparent,
+      borderRadius: BorderRadius.circular(AppRadius.button),
+      child: Ink(
+        decoration: BoxDecoration(
+          gradient: context.palette.primaryGradient,
+          borderRadius: BorderRadius.circular(AppRadius.button),
+        ),
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(AppRadius.button),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _simResultView(_SimResult result) {
+    final List<(String, String)> steps = <(String, String)>[
+      ('流分类', result.className),
+      ('流行为', result.behaviour),
+      ('流策略', result.policy),
+      ('出口', result.exit),
+    ];
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.tile),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              TagChip(label: result.domain, mono: true),
+              for (final (String, String) step in steps) ...<Widget>[
+                _arrow(),
+                TagChip(label: '${step.$1} · ${step.$2}'),
+              ],
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(result.reason, style: AppText.of(context).bodySmall()),
+        ],
+      ),
+    );
+  }
+
+  void _runSimulation() {
+    String domain = _simController.text.trim().toLowerCase();
+    domain = domain
+        .replaceFirst(RegExp(r'^[a-z]+://'), '')
+        .split('/')
+        .first
+        .split(':')
+        .first;
+    if (domain.isEmpty || !domain.contains('.')) {
+      setState(() {
+        _simError = '请输入完整域名，例如 api.openai.com';
+        _simResult = null;
+      });
+      return;
+    }
+    // Real matching against the current profile's explicit domain
+    // rules, in compile order. Rule-set (.srs) contents cannot be
+    // evaluated locally, so classes that only match via rule-sets
+    // are reported as candidates instead of a false certainty.
+    FlowPolicy? matched;
+    String matchedBy = '';
+    final List<String> ruleSetCandidates = <String>[];
+    for (final FlowPolicy policy in _profile.policies) {
+      if (!policy.enabled) continue;
+      final FlowClass c = policy.flowClass;
+      final bool explicit = c.domains.contains(domain) ||
+          c.domainSuffixes.any((String suffix) =>
+              domain == suffix || domain.endsWith('.$suffix')) ||
+          c.domainKeywords.any((String k) => domain.contains(k));
+      if (explicit) {
+        matched = policy;
+        matchedBy = '命中显式域名规则';
+        break;
+      }
+      if (c.ruleSetTags.isNotEmpty) {
+        ruleSetCandidates.add(policy.name);
+      }
+    }
+    String exitOf(FlowPolicy policy) {
+      switch (policy.action.type) {
+        case FlowActionType.direct:
+          return '本地直连';
+        case FlowActionType.block:
+        case FlowActionType.reject:
+          return '无出口（拦截）';
+        case FlowActionType.dns:
+          return 'DNS 模块';
+        case FlowActionType.route:
+          final ExitPool? pool = _profile.poolById(policy.poolId);
+          if (pool == null) return '未绑定出口池';
+          if (policy.selectorType == SelectorType.manual &&
+              policy.selectedNodeId != null) {
+            for (final ProxyNode node in _engine.nodes) {
+              if (node.id == policy.selectedNodeId) {
+                return '${pool.name} · ${node.name}';
+              }
+            }
+          }
+          return '${pool.name} · ${_selectorLabel(policy.selectorType)}选择';
+      }
+    }
+
+    final _SimResult result;
+    if (matched != null) {
+      result = _SimResult(
+        domain,
+        matched.flowClass.name,
+        '${_actionLabel(matched.action.type)} · ${matched.action.type.name}',
+        matched.name,
+        exitOf(matched),
+        '$matchedBy，按编译顺序首中即停。'
+            '${ruleSetCandidates.isEmpty ? '' : '更靠前的规则集分类（${ruleSetCandidates.join('、')}）需内核加载 .srs 后判定，可能先命中。'}',
+      );
+    } else {
+      final FlowPolicy? fallback = _profile.policies.isEmpty
+          ? null
+          : _profile.policies.lastWhere(
+              (FlowPolicy p) => p.enabled,
+              orElse: () => _profile.policies.last,
+            );
+      result = _SimResult(
+        domain,
+        fallback?.flowClass.name ?? '无策略',
+        fallback == null
+            ? '-'
+            : '${_actionLabel(fallback.action.type)} · ${fallback.action.type.name}',
+        fallback?.name ?? '-',
+        fallback == null ? '-' : exitOf(fallback),
+        ruleSetCandidates.isEmpty
+            ? '未命中显式域名规则，落到兜底策略。'
+            : '未命中显式域名规则；规则集分类（${ruleSetCandidates.join('、')}）'
+                '需内核加载 .srs 后判定，未命中时落到兜底策略。',
+      );
+    }
+    setState(() {
+      _simError = null;
+      _simResult = result;
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // Create / edit drawers (bottom sheets). Deleting a referenced
+  // object is blocked and the referencing count is reported.
+  // ------------------------------------------------------------------
+  Future<void> _editClass(_LayerItem? item) async {
+    final FlowPolicy? policy = item == null
+        ? null
+        : _profile.policies.where((p) => p.id == item.id).firstOrNull;
+    final Map<String, String>? result = await _showEditorSheet(
+      title: item == null ? '新建流分类' : '编辑流分类',
+      fields: <_Field>[
+        _Field('name', '名称', item?.name ?? '', hint: '例如 游戏平台'),
+        _Field(
+          'values',
+          '域名后缀（每行一条）',
+          policy?.flowClass.domainSuffixes.join('\n') ?? '',
+          hint: 'example.com',
+          multiline: true,
+        ),
+      ],
+      canDelete: item != null,
+    );
+    if (result == null || !mounted) return;
+    if (result.containsKey('__delete')) {
+      _engine.deletePolicy(item!.id);
+      showSkySnackBar(context, '流分类「${item.name}」已删除');
+      return;
+    }
+    final List<String> suffixes = result['values']!
+        .split('\n')
+        .map((String v) => v.trim())
+        .where((String v) => v.isNotEmpty)
+        .toList();
+    if (item == null) {
+      _engine.addClassPolicy(result['name']!, suffixes);
+    } else {
+      _engine.updateFlowClass(item.id,
+          name: result['name'], domainSuffixes: suffixes);
+    }
+    showSkySnackBar(context, '流分类已保存');
+  }
+
+  Future<void> _editBehaviour(_LayerItem? item) async {
+    // Behaviours are dispositions attached to policies, not standalone
+    // objects; explain instead of pretending to edit.
+    showSkySnackBar(
+      context,
+      '流行为是策略的处置方式：在「流策略」里调整对应策略，或切换预置方案。',
+    );
+  }
+
+  Future<void> _editPolicy(_LayerItem? item) async {
+    final FlowPolicy? policy = item == null
+        ? null
+        : _profile.policies.where((p) => p.id == item.id).firstOrNull;
+    final List<String> poolNames =
+        _profile.pools.map((ExitPool p) => p.name).toList();
+    final String currentPool = policy?.poolId == null
+        ? (poolNames.isEmpty ? '' : poolNames.first)
+        : (_profile.poolById(policy!.poolId)?.name ??
+            (poolNames.isEmpty ? '' : poolNames.first));
+    final Map<String, String>? result = await _showEditorSheet(
+      title: item == null ? '新建流策略' : '编辑流策略',
+      fields: <_Field>[
+        _Field('name', '名称', item?.name ?? '', hint: '例如 游戏'),
+        _Field(
+          'pool',
+          '绑定出口池',
+          currentPool,
+          options: poolNames.isEmpty ? const <String>['（无出口池）'] : poolNames,
+        ),
+        _Field(
+          'selector',
+          '选择器',
+          item?.meta ?? '自动',
+          options: const <String>['自动', '手动', '故障转移', '负载均衡'],
+        ),
+        if (item == null)
+          const _Field('suffix', '域名后缀（每行一条）', '',
+              hint: 'example.com', multiline: true),
+      ],
+      canDelete: item != null,
+    );
+    if (result == null || !mounted) return;
+    if (result.containsKey('__delete')) {
+      _engine.deletePolicy(item!.id);
+      showSkySnackBar(context, '流策略「${item.name}」已删除');
+      return;
+    }
+    final ExitPool? pool = _profile.pools
+        .where((ExitPool p) => p.name == result['pool'])
+        .firstOrNull;
+    if (item == null) {
+      final List<String> suffixes = (result['suffix'] ?? '')
+          .split('\n')
+          .map((String v) => v.trim())
+          .where((String v) => v.isNotEmpty)
+          .toList();
+      _engine.addClassPolicy(result['name']!, suffixes);
+      final FlowPolicy created = _engine.profile.policies
+          .lastWhere((FlowPolicy p) => p.name == result['name']);
+      _engine.updatePolicy(created.id,
+          poolId: pool?.id, selectorType: _selectorOf(result['selector']!));
+    } else {
+      _engine.updatePolicy(
+        item.id,
+        name: result['name'],
+        poolId: pool?.id,
+        selectorType: _selectorOf(result['selector']!),
+      );
+    }
+    showSkySnackBar(context, '流策略已保存');
+  }
+
+  Future<void> _editPool(_Pool? pool) async {
+    final ExitPool? model = pool == null ? null : _profile.poolById(pool.id);
+    final Map<String, String>? result = await _showEditorSheet(
+      title: pool == null ? '新建出口池' : '编辑出口池',
+      fields: <_Field>[
+        _Field('name', '名称', pool?.name ?? '', hint: '例如 亚太池'),
+        _Field(
+          'region',
+          '按地区纳入',
+          (model?.regionFilter.isNotEmpty ?? false)
+              ? model!.regionFilter.first
+              : '全部',
+          options: const <String>[
+            '全部',
+            'HK',
+            'JP',
+            'SG',
+            'TW',
+            'KR',
+            'US',
+            'DE',
+            'GB',
+          ],
+        ),
+      ],
+      canDelete: pool != null,
+    );
+    if (result == null || !mounted) return;
+    if (result.containsKey('__delete')) {
+      if (!_engine.deletePool(pool!.id)) {
+        final int refs =
+            _profile.policies.where((p) => p.poolId == pool.id).length;
+        showSkySnackBar(
+          context,
+          '「${pool.name}」被 $refs 条流策略引用，先解绑再删除',
+        );
+        return;
+      }
+      showSkySnackBar(context, '出口池已删除');
+      return;
+    }
+    final bool all = result['region'] == '全部';
+    _engine.upsertPool(ExitPool(
+      id: pool?.id ?? 'pool-${DateTime.now().millisecondsSinceEpoch}',
+      name: result['name']!,
+      nodeIds: model?.nodeIds ?? <String>[],
+      regionFilter: all ? <String>[] : <String>[result['region']!],
+      includeAll: all,
+    ));
+    showSkySnackBar(context, '出口池已保存');
+  }
+
+  Future<void> _editRuleSet(_RuleSet? ruleSet) async {
+    final RuleSetRef? ref = ruleSet == null
+        ? null
+        : _profile.ruleSets.where((r) => r.tag == ruleSet.id).firstOrNull;
+    final Map<String, String>? result = await _showEditorSheet(
+      title: ruleSet == null ? '添加规则集' : '编辑规则集',
+      fields: <_Field>[
+        _Field('name', '名称（tag）', ruleSet?.name ?? '',
+            hint: '例如 geosite-netflix'),
+        _Field('source', '远程 .srs 地址', ref?.url ?? '',
+            hint: 'https://…/rules.srs'),
+      ],
+      canDelete: ruleSet != null,
+    );
+    if (result == null || !mounted) return;
+    if (result.containsKey('__delete')) {
+      if (ruleSet!.refCount > 0) {
+        showSkySnackBar(
+          context,
+          '「${ruleSet.name}」被 ${ruleSet.refCount} 条流分类引用，先解绑再删除',
+        );
+        return;
+      }
+      _engine.deleteRuleSet(ruleSet.id);
+      showSkySnackBar(context, '规则集已删除');
+      return;
+    }
+    final String url = result['source']!.trim();
+    _engine.upsertRuleSet(RuleSetRef(
+      tag: result['name']!.trim(),
+      url: url.isEmpty ? ref?.url : url,
+      path: ref?.path,
+      version: ref?.version,
+      updatedAt: ref?.updatedAt,
+      enabled: ref?.enabled ?? true,
+    ));
+    showSkySnackBar(context, '规则集已保存');
+  }
+
+  /// Generic editor sheet: text fields and single-choice chip fields,
+  /// save returns a value map, delete returns `{'__delete': '1'}`.
+  Future<Map<String, String>?> _showEditorSheet({
+    required String title,
+    required List<_Field> fields,
+    bool canDelete = false,
+  }) async {
+    final Map<String, TextEditingController> controllers =
+        <String, TextEditingController>{
+      for (final _Field f in fields)
+        if (f.options == null) f.key: TextEditingController(text: f.initial),
+    };
+    final Map<String, String> choices = <String, String>{
+      for (final _Field f in fields)
+        if (f.options != null) f.key: f.initial,
+    };
+    final Map<String, String>? result =
+        await showModalBottomSheet<Map<String, String>>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheetState) {
+            final bool nameOk = controllers['name'] == null ||
+                controllers['name']!.text.trim().isNotEmpty;
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).viewInsets.bottom,
+              ),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.72,
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: context.palette.borderStrong,
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                      Text(title, style: AppText.of(context).sectionTitle()),
+                      const SizedBox(height: AppSpacing.md),
+                      for (final _Field field in fields) ...<Widget>[
+                        if (field.options != null) ...<Widget>[
+                          Text(
+                            field.label,
+                            style: AppText.of(context).caption(),
+                          ),
+                          const SizedBox(height: AppSpacing.xs),
+                        ],
+                        if (field.options != null)
+                          ChoiceChips(
+                            options: field.options!,
+                            selected: choices[field.key]!,
+                            onSelected: (String v) =>
+                                setSheetState(() => choices[field.key] = v),
+                          )
+                        else
+                          TextField(
+                            controller: controllers[field.key],
+                            maxLines: field.multiline ? 3 : 1,
+                            onChanged: (_) => setSheetState(() {}),
+                            decoration: skyInputDecoration(
+                              context,
+                              label: field.label,
+                              hint: field.hint,
+                            ),
+                          ),
+                        const SizedBox(height: AppSpacing.md),
+                      ],
+                      Row(
+                        children: <Widget>[
+                          if (canDelete)
+                            TextButton(
+                              onPressed: () => Navigator.of(context)
+                                  .pop(<String, String>{'__delete': '1'}),
+                              style: TextButton.styleFrom(
+                                foregroundColor: AppColors.danger,
+                              ),
+                              child: const Text('删除'),
+                            ),
+                          const Spacer(),
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: const Text('取消'),
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Opacity(
+                            opacity: nameOk ? 1 : 0.4,
+                            child: _primaryButton('保存', () {
+                              if (!nameOk) return;
+                              Navigator.of(context).pop(<String, String>{
+                                for (final MapEntry<String,
+                                        TextEditingController> e
+                                    in controllers.entries)
+                                  e.key: e.value.text.trim(),
+                                ...choices,
+                              });
+                            }),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    Future<void>.delayed(const Duration(milliseconds: 400), () {
+      for (final TextEditingController c in controllers.values) {
+        c.dispose();
+      }
+    });
+    return result;
+  }
 }
 
-class _Layer {
-  const _Layer({
-    required this.number,
-    required this.title,
-    required this.icon,
-    required this.color,
-    required this.detail,
-    required this.example,
+/// One overview tile (.ptile).
+class _Tile {
+  const _Tile(
+    this.label,
+    this.count,
+    this.detail,
+    this.icon,
+    this.color,
+    this.target, {
+    this.enabled,
   });
 
-  final String number;
-  final String title;
+  final String label;
+  final String count;
+  final String detail;
   final IconData icon;
   final Color color;
-  final String detail;
-  final String example;
+  final String target;
+  final int? enabled;
+}
+
+/// A named row in one of the four layers.
+class _LayerItem {
+  _LayerItem(this.id, this.name, this.detail, this.refCount, {this.meta});
+
+  final String id;
+  String name;
+  String detail;
+  final int refCount;
+  String? meta;
+  bool enabled = true;
+}
+
+class _Pool {
+  _Pool({
+    required this.id,
+    required this.name,
+    required this.regionCode,
+    required this.memberIds,
+  });
+
+  final String id;
+  String name;
+  String regionCode;
+  List<String> memberIds;
+  bool enabled = true;
+  bool expanded = false;
+}
+
+class _RuleSet {
+  _RuleSet(
+    this.id,
+    this.name,
+    this.type,
+    this.count,
+    this.updated,
+    this.refCount,
+  );
+
+  final String id;
+  String name;
+  String type;
+  final int count;
+  String updated;
+  final int refCount;
+  bool enabled = true;
+}
+
+class _SimResult {
+  const _SimResult(
+    this.domain,
+    this.className,
+    this.behaviour,
+    this.policy,
+    this.exit,
+    this.reason,
+  );
+
+  final String domain;
+  final String className;
+  final String behaviour;
+  final String policy;
+  final String exit;
+  final String reason;
+}
+
+/// One field in the generic editor sheet.
+class _Field {
+  const _Field(
+    this.key,
+    this.label,
+    this.initial, {
+    this.hint,
+    this.options,
+    this.multiline = false,
+  });
+
+  final String key;
+  final String label;
+  final String initial;
+  final String? hint;
+  final List<String>? options;
+  final bool multiline;
 }

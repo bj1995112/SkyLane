@@ -1,7 +1,16 @@
 # sing-box 内核集成（libbox）
 
-状态：前期核实 + 本地脚手架（`android-src/` 待合并），尚未接入 CI、未真机验证。
+状态：`android/` 标准脚手架已生成并合并内核代码（2026-12-28，
+Flutter 3.50.4 模板，包名 com.bj1995112.skylane，minSdk 24，
+kernel/nokernel 条件 sourceSets）；完整版工作流已含 libbox
+自构建段（本地 `.github/workflows/build-apk.yml`，待浏览器替换
+仓库精简版）；本地无 Android SDK 未编译验证，未真机验证。
 核实日期：2026-12-28。
+
+无内核包约定：libbox.aar 缺失时编译 nokernel 占位实现，
+`start` 返回 `core_unavailable` 错误、状态推送 error、
+`getCoreVersion` 返回 `"unavailable"`，不假装连接。
+CI 中 libbox 构建失败则整包失败，不静默出无内核包。
 
 ## 1. libbox AAR 获取渠道核实
 
@@ -134,12 +143,10 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 
 ## 4. 合并进 CI 前的风险点
 
-1. **脚手架完整性**：CI 现逻辑是 `android/` 缺失才 `flutter create`
-   补齐。一旦提交手写 `android/`，必须自带完整 Gradle wrapper（含
-   二进制 `gradle-wrapper.jar`）、settings/build 脚本与资源，否则
-   构建直接断。故本轮只写 `android-src/` 待合并目录；正式合并时
-   先在本地/CI 用 `flutter create` 生成标准脚手架，再把
-   `android-src/` 文件覆盖进去并提交生成结果。
+1. **脚手架完整性**（已解决）：`android/` 由 `flutter create`
+   生成并合并内核代码，自带 Gradle wrapper 二进制；提交后 CI
+   不再补脚手架。注意快照推送须包含 `gradle-wrapper.jar` 与
+   mipmap PNG 等二进制文件。
 2. **libbox API 签名漂移**：`PlatformInterface` 方法集随版本增减
    （如 LocalDNSTransport、WIFI 状态、系统证书等）。Kotlin 桩按
    1.13/1.14 形态手写，接入时必须对着实际 AAR 的 `classes.jar`
@@ -154,8 +161,8 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
    Flutter 模板默认 minSdk 可能更低，合并时在
    `android/app/build.gradle.kts` 显式设 `minSdk = 24`。
 6. **签名回退**：`key.properties` 存在才用自有签名，否则 debug；
-   逻辑已写在 `android-src/app-build.gradle.kts.snippet`，
-   与完整版工作流的 Secrets 段对齐后再启用。
+   逻辑已并入 `android/app/build.gradle.kts`，
+   与完整版工作流的 Secrets 段对齐，设好 Secrets 即启用。
 7. **真机验证清单**：VPN 授权弹窗、TUN 建立、protect 防回环、
    断网/切网重连、`onRevoke`、前台通知、每应用代理、DNS 泄漏
    检查——模拟器只能验一部分，必须真机过一遍再发正式包。

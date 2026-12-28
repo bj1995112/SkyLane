@@ -1,0 +1,343 @@
+/// Engine route (B) tests: compiler key fields, preset/pool editing,
+/// rule-set updater (local + HTTP against a loopback server), and the
+/// connection error state when the kernel is not merged.
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/compiler.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/core/presets.dart';
+import 'package:skylane/core/ruleset_updater.dart';
+import 'package:skylane/platform/kernel_channel.dart';
+
+ProxyNode node(String id, String name, {String? region}) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.vless,
+      server: '$id.example.com',
+      port: 443,
+      uuid: 'bf000d23-0752-40b4-affe-68f7707a9661',
+      region: region,
+      options: const <String, dynamic>{'tls': true},
+    );
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  group('compiler key fields', () {
+    final nodes = <ProxyNode>[
+      node('hk1', 'HK 01', region: 'HK'),
+      node('jp1', 'JP 01', region: 'JP'),
+    ];
+
+    test('recommended profile: inbounds, dns, route, rule-sets', () {
+      final config = compileConfig(recommendedProfile(), nodes);
+
+      final inbounds = config['inbounds'] as List;
+      expect(inbounds.map((e) => (e as Map)['type']),
+          containsAll(<String>['tun', 'mixed']));
+
+      final dns = config['dns'] as Map;
+      expect(dns['final'], 'dns-remote');
+      final servers = dns['servers'] as List;
+      expect(servers.map((e) => (e as Map)['tag']),
+          containsAll(<String>['dns-remote', 'dns-direct', 'dns-fake']));
+
+      final route = config['route'] as Map;
+      expect(route['final'], 'Proxy');
+      expect(route['auto_detect_interface'], isTrue);
+      final ruleSets = route['rule_set'] as List;
+      expect(ruleSets, hasLength(13));
+      for (final raw in ruleSets) {
+        final ref = raw as Map;
+        expect(ref['type'], 'remote');
+        expect(ref['format'], 'binary');
+        expect(ref['url'], endsWith('.srs'));
+        expect(ref['download_detour'], 'direct');
+        expect(ref['update_interval'], '24h');
+      }
+
+      final rules = route['rules'] as List;
+      expect((rules.first as Map)['action'], 'sniff');
+      expect(
+        rules.any((r) => (r as Map)['action'] == 'hijack-dns'),
+        isTrue,
+      );
+      expect(
+        rules.any((r) =>
+            (r as Map)['action'] == 'reject' &&
+            ((r['rule_set'] as List?)?.contains('geosite-category-ads-all') ??
+                false)),
+        isTrue,
+      );
+    });
+
+    test('pool compiles to urltest by default, selector when manual', () {
+      final auto = compileConfig(recommendedProfile(), nodes);
+      final autoPool = (auto['outbounds'] as List)
+          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+      expect(autoPool['type'], 'urltest');
+      expect(autoPool['outbounds'], containsAll(<String>['HK 01', 'JP 01']));
+
+      final manualProfile = recommendedProfile().copyWith(
+        policies: recommendedProfile()
+            .policies
+            .map((p) => p.poolId == 'pool-proxy'
+                ? p.copyWith(
+                    selectorType: SelectorType.manual,
+                    selectedNodeId: 'jp1',
+                  )
+                : p)
+            .toList(),
+      );
+      final manual = compileConfig(manualProfile, nodes);
+      final manualPool = (manual['outbounds'] as List)
+          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+      expect(manualPool['type'], 'selector');
+      expect(manualPool['default'], 'JP 01');
+    });
+
+    test('empty pool falls back to direct; direct profile final', () {
+      final config = compileConfig(recommendedProfile(), const []);
+      final pool = (config['outbounds'] as List)
+          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+      expect(pool['outbounds'], <String>['direct']);
+
+      final direct = compileConfig(directProfile(), nodes);
+      expect((direct['route'] as Map)['final'], 'direct');
+    });
+
+    test('locally cached rule-set compiles as local, URL kept on model', () {
+      final profile = recommendedProfile().copyWith(
+        ruleSets: recommendedProfile()
+            .ruleSets
+            .map((r) => r.tag == 'geosite-cn'
+                ? r.copyWith(path: '/data/rulesets/geosite-cn.srs')
+                : r)
+            .toList(),
+      );
+      final config = compileConfig(profile, nodes);
+      final ruleSets = (config['route'] as Map)['rule_set'] as List;
+      final cn =
+          ruleSets.firstWhere((r) => (r as Map)['tag'] == 'geosite-cn') as Map;
+      expect(cn['type'], 'local');
+      expect(cn['path'], '/data/rulesets/geosite-cn.srs');
+      expect(cn.containsKey('url'), isFalse);
+    });
+
+    test(
+        'disabled rule-set is omitted and its rule dropped, not '
+        'turned into match-all', () {
+      final profile = recommendedProfile().copyWith(
+        ruleSets: recommendedProfile()
+            .ruleSets
+            .map((r) => r.tag == 'geosite-category-ads-all'
+                ? r.copyWith(enabled: false)
+                : r)
+            .toList(),
+      );
+      final config = compileConfig(profile, nodes);
+      final route = config['route'] as Map;
+      final ruleSets = route['rule_set'] as List;
+      expect(
+        ruleSets.any((r) => (r as Map)['tag'] == 'geosite-category-ads-all'),
+        isFalse,
+      );
+      final rules = route['rules'] as List;
+      // No bare reject rule (which would reject everything).
+      expect(
+        rules.any((r) => (r as Map)['action'] == 'reject' && r.length <= 2),
+        isFalse,
+      );
+    });
+
+    test('config is JSON-encodable end to end', () {
+      expect(
+        () => jsonEncode(compileConfig(recommendedProfile(), nodes)),
+        returnsNormally,
+      );
+    });
+  });
+
+  group('engine controller profile editing', () {
+    test('preset switch changes model and persists', () async {
+      final store = MemoryEngineStateStore();
+      final engine = EngineController(store: store);
+      addTearDown(engine.dispose);
+      expect(engine.activePresetId, 'preset-recommended');
+      expect(engine.profile.ruleSets, hasLength(13));
+
+      engine.selectPreset('preset-global');
+      expect(engine.activePresetId, 'preset-global');
+      expect(engine.profile.policies, hasLength(2));
+      expect(engine.profile.ruleSets, hasLength(2));
+
+      // Persisted state restores into a fresh controller.
+      await Future<void>.delayed(Duration.zero);
+      final restored = EngineController(store: store);
+      addTearDown(restored.dispose);
+      await restored.load();
+      expect(restored.activePresetId, 'preset-global');
+    });
+
+    test('pool selector editing reaches the compiled config', () {
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      engine.setNodes(<ProxyNode>[node('hk1', 'HK 01'), node('jp1', 'JP 01')]);
+      engine.setPoolSelector(
+        'pool-proxy',
+        selectorType: SelectorType.manual,
+        selectedNodeId: 'jp1',
+      );
+      final policy = engine.policyForPool('pool-proxy');
+      expect(policy?.selectorType, SelectorType.manual);
+      expect(policy?.selectedNodeId, 'jp1');
+
+      final config = compileConfig(engine.profile, engine.nodes);
+      final pool = (config['outbounds'] as List)
+          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+      expect(pool['type'], 'selector');
+      expect(pool['default'], 'JP 01');
+
+      // Selector choice survives a preset switch (carry-over by pool),
+      // including 全局代理 whose final pool has no bound policy.
+      engine.selectPreset('preset-global');
+      expect(engine.profile.poolById('pool-proxy')?.selectedNodeId, 'jp1');
+      expect(engine.profile.poolById('pool-proxy')?.selectorType,
+          SelectorType.manual);
+      final globalConfig = compileConfig(engine.profile, engine.nodes);
+      final globalPool = (globalConfig['outbounds'] as List)
+          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+      expect(globalPool['type'], 'selector');
+      expect(globalPool['default'], 'JP 01');
+    });
+
+    test('connect without nodes is an explicit error, not fake success',
+        () async {
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      final ok = await engine.connect();
+      expect(ok, isFalse);
+      expect(engine.kernelState, KernelState.error);
+      expect(engine.connected, isFalse);
+      expect(engine.lastError, contains('尚未导入节点'));
+    });
+
+    test('connect with nodes but no kernel reports kernel-not-merged',
+        () async {
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      engine.setNodes(<ProxyNode>[node('hk1', 'HK 01')]);
+      final ok = await engine.connect();
+      expect(ok, isFalse);
+      expect(engine.kernelState, KernelState.error);
+      expect(engine.kernelAvailable, isFalse);
+      expect(engine.lastError, contains('内核未集成'));
+      expect(engine.insights.hasData, isFalse);
+      expect(engine.trafficHistory, isEmpty);
+    });
+  });
+
+  group('ruleset updater', () {
+    // flutter_test mocks HttpClient (400s); these tests use a real
+    // loopback server, so restore the real implementation.
+    setUpAll(() => HttpOverrides.global = null);
+    late Directory tempDir;
+
+    setUp(() async {
+      tempDir = await Directory.systemTemp.createTemp('skylane-rulesets');
+    });
+
+    tearDown(() async {
+      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+    });
+
+    final srsBytes = <int>[0x53, 0x52, 0x53, 0x01, 1, 2, 3, 4];
+
+    test('verify accepts SRS magic, rejects junk', () async {
+      final updater = LocalRulesetUpdater(directoryPath: tempDir.path);
+      const ref = RuleSetRef(tag: 'geosite-cn', url: 'https://x/y.srs');
+      expect(await updater.verify(ref, srsBytes), isTrue);
+      expect(await updater.verify(ref, <int>[1, 2, 3]), isFalse);
+      expect(await updater.verify(ref, const <int>[]), isFalse);
+    });
+
+    test('atomicReplace installs file and stamps version/time', () async {
+      final updater = LocalRulesetUpdater(directoryPath: tempDir.path);
+      const ref = RuleSetRef(tag: 'geosite-cn', url: 'https://x/y.srs');
+      final after =
+          await updater.atomicReplace(ref, srsBytes, version: 'etag-1');
+      expect(after.path, '${tempDir.path}/geosite-cn.srs');
+      expect(after.version, 'etag-1');
+      expect(after.updatedAt, isNotNull);
+      expect(await File(after.path!).readAsBytes(), srsBytes);
+      expect(await File('${after.path}.tmp').exists(), isFalse);
+    });
+
+    test('HTTP check/download/update against loopback server', () async {
+      var etag = '"v1"';
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        request.response.headers.set(HttpHeaders.etagHeader, etag);
+        if (request.method == 'GET') {
+          request.response.add(srsBytes);
+        }
+        await request.response.close();
+      });
+      final url = 'http://127.0.0.1:${server.port}/geosite-cn.srs';
+      final updater = HttpRulesetUpdater(directoryPath: tempDir.path);
+      final ref = RuleSetRef(tag: 'geosite-cn', url: url);
+
+      final check = await updater.check(ref);
+      expect(check.hasUpdate, isTrue);
+      expect(check.remoteVersion, 'v1');
+
+      final installed = await updater.update(ref);
+      expect(installed.version, 'v1');
+      expect(installed.path, isNotNull);
+      expect(await File(installed.path!).exists(), isTrue);
+
+      // Same ETag: no update. New ETag: update.
+      expect((await updater.check(installed)).hasUpdate, isFalse);
+      etag = '"v2"';
+      expect((await updater.check(installed)).hasUpdate, isTrue);
+      final updated = await updater.update(installed);
+      expect(updated.version, 'v2');
+    });
+
+    test('updateAll isolates failures per set', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        if (request.uri.path.contains('bad')) {
+          request.response.statusCode = HttpStatus.notFound;
+        } else if (request.method == 'GET') {
+          request.response.add(srsBytes);
+        }
+        await request.response.close();
+      });
+      final updater = HttpRulesetUpdater(directoryPath: tempDir.path);
+      final results = await updater.updateAll(<RuleSetRef>[
+        RuleSetRef(
+          tag: 'geosite-cn',
+          url: 'http://127.0.0.1:${server.port}/geosite-cn.srs',
+        ),
+        RuleSetRef(
+          tag: 'geosite-bad',
+          url: 'http://127.0.0.1:${server.port}/bad.srs',
+        ),
+        const RuleSetRef(tag: 'local-only', path: '/tmp/x.srs'),
+      ]);
+      expect(results, hasLength(3));
+      expect(results[0].error, isNull);
+      expect(results[0].ref.path, isNotNull);
+      expect(results[1].error, isNotNull);
+      expect(results[2].updated, isFalse);
+    });
+  });
+}

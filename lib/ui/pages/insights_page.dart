@@ -1,370 +1,240 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
-import '../mock_data.dart';
+import '../../app/engine_controller.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/metric_tile.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 
-/// 05 洞察 — live connections, traffic ranking and per-exit share.
-class InsightsPage extends StatefulWidget {
-  const InsightsPage({super.key});
+/// 04 洞察 — real traffic totals and the kernel/engine log stream.
+/// Per-connection and per-exit breakdowns need kernel connection
+/// stats, which the current kernel channel does not report yet;
+/// those sections show an honest empty state instead of mock rows.
+class InsightsPage extends StatelessWidget {
+  const InsightsPage({super.key, required this.engine});
 
-  @override
-  State<InsightsPage> createState() => _InsightsPageState();
-}
+  final EngineController engine;
 
-class _InsightsPageState extends State<InsightsPage> {
-  int _refreshCount = 0;
-  String _sortMode = '流量';
-
-  static const List<Color> _shareColors = <Color>[
-    AppColors.accent,
-    AppColors.accentMint,
-    AppColors.accentBlue,
-    AppColors.accentViolet,
-    AppColors.warning,
-    AppColors.neutral,
-  ];
-
-  List<ConnectionRecord> get _sortedConnections {
-    final List<ConnectionRecord> list =
-        List<ConnectionRecord>.of(MockData.connections);
-    switch (_sortMode) {
-      case '时长':
-        list.sort(
-          (ConnectionRecord a, ConnectionRecord b) =>
-              b.durationSec.compareTo(a.durationSec),
-        );
-        break;
-      case '应用':
-        list.sort(
-          (ConnectionRecord a, ConnectionRecord b) =>
-              a.appName.compareTo(b.appName),
-        );
-        break;
-      default:
-        list.sort(
-          (ConnectionRecord a, ConnectionRecord b) =>
-              (b.downloadKb + b.uploadKb)
-                  .compareTo(a.downloadKb + a.uploadKb),
-        );
+  static String _bytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
     }
-    return list;
+    return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
+
+  static String _rate(int bps) => '${(bps * 8 / 1e6).toStringAsFixed(2)} Mbps';
 
   @override
   Widget build(BuildContext context) {
-    final double totalDown = MockData.connections.fold<double>(
-      0,
-      (double sum, ConnectionRecord c) => sum + c.downloadKb,
-    );
-    final double totalUp = MockData.connections.fold<double>(
-      0,
-      (double sum, ConnectionRecord c) => sum + c.uploadKb,
-    );
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(
-        AppSpacing.page,
-        AppSpacing.page,
-        AppSpacing.page,
-        110,
-      ),
-      children: <Widget>[
-        PageHeader(
-          number: '04',
-          title: '洞察',
-          subtitle: '实时连接、流量排行与出口占比',
-          trailing: OutlinedButton.icon(
-            onPressed: () {
-              setState(() => _refreshCount++);
-              showSkySnackBar(context, '连接列表已刷新（模拟）');
-            },
-            icon: const Icon(Icons.refresh, size: 17),
-            label: Text(_refreshCount == 0 ? '刷新' : '刷新 · $_refreshCount'),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: context.palette.textSecondary,
-              side: BorderSide(color: context.palette.borderStrong),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadius.pill),
+    return AnimatedBuilder(
+      animation: engine,
+      builder: (BuildContext context, Widget? child) {
+        final InsightsSnapshot snap = engine.insights;
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(
+            AppSpacing.page,
+            AppSpacing.page,
+            AppSpacing.page,
+            110,
+          ),
+          children: <Widget>[
+            PageHeader(
+              number: '04',
+              title: '洞察',
+              subtitle: '真实流量累计与连接日志',
+              trailing: StatusLabel(
+                color: engine.connected ? AppColors.success : AppColors.neutral,
+                label: engine.connected ? '已连接' : '未连接',
               ),
             ),
-          ),
-        ),
-        const SizedBox(height: AppSpacing.xl),
-        ResponsiveGrid(
-          minTileWidth: 170,
-          maxColumns: 4,
-          children: <Widget>[
-            MetricTile(
-              label: '活动连接',
-              value: '${MockData.connections.length}',
-              unit: '条',
-              detail: 'TCP / UDP 混合',
-              accentColor: AppColors.accent,
-              icon: Icons.cable_outlined,
-            ),
-            MetricTile(
-              label: '连接下行总量',
-              value: (totalDown / 1024).toStringAsFixed(1),
-              unit: 'MB',
-              detail: '当前连接累计',
-              accentColor: AppColors.accent,
-              icon: Icons.arrow_downward,
-            ),
-            MetricTile(
-              label: '连接上行总量',
-              value: (totalUp / 1024).toStringAsFixed(2),
-              unit: 'MB',
-              detail: '当前连接累计',
-              accentColor: AppColors.accentMint,
-              icon: Icons.arrow_upward,
-            ),
-            const MetricTile(
-              label: '今日总流量',
-              value: '26.6',
-              unit: 'GB',
-              detail: '下行 24.1 · 上行 2.5 GB',
-              accentColor: AppColors.accentBlue,
-              icon: Icons.data_usage_outlined,
-            ),
+            const SizedBox(height: AppSpacing.xl),
+            if (!snap.hasData) _emptyCard(context),
+            if (snap.hasData) ...<Widget>[
+              _totalsCard(context, snap),
+              const SizedBox(height: AppSpacing.md),
+              _sessionCard(context, snap),
+            ],
+            const SizedBox(height: AppSpacing.md),
+            _connectionsCard(context),
+            const SizedBox(height: AppSpacing.md),
+            _logsCard(context),
           ],
-        ),
-        const SizedBox(height: AppSpacing.md),
-        _connectionsCard(),
-        const SizedBox(height: AppSpacing.md),
-        ResponsiveGrid(
-          minTileWidth: 360,
-          maxColumns: 2,
-          children: <Widget>[
-            _rankingCard(),
-            _shareCard(),
-          ],
-        ),
-      ],
+        );
+      },
     );
   }
 
-  Widget _connectionsCard() {
-    final List<ConnectionRecord> rows = _sortedConnections;
+  Widget _emptyCard(BuildContext context) {
     return SectionCard(
-      title: '实时连接',
-      subtitle: '每条连接命中的规则与实际出口',
+      title: '暂无流量数据',
+      subtitle: '连接内核并产生流量后，这里会显示真实累计',
+      accentColor: AppColors.neutral,
+      child: Text(
+        engine.kernelAvailable
+            ? '到「首页」点连接按钮开始。统计来自内核上报的流量事件，'
+                '不会用模拟数据填充。'
+            : '当前构建尚未集成 sing-box 内核，连接会明确报错；'
+                '内核合并后流量与日志会自动出现在这里。',
+        style: AppText.of(context).bodySmall(),
+      ),
+    );
+  }
+
+  Widget _totalsCard(BuildContext context, InsightsSnapshot snap) {
+    return SectionCard(
+      title: '累计流量',
+      subtitle: '跨会话累计（本机持久化）',
       accentColor: AppColors.accent,
-      trailing: ChoiceChips(
-        options: const <String>['流量', '时长', '应用'],
-        selected: _sortMode,
-        onSelected: (String value) => setState(() => _sortMode = value),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: DataTable(
-          headingRowColor: WidgetStateProperty.all<Color>(
-            context.palette.surfaceMuted,
+      child: ResponsiveGrid(
+        minTileWidth: 150,
+        maxColumns: 4,
+        children: <Widget>[
+          MetricTile(
+            label: '累计下行',
+            value: _bytes(snap.totalDownlinkBytes),
+            unit: '',
+            detail: '内核事件累计',
+            accentColor: AppColors.accent,
+            icon: Icons.arrow_downward,
           ),
-          dividerThickness: 0.6,
-          columnSpacing: 28,
-          horizontalMargin: AppSpacing.md,
-          headingTextStyle: AppText.of(context).caption(context.palette.textSecondary)
-              .copyWith(fontWeight: FontWeight.w600),
-          columns: const <DataColumn>[
-            DataColumn(label: Text('目标主机')),
-            DataColumn(label: Text('应用')),
-            DataColumn(label: Text('命中规则')),
-            DataColumn(label: Text('出口')),
-            DataColumn(label: Text('协议')),
-            DataColumn(label: Text('上行'), numeric: true),
-            DataColumn(label: Text('下行'), numeric: true),
-            DataColumn(label: Text('时长'), numeric: true),
-          ],
-          rows: rows.map((ConnectionRecord record) {
-            return DataRow(
-              cells: <DataCell>[
-                DataCell(
-                  Text(
-                    record.host,
-                    style: AppText.of(context).mono(size: 12.5),
-                  ),
-                ),
-                DataCell(Text(record.appName, style: AppText.of(context).bodySmall())),
-                DataCell(TagChip(label: record.ruleName)),
-                DataCell(
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      const StatusDot(color: AppColors.success, size: 7),
-                      const SizedBox(width: 6),
-                      Text(record.exitName, style: AppText.of(context).bodySmall()),
-                    ],
-                  ),
-                ),
-                DataCell(
-                  Text(
-                    record.protocol,
-                    style: AppText.of(context).mono(
-                      size: 11.5,
-                      color: context.palette.textSecondary,
-                    ),
-                  ),
-                ),
-                DataCell(
-                  Text(
-                    formatKb(record.uploadKb),
-                    style: AppText.of(context).mono(
-                      size: 12,
-                      color: AppColors.accentMint,
-                    ),
-                  ),
-                ),
-                DataCell(
-                  Text(
-                    formatKb(record.downloadKb),
-                    style: AppText.of(context).mono(size: 12, color: AppColors.accent),
-                  ),
-                ),
-                DataCell(
-                  Text(
-                    formatDuration(record.durationSec),
-                    style: AppText.of(context).mono(
-                      size: 12,
-                      color: context.palette.textSecondary,
-                    ),
-                  ),
-                ),
-              ],
-            );
-          }).toList(),
-        ),
+          MetricTile(
+            label: '累计上行',
+            value: _bytes(snap.totalUplinkBytes),
+            unit: '',
+            detail: '内核事件累计',
+            accentColor: AppColors.accentMint,
+            icon: Icons.arrow_upward,
+          ),
+          MetricTile(
+            label: '当前下行',
+            value: _rate(engine.lastTraffic?.downlinkBps ?? 0),
+            unit: '',
+            detail: engine.connected ? '实时' : '未连接',
+            accentColor: AppColors.accentBlue,
+            icon: Icons.speed,
+          ),
+          MetricTile(
+            label: '日志条目',
+            value: '${snap.logCount}',
+            unit: '条',
+            detail: '其中错误 ${snap.errorCount} 条',
+            accentColor:
+                snap.errorCount > 0 ? AppColors.danger : AppColors.accentViolet,
+            icon: Icons.receipt_long_outlined,
+          ),
+        ],
       ),
     );
   }
 
-  Widget _rankingCard() {
-    final double maxGb = MockData.trafficRanking.first.gigabytes;
+  Widget _sessionCard(BuildContext context, InsightsSnapshot snap) {
     return SectionCard(
-      title: '流量排行',
-      subtitle: '今日按目标主机统计',
+      title: '本次会话',
+      subtitle: engine.connected ? '自连接建立起' : '上次会话',
       accentColor: AppColors.accentMint,
       child: Column(
         children: <Widget>[
-          for (int i = 0; i < MockData.trafficRanking.length; i++) ...<Widget>[
-            _rankRow(i, MockData.trafficRanking[i], maxGb),
-            if (i != MockData.trafficRanking.length - 1)
-              const SizedBox(height: AppSpacing.md),
-          ],
+          InfoRow(
+            label: '连接时长',
+            value: formatDuration(snap.connectedSeconds),
+            monoValue: true,
+          ),
+          InfoRow(
+            label: '下行',
+            value: _bytes(snap.sessionDownlinkBytes),
+            monoValue: true,
+          ),
+          InfoRow(
+            label: '上行',
+            value: _bytes(snap.sessionUplinkBytes),
+            monoValue: true,
+          ),
+          InfoRow(
+            label: '当前方案',
+            value: engine.profile.name,
+          ),
+          InfoRow(
+            label: '可用节点',
+            value: '${engine.nodes.length} 个',
+            monoValue: true,
+          ),
         ],
       ),
     );
   }
 
-  Widget _rankRow(int index, TrafficRank rank, double maxGb) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Text(
-              '${index + 1}',
-              style: AppText.of(context).mono(
-                size: 12,
-                color: context.palette.textMuted,
-                weight: FontWeight.w700,
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(
-              child: Text(
-                rank.name,
-                style: AppText.of(context).mono(size: 12.5),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            TagChip(label: rank.category),
-            const SizedBox(width: AppSpacing.sm),
-            Text(
-              '${rank.gigabytes.toStringAsFixed(2)} GB',
-              style: AppText.of(context).mono(size: 12.5, weight: FontWeight.w700),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            SizedBox(
-              width: 48,
-              child: Text(
-                '${rank.sharePercent.toStringAsFixed(1)}%',
-                textAlign: TextAlign.right,
-                style: AppText.of(context).mono(
-                  size: 12,
-                  color: context.palette.textSecondary,
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        SkyProgressBar(
-          fraction: maxGb <= 0 ? 0 : rank.gigabytes / maxGb,
-          color: index == 0 ? AppColors.accent : AppColors.accentBlue,
-        ),
-      ],
+  Widget _connectionsCard(BuildContext context) {
+    return SectionCard(
+      title: '连接明细',
+      subtitle: '逐连接的域名、应用与出口',
+      accentColor: AppColors.accentBlue,
+      child: Text(
+        '当前内核通道尚未上报逐连接统计（需 libbox CommandServer '
+        '连接事件）。接入后这里会按连接列出真实明细；在此之前不展示模拟连接。',
+        style: AppText.of(context).bodySmall(),
+      ),
     );
   }
 
-  Widget _shareCard() {
+  Widget _logsCard(BuildContext context) {
+    final List<EngineLogEntry> logs = engine.logs.reversed.toList();
     return SectionCard(
-      title: '出口流量占比',
-      subtitle: '今日各出口承载的流量份额',
+      title: '连接日志',
+      subtitle: logs.isEmpty ? '暂无日志' : '最近 ${logs.length} 条（新→旧）',
       accentColor: AppColors.accentViolet,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          ClipRRect(
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-            child: SizedBox(
-              height: 14,
-              child: Row(
-                children: <Widget>[
-                  for (int i = 0; i < MockData.exitShares.length; i++)
-                    Expanded(
-                      flex:
-                          (MockData.exitShares[i].sharePercent * 10).round(),
-                      child: Container(
-                        color: _shareColors[i % _shareColors.length],
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          for (int i = 0; i < MockData.exitShares.length; i++) ...<Widget>[
-            Row(
+      child: logs.isEmpty
+          ? Text(
+              '连接、断开、规则集更新与内核消息会记录在这里。',
+              style: AppText.of(context).bodySmall(),
+            )
+          : Column(
               children: <Widget>[
-                Container(
-                  width: 10,
-                  height: 10,
-                  decoration: BoxDecoration(
-                    color: _shareColors[i % _shareColors.length],
-                    borderRadius: BorderRadius.circular(3),
+                for (int i = 0; i < logs.length && i < 50; i++)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 4),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Padding(
+                          padding: const EdgeInsets.only(top: 5),
+                          child: StatusDot(
+                            color: logs[i].level == 'error'
+                                ? AppColors.danger
+                                : logs[i].level == 'warn'
+                                    ? AppColors.warning
+                                    : AppColors.accentMint,
+                            size: 6,
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        Text(
+                          '${logs[i].at.hour.toString().padLeft(2, '0')}:'
+                          '${logs[i].at.minute.toString().padLeft(2, '0')}:'
+                          '${logs[i].at.second.toString().padLeft(2, '0')}',
+                          style: AppText.of(context).mono(
+                            size: 11,
+                            color: context.palette.textMuted,
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        Expanded(
+                          child: Text(
+                            logs[i].message,
+                            style: AppText.of(context).bodySmall(
+                              logs[i].level == 'error'
+                                  ? AppColors.danger
+                                  : context.palette.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Text(
-                    MockData.exitShares[i].exitName,
-                    style: AppText.of(context).bodySmall(context.palette.textPrimary),
-                  ),
-                ),
-                Text(
-                  '${MockData.exitShares[i].sharePercent.toStringAsFixed(1)}%',
-                  style: AppText.of(context).mono(size: 13, weight: FontWeight.w700),
-                ),
               ],
             ),
-            if (i != MockData.exitShares.length - 1)
-              const SizedBox(height: AppSpacing.sm),
-          ],
-        ],
-      ),
     );
   }
 }

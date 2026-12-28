@@ -29,8 +29,8 @@ flutter build apk --release --target-platform android-arm64
 
 说明：
 
-- libbox AAR 体积较大且属于第三方二进制，不随仓库分发，由 `tool/fetch_libbox.sh` 在构建前下载到工程约定位置。若该脚本尚不存在，说明内核集成尚未就绪，跳过此步后构建可能因缺少 AAR 失败。
-- 若本地缺少 Gradle wrapper（`android/gradlew` 不存在），可用本机 Gradle 在 `android/` 目录执行 `gradle wrapper --gradle-version 8.14` 生成；版本需与工程 AGP/Kotlin 版本匹配。CI 中已自动处理此情况（见下文）。
+- `android/` 工程已合并进仓库，含 Gradle wrapper（`android/gradlew` + `gradle/wrapper/gradle-wrapper.jar`）与启动图标，无需再生成脚手架。
+- libbox AAR 体积较大且属于第三方二进制，不随仓库分发：`tool/fetch_libbox.sh` 按锁定 sing-box 版本自构建到 `android/app/libs/libbox.aar`。AAR 存在时编译 `src/kernel`（真 VpnService）；缺失时自动编译 `src/nokernel` 占位实现，仍可出包但连接会明确报内核不可用。
 
 ## 本地发布签名（可选）
 
@@ -55,8 +55,8 @@ keystore 本体同样切勿提交到仓库（`.gitignore` 已排除 `*.keystore`
 
 1. `actions/checkout` 拉取代码，`actions/setup-java` 安装 JDK 17，`subosito/flutter-action` 安装 Flutter stable（带缓存）。
 2. 用 `actions/cache` 缓存 pub 包（`~/.pub-cache`）与 Gradle 缓存/发行版（`~/.gradle/caches`、`~/.gradle/wrapper`）。
-3. 若仓库缺少 Gradle wrapper：`android/` 已存在时仅用 `gradle/actions/setup-gradle` 生成 wrapper（版本由工作流顶部 `GRADLE_WRAPPER_VERSION` 控制，不触碰源码）；`android/` 完全缺失时才用 `flutter create --platforms=android --org com.bj1995112` 补齐脚手架。
-4. 若存在 `tool/fetch_libbox.sh` 则运行它获取 libbox AAR；不存在时仅打印警告并跳过。脚本存在但执行失败会使构建失败，以免产出缺内核的 APK。
+3. 使用仓库内已提交的 `android/` 工程与 Gradle wrapper，不再生成脚手架。
+4. 按 sing-box 锁定版本缓存/自构建 libbox AAR（`tool/fetch_libbox.sh`，只构建 arm64），并在日志与 Step Summary 记录 AAR 的 SHA-256。
 5. `flutter pub get`，随后 `flutter analyze`。集成初期 analyze 暂设为非阻塞（`continue-on-error`），避免 lint 问题挡住出包验证；代码稳定后应改为硬门槛。
 6. 配置签名（见下一节），执行 `flutter build apk --release --target-platform android-arm64`。
 7. 通过 `actions/upload-artifact` 上传 APK，artifact 名形如 `skylane-arm64-release-<release-signed|debug-signed>-<commit-sha>`，保留 30 天。
@@ -93,12 +93,11 @@ base64 -i skylane-release.keystore | tr -d '\n' > skylane-release.keystore.base6
 
 以下事项需要仓库维护者在攒齐批准后统一处理，本文仅作记录：
 
-1. 创建公开仓库 `bj1995112/SkyLane` 并推送集成后的代码（默认分支 `main`）。
+1. 仓库 `bj1995112/SkyLane` 已创建，`android/` 工程与 Gradle wrapper 已合并。
 2. 按上表设置四个签名 Secrets；keystore 与密码的备份存放在仓库之外的安全位置。
-3. 确认 `android/app` 的 Gradle 脚本按约定读取 `android/key.properties`，且文件缺失时回退 debug 签名。
-4. 确认 `tool/fetch_libbox.sh` 存在且能在 CI 无交互运行，下载的 AAR 路径与 Gradle 依赖声明一致。
-5. 首次 CI 运行后检查 artifact 名中的签名标记与预期一致，并在一台 arm64 设备上安装验证。
-6. 代码稳定后去掉 workflow 中 analyze 的 `continue-on-error`，并视需要把手动生成的 Gradle wrapper 提交进仓库（提交后 CI 将跳过生成步骤）。
+3. `android/app` 的 Gradle 脚本已按约定读取 `android/key.properties`，文件缺失时回退 debug 签名。
+4. CI 构建后检查 artifact 名中的签名标记与 libbox SHA-256 记录，并在一台 arm64 设备上安装验证 VPN 连接。
+5. 代码稳定后去掉 workflow 中 analyze 的 `continue-on-error`。
 
 ## 常见问题
 

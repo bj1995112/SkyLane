@@ -2,6 +2,11 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../core/models.dart';
+import '../data/app_controller.dart';
+import '../data/node_view.dart';
+import '../platform/kernel_channel.dart';
+import '../ui/widgets/common_widgets.dart';
 import '../ui/mock_data.dart';
 import '../ui/pages/dashboard_page.dart';
 import '../ui/pages/insights_page.dart';
@@ -12,6 +17,7 @@ import '../ui/widgets/exit_node_tile.dart';
 import '../ui/widgets/numbered_nav_item.dart';
 import '../ui/widgets/status_dot.dart';
 import 'app_config.dart';
+import 'engine_controller.dart';
 import 'app_theme.dart';
 
 /// App shell: five-tab navigation （首页 / 代理 / 策略 / 洞察 / 工具）
@@ -20,15 +26,22 @@ import 'app_theme.dart';
 /// network grouping live inside the tools tab as pushed sub-pages.
 ///
 /// Wide screens (>= [wideBreakpoint]) get a left navigation rail;
-/// narrow screens get a top brand bar and a floating frosted-glass
-/// bottom navigation (70px tall, 26px radius, 12px side margins).
+/// narrow screens go straight to the page content (no top brand bar;
+/// connection status lives on the home tab) with a floating
+/// frosted-glass bottom navigation (70px tall, 26px radius,
+/// 12px side margins).
 /// Pages keep their state across tab switches via [IndexedStack].
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
+    required this.appController,
+    required this.engine,
     required this.themeMode,
     required this.onThemeModeChanged,
   });
+
+  final AppController appController;
+  final EngineController engine;
 
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
@@ -57,48 +70,111 @@ const List<_Module> _modules = <_Module>[
 ];
 
 class _AppShellState extends State<AppShell> {
+  AppController get _controller => widget.appController;
+  EngineController get _engine => widget.engine;
   int _selectedIndex = 0;
-  bool _connected = true;
+  bool get _connected => _engine.connected;
+
+  @override
+  void initState() {
+    super.initState();
+    _engine.addListener(_onEngineChanged);
+    _controller.addListener(_onEngineChanged);
+  }
+
+  @override
+  void dispose() {
+    _engine.removeListener(_onEngineChanged);
+    _controller.removeListener(_onEngineChanged);
+    super.dispose();
+  }
+
+  void _onEngineChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _toggleConnection() async {
+    await _engine.toggleConnection();
+    if (!mounted) return;
+    final String? error = _engine.lastError;
+    if (error != null && !_engine.connected) {
+      showSkySnackBar(context, error);
+    }
+  }
 
   /// Whether importing a subscription that carries strategy data
   /// prompts for the import scope (settings switch; off = reuse the
   /// last chosen scope silently).
-  bool _askImportScope = true;
-  String _selectedExitId = 'hk-01';
-  final Map<String, String> _groupSelections = <String, String>{
-    for (final ExitGroup group in MockData.groups)
-      group.id: group.selectedExitId,
-  };
+  bool get _askImportScope => _controller.settings.askImportScope;
 
-  ExitNode get _selectedExit => MockData.exitById(_selectedExitId);
+  void _setAskImportScope(bool value) {
+    _controller.setAskImportScope(value);
+    setState(() {});
+  }
+
+  Map<String, String> get _groupSelections => _controller.state.groupSelections;
+
+  /// Real exits from imported nodes (empty until the user imports).
+  List<ExitNode> get _exits => _engine.nodes
+      .map((ProxyNode node) => exitNodeOf(
+            node,
+            sourceName: _sourceNameOf(node),
+          ))
+      .toList();
+
+  String _sourceNameOf(ProxyNode node) {
+    for (final sub in _controller.subscriptions) {
+      if (sub.id == node.subscriptionId) return sub.name;
+    }
+    return '手动添加';
+  }
+
+  ExitNode? get _selectedExit {
+    final List<ExitNode> exits = _exits;
+    if (exits.isEmpty) return null;
+    final String? id = _controller.settings.selectedNodeId;
+    for (final ExitNode exit in exits) {
+      if (exit.id == id) return exit;
+    }
+    return exits.first;
+  }
+
+  void _selectExit(ExitNode node) {
+    _controller.setSelectedNodeId(node.id);
+    // Manual exit choice also pins the default pool to that node.
+    _engine.setPoolSelector(
+      'pool-proxy',
+      selectorType: SelectorType.manual,
+      selectedNodeId: node.id,
+    );
+  }
 
   List<Widget> _pages() {
     return <Widget>[
       DashboardPage(
-        connected: _connected,
-        onConnectedChanged: (bool value) =>
-            setState(() => _connected = value),
+        engine: _engine,
+        exits: _exits,
         selectedExit: _selectedExit,
-        onExitSelected: (ExitNode node) =>
-            setState(() => _selectedExitId = node.id),
+        onToggleConnection: _toggleConnection,
+        onExitSelected: _selectExit,
       ),
       SubscriptionsPage(
+        controller: _controller,
         askImportScope: _askImportScope,
-        onAskImportScopeChanged: (bool value) =>
-            setState(() => _askImportScope = value),
+        onAskImportScopeChanged: _setAskImportScope,
       ),
-      const StrategyPage(),
-      const InsightsPage(),
+      StrategyPage(engine: _engine),
+      InsightsPage(engine: _engine),
       ToolsPage(
         themeMode: widget.themeMode,
         onThemeModeChanged: widget.onThemeModeChanged,
+        engine: _engine,
         groupSelections: _groupSelections,
         onGroupSelected: (String groupId, String exitId) {
-          setState(() => _groupSelections[groupId] = exitId);
+          _controller.setGroupSelection(groupId, exitId);
         },
         askImportScope: _askImportScope,
-        onAskImportScopeChanged: (bool value) =>
-            setState(() => _askImportScope = value),
+        onAskImportScopeChanged: _setAskImportScope,
       ),
     ];
   }
@@ -129,16 +205,7 @@ class _AppShellState extends State<AppShell> {
         }
         return Scaffold(
           extendBody: true,
-          body: SafeArea(
-            bottom: false,
-            child: Column(
-              children: <Widget>[
-                _topBrandBar(),
-                Divider(height: 1, color: context.palette.border),
-                Expanded(child: body),
-              ],
-            ),
-          ),
+          body: SafeArea(bottom: false, child: body),
           bottomNavigationBar: _floatingNavBar(),
         );
       },
@@ -186,7 +253,8 @@ class _AppShellState extends State<AppShell> {
                           AppConfig.appName,
                           style: AppText.of(context).numeric(size: 19),
                         ),
-                        Text(AppConfig.tagline, style: AppText.of(context).caption()),
+                        Text(AppConfig.tagline,
+                            style: AppText.of(context).caption()),
                       ],
                     ),
                   ),
@@ -224,7 +292,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   Widget _railStatusCard() {
-    final ExitNode node = _selectedExit;
+    final ExitNode? node = _selectedExit;
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
       decoration: BoxDecoration(
@@ -242,22 +310,23 @@ class _AppShellState extends State<AppShell> {
           const SizedBox(height: AppSpacing.sm),
           Row(
             children: <Widget>[
-              RegionBadge(code: node.regionCode, size: 30),
+              RegionBadge(code: node?.regionCode ?? '--', size: 30),
               const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      node.name,
-                      style: AppText.of(context).bodySmall(context.palette.textPrimary)
+                      node?.name ?? '尚未导入节点',
+                      style: AppText.of(context)
+                          .bodySmall(context.palette.textPrimary)
                           .copyWith(fontWeight: FontWeight.w600),
                       overflow: TextOverflow.ellipsis,
                     ),
                     Text(
-                      _connected
+                      _connected && node != null
                           ? '${node.protocol} · ${node.latencyMs} ms'
-                          : node.protocol,
+                          : (node?.protocol ?? '导入订阅后开始'),
                       style: AppText.of(context).mono(
                         size: 11,
                         color: context.palette.textMuted,
@@ -268,15 +337,17 @@ class _AppShellState extends State<AppShell> {
               ),
               Switch(
                 value: _connected,
-                onChanged: (bool value) =>
-                    setState(() => _connected = value),
+                onChanged: _engine.kernelState == KernelState.starting
+                    ? null
+                    : (bool value) => _toggleConnection(),
               ),
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
           Text(
             '${AppConfig.appName} ${AppConfig.versionLabel}',
-            style: AppText.of(context).mono(size: 10.5, color: context.palette.textMuted),
+            style: AppText.of(context)
+                .mono(size: 10.5, color: context.palette.textMuted),
           ),
         ],
       ),
@@ -284,32 +355,8 @@ class _AppShellState extends State<AppShell> {
   }
 
   // ------------------------------------------------------------------
-  // Narrow: top brand bar + floating glass navigation
+  // Narrow: floating glass navigation
   // ------------------------------------------------------------------
-  Widget _topBrandBar() {
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.lg,
-        vertical: AppSpacing.md,
-      ),
-      child: Row(
-        children: <Widget>[
-          _brandMark(size: 34),
-          const SizedBox(width: AppSpacing.md),
-          Text(AppConfig.appName, style: AppText.of(context).numeric(size: 18)),
-          const Spacer(),
-          StatusLabel(
-            color: _connected ? AppColors.success : AppColors.neutral,
-            label: _connected
-                ? '${_selectedExit.name} · ${_selectedExit.latencyMs} ms'
-                : '未连接',
-            textColor: context.palette.textSecondary,
-          ),
-        ],
-      ),
-    );
-  }
-
   /// Floating frosted-glass bottom navigation: 70px tall, 26px
   /// radius, 12px side margins, hovering above the safe area.
   Widget _floatingNavBar() {
@@ -343,8 +390,7 @@ class _AppShellState extends State<AppShell> {
                 ),
                 child: Row(
                   children: <Widget>[
-                    for (int i = 0; i < _modules.length; i++)
-                      _navTab(i),
+                    for (int i = 0; i < _modules.length; i++) _navTab(i),
                   ],
                 ),
               ),

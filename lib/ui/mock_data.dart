@@ -61,6 +61,34 @@ class ExitNode {
   final List<String> tags;
 
   bool get isProxy => protocol != 'DIRECT' && protocol != 'BLOCK';
+
+  ExitNode copyWith({
+    String? name,
+    int? latencyMs,
+    int? jitterMs,
+    int? score,
+    String? sourceName,
+  }) {
+    return ExitNode(
+      id: id,
+      name: name ?? this.name,
+      regionCode: regionCode,
+      regionName: regionName,
+      city: city,
+      protocol: protocol,
+      latencyMs: latencyMs ?? this.latencyMs,
+      jitterMs: jitterMs ?? this.jitterMs,
+      lossPercent: lossPercent,
+      score: score ?? this.score,
+      loadPercent: loadPercent,
+      uptimePercent: uptimePercent,
+      downloadMbps: downloadMbps,
+      uploadMbps: uploadMbps,
+      exitIp: exitIp,
+      sourceName: sourceName ?? this.sourceName,
+      tags: tags,
+    );
+  }
 }
 
 /// One point of the traffic time series.
@@ -100,6 +128,19 @@ class ExitGroup {
   final String selectedExitId;
   final int ruleCount;
   final String description;
+
+  ExitGroup copyWith({String? mode, String? selectedExitId}) {
+    return ExitGroup(
+      id: id,
+      name: name,
+      purpose: purpose,
+      mode: mode ?? this.mode,
+      candidateIds: candidateIds,
+      selectedExitId: selectedExitId ?? this.selectedExitId,
+      ruleCount: ruleCount,
+      description: description,
+    );
+  }
 }
 
 /// A subscription source feeding nodes into the pool.
@@ -115,6 +156,9 @@ class SubscriptionSource {
     required this.healthy,
     required this.formatLabel,
     this.containsStrategy = false,
+    this.enabled = true,
+    this.expiresLabel = '',
+    this.autoUpdateLabel = '每 6 小时',
   });
 
   final String id;
@@ -133,6 +177,45 @@ class SubscriptionSource {
   /// beyond nodes. When true, import/update asks the user whether to
   /// bring the strategy along or keep the local one.
   final bool containsStrategy;
+
+  /// Disabled sources keep their nodes out of the pool.
+  final bool enabled;
+
+  /// Subscription expiry as reported by the provider header,
+  /// e.g. `2027-01-15 到期`; empty when unknown.
+  final String expiresLabel;
+
+  /// Auto-update cadence label shown in the source menu.
+  final String autoUpdateLabel;
+
+  SubscriptionSource copyWith({
+    String? name,
+    String? host,
+    int? nodeCount,
+    double? usedGb,
+    double? totalGb,
+    String? updatedLabel,
+    bool? healthy,
+    bool? enabled,
+    String? expiresLabel,
+    String? autoUpdateLabel,
+  }) {
+    return SubscriptionSource(
+      id: id,
+      name: name ?? this.name,
+      host: host ?? this.host,
+      nodeCount: nodeCount ?? this.nodeCount,
+      usedGb: usedGb ?? this.usedGb,
+      totalGb: totalGb ?? this.totalGb,
+      updatedLabel: updatedLabel ?? this.updatedLabel,
+      healthy: healthy ?? this.healthy,
+      formatLabel: formatLabel,
+      containsStrategy: containsStrategy,
+      enabled: enabled ?? this.enabled,
+      expiresLabel: expiresLabel ?? this.expiresLabel,
+      autoUpdateLabel: autoUpdateLabel ?? this.autoUpdateLabel,
+    );
+  }
 
   double get usageFraction =>
       totalGb <= 0 ? 0 : (usedGb / totalGb).clamp(0.0, 1.0).toDouble();
@@ -586,6 +669,7 @@ class MockData {
       healthy: true,
       formatLabel: 'Clash YAML',
       containsStrategy: true,
+      expiresLabel: '2027-02-01 到期',
     ),
     SubscriptionSource(
       id: 'sub-backup',
@@ -598,6 +682,8 @@ class MockData {
       healthy: true,
       formatLabel: 'sing-box JSON',
       containsStrategy: true,
+      expiresLabel: '2027-05-20 到期',
+      autoUpdateLabel: '每天',
     ),
     SubscriptionSource(
       id: 'sub-manual',

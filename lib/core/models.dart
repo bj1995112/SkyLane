@@ -514,6 +514,8 @@ class ExitPool {
     List<String>? nodeIds,
     List<String>? regionFilter,
     this.includeAll = false,
+    this.selectorType = SelectorType.auto,
+    this.selectedNodeId,
   })  : nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[];
 
@@ -527,12 +529,41 @@ class ExitPool {
   /// Pool contains every known node (the usual "Proxy" pool).
   final bool includeAll;
 
+  /// How this pool picks its node. Lives on the pool (not only on
+  /// policies) so the final pool of presets like 全局代理 — which no
+  /// policy binds — still has an editable selector.
+  final SelectorType selectorType;
+  final String? selectedNodeId;
+
+  ExitPool copyWith({
+    String? name,
+    List<String>? nodeIds,
+    List<String>? regionFilter,
+    bool? includeAll,
+    SelectorType? selectorType,
+    String? selectedNodeId,
+    bool clearSelectedNodeId = false,
+  }) {
+    return ExitPool(
+      id: id,
+      name: name ?? this.name,
+      nodeIds: nodeIds ?? List<String>.of(this.nodeIds),
+      regionFilter: regionFilter ?? List<String>.of(this.regionFilter),
+      includeAll: includeAll ?? this.includeAll,
+      selectorType: selectorType ?? this.selectorType,
+      selectedNodeId:
+          clearSelectedNodeId ? null : (selectedNodeId ?? this.selectedNodeId),
+    );
+  }
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
         'name': name,
         'nodeIds': nodeIds,
         'regionFilter': regionFilter,
         'includeAll': includeAll,
+        'selectorType': selectorType.name,
+        if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
       };
 
   factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
@@ -541,6 +572,8 @@ class ExitPool {
         nodeIds: _strList(json['nodeIds']),
         regionFilter: _strList(json['regionFilter']),
         includeAll: _bool(json['includeAll']),
+        selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
+        selectedNodeId: _strOrNull(json['selectedNodeId']),
       );
 }
 
@@ -599,6 +632,29 @@ class FlowPolicy {
 
   final bool enabled;
 
+  FlowPolicy copyWith({
+    String? name,
+    FlowClass? flowClass,
+    FlowAction? action,
+    String? poolId,
+    SelectorType? selectorType,
+    String? selectedNodeId,
+    bool clearSelectedNodeId = false,
+    bool? enabled,
+  }) {
+    return FlowPolicy(
+      id: id,
+      name: name ?? this.name,
+      flowClass: flowClass ?? this.flowClass,
+      action: action ?? this.action,
+      poolId: poolId ?? this.poolId,
+      selectorType: selectorType ?? this.selectorType,
+      selectedNodeId:
+          clearSelectedNodeId ? null : (selectedNodeId ?? this.selectedNodeId),
+      enabled: enabled ?? this.enabled,
+    );
+  }
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
         'name': name,
@@ -640,6 +696,7 @@ class RuleSetRef {
     this.downloadDetour,
     this.version,
     this.updatedAt,
+    this.enabled = true,
   });
 
   /// Tag referenced from [FlowClass.ruleSetTags].
@@ -668,6 +725,10 @@ class RuleSetRef {
   /// When the local copy was last refreshed.
   final DateTime? updatedAt;
 
+  /// Disabled sets are omitted from the compiled config (and from
+  /// route rules referencing them).
+  final bool enabled;
+
   bool get isRemote => url != null && url!.isNotEmpty;
 
   RuleSetRef copyWith({
@@ -675,6 +736,7 @@ class RuleSetRef {
     String? path,
     String? version,
     DateTime? updatedAt,
+    bool? enabled,
   }) {
     return RuleSetRef(
       tag: tag,
@@ -685,11 +747,13 @@ class RuleSetRef {
       downloadDetour: downloadDetour,
       version: version ?? this.version,
       updatedAt: updatedAt ?? this.updatedAt,
+      enabled: enabled ?? this.enabled,
     );
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'tag': tag,
+        'enabled': enabled,
         if (url != null) 'url': url,
         if (path != null) 'path': path,
         'format': format,
@@ -708,6 +772,7 @@ class RuleSetRef {
         downloadDetour: _strOrNull(json['downloadDetour']),
         version: _strOrNull(json['version']),
         updatedAt: DateTime.tryParse(_str(json['updatedAt'])),
+        enabled: json['enabled'] != false,
       );
 }
 
@@ -823,6 +888,42 @@ class RoutingProfile {
     }
     return null;
   }
+
+  RoutingProfile copyWith({
+    String? name,
+    String? description,
+    List<FlowPolicy>? policies,
+    List<ExitPool>? pools,
+    List<RuleSetRef>? ruleSets,
+    DnsSettings? dns,
+    String? finalPoolId,
+    bool? finalDirect,
+    bool? tunEnabled,
+    int? mixedPort,
+    bool? clashApiEnabled,
+    int? clashApiPort,
+    String? logLevel,
+  }) {
+    return RoutingProfile(
+      id: id,
+      name: name ?? this.name,
+      description: description ?? this.description,
+      policies: policies ?? List<FlowPolicy>.of(this.policies),
+      pools: pools ?? List<ExitPool>.of(this.pools),
+      ruleSets: ruleSets ?? List<RuleSetRef>.of(this.ruleSets),
+      dns: dns ?? this.dns,
+      finalPoolId: finalPoolId ?? this.finalPoolId,
+      finalDirect: finalDirect ?? this.finalDirect,
+      tunEnabled: tunEnabled ?? this.tunEnabled,
+      mixedPort: mixedPort ?? this.mixedPort,
+      clashApiEnabled: clashApiEnabled ?? this.clashApiEnabled,
+      clashApiPort: clashApiPort ?? this.clashApiPort,
+      logLevel: logLevel ?? this.logLevel,
+    );
+  }
+
+  /// Deep copy via JSON round-trip (safe to mutate lists afterwards).
+  RoutingProfile clone() => RoutingProfile.fromJson(toJson());
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,

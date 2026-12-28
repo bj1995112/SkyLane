@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/engine_controller.dart';
 import '../widgets/common_widgets.dart';
 import 'network_page.dart';
 import 'settings_page.dart';
@@ -14,6 +15,7 @@ import '../widgets/status_dot.dart';
 class ToolsPage extends StatefulWidget {
   const ToolsPage({
     super.key,
+    required this.engine,
     required this.themeMode,
     required this.onThemeModeChanged,
     required this.groupSelections,
@@ -22,6 +24,7 @@ class ToolsPage extends StatefulWidget {
     required this.onAskImportScopeChanged,
   });
 
+  final EngineController engine;
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
   final Map<String, String> groupSelections;
@@ -171,6 +174,7 @@ class _ToolsPageState extends State<ToolsPage> {
               context,
               '设置',
               SettingsPage(
+                engine: widget.engine,
                 themeMode: widget.themeMode,
                 onThemeModeChanged: widget.onThemeModeChanged,
                 askImportScope: widget.askImportScope,

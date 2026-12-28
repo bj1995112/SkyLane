@@ -412,6 +412,11 @@ class SegmentedCapsule extends StatelessWidget {
                     ).copyWith(
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
+                      // Segment counts stay tabular so they do not
+                      // shift width when the numbers change.
+                      fontFeatures: const <FontFeature>[
+                        FontFeature.tabularFigures(),
+                      ],
                     ),
                   ),
                 ),

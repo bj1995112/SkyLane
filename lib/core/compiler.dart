@@ -143,12 +143,19 @@ class _Compiler {
           ? <String>[kDirectTag]
           : members.map((n) => _nodeTags[n.id]!).toList();
       final policy = strategyByPool[pool.id];
-      final selector = policy?.selectorType ?? SelectorType.auto;
+      // Pool-level selector wins (final pools may have no policy);
+      // fall back to the first bound policy for older profiles.
+      final bool poolHasSelector =
+          pool.selectorType != SelectorType.auto ||
+              pool.selectedNodeId != null;
+      final selector = poolHasSelector
+          ? pool.selectorType
+          : (policy?.selectorType ?? SelectorType.auto);
       final tag = _poolTags[pool.id]!;
 
       switch (selector) {
         case SelectorType.manual:
-          final selected = policy?.selectedNodeId;
+          final selected = pool.selectedNodeId ?? policy?.selectedNodeId;
           final defaultTag = (selected != null &&
                   memberTags.contains(_nodeTags[selected]))
               ? _nodeTags[selected]!
@@ -430,7 +437,8 @@ class _Compiler {
         },
     ];
 
-    final declaredTags = profile.ruleSets.map((r) => r.tag).toSet();
+    final declaredTags =
+        profile.ruleSets.where((r) => r.enabled).map((r) => r.tag).toSet();
     final rules = <Map<String, dynamic>>[];
 
     // Ads: refuse at DNS level too (cheap, stops trackers early).
@@ -530,12 +538,35 @@ class _Compiler {
 
     for (final policy in profile.policies) {
       if (!policy.enabled) continue;
-      rules.add(_policyRule(policy));
+      final Map<String, dynamic> rule = _policyRule(policy);
+      // A class whose only matchers were disabled rule-sets would
+      // compile to a match-all rule; drop it instead. A genuinely
+      // matcher-less class is the intended catch-all and stays.
+      final FlowClass c = policy.flowClass;
+      final bool hadMatchers = c.domains.isNotEmpty ||
+          c.domainSuffixes.isNotEmpty ||
+          c.domainKeywords.isNotEmpty ||
+          c.domainRegexes.isNotEmpty ||
+          c.ipCidrs.isNotEmpty ||
+          c.ports.isNotEmpty ||
+          c.portRanges.isNotEmpty ||
+          c.processNames.isNotEmpty ||
+          c.processPaths.isNotEmpty ||
+          c.packageNames.isNotEmpty ||
+          c.protocols.isNotEmpty ||
+          c.networks.isNotEmpty ||
+          c.ruleSetTags.isNotEmpty;
+      final bool hasMatchers = rule.keys.any(
+        (String k) => k != 'action' && k != 'outbound' && k != 'method',
+      );
+      if (hadMatchers && !hasMatchers) continue;
+      rules.add(rule);
     }
 
     return <String, dynamic>{
       'rules': rules,
-      'rule_set': profile.ruleSets.map(_ruleSet).toList(),
+      'rule_set':
+          profile.ruleSets.where((r) => r.enabled).map(_ruleSet).toList(),
       'final': _finalTag,
       'auto_detect_interface': true,
       // Resolve outbound server domains with the direct DNS server.
@@ -562,7 +593,13 @@ class _Compiler {
     addList('package_name', c.packageNames);
     addList('protocol', c.protocols);
     addList('network', c.networks);
-    addList('rule_set', c.ruleSetTags);
+    addList(
+      'rule_set',
+      c.ruleSetTags
+          .where((tag) => profile.ruleSets
+              .any((r) => r.tag == tag && r.enabled))
+          .toList(),
+    );
     if (c.invert) rule['invert'] = true;
 
     switch (policy.action.type) {
@@ -592,6 +629,17 @@ class _Compiler {
   }
 
   Map<String, dynamic> _ruleSet(RuleSetRef ref) {
+    // A locally cached copy (filled by the ruleset updater) wins over
+    // the remote reference: the core then starts offline and never
+    // blocks on a download. The URL stays on the model for updates.
+    if (ref.path != null && ref.path!.isNotEmpty) {
+      return <String, dynamic>{
+        'type': 'local',
+        'tag': ref.tag,
+        'format': ref.format,
+        'path': ref.path,
+      };
+    }
     if (ref.isRemote) {
       return <String, dynamic>{
         'type': 'remote',
