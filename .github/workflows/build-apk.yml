@@ -10,6 +10,17 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      sing_box_version:
+        description: Trial version empty uses locked
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      sing_box_version:
+        description: Trial version empty uses locked
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -24,7 +35,7 @@ env:
   GRADLE_WRAPPER_VERSION: "8.14"
   # sing-box 内核锁定版本（libbox 自构建，见 docs/kernel-integration.md）。
   # 升级内核只改这一处；缓存 key 含此值，自动失效重建。
-  SING_BOX_VERSION: "v1.15.0-beta.6"
+  SING_BOX_VERSION: ${{ inputs.sing_box_version || 'v1.15.0-beta.6' }}
   # 上游 ffi 配置所指 NDK 版本，显式锁定防 runner 预置值漂移。
   ANDROID_NDK_VERSION: "28.0.13004108"
 
@@ -242,7 +253,7 @@ jobs:
           fi
 
       - name: Build release APK (arm64)
-        run: flutter build apk --release --target-platform android-arm64
+        run: flutter build apk --release --target-platform android-arm64 --split-debug-info=build/debug-info
 
       - name: Show APK info
         shell: bash
