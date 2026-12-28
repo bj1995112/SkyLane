@@ -47,6 +47,9 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+        // 界面只有简体中文（英文为依赖库兜底文案）：裁掉 CameraX/
+        // ML Kit 等依赖库的其它语言资源，配合 shrinkResources 瘦身。
+        resourceConfigurations += listOf("zh", "en")
     }
 
     sourceSets {
@@ -71,6 +74,15 @@ android {
 
     buildTypes {
         release {
+            // R8 代码收缩/混淆 + 资源收缩：主要压 CameraX/ML Kit/
+            // Kotlin 的 dex 与依赖库资源。libbox 与 Flutter 的 JNI
+            // 反射入口在 proguard-rules.pro 中显式 keep，勿删。
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             signingConfig = if (hasReleaseSigning) {
                 signingConfigs.getByName("release")
             } else {
@@ -81,8 +93,11 @@ android {
 
     packaging {
         jniLibs {
-            // libbox.so 体积大，避免压缩拖慢安装/启动。
-            useLegacyPackaging = false
+            // 瘦身：.so 在 APK 内压缩存储（extractNativeLibs=true，
+            // 安装时解压）。libbox/Flutter 的 .so 未压缩时占 APK
+            // 大头，压缩后下载体积显著减小；代价是安装稍慢、安装后
+            // 磁盘多一份解压副本，运行性能无影响。
+            useLegacyPackaging = true
         }
     }
 }

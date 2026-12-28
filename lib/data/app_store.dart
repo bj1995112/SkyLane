@@ -181,6 +181,7 @@ class AppSettings {
     this.autoCheckUpdate = true,
     this.rulesetAutoUpdate = true,
     this.rulesetAutoUpdateIntervalHours = 168,
+    this.rulesetDownloadViaProxy = true,
     this.lastUpdateCheckAt = '',
     this.lastUpdateCheckResult = '',
     this.language = 'zh-Hans',
@@ -281,6 +282,12 @@ class AppSettings {
   /// refreshes mostly burn traffic for identical bytes.
   int rulesetAutoUpdateIntervalHours;
 
+  /// While connected, download rule-sets through the local mixed
+  /// inbound (proxy exit) instead of direct; a failed proxy route
+  /// falls back to the direct mirror race automatically. Off:
+  /// always direct (mirror racing still applies).
+  bool rulesetDownloadViaProxy;
+
   /// ISO time / human result of the last manual update check.
   String lastUpdateCheckAt;
   String lastUpdateCheckResult;
@@ -348,6 +355,7 @@ class AppSettings {
         'autoCheckUpdate': autoCheckUpdate,
         'rulesetAutoUpdate': rulesetAutoUpdate,
         'rulesetAutoUpdateIntervalHours': rulesetAutoUpdateIntervalHours,
+        'rulesetDownloadViaProxy': rulesetDownloadViaProxy,
         'lastUpdateCheckAt': lastUpdateCheckAt,
         'lastUpdateCheckResult': lastUpdateCheckResult,
         'language': language,
@@ -396,6 +404,7 @@ class AppSettings {
         rulesetAutoUpdate: json['rulesetAutoUpdate'] != false,
         rulesetAutoUpdateIntervalHours:
             (json['rulesetAutoUpdateIntervalHours'] as num?)?.toInt() ?? 168,
+        rulesetDownloadViaProxy: json['rulesetDownloadViaProxy'] != false,
         lastUpdateCheckAt: json['lastUpdateCheckAt']?.toString() ?? '',
         lastUpdateCheckResult: json['lastUpdateCheckResult']?.toString() ?? '',
         language: json['language']?.toString() ?? 'zh-Hans',

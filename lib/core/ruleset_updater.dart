@@ -175,24 +175,316 @@ class RulesetUpdateResult {
   final String? error;
 }
 
-/// Real network updater on dart:io [HttpClient], with mirror
-/// fallback (primary raw URL, then verified CDN mirrors).
+/// One failed download attempt, classified for retry decisions and
+/// turned into a human sentence at the end.
+class _AttemptFailure implements Exception {
+  const _AttemptFailure(this.message, {required this.retryable});
+
+  final String message;
+
+  /// False only for definitive answers (404/401/403 from every
+  /// source): retrying those just burns time.
+  final bool retryable;
+
+  @override
+  String toString() => message;
+}
+
+/// Hedged race over [uris]: starts the first candidate immediately
+/// and each next one [hedgeDelay] later (or at once when a started
+/// candidate fails), so a blocked primary costs one hedge delay
+/// instead of a full timeout, while a fast primary never spawns
+/// mirror traffic at all. First success wins; losing clients are
+/// force-closed. Throws the list of failures when all fail.
+Future<T> _hedgedRace<T>(
+  List<Uri> uris,
+  Future<T> Function(Uri uri, void Function(HttpClient) register) attempt, {
+  required Duration hedgeDelay,
+}) {
+  final completer = Completer<T>();
+  final clients = <HttpClient>{};
+  final failures = <_AttemptFailure>[];
+  var started = 0;
+  var pending = 0;
+  var settled = false;
+  Timer? hedgeTimer;
+
+  void closeLosers() {
+    hedgeTimer?.cancel();
+    for (final client in clients) {
+      client.close(force: true);
+    }
+    clients.clear();
+  }
+
+  void startNext() {
+    if (settled || started >= uris.length) return;
+    final uri = uris[started++];
+    pending++;
+    hedgeTimer?.cancel();
+    if (started < uris.length) {
+      hedgeTimer = Timer(hedgeDelay, startNext);
+    }
+    attempt(uri, clients.add).then((value) {
+      pending--;
+      if (settled) return;
+      settled = true;
+      closeLosers();
+      completer.complete(value);
+    }).catchError((Object e) {
+      pending--;
+      if (settled) return;
+      failures.add(e is _AttemptFailure
+          ? e
+          : _AttemptFailure(e.toString(), retryable: true));
+      if (started < uris.length) {
+        // A started candidate died: bring the next mirror in now
+        // instead of waiting out the hedge delay.
+        startNext();
+      } else if (pending == 0) {
+        settled = true;
+        closeLosers();
+        completer.completeError(failures);
+      }
+    });
+  }
+
+  if (uris.isEmpty) {
+    return Future<T>.error(
+        const <_AttemptFailure>[_AttemptFailure('无可用下载源', retryable: false)]);
+  }
+  startNext();
+  return completer.future;
+}
+
+/// Downloads [url] racing its mirror candidates, with retry rounds
+/// and exponential backoff. Shared by [HttpRulesetUpdater] and the
+/// custom rule-set add/refresh flow so every rule-set download gets
+/// the same no-proxy behaviour.
+///
+/// [proxyPort] > 0 routes through the local mixed inbound first
+/// (the "连接时走代理下载" path); if that route fails entirely it
+/// falls back to a direct race, and vice versa is never needed
+/// because direct is the default route. [validate] may reject the
+/// bytes (throwing [FormatException]) to make the race continue to
+/// the next mirror instead of accepting a stale/error page.
+Future<({List<int> bytes, String host, bool viaProxy})> downloadBytesRacing(
+  String url, {
+  int proxyPort = 0,
+  Duration timeout = const Duration(seconds: 30),
+  Duration hedgeDelay = const Duration(milliseconds: 700),
+  int maxRounds = 2,
+  int maxBytes = 64 * 1024 * 1024,
+  String userAgent = 'SkyLane/0.1 (sing-box client)',
+  List<String> Function(String url)? candidatesFor,
+  void Function(List<int> bytes)? validate,
+  void Function(int receivedBytes, int? totalBytes)? onProgress,
+  Future<void> Function(Duration)? sleeper,
+  HttpClient Function()? clientFactory,
+}) async {
+  final candidates =
+      (candidatesFor ?? mirrorCandidatesFor)(url).map(Uri.parse).toList();
+  final routes = <bool>[if (proxyPort > 0) true, false];
+  final sleep = sleeper ?? ((d) => Future<void>.delayed(d));
+  List<_AttemptFailure> failures = const <_AttemptFailure>[];
+  var roundsTried = 0;
+
+  for (final viaProxy in routes) {
+    // The proxy route gets one round: if the mixed inbound is dead
+    // we want the direct fallback quickly, not after backoff.
+    final rounds = viaProxy ? 1 : maxRounds;
+    for (var round = 1; round <= rounds; round++) {
+      roundsTried++;
+      try {
+        final result = await _hedgedRace<({List<int> bytes, String host})>(
+          candidates,
+          (uri, register) => _downloadOnce(
+            uri,
+            register: register,
+            viaProxy: viaProxy,
+            proxyPort: proxyPort,
+            timeout: timeout,
+            maxBytes: maxBytes,
+            userAgent: userAgent,
+            validate: validate,
+            onProgress: onProgress,
+            clientFactory: clientFactory,
+          ),
+          hedgeDelay: hedgeDelay,
+        );
+        return (bytes: result.bytes, host: result.host, viaProxy: viaProxy);
+      } on List<_AttemptFailure> catch (e) {
+        failures = e;
+      }
+      final retryable = failures.any((f) => f.retryable);
+      if (!retryable || round == rounds) break;
+      // Exponential backoff with a per-URL deterministic jitter so
+      // a batch of sets does not retry in lockstep.
+      final baseMs = 800 * (1 << (round - 1));
+      final jitterMs = url.hashCode.abs() % 400;
+      await sleep(Duration(milliseconds: baseMs + jitterMs));
+    }
+  }
+
+  throw StateError(_summarizeFailures(
+    failures,
+    candidateCount: candidates.length,
+    roundsTried: roundsTried,
+    triedProxy: proxyPort > 0,
+  ));
+}
+
+Future<({List<int> bytes, String host})> _downloadOnce(
+  Uri uri, {
+  required void Function(HttpClient) register,
+  required bool viaProxy,
+  required int proxyPort,
+  required Duration timeout,
+  required int maxBytes,
+  required String userAgent,
+  void Function(List<int> bytes)? validate,
+  void Function(int receivedBytes, int? totalBytes)? onProgress,
+  HttpClient Function()? clientFactory,
+}) async {
+  final client = (clientFactory ?? HttpClient.new)();
+  register(client);
+  if (viaProxy) {
+    client.findProxy = (Uri _) => 'PROXY 127.0.0.1:$proxyPort';
+  }
+  try {
+    final request = await client.openUrl('GET', uri).timeout(timeout);
+    request.headers.set(HttpHeaders.userAgentHeader, userAgent);
+    request.followRedirects = true;
+    request.maxRedirects = 5;
+    final response = await request.close().timeout(timeout);
+    if (response.statusCode != HttpStatus.ok) {
+      await response.drain<void>().timeout(timeout);
+      throw _AttemptFailure(
+        _humanHttpError(response.statusCode),
+        retryable: response.statusCode == HttpStatus.tooManyRequests ||
+            response.statusCode >= 500,
+      );
+    }
+    final total = response.contentLength > 0 ? response.contentLength : null;
+    final bytes = <int>[];
+    await for (final chunk in response.timeout(timeout)) {
+      bytes.addAll(chunk);
+      if (bytes.length > maxBytes) {
+        throw _AttemptFailure(
+          '规则集文件过大（超过 ${maxBytes ~/ (1024 * 1024)} MB），已中止下载',
+          retryable: false,
+        );
+      }
+      onProgress?.call(bytes.length, total);
+    }
+    if (bytes.isEmpty) {
+      throw _AttemptFailure('${uri.host} 返回了空文件', retryable: true);
+    }
+    try {
+      validate?.call(bytes);
+    } on FormatException catch (e) {
+      throw _AttemptFailure('下载到的内容不是规则集：${e.message}', retryable: true);
+    }
+    return (bytes: bytes, host: uri.host);
+  } on _AttemptFailure {
+    rethrow;
+  } catch (e) {
+    throw _AttemptFailure(_humanTransportError(e, uri), retryable: true);
+  } finally {
+    client.close(force: true);
+  }
+}
+
+/// Plain-Chinese reason for an HTTP failure status.
+String _humanHttpError(int statusCode) {
+  switch (statusCode) {
+    case HttpStatus.notFound:
+    case HttpStatus.gone:
+      return '地址不存在（HTTP $statusCode），请检查链接是否正确，'
+          '或文件已被删除 / 改名';
+    case HttpStatus.unauthorized:
+    case HttpStatus.forbidden:
+      return '服务器拒绝访问（HTTP $statusCode），链接可能需要登录'
+          '或已过期';
+    case HttpStatus.tooManyRequests:
+      return '请求太频繁被限流（HTTP 429），稍后再试';
+    default:
+      if (statusCode >= 500) {
+        return '服务器暂时不可用（HTTP $statusCode），稍后重试';
+      }
+      return '下载失败（HTTP $statusCode）';
+  }
+}
+
+/// Plain-Chinese reason for a transport-level failure.
+String _humanTransportError(Object error, Uri uri) {
+  if (error is TimeoutException) {
+    return '连接 ${uri.host} 超时，网络可能不通或需要代理';
+  }
+  if (error is SocketException) {
+    return '无法连接 ${uri.host}，请检查网络';
+  }
+  if (error is StateError) return error.message.toString();
+  if (error is HttpException) return '与 ${uri.host} 的连接中断，请重试';
+  return '下载失败：$error';
+}
+
+/// One human sentence for a fully-failed download: the most useful
+/// root cause, how hard we tried, and what to do next.
+String _summarizeFailures(
+  List<_AttemptFailure> failures, {
+  required int candidateCount,
+  required int roundsTried,
+  required bool triedProxy,
+}) {
+  if (failures.isEmpty) return '下载失败：无可用下载源';
+  // Prefer a definitive answer (404 etc.) over transport noise;
+  // otherwise the last failure is the freshest signal.
+  final definitive = failures.where((f) => !f.retryable).map((f) => f.message);
+  final cause =
+      definitive.isNotEmpty ? definitive.first : failures.last.message;
+  final tried = <String>[
+    if (candidateCount > 1) '已尝试 $candidateCount 个下载源',
+    if (roundsTried > 1) '重试 $roundsTried 轮',
+    if (triedProxy) '代理与直连都试过',
+  ].join('，');
+  final hint = definitive.isNotEmpty ? '' : '。可先连接代理再更新，或稍后重试';
+  return '$cause${tried.isEmpty ? '' : '（$tried）'}$hint';
+}
+
+/// Real network updater on dart:io [HttpClient]: hedged mirror
+/// racing + retry/backoff (see [downloadBytesRacing]), so rule-set
+/// downloads work without a proxy on networks where the primary
+/// raw host is blocked.
 class HttpRulesetUpdater extends LocalRulesetUpdater {
   HttpRulesetUpdater({
     required super.directoryPath,
     this.userAgent = 'SkyLane/0.1 (sing-box client)',
     this.timeout = const Duration(seconds: 30),
     this.maxBytes = 64 * 1024 * 1024,
+    this.proxyPort = 0,
+    this.hedgeDelay = const Duration(milliseconds: 700),
+    this.maxRounds = 2,
     HttpClient Function()? clientFactory,
     List<String> Function(String url)? candidatesFor,
+    Future<void> Function(Duration)? sleeper,
   })  : _clientFactory = clientFactory ?? HttpClient.new,
-        _candidatesFor = candidatesFor ?? mirrorCandidatesFor;
+        _candidatesFor = candidatesFor ?? mirrorCandidatesFor,
+        _sleeper = sleeper;
 
   final String userAgent;
   final Duration timeout;
   final int maxBytes;
+
+  /// Local mixed inbound port to download through when > 0 (only
+  /// passed while connected and the setting is on); a failed proxy
+  /// route falls back to direct automatically.
+  final int proxyPort;
+  final Duration hedgeDelay;
+  final int maxRounds;
   final HttpClient Function() _clientFactory;
   final List<String> Function(String url) _candidatesFor;
+  final Future<void> Function(Duration)? _sleeper;
 
   Uri _uriFor(RuleSetRef ref) {
     final url = ref.url;
@@ -204,18 +496,6 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
 
   List<Uri> _candidateUris(RuleSetRef ref) =>
       _candidatesFor(_uriFor(ref).toString()).map(Uri.parse).toList();
-
-  Future<HttpClientResponse> _send(
-    HttpClient client,
-    String method,
-    Uri uri,
-  ) async {
-    final request = await client.openUrl(method, uri).timeout(timeout);
-    request.headers.set(HttpHeaders.userAgentHeader, userAgent);
-    request.followRedirects = true;
-    request.maxRedirects = 5;
-    return request.close().timeout(timeout);
-  }
 
   String? _stampOf(HttpClientResponse response) {
     final etag = response.headers.value(HttpHeaders.etagHeader);
@@ -236,17 +516,44 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
     }
     final local = File(ref.path ?? localPathFor(ref));
     final hasLocal = await local.exists();
-    Object? lastError;
-    for (final uri in _candidateUris(ref)) {
-      final client = _clientFactory();
+    // HEAD race over the same mirrors: one blocked host must not
+    // serialise 30s timeouts before the update even starts.
+    for (final viaProxy in <bool>[if (proxyPort > 0) true, false]) {
       try {
-        final response = await _send(client, 'HEAD', uri);
-        await response.drain<void>().timeout(timeout);
-        if (response.statusCode != HttpStatus.ok) {
-          lastError = 'HTTP ${response.statusCode} (${uri.host})';
-          continue;
-        }
-        final stamp = _stampOf(response);
+        final stamp = await _hedgedRace<String?>(
+          _candidateUris(ref),
+          (uri, register) async {
+            final client = _clientFactory();
+            register(client);
+            if (viaProxy) {
+              client.findProxy = (Uri _) => 'PROXY 127.0.0.1:$proxyPort';
+            }
+            try {
+              final request =
+                  await client.openUrl('HEAD', uri).timeout(timeout);
+              request.headers.set(HttpHeaders.userAgentHeader, userAgent);
+              request.followRedirects = true;
+              request.maxRedirects = 5;
+              final response = await request.close().timeout(timeout);
+              await response.drain<void>().timeout(timeout);
+              if (response.statusCode != HttpStatus.ok) {
+                throw _AttemptFailure(
+                  'HTTP ${response.statusCode} (${uri.host})',
+                  retryable: response.statusCode >= 500,
+                );
+              }
+              return _stampOf(response);
+            } on _AttemptFailure {
+              rethrow;
+            } catch (e) {
+              throw _AttemptFailure(_humanTransportError(e, uri),
+                  retryable: true);
+            } finally {
+              client.close(force: true);
+            }
+          },
+          hedgeDelay: hedgeDelay,
+        );
         final hasUpdate = !hasLocal || (stamp != null && stamp != ref.version);
         return RulesetUpdateCheck(
           ref: ref,
@@ -254,17 +561,16 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
           remoteVersion: stamp,
           message: hasUpdate ? '有新版本' : '已是最新',
         );
-      } catch (e) {
-        lastError = e;
-      } finally {
-        client.close(force: true);
+      } on List<_AttemptFailure> {
+        // Try the next route (proxy -> direct), then local fallback.
+        continue;
       }
     }
     final fallback = await super.check(ref);
     return RulesetUpdateCheck(
       ref: ref,
       hasUpdate: fallback.hasUpdate,
-      message: '网络检查失败（$lastError），按本地缓存判断',
+      message: '网络检查失败，按本地缓存判断',
     );
   }
 
@@ -272,93 +578,50 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
   Future<List<int>> download(RuleSetRef ref) async =>
       (await downloadWithSource(ref)).bytes;
 
-  /// Plain-Chinese reason for an HTTP failure status.
-  static String _humanHttpError(int statusCode) {
-    switch (statusCode) {
-      case HttpStatus.notFound:
-      case HttpStatus.gone:
-        return '地址不存在（HTTP $statusCode），请检查链接是否正确，'
-            '或文件已被删除 / 改名';
-      case HttpStatus.unauthorized:
-      case HttpStatus.forbidden:
-        return '服务器拒绝访问（HTTP $statusCode），链接可能需要登录'
-            '或已过期';
-      case HttpStatus.tooManyRequests:
-        return '请求太频繁被限流（HTTP 429），稍后再试';
-      default:
-        if (statusCode >= 500) {
-          return '服务器暂时不可用（HTTP $statusCode），稍后重试';
-        }
-        return '下载失败（HTTP $statusCode）';
+  /// Download racing primary + mirrors; reports serving host and
+  /// whether the proxy route served it.
+  Future<({List<int> bytes, String source, bool viaProxy})> downloadWithSource(
+    RuleSetRef ref, {
+    void Function(int receivedBytes, int? totalBytes)? onProgress,
+  }) async {
+    try {
+      final result = await downloadBytesRacing(
+        _uriFor(ref).toString(),
+        proxyPort: proxyPort,
+        timeout: timeout,
+        hedgeDelay: hedgeDelay,
+        maxRounds: maxRounds,
+        maxBytes: maxBytes,
+        userAgent: userAgent,
+        candidatesFor: _candidatesFor,
+        validate: (bytes) => inspectRulesetBytes(bytes, urlHint: ref.url),
+        onProgress: onProgress,
+        sleeper: _sleeper,
+        clientFactory: _clientFactory,
+      );
+      return (
+        bytes: result.bytes,
+        source: result.host,
+        viaProxy: result.viaProxy,
+      );
+    } on StateError catch (e) {
+      throw StateError('规则集「${ref.displayName ?? ref.tag}」下载失败：${e.message}');
     }
-  }
-
-  /// Plain-Chinese reason for a transport-level failure.
-  static String _humanTransportError(Object error, Uri uri) {
-    if (error is TimeoutException) {
-      return '连接 ${uri.host} 超时，网络可能不通或需要代理';
-    }
-    if (error is SocketException) {
-      return '无法连接 ${uri.host}，请检查网络';
-    }
-    if (error is StateError) return error.message.toString();
-    if (error is HttpException) return '与 ${uri.host} 的连接中断，请重试';
-    return '下载失败：$error';
-  }
-
-  /// Download trying primary then mirrors; reports serving host.
-  Future<({List<int> bytes, String source})> downloadWithSource(
-    RuleSetRef ref,
-  ) async {
-    final candidates = _candidateUris(ref);
-    String? lastError;
-    for (final uri in candidates) {
-      final client = _clientFactory();
-      try {
-        final response = await _send(client, 'GET', uri);
-        if (response.statusCode != HttpStatus.ok) {
-          await response.drain<void>().timeout(timeout);
-          lastError = _humanHttpError(response.statusCode);
-          continue;
-        }
-        final bytes = <int>[];
-        await for (final chunk in response.timeout(timeout)) {
-          bytes.addAll(chunk);
-          if (bytes.length > maxBytes) {
-            throw StateError(
-              '规则集文件过大（超过 ${maxBytes ~/ (1024 * 1024)} MB），已中止下载',
-            );
-          }
-        }
-        try {
-          inspectRulesetBytes(bytes, urlHint: ref.url);
-        } on FormatException catch (e) {
-          lastError = '下载到的内容不是规则集：${e.message}';
-          continue;
-        }
-        return (bytes: bytes, source: uri.host);
-      } catch (e) {
-        lastError = _humanTransportError(e, uri);
-      } finally {
-        client.close(force: true);
-      }
-    }
-    final tried =
-        candidates.length > 1 ? '（已尝试 ${candidates.length} 个下载源）' : '';
-    throw StateError(
-      '规则集「${ref.displayName ?? ref.tag}」下载失败：$lastError$tried',
-    );
   }
 
   @override
-  Future<RuleSetRef> update(RuleSetRef ref, {bool force = false}) async {
+  Future<RuleSetRef> update(
+    RuleSetRef ref, {
+    bool force = false,
+    void Function(int receivedBytes, int? totalBytes)? onProgress,
+  }) async {
     if (!ref.isRemote) return ref;
     final result = await check(ref);
     final local = File(ref.path ?? localPathFor(ref));
     if (!force && !result.hasUpdate && await local.exists()) {
       return ref.path == null ? ref.copyWith(path: local.path) : ref;
     }
-    final downloaded = await downloadWithSource(ref);
+    final downloaded = await downloadWithSource(ref, onProgress: onProgress);
     return atomicReplace(
       ref,
       downloaded.bytes,
@@ -370,14 +633,16 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
   /// Batch update with per-set failure isolation and progress.
   ///
   /// Runs [concurrency] downloads in parallel: sequential updates
-  /// meant one blocked mirror (30s timeouts, several candidates)
-  /// multiplied by every set, which could stall first connect for
-  /// many minutes. Result order matches [refs].
+  /// meant one blocked mirror multiplied by every set, which could
+  /// stall first connect for many minutes. Result order matches
+  /// [refs]. [onDownloadProgress] reports per-set byte progress.
   Future<List<RulesetUpdateResult>> updateAll(
     List<RuleSetRef> refs, {
     bool force = false,
     int concurrency = 6,
     void Function(int done, int total, String tag)? onProgress,
+    void Function(String tag, int receivedBytes, int? totalBytes)?
+        onDownloadProgress,
   }) async {
     final results = List<RulesetUpdateResult?>.filled(refs.length, null);
     var next = 0;
@@ -392,7 +657,14 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
         } else {
           try {
             final before = ref.version;
-            final after = await update(ref, force: force);
+            final after = await update(
+              ref,
+              force: force,
+              onProgress: onDownloadProgress == null
+                  ? null
+                  : (received, total) =>
+                      onDownloadProgress(ref.tag, received, total),
+            );
             results[index] = RulesetUpdateResult(
               ref: after,
               updated: force || after.version != before || ref.path == null,

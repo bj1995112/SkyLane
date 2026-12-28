@@ -28,20 +28,21 @@ ProxyNode _node({
 }
 
 void main() {
-  group('dedupeNodes exact-duplicates only', () {
-    test('truly identical endpoints dropped, first kept', () {
-      final (List<ProxyNode> kept, int dropped) = dedupeNodes(<ProxyNode>[
+  group('keepAllImportedNodes never de-dupes', () {
+    test('truly identical endpoints all kept', () {
+      final List<ProxyNode> kept = keepAllImportedNodes(<ProxyNode>[
         _node(),
         _node(id: 'n2', name: '香港 01 副本'),
+        _node(),
       ]);
-      // Name/id differ but config is fully identical: dropped.
-      expect(kept, hasLength(1));
-      expect(kept.single.name, '香港 01');
-      expect(dropped, 1);
+      // Config fully identical: still kept, names/ids uniquified.
+      expect(kept, hasLength(3));
+      expect(kept.map((ProxyNode n) => n.id).toSet(), hasLength(3));
+      expect(kept.map((ProxyNode n) => n.name).toSet(), hasLength(3));
     });
 
     test('same server:port+uuid differing transport all kept', () {
-      final (List<ProxyNode> kept, int dropped) = dedupeNodes(<ProxyNode>[
+      final List<ProxyNode> kept = keepAllImportedNodes(<ProxyNode>[
         _node(id: 'a', options: const {'tls': true, 'sni': 'a.com'}),
         _node(
           id: 'b',
@@ -74,7 +75,6 @@ void main() {
         ),
       ]);
       expect(kept, hasLength(4));
-      expect(dropped, 0);
       // Same display name: numeric suffixes keep them tellable apart.
       expect(
         kept.map((ProxyNode n) => n.name).toList(),
@@ -83,7 +83,7 @@ void main() {
     });
 
     test('same server differing port / protocol / credential kept', () {
-      final (List<ProxyNode> kept, int dropped) = dedupeNodes(<ProxyNode>[
+      final List<ProxyNode> kept = keepAllImportedNodes(<ProxyNode>[
         _node(id: 'a'),
         _node(id: 'b', port: 8443),
         _node(id: 'c', uuid: '22222222-2222-2222-2222-222222222222'),
@@ -110,11 +110,10 @@ void main() {
         ),
       ]);
       expect(kept, hasLength(6));
-      expect(dropped, 0);
     });
 
-    test('absent-equivalent options count as identical, dropped', () {
-      final (List<ProxyNode> kept, int dropped) = dedupeNodes(<ProxyNode>[
+    test('absent-equivalent options still kept (no de-dupe)', () {
+      final List<ProxyNode> kept = keepAllImportedNodes(<ProxyNode>[
         _node(id: 'a'),
         _node(
           id: 'b',
@@ -127,35 +126,33 @@ void main() {
           },
         ),
       ]);
-      expect(kept, hasLength(1));
-      expect(dropped, 1);
+      expect(kept, hasLength(2));
+      expect(kept.map((ProxyNode n) => n.id).toSet(), hasLength(2));
     });
 
     test('colliding parser ids uniquified, nodes kept', () {
       // Clash/sing-box ids hash only name@server:port, so distinct
       // nodes can share an id; the compiler de-dupes by id.
-      final (List<ProxyNode> kept, int dropped) = dedupeNodes(<ProxyNode>[
+      final List<ProxyNode> kept = keepAllImportedNodes(<ProxyNode>[
         _node(id: 'same', options: const {'sni': 'a.com', 'tls': true}),
         _node(id: 'same', options: const {'sni': 'b.com', 'tls': true}),
       ]);
       expect(kept, hasLength(2));
-      expect(dropped, 0);
       expect(kept.map((ProxyNode n) => n.id).toSet(), hasLength(2));
     });
 
-    test('parsed links: same endpoint different ws path kept', () {
+    test('parsed links: exact repeat and different ws path all kept', () {
       const String base =
           'vless://11111111-1111-1111-1111-111111111111@hk.example.com:443'
           '?security=tls&sni=hk.example.com&type=ws';
       final ParseResult parsed = parseSubscription(
         '$base&path=%2Fa#HK-A\n$base&path=%2Fb#HK-B\n$base&path=%2Fa#HK-A2',
       );
-      final (List<ProxyNode> kept, int dropped) = dedupeNodes(parsed.nodes);
-      // HK-A2 is an exact repeat of HK-A: dropped. HK-B differs
-      // only by ws path: kept.
-      expect(kept, hasLength(2));
-      expect(dropped, 1);
-      expect(kept.map((ProxyNode n) => n.id).toSet(), hasLength(2));
+      final List<ProxyNode> kept = keepAllImportedNodes(parsed.nodes);
+      // HK-A2 is an exact repeat of HK-A and HK-B differs only by
+      // ws path: all three kept, ids uniquified.
+      expect(kept, hasLength(3));
+      expect(kept.map((ProxyNode n) => n.id).toSet(), hasLength(3));
     });
   });
 }

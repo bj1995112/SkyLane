@@ -526,7 +526,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         showSkySnackBar(
           context,
           '导入完成：${report.nodeCount} 个节点 · ${report.regionCount} 个地区'
-          '${report.duplicatesDropped > 0 ? ' · 去掉 ${report.duplicatesDropped} 个完全重复' : ''}'
+          ' · 全部保留（不去重）'
           '${report.skippedCount > 0 ? ' · 跳过 ${report.skippedCount} 个不支持/损坏条目' : ''}'
           '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy, forcedNodesOnly: forceNodesOnly)}',
         );
@@ -567,7 +567,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       showSkySnackBar(
         context,
         '导入完成：${report.nodeCount} 个节点 · ${report.regionCount} 个地区'
-        '${report.duplicatesDropped > 0 ? ' · 去掉 ${report.duplicatesDropped} 个完全重复' : ''}'
+        ' · 全部保留（不去重）'
         '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy, forcedNodesOnly: forceNodesOnly)}',
       );
       _showWarnings(report.warnings);
@@ -604,8 +604,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       showSkySnackBar(
         context,
         '「${source.name}」已更新：${report.previousNodeCount} → '
-        '${report.nodeCount} 个节点（订阅解析 ${report.parsedNodeCount} 个，'
-        '去掉 ${report.duplicatesDropped} 个完全重复'
+        '${report.nodeCount} 个节点（旧节点已清除，订阅解析 '
+        '${report.parsedNodeCount} 个，全部保留不去重'
+        '${report.staleReferencesCleaned > 0 ? '，清理失效引用 ${report.staleReferencesCleaned} 个' : ''}'
         '${report.skippedCount > 0 ? '，跳过 ${report.skippedCount} 个不支持/损坏条目' : ''}）'
         '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy)}',
       );
@@ -1871,7 +1872,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           icon: Icons.cloud_off_outlined,
           title: '还没有订阅',
           subtitle: '通过链接、扫码、本地文件或粘贴配置添加订阅，'
-              '仅去掉配置完全相同的重复节点，并按地区归组。',
+              '节点全部保留（不去重），并按地区归组；更新时清除旧节点，自建节点不受影响。',
           actionLabel: '添加订阅',
           onAction: _openAddSheet,
         ),
@@ -2513,8 +2514,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       initialPickedIds: oldPool == null
           ? (existing?.candidateIds.toSet() ?? const <String>{})
           : const <String>{},
-      initialSelector:
-          existing == null ? core.SelectorType.auto : _selectorOfMode(existing.mode),
+      initialSelector: existing == null
+          ? core.SelectorType.auto
+          : _selectorOfMode(existing.mode),
       otherPoolNames: <String>[
         for (final core.ExitPool pool in widget.engine!.profile.pools)
           if (pool.id != oldPool?.id) pool.name,
@@ -2525,9 +2527,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       final bool ok = widget.engine!.deletePool(oldPool!.id);
       showSkySnackBar(
         context,
-        ok
-            ? '「${oldPool.name}」已删除'
-            : '删除失败：仍被流策略或全局兜底引用，先到策略页改绑',
+        ok ? '「${oldPool.name}」已删除' : '删除失败：仍被流策略或全局兜底引用，先到策略页改绑',
       );
       return;
     }
@@ -3222,7 +3222,7 @@ class _AddSheet extends StatelessWidget {
     ];
     return _SheetScaffold(
       title: '添加订阅',
-      subtitle: '支持主流订阅格式，仅去掉完全相同的重复节点；'
+      subtitle: '支持主流订阅格式，节点全部保留（不去重）；'
           '带策略的订阅导入前会询问范围。',
       children: <Widget>[
         for (int row = 0; row < 3; row++) ...<Widget>[

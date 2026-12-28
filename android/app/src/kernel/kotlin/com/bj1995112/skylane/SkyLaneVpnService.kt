@@ -112,6 +112,14 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         // then lets a second start run concurrently.
         private val startGuard = AtomicBoolean(false)
         private val startGeneration = AtomicInteger(0)
+
+        // Latest config requested while a start/reload was already
+        // in flight (e.g. switching scenes twice quickly). The old
+        // behaviour dropped it, so the kernel kept the previous
+        // scene while the UI showed the new one. Applied as soon
+        // as the in-flight start returns.
+        @Volatile private var pendingConfig: String? = null
+        @Volatile private var pendingProfileName: String? = null
     }
 
     // Kernel start/stop run here, never on the main thread:
@@ -188,7 +196,10 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     /** Foreground promotion on main thread; core start on executor. */
     private fun startWithConfig(config: String) {
         if (startGuard.get()) {
-            stageLog("start ignored: start already in progress")
+            // Queue instead of dropping: the newest scene wins.
+            pendingConfig = config
+            pendingProfileName = profileName
+            stageLog("start queued: start already in progress")
             return
         }
         setState("starting")
@@ -297,6 +308,18 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         } finally {
             startGuard.set(false)
             watchdog.shutdown()
+            // Apply a scene switch queued during this start.
+            val queued = pendingConfig
+            if (queued != null && state == "running") {
+                pendingConfig = null
+                profileName = pendingProfileName
+                pendingProfileName = null
+                stageLog("applying queued config")
+                startWithConfig(queued)
+            } else {
+                pendingConfig = null
+                pendingProfileName = null
+            }
         }
     }
 

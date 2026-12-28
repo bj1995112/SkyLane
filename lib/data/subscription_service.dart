@@ -144,34 +144,21 @@ String? _decodeProfileTitle(String? header) {
   return raw;
 }
 
-/// Drops only truly identical nodes — same protocol, server,
-/// port, credentials and every transport/TLS option (canonicalised
-/// via [nodeConfigIdentityKey], so absent-equivalent spellings like
-/// `tls` absent vs `tls: false`, `transportType: tcp`, or a
-/// trailing-dot / upper-case server still count as identical).
-/// Any difference at all (ws path, SNI, REALITY key, flow, plugin,
-/// ...) keeps the node: providers routinely hang several usable
-/// nodes off one server:port+credential, and those must never be
-/// merged. The first occurrence wins.
+/// Keeps every imported node — no de-duplication at all, not even
+/// for fully identical endpoints. Providers routinely hang several
+/// usable nodes off one server:port+credential, and the user asked
+/// for the subscription exactly as delivered.
 ///
-/// Kept nodes are also made tellable apart and addressable: same
+/// Kept nodes are only made tellable apart and addressable: same
 /// display names get a numeric suffix (`香港 01`, `香港 01 2`, ...)
 /// and colliding parser ids (Clash/sing-box ids hash only
 /// name@server:port) get a uniquified id so id-keyed stores
 /// (latency, pools, compiler tags) never merge two kept nodes.
-///
-/// Returns the kept list and how many exact duplicates were dropped.
-(List<ProxyNode>, int) dedupeNodes(List<ProxyNode> nodes) {
-  final Set<String> seenIdentities = <String>{};
+List<ProxyNode> keepAllImportedNodes(List<ProxyNode> nodes) {
   final Set<String> usedNames = <String>{};
   final Set<String> usedIds = <String>{};
   final List<ProxyNode> kept = <ProxyNode>[];
-  int dropped = 0;
   for (final ProxyNode n in nodes) {
-    if (!seenIdentities.add(nodeConfigIdentityKey(n))) {
-      dropped++;
-      continue;
-    }
     String name = n.name;
     if (!usedNames.add(name)) {
       int suffix = 2;
@@ -207,14 +194,14 @@ String? _decodeProfileTitle(String? header) {
             ),
     );
   }
-  return (kept, dropped);
+  return kept;
 }
 
 /// Canonical endpoint identity (protocol + server + port +
 /// credentials + every transport/TLS option), used only to
 /// recognise "the same node" across a subscription update so its
 /// id (and with it pool membership / latency / favourite) can be
-/// carried over, and by [dedupeNodes] to drop exact repeats only.
+/// carried over across an update (import itself never de-dupes).
 String nodeConfigIdentityKey(ProxyNode n) {
   final String server = n.server.trim().toLowerCase();
   return <String>[

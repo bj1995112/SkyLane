@@ -593,11 +593,13 @@ class _DashboardPageState extends State<DashboardPage>
       onSelected: active
           ? null
           : (_) {
-              engine.selectPreset(scene.id);
+              final bool applied = engine.selectPreset(scene.id);
               showSkySnackBar(
                 context,
-                '已切换到「${scene.name}」场景'
-                '${connected ? '，配置热重载中' : '，下次连接生效'}',
+                applied
+                    ? '已切换到「${scene.name}」场景'
+                        '${connected ? '，配置热重载中' : '，下次连接生效'}'
+                    : '场景切换失败，请重试',
               );
             },
     );

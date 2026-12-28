@@ -583,14 +583,34 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
   }
 
-  void selectPreset(String presetId) {
-    if (presetId == _profile.id) return;
+  /// Applies the scene/preset [presetId] immediately. Searches
+  /// built-in presets AND user scenes （我的场景） — the dashboard
+  /// scene chips pass both kinds through here, and a user-scene id
+  /// previously matched nothing, so the tap silently did nothing
+  /// while the UI toasted success. Returns whether the profile
+  /// actually changed, so callers never claim a switch that did
+  /// not happen. Re-selecting the current scene re-applies it
+  /// (resetting in-place edits) instead of being swallowed.
+  bool selectPreset(String presetId) {
     RoutingProfile? next;
     for (final preset in presetProfiles()) {
       if (preset.id == presetId) next = preset;
     }
-    if (next == null) return;
+    if (next == null) {
+      for (final scene in userScenarios) {
+        if (scene.id == presetId) next = scene.clone();
+      }
+    }
+    if (next == null) {
+      _log('warn', '场景切换失败：未找到场景 $presetId');
+      return false;
+    }
+    if (presetId == _profile.id &&
+        jsonEncode(next.toJson()) == jsonEncode(_profile.toJson())) {
+      return false;
+    }
     _applySceneProfile(next);
+    return _profile.id == presetId;
   }
 
   /// Applies a scene/preset wiring: snapshot for rollback, pool
@@ -841,9 +861,13 @@ class EngineController extends ChangeNotifier {
     return saved;
   }
 
-  void applyUserScenario(RoutingProfile scene) {
-    if (scene.id == _profile.id) return;
+  bool applyUserScenario(RoutingProfile scene) {
+    if (scene.id == _profile.id &&
+        jsonEncode(scene.toJson()) == jsonEncode(_profile.toJson())) {
+      return false;
+    }
     _applySceneProfile(scene.clone());
+    return _profile.id == scene.id;
   }
 
   void deleteUserScenario(String scenarioId) {
@@ -1469,9 +1493,13 @@ class EngineController extends ChangeNotifier {
     // raw.githubusercontent host is often unreachable direct, and
     // waiting 30s per candidate per set is what made first connect
     // look hung. Mirrors get their chance within the budget.
+    // Not connected yet, so this is the direct mirror race: a
+    // blocked raw host only costs one hedge delay per set.
     final updater = HttpRulesetUpdater(
       directoryPath: _store.rulesetDirectory,
       timeout: const Duration(seconds: 8),
+      hedgeDelay: const Duration(milliseconds: 500),
+      maxRounds: 1,
     );
     final download = updater.updateAll(
       missing,
@@ -2054,21 +2082,47 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Hot-reload the running kernel after a profile edit. Fire and
-  /// forget; failures land in [lastError] / logs.
+  bool _reloadInFlight = false;
+  bool _reloadQueued = false;
+
+  /// Hot-reload the running kernel after a profile edit. Coalesced:
+  /// a switch made while a reload is still being handed to the
+  /// platform queues one more pass with the latest profile instead
+  /// of racing a second start the native guard would drop (the
+  /// scene then never reached the kernel). Failures land in
+  /// [lastError] / logs; success is only claimed once the platform
+  /// accepted the config.
   void _reloadIfRunning() {
     if (!connected) return;
+    if (_reloadInFlight) {
+      _reloadQueued = true;
+      return;
+    }
+    _reloadInFlight = true;
     unawaited(() async {
       try {
-        final configJson = jsonEncode(compileConfig(
-            _profileForCompile(), _nodes,
-            detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{},
-            options: compileOptions));
-        await KernelChannel.start(configJson, profileName: _profile.name);
-        _log('info', '配置已热重载');
+        do {
+          _reloadQueued = false;
+          final String sceneName = _profile.name;
+          final configJson = jsonEncode(compileConfig(
+              _profileForCompile(), _nodes,
+              detourByNodeId:
+                  _app?.state.nodeDetours ?? const <String, String>{},
+              options: compileOptions));
+          final bool accepted =
+              await KernelChannel.start(configJson, profileName: sceneName);
+          if (accepted) {
+            _log('info', '配置已热重载（$sceneName）');
+          } else {
+            _lastError = '配置热重载未被内核受理（$sceneName）';
+            _log('error', _lastError!);
+          }
+        } while (_reloadQueued && connected);
       } catch (e) {
         _lastError = '配置热重载失败：$e';
         _log('error', _lastError!);
+      } finally {
+        _reloadInFlight = false;
       }
       notifyListeners();
     }());
@@ -2653,14 +2707,26 @@ class EngineController extends ChangeNotifier {
           targets.where((r) => r.sourceId == 'custom-single').toList();
       final results = <RulesetUpdateResult>[];
       if (regular.isNotEmpty) {
-        final updater =
-            HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
+        final updater = _rulesetUpdater();
+        var lastProgressBucket = -1;
         final regularResults = await updater.updateAll(
           regular,
           force: force,
           onProgress: (done, total, tag) {
             _rulesetProgress = (done, targets.length, tag);
             _rulesetStatus = '正在更新规则集 $done/${targets.length}（$tag）';
+            notifyListeners();
+          },
+          onDownloadProgress: (tag, received, total) {
+            // Byte progress, throttled to 16 KB buckets so a fast
+            // mirror does not rebuild the page per chunk.
+            final bucket = received ~/ (16 * 1024);
+            if (bucket == lastProgressBucket) return;
+            lastProgressBucket = bucket;
+            final size = total == null
+                ? _formatByteSize(received)
+                : '${_formatByteSize(received)} / ${_formatByteSize(total)}';
+            _rulesetStatus = '正在下载规则集 $tag（$size）';
             notifyListeners();
           },
         );
@@ -2753,8 +2819,7 @@ class EngineController extends ChangeNotifier {
           return _rulesetStatus!;
         }
       } else {
-        final updater =
-            HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
+        final updater = _rulesetUpdater();
         after = (await updater.update(ref, force: true))
             .copyWith(clearLastError: true);
         _replaceRuleSetRef(after);
@@ -3213,51 +3278,24 @@ class EngineController extends ChangeNotifier {
     }
   }
 
-  /// GET with mirror fallback (raw.githubusercontent gets CDN
-  /// mirrors via [mirrorCandidatesFor]); reports the serving host.
+  /// GET racing mirror candidates with retry/backoff (shared with
+  /// the preset updater); while connected and the setting is on it
+  /// tries the local mixed inbound first, then direct. Reports the
+  /// serving host. Throws a human-readable [StateError].
   Future<({List<int> bytes, String host})> _downloadRulesetBytes(
     String url,
   ) async {
-    Object? lastError;
-    for (final String candidate in mirrorCandidatesFor(url)) {
-      final Uri? uri = Uri.tryParse(candidate);
-      if (uri == null) continue;
-      final HttpClient client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 10);
-      try {
-        final HttpClientRequest request =
-            await client.getUrl(uri).timeout(const Duration(seconds: 20));
-        request.headers
-            .set(HttpHeaders.userAgentHeader, 'SkyLane/0.1 (sing-box client)');
-        request.followRedirects = true;
-        request.maxRedirects = 5;
-        final HttpClientResponse response =
-            await request.close().timeout(const Duration(seconds: 20));
-        if (response.statusCode != HttpStatus.ok) {
-          await response.drain<void>().timeout(const Duration(seconds: 10));
-          lastError = 'HTTP ${response.statusCode}（${uri.host}）';
-          continue;
-        }
-        final bytes = <int>[];
-        await for (final List<int> chunk
-            in response.timeout(const Duration(seconds: 30))) {
-          bytes.addAll(chunk);
-          if (bytes.length > 64 * 1024 * 1024) {
-            throw StateError('规则集文件过大（超过 64 MB），已中止下载');
-          }
-        }
-        if (bytes.isEmpty) {
-          lastError = '${uri.host} 返回了空文件';
-          continue;
-        }
-        return (bytes: bytes, host: uri.host);
-      } catch (e) {
-        lastError = e;
-      } finally {
-        client.close(force: true);
-      }
+    try {
+      final result = await downloadBytesRacing(
+        url,
+        proxyPort: _rulesetProxyPort,
+        timeout: const Duration(seconds: 20),
+        validate: (bytes) => inspectRulesetBytes(bytes, urlHint: url),
+      );
+      return (bytes: result.bytes, host: result.host);
+    } on StateError catch (e) {
+      throw StateError('下载失败：${e.message}');
     }
-    throw StateError('下载失败：${_humanizeRulesetError(lastError ?? '无可用下载源')}');
   }
 
   static String _formatByteSize(int bytes) {
@@ -3388,6 +3426,23 @@ class EngineController extends ChangeNotifier {
   int get rulesetAutoUpdateIntervalHours =>
       _app?.settings.rulesetAutoUpdateIntervalHours ?? 168;
   bool get rulesetAutoUpdateEnabled => _app?.settings.rulesetAutoUpdate ?? true;
+
+  /// 连接时走代理下载规则集 (default on): while connected, rule-set
+  /// downloads go through the local mixed inbound first and fall
+  /// back to the direct mirror race if that route fails.
+  bool get rulesetDownloadViaProxy =>
+      _app?.settings.rulesetDownloadViaProxy ?? true;
+
+  int get _rulesetProxyPort =>
+      connected && rulesetDownloadViaProxy && _profile.mixedPort > 0
+          ? _profile.mixedPort
+          : 0;
+
+  HttpRulesetUpdater _rulesetUpdater({Duration? timeout}) => HttpRulesetUpdater(
+        directoryPath: _store.rulesetDirectory,
+        timeout: timeout ?? const Duration(seconds: 30),
+        proxyPort: _rulesetProxyPort,
+      );
 
   void setRulesetAutoUpdate({bool? enabled, int? intervalHours}) {
     _app?.updateSettings((s) {

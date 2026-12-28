@@ -1269,6 +1269,15 @@ class _SettingsContentState extends State<_SettingsContent> {
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.rulesetAutoUpdate = v),
             ),
+            SkySwitchRow(
+              icon: Icons.download_outlined,
+              color: SkyTileColors.teal,
+              title: '连接时走代理下载规则集',
+              subtitle: '已连接时经本地混合端口下载，失败自动回退直连镜像',
+              value: _settings.rulesetDownloadViaProxy,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.rulesetDownloadViaProxy = v),
+            ),
           ],
         ),
       ],

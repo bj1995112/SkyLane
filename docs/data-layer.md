@@ -18,14 +18,16 @@
 - `lib/data/subscription_service.dart`：拉取（UA
   `clash.meta/1.18.0 SkyLane/0.1.0`、20s 超时、状态码/TLS/网络
   错误中文提示、`subscription-userinfo` 流量与到期解析、
-  `profile-title` 名称解析）、按端点身份去重、按地区分组、
+  `profile-title` 名称解析）、节点全部保留不去重（仅同名后缀/  id 唯一化）、按地区分组、
   手动 socks/http 与 WireGuard/Tailscale 节点构建。
 - `lib/data/app_controller.dart`：状态中枢。URL 导入先
   `previewUrl` 拉取+解析，用真实 `hasRoutingInfo` 决定是否弹
   二选一；仅节点保留当前方案，节点+策略/模板走
   `applyImportMode` 映射并保存方案，warnings 弹窗展示。
-  更新按记住范围（询问开关开且带策略时再问）、替换节点、
-  失败保留旧节点并记录 lastError。删除/停用/重命名/改地址/
+  更新按记住范围（询问开关开且带策略时再问）、清除该订阅旧
+  节点并以新节点整表替换（自建/手动节点不动；仍存在的节点按
+  完整配置对账复用旧 id，失效的出口池等引用清理并在提示中
+  报数）、失败保留旧节点并记录 lastError。删除/停用/重命名/改地址/
   自动更新间隔均落盘。
 - 代理页节点/订阅/分组列表已改为真实数据渲染（分组优先激活
   方案的出口池，否则按地区归组）；健康指标（延迟/评分）在内核

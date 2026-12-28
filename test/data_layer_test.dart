@@ -105,16 +105,15 @@ void main() {
     });
   });
 
-  group('exact dedupe + region grouping', () {
-    test('exact duplicate dropped, regions grouped', () {
+  group('no de-dupe + region grouping', () {
+    test('exact duplicate kept, regions grouped', () {
       final ParseResult parsed = parseSubscription(
         '$_ssLink\n$_ssLink\n$_trojanLink',
       );
-      final (List<ProxyNode> kept, int dropped) = dedupeNodes(parsed.nodes);
-      // The exact repeat is dropped; the distinct trojan stays.
-      expect(kept, hasLength(2));
-      expect(dropped, 1);
-      expect(kept.map((ProxyNode n) => n.id).toSet(), hasLength(2));
+      final List<ProxyNode> kept = keepAllImportedNodes(parsed.nodes);
+      // The exact repeat is kept too; ids are uniquified.
+      expect(kept, hasLength(3));
+      expect(kept.map((ProxyNode n) => n.id).toSet(), hasLength(3));
       final Map<String, List<ProxyNode>> groups = groupNodesByRegion(kept);
       expect(groups.keys, containsAll(<String>['HK', 'JP']));
     });

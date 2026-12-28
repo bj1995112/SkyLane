@@ -14,7 +14,6 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  cupertino_icons: ^1.0.8
   # Used by the config/engine layer (route D) to parse Clash-style YAML.
   yaml: ^3.1.2
   # App documents directory for the local JSON state file (route A).

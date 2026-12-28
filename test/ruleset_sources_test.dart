@@ -60,7 +60,12 @@ void main() {
       final candidates = mirrorCandidatesFor(url);
       expect(candidates.first, url);
       expect(candidates[1], contains('cdn.statically.io'));
-      expect(candidates[2], contains('gh-proxy.com'));
+      expect(candidates[2], contains('fastly.jsdelivr.net'));
+      expect(candidates[2],
+          contains('SagerNet/sing-geosite@rule-set/geosite-cn.srs'));
+      expect(candidates[3], contains('gcore.jsdelivr.net'));
+      expect(candidates[4], contains('gh-proxy.com'));
+      expect(candidates[5], contains('gh-proxy.org'));
       expect(mirrorUrlFor(url), candidates[1]);
       expect(mirrorCandidatesFor('https://example.com/x.srs'),
           <String>['https://example.com/x.srs']);

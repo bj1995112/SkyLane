@@ -1,6 +1,6 @@
-// Widget test: merged strategy overview — scene card, flow chain
-// segments opening their sub-pages, and the policy card stream
-// whose switch toggles a policy in place.
+// Widget test: strategy overview v2 — gradient scene card, layer
+// icon grid opening sub-pages, grouped policy list whose switch
+// toggles a policy in place, templates/simulator entry rows.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -23,22 +23,27 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
 
-    // Scene card + one-line explanation (no how-it-works long card).
+    // Gradient scene card (no how-it-works long card, no chain).
     expect(find.text('当前场景'), findsOneWidget);
     expect(find.text('切换场景'), findsOneWidget);
     expect(find.text('工作原理'), findsNothing);
-    expect(find.textContaining('流量先按分类匹配'), findsOneWidget);
+    expect(find.text('流量链'), findsNothing);
 
-    // Flow chain segments and preserved secondary entries.
-    expect(find.text('流量链'), findsOneWidget);
-    expect(find.text('流量'), findsOneWidget);
-    expect(find.text('流分类'), findsOneWidget);
-    expect(find.text('流行为'), findsOneWidget);
-    expect(find.text('出口池'), findsOneWidget);
-    expect(find.textContaining('规则集 '), findsWidgets);
-    expect(find.text('命中分析'), findsOneWidget);
+    // Layer icon grid: all eight entries preserved.
+    for (final String label in <String>[
+      '流分类',
+      '流行为',
+      '出口池',
+      '规则集',
+      '流策略',
+      '自定义规则',
+      '路由链',
+      '命中分析',
+    ]) {
+      expect(find.text(label), findsWidgets, reason: label);
+    }
 
-    // Policy card stream with per-card switches.
+    // Grouped policy list with per-row switches.
     expect(find.text('策略顺序'), findsOneWidget);
     expect(find.byType(Switch), findsWidgets);
     final String firstId = engine.profile.policies.first.id;
@@ -53,7 +58,7 @@ void main() {
       !wasEnabled,
     );
 
-    // Chain segment opens its editor sub-page; back returns.
+    // Icon entry opens its editor sub-page; back returns.
     await tester.scrollUntilVisible(find.text('流分类'), -200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));

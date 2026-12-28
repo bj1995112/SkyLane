@@ -10,7 +10,7 @@
 /// Three-valued verdicts throughout: a rule whose fields need
 /// information the user did not supply (resolved IP for a domain,
 /// sniffed domain for a bare IP, port, package, Wi-Fi…) or whose
-/// rule-set cache is binary `.srs` / missing is [RulesetVerdict.unknown],
+/// rule-set cache is missing/corrupt is [RulesetVerdict.unknown],
 /// never silently treated as a miss. The result therefore says
 /// "确定命中" only when every earlier rule definitely missed.
 library;
@@ -140,7 +140,8 @@ class SimOutcome {
   final String finalOutbound;
 
   /// Rule-set tags that blocked a definite verdict because their
-  /// cache is binary `.srs` or missing — the UI offers the
+  /// cache is missing/corrupt or needs inputs the
+  /// simulator did not supply — the UI offers the
   /// update/convert path for these.
   final List<String> binaryRulesets;
 
@@ -480,7 +481,18 @@ Future<(RulesetVerdict, String)> _evalRule(
           domain: domain,
           ip: ip,
         );
-        if (v.verdict == RulesetVerdict.unknown) binaryRulesets.add(tag);
+        // Only cache problems belong on the "go update/convert"
+        // list; an honest unknown (e.g. geoip set vs a bare
+        // domain, decided by the resolved IP in the kernel) is
+        // not a broken cache and must not be reported as one.
+        if (v.verdict == RulesetVerdict.unknown &&
+            (v.detail.contains('尚未下载') ||
+                v.detail.contains('不可读') ||
+                v.detail.contains('为空') ||
+                v.detail.contains('无法识别') ||
+                v.detail.contains('解析失败'))) {
+          binaryRulesets.add(tag);
+        }
         tagVerdict = tagVerdict.or(v.verdict);
         if (v.detail.isNotEmpty) tagDetails.add(v.detail);
         if (tagVerdict == RulesetVerdict.hit) break;

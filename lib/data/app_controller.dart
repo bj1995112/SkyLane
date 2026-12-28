@@ -27,25 +27,21 @@ class ImportReport {
   const ImportReport({
     required this.nodeCount,
     required this.regionCount,
-    required this.duplicatesDropped,
     required this.warnings,
     required this.formatLabel,
     required this.containsStrategy,
     this.parsedNodeCount = 0,
     this.skippedCount = 0,
     this.previousNodeCount = 0,
+    this.staleReferencesCleaned = 0,
   });
 
   final int nodeCount;
   final int regionCount;
 
-  /// Exact duplicates dropped (config fully identical — protocol,
-  /// server, port, credentials and every transport/TLS option).
-  /// Any difference keeps the node.
-  final int duplicatesDropped;
-
-  /// Nodes the payload parsed to, before exact-duplicate removal
-  /// ([nodeCount] = this - [duplicatesDropped] on import/update).
+  /// Nodes the payload parsed to. Import/update never de-dupe, so
+  /// [nodeCount] equals this (manual text import counts only the
+  /// nodes it added, which is also all of them).
   final int parsedNodeCount;
 
   /// Entries skipped while parsing (unsupported protocol type or
@@ -55,6 +51,14 @@ class ImportReport {
   /// Nodes this subscription had before an update (0 on import),
   /// so the UI can show 原 X → 现 Y instead of a bare count.
   final int previousNodeCount;
+
+  /// Stale node references removed after an update replaced this
+  /// subscription's old nodes: exit-pool membership / chain hops /
+  /// exclusions / manual picks (and favourite / detour / latency /
+  /// selection entries) that pointed at nodes the new payload no
+  /// longer contains. Nodes still present keep their old id via
+  /// full-config reconciliation, so their references survive.
+  final int staleReferencesCleaned;
   final List<String> warnings;
   final String formatLabel;
   final bool containsStrategy;
@@ -529,7 +533,11 @@ class AppController extends ChangeNotifier {
       : ImportMode.nodesAndPolicies;
 
   /// Applies parse + scope to produce the nodes/profile actually kept.
-  (List<ProxyNode>, List<String>, int, int, int) _applyScope(
+  /// Returns (nodes, warnings, parsedCount, skippedCount,
+  /// profileReplaced). Nodes are kept in full (no de-dupe); only
+  /// same names / colliding ids are uniquified, and a replaced
+  /// profile's node references are remapped to the uniquified ids.
+  (List<ProxyNode>, List<String>, int, int, bool) _applyScope(
     ParseResult parsed,
     String scope,
     String profileName, {
@@ -541,10 +549,19 @@ class AppController extends ChangeNotifier {
       presetProfile: _state.activeProfile,
       profileName: profileName,
     );
+    final List<ProxyNode> kept = keepAllImportedNodes(outcome.nodes);
     // Nodes-only keeps the current profile; strategy/template replace
     // it with the mapped one.
-    if (scope != ImportScopeNames.nodesOnly && parsed.hasRoutingInfo) {
-      RoutingProfile profile = outcome.profile;
+    final bool profileReplaced =
+        scope != ImportScopeNames.nodesOnly && parsed.hasRoutingInfo;
+    if (profileReplaced) {
+      RoutingProfile profile = _remapProfileNodeIds(
+        outcome.profile,
+        <String, String>{
+          for (int i = 0; i < outcome.nodes.length; i++)
+            outcome.nodes[i].id: kept[i].id,
+        },
+      );
       if (subscriptionId != null) {
         // Stamp a stable per-subscription identity so the template
         // list can recognise the applied template, and capture /
@@ -564,7 +581,6 @@ class AppController extends ChangeNotifier {
       }
       _state.activeProfile = profile;
     }
-    final (List<ProxyNode> deduped, int dropped) = dedupeNodes(outcome.nodes);
     final List<String> warnings = <String>[
       ...parsed.errors,
       ...outcome.warnings,
@@ -572,11 +588,11 @@ class AppController extends ChangeNotifier {
         '该订阅未检测到路由模板，已按仅节点导入',
     ];
     return (
-      deduped,
+      kept,
       warnings,
-      dropped,
       outcome.nodes.length,
       parsed.errors.length,
+      profileReplaced,
     );
   }
 
@@ -646,16 +662,24 @@ class AppController extends ChangeNotifier {
     final (
       List<ProxyNode> nodes,
       List<String> warnings,
-      int dropped,
       int parsedCount,
       int skippedCount,
+      bool profileReplaced,
     ) = _applyScope(parsed, scope, displayName, subscriptionId: id);
+    // Ids must also be unique against nodes already on device
+    // (manual / other subscriptions), not just within this batch.
+    final (List<ProxyNode> uniqueNodes, Map<String, String> idRemap) =
+        _uniquifyNodeIds(
+      nodes,
+      <String>{for (final ProxyNode n in allNodes) n.id},
+    );
+    if (profileReplaced) _remapReplacedProfile(id, idRemap);
     final Subscription subscription = Subscription(
       id: id,
       name: displayName,
       url: url.trim(),
       updateIntervalHours: updateIntervalHours,
-      nodes: _tagSubscription(nodes, id),
+      nodes: _tagSubscription(uniqueNodes, id),
       lastUpdatedAt: DateTime.now(),
       lastImportMode: _modeOf(scope),
     );
@@ -675,9 +699,8 @@ class AppController extends ChangeNotifier {
     );
     _persist();
     return ImportReport(
-      nodeCount: nodes.length,
-      regionCount: groupNodesByRegion(nodes).length,
-      duplicatesDropped: dropped,
+      nodeCount: uniqueNodes.length,
+      regionCount: groupNodesByRegion(uniqueNodes).length,
       warnings: warnings,
       formatLabel: formatLabelOf(parsed.format),
       containsStrategy: parsed.hasRoutingInfo,
@@ -700,29 +723,29 @@ class AppController extends ChangeNotifier {
     final (
       List<ProxyNode> nodes,
       List<String> warnings,
-      int dropped,
       int parsedCount,
       int skippedCount,
+      bool _,
     ) = _applyScope(parsed, scope, '手动导入');
-    // Same rule as subscription import: drop only exact duplicates
-    // (within the batch already handled by dedupeNodes, here also
-    // against existing manual nodes); ids are uniquified against
-    // existing manual nodes so id-keyed stores never merge two
-    // kept nodes.
-    final Set<String> existingIdentities = <String>{
-      for (final ProxyNode n in _state.manualNodes) nodeConfigIdentityKey(n),
+    // No de-duplication, against the batch or existing manual
+    // nodes: every pasted node is added. Names / ids are only
+    // uniquified against existing manual nodes so id-keyed stores
+    // never merge two kept nodes.
+    final Set<String> usedNames = <String>{
+      for (final ProxyNode n in _state.manualNodes) n.name,
     };
     final Set<String> usedIds = <String>{
-      for (final ProxyNode n in _state.manualNodes) n.id,
+      for (final ProxyNode n in allNodes) n.id,
     };
-    int added = 0;
-    int droppedExisting = 0;
     for (final ProxyNode n in nodes) {
-      if (!existingIdentities.add(nodeConfigIdentityKey(n))) {
-        droppedExisting++;
-        continue;
+      String name = n.name;
+      if (!usedNames.add(name)) {
+        int suffix = 2;
+        while (!usedNames.add('$name $suffix')) {
+          suffix++;
+        }
+        name = '$name $suffix';
       }
-      added++;
       String id = n.id;
       if (!usedIds.add(id)) {
         int suffix = 2;
@@ -731,11 +754,11 @@ class AppController extends ChangeNotifier {
         }
         id = '$id-$suffix';
       }
-      _state.manualNodes.add(id == n.id
+      _state.manualNodes.add((id == n.id && name == n.name)
           ? n
           : ProxyNode(
               id: id,
-              name: n.name,
+              name: name,
               protocol: n.protocol,
               server: n.server,
               port: n.port,
@@ -753,9 +776,8 @@ class AppController extends ChangeNotifier {
     }
     _persist();
     return ImportReport(
-      nodeCount: added,
+      nodeCount: nodes.length,
       regionCount: groupNodesByRegion(nodes).length,
-      duplicatesDropped: dropped + droppedExisting,
       warnings: warnings,
       formatLabel: formatLabelOf(parsed.format),
       containsStrategy: parsed.hasRoutingInfo,
@@ -780,7 +802,11 @@ class AppController extends ChangeNotifier {
   // Update / delete / enable
   // ------------------------------------------------------------------
 
-  /// Re-fetches a subscription and replaces its nodes, honouring
+  /// Re-fetches a subscription and replaces its nodes wholesale:
+  /// the old nodes of this subscription are cleared and the new
+  /// payload's nodes (all of them, no de-dupe) take their place.
+  /// Manual / self-built nodes and other subscriptions are never
+  /// touched. A failed fetch/parse keeps the old nodes. Honours
   /// [scope] (the remembered choice unless the UI asked again).
   Future<ImportReport> updateSubscription(
     Subscription subscription, {
@@ -802,9 +828,9 @@ class AppController extends ChangeNotifier {
       final (
         List<ProxyNode> parsedNodes,
         List<String> warnings,
-        int dropped,
         int parsedCount,
         int skippedCount,
+        bool profileReplaced,
       ) = _applyScope(parsed, scope, subscription.name,
           subscriptionId: subscription.id);
       final int index =
@@ -816,10 +842,22 @@ class AppController extends ChangeNotifier {
       // Carry ids over for nodes that are still the same endpoint
       // (parser ids hash name@server:port, so a rename or an
       // option change would otherwise orphan pool membership,
-      // latency history and favourites). Unmatched new nodes keep
-      // their fresh ids.
-      final List<ProxyNode> nodes =
-          _reconcileNodeIds(previousNodes, parsedNodes);
+      // latency history and favourites). Identical duplicates each
+      // take a distinct previous copy, in order. Unmatched new
+      // nodes keep their fresh ids, uniquified against manual /
+      // other-subscription ids.
+      final (List<ProxyNode> nodes, Map<String, String> idRemap) =
+          _reconcileNodeIds(
+        previousNodes,
+        parsedNodes,
+        reservedIds: <String>{
+          for (final Subscription other in _state.subscriptions)
+            if (other.id != subscription.id)
+              for (final ProxyNode n in other.nodes) n.id,
+          for (final ProxyNode n in _state.manualNodes) n.id,
+        },
+      );
+      if (profileReplaced) _remapReplacedProfile(subscription.id, idRemap);
       _state.subscriptions[index] = Subscription(
         id: subscription.id,
         name: subscription.name,
@@ -837,6 +875,19 @@ class AppController extends ChangeNotifier {
         ..formatLabel = formatLabelOf(parsed.format)
         ..containsStrategy = parsed.hasRoutingInfo
         ..lastError = null;
+      // Old nodes the new payload no longer contains are gone;
+      // clean references to them (exit pools / picks / favourites /
+      // detours / latency) unless the same id still exists as a
+      // manual or other-subscription node. Reconciled nodes keep
+      // their id, so their references survive untouched.
+      final Set<String> survivingIds = <String>{
+        for (final ProxyNode n in allNodes) n.id,
+      };
+      final Set<String> removedIds = <String>{
+        for (final ProxyNode n in previousNodes)
+          if (!survivingIds.contains(n.id)) n.id,
+      };
+      final int staleCleaned = _cleanStaleNodeReferences(removedIds);
       // An update re-applies the remembered choice; it is not a new
       // choice and must not move the global last-choice default.
       _rememberScope(scope, subscriptionId: subscription.id, global: false);
@@ -844,13 +895,13 @@ class AppController extends ChangeNotifier {
       return ImportReport(
         nodeCount: nodes.length,
         regionCount: groupNodesByRegion(nodes).length,
-        duplicatesDropped: dropped,
         warnings: warnings,
         formatLabel: formatLabelOf(parsed.format),
         containsStrategy: parsed.hasRoutingInfo,
         parsedNodeCount: parsedCount,
         skippedCount: skippedCount,
         previousNodeCount: previousNodes.length,
+        staleReferencesCleaned: staleCleaned,
       );
     } catch (e) {
       meta.lastError = e.toString();
@@ -865,18 +916,20 @@ class AppController extends ChangeNotifier {
   /// update does not orphan pool membership / latency / favourites
   /// when the parser-derived id moved. Ids are uniquified within
   /// the result.
-  List<ProxyNode> _reconcileNodeIds(
+  (List<ProxyNode>, Map<String, String>) _reconcileNodeIds(
     List<ProxyNode> previous,
-    List<ProxyNode> next,
-  ) {
+    List<ProxyNode> next, {
+    Set<String> reservedIds = const <String>{},
+  }) {
     final List<ProxyNode> pool = List<ProxyNode>.of(previous);
     ProxyNode? take(bool Function(ProxyNode) test) {
       final int i = pool.indexWhere(test);
       return i < 0 ? null : pool.removeAt(i);
     }
 
-    final Set<String> usedIds = <String>{};
+    final Set<String> usedIds = <String>{...reservedIds};
     final List<ProxyNode> out = <ProxyNode>[];
+    final Map<String, String> remap = <String, String>{};
     for (final ProxyNode n in next) {
       final String key = nodeConfigIdentityKey(n);
       final ProxyNode? same = take(
@@ -897,6 +950,7 @@ class AppController extends ChangeNotifier {
         }
         id = '$id-$suffix';
       }
+      remap[n.id] = id;
       out.add(id == n.id
           ? n
           : ProxyNode(
@@ -914,7 +968,179 @@ class AppController extends ChangeNotifier {
               options: Map<String, dynamic>.of(n.options),
             ));
     }
-    return out;
+    return (out, remap);
+  }
+
+  /// Uniquifies [nodes]' ids against [reservedIds] (and each
+  /// other), returning the nodes plus an old-id -> new-id remap.
+  (List<ProxyNode>, Map<String, String>) _uniquifyNodeIds(
+    List<ProxyNode> nodes,
+    Set<String> reservedIds,
+  ) {
+    final Set<String> usedIds = <String>{...reservedIds};
+    final List<ProxyNode> out = <ProxyNode>[];
+    final Map<String, String> remap = <String, String>{};
+    for (final ProxyNode n in nodes) {
+      String id = n.id;
+      if (!usedIds.add(id)) {
+        int suffix = 2;
+        while (!usedIds.add('$id-$suffix')) {
+          suffix++;
+        }
+        id = '$id-$suffix';
+      }
+      remap[n.id] = id;
+      out.add(id == n.id
+          ? n
+          : ProxyNode(
+              id: id,
+              name: n.name,
+              protocol: n.protocol,
+              server: n.server,
+              port: n.port,
+              password: n.password,
+              uuid: n.uuid,
+              method: n.method,
+              region: n.region,
+              tags: List<String>.of(n.tags),
+              subscriptionId: n.subscriptionId,
+              options: Map<String, dynamic>.of(n.options),
+            ));
+    }
+    return (out, remap);
+  }
+
+  /// Remaps node references in a profile that _applyScope just
+  /// installed (active profile + captured subscription template)
+  /// after node ids were uniquified / reconciled.
+  void _remapReplacedProfile(
+    String subscriptionId,
+    Map<String, String> remap,
+  ) {
+    if (remap.entries.every((e) => e.key == e.value)) return;
+    final RoutingProfile? active = _state.activeProfile;
+    if (active != null) {
+      _state.activeProfile = _remapProfileNodeIds(active, remap);
+    }
+    final SubscriptionTemplate? template = templateOf(subscriptionId);
+    if (template != null) {
+      template.profile = _remapProfileNodeIds(template.profile, remap);
+    }
+  }
+
+  RoutingProfile _remapProfileNodeIds(
+    RoutingProfile profile,
+    Map<String, String> remap,
+  ) {
+    if (remap.entries.every((e) => e.key == e.value)) return profile;
+    String mapId(String id) => remap[id] ?? id;
+    List<String> mapIds(List<String> ids) {
+      final Set<String> seen = <String>{};
+      return <String>[
+        for (final String id in ids)
+          if (seen.add(mapId(id))) mapId(id),
+      ];
+    }
+
+    return profile.copyWith(
+      pools: <ExitPool>[
+        for (final ExitPool pool in profile.pools)
+          pool.copyWith(
+            nodeIds: mapIds(pool.nodeIds),
+            excludedNodeIds: mapIds(pool.excludedNodeIds),
+            chainNodeIds: mapIds(pool.chainNodeIds),
+            selectedNodeId: pool.selectedNodeId == null
+                ? null
+                : mapId(pool.selectedNodeId!),
+            clearSelectedNodeId: pool.selectedNodeId == null,
+          ),
+      ],
+      policies: <FlowPolicy>[
+        for (final FlowPolicy policy in profile.policies)
+          policy.copyWith(
+            selectedNodeId: policy.selectedNodeId == null
+                ? null
+                : mapId(policy.selectedNodeId!),
+            clearSelectedNodeId: policy.selectedNodeId == null,
+          ),
+      ],
+    );
+  }
+
+  /// Removes references to [removedIds] (nodes cleared by a
+  /// subscription update) from exit pools / policy picks in the
+  /// active profile and user scenes, plus favourite / detour /
+  /// group-selection / latency / global-selection entries.
+  /// Returns how many references were removed, for the update
+  /// toast. Subscription templates are snapshots and are left
+  /// alone; the compiler already skips unknown ids there.
+  int _cleanStaleNodeReferences(Set<String> removedIds) {
+    if (removedIds.isEmpty) return 0;
+    int cleaned = 0;
+
+    RoutingProfile cleanProfile(RoutingProfile profile) {
+      final List<ExitPool> pools = <ExitPool>[];
+      for (final ExitPool pool in profile.pools) {
+        List<String> keep(List<String> ids, {bool count = true}) {
+          final List<String> kept = <String>[
+            for (final String id in ids)
+              if (!removedIds.contains(id)) id,
+          ];
+          if (count) cleaned += ids.length - kept.length;
+          return kept;
+        }
+
+        final bool selectedGone = pool.selectedNodeId != null &&
+            removedIds.contains(pool.selectedNodeId);
+        if (selectedGone) cleaned++;
+        pools.add(pool.copyWith(
+          // Chain pools mirror chainNodeIds into nodeIds; count a
+          // removed hop once (via chainNodeIds), not twice.
+          nodeIds: keep(pool.nodeIds, count: pool.chainNodeIds.isEmpty),
+          excludedNodeIds: keep(pool.excludedNodeIds),
+          chainNodeIds: keep(pool.chainNodeIds),
+          clearSelectedNodeId: selectedGone,
+        ));
+      }
+      final List<FlowPolicy> policies = <FlowPolicy>[];
+      for (final FlowPolicy policy in profile.policies) {
+        final bool selectedGone = policy.selectedNodeId != null &&
+            removedIds.contains(policy.selectedNodeId);
+        if (selectedGone) cleaned++;
+        policies.add(policy.copyWith(clearSelectedNodeId: selectedGone));
+      }
+      return profile.copyWith(pools: pools, policies: policies);
+    }
+
+    final RoutingProfile? active = _state.activeProfile;
+    if (active != null) _state.activeProfile = cleanProfile(active);
+    for (int i = 0; i < _state.userScenarios.length; i++) {
+      _state.userScenarios[i] = cleanProfile(_state.userScenarios[i]);
+    }
+    final int favoritesBefore = _state.favoriteNodeIds.length;
+    _state.favoriteNodeIds.removeWhere(removedIds.contains);
+    cleaned += favoritesBefore - _state.favoriteNodeIds.length;
+    final int groupsBefore = _state.groupSelections.length;
+    _state.groupSelections
+        .removeWhere((_, String id) => removedIds.contains(id));
+    cleaned += groupsBefore - _state.groupSelections.length;
+    final int detoursBefore = _state.nodeDetours.length;
+    _state.nodeDetours.removeWhere(
+      (String id, String front) =>
+          removedIds.contains(id) || removedIds.contains(front),
+    );
+    cleaned += detoursBefore - _state.nodeDetours.length;
+    final int latenciesBefore = _state.nodeLatencies.length;
+    _state.nodeLatencies.removeWhere(
+      (String id, _) => removedIds.contains(id),
+    );
+    cleaned += latenciesBefore - _state.nodeLatencies.length;
+    if (settings.selectedNodeId != null &&
+        removedIds.contains(settings.selectedNodeId)) {
+      settings.selectedNodeId = null;
+      cleaned++;
+    }
+    return cleaned;
   }
 
   void deleteSubscription(String subscriptionId) {

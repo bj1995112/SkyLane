@@ -20,6 +20,10 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+import 'custom_ruleset.dart' show recommendedRulesets;
+import 'presets.dart' show recommendedProfile;
+import 'ruleset_sources.dart';
+
 /// Asset directory (relative to the Flutter asset bundle).
 const String bundledRulesetAssetDir = 'assets/rulesets';
 
@@ -151,8 +155,7 @@ Future<List<BundledInstallResult>> installBundledRulesets({
 }) async {
   final BundledRulesetManifest manifest;
   try {
-    final bytes =
-        await loadAsset('$bundledRulesetAssetDir/manifest.json');
+    final bytes = await loadAsset('$bundledRulesetAssetDir/manifest.json');
     manifest = BundledRulesetManifest.fromJson(
       (jsonDecode(utf8.decode(bytes)) as Map)
           .map((k, v) => MapEntry(k.toString(), v)),
@@ -250,4 +253,57 @@ Future<BundledInstallResult> _installOne(
   return result(
     existed ? BundledInstallStatus.upgraded : BundledInstallStatus.installed,
   );
+}
+
+/// One rule-set the build should bundle: cache [tag] + upstream
+/// [url]. [required] sets (the default SagerNet preset) fail the
+/// build when they cannot be fetched; optional ones are skipped
+/// with a warning so one dead mirror cannot break packaging.
+class BundledRulesetTarget {
+  const BundledRulesetTarget({
+    required this.tag,
+    required this.url,
+    required this.required,
+  });
+
+  final String tag;
+  final String url;
+  final bool required;
+}
+
+/// Everything worth shipping in the APK so first use needs no
+/// download at all, even without a proxy:
+///
+///  - every preset category from the default source (required);
+///  - the same categories as multi-source variants
+///    (`geosite-cn@metacubex`, `@dustinwin`, `@loyalsoldier` where
+///    that source publishes them), so switching/enabling another
+///    source does not suddenly need the network;
+///  - the curated recommended custom sets (`custom-*`), so
+///    one-tap adding them works offline too.
+///
+/// Tags are unique; the installer writes `<tag>.srs` and the
+/// engine adopts a copy only when the ref URL still matches.
+List<BundledRulesetTarget> bundledRulesetTargets() {
+  final targets = <String, BundledRulesetTarget>{};
+  void add(String tag, String? url, {required bool required}) {
+    if (url == null || url.isEmpty || targets.containsKey(tag)) return;
+    targets[tag] = BundledRulesetTarget(tag: tag, url: url, required: required);
+  }
+
+  for (final ref in recommendedProfile().ruleSets) {
+    add(ref.tag, ref.url, required: true);
+    for (final source in const <String>[
+      RulesetSource.metacubex,
+      RulesetSource.dustinwin,
+      RulesetSource.loyalsoldier,
+    ]) {
+      add('${ref.tag}@$source', rulesetUrlFor(source, ref.tag),
+          required: false);
+    }
+  }
+  for (final set in recommendedRulesets) {
+    add(set.tag, set.url, required: false);
+  }
+  return targets.values.toList();
 }

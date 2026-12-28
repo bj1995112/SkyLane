@@ -136,9 +136,19 @@ bool sourceSupports(String source, String tag, {String? customTemplate}) =>
     rulesetUrlFor(source, tag, customTemplate: customTemplate) != null;
 
 /// Mirror candidates for a rule-set URL, primary first.
+///
 /// raw.githubusercontent.com is frequently unreachable direct in CN
-/// networks; verified 2026-12-28: cdn.statically.io and gh-proxy.com
-/// serve the exact .srs bytes, jsDelivr 403s the rule-set branch.
+/// networks, so a no-proxy download must not depend on it alone.
+/// Verified by GET + SHA-256 against the raw bytes on 2026-12-29:
+/// cdn.statically.io, fastly/gcore jsDelivr and gh-proxy.com/.org
+/// all serve the exact .srs bytes. (cdn.jsdelivr.net answered but
+/// with a stale cached copy, so it is deliberately not listed;
+/// ghfast.top / mirror.ghproxy.com did not answer at all.)
+///
+/// Order is the hedged-race start order: raw first (freshest),
+/// then the CDNs, then the gh-proxy relays. The downloader starts
+/// later candidates only if earlier ones have not answered yet, so
+/// a blocked raw host costs one hedge delay, not a full timeout.
 List<String> mirrorCandidatesFor(String url) {
   final uri = Uri.tryParse(url);
   if (uri == null || uri.host != 'raw.githubusercontent.com') {
@@ -147,10 +157,20 @@ List<String> mirrorCandidatesFor(String url) {
   final parts = uri.pathSegments;
   if (parts.length < 4) return <String>[url];
   final rest = parts.skip(2).join('/');
+  // jsDelivr addresses a branch as `@<branch>/<path>`; our sources
+  // all use single-segment branch names (rule-set / sing /
+  // sing-box-ruleset / release). A custom URL whose branch contains
+  // a slash simply 404s on these two candidates and the race falls
+  // through to the relays.
+  final jsdelivrPath =
+      '${parts[0]}/${parts[1]}@${parts[2]}/${parts.skip(3).join('/')}';
   return <String>[
     url,
     'https://cdn.statically.io/gh/${parts[0]}/${parts[1]}/$rest',
+    'https://fastly.jsdelivr.net/gh/$jsdelivrPath',
+    'https://gcore.jsdelivr.net/gh/$jsdelivrPath',
     'https://gh-proxy.com/$url',
+    'https://gh-proxy.org/$url',
   ];
 }
 

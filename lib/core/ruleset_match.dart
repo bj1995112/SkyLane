@@ -3,16 +3,20 @@
 ///
 /// Cache reality (see ruleset_updater.dart): source-format sets are
 /// stored as sing-box source JSON (`<tag>.json`, YAML/text lists are
-/// converted to that form on store), binary sets as `.srs` files
-/// whose payload is compressed — the domain trie inside is not
-/// decoded here. So:
+/// converted to that form on store), binary sets as `.srs` files.
+/// Both are evaluated locally:
 ///
 ///  - source JSON cache → definite hit / miss, evaluated with the
 ///    same field semantics the kernel uses for domain matching
 ///    (domain / domain_suffix / domain_keyword / domain_regex,
 ///    logical `and`/`or` nesting, `invert`);
-///  - `.srs` cache, missing cache, unreadable cache, or a rule that
-///    only carries non-domain fields (ip_cidr, port, process…)
+///  - `.srs` cache → parsed by srs_ruleset.dart (succinct-trie
+///    domain matcher, IP ranges, AdGuard matcher) and evaluated
+///    the same way, so bundled/downloaded preset sets decide
+///    definitely instead of always falling through as unknown;
+///  - missing/unreadable/corrupt cache, or a rule that only
+///    carries fields the input cannot supply (ip_cidr for a bare
+///    domain, port, process…)
 ///    → [RulesetVerdict.unknown], reported honestly by the UI
 ///    instead of a guessed conclusion.
 ///
@@ -27,6 +31,7 @@ import 'dart:io';
 
 import 'custom_ruleset.dart' show RulesetInspection, inspectRulesetBytes;
 import 'models.dart';
+import 'srs_ruleset.dart';
 
 /// Three-valued match outcome for one domain.
 enum RulesetVerdict {
@@ -71,7 +76,7 @@ class DomainVerdict {
   final RulesetVerdict verdict;
 
   /// e.g. `命中规则集 geosite-openai 的后缀 openai.com`,
-  /// `规则集 geosite-cn 为二进制缓存，本地无法解析`.
+  /// `规则集 geosite-cn 尚未下载缓存，无法本地判定`.
   final String detail;
 }
 
@@ -341,9 +346,32 @@ DomainVerdict matchDomainInSourceRuleset(
   };
 }
 
+/// Parsed `.srs` sets by `path|size|mtime`, so repeated
+/// simulations do not re-decompress large sets (ads-all etc.).
+/// Bounded: cleared wholesale past a handful of entries.
+final Map<String, SrsRuleSet> _srsCache = <String, SrsRuleSet>{};
+
+Future<SrsRuleSet> _parsedSrs(String path, List<int> bytes) async {
+  String stamp = '$path|${bytes.length}';
+  try {
+    final FileStat stat = await File(path).stat();
+    stamp = '$path|${stat.size}|${stat.modified.millisecondsSinceEpoch}';
+  } catch (_) {
+    // Fall back to the size stamp; correctness only needs the
+    // parse to match these bytes, and size+path is close enough
+    // for a cache key when stat is unavailable.
+  }
+  final SrsRuleSet? cached = _srsCache[stamp];
+  if (cached != null) return cached;
+  final SrsRuleSet parsed = SrsRuleSet.parse(bytes);
+  if (_srsCache.length > 32) _srsCache.clear();
+  _srsCache[stamp] = parsed;
+  return parsed;
+}
+
 /// Matches [domain] against the cached file for [ref].
 ///
-/// Binary `.srs` caches and missing/unreadable caches yield
+/// Missing/unreadable/corrupt caches yield
 /// [RulesetVerdict.unknown] with the reason — never a guess.
 Future<DomainVerdict> matchDomainInCachedRuleset(
   RuleSetRef ref,
@@ -352,8 +380,8 @@ Future<DomainVerdict> matchDomainInCachedRuleset(
     matchTargetInCachedRuleset(ref, domain: domain);
 
 /// Like [matchDomainInCachedRuleset] but for a domain and/or IP
-/// target. Binary `.srs` caches stay unknown, with the reason and
-/// the way out (update to a source-format cache) in the detail.
+/// target. Binary `.srs` caches are parsed and evaluated locally
+/// (see srs_ruleset.dart).
 Future<DomainVerdict> matchTargetInCachedRuleset(
   RuleSetRef ref, {
   String? domain,
@@ -394,11 +422,28 @@ Future<DomainVerdict> matchTargetInCachedRuleset(
     );
   }
   if (inspection.format == 'binary') {
-    return DomainVerdict(
-      RulesetVerdict.unknown,
-      '规则集 $tag 为二进制（.srs）缓存，本地无法解析内容；'
-      '在规则集页更新为源码格式缓存后可判定',
-    );
+    try {
+      final SrsRuleSet parsed = await _parsedSrs(path, bytes);
+      final (SrsVerdict verdict, String detail) =
+          parsed.evaluate(domain: domain, ip: ip);
+      return switch (verdict) {
+        SrsVerdict.hit =>
+          DomainVerdict(RulesetVerdict.hit, '命中规则集 $tag（$detail）'),
+        SrsVerdict.miss =>
+          DomainVerdict(RulesetVerdict.miss, '未命中规则集 $tag 的规则'),
+        SrsVerdict.unknown => DomainVerdict(
+            RulesetVerdict.unknown,
+            '规则集 $tag 含当前输入无法判定的条件'
+            '${domain != null && ip == null ? '（IP 段需解析后 IP）' : ''}',
+          ),
+      };
+    } on FormatException catch (e) {
+      return DomainVerdict(
+        RulesetVerdict.unknown,
+        '规则集 $tag 二进制缓存解析失败（${e.message}），'
+        '请在规则集页更新该规则集后重试',
+      );
+    }
   }
   try {
     final Object? decoded = jsonDecode(utf8.decode(inspection.storedBytes));

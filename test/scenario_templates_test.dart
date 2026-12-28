@@ -195,5 +195,35 @@ void main() {
       engine.dispose();
       app.dispose();
     });
+
+    test('selectPreset applies user scenes and reports honestly',
+        () async {
+      final Directory dir =
+          await Directory.systemTemp.createTemp('skylane_scene_test2');
+      addTearDown(() => dir.delete(recursive: true));
+      final AppController app = AppController(store: AppStore(directory: dir));
+      await app.load();
+      final EngineController engine = EngineController(app: app);
+      final RoutingProfile saved = engine.saveCurrentAsScenario('家里')!;
+      engine.selectPreset('preset-privacy');
+      expect(engine.profile.id, 'preset-privacy');
+      // Dashboard chips pass user-scene ids through selectPreset:
+      // it must apply immediately, not silently no-op.
+      expect(engine.selectPreset(saved.id), isTrue);
+      expect(engine.profile.id, saved.id);
+      expect(app.state.activeProfile?.id, saved.id);
+      // Unknown id: no change, honest false.
+      expect(engine.selectPreset('user-scene-missing'), isFalse);
+      expect(engine.profile.id, saved.id);
+      // Re-selecting the current scene after an in-place edit
+      // re-applies it (reset), instead of being swallowed.
+      engine.applyProfile(
+          engine.profile.copyWith(blockQuic: !engine.profile.blockQuic));
+      final bool editedQuic = engine.profile.blockQuic;
+      expect(engine.selectPreset(saved.id), isTrue);
+      expect(engine.profile.blockQuic, isNot(editedQuic));
+      engine.dispose();
+      app.dispose();
+    });
   });
 }

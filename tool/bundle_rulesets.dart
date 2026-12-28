@@ -1,6 +1,16 @@
-/// Downloads the preset rule-sets and packages them into
+/// Downloads the rule-sets and packages them into
 /// `assets/rulesets/` so the APK ships with them built in and the
-/// first connect needs no rule-set download.
+/// first connect needs no rule-set download — the whole point on
+/// networks where the upstream hosts are unreachable without a
+/// proxy.
+///
+/// Coverage is [bundledRulesetTargets]: every preset category from
+/// the default source, the same categories as multi-source
+/// variants, and the curated recommended custom sets. Downloads
+/// race the mirror candidates (see `downloadBytesRacing`) eight at
+/// a time; a required (default-source preset) failure fails the
+/// build, an optional variant/recommended failure is skipped with
+/// a warning so one dead upstream cannot break packaging.
 ///
 /// Run by CI before `flutter build apk` (see
 /// .github/workflows/build-apk.yml); can also be run locally:
@@ -8,10 +18,7 @@
 ///
 /// The generated `.srs` files and `manifest.json` are git-ignored:
 /// the repository never commits rule-set binaries, every build
-/// fetches the current upstream copies. All preset categories are
-/// bundled (including the default-disabled optional ones, so
-/// enabling them later needs no download either). Total size is
-/// ~0.2 MB.
+/// fetches the current upstream copies.
 library;
 
 import 'dart:convert';
@@ -19,83 +26,75 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:skylane/core/bundled_rulesets.dart';
-import 'package:skylane/core/presets.dart';
-import 'package:skylane/core/ruleset_sources.dart';
-
-Future<List<int>> _download(String url) async {
-  Object? lastError;
-  for (final candidate in mirrorCandidatesFor(url)) {
-    for (var attempt = 1; attempt <= 3; attempt++) {
-      final client = HttpClient();
-      try {
-        final request = await client
-            .getUrl(Uri.parse(candidate))
-            .timeout(const Duration(seconds: 30));
-        request.headers.set(
-          HttpHeaders.userAgentHeader,
-          'SkyLane bundle-rulesets (build)',
-        );
-        final response = await request.close().timeout(
-              const Duration(seconds: 30),
-            );
-        if (response.statusCode != HttpStatus.ok) {
-          await response.drain<void>();
-          lastError = 'HTTP ${response.statusCode} from $candidate';
-          continue;
-        }
-        final bytes = <int>[];
-        await for (final chunk in response.timeout(
-          const Duration(seconds: 30),
-        )) {
-          bytes.addAll(chunk);
-        }
-        final magicOk = bytes.length > 4 &&
-            bytes[0] == 0x53 &&
-            bytes[1] == 0x52 &&
-            bytes[2] == 0x53;
-        if (!magicOk) {
-          lastError = 'bad SRS magic from $candidate';
-          continue;
-        }
-        return bytes;
-      } catch (e) {
-        lastError = e;
-      } finally {
-        client.close(force: true);
-      }
-    }
-  }
-  throw StateError('download failed for $url: $lastError');
-}
+import 'package:skylane/core/ruleset_updater.dart' show downloadBytesRacing;
 
 Future<void> main() async {
-  final profile = recommendedProfile();
+  final targets = bundledRulesetTargets();
   final outDir = Directory(bundledRulesetAssetDir);
   await outDir.create(recursive: true);
 
   final entries = <BundledRulesetEntry>[];
+  final skipped = <String>[];
+  // Several tags share one upstream URL (a recommended custom set
+  // and the same category's source variant): download and store
+  // the bytes once, point every tag's manifest entry at that file.
+  final byUrl = <String, Future<({String file, int size, String sha})>>{};
   var total = 0;
-  for (final ref in profile.ruleSets) {
-    final url = ref.url;
-    if (url == null || url.isEmpty) continue;
-    final bytes = await _download(url);
-    final file = bundledRulesetFileName(ref.tag);
-    await File('${outDir.path}/$file').writeAsBytes(bytes, flush: true);
-    final entry = BundledRulesetEntry(
-      tag: ref.tag,
-      file: file,
-      url: url,
-      sizeBytes: bytes.length,
-      sha256: sha256.convert(bytes).toString(),
-    );
-    entries.add(entry);
-    total += bytes.length;
-    stdout.writeln('${ref.tag}: ${bytes.length} bytes');
+  var next = 0;
+
+  Future<void> worker() async {
+    while (next < targets.length) {
+      final target = targets[next++];
+      try {
+        final shared = await (byUrl[target.url] ??= () async {
+          final result = await downloadBytesRacing(
+            target.url,
+            timeout: const Duration(seconds: 30),
+            maxRounds: 3,
+            userAgent: 'SkyLane bundle-rulesets (build)',
+            validate: (bytes) {
+              final magicOk = bytes.length > 4 &&
+                  bytes[0] == 0x53 &&
+                  bytes[1] == 0x52 &&
+                  bytes[2] == 0x53;
+              if (!magicOk) {
+                throw const FormatException('bad SRS magic');
+              }
+            },
+          );
+          final file = bundledRulesetFileName(target.tag);
+          await File('${outDir.path}/$file')
+              .writeAsBytes(result.bytes, flush: true);
+          total += result.bytes.length;
+          stdout.writeln('${target.tag}: ${result.bytes.length} bytes '
+              'via ${result.host}');
+          return (
+            file: file,
+            size: result.bytes.length,
+            sha: sha256.convert(result.bytes).toString(),
+          );
+        }());
+        entries.add(BundledRulesetEntry(
+          tag: target.tag,
+          file: shared.file,
+          url: target.url,
+          sizeBytes: shared.size,
+          sha256: shared.sha,
+        ));
+      } catch (e) {
+        if (target.required) rethrow;
+        skipped.add(target.tag);
+        stderr.writeln('WARN skipping optional ${target.tag}: $e');
+      }
+    }
   }
+
+  await Future.wait(List.generate(8, (_) => worker()));
+  entries.sort((a, b) => a.tag.compareTo(b.tag));
 
   final manifest = <String, dynamic>{
     'generatedAt': DateTime.now().toUtc().toIso8601String(),
-    'source': RulesetSource.sagernet,
+    'source': 'multi',
     'sets': entries.map((e) => e.toJson()).toList(),
   };
   await File('${outDir.path}/manifest.json').writeAsString(
@@ -103,7 +102,10 @@ Future<void> main() async {
     flush: true,
   );
   stdout.writeln(
-    'Bundled ${entries.length} rule-sets, $total bytes total '
-    '(${(total / 1024).toStringAsFixed(1)} KiB) into ${outDir.path}/',
+    'Bundled ${entries.length}/${targets.length} rule-sets'
+    '${skipped.isEmpty ? '' : ' (skipped ${skipped.length} optional: '
+        '${skipped.join(', ')})'}, '
+    '$total bytes total (${(total / 1024).toStringAsFixed(1)} KiB) '
+    'into ${outDir.path}/',
   );
 }
