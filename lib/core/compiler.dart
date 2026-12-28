@@ -8,6 +8,7 @@
 library;
 
 import 'models.dart';
+import 'ruleset_sources.dart' show mirrorUrlFor;
 
 /// Well-known outbound tags emitted by the compiler.
 const String kDirectTag = 'direct';
@@ -28,8 +29,7 @@ Map<String, dynamic> compileConfig(
 }
 
 class _Compiler {
-  _Compiler(this.profile, List<ProxyNode> nodes)
-      : nodes = _dedupeNodes(nodes);
+  _Compiler(this.profile, List<ProxyNode> nodes) : nodes = _dedupeNodes(nodes);
 
   final RoutingProfile profile;
   final List<ProxyNode> nodes;
@@ -112,6 +112,7 @@ class _Compiler {
 
   List<ProxyNode> _poolMembers(ExitPool pool) {
     final ids = <String>{...pool.nodeIds};
+    final excluded = pool.excludedNodeIds.toSet();
     final members = <ProxyNode>[];
     for (final node in nodes) {
       final byId = ids.contains(node.id);
@@ -119,7 +120,10 @@ class _Compiler {
           pool.regionFilter
               .map((r) => r.toUpperCase())
               .contains(node.region!.toUpperCase());
-      if (pool.includeAll || byId || byRegion) members.add(node);
+      if (!excluded.contains(node.id) &&
+          (pool.includeAll || byId || byRegion)) {
+        members.add(node);
+      }
     }
     return members;
   }
@@ -144,8 +148,7 @@ class _Compiler {
       // Pool-level selector wins (final pools may have no policy);
       // fall back to the first bound policy for older profiles.
       final bool poolHasSelector =
-          pool.selectorType != SelectorType.auto ||
-              pool.selectedNodeId != null;
+          pool.selectorType != SelectorType.auto || pool.selectedNodeId != null;
       final selector = poolHasSelector
           ? pool.selectorType
           : (policy?.selectorType ?? SelectorType.auto);
@@ -154,10 +157,10 @@ class _Compiler {
       switch (selector) {
         case SelectorType.manual:
           final selected = pool.selectedNodeId ?? policy?.selectedNodeId;
-          final defaultTag = (selected != null &&
-                  memberTags.contains(_nodeTags[selected]))
-              ? _nodeTags[selected]!
-              : memberTags.first;
+          final defaultTag =
+              (selected != null && memberTags.contains(_nodeTags[selected]))
+                  ? _nodeTags[selected]!
+                  : memberTags.first;
           return <String, dynamic>{
             'type': 'selector',
             'tag': tag,
@@ -255,8 +258,7 @@ class _Compiler {
         }
         final serverPorts = node.options['serverPorts'];
         if (serverPorts is List && serverPorts.isNotEmpty) {
-          base['server_ports'] =
-              serverPorts.map((e) => e.toString()).toList();
+          base['server_ports'] = serverPorts.map((e) => e.toString()).toList();
           // server_port is ignored by sing-box when server_ports is set.
         }
         // TLS is required for hysteria2.
@@ -267,8 +269,7 @@ class _Compiler {
         base['password'] = node.password ?? '';
         base['congestion_control'] =
             node.optionString('congestionControl') ?? 'bbr';
-        base['udp_relay_mode'] =
-            node.optionString('udpRelayMode') ?? 'native';
+        base['udp_relay_mode'] = node.optionString('udpRelayMode') ?? 'native';
         base['tls'] = _tls(node, force: true, defaultAlpn: const ['h3']);
         break;
       case ProxyProtocol.wireguard:
@@ -344,8 +345,7 @@ class _Compiler {
     List<String>? defaultAlpn,
   }) {
     final realityKey = node.optionString('realityPublicKey');
-    final enabled =
-        force || node.optionBool('tls') || realityKey != null;
+    final enabled = force || node.optionBool('tls') || realityKey != null;
     if (!enabled) return null;
 
     final tls = <String, dynamic>{
@@ -451,8 +451,14 @@ class _Compiler {
         },
     ];
 
-    final declaredTags =
-        profile.ruleSets.where((r) => r.enabled).map((r) => r.tag).toSet();
+    final declaredTags = profile.ruleSets
+        .where((r) => r.enabled)
+        .map((r) => r.logicalTag)
+        .toSet();
+    List<String> variantsOf(String logical) => profile.ruleSets
+        .where((r) => r.enabled && r.logicalTag == logical)
+        .map((r) => r.tag)
+        .toList();
     final rules = <Map<String, dynamic>>[];
 
     // Ads: refuse at DNS level too (cheap, stops trackers early).
@@ -462,7 +468,7 @@ class _Compiler {
     ]);
     if (adsTag != null) {
       rules.add(<String, dynamic>{
-        'rule_set': <String>[adsTag],
+        'rule_set': variantsOf(adsTag),
         'action': 'reject',
       });
     }
@@ -474,7 +480,9 @@ class _Compiler {
     ];
     if (directTags.isNotEmpty) {
       rules.add(<String, dynamic>{
-        'rule_set': directTags,
+        'rule_set': <String>[
+          for (final t in directTags) ...variantsOf(t),
+        ],
         'action': 'route',
         'server': 'dns-direct',
       });
@@ -548,6 +556,9 @@ class _Compiler {
         'action': 'route',
         'outbound': kDirectTag,
       },
+      // User custom rules: highest priority over every policy.
+      for (final rule in profile.customRules)
+        if (rule.enabled && rule.value.trim().isNotEmpty) _customRule(rule),
     ];
 
     for (final policy in profile.policies) {
@@ -588,6 +599,44 @@ class _Compiler {
     };
   }
 
+  Map<String, dynamic> _customRule(CustomRule rule) {
+    var value = rule.value.trim().toLowerCase();
+    value = value
+        .replaceFirst(RegExp(r'^https?://'), '')
+        .split('/')
+        .first
+        .replaceFirst(RegExp(r'^\*\.'), '');
+    // Re-attach CIDR prefix lost by the path split above.
+    final raw = rule.value.trim();
+    final out = <String, dynamic>{};
+    if (rule.isIp) {
+      var cidr = raw;
+      if (!cidr.contains('/')) {
+        cidr = '$cidr/${cidr.contains(':') ? 128 : 32}';
+      }
+      out['ip_cidr'] = <String>[cidr];
+    } else {
+      out['domain_suffix'] = <String>[value];
+    }
+    switch (rule.action) {
+      case FlowActionType.direct:
+        out['action'] = 'route';
+        out['outbound'] = kDirectTag;
+        break;
+      case FlowActionType.block:
+      case FlowActionType.reject:
+        out['action'] = 'reject';
+        out['method'] = 'default';
+        break;
+      case FlowActionType.route:
+      case FlowActionType.dns:
+        out['action'] = 'route';
+        out['outbound'] = _finalTag;
+        break;
+    }
+    return out;
+  }
+
   Map<String, dynamic> _policyRule(FlowPolicy policy) {
     final c = policy.flowClass;
     final rule = <String, dynamic>{};
@@ -607,12 +656,15 @@ class _Compiler {
     addList('package_name', c.packageNames);
     addList('protocol', c.protocols);
     addList('network', c.networks);
+    // Policies reference logical tags; expand to every enabled
+    // source variant (multi-source merge).
     addList(
       'rule_set',
-      c.ruleSetTags
-          .where((tag) => profile.ruleSets
-              .any((r) => r.tag == tag && r.enabled))
-          .toList(),
+      <String>[
+        for (final tag in c.ruleSetTags)
+          for (final r in profile.ruleSets)
+            if (r.enabled && r.logicalTag == tag) r.tag,
+      ],
     );
     if (c.invert) rule['invert'] = true;
 
@@ -620,8 +672,7 @@ class _Compiler {
       case FlowActionType.route:
         final pool = profile.poolById(policy.poolId);
         rule['action'] = 'route';
-        rule['outbound'] =
-            pool != null ? _poolTags[pool.id] : _finalTag;
+        rule['outbound'] = pool != null ? _poolTags[pool.id] : _finalTag;
         break;
       case FlowActionType.direct:
         rule['action'] = 'route';
@@ -661,10 +712,14 @@ class _Compiler {
         'type': 'remote',
         'tag': ref.tag,
         'format': ref.format,
-        'url': ref.url,
-        // Direct by default: avoids a first-launch deadlock where the
-        // proxy outbound cannot start until the set is downloaded.
-        'download_detour': ref.downloadDetour ?? kDirectTag,
+        // Kernel-side refresh goes through the verified CDN mirror
+        // (raw.githubusercontent is often unreachable direct); the
+        // app updater tries raw first, then mirrors.
+        'url': mirrorUrlFor(ref.url!),
+        // Download via the proxy exit when one exists: node outbounds
+        // do not depend on rule-sets, so no deadlock; falls back to
+        // direct when the final is direct / no pool.
+        'download_detour': ref.downloadDetour ?? _finalTag,
         if (ref.updateIntervalHours > 0)
           'update_interval': '${ref.updateIntervalHours}h',
       };

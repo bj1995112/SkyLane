@@ -28,6 +28,7 @@ import 'package:flutter/services.dart';
 import '../core/compiler.dart';
 import '../core/models.dart';
 import '../core/presets.dart';
+import '../core/ruleset_sources.dart';
 import '../core/ruleset_updater.dart';
 import '../data/app_controller.dart';
 import '../platform/kernel_channel.dart';
@@ -200,7 +201,7 @@ class EngineController extends ChangeNotifier {
     final RoutingProfile? incoming = _app.state.activeProfile;
     if (incoming != null &&
         jsonEncode(incoming.toJson()) != jsonEncode(_profile.toJson())) {
-      _profile = incoming.clone();
+      _profile = _mergePresetAdditions(incoming.clone());
       _reloadIfRunning();
     }
     notifyListeners();
@@ -238,6 +239,15 @@ class EngineController extends ChangeNotifier {
   /// Nodes that actually land in [pool] (same membership rules as the
   /// compiler: explicit ids ∪ region filter ∪ includeAll).
   List<ProxyNode> poolMembers(ExitPool pool) {
+    final excluded = pool.excludedNodeIds.toSet();
+    return poolCandidates(pool)
+        .where((node) => !excluded.contains(node.id))
+        .toList();
+  }
+
+  /// Members before [ExitPool.excludedNodeIds] is applied; the pool
+  /// UI lists these so excluded nodes can be restored.
+  List<ProxyNode> poolCandidates(ExitPool pool) {
     final ids = pool.nodeIds.toSet();
     return _nodes.where((node) {
       if (node.protocol == ProxyProtocol.unknown) return false;
@@ -247,6 +257,29 @@ class EngineController extends ChangeNotifier {
               .map((r) => r.toUpperCase())
               .contains(node.region!.toUpperCase());
     }).toList();
+  }
+
+  /// Exclude / restore one node in [poolId] without touching the
+  /// pool's region or explicit membership definition.
+  void setPoolNodeExcluded(String poolId, String nodeId, bool excluded) {
+    _profile = _profile.copyWith(
+      pools: _profile.pools.map((pool) {
+        if (pool.id != poolId) return pool;
+        final ids = List<String>.of(pool.excludedNodeIds);
+        if (excluded) {
+          if (!ids.contains(nodeId)) ids.add(nodeId);
+        } else {
+          ids.remove(nodeId);
+        }
+        return pool.copyWith(
+          excludedNodeIds: ids,
+          clearSelectedNodeId: excluded && pool.selectedNodeId == nodeId,
+        );
+      }).toList(),
+    );
+    notifyListeners();
+    _persist();
+    _reloadIfRunning();
   }
 
   /// The selector strategy currently governing [poolId] (first policy
@@ -301,17 +334,28 @@ class EngineController extends ChangeNotifier {
       }).toList(),
       // Keep locally cached rule-set copies across preset switches.
       ruleSets: next.ruleSets.map((ref) {
+        final sourced = rulesetUrlFor(
+          _profile.rulesetSource,
+          ref.tag,
+          customTemplate: _profile.customRulesetTemplate,
+        );
+        var out = sourced == null ? ref : ref.copyWith(url: sourced);
         for (final old in _profile.ruleSets) {
           if (old.tag == ref.tag && old.path != null) {
-            return ref.copyWith(
+            out = out.copyWith(
               path: old.path,
               version: old.version,
               updatedAt: old.updatedAt,
+              sizeBytes: old.sizeBytes,
+              lastSource: old.lastSource,
             );
           }
         }
-        return ref;
+        return out;
       }).toList(),
+      customRules: _profile.customRules,
+      rulesetSource: _profile.rulesetSource,
+      customRulesetTemplate: _profile.customRulesetTemplate,
     );
     _log('info', '已切换预置方案：${_profile.name}');
     notifyListeners();
@@ -354,7 +398,7 @@ class EngineController extends ChangeNotifier {
   void setRuleSetEnabled(String tag, bool enabled) {
     _profile = _profile.copyWith(
       ruleSets: _profile.ruleSets
-          .map((r) => r.tag == tag ? r.copyWith(enabled: enabled) : r)
+          .map((r) => r.logicalTag == tag ? r.copyWith(enabled: enabled) : r)
           .toList(),
     );
     _persist();
@@ -534,11 +578,193 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
   }
 
+  // -- custom rules ------------------------------------------------------------
+
+  void addCustomRule(String value, FlowActionType action) {
+    final v = value.trim();
+    if (v.isEmpty) return;
+    _profile = _profile.copyWith(customRules: <CustomRule>[
+      ..._profile.customRules,
+      CustomRule(
+        id: 'custom-${DateTime.now().millisecondsSinceEpoch}',
+        value: v,
+        action: action,
+      ),
+    ]);
+    _persist();
+    notifyListeners();
+    _reloadIfRunning();
+  }
+
+  void setCustomRuleEnabled(String id, bool enabled) {
+    _profile = _profile.copyWith(
+      customRules: _profile.customRules
+          .map((r) => r.id == id ? r.copyWith(enabled: enabled) : r)
+          .toList(),
+    );
+    _persist();
+    notifyListeners();
+    _reloadIfRunning();
+  }
+
+  void deleteCustomRule(String id) {
+    _profile = _profile.copyWith(
+      customRules: _profile.customRules.where((r) => r.id != id).toList(),
+    );
+    _persist();
+    notifyListeners();
+    _reloadIfRunning();
+  }
+
+  // -- rule-set source ---------------------------------------------------------
+
+  /// Logical categories no enabled source publishes.
+  List<String> get unsupportedRuleSetTags {
+    final logical = <String>{
+      for (final r in _profile.ruleSets) r.logicalTag,
+    };
+    return logical
+        .where((tag) => !_profile.enabledRulesetSources.any((source) =>
+            sourceSupports(source, tag,
+                customTemplate: _profile.customRulesetTemplate)))
+        .toList();
+  }
+
+  int supportedCountFor(String source) {
+    final logical = <String>{
+      for (final r in _profile.ruleSets) r.logicalTag,
+    };
+    return logical
+        .where((tag) => sourceSupports(source, tag,
+            customTemplate: _profile.customRulesetTemplate))
+        .length;
+  }
+
+  DateTime? sourceUpdatedAt(String source) {
+    DateTime? latest;
+    for (final r in _profile.ruleSets.where((r) => r.sourceId == source)) {
+      final at = r.updatedAt;
+      if (at != null && (latest == null || at.isAfter(latest))) latest = at;
+    }
+    return latest;
+  }
+
+  /// Rebuild per-source variants from the logical categories.
+  /// Category enable state is preserved; caches survive when the
+  /// same variant URL is unchanged.
+  List<RuleSetRef> _rebuildVariants(
+    List<RuleSetRef> current,
+    List<String> enabledSources, {
+    String? customTemplate,
+  }) {
+    final logicalEnabled = <String, bool>{};
+    final passthrough = <RuleSetRef>[];
+    for (final r in current) {
+      if (logicalCategoryOf(r.logicalTag) == null) {
+        passthrough.add(r);
+      } else {
+        logicalEnabled[r.logicalTag] =
+            (logicalEnabled[r.logicalTag] ?? false) || r.enabled;
+      }
+    }
+    final out = <RuleSetRef>[...passthrough];
+    for (final entry in logicalEnabled.entries) {
+      var any = false;
+      for (final source in enabledSources) {
+        final url =
+            rulesetUrlFor(source, entry.key, customTemplate: customTemplate);
+        if (url == null) continue;
+        any = true;
+        final tag = source == RulesetSource.sagernet
+            ? entry.key
+            : '${entry.key}@$source';
+        RuleSetRef? old;
+        for (final r in current) {
+          if (r.tag == tag && r.url == url) old = r;
+        }
+        out.add(RuleSetRef(
+          tag: tag,
+          url: url,
+          path: old?.path,
+          version: old?.version,
+          updatedAt: old?.updatedAt,
+          sizeBytes: old?.sizeBytes,
+          lastSource: old?.lastSource,
+          enabled: entry.value,
+          sourceId: source,
+        ));
+      }
+      if (!any) {
+        // No enabled source publishes it: keep previous variant so
+        // routing does not silently lose the category.
+        out.addAll(current.where((r) => r.logicalTag == entry.key));
+      }
+    }
+    return out;
+  }
+
+  /// Toggle one source independently; several may stay enabled and
+  /// their sets merge per category. Newly added variants download.
+  Future<String> setRulesetSourceEnabled(
+    String source,
+    bool enabled, {
+    String? customTemplate,
+  }) async {
+    final sources = List<String>.of(_profile.enabledRulesetSources);
+    if (enabled && !sources.contains(source)) sources.add(source);
+    if (!enabled) sources.remove(source);
+    if (sources.isEmpty) return '至少保留一个规则集来源';
+    final template = customTemplate ?? _profile.customRulesetTemplate;
+    _profile = _profile.copyWith(
+      enabledRulesetSources: sources,
+      rulesetSource: sources.first,
+      customRulesetTemplate: template,
+      ruleSets: _rebuildVariants(_profile.ruleSets, sources,
+          customTemplate: template),
+    );
+    _persist();
+    notifyListeners();
+    _log(
+        'info',
+        '规则集来源 ${RulesetSource.labels[source] ?? source} '
+            '${enabled ? '已开启' : '已关闭'}（当前 ${sources.length} 个来源）');
+    if (enabled) return updateRuleSets(force: false, sourceId: source);
+    _reloadIfRunning();
+    return '规则集来源已更新';
+  }
+
+  /// Back-compat single-source switch = enable only that source.
+  Future<String> switchRulesetSource(
+    String source, {
+    String? customTemplate,
+  }) async {
+    for (final other in List<String>.of(_profile.enabledRulesetSources)) {
+      if (other != source) {
+        await setRulesetSourceEnabled(other, false);
+      }
+    }
+    return setRulesetSourceEnabled(source, true,
+        customTemplate: customTemplate);
+  }
+
   void setPolicyEnabled(String policyId, bool enabled) {
+    // Enabling a policy also enables the rule-sets it references
+    // (optional preset categories ship disabled together).
+    final tags = <String>{
+      for (final p in _profile.policies)
+        if (p.id == policyId) ...p.flowClass.ruleSetTags,
+    };
     _profile = _profile.copyWith(
       policies: _profile.policies
           .map((p) => p.id == policyId ? p.copyWith(enabled: enabled) : p)
           .toList(),
+      ruleSets: enabled
+          ? _profile.ruleSets
+              .map((r) => tags.contains(r.logicalTag) && !r.enabled
+                  ? r.copyWith(enabled: true)
+                  : r)
+              .toList()
+          : _profile.ruleSets,
     );
     notifyListeners();
     _persist();
@@ -551,6 +777,131 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
     _persist();
     _reloadIfRunning();
+  }
+
+  /// Download enabled remote sets that have no local cache yet
+  /// (mirror fallback inside the updater). Failures never block
+  /// connecting: [_profileForCompile] drops still-uncached remote
+  /// sets so the kernel starts without them.
+  Future<void> _ensureRuleSetsCached() async {
+    final missing = _profile.ruleSets
+        .where((r) =>
+            r.enabled && r.isRemote && (r.path == null || r.path!.isEmpty))
+        .toList();
+    if (missing.isEmpty) return;
+    _rulesetStatus = '正在下载规则集（${missing.length} 个）…';
+    notifyListeners();
+    try {
+      final updater =
+          HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
+      final results = await updater.updateAll(missing);
+      final byTag = <String, RuleSetRef>{
+        for (final r in results) r.ref.tag: r.ref,
+      };
+      _profile = _profile.copyWith(
+        ruleSets:
+            _profile.ruleSets.map((ref) => byTag[ref.tag] ?? ref).toList(),
+      );
+      final failed = results.where((r) => r.error != null).length;
+      if (failed > 0) {
+        _log('warn', '$failed 个规则集下载失败，本次连接先跳过它们');
+      }
+      _persist();
+    } catch (e) {
+      _log('warn', '规则集预下载失败，本次连接先跳过远程集：$e');
+    } finally {
+      _rulesetStatus = null;
+      notifyListeners();
+    }
+  }
+
+  /// Profile as compiled: enabled remote sets without a local cache
+  /// are disabled for this run so a download failure cannot prevent
+  /// the kernel from starting (they retry next connect / update).
+  RoutingProfile _profileForCompile() {
+    final uncached = _profile.ruleSets.any(
+        (r) => r.enabled && r.isRemote && (r.path == null || r.path!.isEmpty));
+    if (!uncached) return _profile;
+    return _profile.copyWith(
+      ruleSets: _profile.ruleSets
+          .map((r) =>
+              r.enabled && r.isRemote && (r.path == null || r.path!.isEmpty)
+                  ? r.copyWith(enabled: false)
+                  : r)
+          .toList(),
+    );
+  }
+
+  /// Merge newly-added preset categories/policies into a persisted
+  /// recommended profile so existing users gain them without
+  /// resetting their edits.
+  RoutingProfile _mergePresetAdditions(RoutingProfile profile) {
+    if (profile.id != 'preset-recommended') return profile;
+    final preset = recommendedProfile();
+    final haveTags = profile.ruleSets.map((r) => r.tag).toSet();
+    final havePolicies = profile.policies.map((p) => p.id).toSet();
+    final newSets =
+        preset.ruleSets.where((r) => !haveTags.contains(r.tag)).toList();
+    final newPolicies =
+        preset.policies.where((p) => !havePolicies.contains(p.id)).toList();
+    // Refresh tag lists of existing preset policies (new categories
+    // joined AI/streaming/social) without touching user choices.
+    final presetById = <String, FlowPolicy>{
+      for (final p in preset.policies) p.id: p,
+    };
+    final policies = profile.policies.map((p) {
+      final fresh = presetById[p.id];
+      if (fresh == null) return p;
+      final merged = <String>{
+        ...p.flowClass.ruleSetTags,
+        ...fresh.flowClass.ruleSetTags,
+      }.toList();
+      if (merged.length == p.flowClass.ruleSetTags.length) return p;
+      final old = p.flowClass;
+      return p.copyWith(
+        flowClass: FlowClass(
+          id: old.id,
+          name: old.name,
+          domains: old.domains,
+          domainSuffixes: old.domainSuffixes,
+          domainKeywords: old.domainKeywords,
+          domainRegexes: old.domainRegexes,
+          ipCidrs: old.ipCidrs,
+          ports: old.ports,
+          portRanges: old.portRanges,
+          processNames: old.processNames,
+          processPaths: old.processPaths,
+          packageNames: old.packageNames,
+          protocols: old.protocols,
+          networks: old.networks,
+          ruleSetTags: merged,
+          invert: old.invert,
+        ),
+      );
+    }).toList();
+    if (newSets.isEmpty && newPolicies.isEmpty) {
+      return profile.copyWith(policies: policies);
+    }
+    // Insert new policies before 国内直连 to keep chain order sane.
+    final cnIndex = policies.indexWhere((p) => p.id == 'policy-cn');
+    if (cnIndex >= 0) {
+      policies.insertAll(cnIndex, newPolicies);
+    } else {
+      policies.addAll(newPolicies);
+    }
+    // New sets follow the profile's chosen source.
+    final sourcedSets = newSets.map((ref) {
+      final url = rulesetUrlFor(
+        profile.rulesetSource,
+        ref.tag,
+        customTemplate: profile.customRulesetTemplate,
+      );
+      return url == null ? ref : ref.copyWith(url: url);
+    }).toList();
+    return profile.copyWith(
+      policies: policies,
+      ruleSets: <RuleSetRef>[...profile.ruleSets, ...sourcedSets],
+    );
   }
 
   // -- connection --------------------------------------------------------------
@@ -646,7 +997,8 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final config = compileConfig(_profile, _nodes);
+      await _ensureRuleSetsCached();
+      final config = compileConfig(_profileForCompile(), _nodes);
       final configJson = jsonEncode(config);
       final prepared = await KernelChannel.prepareVpn();
       if (!prepared) {
@@ -740,7 +1092,8 @@ class EngineController extends ChangeNotifier {
     if (!connected) return;
     unawaited(() async {
       try {
-        final configJson = jsonEncode(compileConfig(_profile, _nodes));
+        final configJson =
+            jsonEncode(compileConfig(_profileForCompile(), _nodes));
         await KernelChannel.start(configJson, profileName: _profile.name);
         _log('info', '配置已热重载');
       } catch (e) {
@@ -826,6 +1179,10 @@ class EngineController extends ChangeNotifier {
   String? _rulesetStatus;
   String? get rulesetStatus => _rulesetStatus;
 
+  /// Batch update progress: (done, total, current tag).
+  (int, int, String)? _rulesetProgress;
+  (int, int, String)? get rulesetProgress => _rulesetProgress;
+
   DateTime? get rulesetsUpdatedAt {
     DateTime? latest;
     for (final ref in _profile.ruleSets) {
@@ -845,6 +1202,7 @@ class EngineController extends ChangeNotifier {
   /// Returns a user-facing summary message.
   Future<String> updateRuleSets({
     bool force = false,
+    String? sourceId,
   }) async {
     if (_updatingRuleSets) return '规则集正在更新中';
     _updatingRuleSets = true;
@@ -854,8 +1212,16 @@ class EngineController extends ChangeNotifier {
       final updater =
           HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
       final results = await updater.updateAll(
-        _profile.ruleSets,
+        _profile.ruleSets
+            .where((r) =>
+                r.enabled && (sourceId == null || r.sourceId == sourceId))
+            .toList(),
         force: force,
+        onProgress: (done, total, tag) {
+          _rulesetProgress = (done, total, tag);
+          _rulesetStatus = '正在更新规则集 $done/$total（$tag）';
+          notifyListeners();
+        },
       );
       final byTag = <String, RuleSetRef>{
         for (final r in results) r.ref.tag: r.ref,
@@ -877,6 +1243,36 @@ class EngineController extends ChangeNotifier {
     } catch (e) {
       _rulesetStatus = '规则集更新失败：$e';
       _log('error', _rulesetStatus!);
+      return _rulesetStatus!;
+    } finally {
+      _updatingRuleSets = false;
+      _rulesetProgress = null;
+      notifyListeners();
+    }
+  }
+
+  /// Update one set by tag (row refresh button).
+  Future<String> updateRuleSet(String tag) async {
+    if (_updatingRuleSets) return '规则集正在更新中';
+    _updatingRuleSets = true;
+    _rulesetStatus = '正在更新 $tag…';
+    notifyListeners();
+    try {
+      final ref = _profile.ruleSets.where((r) => r.tag == tag).firstOrNull;
+      if (ref == null) return '规则集不存在';
+      final updater =
+          HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
+      final after = await updater.update(ref, force: true);
+      _profile = _profile.copyWith(
+        ruleSets:
+            _profile.ruleSets.map((r) => r.tag == tag ? after : r).toList(),
+      );
+      _rulesetStatus = '$tag 已更新';
+      _persist();
+      _reloadIfRunning();
+      return _rulesetStatus!;
+    } catch (e) {
+      _rulesetStatus = '$tag 更新失败：$e';
       return _rulesetStatus!;
     } finally {
       _updatingRuleSets = false;
@@ -931,6 +1327,14 @@ class EngineController extends ChangeNotifier {
         // Keep preset defaults on any shape mismatch.
       }
     }
+    _profile = _mergePresetAdditions(_profile);
+    _profile = _profile.copyWith(
+      ruleSets: _rebuildVariants(
+        _profile.ruleSets,
+        _profile.enabledRulesetSources,
+        customTemplate: _profile.customRulesetTemplate,
+      ),
+    );
     _loaded = true;
     notifyListeners();
   }

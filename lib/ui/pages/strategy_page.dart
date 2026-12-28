@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../core/models.dart';
+import '../../core/ruleset_sources.dart';
+import '../../data/node_view.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/section_card.dart';
@@ -30,6 +32,7 @@ class _StrategyPageState extends State<StrategyPage> {
     '总览',
     '出口池',
     '规则集',
+    '自定义规则',
     '流分类',
     '流行为',
     '流策略',
@@ -143,25 +146,43 @@ class _StrategyPageState extends State<StrategyPage> {
           ..expanded = _expandedPools.contains(pool.id);
       }).toList();
 
-  List<_RuleSet> get _ruleSets => _profile.ruleSets.map((RuleSetRef ref) {
-        final int refs = _profile.policies
-            .where((p) => p.flowClass.ruleSetTags.contains(ref.tag))
-            .length;
-        return _RuleSet(
-          ref.tag,
-          ref.tag,
-          ref.path != null && ref.path!.isNotEmpty
-              ? '本地缓存 · .srs'
-              : '远程 · .srs',
-          0,
-          ref.updatedAt == null
-              ? '未下载（远程引用）'
-              : '更新于 ${ref.updatedAt!.month}/${ref.updatedAt!.day} '
-                  '${ref.updatedAt!.hour.toString().padLeft(2, '0')}:'
-                  '${ref.updatedAt!.minute.toString().padLeft(2, '0')}',
-          refs,
-        )..enabled = ref.enabled;
-      }).toList();
+  List<_RuleSet> get _ruleSets {
+    final Map<String, RuleSetRef> byLogical = <String, RuleSetRef>{};
+    for (final RuleSetRef r in _profile.ruleSets) {
+      byLogical.putIfAbsent(r.logicalTag, () => r);
+    }
+    return byLogical.values.map((RuleSetRef ref) {
+      final int refs = _profile.policies
+          .where((p) => p.flowClass.ruleSetTags.contains(ref.logicalTag))
+          .length;
+      final String size = ref.sizeBytes == null
+          ? ''
+          : ' · ${(ref.sizeBytes! / 1024).toStringAsFixed(ref.sizeBytes! >= 102400 ? 0 : 1)} KB';
+      final String source = ref.lastSource == null
+          ? (ref.url == null ? '' : ' · ${Uri.tryParse(ref.url!)?.host ?? ''}')
+          : ' · 经 ${ref.lastSource}';
+      final bool unsupported =
+          _engine.unsupportedRuleSetTags.contains(ref.logicalTag);
+      return _RuleSet(
+        ref.logicalTag,
+        ref.logicalTag,
+        unsupported
+            ? '该来源不支持 · 保留原地址'
+            : (ref.path != null && ref.path!.isNotEmpty
+                ? '本地缓存 · .srs'
+                : '远程 · .srs'),
+        0,
+        (ref.updatedAt == null
+                ? '未下载（远程引用）'
+                : '更新于 ${ref.updatedAt!.month}/${ref.updatedAt!.day} '
+                    '${ref.updatedAt!.hour.toString().padLeft(2, '0')}:'
+                    '${ref.updatedAt!.minute.toString().padLeft(2, '0')}') +
+            size +
+            source,
+        refs,
+      )..enabled = ref.enabled;
+    }).toList();
+  }
 
   /// Route chain = enabled policies in compile order.
   List<RouteChainStep> get _chain => _profile.policies
@@ -222,6 +243,8 @@ class _StrategyPageState extends State<StrategyPage> {
         return <Widget>[_poolsCard()];
       case '规则集':
         return <Widget>[_ruleSetsCard()];
+      case '自定义规则':
+        return <Widget>[_customRulesCard()];
       case '流分类':
         return <Widget>[
           _layerCard(
@@ -728,10 +751,30 @@ class _StrategyPageState extends State<StrategyPage> {
     final FlowPolicy? policy = _engine.policyForPool(pool.id);
     final List<ProxyNode> members =
         model == null ? <ProxyNode>[] : _engine.poolMembers(model);
+    final List<ProxyNode> candidates =
+        model == null ? <ProxyNode>[] : _engine.poolCandidates(model);
+    final Set<String> excludedIds =
+        model?.excludedNodeIds.toSet() ?? <String>{};
+    final int refCount =
+        _profile.policies.where((p) => p.poolId == pool.id).length;
     final SelectorType selector =
         model?.selectorType ?? policy?.selectorType ?? SelectorType.auto;
-    final String? selectedNodeId =
+    final String? storedNodeId =
         model?.selectedNodeId ?? policy?.selectedNodeId;
+    // A stored pick that left the pool falls back to the first
+    // member, which is also the compiler's selector default.
+    final String? selectedNodeId =
+        members.any((ProxyNode n) => n.id == storedNodeId)
+            ? storedNodeId
+            : (members.isEmpty ? null : members.first.id);
+    final ProxyNode? currentNode =
+        members.where((ProxyNode n) => n.id == selectedNodeId).firstOrNull;
+    // No latency data source yet: never invent a fastest node.
+    final String currentLabel = members.isEmpty
+        ? '暂无节点'
+        : selector == SelectorType.manual
+            ? '当前 ${currentNode?.name ?? '未选'}'
+            : '最快 待测速';
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -757,9 +800,16 @@ class _StrategyPageState extends State<StrategyPage> {
                           .copyWith(fontWeight: FontWeight.w600),
                     ),
                     Text(
-                      '${members.length} 个节点 · 选择器 '
-                      '${_selectorLabel(selector)}'
-                      '${policy == null ? ' · 未被策略绑定' : ''}',
+                      '${members.length} 个节点'
+                      '${excludedIds.isEmpty ? '' : ' · 已排除 ${excludedIds.length}'}'
+                      ' · 选择器 ${_selectorLabel(selector)}'
+                      ' · $currentLabel',
+                      style: AppText.of(context).caption(),
+                    ),
+                    Text(
+                      refCount == 0
+                          ? '未被流策略引用 · 健康 待测速'
+                          : '被 $refCount 条流策略引用 · 健康 待测速',
                       style: AppText.of(context).caption(),
                     ),
                   ],
@@ -806,8 +856,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 _engine.setPoolSelector(
                   pool.id,
                   selectorType: _selectorOf(label),
-                  selectedNodeId: selectedNodeId ??
-                      (members.isEmpty ? null : members.first.id),
+                  selectedNodeId: selectedNodeId,
                 );
                 showSkySnackBar(
                   context,
@@ -816,49 +865,15 @@ class _StrategyPageState extends State<StrategyPage> {
               },
             ),
             const SizedBox(height: AppSpacing.sm),
-            if (members.isEmpty)
+            if (candidates.isEmpty)
               Text('暂无成员节点', style: AppText.of(context).caption()),
-            for (final ProxyNode node in members)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
-                  children: <Widget>[
-                    if (selector == SelectorType.manual)
-                      Radio<String>(
-                        value: node.id,
-                        groupValue: selectedNodeId,
-                        onChanged: (String? id) {
-                          if (id == null) return;
-                          _engine.setPoolSelector(
-                            pool.id,
-                            selectorType: SelectorType.manual,
-                            selectedNodeId: id,
-                          );
-                        },
-                      )
-                    else ...<Widget>[
-                      const StatusDot(color: AppColors.neutral, size: 6),
-                      const SizedBox(width: AppSpacing.sm),
-                    ],
-                    Expanded(
-                      child: Text(
-                        node.name,
-                        style: AppText.of(context).bodySmall(
-                          context.palette.textPrimary,
-                        ),
-                      ),
-                    ),
-                    TagChip(label: node.protocol.name, mono: true),
-                    const SizedBox(width: AppSpacing.sm),
-                    Text(
-                      node.region ?? '--',
-                      style: AppText.of(context).mono(
-                        size: 11.5,
-                        color: context.palette.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
+            for (final ProxyNode node in candidates)
+              _poolMemberRow(
+                pool: pool,
+                node: node,
+                selector: selector,
+                selectedNodeId: selectedNodeId,
+                excluded: excludedIds.contains(node.id),
               ),
             Align(
               alignment: Alignment.centerRight,
@@ -869,6 +884,117 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _poolMemberRow({
+    required _Pool pool,
+    required ProxyNode node,
+    required SelectorType selector,
+    required String? selectedNodeId,
+    required bool excluded,
+  }) {
+    final bool picked =
+        selector == SelectorType.manual && node.id == selectedNodeId;
+    final Color nameColor =
+        excluded ? context.palette.textMuted : context.palette.textPrimary;
+    return Material(
+      color: picked
+          ? AppColors.accent.withValues(alpha: 0.12)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(AppRadius.tile),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.tile),
+        onTap: selector == SelectorType.manual && !excluded
+            ? () => _engine.setPoolSelector(
+                  pool.id,
+                  selectorType: SelectorType.manual,
+                  selectedNodeId: node.id,
+                )
+            : null,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+          child: Row(
+            children: <Widget>[
+              if (selector == SelectorType.manual && !excluded)
+                Radio<String>(
+                  value: node.id,
+                  groupValue: selectedNodeId,
+                  onChanged: (String? id) {
+                    if (id == null) return;
+                    _engine.setPoolSelector(
+                      pool.id,
+                      selectorType: SelectorType.manual,
+                      selectedNodeId: id,
+                    );
+                  },
+                )
+              else ...<Widget>[
+                StatusDot(
+                  color: excluded ? AppColors.neutral : AppColors.accent,
+                  size: 6,
+                ),
+                const SizedBox(width: AppSpacing.sm),
+              ],
+              Expanded(
+                child: Text(
+                  node.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.of(context).bodySmall(nameColor).copyWith(
+                        fontWeight: picked ? FontWeight.w600 : FontWeight.w400,
+                        decoration:
+                            excluded ? TextDecoration.lineThrough : null,
+                      ),
+                ),
+              ),
+              if (picked) ...<Widget>[
+                Icon(Icons.check_circle, size: 16, color: AppColors.accent),
+                const SizedBox(width: AppSpacing.sm),
+              ],
+              Text(
+                node.protocol.name,
+                style: AppText.of(context).mono(
+                  size: 11.5,
+                  color: context.palette.textMuted,
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Text(
+                excluded
+                    ? '已排除'
+                    : selector == SelectorType.manual
+                        ? (node.region ?? '--')
+                        : '${node.region ?? '--'} · 待测速',
+                style: AppText.of(context).mono(
+                  size: 11.5,
+                  color: context.palette.textMuted,
+                ),
+              ),
+              IconButton(
+                tooltip: excluded ? '恢复节点' : '排除节点',
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  _engine.setPoolNodeExcluded(pool.id, node.id, !excluded);
+                  showSkySnackBar(
+                    context,
+                    excluded
+                        ? '${node.name} 已恢复到「${pool.name}」'
+                        : '${node.name} 已从「${pool.name}」排除',
+                  );
+                },
+                icon: Icon(
+                  excluded
+                      ? Icons.add_circle_outline
+                      : Icons.remove_circle_outline,
+                  size: 18,
+                ),
+                color: context.palette.textSecondary,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -899,7 +1025,28 @@ class _StrategyPageState extends State<StrategyPage> {
         label: Text(_engine.rulesetUpdating ? '更新中' : '全部更新'),
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          Text('规则集来源（可同时开启多个，同分类合并引用）', style: AppText.of(context).caption()),
+          const SizedBox(height: 6),
+          for (final entry in RulesetSource.labels.entries) ...<Widget>[
+            _sourceCard(entry.key, entry.value),
+            const SizedBox(height: 8),
+          ],
+          if (_engine.rulesetProgress != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            LinearProgressIndicator(
+              value: _engine.rulesetProgress!.$2 == 0
+                  ? null
+                  : _engine.rulesetProgress!.$1 / _engine.rulesetProgress!.$2,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              _engine.rulesetStatus ?? '',
+              style: AppText.of(context).caption(),
+            ),
+          ],
+          const SizedBox(height: AppSpacing.md),
           for (int i = 0; i < _ruleSets.length; i++) ...<Widget>[
             _ruleSetRow(_ruleSets[i]),
             if (i != _ruleSets.length - 1) const SizedBox(height: 8),
@@ -961,7 +1108,7 @@ class _StrategyPageState extends State<StrategyPage> {
                     ? null
                     : () async {
                         final String message =
-                            await _engine.updateRuleSets(force: true);
+                            await _engine.updateRuleSet(ruleSet.id);
                         if (mounted) showSkySnackBar(context, message);
                       },
                 icon: const Icon(Icons.refresh, size: 18),
@@ -1566,10 +1713,18 @@ class _StrategyPageState extends State<StrategyPage> {
         : _profile.policies.where((p) => p.id == item.id).firstOrNull;
     final List<String> poolNames =
         _profile.pools.map((ExitPool p) => p.name).toList();
-    final String currentPool = policy?.poolId == null
-        ? (poolNames.isEmpty ? '' : poolNames.first)
-        : (_profile.poolById(policy!.poolId)?.name ??
-            (poolNames.isEmpty ? '' : poolNames.first));
+    final ExitPool? currentPoolModel = policy?.poolId == null
+        ? (_profile.pools.isEmpty ? null : _profile.pools.first)
+        : (_profile.poolById(policy!.poolId) ??
+            (_profile.pools.isEmpty ? null : _profile.pools.first));
+    final String currentPool = currentPoolModel?.name ?? '';
+    // The pool owns the selector (compiler reads pool level first);
+    // the policy mirrors it via EngineController.setPoolSelector.
+    final SelectorType currentSelector = currentPoolModel?.selectorType ??
+        policy?.selectorType ??
+        SelectorType.auto;
+    final String? currentNodeId =
+        currentPoolModel?.selectedNodeId ?? policy?.selectedNodeId;
     final Map<String, String>? result = await _showEditorSheet(
       title: item == null ? '新建流策略' : '编辑流策略',
       fields: <_Field>[
@@ -1583,7 +1738,7 @@ class _StrategyPageState extends State<StrategyPage> {
         _Field(
           'selector',
           '选择器',
-          item?.meta ?? '自动',
+          _selectorLabel(currentSelector),
           options: const <String>['自动', '手动', '故障转移', '负载均衡'],
         ),
         if (item == null)
@@ -1591,6 +1746,10 @@ class _StrategyPageState extends State<StrategyPage> {
               hint: 'example.com', multiline: true),
       ],
       canDelete: item != null,
+      initialChoices: <String, String>{
+        if (currentNodeId != null) 'node': currentNodeId,
+      },
+      extraBuilder: _policySelectorExtra,
     );
     if (result == null || !mounted) return;
     if (result.containsKey('__delete')) {
@@ -1601,6 +1760,18 @@ class _StrategyPageState extends State<StrategyPage> {
     final ExitPool? pool = _profile.pools
         .where((ExitPool p) => p.name == result['pool'])
         .firstOrNull;
+    final SelectorType selector = _selectorOf(result['selector']!);
+    // Validate the picked node against the (possibly re-bound) pool;
+    // stale picks fall back to the first member, matching the
+    // compiler's selector default.
+    String? pickedNodeId;
+    if (pool != null) {
+      final List<ProxyNode> members = _engine.poolMembers(pool);
+      final String? wanted = result['node'];
+      pickedNodeId = members.any((ProxyNode n) => n.id == wanted)
+          ? wanted
+          : (members.isEmpty ? null : members.first.id);
+    }
     if (item == null) {
       final List<String> suffixes = (result['suffix'] ?? '')
           .split('\n')
@@ -1611,47 +1782,354 @@ class _StrategyPageState extends State<StrategyPage> {
       final FlowPolicy created = _engine.profile.policies
           .lastWhere((FlowPolicy p) => p.name == result['name']);
       _engine.updatePolicy(created.id,
-          poolId: pool?.id, selectorType: _selectorOf(result['selector']!));
+          poolId: pool?.id, selectorType: selector);
     } else {
       _engine.updatePolicy(
         item.id,
         name: result['name'],
         poolId: pool?.id,
-        selectorType: _selectorOf(result['selector']!),
+        selectorType: selector,
       );
     }
-    showSkySnackBar(context, '流策略已保存');
+    // Write the selector through the pool so the pool sub-page, the
+    // proxy-page group and the compiled config all agree.
+    if (pool != null) {
+      _engine.setPoolSelector(
+        pool.id,
+        selectorType: selector,
+        selectedNodeId: pickedNodeId,
+      );
+    }
+    showSkySnackBar(
+      context,
+      selector == SelectorType.manual && pickedNodeId == null
+          ? '流策略已保存；出口池暂无节点，导入订阅后再选节点'
+          : '流策略已保存',
+    );
+  }
+
+  /// Below-the-fields section of the policy editor: manual mode gets
+  /// a single-choice member list of the bound pool; the automatic
+  /// modes explain their probing behaviour instead.
+  Widget _policySelectorExtra(
+    BuildContext context,
+    Map<String, String> choices,
+    void Function(String key, String value) setChoice,
+  ) {
+    final ExitPool? pool = _profile.pools
+        .where((ExitPool p) => p.name == choices['pool'])
+        .firstOrNull;
+    final SelectorType selector = _selectorOf(choices['selector'] ?? '自动');
+    if (selector != SelectorType.manual) {
+      final String note = switch (selector) {
+        SelectorType.auto => '自动：每 3 分钟测速一次，始终使用延迟最低的节点'
+            '（容差 50ms 内不频繁切换）。',
+        SelectorType.failover => '故障转移：每 1 分钟测速，粘住当前最优节点，'
+            '失效或明显变慢时立即切换。',
+        SelectorType.loadBalance => '负载均衡：按测速结果在池内挑选出口'
+            '（每 3 分钟测速，容差 50ms）。',
+        SelectorType.manual => '',
+      };
+      return Padding(
+        padding: const EdgeInsets.only(bottom: AppSpacing.md),
+        child: Text(note, style: AppText.of(context).caption()),
+      );
+    }
+    final List<ProxyNode> members =
+        pool == null ? <ProxyNode>[] : _engine.poolMembers(pool);
+    final String? wanted = choices['node'];
+    final String? effectiveId = members.any((ProxyNode n) => n.id == wanted)
+        ? wanted
+        : (members.isEmpty ? null : members.first.id);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          pool == null ? '选择节点' : '选择节点（${pool.name} · ${members.length} 个）',
+          style: AppText.of(context).caption(),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        if (members.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.md),
+            child: Text(
+              '出口池里还没有节点。先到「代理」页导入订阅，'
+              '再回来选手动节点；未选时连接会走池内第一个可用出口。',
+              style: AppText.of(context).bodySmall(),
+            ),
+          )
+        else
+          Container(
+            constraints: const BoxConstraints(maxHeight: 252),
+            margin: const EdgeInsets.only(bottom: AppSpacing.md),
+            decoration: BoxDecoration(
+              color: context.palette.surfaceMuted,
+              borderRadius: BorderRadius.circular(AppRadius.tile),
+              border: Border.all(color: context.palette.border),
+            ),
+            child: RadioGroup<String>(
+              groupValue: effectiveId,
+              onChanged: (String? id) {
+                if (id != null) setChoice('node', id);
+              },
+              child: ListView.builder(
+                shrinkWrap: true,
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                itemCount: members.length,
+                itemBuilder: (BuildContext context, int i) {
+                  final ProxyNode node = members[i];
+                  final bool picked = node.id == effectiveId;
+                  return InkWell(
+                    onTap: () => setChoice('node', node.id),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      child: Row(
+                        children: <Widget>[
+                          Radio<String>(value: node.id),
+                          Expanded(
+                            child: Text(
+                              node.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.of(context)
+                                  .bodySmall(
+                                    context.palette.textPrimary,
+                                  )
+                                  .copyWith(
+                                    fontWeight: picked
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                  ),
+                            ),
+                          ),
+                          TagChip(label: node.protocol.name, mono: true),
+                          const SizedBox(width: AppSpacing.sm),
+                          Text(
+                            node.region ?? '--',
+                            style: AppText.of(context).mono(
+                              size: 11.5,
+                              color: context.palette.textMuted,
+                            ),
+                          ),
+                          if (picked) ...<Widget>[
+                            const SizedBox(width: AppSpacing.sm),
+                            Icon(
+                              Icons.check_circle,
+                              size: 16,
+                              color: AppColors.accent,
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+      ],
+    );
   }
 
   Future<void> _editPool(_Pool? pool) async {
+    // Always prefill from the stored model, never from view state:
+    // imported pools carry explicit nodeIds with no region filter,
+    // and must not be presented (or saved) as "全部".
     final ExitPool? model = pool == null ? null : _profile.poolById(pool.id);
-    final Map<String, String>? result = await _showEditorSheet(
-      title: pool == null ? '新建出口池' : '编辑出口池',
-      fields: <_Field>[
-        _Field('name', '名称', pool?.name ?? '', hint: '例如 亚太池'),
-        _Field(
-          'region',
-          '按地区纳入',
-          (model?.regionFilter.isNotEmpty ?? false)
-              ? model!.regionFilter.first
-              : '全部',
-          options: const <String>[
-            '全部',
-            'HK',
-            'JP',
-            'SG',
-            'TW',
-            'KR',
-            'US',
-            'DE',
-            'GB',
-          ],
-        ),
-      ],
-      canDelete: pool != null,
+    final Map<String, int> regionCounts = <String, int>{};
+    for (final ProxyNode node in _engine.nodes) {
+      final String? region = node.region?.toUpperCase();
+      if (region == null || region.isEmpty) continue;
+      if (node.protocol == ProxyProtocol.unknown) continue;
+      regionCounts[region] = (regionCounts[region] ?? 0) + 1;
+    }
+    // Keep stored regions visible even if no current node matches.
+    for (final String region in model?.regionFilter ?? const <String>[]) {
+      regionCounts.putIfAbsent(region.toUpperCase(), () => 0);
+    }
+    final List<MapEntry<String, int>> regions = regionCounts.entries.toList()
+      ..sort((a, b) {
+        final int byCount = b.value.compareTo(a.value);
+        return byCount != 0 ? byCount : a.key.compareTo(b.key);
+      });
+
+    String generatedName(bool includeAll, Set<String> selected) {
+      if (includeAll) return '全部节点';
+      if (selected.isEmpty) return '';
+      final List<String> ordered =
+          regions.map((e) => e.key).where(selected.contains).toList();
+      return ordered.map(regionNameOf).join('+');
+    }
+
+    final TextEditingController nameController =
+        TextEditingController(text: model?.name ?? '');
+    bool includeAll = model?.includeAll ?? false;
+    final Set<String> selectedRegions = <String>{
+      for (final String r in model?.regionFilter ?? const <String>[])
+        r.toUpperCase(),
+    };
+    bool nameDirty = model != null;
+    if (model == null) {
+      nameController.text = generatedName(includeAll, selectedRegions);
+    }
+
+    final String? action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheetState) {
+            void refreshGeneratedName() {
+              if (!nameDirty) {
+                nameController.text =
+                    generatedName(includeAll, selectedRegions);
+              }
+            }
+
+            final int memberCount = _engine.nodes.where((ProxyNode n) {
+              if (n.protocol == ProxyProtocol.unknown) return false;
+              if ((model?.excludedNodeIds ?? const <String>[]).contains(n.id)) {
+                return false;
+              }
+              if (includeAll) return true;
+              if ((model?.nodeIds ?? const <String>[]).contains(n.id)) {
+                return true;
+              }
+              return n.region != null &&
+                  selectedRegions.contains(n.region!.toUpperCase());
+            }).length;
+            final bool nameOk = nameController.text.trim().isNotEmpty;
+            return Padding(
+              padding: EdgeInsets.only(
+                bottom: MediaQuery.of(context).viewInsets.bottom,
+              ),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(context).size.height * 0.72,
+                ),
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(18, 10, 18, 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Center(
+                        child: Container(
+                          width: 40,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: context.palette.borderStrong,
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                      Text(
+                        pool == null ? '新建出口池' : '编辑出口池',
+                        style: AppText.of(context).sectionTitle(),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                      TextField(
+                        controller: nameController,
+                        onChanged: (_) => setSheetState(() {
+                          nameDirty = true;
+                        }),
+                        decoration: skyInputDecoration(
+                          context,
+                          label: '名称',
+                          hint: '例如 亚太池',
+                        ),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                      Text('按地区纳入（可多选）', style: AppText.of(context).caption()),
+                      const SizedBox(height: AppSpacing.xs),
+                      if (regions.isEmpty)
+                        Text(
+                          '还没有带地区信息的节点，导入订阅后这里会按地区生成选项。',
+                          style: AppText.of(context).bodySmall(),
+                        )
+                      else
+                        Wrap(
+                          spacing: AppSpacing.sm,
+                          runSpacing: AppSpacing.sm,
+                          children: <Widget>[
+                            _regionChip(
+                              context,
+                              label: '全部 · ${_engine.nodes.length}',
+                              selected: includeAll,
+                              onTap: () => setSheetState(() {
+                                includeAll = !includeAll;
+                                if (includeAll) selectedRegions.clear();
+                                refreshGeneratedName();
+                              }),
+                            ),
+                            for (final MapEntry<String, int> e in regions)
+                              _regionChip(
+                                context,
+                                label:
+                                    '${regionNameOf(e.key)} ${e.key} · ${e.value}',
+                                selected: selectedRegions.contains(e.key),
+                                onTap: () => setSheetState(() {
+                                  includeAll = false;
+                                  if (!selectedRegions.remove(e.key)) {
+                                    selectedRegions.add(e.key);
+                                  }
+                                  refreshGeneratedName();
+                                }),
+                              ),
+                          ],
+                        ),
+                      const SizedBox(height: AppSpacing.sm),
+                      Text(
+                        '保存后池内 $memberCount 个节点'
+                        '${(model?.nodeIds.isNotEmpty ?? false) ? '（含 ${model!.nodeIds.length} 个指定节点，保留不变）' : ''}'
+                        '${(model?.excludedNodeIds.isNotEmpty ?? false) ? '，已排除 ${model!.excludedNodeIds.length} 个' : ''}。',
+                        style: AppText.of(context).caption(),
+                      ),
+                      const SizedBox(height: AppSpacing.md),
+                      Row(
+                        children: <Widget>[
+                          if (pool != null)
+                            TextButton(
+                              onPressed: () =>
+                                  Navigator.of(context).pop('delete'),
+                              style: TextButton.styleFrom(
+                                foregroundColor: AppColors.danger,
+                              ),
+                              child: const Text('删除'),
+                            ),
+                          const Spacer(),
+                          TextButton(
+                            onPressed: () => Navigator.of(context).pop(),
+                            child: const Text('取消'),
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Opacity(
+                            opacity: nameOk ? 1 : 0.4,
+                            child: _primaryButton('保存', () {
+                              if (!nameOk) return;
+                              Navigator.of(context).pop('save');
+                            }),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
-    if (result == null || !mounted) return;
-    if (result.containsKey('__delete')) {
+    final String name = nameController.text.trim();
+    Future<void>.delayed(
+      const Duration(milliseconds: 400),
+      nameController.dispose,
+    );
+    if (action == null || !mounted) return;
+    if (action == 'delete') {
       if (!_engine.deletePool(pool!.id)) {
         final int refs =
             _profile.policies.where((p) => p.poolId == pool.id).length;
@@ -1664,15 +2142,242 @@ class _StrategyPageState extends State<StrategyPage> {
       showSkySnackBar(context, '出口池已删除');
       return;
     }
-    final bool all = result['region'] == '全部';
     _engine.upsertPool(ExitPool(
       id: pool?.id ?? 'pool-${DateTime.now().millisecondsSinceEpoch}',
-      name: result['name']!,
+      name: name,
       nodeIds: model?.nodeIds ?? <String>[],
-      regionFilter: all ? <String>[] : <String>[result['region']!],
-      includeAll: all,
+      regionFilter: includeAll
+          ? <String>[]
+          : regions.map((e) => e.key).where(selectedRegions.contains).toList(),
+      excludedNodeIds: model?.excludedNodeIds ?? <String>[],
+      includeAll: includeAll,
+      // Editing name/regions must not reset the selector choice.
+      selectorType: model?.selectorType ?? SelectorType.auto,
+      selectedNodeId: model?.selectedNodeId,
     ));
     showSkySnackBar(context, '出口池已保存');
+  }
+
+  Widget _regionChip(
+    BuildContext context, {
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: selected
+          ? AppColors.accent.withValues(alpha: 0.16)
+          : context.palette.surfaceMuted,
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: 7,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(
+              color: selected
+                  ? AppColors.accent.withValues(alpha: 0.55)
+                  : context.palette.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: AppText.of(context)
+                .bodySmall(
+                  selected
+                      ? context.palette.textPrimary
+                      : context.palette.textSecondary,
+                )
+                .copyWith(
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _sourceCard(String source, String label) {
+    final bool enabled = _profile.enabledRulesetSources.contains(source);
+    final DateTime? updated = _engine.sourceUpdatedAt(source);
+    return Material(
+      color: context.palette.surfaceMuted,
+      borderRadius: BorderRadius.circular(AppRadius.tile),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AppRadius.tile),
+          border: Border.all(color: context.palette.border),
+        ),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(label,
+                      style: AppText.of(context)
+                          .body()
+                          .copyWith(fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${rulesetSourceInfo[source] ?? ''}\n'
+                    '支持 ${_engine.supportedCountFor(source)} 个分类 · '
+                    '${updated == null ? '未更新' : '更新于 ${updated.month}/${updated.day}'}',
+                    style: AppText.of(context).caption(),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              tooltip: '单独更新此来源',
+              onPressed: !enabled || _engine.rulesetUpdating
+                  ? null
+                  : () async {
+                      final String message = await _engine.updateRuleSets(
+                          force: true, sourceId: source);
+                      if (mounted) showSkySnackBar(context, message);
+                    },
+              icon: const Icon(Icons.refresh, size: 18),
+              color: context.palette.textSecondary,
+            ),
+            Switch(
+              value: enabled,
+              onChanged: _engine.rulesetUpdating
+                  ? null
+                  : (bool v) => _toggleSource(source, v),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleSource(String source, bool enabled) async {
+    if (source == RulesetSource.custom && enabled) {
+      final Map<String, String>? result = await _showEditorSheet(
+        title: '自定义规则集模板',
+        fields: <_Field>[
+          _Field(
+            'name',
+            'URL 模板（{tag} / {category}）',
+            _profile.customRulesetTemplate ?? '',
+            hint: 'https://example.com/{tag}.srs',
+          ),
+        ],
+      );
+      if (result == null || !mounted) return;
+      final String template = result['name']!.trim();
+      if (template.isEmpty) return;
+      final String message = await _engine.setRulesetSourceEnabled(
+        source,
+        true,
+        customTemplate: template,
+      );
+      if (mounted) showSkySnackBar(context, message);
+      return;
+    }
+    final String message =
+        await _engine.setRulesetSourceEnabled(source, enabled);
+    if (mounted) showSkySnackBar(context, message);
+  }
+
+  // ------------------------------------------------------------------
+  // Custom rules: highest priority, domain suffix or IP/CIDR.
+  // ------------------------------------------------------------------
+  Widget _customRulesCard() {
+    final List<CustomRule> rules = _profile.customRules;
+    return SectionCard(
+      title: '自定义规则',
+      subtitle: '优先级最高：域名按后缀匹配，也可填 IP / CIDR',
+      accentColor: AppColors.accentViolet,
+      child: Column(
+        children: <Widget>[
+          if (rules.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                '暂无自定义规则。添加后优先于所有流策略生效。',
+                style: AppText.of(context).caption(),
+              ),
+            ),
+          for (int i = 0; i < rules.length; i++) ...<Widget>[
+            Material(
+              color: context.palette.surfaceMuted,
+              borderRadius: BorderRadius.circular(AppRadius.tile),
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.tile),
+                  border: Border.all(color: context.palette.border),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            rules[i].value,
+                            style: AppText.of(context).mono(
+                              size: 12.5,
+                              weight: FontWeight.w700,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 3),
+                          TagChip(
+                            label: '${rules[i].isIp ? 'IP 段' : '域名后缀'} · '
+                                '${_actionLabel(rules[i].action)}',
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '删除',
+                      onPressed: () => _engine.deleteCustomRule(rules[i].id),
+                      icon: const Icon(Icons.delete_outline, size: 18),
+                      color: context.palette.textSecondary,
+                    ),
+                    Switch(
+                      value: rules[i].enabled,
+                      onChanged: (bool v) =>
+                          _engine.setCustomRuleEnabled(rules[i].id, v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (i != rules.length - 1) const SizedBox(height: 8),
+          ],
+          const SizedBox(height: AppSpacing.md),
+          _newButton('添加自定义规则', _addCustomRule),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _addCustomRule() async {
+    final Map<String, String>? result = await _showEditorSheet(
+      title: '添加自定义规则',
+      fields: const <_Field>[
+        _Field('name', '域名或 IP/CIDR', '', hint: '例如 example.com 或 1.2.3.0/24'),
+        _Field('action', '处置', '代理', options: <String>['代理', '直连', '拦截']),
+      ],
+    );
+    if (result == null || !mounted) return;
+    final FlowActionType action = switch (result['action']) {
+      '直连' => FlowActionType.direct,
+      '拦截' => FlowActionType.reject,
+      _ => FlowActionType.route,
+    };
+    _engine.addCustomRule(result['name']!.trim(), action);
+    showSkySnackBar(context, '自定义规则已添加（最高优先级）');
   }
 
   Future<void> _editRuleSet(_RuleSet? ruleSet) async {
@@ -1720,6 +2425,16 @@ class _StrategyPageState extends State<StrategyPage> {
     required String title,
     required List<_Field> fields,
     bool canDelete = false,
+    Map<String, String> initialChoices = const <String, String>{},
+
+    /// Optional section rendered below the fields; receives the live
+    /// choices map and a setter, so it can react to chip changes
+    /// (e.g. the manual-mode node picker in the policy editor).
+    Widget Function(
+      BuildContext context,
+      Map<String, String> choices,
+      void Function(String key, String value) setChoice,
+    )? extraBuilder,
   }) async {
     final Map<String, TextEditingController> controllers =
         <String, TextEditingController>{
@@ -1729,6 +2444,7 @@ class _StrategyPageState extends State<StrategyPage> {
     final Map<String, String> choices = <String, String>{
       for (final _Field f in fields)
         if (f.options != null) f.key: f.initial,
+      ...initialChoices,
     };
     final Map<String, String>? result =
         await showModalBottomSheet<Map<String, String>>(
@@ -1794,6 +2510,13 @@ class _StrategyPageState extends State<StrategyPage> {
                           ),
                         const SizedBox(height: AppSpacing.md),
                       ],
+                      if (extraBuilder != null)
+                        extraBuilder(
+                          context,
+                          choices,
+                          (String key, String value) =>
+                              setSheetState(() => choices[key] = value),
+                        ),
                       Row(
                         children: <Widget>[
                           if (canDelete)

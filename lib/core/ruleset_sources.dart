@@ -1,0 +1,161 @@
+/// Rule-set sources the user can switch between.
+///
+/// Three built-in sources (all GPL-family, audited in
+/// docs/rulesets.md) plus a custom URL template. Paths and category
+/// availability were HEAD-verified 2026-12-28:
+///
+/// - SagerNet: `sing-geosite/rule-set/geosite-<cat>.srs`,
+///   `sing-geoip/rule-set/geoip-<cc>.srs` — every preset category.
+/// - MetaCubeX meta-rules-dat `sing` branch:
+///   `geo/geosite/<cat>.srs`, `geo/geoip/<cc>.srs` — every preset
+///   category checked (ads/cn/openai/youtube/... all 200).
+/// - DustinWin ruleset_geodata `sing-box-ruleset` branch: flat
+///   `<name>.srs` with its own naming (ads / ai / games / cnip /
+///   apple-cn / microsoft-cn) and only a subset of categories;
+///   unmapped categories are reported unsupported and keep their
+///   previous source URL instead of pointing at a 404.
+library;
+
+/// Built-in source ids (persisted on the profile).
+abstract final class RulesetSource {
+  static const String sagernet = 'sagernet';
+  static const String metacubex = 'metacubex';
+  static const String dustinwin = 'dustinwin';
+  static const String loyalsoldier = 'loyalsoldier';
+  static const String custom = 'custom';
+
+  static const Map<String, String> labels = <String, String>{
+    sagernet: 'SagerNet 官方',
+    metacubex: 'MetaCubeX',
+    dustinwin: 'DustinWin',
+    loyalsoldier: 'Loyalsoldier GeoIP',
+    custom: '自定义模板',
+  };
+}
+
+/// Logical category of a preset tag: `geosite-openai` -> `openai`,
+/// `geoip-cn` -> `geoip-cn` (kept whole, it is the IP set).
+String? logicalCategoryOf(String tag) {
+  if (tag.startsWith('geosite-')) return tag.substring('geosite-'.length);
+  if (tag.startsWith('geoip-')) return tag;
+  return null;
+}
+
+/// DustinWin file names for the categories it actually publishes.
+/// Anything absent here is unsupported by that source.
+const Map<String, String> _dustinNames = <String, String>{
+  'category-ads-all': 'ads',
+  'private': 'private',
+  'openai': 'ai',
+  'anthropic': 'ai',
+  'category-ai-!cn': 'ai',
+  'youtube': 'youtube',
+  'netflix': 'netflix',
+  'spotify': 'spotify',
+  'disney': 'disney',
+  'tiktok': 'tiktok',
+  'cn': 'cn',
+  'geoip-cn': 'cnip',
+  'category-games': 'games',
+  'apple': 'apple-cn',
+  'microsoft': 'microsoft-cn',
+};
+
+/// URL for [tag] under [source], or null when the source does not
+/// publish that category (caller keeps the previous URL and labels
+/// the set as unsupported by the chosen source).
+///
+/// [customTemplate] may contain `{tag}` (full tag, e.g.
+/// `geosite-cn`) and `{category}` (e.g. `cn`; `geoip-cn` stays
+/// whole).
+String? rulesetUrlFor(
+  String source,
+  String tag, {
+  String? customTemplate,
+}) {
+  final category = logicalCategoryOf(tag);
+  if (category == null) return null;
+  final isGeoip = category.startsWith('geoip-');
+  switch (source) {
+    case RulesetSource.sagernet:
+      return isGeoip
+          ? 'https://raw.githubusercontent.com/SagerNet/sing-geoip/'
+              'rule-set/$category.srs'
+          : 'https://raw.githubusercontent.com/SagerNet/sing-geosite/'
+              'rule-set/geosite-$category.srs';
+    case RulesetSource.metacubex:
+      return isGeoip
+          ? 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/'
+              'sing/geo/geoip/${category.substring('geoip-'.length)}.srs'
+          : 'https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/'
+              'sing/geo/geosite/$category.srs';
+    case RulesetSource.dustinwin:
+      final name = _dustinNames[category];
+      if (name == null) return null;
+      return 'https://raw.githubusercontent.com/DustinWin/'
+          'ruleset_geodata/sing-box-ruleset/$name.srs';
+    case RulesetSource.loyalsoldier:
+      final name = _loyalNames[category];
+      if (name == null) return null;
+      return 'https://raw.githubusercontent.com/Loyalsoldier/geoip/'
+          'release/srs/$name.srs';
+    case RulesetSource.custom:
+      final template = customTemplate?.trim() ?? '';
+      if (template.isEmpty) return null;
+      return template
+          .replaceAll('{tag}', tag)
+          .replaceAll('{category}', category);
+    default:
+      return null;
+  }
+}
+
+/// Positioning + licence shown on each source card.
+const Map<String, String> rulesetSourceInfo = <String, String>{
+  RulesetSource.sagernet: 'sing-box 官方分类 · GPL-3.0-or-later',
+  RulesetSource.metacubex: 'MetaCubeX 官方 sing 分支 .srs（已实测）· GPL-3.0',
+  RulesetSource.dustinwin: '国内优化分类 · GPL-3.0',
+  RulesetSource.loyalsoldier: '服务级 IP 分类 · CC-BY-SA-4.0 + GPL-3.0（需署名）',
+  RulesetSource.custom: '用户 URL 模板',
+};
+
+/// Loyalsoldier/geoip `release/srs/<name>.srs` (HEAD-verified
+/// 2026-12-28): service-level IP sets only.
+const Map<String, String> _loyalNames = <String, String>{
+  'geoip-cn': 'cn',
+  'private': 'private',
+  'netflix': 'netflix',
+  'telegram': 'telegram',
+  'twitter': 'twitter',
+  'facebook': 'facebook',
+  'google': 'google',
+};
+
+/// Whether [source] publishes [tag].
+bool sourceSupports(String source, String tag, {String? customTemplate}) =>
+    rulesetUrlFor(source, tag, customTemplate: customTemplate) != null;
+
+/// Mirror candidates for a rule-set URL, primary first.
+/// raw.githubusercontent.com is frequently unreachable direct in CN
+/// networks; verified 2026-12-28: cdn.statically.io and gh-proxy.com
+/// serve the exact .srs bytes, jsDelivr 403s the rule-set branch.
+List<String> mirrorCandidatesFor(String url) {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.host != 'raw.githubusercontent.com') {
+    return <String>[url];
+  }
+  final parts = uri.pathSegments;
+  if (parts.length < 4) return <String>[url];
+  final rest = parts.skip(2).join('/');
+  return <String>[
+    url,
+    'https://cdn.statically.io/gh/${parts[0]}/${parts[1]}/$rest',
+    'https://gh-proxy.com/$url',
+  ];
+}
+
+/// Mirror URL for kernel-side remote refresh (statically CDN).
+String mirrorUrlFor(String url) {
+  final candidates = mirrorCandidatesFor(url);
+  return candidates.length > 1 ? candidates[1] : url;
+}

@@ -51,13 +51,13 @@ void main() {
       expect(route['final'], 'Proxy');
       expect(route['auto_detect_interface'], isTrue);
       final ruleSets = route['rule_set'] as List;
-      expect(ruleSets, hasLength(13));
+      expect(ruleSets, hasLength(22));
       for (final raw in ruleSets) {
         final ref = raw as Map;
         expect(ref['type'], 'remote');
         expect(ref['format'], 'binary');
         expect(ref['url'], endsWith('.srs'));
-        expect(ref['download_detour'], 'direct');
+        expect(ref['download_detour'], 'Proxy');
         expect(ref['update_interval'], '24h');
       }
 
@@ -169,7 +169,7 @@ void main() {
       final engine = EngineController(store: store);
       addTearDown(engine.dispose);
       expect(engine.activePresetId, 'preset-recommended');
-      expect(engine.profile.ruleSets, hasLength(13));
+      expect(engine.profile.ruleSets, hasLength(28));
 
       engine.selectPreset('preset-global');
       expect(engine.activePresetId, 'preset-global');

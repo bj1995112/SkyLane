@@ -304,8 +304,7 @@ class Subscription {
             : <ProxyNode>[],
         lastUpdatedAt: DateTime.tryParse(_str(json['lastUpdatedAt'])),
         userAgent: _strOrNull(json['userAgent']),
-        lastImportMode:
-            ImportMode.fromWire(_strOrNull(json['lastImportMode'])),
+        lastImportMode: ImportMode.fromWire(_strOrNull(json['lastImportMode'])),
       );
 }
 
@@ -513,11 +512,13 @@ class ExitPool {
     required this.name,
     List<String>? nodeIds,
     List<String>? regionFilter,
+    List<String>? excludedNodeIds,
     this.includeAll = false,
     this.selectorType = SelectorType.auto,
     this.selectedNodeId,
   })  : nodeIds = nodeIds ?? <String>[],
-        regionFilter = regionFilter ?? <String>[];
+        regionFilter = regionFilter ?? <String>[],
+        excludedNodeIds = excludedNodeIds ?? <String>[];
 
   final String id;
   final String name;
@@ -525,6 +526,10 @@ class ExitPool {
 
   /// Region codes (`HK`, `JP`, ...) whose nodes join the pool.
   final List<String> regionFilter;
+
+  /// Node ids removed from membership even when [nodeIds],
+  /// [regionFilter] or [includeAll] would include them.
+  final List<String> excludedNodeIds;
 
   /// Pool contains every known node (the usual "Proxy" pool).
   final bool includeAll;
@@ -539,6 +544,7 @@ class ExitPool {
     String? name,
     List<String>? nodeIds,
     List<String>? regionFilter,
+    List<String>? excludedNodeIds,
     bool? includeAll,
     SelectorType? selectorType,
     String? selectedNodeId,
@@ -549,6 +555,7 @@ class ExitPool {
       name: name ?? this.name,
       nodeIds: nodeIds ?? List<String>.of(this.nodeIds),
       regionFilter: regionFilter ?? List<String>.of(this.regionFilter),
+      excludedNodeIds: excludedNodeIds ?? List<String>.of(this.excludedNodeIds),
       includeAll: includeAll ?? this.includeAll,
       selectorType: selectorType ?? this.selectorType,
       selectedNodeId:
@@ -561,6 +568,7 @@ class ExitPool {
         'name': name,
         'nodeIds': nodeIds,
         'regionFilter': regionFilter,
+        if (excludedNodeIds.isNotEmpty) 'excludedNodeIds': excludedNodeIds,
         'includeAll': includeAll,
         'selectorType': selectorType.name,
         if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
@@ -571,6 +579,7 @@ class ExitPool {
         name: _str(json['name']),
         nodeIds: _strList(json['nodeIds']),
         regionFilter: _strList(json['regionFilter']),
+        excludedNodeIds: _strList(json['excludedNodeIds']),
         includeAll: _bool(json['includeAll']),
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
@@ -697,6 +706,9 @@ class RuleSetRef {
     this.version,
     this.updatedAt,
     this.enabled = true,
+    this.sizeBytes,
+    this.lastSource,
+    this.sourceId = 'sagernet',
   });
 
   /// Tag referenced from [FlowClass.ruleSetTags].
@@ -729,6 +741,20 @@ class RuleSetRef {
   /// route rules referencing them).
   final bool enabled;
 
+  /// Size of the locally cached copy, recorded by the updater.
+  final int? sizeBytes;
+
+  /// Host that served the last successful download (mirror visibility).
+  final String? lastSource;
+
+  /// Which rule-set source this variant belongs to. Several variants
+  /// of one logical category (tag without `@source`) can coexist
+  /// when multiple sources are enabled; policies reference the
+  /// logical tag and the compiler expands to all variants.
+  final String sourceId;
+
+  String get logicalTag => tag.split('@').first;
+
   bool get isRemote => url != null && url!.isNotEmpty;
 
   RuleSetRef copyWith({
@@ -737,17 +763,24 @@ class RuleSetRef {
     String? version,
     DateTime? updatedAt,
     bool? enabled,
+    int? sizeBytes,
+    String? lastSource,
+    String? sourceId,
+    bool clearCache = false,
   }) {
     return RuleSetRef(
       tag: tag,
       url: url ?? this.url,
-      path: path ?? this.path,
+      path: clearCache ? null : (path ?? this.path),
       format: format,
       updateIntervalHours: updateIntervalHours,
       downloadDetour: downloadDetour,
-      version: version ?? this.version,
-      updatedAt: updatedAt ?? this.updatedAt,
+      version: clearCache ? null : (version ?? this.version),
+      updatedAt: clearCache ? null : (updatedAt ?? this.updatedAt),
       enabled: enabled ?? this.enabled,
+      sizeBytes: clearCache ? null : (sizeBytes ?? this.sizeBytes),
+      lastSource: clearCache ? null : (lastSource ?? this.lastSource),
+      sourceId: sourceId ?? this.sourceId,
     );
   }
 
@@ -761,6 +794,9 @@ class RuleSetRef {
         if (downloadDetour != null) 'downloadDetour': downloadDetour,
         if (version != null) 'version': version,
         if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
+        if (sizeBytes != null) 'sizeBytes': sizeBytes,
+        if (lastSource != null) 'lastSource': lastSource,
+        'sourceId': sourceId,
       };
 
   factory RuleSetRef.fromJson(Map<String, dynamic> json) => RuleSetRef(
@@ -772,6 +808,57 @@ class RuleSetRef {
         downloadDetour: _strOrNull(json['downloadDetour']),
         version: _strOrNull(json['version']),
         updatedAt: DateTime.tryParse(_str(json['updatedAt'])),
+        enabled: json['enabled'] != false,
+        sizeBytes: json['sizeBytes'] == null ? null : _int(json['sizeBytes']),
+        lastSource: _strOrNull(json['lastSource']),
+        sourceId: _str(json['sourceId'], 'sagernet'),
+      );
+}
+
+/// A user-defined rule with the highest routing priority (after DNS
+/// hijack / private-IP handling). [value] is a domain (matched as
+/// domain_suffix) or an IP / CIDR (matched as ip_cidr).
+class CustomRule {
+  const CustomRule({
+    required this.id,
+    required this.value,
+    this.action = FlowActionType.route,
+    this.enabled = true,
+  });
+
+  final String id;
+  final String value;
+
+  /// route （代理） / direct （直连） / reject （拦截）.
+  final FlowActionType action;
+  final bool enabled;
+
+  bool get isIp {
+    final v = value.trim();
+    return v.contains('/') ||
+        RegExp(r'^[0-9.]+$').hasMatch(v) ||
+        v.contains(':');
+  }
+
+  CustomRule copyWith({String? value, FlowActionType? action, bool? enabled}) =>
+      CustomRule(
+        id: id,
+        value: value ?? this.value,
+        action: action ?? this.action,
+        enabled: enabled ?? this.enabled,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'value': value,
+        'action': action.name,
+        'enabled': enabled,
+      };
+
+  factory CustomRule.fromJson(Map<String, dynamic> json) => CustomRule(
+        id: _str(json['id']),
+        value: _str(json['value']),
+        action: FlowActionType.fromWire(_strOrNull(json['action'])),
         enabled: json['enabled'] != false,
       );
 }
@@ -841,6 +928,7 @@ class RoutingProfile {
     List<FlowPolicy>? policies,
     List<ExitPool>? pools,
     List<RuleSetRef>? ruleSets,
+    List<CustomRule>? customRules,
     this.dns = const DnsSettings(),
     this.finalPoolId,
     this.finalDirect = false,
@@ -849,9 +937,14 @@ class RoutingProfile {
     this.clashApiEnabled = true,
     this.clashApiPort = 9090,
     this.logLevel = 'info',
+    this.rulesetSource = 'sagernet',
+    List<String>? enabledRulesetSources,
+    this.customRulesetTemplate,
   })  : policies = policies ?? <FlowPolicy>[],
         pools = pools ?? <ExitPool>[],
-        ruleSets = ruleSets ?? <RuleSetRef>[];
+        ruleSets = ruleSets ?? <RuleSetRef>[],
+        customRules = customRules ?? <CustomRule>[],
+        enabledRulesetSources = enabledRulesetSources ?? <String>['sagernet'];
 
   final String id;
   final String name;
@@ -862,6 +955,9 @@ class RoutingProfile {
 
   final List<ExitPool> pools;
   final List<RuleSetRef> ruleSets;
+
+  /// Highest-priority user rules, evaluated before all policies.
+  final List<CustomRule> customRules;
   final DnsSettings dns;
 
   /// Pool for traffic no policy matched (`route.final`).
@@ -881,6 +977,17 @@ class RoutingProfile {
 
   final String logLevel;
 
+  /// Primary rule-set source id (legacy single-source field, kept
+  /// as the first enabled source).
+  final String rulesetSource;
+
+  /// Independently switchable sources; several can be enabled at
+  /// once and their sets merge per logical category.
+  final List<String> enabledRulesetSources;
+
+  /// URL template for the custom source ({tag} / {category}).
+  final String? customRulesetTemplate;
+
   ExitPool? poolById(String? id) {
     if (id == null) return null;
     for (final p in pools) {
@@ -895,6 +1002,7 @@ class RoutingProfile {
     List<FlowPolicy>? policies,
     List<ExitPool>? pools,
     List<RuleSetRef>? ruleSets,
+    List<CustomRule>? customRules,
     DnsSettings? dns,
     String? finalPoolId,
     bool? finalDirect,
@@ -903,6 +1011,9 @@ class RoutingProfile {
     bool? clashApiEnabled,
     int? clashApiPort,
     String? logLevel,
+    String? rulesetSource,
+    List<String>? enabledRulesetSources,
+    String? customRulesetTemplate,
   }) {
     return RoutingProfile(
       id: id,
@@ -911,6 +1022,7 @@ class RoutingProfile {
       policies: policies ?? List<FlowPolicy>.of(this.policies),
       pools: pools ?? List<ExitPool>.of(this.pools),
       ruleSets: ruleSets ?? List<RuleSetRef>.of(this.ruleSets),
+      customRules: customRules ?? List<CustomRule>.of(this.customRules),
       dns: dns ?? this.dns,
       finalPoolId: finalPoolId ?? this.finalPoolId,
       finalDirect: finalDirect ?? this.finalDirect,
@@ -919,6 +1031,11 @@ class RoutingProfile {
       clashApiEnabled: clashApiEnabled ?? this.clashApiEnabled,
       clashApiPort: clashApiPort ?? this.clashApiPort,
       logLevel: logLevel ?? this.logLevel,
+      rulesetSource: rulesetSource ?? this.rulesetSource,
+      enabledRulesetSources:
+          enabledRulesetSources ?? List<String>.of(this.enabledRulesetSources),
+      customRulesetTemplate:
+          customRulesetTemplate ?? this.customRulesetTemplate,
     );
   }
 
@@ -932,6 +1049,7 @@ class RoutingProfile {
         'policies': policies.map((p) => p.toJson()).toList(),
         'pools': pools.map((p) => p.toJson()).toList(),
         'ruleSets': ruleSets.map((r) => r.toJson()).toList(),
+        'customRules': customRules.map((r) => r.toJson()).toList(),
         'dns': dns.toJson(),
         if (finalPoolId != null) 'finalPoolId': finalPoolId,
         'finalDirect': finalDirect,
@@ -940,10 +1058,13 @@ class RoutingProfile {
         'clashApiEnabled': clashApiEnabled,
         'clashApiPort': clashApiPort,
         'logLevel': logLevel,
+        'rulesetSource': rulesetSource,
+        'enabledRulesetSources': enabledRulesetSources,
+        if (customRulesetTemplate != null)
+          'customRulesetTemplate': customRulesetTemplate,
       };
 
-  factory RoutingProfile.fromJson(Map<String, dynamic> json) =>
-      RoutingProfile(
+  factory RoutingProfile.fromJson(Map<String, dynamic> json) => RoutingProfile(
         id: _str(json['id']),
         name: _str(json['name']),
         description: _str(json['description']),
@@ -965,6 +1086,12 @@ class RoutingProfile {
                 .map((e) => RuleSetRef.fromJson(_map(e)))
                 .toList()
             : <RuleSetRef>[],
+        customRules: (json['customRules'] is List)
+            ? (json['customRules'] as List)
+                .whereType<Map>()
+                .map((e) => CustomRule.fromJson(_map(e)))
+                .toList()
+            : <CustomRule>[],
         dns: DnsSettings.fromJson(_map(json['dns'])),
         finalPoolId: _strOrNull(json['finalPoolId']),
         finalDirect: _bool(json['finalDirect']),
@@ -973,5 +1100,10 @@ class RoutingProfile {
         clashApiEnabled: _bool(json['clashApiEnabled'], true),
         clashApiPort: _int(json['clashApiPort'], 9090),
         logLevel: _str(json['logLevel'], 'info'),
+        rulesetSource: _str(json['rulesetSource'], 'sagernet'),
+        enabledRulesetSources: _strList(json['enabledRulesetSources']).isEmpty
+            ? <String>[_str(json['rulesetSource'], 'sagernet')]
+            : _strList(json['enabledRulesetSources']),
+        customRulesetTemplate: _strOrNull(json['customRulesetTemplate']),
       );
 }

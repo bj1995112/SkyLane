@@ -222,3 +222,25 @@ Loyalsoldier/geoip 仅在需要服务级 IP 分类时补充引用，并落实署
    需镜像（jsDelivr/gh-proxy）切换与失败重试/缓存兜底设计。
 5. `.srs` 格式版本与 libbox 内核版本的兼容性需真机验证
    （规则集由上游最新工具链生成，旧内核可能拒绝新格式版本）。
+
+## 2026-12-28 更新：多来源独立开关
+
+App 内每个来源独立开关、可同时启用；同一逻辑分类多来源启用时
+合并引用多个 rule_set（变体 tag 为 `<逻辑tag>@<来源>`），分类级
+开关保留。来源定位与许可证在来源卡片标注。
+
+实测修正（HEAD/GET，2026-12-28）：MetaCubeX meta-rules-dat 官方
+仓库已有 `sing` 分支提供 .srs（`geo/geosite/<分类>.srs`、
+`geo/geoip/<国家>.srs`），此前「不提供 .srs」结论已过时；预置
+分类逐个校验均 200。DustinWin `sing-box-ruleset` 分支为扁平
+命名（ads/ai/games/cnip/apple-cn/microsoft-cn 等）且仅子集，
+不支持的分类保留原地址并在 UI 标注。Loyalsoldier/geoip
+`release/srs/<name>.srs` 提供服务级 IP 集（cn/private/netflix/
+telegram/twitter/facebook/google），CC-BY-SA-4.0 需署名，来源
+卡片已标注。自定义来源支持 `{tag}` / `{category}` URL 模板。
+
+下载镜像兜底：raw 主源失败依次切 cdn.statically.io、
+gh-proxy.com（均实测返回相同 .srs 字节）；jsDelivr 对 rule-set
+分支返回 403，不采用。内核远程刷新使用 statically 镜像、
+download_detour 走代理出口；连接前预下载缺失集，失败不阻塞
+启动（本次跳过未缓存远程集）。

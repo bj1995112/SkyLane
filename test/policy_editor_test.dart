@@ -1,0 +1,198 @@
+// Widget test: editing a flow policy, switching the selector to
+// manual, picking a node from the bound pool, and saving must write
+// through to the pool (the compiler's source of truth).
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/compiler.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/core/presets.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/ui/pages/strategy_page.dart';
+
+ProxyNode _node(String id, String name, String region) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.shadowsocks,
+      server: '$id.example.com',
+      port: 8388,
+      password: 'pw',
+      method: 'aes-256-gcm',
+      region: region,
+    );
+
+Future<EngineController> _pumpStrategy(
+  WidgetTester tester,
+  List<ProxyNode> nodes,
+) async {
+  final AppController app = AppController();
+  app.state.manualNodes.addAll(nodes);
+  final EngineController engine = EngineController(app: app);
+  tester.view.physicalSize = const Size(780, 1688);
+  tester.view.devicePixelRatio = 2.0;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(body: StrategyPage(engine: engine)),
+    ),
+  );
+  await tester.pump(const Duration(milliseconds: 400));
+  final Finder chip = find.text('流策略').first;
+  await tester.ensureVisible(chip);
+  await tester.tap(chip);
+  await tester.pump(const Duration(milliseconds: 400));
+  final Finder row = find.text('AI 服务').first;
+  await tester.ensureVisible(row);
+  await tester.tap(row);
+  await tester.pump(const Duration(milliseconds: 600));
+  expect(find.text('编辑流策略'), findsOneWidget);
+  return engine;
+}
+
+void main() {
+  testWidgets('manual selector shows pool nodes and saves the pick',
+      (WidgetTester tester) async {
+    final EngineController engine = await _pumpStrategy(
+      tester,
+      <ProxyNode>[_node('hk1', 'HK 01', 'HK'), _node('jp1', 'JP 01', 'JP')],
+    );
+
+    // Automatic mode explains itself instead of listing nodes.
+    expect(find.textContaining('每 3 分钟测速'), findsOneWidget);
+    expect(find.text('HK 01'), findsNothing);
+
+    await tester.ensureVisible(find.text('手动').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('手动').last);
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // Bound pool members are listed for single choice.
+    expect(find.textContaining('选择节点（Proxy · 2 个）'), findsOneWidget);
+    expect(find.text('HK 01'), findsOneWidget);
+    expect(find.text('JP 01'), findsOneWidget);
+
+    await tester.tap(find.text('JP 01'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('保存'));
+    await tester.pump(const Duration(milliseconds: 600));
+
+    final ExitPool pool = engine.profile.poolById('pool-proxy')!;
+    expect(pool.selectorType, SelectorType.manual);
+    expect(pool.selectedNodeId, 'jp1');
+    final FlowPolicy ai =
+        engine.profile.policies.firstWhere((p) => p.id == 'policy-ai');
+    expect(ai.selectorType, SelectorType.manual);
+    expect(ai.selectedNodeId, 'jp1');
+
+    final Map<String, dynamic> config =
+        compileConfig(engine.profile, engine.nodes);
+    final Map<dynamic, dynamic> poolOutbound = (config['outbounds'] as List)
+        .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+    expect(poolOutbound['type'], 'selector');
+    expect(poolOutbound['default'], 'JP 01');
+  });
+
+  testWidgets('manual selector with no nodes shows an empty state',
+      (WidgetTester tester) async {
+    await _pumpStrategy(tester, const <ProxyNode>[]);
+    await tester.ensureVisible(find.text('手动').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('手动').last);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('还没有节点'), findsOneWidget);
+    expect(find.textContaining('导入订阅'), findsWidgets);
+  });
+
+  testWidgets('pool editor prefills name and explicit membership',
+      (WidgetTester tester) async {
+    final AppController app = AppController();
+    app.state.manualNodes.addAll(<ProxyNode>[
+      _node('jp1', 'JP 01', 'JP'),
+      _node('jp2', 'JP 02', 'JP'),
+      _node('hk1', 'HK 01', 'HK'),
+    ]);
+    final EngineController engine = EngineController(app: app);
+    // Imported strategy-group style pool: explicit nodeIds, no
+    // region filter. Editing must prefill the name and must not
+    // present it as 全部.
+    engine.applyProfile(recommendedProfile().copyWith(
+      pools: <ExitPool>[
+        ...recommendedProfile().pools,
+        ExitPool(id: 'pool-jp', name: '日本', nodeIds: <String>['jp1', 'jp2']),
+      ],
+    ));
+    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(body: StrategyPage(engine: engine)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.ensureVisible(find.text('出口池').first);
+    await tester.tap(find.text('出口池').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    // Pool card shows reference count and honest health state.
+    expect(find.textContaining('未被流策略引用'), findsWidgets);
+    expect(find.textContaining('健康 待测速'), findsWidgets);
+    final Finder jpCard = find.text('日本').first;
+    await tester.ensureVisible(jpCard);
+    // Expand the 日本 pool via its chevron, then open the editor.
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down).last);
+    await tester.pump(const Duration(milliseconds: 400));
+    final Finder edit = find.text('编辑出口池').last;
+    await tester.ensureVisible(edit);
+    await tester.tap(edit);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text('编辑出口池'), findsWidgets);
+    final TextField nameField = tester.widget<TextField>(
+      find.byType(TextField).first,
+    );
+    expect(nameField.controller!.text, '日本');
+    // Dynamic region chips carry live counts; explicit members are
+    // reported as preserved instead of a fake 全部 selection.
+    expect(find.textContaining('日本 JP · 2'), findsOneWidget);
+    expect(find.textContaining('含 2 个指定节点'), findsOneWidget);
+    // Multi-select an extra region and save: membership unions.
+    await tester.ensureVisible(find.textContaining('香港 HK · 1'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.textContaining('香港 HK · 1'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('保存'));
+    await tester.pump(const Duration(milliseconds: 600));
+    final ExitPool pool = engine.profile.poolById('pool-jp')!;
+    expect(pool.name, '日本');
+    expect(pool.includeAll, isFalse);
+    expect(pool.regionFilter, <String>['HK']);
+    expect(pool.nodeIds, <String>['jp1', 'jp2']);
+    expect(engine.poolMembers(pool).length, 3);
+  });
+
+  test('excluded nodes leave membership and compiled config', () {
+    final AppController app = AppController();
+    app.state.manualNodes.addAll(<ProxyNode>[
+      _node('hk1', 'HK 01', 'HK'),
+      _node('jp1', 'JP 01', 'JP'),
+    ]);
+    final EngineController engine = EngineController(app: app);
+    engine.setPoolNodeExcluded('pool-proxy', 'hk1', true);
+    final ExitPool pool = engine.profile.poolById('pool-proxy')!;
+    expect(engine.poolMembers(pool).map((n) => n.id), <String>['jp1']);
+    expect(engine.poolCandidates(pool).length, 2);
+    final Map<String, dynamic> config =
+        compileConfig(engine.profile, engine.nodes);
+    final Map<dynamic, dynamic> poolOutbound = (config['outbounds'] as List)
+        .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+    expect(poolOutbound['outbounds'], <String>['JP 01']);
+    // JSON round-trip keeps the exclusion (backward compatible).
+    final ExitPool restored = ExitPool.fromJson(pool.toJson());
+    expect(restored.excludedNodeIds, <String>['hk1']);
+    engine.setPoolNodeExcluded('pool-proxy', 'hk1', false);
+    expect(
+        engine.poolMembers(engine.profile.poolById('pool-proxy')!).length, 2);
+  });
+}

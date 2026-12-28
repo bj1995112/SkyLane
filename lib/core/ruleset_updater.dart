@@ -15,6 +15,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'models.dart';
+import 'ruleset_sources.dart' show mirrorCandidatesFor;
 
 /// Result of checking whether a rule-set has a newer version upstream.
 class RulesetUpdateCheck {
@@ -55,6 +56,7 @@ abstract class RulesetUpdater {
     RuleSetRef ref,
     List<int> bytes, {
     String? version,
+    String? source,
   });
 
   /// Convenience one-tap flow: check → download → verify → replace.
@@ -80,8 +82,7 @@ class LocalRulesetUpdater extends RulesetUpdater {
 
   final String directoryPath;
 
-  String localPathFor(RuleSetRef ref) =>
-      '$directoryPath/${ref.tag}.srs';
+  String localPathFor(RuleSetRef ref) => '$directoryPath/${ref.tag}.srs';
 
   @override
   Future<RulesetUpdateCheck> check(RuleSetRef ref) async {
@@ -106,25 +107,19 @@ class LocalRulesetUpdater extends RulesetUpdater {
 
   @override
   Future<List<int>> download(RuleSetRef ref) {
-    throw UnimplementedError(
-      'use HttpRulesetUpdater for network downloads',
-    );
+    throw UnimplementedError('use HttpRulesetUpdater for network downloads');
   }
 
   @override
   Future<bool> verify(RuleSetRef ref, List<int> bytes) async {
     if (bytes.isEmpty) return false;
     if (ref.format == 'binary') {
-      // sing-box .srs files start with the "SRS" magic followed by a
-      // format-version byte (verified against SagerNet geosite sets:
-      // 53 52 53 01 ...). Upstream publishes no hashes, so the ETag
-      // is recorded as the version stamp instead.
+      // .srs magic "SRS" + version byte (53 52 53 01 ...).
       return bytes.length > 4 &&
-          bytes[0] == 0x53 && // S
-          bytes[1] == 0x52 && // R
-          bytes[2] == 0x53; // S
+          bytes[0] == 0x53 &&
+          bytes[1] == 0x52 &&
+          bytes[2] == 0x53;
     }
-    // Source (JSON) rule-sets must at least look like JSON.
     final head = String.fromCharCodes(bytes.take(64)).trimLeft();
     return head.startsWith('{');
   }
@@ -134,11 +129,10 @@ class LocalRulesetUpdater extends RulesetUpdater {
     RuleSetRef ref,
     List<int> bytes, {
     String? version,
+    String? source,
   }) async {
     final target = File(localPathFor(ref));
     await target.parent.create(recursive: true);
-    // Write to a temp file in the same directory, then rename over the
-    // target: a crash mid-write can never leave a truncated rule-set.
     final temp = File('${target.path}.tmp');
     await temp.writeAsBytes(bytes, flush: true);
     await temp.rename(target.path);
@@ -146,6 +140,8 @@ class LocalRulesetUpdater extends RulesetUpdater {
       path: target.path,
       version: version ?? ref.version,
       updatedAt: DateTime.now(),
+      sizeBytes: bytes.length,
+      lastSource: source ?? ref.lastSource,
     );
   }
 }
@@ -158,28 +154,13 @@ class RulesetUpdateResult {
     this.error,
   });
 
-  /// The reference after the attempt (new path/version when updated).
   final RuleSetRef ref;
-
-  /// True when fresh bytes were downloaded and installed.
   final bool updated;
-
-  /// Failure detail; null on success or when already current.
   final String? error;
 }
 
-/// Real network updater on dart:io [HttpClient].
-///
-/// - [check]: HEAD, version stamp = ETag (quotes stripped) or
-///   Last-Modified; an update exists when there is no local copy or
-///   the stamp differs from [RuleSetRef.version]. A failed HEAD falls
-///   back to the age-based local check so the UI can still offer a
-///   manual refresh.
-/// - [download]: GET with redirect following, 30s timeouts, and a
-///   size cap so a broken mirror cannot fill the disk.
-/// - [update] is overridden to always fetch when the local copy is
-///   missing, even if the stamp matches (stamp recorded but file
-///   deleted).
+/// Real network updater on dart:io [HttpClient], with mirror
+/// fallback (primary raw URL, then verified CDN mirrors).
 class HttpRulesetUpdater extends LocalRulesetUpdater {
   HttpRulesetUpdater({
     required super.directoryPath,
@@ -187,16 +168,15 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
     this.timeout = const Duration(seconds: 30),
     this.maxBytes = 64 * 1024 * 1024,
     HttpClient Function()? clientFactory,
-  }) : _clientFactory = clientFactory ?? HttpClient.new;
+    List<String> Function(String url)? candidatesFor,
+  })  : _clientFactory = clientFactory ?? HttpClient.new,
+        _candidatesFor = candidatesFor ?? mirrorCandidatesFor;
 
   final String userAgent;
   final Duration timeout;
-
-  /// Hard cap on one rule-set download (largest geosite set is a few
-  /// MB; 64 MiB leaves generous headroom).
   final int maxBytes;
-
   final HttpClient Function() _clientFactory;
+  final List<String> Function(String url) _candidatesFor;
 
   Uri _uriFor(RuleSetRef ref) {
     final url = ref.url;
@@ -205,6 +185,9 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
     }
     return Uri.parse(url);
   }
+
+  List<Uri> _candidateUris(RuleSetRef ref) =>
+      _candidatesFor(_uriFor(ref).toString()).map(Uri.parse).toList();
 
   Future<HttpClientResponse> _send(
     HttpClient client,
@@ -237,117 +220,129 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
     }
     final local = File(ref.path ?? localPathFor(ref));
     final hasLocal = await local.exists();
-    final client = _clientFactory();
-    try {
-      final response = await _send(client, 'HEAD', _uriFor(ref));
-      await response.drain<void>();
-      if (response.statusCode != HttpStatus.ok) {
+    Object? lastError;
+    for (final uri in _candidateUris(ref)) {
+      final client = _clientFactory();
+      try {
+        final response = await _send(client, 'HEAD', uri);
+        await response.drain<void>();
+        if (response.statusCode != HttpStatus.ok) {
+          lastError = 'HTTP ${response.statusCode} (${uri.host})';
+          continue;
+        }
+        final stamp = _stampOf(response);
+        final hasUpdate = !hasLocal || (stamp != null && stamp != ref.version);
         return RulesetUpdateCheck(
           ref: ref,
-          hasUpdate: !hasLocal,
-          message: '检查失败（HTTP ${response.statusCode}）',
+          hasUpdate: hasUpdate,
+          remoteVersion: stamp,
+          message: hasUpdate ? '有新版本' : '已是最新',
         );
+      } catch (e) {
+        lastError = e;
+      } finally {
+        client.close(force: true);
       }
-      final stamp = _stampOf(response);
-      final hasUpdate = !hasLocal || (stamp != null && stamp != ref.version);
-      return RulesetUpdateCheck(
-        ref: ref,
-        hasUpdate: hasUpdate,
-        remoteVersion: stamp,
-        message: hasUpdate ? '有新版本' : '已是最新',
-      );
-    } catch (e) {
-      // Offline / DNS failure: fall back to age-based local state.
-      final fallback = await super.check(ref);
-      return RulesetUpdateCheck(
-        ref: ref,
-        hasUpdate: fallback.hasUpdate,
-        message: '网络检查失败（$e），按本地缓存判断',
-      );
-    } finally {
-      client.close(force: true);
     }
+    final fallback = await super.check(ref);
+    return RulesetUpdateCheck(
+      ref: ref,
+      hasUpdate: fallback.hasUpdate,
+      message: '网络检查失败（$lastError），按本地缓存判断',
+    );
   }
 
   @override
-  Future<List<int>> download(RuleSetRef ref) async {
-    final client = _clientFactory();
-    try {
-      final response = await _send(client, 'GET', _uriFor(ref));
-      if (response.statusCode != HttpStatus.ok) {
-        await response.drain<void>();
-        throw HttpException(
-          'HTTP ${response.statusCode} downloading ${ref.tag}',
-          uri: _uriFor(ref),
-        );
-      }
-      final bytes = <int>[];
-      await for (final chunk in response.timeout(timeout)) {
-        bytes.addAll(chunk);
-        if (bytes.length > maxBytes) {
-          throw StateError(
-            'rule-set ${ref.tag} exceeds $maxBytes bytes, aborted',
+  Future<List<int>> download(RuleSetRef ref) async =>
+      (await downloadWithSource(ref)).bytes;
+
+  /// Download trying primary then mirrors; reports serving host.
+  Future<({List<int> bytes, String source})> downloadWithSource(
+    RuleSetRef ref,
+  ) async {
+    Object? lastError;
+    for (final uri in _candidateUris(ref)) {
+      final client = _clientFactory();
+      try {
+        final response = await _send(client, 'GET', uri);
+        if (response.statusCode != HttpStatus.ok) {
+          await response.drain<void>();
+          lastError = HttpException(
+            'HTTP ${response.statusCode} downloading ${ref.tag}',
+            uri: uri,
           );
+          continue;
         }
+        final bytes = <int>[];
+        await for (final chunk in response.timeout(timeout)) {
+          bytes.addAll(chunk);
+          if (bytes.length > maxBytes) {
+            throw StateError(
+              'rule-set ${ref.tag} exceeds $maxBytes bytes, aborted',
+            );
+          }
+        }
+        if (!await verify(ref, bytes)) {
+          lastError = StateError('${uri.host} 返回内容校验失败');
+          continue;
+        }
+        return (bytes: bytes, source: uri.host);
+      } catch (e) {
+        lastError = e;
+      } finally {
+        client.close(force: true);
       }
-      return bytes;
-    } finally {
-      client.close(force: true);
     }
+    throw StateError('规则集 ${ref.tag} 所有下载源均失败：$lastError');
   }
 
-  /// Download + verify + install, recording the HEAD stamp as the
-  /// version. [force] skips the up-to-date short-circuit (manual
-  /// "规则集更新" button).
   @override
   Future<RuleSetRef> update(RuleSetRef ref, {bool force = false}) async {
     if (!ref.isRemote) return ref;
     final result = await check(ref);
     final local = File(ref.path ?? localPathFor(ref));
     if (!force && !result.hasUpdate && await local.exists()) {
-      // Still refresh path/updatedAt bookkeeping if missing.
-      return ref.path == null
-          ? ref.copyWith(path: local.path)
-          : ref;
+      return ref.path == null ? ref.copyWith(path: local.path) : ref;
     }
-    final bytes = await download(ref);
-    if (!await verify(ref, bytes)) {
-      throw StateError('rule-set ${ref.tag} failed verification');
-    }
+    final downloaded = await downloadWithSource(ref);
     return atomicReplace(
       ref,
-      bytes,
+      downloaded.bytes,
       version: result.remoteVersion ?? ref.version,
+      source: downloaded.source,
     );
   }
 
-  /// Batch update: every remote ref in [refs], failures isolated per
-  /// set (one bad mirror never blocks the rest). Returns one result
-  /// per input ref, in order.
+  /// Batch update with per-set failure isolation and progress.
   Future<List<RulesetUpdateResult>> updateAll(
     List<RuleSetRef> refs, {
     bool force = false,
+    void Function(int done, int total, String tag)? onProgress,
   }) async {
     final results = <RulesetUpdateResult>[];
+    var done = 0;
     for (final ref in refs) {
+      onProgress?.call(done, refs.length, ref.tag);
       if (!ref.isRemote) {
         results.add(RulesetUpdateResult(ref: ref, updated: false));
-        continue;
+      } else {
+        try {
+          final before = ref.version;
+          final after = await update(ref, force: force);
+          results.add(RulesetUpdateResult(
+            ref: after,
+            updated: force || after.version != before || ref.path == null,
+          ));
+        } catch (e) {
+          results.add(RulesetUpdateResult(
+            ref: ref,
+            updated: false,
+            error: e.toString(),
+          ));
+        }
       }
-      try {
-        final before = ref.version;
-        final after = await update(ref, force: force);
-        results.add(RulesetUpdateResult(
-          ref: after,
-          updated: force || after.version != before || ref.path == null,
-        ));
-      } catch (e) {
-        results.add(RulesetUpdateResult(
-          ref: ref,
-          updated: false,
-          error: e.toString(),
-        ));
-      }
+      done++;
+      onProgress?.call(done, refs.length, ref.tag);
     }
     return results;
   }

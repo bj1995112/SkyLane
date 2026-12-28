@@ -1,0 +1,202 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/core/compiler.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/core/presets.dart';
+import 'package:skylane/core/ruleset_sources.dart';
+import 'package:skylane/core/ruleset_updater.dart';
+
+void main() {
+  group('ruleset sources', () {
+    test('mapping per source', () {
+      expect(
+        rulesetUrlFor(RulesetSource.sagernet, 'geosite-openai'),
+        contains('sing-geosite/rule-set/geosite-openai.srs'),
+      );
+      expect(
+        rulesetUrlFor(RulesetSource.metacubex, 'geosite-openai'),
+        contains('meta-rules-dat/sing/geo/geosite/openai.srs'),
+      );
+      expect(
+        rulesetUrlFor(RulesetSource.metacubex, 'geoip-cn'),
+        contains('sing/geo/geoip/cn.srs'),
+      );
+      expect(
+        rulesetUrlFor(RulesetSource.dustinwin, 'geosite-category-ads-all'),
+        contains('sing-box-ruleset/ads.srs'),
+      );
+      expect(
+        rulesetUrlFor(RulesetSource.dustinwin, 'geoip-cn'),
+        contains('sing-box-ruleset/cnip.srs'),
+      );
+      // DustinWin does not publish these: unsupported, not a 404 URL.
+      expect(
+          rulesetUrlFor(RulesetSource.dustinwin, 'geosite-telegram'), isNull);
+      expect(rulesetUrlFor(RulesetSource.dustinwin, 'geosite-google'), isNull);
+      expect(
+        rulesetUrlFor(
+          RulesetSource.custom,
+          'geosite-cn',
+          customTemplate: 'https://example.com/{tag}-{category}.srs',
+        ),
+        'https://example.com/geosite-cn-cn.srs',
+      );
+    });
+
+    test('preset categories all map on sagernet and metacubex', () {
+      for (final ref in recommendedProfile().ruleSets) {
+        expect(sourceSupports(RulesetSource.sagernet, ref.tag), isTrue,
+            reason: ref.tag);
+        expect(sourceSupports(RulesetSource.metacubex, ref.tag), isTrue,
+            reason: ref.tag);
+      }
+    });
+
+    test('mirror candidates', () {
+      final url = geositeUrl('cn');
+      final candidates = mirrorCandidatesFor(url);
+      expect(candidates.first, url);
+      expect(candidates[1], contains('cdn.statically.io'));
+      expect(candidates[2], contains('gh-proxy.com'));
+      expect(mirrorUrlFor(url), candidates[1]);
+      expect(mirrorCandidatesFor('https://example.com/x.srs'),
+          <String>['https://example.com/x.srs']);
+    });
+
+    test('download falls back to mirror and records source/size', () async {
+      final bad = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final good = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() async {
+        await bad.close(force: true);
+        await good.close(force: true);
+      });
+      bad.listen((req) {
+        req.response.statusCode = 503;
+        req.response.close();
+      });
+      good.listen((req) {
+        req.response.headers.set(HttpHeaders.etagHeader, '"v2"');
+        if (req.method == 'GET') {
+          req.response.add(<int>[0x53, 0x52, 0x53, 0x01, 1, 2, 3]);
+        }
+        req.response.close();
+      });
+      final dir = await Directory.systemTemp.createTemp('skylane-rs-');
+      addTearDown(() => dir.delete(recursive: true));
+      final updater = HttpRulesetUpdater(
+        directoryPath: dir.path,
+        candidatesFor: (_) => <String>[
+          'http://127.0.0.1:${bad.port}/geosite-cn.srs',
+          'http://127.0.0.1:${good.port}/geosite-cn.srs',
+        ],
+      );
+      final ref = RuleSetRef(
+        tag: 'geosite-cn',
+        url: 'http://127.0.0.1:${bad.port}/geosite-cn.srs',
+      );
+      final progress = <int>[];
+      final results = await updater.updateAll(
+        <RuleSetRef>[ref],
+        force: true,
+        onProgress: (done, total, tag) => progress.add(done),
+      );
+      expect(results.single.error, isNull);
+      expect(results.single.ref.sizeBytes, 7);
+      expect(results.single.ref.lastSource, '127.0.0.1');
+      expect(progress, contains(1));
+    });
+  });
+
+  group('custom rules + expanded presets compile', () {
+    test('custom rules first, mirror url, proxy download detour', () {
+      final profile = recommendedProfile().copyWith(
+        customRules: const <CustomRule>[
+          CustomRule(
+            id: 'c1',
+            value: '*.example.com',
+            action: FlowActionType.direct,
+          ),
+          CustomRule(
+            id: 'c2',
+            value: '1.2.3.4',
+            action: FlowActionType.reject,
+          ),
+        ],
+      );
+      final node = ProxyNode(
+        id: 'n1',
+        name: 'HK 01',
+        protocol: ProxyProtocol.vless,
+        server: 'hk.example.com',
+        port: 443,
+        uuid: 'bf000d23-0752-40b4-affe-68f7707a9661',
+        region: 'HK',
+      );
+      final config = compileConfig(profile, <ProxyNode>[node]);
+      final route = config['route'] as Map<String, dynamic>;
+      final rules = (route['rules'] as List).cast<Map<String, dynamic>>();
+      // sniff, hijack-dns, private, then custom rules.
+      expect(rules[3]['domain_suffix'], <String>['example.com']);
+      expect(rules[3]['outbound'], 'direct');
+      expect(rules[4]['ip_cidr'], <String>['1.2.3.4/32']);
+      expect(rules[4]['action'], 'reject');
+      final sets = (route['rule_set'] as List).cast<Map<String, dynamic>>();
+      final cn = sets.firstWhere((s) => s['tag'] == 'geosite-cn');
+      expect(cn['url'], contains('cdn.statically.io'));
+      expect(cn['download_detour'], isNot('direct'));
+      // Optional categories disabled by default: not declared.
+      expect(sets.any((s) => s['tag'] == 'geosite-category-games'), isFalse);
+      expect(jsonEncode(config), isNot(contains('geosite-steam')));
+    });
+
+    test('multi-source variants merge in compiled config', () {
+      final base = recommendedProfile();
+      final profile = base.copyWith(
+        enabledRulesetSources: <String>[
+          RulesetSource.sagernet,
+          RulesetSource.metacubex,
+          RulesetSource.loyalsoldier,
+        ],
+        ruleSets: <RuleSetRef>[
+          ...base.ruleSets,
+          const RuleSetRef(
+            tag: 'geosite-cn@metacubex',
+            url: 'https://raw.githubusercontent.com/MetaCubeX/'
+                'meta-rules-dat/sing/geo/geosite/cn.srs',
+            sourceId: RulesetSource.metacubex,
+          ),
+          const RuleSetRef(
+            tag: 'geoip-cn@loyalsoldier',
+            url: 'https://raw.githubusercontent.com/Loyalsoldier/'
+                'geoip/release/srs/cn.srs',
+            sourceId: RulesetSource.loyalsoldier,
+          ),
+        ],
+      );
+      final config = compileConfig(profile, const <ProxyNode>[]);
+      final route = config['route'] as Map<String, dynamic>;
+      final rules = (route['rules'] as List).cast<Map<String, dynamic>>();
+      final cnRule = rules.firstWhere(
+        (r) => (r['rule_set'] as List? ?? const []).contains('geosite-cn'),
+      );
+      expect(cnRule['rule_set'], contains('geosite-cn@metacubex'));
+      expect(cnRule['rule_set'], contains('geoip-cn@loyalsoldier'));
+    });
+
+    test('profile json round-trips source and custom rules', () {
+      final profile = recommendedProfile().copyWith(
+        rulesetSource: RulesetSource.dustinwin,
+        customRules: const <CustomRule>[
+          CustomRule(id: 'c1', value: 'example.org'),
+        ],
+      );
+      final back = RoutingProfile.fromJson(
+        jsonDecode(jsonEncode(profile.toJson())) as Map<String, dynamic>,
+      );
+      expect(back.rulesetSource, RulesetSource.dustinwin);
+      expect(back.customRules.single.value, 'example.org');
+    });
+  });
+}

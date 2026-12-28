@@ -160,6 +160,7 @@ class _AppShellState extends State<AppShell> {
       ),
       SubscriptionsPage(
         controller: _controller,
+        engine: _engine,
         askImportScope: _askImportScope,
         onAskImportScopeChanged: _setAskImportScope,
       ),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/engine_controller.dart';
 import '../../core/models.dart' as core;
 import '../../core/parsers.dart';
 import '../../data/app_controller.dart';
@@ -37,10 +38,16 @@ class SubscriptionsPage extends StatefulWidget {
     required this.controller,
     required this.askImportScope,
     required this.onAskImportScopeChanged,
+    this.engine,
     this.qrScanner = const UnavailableQrScanner(),
   });
 
   final AppController controller;
+
+  /// When present, pool groups read/write the engine's exit pools
+  /// (selector type + picked node) so this page, the strategy page
+  /// and the compiled config share one truth.
+  final EngineController? engine;
   final QrScanner qrScanner;
 
   /// When false, the import-scope sheet is skipped and the last
@@ -93,11 +100,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     _selectedNodeId = widget.controller.settings.selectedNodeId ?? '';
     _syncFromController();
     widget.controller.addListener(_onControllerChanged);
+    widget.engine?.addListener(_onControllerChanged);
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
+    widget.engine?.removeListener(_onControllerChanged);
     _queryController.dispose();
     super.dispose();
   }
@@ -134,28 +143,46 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       for (final core.ProxyNode n in c.manualNodes)
         exitNodeOf(n, sourceName: '手动添加'),
     ];
-    final core.RoutingProfile? profile = c.state.activeProfile;
+    final core.RoutingProfile? profile =
+        widget.engine?.profile ?? c.state.activeProfile;
     if (profile != null && profile.pools.isNotEmpty) {
       _groups = <ExitGroup>[
         for (final core.ExitPool pool in profile.pools)
-          ExitGroup(
-            id: pool.id,
-            name: pool.name,
-            purpose: '策略出口池',
-            mode: '自动最优',
-            candidateIds: pool.includeAll
-                ? _nodes.map((n) => n.id).toList()
-                : pool.nodeIds
+          () {
+            // Same membership rules as the compiler / strategy page.
+            final List<String> candidateIds = widget.engine != null
+                ? widget.engine!
+                    .poolMembers(pool)
+                    .map((core.ProxyNode n) => n.id)
                     .where((id) => _nodes.any((n) => n.id == id))
-                    .toList(),
-            selectedExitId: c.state.groupSelections[pool.id] ??
-                (pool.nodeIds.isNotEmpty ? pool.nodeIds.first : ''),
-            ruleCount:
-                profile.policies.where((pol) => pol.poolId == pool.id).length,
-            description: pool.regionFilter.isEmpty
-                ? '全部节点'
-                : '地区：${pool.regionFilter.join(' / ')}',
-          ),
+                    .toList()
+                : (pool.includeAll
+                    ? _nodes.map((n) => n.id).toList()
+                    : pool.nodeIds
+                        .where((id) => _nodes.any((n) => n.id == id))
+                        .toList());
+            final String? stored = pool.selectedNodeId ??
+                profile.policies
+                    .where((pol) => pol.poolId == pool.id)
+                    .firstOrNull
+                    ?.selectedNodeId ??
+                c.state.groupSelections[pool.id];
+            return ExitGroup(
+              id: pool.id,
+              name: pool.name,
+              purpose: '策略出口池',
+              mode: _modeLabelOf(pool.selectorType),
+              candidateIds: candidateIds,
+              selectedExitId: candidateIds.contains(stored)
+                  ? stored!
+                  : (candidateIds.isEmpty ? '' : candidateIds.first),
+              ruleCount:
+                  profile.policies.where((pol) => pol.poolId == pool.id).length,
+              description: pool.regionFilter.isEmpty
+                  ? '全部节点'
+                  : '地区：${pool.regionFilter.join(' / ')}',
+            );
+          }(),
       ];
     } else {
       final Map<String, List<core.ProxyNode>> byRegion =
@@ -1060,6 +1087,45 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     '负载均衡',
   ];
 
+  static String _modeLabelOf(core.SelectorType type) => switch (type) {
+        core.SelectorType.auto => '自动最优',
+        core.SelectorType.manual => '手动选择',
+        core.SelectorType.failover => '故障转移',
+        core.SelectorType.loadBalance => '负载均衡',
+      };
+
+  static core.SelectorType _selectorOfMode(String mode) => switch (mode) {
+        '手动选择' => core.SelectorType.manual,
+        '故障转移' => core.SelectorType.failover,
+        '负载均衡' => core.SelectorType.loadBalance,
+        // 自动最优 / 智能选择 both compile to urltest.
+        _ => core.SelectorType.auto,
+      };
+
+  bool _isPoolGroup(String groupId) =>
+      widget.engine?.profile.poolById(groupId) != null;
+
+  /// Pool groups write through to the engine (one truth with the
+  /// strategy page + compiled config); the legacy groupSelections
+  /// map is kept in sync for the network page. Region groups only
+  /// use the legacy map.
+  void _writeGroupSelection(
+    String groupId,
+    String mode,
+    String selectedId,
+  ) {
+    if (_isPoolGroup(groupId)) {
+      widget.engine!.setPoolSelector(
+        groupId,
+        selectorType: _selectorOfMode(mode),
+        selectedNodeId: selectedId.isEmpty ? null : selectedId,
+      );
+    }
+    if (selectedId.isNotEmpty) {
+      widget.controller.setGroupSelection(groupId, selectedId);
+    }
+  }
+
   void _applyGroupMode(ExitGroup group, String mode) {
     String selectedId = group.selectedExitId;
     final List<ExitNode> candidates =
@@ -1079,6 +1145,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     if (i >= 0) {
       _groups[i] = group.copyWith(mode: mode, selectedExitId: selectedId);
     }
+    _writeGroupSelection(group.id, mode, selectedId);
   }
 
   Future<void> _openGroupDetail(String groupId) async {
@@ -1145,8 +1212,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                           selectedExitId: candidates[i].id,
                         );
                       });
-                      widget.controller
-                          .setGroupSelection(groupId, candidates[i].id);
+                      _writeGroupSelection(groupId, '手动选择', candidates[i].id);
                       sheetSetState(() {});
                       if (wasAuto) {
                         showSkySnackBar(

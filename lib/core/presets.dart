@@ -22,9 +22,10 @@ String geoipUrl(String country) =>
     'https://raw.githubusercontent.com/SagerNet/sing-geoip/'
     'rule-set/geoip-$country.srs';
 
-RuleSetRef _geosite(String category) => RuleSetRef(
+RuleSetRef _geosite(String category, {bool enabled = true}) => RuleSetRef(
       tag: 'geosite-$category',
       url: geositeUrl(category),
+      enabled: enabled,
     );
 
 RuleSetRef _geoip(String country) => RuleSetRef(
@@ -46,6 +47,7 @@ FlowPolicy _policy({
   FlowAction action = const FlowAction.route(),
   String? poolId = 'pool-proxy',
   SelectorType selectorType = SelectorType.auto,
+  bool enabled = true,
 }) {
   return FlowPolicy(
     id: id,
@@ -54,6 +56,7 @@ FlowPolicy _policy({
     action: action,
     poolId: action.type == FlowActionType.route ? poolId : null,
     selectorType: selectorType,
+    enabled: enabled,
   );
 }
 
@@ -67,16 +70,34 @@ RoutingProfile recommendedProfile() {
     _geosite('category-ads-all'),
     _geosite('private'),
     _geosite('openai'),
+    _geosite('anthropic'),
+    _geosite('category-ai-!cn'),
     _geosite('youtube'),
     _geosite('netflix'),
     _geosite('spotify'),
+    _geosite('disney'),
+    _geosite('hbo'),
+    _geosite('twitch'),
+    _geosite('tiktok'),
     _geosite('telegram'),
     _geosite('twitter'),
     _geosite('facebook'),
     _geosite('instagram'),
+    _geosite('discord'),
+    _geosite('whatsapp'),
+    _geosite('google'),
     _geosite('github'),
     _geosite('cn'),
     _geoip('cn'),
+    // Optional categories (verified upstream 2026-12-28, HEAD 200):
+    // shipped disabled with their policies; enabling the policy in
+    // the UI enables the sets too. Not downloaded while disabled.
+    _geosite('category-games', enabled: false),
+    _geosite('steam', enabled: false),
+    _geosite('binance', enabled: false),
+    _geosite('apple', enabled: false),
+    _geosite('microsoft', enabled: false),
+    _geosite('amazon', enabled: false),
   ];
 
   final policies = <FlowPolicy>[
@@ -106,7 +127,11 @@ RoutingProfile recommendedProfile() {
       flowClass: FlowClass(
         id: 'class-ai',
         name: 'AI',
-        ruleSetTags: const ['geosite-openai'],
+        ruleSetTags: const [
+          'geosite-openai',
+          'geosite-anthropic',
+          'geosite-category-ai-!cn',
+        ],
         // Extra AI domains not covered by the openai category; kept as
         // explicit suffixes instead of referencing unverified rule-sets.
         domainSuffixes: const [
@@ -133,6 +158,10 @@ RoutingProfile recommendedProfile() {
           'geosite-youtube',
           'geosite-netflix',
           'geosite-spotify',
+          'geosite-disney',
+          'geosite-hbo',
+          'geosite-twitch',
+          'geosite-tiktok',
         ],
         domainSuffixes: const [
           'disneyplus.com',
@@ -156,6 +185,8 @@ RoutingProfile recommendedProfile() {
           'geosite-twitter',
           'geosite-facebook',
           'geosite-instagram',
+          'geosite-discord',
+          'geosite-whatsapp',
         ],
         domainSuffixes: const [
           'discord.com',
@@ -185,6 +216,67 @@ RoutingProfile recommendedProfile() {
           'crates.io',
           'stackoverflow.com',
         ],
+      ),
+    ),
+    _policy(
+      id: 'policy-google',
+      name: '谷歌服务',
+      flowClass: FlowClass(
+        id: 'class-google',
+        name: 'Google',
+        ruleSetTags: const ['geosite-google'],
+      ),
+    ),
+    _policy(
+      id: 'policy-games',
+      name: '游戏',
+      enabled: false,
+      flowClass: FlowClass(
+        id: 'class-games',
+        name: '游戏平台',
+        ruleSetTags: const ['geosite-category-games', 'geosite-steam'],
+      ),
+    ),
+    _policy(
+      id: 'policy-crypto',
+      name: '加密货币',
+      enabled: false,
+      flowClass: FlowClass(
+        id: 'class-crypto',
+        name: '交易所',
+        ruleSetTags: const ['geosite-binance'],
+      ),
+    ),
+    _policy(
+      id: 'policy-apple',
+      name: '苹果服务直连',
+      enabled: false,
+      flowClass: FlowClass(
+        id: 'class-apple',
+        name: 'Apple',
+        ruleSetTags: const ['geosite-apple'],
+      ),
+      action: const FlowAction.direct(),
+    ),
+    _policy(
+      id: 'policy-microsoft',
+      name: '微软服务直连',
+      enabled: false,
+      flowClass: FlowClass(
+        id: 'class-microsoft',
+        name: 'Microsoft',
+        ruleSetTags: const ['geosite-microsoft'],
+      ),
+      action: const FlowAction.direct(),
+    ),
+    _policy(
+      id: 'policy-amazon',
+      name: '亚马逊',
+      enabled: false,
+      flowClass: FlowClass(
+        id: 'class-amazon',
+        name: 'Amazon',
+        ruleSetTags: const ['geosite-amazon'],
       ),
     ),
     _policy(
