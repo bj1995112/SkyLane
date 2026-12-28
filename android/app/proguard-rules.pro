@@ -18,6 +18,15 @@
 -keep class com.google.mlkit.** { *; }
 -keep class com.google.android.gms.** { *; }
 -keep class androidx.camera.** { *; }
+# Play Core (transitive via Flutter/ML Kit): splitcompat/splitinstall/
+# tasks classes are referenced but not packaged in this sideloaded APK;
+# R8 reports them as Missing classes. We don't use Play split delivery,
+# so dontwarn + keep any present entry points.
+-dontwarn com.google.android.play.core.splitcompat.**
+-dontwarn com.google.android.play.core.splitinstall.**
+-dontwarn com.google.android.play.core.tasks.**
+-dontwarn com.google.android.play.core.**
+-keep class com.google.android.play.core.** { *; }
 # Kotlin coroutines / metadata needed by reflection-based dispatch.
 -keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
 -dontwarn org.jetbrains.kotlin.**
