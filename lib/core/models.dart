@@ -458,7 +458,7 @@ enum FlowActionType {
   /// Send directly (`direct` outbound).
   direct,
 
-  /// Send to the `block` outbound (legacy sing-box behaviour).
+  /// Reject the connection (sing-box reject route action).
   block,
 
   /// Reject with a route-rule `reject` action (preferred on sing-box

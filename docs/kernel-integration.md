@@ -166,3 +166,21 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 7. **真机验证清单**：VPN 授权弹窗、TUN 建立、protect 防回环、
    断网/切网重连、`onRevoke`、前台通知、每应用代理、DNS 泄漏
    检查——模拟器只能验一部分，必须真机过一遍再发正式包。
+
+## Config 兼容性验证（sing-box 1.14）
+
+编译器输出以随包内核版本为准：dns/block outbound 已于 sing-box 1.13
+移除，拦截用 route rule `action: reject`，DNS 劫持用 `hijack-dns`，
+WireGuard 用 `endpoints`（1.11+ 格式）。
+
+改编译器后用官方二进制强验证：
+
+```sh
+dart run tool/gen_check_config.dart > /tmp/config.json
+sing-box check -c /tmp/config.json   # 版本须与随包内核一致
+```
+
+`tool/gen_check_config.dart` 生成覆盖全部协议、WireGuard endpoint、
+预置策略（含 block→reject）与远程规则集引用的代表性 config；
+`sing-box check` 不下载规则集。2026-12-28 已用 v1.14.11 官方
+linux-amd64 二进制验证通过（含三预置、空节点、FakeIP 开/关变体）。

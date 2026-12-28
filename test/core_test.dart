@@ -326,7 +326,7 @@ rules:
       ) as Map;
       expect(mixed['listen_port'], 7890);
 
-      // Outbounds: pool urltest + nodes + direct/block/dns-out.
+      // Outbounds: pool urltest + nodes + direct (no block/dns: removed in 1.13).
       final outbounds = (config['outbounds'] as List<dynamic>)
           .cast<Map<String, dynamic>>();
       final byTag = <String, Map<String, dynamic>>{
@@ -336,8 +336,8 @@ rules:
       expect(byTag['Proxy']?['outbounds'],
           containsAll(<String>['HK 01', 'JP 01']));
       expect(byTag['direct']?['type'], 'direct');
-      expect(byTag['block']?['type'], 'block');
-      expect(byTag['dns-out']?['type'], 'dns');
+      expect(byTag.containsKey('block'), isFalse);
+      expect(byTag.containsKey('dns-out'), isFalse);
 
       // VLESS node fields incl. REALITY.
       final vless = byTag['HK 01']!;

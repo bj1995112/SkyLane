@@ -1,6 +1,6 @@
 /// Compiles a [RoutingProfile] + nodes into a sing-box configuration.
 ///
-/// Target: sing-box >= 1.12 (typed DNS servers, route-rule `action`
+/// Target: sing-box 1.14 (bundled core 1.14.11) (typed DNS servers, route-rule `action`
 /// fields: sniff / hijack-dns / reject / route). Field names follow the
 /// official configuration docs (sing-box.sagernet.org). Places where the
 /// upstream format is version-sensitive or where SkyLane approximates a
@@ -11,8 +11,6 @@ import 'models.dart';
 
 /// Well-known outbound tags emitted by the compiler.
 const String kDirectTag = 'direct';
-const String kBlockTag = 'block';
-const String kDnsOutTag = 'dns-out';
 const String kTunInTag = 'tun-in';
 const String kMixedInTag = 'mixed-in';
 
@@ -56,13 +54,12 @@ class _Compiler {
     _assignTags();
     final outbounds = <Map<String, dynamic>>[
       ..._poolOutbounds(),
-      ...nodes.map(_nodeOutbound),
+      ...nodes
+          .where((n) => n.protocol != ProxyProtocol.wireguard)
+          .map(_nodeOutbound),
       <String, dynamic>{'type': 'direct', 'tag': kDirectTag},
-      // Legacy block/dns outbounds: kept for compatibility with older
-      // cores and for FlowActionType.block. Newer sing-box prefers the
-      // reject / hijack-dns route actions, which we also emit.
-      <String, dynamic>{'type': 'block', 'tag': kBlockTag},
-      <String, dynamic>{'type': 'dns', 'tag': kDnsOutTag},
+      // No block/dns outbounds: removed in sing-box 1.13. Blocking is
+      // the reject route action, DNS hijack is hijack-dns (see _route).
     ];
 
     return <String, dynamic>{
@@ -74,6 +71,7 @@ class _Compiler {
       'inbounds': _inbounds(),
       'outbounds': outbounds,
       'route': _route(),
+      if (_endpoints().isNotEmpty) 'endpoints': _endpoints(),
       'experimental': _experimental(),
     };
   }
@@ -81,7 +79,7 @@ class _Compiler {
   // -- tags -----------------------------------------------------------------
 
   void _assignTags() {
-    final used = <String>{kDirectTag, kBlockTag, kDnsOutTag};
+    final used = <String>{kDirectTag};
     String claim(String wanted, String fallback) {
       var base = wanted.trim();
       if (base.isEmpty) base = fallback;
@@ -274,25 +272,8 @@ class _Compiler {
         base['tls'] = _tls(node, force: true, defaultAlpn: const ['h3']);
         break;
       case ProxyProtocol.wireguard:
-        // NOTE: sing-box >= 1.11 moved WireGuard to `endpoints`; the
-        // outbound form is legacy. We still emit it so the node is
-        // routable by tag; verify against the bundled libbox version
-        // and migrate to endpoints if the core rejects it.
-        base['private_key'] = node.optionString('privateKey') ?? '';
-        base['peer_public_key'] = node.optionString('peerPublicKey') ?? '';
-        final preShared = node.optionString('preSharedKey');
-        if (preShared != null) base['pre_shared_key'] = preShared;
-        final local = node.options['localAddress'];
-        base['local_address'] = local is List
-            ? local.map((e) => e.toString()).toList()
-            : <String>['172.16.0.2/32'];
-        final reserved = node.options['reserved'];
-        if (reserved is List && reserved.isNotEmpty) {
-          base['reserved'] =
-              reserved.map((e) => e is num ? e.toInt() : 0).toList();
-        }
-        final mtu = node.optionInt('mtu');
-        if (mtu != null) base['mtu'] = mtu;
+        // WireGuard is an endpoint since sing-box 1.11 (outbound form
+        // removed); see _endpoints(). Filtered out of outbounds above.
         break;
       case ProxyProtocol.socks:
         base['version'] = node.optionString('version') ?? '5';
@@ -310,6 +291,39 @@ class _Compiler {
         break; // filtered out in _dedupeNodes
     }
     return base;
+  }
+
+  /// WireGuard nodes as sing-box endpoints (1.11+ format), routable
+  /// by the same tag pools reference.
+  List<Map<String, dynamic>> _endpoints() {
+    return nodes
+        .where((n) => n.protocol == ProxyProtocol.wireguard)
+        .map((node) {
+      final local = node.options['localAddress'];
+      final reserved = node.options['reserved'];
+      return <String, dynamic>{
+        'type': 'wireguard',
+        'tag': _nodeTags[node.id],
+        'mtu': node.optionInt('mtu') ?? 1408,
+        'address': local is List
+            ? local.map((e) => e.toString()).toList()
+            : <String>['172.16.0.2/32'],
+        'private_key': node.optionString('privateKey') ?? '',
+        'peers': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'address': node.server,
+            'port': node.port,
+            'public_key': node.optionString('peerPublicKey') ?? '',
+            if (node.optionString('preSharedKey') != null)
+              'pre_shared_key': node.optionString('preSharedKey'),
+            'allowed_ips': <String>['0.0.0.0/0', '::/0'],
+            if (reserved is List && reserved.isNotEmpty)
+              'reserved':
+                  reserved.map((e) => e is num ? e.toInt() : 0).toList(),
+          },
+        ],
+      };
+    }).toList();
   }
 
   void _applyTlsAndTransport(
@@ -614,8 +628,10 @@ class _Compiler {
         rule['outbound'] = kDirectTag;
         break;
       case FlowActionType.block:
-        rule['action'] = 'route';
-        rule['outbound'] = kBlockTag;
+        // Legacy block outbound was removed in sing-box 1.13;
+        // the reject action is its replacement.
+        rule['action'] = 'reject';
+        rule['method'] = policy.action.rejectMethod ?? 'default';
         break;
       case FlowActionType.reject:
         rule['action'] = 'reject';
