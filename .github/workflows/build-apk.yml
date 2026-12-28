@@ -1,12 +1,32 @@
 name: Build APK
 
+# 构建 arm64 release APK 并上传为 artifact。
+# 签名：配置了 ANDROID_KEYSTORE_* Secrets 时使用项目自有签名；
+# 未配置时回退 debug 签名，并在日志、Step Summary 与 artifact 名中标明。
+
 on:
   push:
+    branches: [main]
+  pull_request:
     branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # 仅当仓库缺少 Gradle wrapper 时，用它生成 wrapper。
+  # 需与 android/ 中 AGP/Kotlin 版本匹配；升级 AGP 时同步调整此值。
+  GRADLE_WRAPPER_VERSION: "8.14"
+  # sing-box 内核锁定版本（libbox 自构建，见 docs/kernel-integration.md）。
+  # 升级内核只改这一处；缓存 key 含此值，自动失效重建。
+  SING_BOX_VERSION: "v1.14.11"
+  # 上游 ffi 配置所指 NDK 版本，显式锁定防 runner 预置值漂移。
+  ANDROID_NDK_VERSION: "28.0.13004108"
 
 jobs:
   build:
@@ -29,28 +49,198 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate Android scaffolding if missing
+      - name: Cache pub packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pub-
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Check Gradle wrapper
+        id: wrapper
+        shell: bash
+        run: |
+          if [ -f android/gradlew ] && [ -f android/gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "Gradle wrapper 已存在，跳过生成。"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::仓库缺少 Gradle wrapper，将在下一步生成。"
+          fi
+
+      # 本地工程由多路并发手写 android/，可能没有二进制 wrapper jar。
+      # 方案：android/ 已存在时只用 setup-gradle 生成 wrapper，不触碰任何源码；
+      # android/ 完全缺失时才用 flutter create 补齐平台脚手架。
+      # 不用 flutter create 覆盖已有 android/，避免冲掉手写的 VpnService/构建配置。
+      - name: Set up Gradle (only to generate wrapper)
+        if: steps.wrapper.outputs.present != 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_WRAPPER_VERSION }}
+
+      - name: Generate Gradle wrapper / Android scaffolding if missing
+        if: steps.wrapper.outputs.present != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          if [ ! -d android ]; then
+          if [ -d android ]; then
+            echo "android/ 已存在，仅生成 Gradle wrapper（版本 ${GRADLE_WRAPPER_VERSION}）。"
+            (cd android && gradle wrapper --gradle-version "${GRADLE_WRAPPER_VERSION}" --distribution-type bin)
+          else
+            echo "::warning::android/ 缺失，用 flutter create 补齐脚手架（包名 com.bj1995112.skylane）。"
             flutter create --platforms=android --project-name skylane --org com.bj1995112 .
           fi
+          chmod +x android/gradlew
+          ls -l android/gradlew android/gradle/wrapper/
+
+      # ---- sing-box libbox 内核（自构建，只 arm64）----
+      # 官方不分发 AAR：tool/fetch_libbox.sh 克隆锁定 tag，
+      # make lib_install 装 SagerNet gomobile 后单 ABI 构建。
+      # AAR 按 内核版本+NDK 版本缓存，命中跳过整段构建；
+      # 构建失败让整包失败，不静默出无内核包（本地无 AAR 仍可编译，
+      # 见 android/app/build.gradle.kts 的条件 sourceSets）。
+      - name: Cache libbox AAR
+        id: libbox-cache
+        uses: actions/cache@v4
+        with:
+          path: android/app/libs/libbox.aar
+          key: ${{ runner.os }}-libbox-${{ env.SING_BOX_VERSION }}-arm64-ndk${{ env.ANDROID_NDK_VERSION }}
+
+      - name: Set up Go (for libbox)
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Cache Go modules/build (for libbox)
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ runner.os }}-libbox-go-${{ env.SING_BOX_VERSION }}
+          restore-keys: |
+            ${{ runner.os }}-libbox-go-
+
+      - name: Install Android NDK r28 (for libbox)
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -d "${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" ]; then
+            yes | "${SDKMANAGER}" --licenses > /dev/null || true
+            "${SDKMANAGER}" "ndk;${ANDROID_NDK_VERSION}"
+          fi
+          ls -d "${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+
+      - name: Build libbox AAR (sing-box ${{ env.SING_BOX_VERSION }}, arm64)
+        id: libbox
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}"
+          bash tool/fetch_libbox.sh
+
+      - name: Record libbox info
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f android/app/libs/libbox.aar
+          SHA="$(sha256sum android/app/libs/libbox.aar | awk '{print $1}')"
+          echo "libbox.aar SHA-256: ${SHA}"
+          {
+            echo "内核：sing-box **${SING_BOX_VERSION}**（libbox 自构建，arm64）"
+            echo "libbox.aar SHA-256：\`${SHA}\`"
+            if [ -n "${{ steps.libbox.outputs.sing_box_commit }}" ]; then
+              echo "sing-box commit：\`${{ steps.libbox.outputs.sing_box_commit }}\`"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Flutter pub get
         run: flutter pub get
 
+      # 多路并发集成初期，lint 问题不应阻塞出包验证，故暂不设为硬门槛。
+      # 代码稳定后应去掉 continue-on-error，让 analyze 成为合并门槛。
       - name: Flutter analyze (non-blocking for now)
         continue-on-error: true
         run: flutter analyze
 
+      # 签名约定：android/key.properties（Flutter 官方字段名），
+      # 由 android/app 的 build.gradle(.kts) 读取；文件不存在时应回退 debug 签名。
+      # storeFile 写绝对路径，避免相对路径基准（android/ 还是 android/app/）的歧义。
+      - name: Configure release signing (or fall back to debug)
+        id: signing
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p android
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            # 已配置 keystore 就必须四项齐全，缺项直接失败，避免静默降级为 debug 签名。
+            for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+              if [ -z "${!name:-}" ]; then
+                echo "::error::Secret ${name} 未设置，但 ANDROID_KEYSTORE_BASE64 已设置；请补齐全部四个签名 Secrets。"
+                exit 1
+              fi
+            done
+            KEYSTORE_PATH="${GITHUB_WORKSPACE}/android/skylane-release.keystore"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+            # 提前验证 keystore 可打开且别名存在，密码错误在此暴露而不是构建末尾。
+            keytool -list -keystore "${KEYSTORE_PATH}" \
+              -storepass "${ANDROID_KEYSTORE_PASSWORD}" \
+              -alias "${ANDROID_KEY_ALIAS}" > /dev/null
+            {
+              printf 'storePassword=%s\n' "${ANDROID_KEYSTORE_PASSWORD}"
+              printf 'keyPassword=%s\n' "${ANDROID_KEY_PASSWORD}"
+              printf 'keyAlias=%s\n' "${ANDROID_KEY_ALIAS}"
+              printf 'storeFile=%s\n' "${KEYSTORE_PATH}"
+            } > android/key.properties
+            chmod 600 android/key.properties
+            echo "mode=release-signed" >> "$GITHUB_OUTPUT"
+            echo "已配置项目自有发布签名（别名 ${ANDROID_KEY_ALIAS}）。"
+            echo "签名方式：**项目自有发布签名**" >> "$GITHUB_STEP_SUMMARY"
+          else
+            # 确保没有残留 key.properties，让 Gradle 回退 debug 签名。
+            rm -f android/key.properties
+            echo "mode=debug-signed" >> "$GITHUB_OUTPUT"
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 等 Secrets，本次 APK 使用 debug 签名，不可用于正式发布或覆盖安装正式版。"
+            echo "签名方式：**debug 签名（未配置发布签名 Secrets）**" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Build release APK (arm64)
         run: flutter build apk --release --target-platform android-arm64
+
+      - name: Show APK info
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh build/app/outputs/flutter-apk/app-release.apk
+          echo "APK：app-release.apk（arm64，${{ steps.signing.outputs.mode }}）" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: skylane-arm64-release-${{ github.sha }}
+          name: skylane-arm64-release-${{ steps.signing.outputs.mode }}-${{ github.sha }}
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
