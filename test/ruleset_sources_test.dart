@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/compiler.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/core/presets.dart';
@@ -183,6 +184,74 @@ void main() {
       );
       expect(cnRule['rule_set'], contains('geosite-cn@metacubex'));
       expect(cnRule['rule_set'], contains('geoip-cn@loyalsoldier'));
+    });
+
+    test('source toggle selects/cancels all subordinate rules', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      engine.setProfile(recommendedProfile().copyWith(
+        enabledRulesetSources: <String>[RulesetSource.sagernet],
+        ruleSets: const <RuleSetRef>[
+          RuleSetRef(tag: 'geosite-cn', url: 'https://x/cn.srs'),
+          RuleSetRef(
+            tag: 'geosite-openai',
+            url: 'https://x/openai.srs',
+            enabled: false,
+          ),
+          RuleSetRef(tag: 'geoip-cn', url: 'https://x/geoip-cn.srs'),
+        ],
+      ));
+      // One category off: sagernet is partial (2/3).
+      expect(engine.sourceSelection(RulesetSource.sagernet),
+          (selected: 2, total: 3));
+
+      // Turning a source on checks all of its subordinate rules,
+      // including the category that was off.
+      await engine.setRulesetSourceEnabled(
+        RulesetSource.custom,
+        true,
+        customTemplate: 'http://127.0.0.1:1/{tag}.srs',
+      );
+      expect(engine.sourceSelection(RulesetSource.custom),
+          (selected: 3, total: 3));
+      expect(
+        engine.profile.ruleSets
+            .where((r) => r.sourceId == RulesetSource.custom)
+            .every((r) => r.enabled),
+        isTrue,
+      );
+      // The other source keeps its own partial state.
+      expect(engine.sourceSelection(RulesetSource.sagernet),
+          (selected: 2, total: 3));
+
+      // Category-level adjustment puts both sources partial...
+      engine.setRuleSetEnabled('geosite-cn', false);
+      expect(engine.sourceSelection(RulesetSource.custom),
+          (selected: 2, total: 3));
+      // ...and tapping the partial source re-selects all of its own.
+      await engine.setRulesetSourceEnabled(RulesetSource.custom, true);
+      expect(engine.sourceSelection(RulesetSource.custom),
+          (selected: 3, total: 3));
+      expect(engine.sourceSelection(RulesetSource.sagernet),
+          (selected: 1, total: 3));
+
+      // Turning the source off sync-cancels its subordinate rules.
+      await engine.setRulesetSourceEnabled(RulesetSource.custom, false);
+      expect(engine.sourceSelection(RulesetSource.custom),
+          (selected: 0, total: 3));
+      expect(
+        engine.profile.ruleSets
+            .where((r) => r.sourceId == RulesetSource.custom && r.enabled),
+        isEmpty,
+      );
+
+      // The last remaining source cannot be turned off.
+      final message =
+          await engine.setRulesetSourceEnabled(RulesetSource.sagernet, false);
+      expect(message, contains('至少保留一个'));
+      expect(engine.profile.enabledRulesetSources,
+          <String>[RulesetSource.sagernet]);
     });
 
     test('profile json round-trips source and custom rules', () {

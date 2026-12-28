@@ -8,7 +8,9 @@ import '../../app/engine_controller.dart';
 import '../../core/models.dart';
 import '../../core/ruleset_sources.dart';
 import '../../data/node_view.dart';
+import '../../platform/installed_apps.dart';
 import '../mock_data.dart';
+import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/status_dot.dart';
 import 'settings_page.dart' show skyIosSwitch, skyOutlineInputDecoration;
@@ -188,7 +190,14 @@ class _StrategyPageState extends State<StrategyPage> {
             size +
             source,
         refs,
-      )..enabled = ref.enabled;
+      )
+        // A category counts as on when any source variant is
+        // checked; toggling it adjusts every variant at once.
+        ..enabled = _profile.ruleSets
+            .any((r) => r.logicalTag == ref.logicalTag && r.enabled)
+        ..enabledCount = _profile.ruleSets
+            .where((r) => r.logicalTag == ref.logicalTag && r.enabled)
+            .length;
     }).toList();
   }
 
@@ -1535,7 +1544,9 @@ class _StrategyPageState extends State<StrategyPage> {
                 ],
               ),
               Text(
-                '可同时开启多个来源，同分类合并引用',
+                '开启来源将勾选其全部下属规则，关闭同步取消；'
+                '上方分类可单独调整，来源随之显示部分选中。'
+                '可同时开启多个来源，同分类合并引用。',
                 style: AppText.of(context).caption(),
               ),
               const SizedBox(height: 10),
@@ -1618,8 +1629,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${ruleSet.type} · ${ruleSet.count} 变体 · '
-                    '${ruleSet.refCount} 分类引用',
+                    '${ruleSet.type} · 已勾选 ${ruleSet.enabledCount}/'
+                    '${ruleSet.count} 来源 · ${ruleSet.refCount} 引用',
                     style: AppText.of(context).caption(),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -2596,7 +2607,9 @@ class _StrategyPageState extends State<StrategyPage> {
       portRanges: of('port_range'),
       processNames: of('process_name'),
       processPaths: old?.processPaths ?? const <String>[],
-      packageNames: of('package_name'),
+      packageNames: <String>[
+        for (final String v in of('package_name')) ...splitPackageNames(v),
+      ],
       protocols: of('protocol'),
       networks: of('network'),
       ruleSetTags: of('rule_set'),
@@ -2749,19 +2762,53 @@ class _StrategyPageState extends State<StrategyPage> {
                                         if (v != null) rows[i].$2.text = v;
                                       },
                                     )
-                                  : TextField(
-                                      controller: rows[i].$2,
-                                      decoration: skyInputDecoration(
-                                        context,
-                                        label: '',
-                                        hint: _conditionTypes
-                                            .where(
-                                                ((String, String, String) t) =>
+                                  : rows[i].$1 == 'package_name'
+                                      ? TextField(
+                                          controller: rows[i].$2,
+                                          readOnly: true,
+                                          onTap: () async {
+                                            final List<String>? picked =
+                                                await showAppPickerSheet(
+                                              context,
+                                              initiallySelected:
+                                                  splitPackageNames(
+                                                          rows[i].$2.text)
+                                                      .toSet(),
+                                            );
+                                            if (picked != null) {
+                                              setSheetState(() => rows[i]
+                                                  .$2
+                                                  .text = picked.join(', '));
+                                            }
+                                          },
+                                          decoration: skyInputDecoration(
+                                            context,
+                                            label: '',
+                                            hint: '点按选择应用',
+                                          ).copyWith(
+                                            suffixIcon: Icon(
+                                              Icons.apps_outlined,
+                                              size: 18,
+                                              color: context.palette.textMuted,
+                                            ),
+                                          ),
+                                        )
+                                      : TextField(
+                                          controller: rows[i].$2,
+                                          decoration: skyInputDecoration(
+                                            context,
+                                            label: '',
+                                            hint: _conditionTypes
+                                                .where(((
+                                                          String,
+                                                          String,
+                                                          String
+                                                        ) t) =>
                                                     t.$1 == rows[i].$1)
-                                            .first
-                                            .$3,
-                                      ),
-                                    ),
+                                                .first
+                                                .$3,
+                                          ),
+                                        ),
                             ),
                             if (rows.length > 1)
                               IconButton(
@@ -3852,6 +3899,10 @@ class _StrategyPageState extends State<StrategyPage> {
 
   Widget _sourceCard(String source, String label) {
     final bool enabled = _profile.enabledRulesetSources.contains(source);
+    final ({int selected, int total}) selection =
+        _engine.sourceSelection(source);
+    final bool partial =
+        enabled && selection.selected > 0 && selection.selected < selection.total;
     final DateTime? updated = _engine.sourceUpdatedAt(source);
     return Material(
       color: context.palette.surfaceMuted.withValues(alpha: 0.55),
@@ -3875,7 +3926,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   const SizedBox(height: 3),
                   Text(
                     '${rulesetSourceInfo[source] ?? ''}\n'
-                    '支持 ${_engine.supportedCountFor(source)} 个分类 · '
+                    '下属规则已勾选 ${selection.selected}/${selection.total}'
+                    '${partial ? '（部分选中）' : ''} · '
                     '${updated == null ? '未更新' : '更新于 ${updated.month}/${updated.day}'}',
                     style: AppText.of(context).caption(),
                   ),
@@ -3894,14 +3946,90 @@ class _StrategyPageState extends State<StrategyPage> {
               icon: const Icon(Icons.refresh, size: 18),
               color: context.palette.textSecondary,
             ),
-            skyIosSwitch(
-              context,
-              value: enabled,
-              onChanged: _engine.rulesetUpdating
+            _sourceSwitch(
+              state: !enabled
+                  ? _SourceSwitchState.off
+                  : (partial
+                      ? _SourceSwitchState.partial
+                      : _SourceSwitchState.on),
+              // Off or partial: select all subordinate rules.
+              // Fully on: cancel them all.
+              onTap: _engine.rulesetUpdating
                   ? null
-                  : (bool v) => _toggleSource(source, v),
+                  : () => _toggleSource(source, !enabled || partial),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// Tri-state source switch: thumb right = all subordinate rules
+  /// checked, centred on a half-tinted track = partial, left = off.
+  Widget _sourceSwitch({
+    required _SourceSwitchState state,
+    required VoidCallback? onTap,
+  }) {
+    final palette = context.palette;
+    final double alignment = switch (state) {
+      _SourceSwitchState.off => -1,
+      _SourceSwitchState.partial => 0,
+      _SourceSwitchState.on => 1,
+    };
+    return Semantics(
+      button: true,
+      label: switch (state) {
+        _SourceSwitchState.off => '来源已关闭，点按勾选全部下属规则',
+        _SourceSwitchState.partial => '来源部分选中，点按勾选全部下属规则',
+        _SourceSwitchState.on => '来源已开启，点按取消全部下属规则',
+      },
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          width: 51,
+          height: 31,
+          padding: const EdgeInsets.all(2),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            color: switch (state) {
+              _SourceSwitchState.off => palette.surfaceMuted,
+              _SourceSwitchState.partial =>
+                palette.primarySolid.withValues(alpha: 0.45),
+              _SourceSwitchState.on => palette.primarySolid,
+            },
+            border: Border.all(
+              color: state == _SourceSwitchState.off
+                  ? palette.borderStrong
+                  : Colors.transparent,
+            ),
+          ),
+          child: AnimatedAlign(
+            duration: const Duration(milliseconds: 180),
+            alignment: Alignment(alignment, 0),
+            child: Container(
+              width: 27,
+              height: 27,
+              decoration: const BoxDecoration(
+                shape: BoxShape.circle,
+                color: Colors.white,
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: Color(0x33000000),
+                    blurRadius: 4,
+                    offset: Offset(0, 1),
+                  ),
+                ],
+              ),
+              child: state == _SourceSwitchState.partial
+                  ? Icon(
+                      Icons.remove,
+                      size: 16,
+                      color: palette.primarySolid,
+                    )
+                  : null,
+            ),
+          ),
         ),
       ),
     );
@@ -4259,6 +4387,8 @@ class _Pool {
   bool expanded = false;
 }
 
+enum _SourceSwitchState { off, partial, on }
+
 class _RuleSet {
   _RuleSet(
     this.id,
@@ -4276,6 +4406,9 @@ class _RuleSet {
   String updated;
   final int refCount;
   bool enabled = true;
+
+  /// Source variants currently checked for this category.
+  int enabledCount = 0;
 }
 
 class _SimResult {

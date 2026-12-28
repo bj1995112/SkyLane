@@ -463,6 +463,9 @@ class EngineController extends ChangeNotifier {
   /// the data layer): hot-reload the kernel when running.
   void notifyExternalConfigChange() => _reloadIfRunning();
 
+  /// Category-level adjustment: toggles every source variant of the
+  /// logical category. Sources that had all their sets checked drop
+  /// to the partial state (see [sourceSelection]).
   void setRuleSetEnabled(String tag, bool enabled) {
     _profile = _profile.copyWith(
       ruleSets: _profile.ruleSets
@@ -725,38 +728,66 @@ class EngineController extends ChangeNotifier {
     return latest;
   }
 
+  /// Selection state of one source over its subordinate rule-sets:
+  /// [total] categories it publishes, [selected] of them checked.
+  /// selected == total is fully on, 0 < selected < total is the
+  /// partial state (some categories adjusted individually).
+  ({int selected, int total}) sourceSelection(String source) {
+    final total = supportedCountFor(source);
+    if (!_profile.enabledRulesetSources.contains(source)) {
+      return (selected: 0, total: total);
+    }
+    final selected = <String>{
+      for (final r in _profile.ruleSets)
+        if (r.sourceId == source &&
+            r.enabled &&
+            sourceSupports(source, r.logicalTag,
+                customTemplate: _profile.customRulesetTemplate))
+          r.logicalTag,
+    }.length;
+    return (selected: selected, total: total);
+  }
+
   /// Rebuild per-source variants from the logical categories.
-  /// Category enable state is preserved; caches survive when the
-  /// same variant URL is unchanged.
+  /// Per-variant (source x category) check state is preserved, so a
+  /// category adjusted individually stays adjusted across rebuilds
+  /// and restarts; caches survive when the variant URL is unchanged.
+  /// [selectAllSource] checks every subordinate set of that source
+  /// (turning a source on selects all of its rules).
   List<RuleSetRef> _rebuildVariants(
     List<RuleSetRef> current,
     List<String> enabledSources, {
     String? customTemplate,
+    String? selectAllSource,
   }) {
+    final logicalTags = <String>{};
     final logicalEnabled = <String, bool>{};
     final passthrough = <RuleSetRef>[];
     for (final r in current) {
       if (logicalCategoryOf(r.logicalTag) == null) {
         passthrough.add(r);
       } else {
+        logicalTags.add(r.logicalTag);
         logicalEnabled[r.logicalTag] =
             (logicalEnabled[r.logicalTag] ?? false) || r.enabled;
       }
     }
     final out = <RuleSetRef>[...passthrough];
-    for (final entry in logicalEnabled.entries) {
+    for (final logical in logicalTags) {
       var any = false;
       for (final source in enabledSources) {
         final url =
-            rulesetUrlFor(source, entry.key, customTemplate: customTemplate);
+            rulesetUrlFor(source, logical, customTemplate: customTemplate);
         if (url == null) continue;
         any = true;
         final tag = source == RulesetSource.sagernet
-            ? entry.key
-            : '${entry.key}@$source';
+            ? logical
+            : '$logical@$source';
         RuleSetRef? old;
+        RuleSetRef? sameTag;
         for (final r in current) {
           if (r.tag == tag && r.url == url) old = r;
+          if (r.tag == tag) sameTag = r;
         }
         out.add(RuleSetRef(
           tag: tag,
@@ -766,21 +797,33 @@ class EngineController extends ChangeNotifier {
           updatedAt: old?.updatedAt,
           sizeBytes: old?.sizeBytes,
           lastSource: old?.lastSource,
-          enabled: entry.value,
+          // Source switched on: check all its subordinate rules.
+          // Otherwise keep this variant's own check state (partial
+          // selection); a brand-new variant follows the category.
+          enabled: source == selectAllSource
+              ? true
+              : (sameTag?.enabled ?? logicalEnabled[logical] ?? true),
           sourceId: source,
         ));
       }
       if (!any) {
-        // No enabled source publishes it: keep previous variant so
-        // routing does not silently lose the category.
-        out.addAll(current.where((r) => r.logicalTag == entry.key));
+        // No enabled source publishes it: keep the previous variant
+        // (flagged unsupported in the UI) but unchecked, so turning
+        // a source off sync-cancels all of its subordinate rules.
+        out.addAll(current
+            .where((r) => r.logicalTag == logical)
+            .map((r) => r.copyWith(enabled: false)));
       }
     }
     return out;
   }
 
   /// Toggle one source independently; several may stay enabled and
-  /// their sets merge per category. Newly added variants download.
+  /// their sets merge per category. Turning a source on checks all
+  /// of its subordinate rule-sets (also from the partial state);
+  /// turning it off sync-cancels them. Categories can afterwards
+  /// be adjusted individually, which puts the source into the
+  /// partial state. Newly added variants download.
   Future<String> setRulesetSourceEnabled(
     String source,
     bool enabled, {
@@ -795,18 +838,24 @@ class EngineController extends ChangeNotifier {
       enabledRulesetSources: sources,
       rulesetSource: sources.first,
       customRulesetTemplate: template,
-      ruleSets: _rebuildVariants(_profile.ruleSets, sources,
-          customTemplate: template),
+      ruleSets: _rebuildVariants(
+        _profile.ruleSets,
+        sources,
+        customTemplate: template,
+        selectAllSource: enabled ? source : null,
+      ),
     );
     _persist();
     notifyListeners();
+    final selection = sourceSelection(source);
     _log(
         'info',
         '规则集来源 ${RulesetSource.labels[source] ?? source} '
-            '${enabled ? '已开启' : '已关闭'}（当前 ${sources.length} 个来源）');
+            '${enabled ? '已开启，下属规则已全部勾选（${selection.selected}/${selection.total}）' : '已关闭，下属规则已同步取消'}'
+            '（当前 ${sources.length} 个来源）');
     if (enabled) return updateRuleSets(force: false, sourceId: source);
     _reloadIfRunning();
-    return '规则集来源已更新';
+    return '来源已关闭，下属规则已同步取消';
   }
 
   /// Back-compat single-source switch = enable only that source.

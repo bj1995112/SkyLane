@@ -2,6 +2,13 @@ package com.bj1995112.skylane
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import android.util.Base64
+import java.io.ByteArrayOutputStream
+import java.util.concurrent.Executors
 import android.net.VpnService
 import android.os.Build
 import io.flutter.embedding.engine.FlutterEngine
@@ -169,6 +176,7 @@ object KernelChannel {
                     )
                     "getCoreVersion" -> result.success(coreVersion())
                     "getTrafficStats" -> result.success(trafficStats())
+                    "listInstalledApps" -> listInstalledApps(activity, result)
                     else -> result.notImplemented()
                 }
             }
@@ -186,6 +194,59 @@ object KernelChannel {
     }
 
     private fun coreVersion(): String = KernelBackend.coreVersion()
+
+    /**
+     * 已安装应用列表，供流分类「安卓应用」条件选择包名。
+     * 需要 Manifest 的 QUERY_ALL_PACKAGES（侧载分发用途）。
+     * PackageManager 查询与图标渲染放后台线程，结果回主线程回复。
+     */
+    private val appListExecutor = Executors.newSingleThreadExecutor()
+
+    private fun listInstalledApps(activity: Activity, result: MethodChannel.Result) {
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        appListExecutor.execute {
+            try {
+                val pm = activity.packageManager
+                val apps = pm.getInstalledApplications(0)
+                    .filter { it.packageName != activity.packageName }
+                    .map { info ->
+                        mapOf<String, Any?>(
+                            "name" to pm.getApplicationLabel(info).toString(),
+                            "packageName" to info.packageName,
+                            "isSystem" to (
+                                info.flags and ApplicationInfo.FLAG_SYSTEM != 0 ||
+                                    info.flags and
+                                        ApplicationInfo.FLAG_UPDATED_SYSTEM_APP != 0
+                                ),
+                            "iconBase64" to iconBase64(pm.getApplicationIcon(info)),
+                        )
+                    }
+                    .sortedBy { (it["name"] as String).lowercase() }
+                mainHandler.post { result.success(apps) }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    result.error("list_apps_failed", e.message, null)
+                }
+            }
+        }
+    }
+
+    /** 图标渲染为 48px PNG 的 base64；失败返回 null，Dart 侧用首字母占位。 */
+    private fun iconBase64(drawable: Drawable): String? {
+        return try {
+            val size = 48
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            bitmap.recycle()
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        } catch (e: Exception) {
+            null
+        }
+    }
 
     private fun trafficStats(): Map<String, Any?> {
         // TODO(kernel): 接入 libbox 流量统计。候选路径：
