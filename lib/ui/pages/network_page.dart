@@ -72,10 +72,15 @@ class _NetworkPageState extends State<NetworkPage> {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.all(AppSpacing.page),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.page,
+        110,
+      ),
       children: <Widget>[
         const PageHeader(
-          number: '02',
+          number: 'NET',
           title: '网络',
           subtitle: '按用途划分出口分组，并管理局域网共享',
         ),

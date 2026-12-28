@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 /// SkyLane design system: light + dark themes.
 ///
 /// Light theme (default) follows the reference screenshot's direction:
-/// warm cream canvas, soft layered cards, black capsule for selected
+/// warm cream canvas (#F6F2EA), white cards, black capsule for selected
 /// segmented controls. Dark theme is a deep blue-grey canvas with the
 /// same layout language. Both share accent/status colours, card
 /// layering, tabular numbers and status dots. Every colour value here
@@ -13,7 +13,8 @@ import 'package:flutter/material.dart';
 /// are read via `context.palette`; accent/status colours are shared
 /// mid-tone constants in [AppColors] that stay legible on both themes.
 ///
-/// Fonts: Inter for UI text and JetBrains Mono for numbers are declared
+/// Fonts: Space Grotesk for UI text and JetBrains Mono for numbers
+/// are declared
 /// by family name with system fallbacks. No font binaries are bundled
 /// yet (see the commented `fonts:` block in pubspec.yaml for how to add
 /// them later); until then platform fonts are used and
@@ -35,8 +36,16 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
     required this.capsuleTrack,
     required this.sheetBackground,
     required this.primaryGradientStart,
+    required this.primaryGradientMid,
     required this.primaryGradientEnd,
     required this.primarySolid,
+    required this.accentCyan,
+    required this.glassBackground,
+    required this.frost,
+    required this.success,
+    required this.warning,
+    required this.danger,
+    required this.shadowColor,
   });
 
   /// App canvas behind all cards.
@@ -74,51 +83,98 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
   /// Bottom-sheet background.
   final Color sheetBackground;
 
-  /// Primary action gradient (blue-violet -> cyan) and its solid twin.
+  /// Primary action gradient stops (violet -> indigo -> cyan, 135deg)
+  /// and its solid twin.
   final Color primaryGradientStart;
+  final Color primaryGradientMid;
   final Color primaryGradientEnd;
   final Color primarySolid;
 
+  /// Cyan accent paired with the primary indigo.
+  final Color accentCyan;
+
+  /// Frosted-glass fill for the floating bottom navigation.
+  final Color glassBackground;
+
+  /// Translucent overlay fill (menus, floating panels).
+  final Color frost;
+
+  /// Theme-tuned status colours.
+  final Color success;
+  final Color warning;
+  final Color danger;
+
+  /// Card shadow colour (alpha included).
+  final Color shadowColor;
+
+  /// 135deg primary gradient: start -> mid (45%) -> end.
+  LinearGradient get primaryGradient => LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: <Color>[
+          primaryGradientStart,
+          primaryGradientMid,
+          primaryGradientEnd,
+        ],
+        stops: const <double>[0, 0.45, 1],
+      );
+
   /// Warm cream light theme (default, screenshot-aligned direction).
   static const SkyPalette light = SkyPalette(
-    background: Color(0xFFF4EEE1),
-    backgroundRaised: Color(0xFFEEE5D3),
-    surface: Color(0xFFFCF8EF),
-    surfaceElevated: Color(0xFFF6EFE0),
-    surfaceMuted: Color(0xFFF0E8D7),
-    border: Color(0xFFE3D8C2),
-    borderStrong: Color(0xFFC9B995),
-    textPrimary: Color(0xFF211C12),
-    textSecondary: Color(0xFF5F5747),
-    textMuted: Color(0xFF8D8271),
-    capsuleSelected: Color(0xFF171410),
-    capsuleSelectedText: Color(0xFFF8F3E8),
-    capsuleTrack: Color(0xFFEAE0CC),
-    sheetBackground: Color(0xFFFBF6EA),
-    primaryGradientStart: Color(0xFF5B5BD6),
-    primaryGradientEnd: Color(0xFF35B6E8),
-    primarySolid: Color(0xFF5457D6),
+    background: Color(0xFFF6F2EA),
+    backgroundRaised: Color(0xFFEFE8DC),
+    surface: Color(0xFFFFFFFF),
+    surfaceElevated: Color(0xFFFBF7F0),
+    surfaceMuted: Color(0xFFEFE8DC),
+    border: Color(0x143C2814),
+    borderStrong: Color(0x243C2814),
+    textPrimary: Color(0xFF231B14),
+    textSecondary: Color(0xFF7A6B5C),
+    textMuted: Color(0xFF6B5D4F),
+    capsuleSelected: Color(0xFF231B14),
+    capsuleSelectedText: Color(0xFFF6F2EA),
+    capsuleTrack: Color(0xFFEFE8DC),
+    sheetBackground: Color(0xFFEFE8DC),
+    primaryGradientStart: Color(0xFF7B79FF),
+    primaryGradientMid: Color(0xFF4F46E5),
+    primaryGradientEnd: Color(0xFF22D3EE),
+    primarySolid: Color(0xFF4F46E5),
+    accentCyan: Color(0xFF0891B2),
+    glassBackground: Color(0xF0FFFDF9),
+    frost: Color(0x80FFFDF9),
+    success: Color(0xFF16A34A),
+    warning: Color(0xFFD97706),
+    danger: Color(0xFFF87171),
+    shadowColor: Color(0x593C2814),
   );
 
   /// Deep blue-grey dark theme.
   static const SkyPalette dark = SkyPalette(
-    background: Color(0xFF0A1119),
-    backgroundRaised: Color(0xFF0D1621),
-    surface: Color(0xFF121D2A),
-    surfaceElevated: Color(0xFF182636),
-    surfaceMuted: Color(0xFF0E1824),
-    border: Color(0xFF22374D),
-    borderStrong: Color(0xFF31506E),
-    textPrimary: Color(0xFFE9F2F9),
-    textSecondary: Color(0xFFA3B8C9),
-    textMuted: Color(0xFF6E8699),
-    capsuleSelected: Color(0xFFE9F2F9),
-    capsuleSelectedText: Color(0xFF0D1621),
-    capsuleTrack: Color(0xFF16232F),
-    sheetBackground: Color(0xFF131F2C),
-    primaryGradientStart: Color(0xFF5B5BD6),
-    primaryGradientEnd: Color(0xFF35B6E8),
-    primarySolid: Color(0xFF5457D6),
+    background: Color(0xFF07080F),
+    backgroundRaised: Color(0xFF0C0E18),
+    surface: Color(0x16FFFFFF),
+    surfaceElevated: Color(0x23FFFFFF),
+    surfaceMuted: Color(0xFF0C0E18),
+    border: Color(0x14FFFFFF),
+    borderStrong: Color(0x24FFFFFF),
+    textPrimary: Color(0xFFF2F3FA),
+    textSecondary: Color(0xFF9399B2),
+    textMuted: Color(0xFF7C8399),
+    capsuleSelected: Color(0xFFF2F3FA),
+    capsuleSelectedText: Color(0xFF07080F),
+    capsuleTrack: Color(0x23FFFFFF),
+    sheetBackground: Color(0xFF0C0E18),
+    primaryGradientStart: Color(0xFF7B79FF),
+    primaryGradientMid: Color(0xFF4F46E5),
+    primaryGradientEnd: Color(0xFF22D3EE),
+    primarySolid: Color(0xFF6D6BFF),
+    accentCyan: Color(0xFF22D3EE),
+    glassBackground: Color(0xEB0C0E18),
+    frost: Color(0x6B1E2134),
+    success: Color(0xFF34D399),
+    warning: Color(0xFFFBBF24),
+    danger: Color(0xFFF87171),
+    shadowColor: Color(0xB3000000),
   );
 
   @override
@@ -138,8 +194,16 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
     Color? capsuleTrack,
     Color? sheetBackground,
     Color? primaryGradientStart,
+    Color? primaryGradientMid,
     Color? primaryGradientEnd,
     Color? primarySolid,
+    Color? accentCyan,
+    Color? glassBackground,
+    Color? frost,
+    Color? success,
+    Color? warning,
+    Color? danger,
+    Color? shadowColor,
   }) {
     return SkyPalette(
       background: background ?? this.background,
@@ -157,8 +221,16 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
       capsuleTrack: capsuleTrack ?? this.capsuleTrack,
       sheetBackground: sheetBackground ?? this.sheetBackground,
       primaryGradientStart: primaryGradientStart ?? this.primaryGradientStart,
+      primaryGradientMid: primaryGradientMid ?? this.primaryGradientMid,
       primaryGradientEnd: primaryGradientEnd ?? this.primaryGradientEnd,
       primarySolid: primarySolid ?? this.primarySolid,
+      accentCyan: accentCyan ?? this.accentCyan,
+      glassBackground: glassBackground ?? this.glassBackground,
+      frost: frost ?? this.frost,
+      success: success ?? this.success,
+      warning: warning ?? this.warning,
+      danger: danger ?? this.danger,
+      shadowColor: shadowColor ?? this.shadowColor,
     );
   }
 
@@ -183,8 +255,16 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
       sheetBackground: mix(sheetBackground, other.sheetBackground),
       primaryGradientStart:
           mix(primaryGradientStart, other.primaryGradientStart),
+      primaryGradientMid: mix(primaryGradientMid, other.primaryGradientMid),
       primaryGradientEnd: mix(primaryGradientEnd, other.primaryGradientEnd),
       primarySolid: mix(primarySolid, other.primarySolid),
+      accentCyan: mix(accentCyan, other.accentCyan),
+      glassBackground: mix(glassBackground, other.glassBackground),
+      frost: mix(frost, other.frost),
+      success: mix(success, other.success),
+      warning: mix(warning, other.warning),
+      danger: mix(danger, other.danger),
+      shadowColor: mix(shadowColor, other.shadowColor),
     );
   }
 }
@@ -201,21 +281,21 @@ class AppColors {
   const AppColors._();
 
   /// Primary accent: sky cyan.
-  static const Color accent = Color(0xFF0E9BB8);
+  static const Color accent = Color(0xFF0891B2);
 
   /// Secondary accent: mint, used for upload / healthy states.
-  static const Color accentMint = Color(0xFF12A97B);
+  static const Color accentMint = Color(0xFF16A34A);
 
   /// Tertiary accent: soft blue for informational highlights.
-  static const Color accentBlue = Color(0xFF3E7BFA);
+  static const Color accentBlue = Color(0xFF4F46E5);
 
   /// Accent for strategy / policy surfaces.
-  static const Color accentViolet = Color(0xFF7A68E8);
+  static const Color accentViolet = Color(0xFF6D6BFF);
 
-  static const Color success = Color(0xFF12A97B);
-  static const Color warning = Color(0xFFD98A1F);
-  static const Color danger = Color(0xFFE0524D);
-  static const Color neutral = Color(0xFF7E8B96);
+  static const Color success = Color(0xFF16A34A);
+  static const Color warning = Color(0xFFD97706);
+  static const Color danger = Color(0xFFF87171);
+  static const Color neutral = Color(0xFF7C8399);
 
   /// Colour for a 0-100 health / quality score.
   static Color scoreColor(int score) {
@@ -252,7 +332,10 @@ class AppSpacing {
   static const double lg = 16;
   static const double xl = 24;
   static const double xxl = 32;
-  static const double page = 20;
+  static const double page = 16;
+
+  /// Vertical gap between stacked cards.
+  static const double cardGap = 12;
 }
 
 /// Corner-radius scale.
@@ -264,14 +347,37 @@ class AppRadius {
   static const double lg = 16;
   static const double xl = 20;
   static const double pill = 999;
+
+  /// Content card corner (measured spec).
+  static const double card = 22;
+
+  /// Bottom sheet top corner.
+  static const double sheet = 30;
+
+  /// Floating bottom navigation corner.
+  static const double nav = 26;
+
+  /// Strategy tile corner.
+  static const double tile = 18;
+
+  /// Add-entry grid tile corner.
+  static const double gridTile = 16;
+
+  /// Segmented control container / button corners.
+  static const double seg = 14;
+  static const double segButton = 10;
+
+  /// Primary button corner.
+  static const double button = 13;
 }
 
 /// Font families with graceful system fallbacks.
 class AppFonts {
   const AppFonts._();
 
-  static const String ui = 'Inter';
+  static const String ui = 'Space Grotesk';
   static const List<String> uiFallback = <String>[
+    'Inter',
     'Roboto',
     'PingFang SC',
     'Microsoft YaHei',
@@ -405,11 +511,11 @@ class AppTheme {
     final bool isDark = brightness == Brightness.dark;
     final ColorScheme scheme = ColorScheme(
       brightness: brightness,
-      primary: AppColors.accent,
+      primary: palette.primarySolid,
       onPrimary: Colors.white,
-      secondary: AppColors.accentMint,
+      secondary: palette.accentCyan,
       onSecondary: Colors.white,
-      error: AppColors.danger,
+      error: palette.danger,
       onError: Colors.white,
       surface: palette.surface,
       onSurface: palette.textPrimary,
@@ -445,12 +551,12 @@ class AppTheme {
         ),
         trackColor: WidgetStateProperty.resolveWith<Color>(
           (Set<WidgetState> states) => states.contains(WidgetState.selected)
-              ? AppColors.accentMint
+              ? palette.primarySolid
               : palette.surfaceElevated,
         ),
         trackOutlineColor: WidgetStateProperty.resolveWith<Color>(
           (Set<WidgetState> states) => states.contains(WidgetState.selected)
-              ? AppColors.accentMint
+              ? palette.primarySolid
               : palette.borderStrong,
         ),
       ),
@@ -462,13 +568,16 @@ class AppTheme {
           color: isDark ? palette.textPrimary : palette.capsuleSelectedText,
         ),
         behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+        ),
       ),
       bottomSheetTheme: BottomSheetThemeData(
         backgroundColor: palette.sheetBackground,
         surfaceTintColor: Colors.transparent,
         shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(
-            top: Radius.circular(24),
+            top: Radius.circular(AppRadius.sheet),
           ),
         ),
       ),

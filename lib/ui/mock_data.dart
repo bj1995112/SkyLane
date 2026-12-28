@@ -135,7 +135,7 @@ class SubscriptionSource {
   final bool containsStrategy;
 
   double get usageFraction =>
-      totalGb <= 0 ? 0 : (usedGb / totalGb).clamp(0.0, 1.0);
+      totalGb <= 0 ? 0 : (usedGb / totalGb).clamp(0.0, 1.0).toDouble();
 }
 
 /// One live connection row for the insights table.

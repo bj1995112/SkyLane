@@ -29,8 +29,16 @@ class SectionCard extends StatelessWidget {
     return Container(
       decoration: BoxDecoration(
         color: context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
+        borderRadius: BorderRadius.circular(AppRadius.card),
         border: Border.all(color: context.palette.border),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: context.palette.shadowColor,
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+            spreadRadius: -14,
+          ),
+        ],
       ),
       child: Padding(
         padding: padding,

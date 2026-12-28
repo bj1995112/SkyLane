@@ -1,10 +1,10 @@
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 
 import '../ui/mock_data.dart';
 import '../ui/pages/dashboard_page.dart';
 import '../ui/pages/insights_page.dart';
-import '../ui/pages/network_page.dart';
-import '../ui/pages/settings_page.dart';
 import '../ui/pages/strategy_page.dart';
 import '../ui/pages/subscriptions_page.dart';
 import '../ui/pages/tools_page.dart';
@@ -14,11 +14,14 @@ import '../ui/widgets/status_dot.dart';
 import 'app_config.dart';
 import 'app_theme.dart';
 
-/// App shell: numbered module navigation (01-07) plus shared UI state
-/// (connection switch, current exit, per-group exit selections).
+/// App shell: five-tab navigation （首页 / 代理 / 策略 / 洞察 / 工具）
+/// plus shared UI state (connection switch, current exit, per-group
+/// exit selections, import-scope prompt preference). Settings and
+/// network grouping live inside the tools tab as pushed sub-pages.
 ///
 /// Wide screens (>= [wideBreakpoint]) get a left navigation rail;
-/// narrow screens get a top brand bar and a bottom navigation bar.
+/// narrow screens get a top brand bar and a floating frosted-glass
+/// bottom navigation (70px tall, 26px radius, 12px side margins).
 /// Pages keep their state across tab switches via [IndexedStack].
 class AppShell extends StatefulWidget {
   const AppShell({
@@ -46,18 +49,21 @@ class _Module {
 }
 
 const List<_Module> _modules = <_Module>[
-  _Module('01', '仪表盘', Icons.dashboard_outlined),
-  _Module('02', '网络', Icons.hub_outlined),
-  _Module('03', '订阅', Icons.rss_feed_outlined),
-  _Module('04', '策略', Icons.alt_route_outlined),
-  _Module('05', '洞察', Icons.insights_outlined),
-  _Module('06', '工具', Icons.build_outlined),
-  _Module('07', '设置', Icons.settings_outlined),
+  _Module('01', '首页', Icons.home_outlined),
+  _Module('02', '代理', Icons.swap_horiz_outlined),
+  _Module('03', '策略', Icons.alt_route_outlined),
+  _Module('04', '洞察', Icons.insights_outlined),
+  _Module('05', '工具', Icons.build_outlined),
 ];
 
 class _AppShellState extends State<AppShell> {
   int _selectedIndex = 0;
   bool _connected = true;
+
+  /// Whether importing a subscription that carries strategy data
+  /// prompts for the import scope (settings switch; off = reuse the
+  /// last chosen scope silently).
+  bool _askImportScope = true;
   String _selectedExitId = 'hk-01';
   final Map<String, String> _groupSelections = <String, String>{
     for (final ExitGroup group in MockData.groups)
@@ -76,19 +82,23 @@ class _AppShellState extends State<AppShell> {
         onExitSelected: (ExitNode node) =>
             setState(() => _selectedExitId = node.id),
       ),
-      NetworkPage(
+      SubscriptionsPage(
+        askImportScope: _askImportScope,
+        onAskImportScopeChanged: (bool value) =>
+            setState(() => _askImportScope = value),
+      ),
+      const StrategyPage(),
+      const InsightsPage(),
+      ToolsPage(
+        themeMode: widget.themeMode,
+        onThemeModeChanged: widget.onThemeModeChanged,
         groupSelections: _groupSelections,
         onGroupSelected: (String groupId, String exitId) {
           setState(() => _groupSelections[groupId] = exitId);
         },
-      ),
-      const SubscriptionsPage(),
-      const StrategyPage(),
-      const InsightsPage(),
-      const ToolsPage(),
-      SettingsPage(
-        themeMode: widget.themeMode,
-        onThemeModeChanged: widget.onThemeModeChanged,
+        askImportScope: _askImportScope,
+        onAskImportScopeChanged: (bool value) =>
+            setState(() => _askImportScope = value),
       ),
     ];
   }
@@ -118,6 +128,7 @@ class _AppShellState extends State<AppShell> {
           );
         }
         return Scaffold(
+          extendBody: true,
           body: SafeArea(
             bottom: false,
             child: Column(
@@ -128,7 +139,7 @@ class _AppShellState extends State<AppShell> {
               ],
             ),
           ),
-          bottomNavigationBar: _bottomBar(),
+          bottomNavigationBar: _floatingNavBar(),
         );
       },
     );
@@ -273,7 +284,7 @@ class _AppShellState extends State<AppShell> {
   }
 
   // ------------------------------------------------------------------
-  // Narrow: top brand bar + bottom navigation
+  // Narrow: top brand bar + floating glass navigation
   // ------------------------------------------------------------------
   Widget _topBrandBar() {
     return Padding(
@@ -299,27 +310,73 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  Widget _bottomBar() {
-    return Container(
-      decoration: const BoxDecoration(
-        color: context.palette.backgroundRaised,
-        border: Border(
-          top: BorderSide(color: context.palette.border),
+  /// Floating frosted-glass bottom navigation: 70px tall, 26px
+  /// radius, 12px side margins, hovering above the safe area.
+  Widget _floatingNavBar() {
+    final SkyPalette palette = context.palette;
+    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        child: Container(
+          height: 70,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.nav),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: palette.shadowColor,
+                blurRadius: 30,
+                offset: const Offset(0, 10),
+                spreadRadius: -12,
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadius.nav),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: Container(
+                decoration: BoxDecoration(
+                  color: palette.glassBackground,
+                  borderRadius: BorderRadius.circular(AppRadius.nav),
+                  border: Border.all(color: palette.border),
+                ),
+                child: Row(
+                  children: <Widget>[
+                    for (int i = 0; i < _modules.length; i++)
+                      _navTab(i),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
       ),
-      child: SafeArea(
-        top: false,
-        child: Row(
+    );
+  }
+
+  Widget _navTab(int index) {
+    final _Module module = _modules[index];
+    final bool selected = index == _selectedIndex;
+    final Color color =
+        selected ? context.palette.textPrimary : context.palette.textMuted;
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _selectedIndex = index),
+        borderRadius: BorderRadius.circular(AppRadius.nav),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            for (int i = 0; i < _modules.length; i++)
-              NumberedNavItem(
-                number: _modules[i].number,
-                label: _modules[i].label,
-                icon: _modules[i].icon,
-                selected: i == _selectedIndex,
-                compact: true,
-                onTap: () => setState(() => _selectedIndex = i),
+            Icon(module.icon, size: 22, color: color),
+            const SizedBox(height: 3),
+            Text(
+              module.label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: color,
               ),
+            ),
           ],
         ),
       ),

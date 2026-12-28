@@ -1,0 +1,62 @@
+// 合并说明：本片段并入 flutter create 生成的 android/app/build.gradle.kts。
+// - libbox 依赖：android/app/libs/libbox.aar 由 CI 的 tool/fetch_libbox.sh
+//   自构建放入（不提交仓库）；文件缺失时不加依赖，构建退化为无内核骨架包，
+//   但 Kotlin 源码引用了 libbox 类，正式合并内核时 AAR 必须存在。
+// - 签名：android/key.properties 存在才用自有签名，否则回退 debug。
+//   key.properties 字段为 Flutter 官方约定（storeFile/storePassword/
+//   keyAlias/keyPassword），由完整版工作流从 Secrets 生成。
+
+import java.util.Properties
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+val hasReleaseSigning = keystorePropertiesFile.exists()
+if (hasReleaseSigning) {
+    keystoreProperties.load(keystorePropertiesFile.inputStream())
+}
+
+android {
+    // libbox 主变体要求 minSdk 23/24（随版本），显式锁定 24。
+    defaultConfig {
+        minSdk = 24
+        // 只出 arm64，与 CI 构建目标一致；如需多 ABI 再放开。
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // libbox.so 体积大，避免压缩拖慢安装/启动。
+            useLegacyPackaging = false
+        }
+    }
+}
+
+dependencies {
+    val libboxAar = file("libs/libbox.aar")
+    if (libboxAar.exists()) {
+        implementation(files(libboxAar))
+    }
+}

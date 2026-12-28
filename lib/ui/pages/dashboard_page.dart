@@ -9,7 +9,7 @@ import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 import '../widgets/traffic_chart.dart';
 
-/// 01 仪表盘 — connection state, current exit, health score, realtime
+/// 01 首页 — connection state, current exit, health score, realtime
 /// traffic, network health, forwarding path and the exit picker.
 class DashboardPage extends StatelessWidget {
   const DashboardPage({
@@ -28,11 +28,16 @@ class DashboardPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.all(AppSpacing.page),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.page,
+        110,
+      ),
       children: <Widget>[
         PageHeader(
           number: '01',
-          title: '仪表盘',
+          title: '首页',
           subtitle: '当前连接、出口健康与实时流量一览',
           trailing: StatusLabel(
             color: connected ? AppColors.success : AppColors.neutral,
@@ -72,6 +77,8 @@ class DashboardPage extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          Center(child: _connectionOrb(context, node)),
+          const SizedBox(height: AppSpacing.lg),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -179,6 +186,75 @@ class DashboardPage extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+
+  /// 176px connection orb: gradient ring around the current state;
+  /// tapping toggles the connection.
+  Widget _connectionOrb(BuildContext context, ExitNode node) {
+    final SkyPalette palette = context.palette;
+    final List<Color> ringColors = connected
+        ? <Color>[
+            palette.primaryGradientStart,
+            palette.primaryGradientMid,
+            palette.primaryGradientEnd,
+            palette.success,
+            palette.primaryGradientStart,
+          ]
+        : <Color>[
+            palette.borderStrong,
+            palette.textMuted,
+            palette.borderStrong,
+          ];
+    return GestureDetector(
+      onTap: () => onConnectedChanged(!connected),
+      child: SizedBox(
+        width: 176,
+        height: 176,
+        child: Stack(
+          alignment: Alignment.center,
+          children: <Widget>[
+            Container(
+              width: 176,
+              height: 176,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                gradient: SweepGradient(colors: ringColors),
+              ),
+            ),
+            Container(
+              width: 164,
+              height: 164,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: palette.surface,
+              ),
+            ),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  connected ? Icons.power_settings_new : Icons.power_off_outlined,
+                  size: 30,
+                  color: connected ? palette.success : palette.textMuted,
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  connected ? '已连接' : '未连接',
+                  style: AppText.of(context).numeric(size: 22),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  connected
+                      ? '${node.name} · ${node.latencyMs} ms'
+                      : '点按连接',
+                  style: AppText.of(context).caption(),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

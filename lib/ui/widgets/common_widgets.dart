@@ -251,7 +251,7 @@ class SkyProgressBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final double clamped = fraction.clamp(0.0, 1.0);
+    final double clamped = fraction.clamp(0.0, 1.0).toDouble();
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppRadius.pill),
       child: SizedBox(
@@ -340,7 +340,10 @@ InputDecoration skyInputDecoration(
 /// Transient feedback helper (mock actions confirm via snackbar).
 void showSkySnackBar(BuildContext context, String message) {
   ScaffoldMessenger.of(context).showSnackBar(
-    SnackBar(content: Text(message)),
+    SnackBar(
+      content: Text(message),
+      duration: const Duration(milliseconds: 2400),
+    ),
   );
 }
 
@@ -383,7 +386,7 @@ class SegmentedCapsule extends StatelessWidget {
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: context.palette.capsuleTrack,
-        borderRadius: BorderRadius.circular(AppRadius.lg),
+        borderRadius: BorderRadius.circular(AppRadius.seg),
       ),
       child: Row(
         children: options.map((String option) {
@@ -393,12 +396,12 @@ class SegmentedCapsule extends StatelessWidget {
               color: isSelected
                   ? context.palette.capsuleSelected
                   : Colors.transparent,
-              borderRadius: BorderRadius.circular(AppRadius.md),
+              borderRadius: BorderRadius.circular(AppRadius.segButton),
               child: InkWell(
                 onTap: () => onSelected(option),
-                borderRadius: BorderRadius.circular(AppRadius.md),
+                borderRadius: BorderRadius.circular(AppRadius.segButton),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  padding: const EdgeInsets.symmetric(vertical: 10),
                   child: Text(
                     option,
                     textAlign: TextAlign.center,
@@ -407,8 +410,8 @@ class SegmentedCapsule extends StatelessWidget {
                           ? context.palette.capsuleSelectedText
                           : context.palette.textSecondary,
                     ).copyWith(
-                      fontWeight:
-                          isSelected ? FontWeight.w600 : FontWeight.w500,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),
@@ -427,7 +430,7 @@ class DashedBorderBox extends StatelessWidget {
     super.key,
     required this.child,
     this.color,
-    this.radius = AppRadius.lg,
+    this.radius = AppRadius.gridTile,
   });
 
   final Widget child;

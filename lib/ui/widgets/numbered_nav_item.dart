@@ -28,12 +28,12 @@ class NumberedNavItem extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (compact) {
-      return _buildCompact();
+      return _buildCompact(context);
     }
-    return _buildRail();
+    return _buildRail(context);
   }
 
-  Widget _buildRail() {
+  Widget _buildRail(BuildContext context) {
     final Color foreground =
         selected ? context.palette.textPrimary : context.palette.textSecondary;
     return Padding(
@@ -105,7 +105,7 @@ class NumberedNavItem extends StatelessWidget {
     );
   }
 
-  Widget _buildCompact() {
+  Widget _buildCompact(BuildContext context) {
     final Color foreground =
         selected ? AppColors.accent : context.palette.textMuted;
     return Expanded(

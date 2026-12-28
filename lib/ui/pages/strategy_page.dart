@@ -32,10 +32,15 @@ class _StrategyPageState extends State<StrategyPage> {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.all(AppSpacing.page),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.page,
+        110,
+      ),
       children: <Widget>[
         const PageHeader(
-          number: '04',
+          number: '03',
           title: '策略',
           subtitle: '四层分流模型：先分类，再决定行为与出口',
         ),
@@ -149,25 +154,25 @@ class _StrategyPageState extends State<StrategyPage> {
               children: <Widget>[
                 Text('示例链路：', style: AppText.of(context).caption()),
                 const TagChip(label: 'api.openai.com', mono: true),
-                const Icon(
+                Icon(
                   Icons.arrow_forward,
                   size: 14,
                   color: context.palette.textMuted,
                 ),
                 const TagChip(label: '分类 · AI 服务'),
-                const Icon(
+                Icon(
                   Icons.arrow_forward,
                   size: 14,
                   color: context.palette.textMuted,
                 ),
                 const TagChip(label: '行为 · 代理'),
-                const Icon(
+                Icon(
                   Icons.arrow_forward,
                   size: 14,
                   color: context.palette.textMuted,
                 ),
                 const TagChip(label: '策略 · 自动最优'),
-                const Icon(
+                Icon(
                   Icons.arrow_forward,
                   size: 14,
                   color: context.palette.textMuted,

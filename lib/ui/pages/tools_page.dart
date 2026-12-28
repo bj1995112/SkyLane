@@ -2,13 +2,32 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
 import '../widgets/common_widgets.dart';
+import 'network_page.dart';
+import 'settings_page.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 
-/// 06 工具 — diagnostics entry cards with a result skeleton panel.
-/// Running a tool fills the skeleton with simulated checks.
+/// 05 工具 — diagnostics entry cards with a result skeleton panel,
+/// plus entries into the settings and network-grouping sub-pages
+/// (both live inside this tab). Running a tool fills the skeleton
+/// with simulated checks.
 class ToolsPage extends StatefulWidget {
-  const ToolsPage({super.key});
+  const ToolsPage({
+    super.key,
+    required this.themeMode,
+    required this.onThemeModeChanged,
+    required this.groupSelections,
+    required this.onGroupSelected,
+    required this.askImportScope,
+    required this.onAskImportScopeChanged,
+  });
+
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode> onThemeModeChanged;
+  final Map<String, String> groupSelections;
+  final void Function(String groupId, String exitId) onGroupSelected;
+  final bool askImportScope;
+  final ValueChanged<bool> onAskImportScopeChanged;
 
   @override
   State<ToolsPage> createState() => _ToolsPageState();
@@ -109,14 +128,21 @@ class _ToolsPageState extends State<ToolsPage> {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.all(AppSpacing.page),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.page,
+        110,
+      ),
       children: <Widget>[
         const PageHeader(
-          number: '06',
+          number: '05',
           title: '工具',
           subtitle: '链路、解锁、泄漏与健康诊断',
         ),
         const SizedBox(height: AppSpacing.xl),
+        _entriesCard(context),
+        const SizedBox(height: AppSpacing.md),
         ResponsiveGrid(
           minTileWidth: 300,
           maxColumns: 3,
@@ -125,6 +151,109 @@ class _ToolsPageState extends State<ToolsPage> {
         const SizedBox(height: AppSpacing.md),
         _resultCard(context),
       ],
+    );
+  }
+
+  /// Sub-page entries: settings and network grouping.
+  Widget _entriesCard(BuildContext context) {
+    return SectionCard(
+      title: '更多',
+      subtitle: '设置与网络分组收在这里',
+      accentColor: context.palette.primarySolid,
+      child: Column(
+        children: <Widget>[
+          _entryRow(
+            context,
+            icon: Icons.settings_outlined,
+            title: '设置',
+            subtitle: '网络入站、DNS、内核、外观与备份',
+            onTap: () => _pushSubPage(
+              context,
+              '设置',
+              SettingsPage(
+                themeMode: widget.themeMode,
+                onThemeModeChanged: widget.onThemeModeChanged,
+                askImportScope: widget.askImportScope,
+                onAskImportScopeChanged: widget.onAskImportScopeChanged,
+              ),
+            ),
+          ),
+          Divider(height: 20, color: context.palette.border),
+          _entryRow(
+            context,
+            icon: Icons.hub_outlined,
+            title: '网络与分组',
+            subtitle: '按用途划分出口分组，并管理局域网共享',
+            onTap: () => _pushSubPage(
+              context,
+              '网络与分组',
+              NetworkPage(
+                groupSelections: widget.groupSelections,
+                onGroupSelected: widget.onGroupSelected,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _entryRow(
+    BuildContext context, {
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+        child: Row(
+          children: <Widget>[
+            Icon(icon, size: 21, color: context.palette.primarySolid),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: AppText.of(context).body().copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                  Text(subtitle, style: AppText.of(context).caption()),
+                ],
+              ),
+            ),
+            Icon(
+              Icons.chevron_right,
+              size: 20,
+              color: context.palette.textMuted,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _pushSubPage(BuildContext context, String title, Widget page) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext routeContext) {
+          return Scaffold(
+            appBar: AppBar(
+              title: Text(title),
+              backgroundColor: routeContext.palette.background,
+              foregroundColor: routeContext.palette.textPrimary,
+              elevation: 0,
+            ),
+            body: page,
+          );
+        },
+      ),
     );
   }
 

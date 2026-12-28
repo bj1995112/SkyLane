@@ -6,16 +6,23 @@ import '../widgets/common_widgets.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 
-/// 07 设置 — network inbounds, DNS, core, appearance and backup.
+/// 设置（工具页子页） — network inbounds, DNS, core, appearance and backup.
 class SettingsPage extends StatefulWidget {
   const SettingsPage({
     super.key,
     required this.themeMode,
     required this.onThemeModeChanged,
+    required this.askImportScope,
+    required this.onAskImportScopeChanged,
   });
 
   final ThemeMode themeMode;
   final ValueChanged<ThemeMode> onThemeModeChanged;
+
+  /// Prompt for the import scope when a subscription carries
+  /// strategy data; off reuses the last chosen scope silently.
+  final bool askImportScope;
+  final ValueChanged<bool> onAskImportScopeChanged;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -57,15 +64,22 @@ class _SettingsPageState extends State<SettingsPage> {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.all(AppSpacing.page),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.page,
+        110,
+      ),
       children: <Widget>[
         const PageHeader(
-          number: '07',
+          number: 'SET',
           title: '设置',
           subtitle: '网络入站、DNS、内核、外观与备份',
         ),
         const SizedBox(height: AppSpacing.xl),
         _networkCard(),
+        const SizedBox(height: AppSpacing.md),
+        _subscriptionCard(),
         const SizedBox(height: AppSpacing.md),
         _dnsCard(),
         const SizedBox(height: AppSpacing.md),
@@ -84,6 +98,21 @@ class _SettingsPageState extends State<SettingsPage> {
         const SizedBox(height: AppSpacing.md),
         _aboutCard(),
       ],
+    );
+  }
+
+  Widget _subscriptionCard() {
+    return SectionCard(
+      title: '订阅',
+      subtitle: '导入与更新订阅时的行为',
+      accentColor: AppColors.accentViolet,
+      child: SwitchRow(
+        title: '导入时询问范围',
+        subtitle: '订阅带有策略组与规则时，先询问只导入节点还是连同策略一起导入；关闭后沿用上次选择',
+        icon: Icons.rss_feed_outlined,
+        value: widget.askImportScope,
+        onChanged: widget.onAskImportScopeChanged,
+      ),
     );
   }
 

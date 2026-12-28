@@ -65,10 +65,15 @@ class _InsightsPageState extends State<InsightsPage> {
       (double sum, ConnectionRecord c) => sum + c.uploadKb,
     );
     return ListView(
-      padding: const EdgeInsets.all(AppSpacing.page),
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.page,
+        110,
+      ),
       children: <Widget>[
         PageHeader(
-          number: '05',
+          number: '04',
           title: '洞察',
           subtitle: '实时连接、流量排行与出口占比',
           trailing: OutlinedButton.icon(
