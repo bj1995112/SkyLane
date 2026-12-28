@@ -16,9 +16,11 @@ import '../widgets/status_dot.dart';
 /// 总览 / 出口池 / 规则集 / 流分类 / 流行为 / 流策略 / 路由链 /
 /// 命中分析 / 匹配模拟.
 ///
-/// Layout follows the measured component spec: strategy tiles are a
-/// 2-column grid (gap 8, radius 18, padding 12), cards radius 22 /
-/// padding 16, chips fully rounded at 11.5/600 with 6px status dots.
+/// Layout follows the measured component spec (390-wide reference):
+/// strategy tiles are a 2-column grid (~44% of screen width each,
+/// gap 12, radius 20, padding 18, 32px icon tile, 26px count,
+/// 18px title, 13px subtitle), cards radius 20 / padding 18,
+/// inner cards radius 18, list rows ~64px with 18/14 padding.
 /// All copy is SkyLane's own; data comes from the live engine model.
 class StrategyPage extends StatefulWidget {
   const StrategyPage({super.key, required this.engine, this.initialSubPage});
@@ -459,7 +461,8 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   /// Coloured rounded-square icon tile used by sub-page rows.
-  Widget _iconTile(IconData icon, Color color, {double size = 38}) {
+  Widget _iconTile(IconData icon, Color color,
+      {double size = AppSpacing.iconTile}) {
     return Container(
       width: size,
       height: size,
@@ -467,7 +470,7 @@ class _StrategyPageState extends State<StrategyPage> {
         color: color.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Icon(icon, size: size * 0.53, color: color),
+      child: Icon(icon, size: size * 0.5625, color: color),
     );
   }
 
@@ -476,7 +479,7 @@ class _StrategyPageState extends State<StrategyPage> {
     return Container(
       decoration: BoxDecoration(
         color: context.palette.surface,
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(AppRadius.card),
         border: Border.all(color: context.palette.border),
       ),
       child: Column(
@@ -486,7 +489,7 @@ class _StrategyPageState extends State<StrategyPage> {
             if (i != rows.length - 1)
               Divider(
                 height: 1,
-                indent: 66,
+                indent: 62,
                 color: context.palette.border,
               ),
           ],
@@ -505,10 +508,10 @@ class _StrategyPageState extends State<StrategyPage> {
   Widget _plainCard({required Widget child}) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(20),
+      padding: const EdgeInsets.all(AppSpacing.cardPadding),
       decoration: BoxDecoration(
         color: context.palette.surface,
-        borderRadius: BorderRadius.circular(26),
+        borderRadius: BorderRadius.circular(AppRadius.card),
         border: Border.all(color: context.palette.border),
       ),
       child: child,
@@ -664,7 +667,7 @@ class _StrategyPageState extends State<StrategyPage> {
       return LayoutBuilder(
         builder: (BuildContext context, BoxConstraints constraints) {
           final int columns = constraints.maxWidth >= 760 ? 4 : 2;
-          const double gap = 12;
+          const double gap = AppSpacing.cardGap;
           final double tileWidth =
               (constraints.maxWidth - gap * (columns - 1)) / columns;
           return Wrap(
@@ -681,7 +684,7 @@ class _StrategyPageState extends State<StrategyPage> {
     return Column(
       children: <Widget>[
         grid(main),
-        const SizedBox(height: 12),
+        const SizedBox(height: AppSpacing.cardGap),
         grid(more),
       ],
     );
@@ -697,14 +700,14 @@ class _StrategyPageState extends State<StrategyPage> {
     final Color primary = context.palette.primarySolid;
     return Material(
       color: context.palette.surface,
-      borderRadius: BorderRadius.circular(24),
+      borderRadius: BorderRadius.circular(AppRadius.tile),
       child: InkWell(
         onTap: () => _goTo(tile.target),
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(AppRadius.tile),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
+          padding: const EdgeInsets.all(AppSpacing.cardPadding),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(24),
+            borderRadius: BorderRadius.circular(AppRadius.tile),
             border: Border.all(color: context.palette.border),
           ),
           child: Column(
@@ -714,19 +717,19 @@ class _StrategyPageState extends State<StrategyPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Container(
-                    width: 38,
-                    height: 38,
+                    width: AppSpacing.iconTile,
+                    height: AppSpacing.iconTile,
                     decoration: BoxDecoration(
                       color: primary.withValues(alpha: 0.13),
                       borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Icon(tile.icon, size: 20, color: primary),
+                    child: Icon(tile.icon, size: 18, color: primary),
                   ),
                   const Spacer(),
                   Text(
                     tile.count,
                     style: TextStyle(
-                      fontSize: 24,
+                      fontSize: 26,
                       height: 1.1,
                       fontWeight: FontWeight.w700,
                       color: primary,
@@ -734,22 +737,25 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Text(
                 tile.label,
                 style: AppText.of(context)
                     .sectionTitle()
-                    .copyWith(fontSize: 16, fontWeight: FontWeight.w700),
+                    .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
               ),
-              const SizedBox(height: 4),
+              const SizedBox(height: 2),
               Row(
                 children: <Widget>[
                   Expanded(
                     child: Text(
                       tile.detail,
-                      style: AppText.of(context).bodySmall(
-                        context.palette.textSecondary,
-                      ),
+                      style: AppText.of(context)
+                          .bodySmall(
+                            context.palette.textSecondary,
+                          )
+                          .copyWith(fontSize: 13),
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
@@ -850,10 +856,11 @@ class _StrategyPageState extends State<StrategyPage> {
           const SizedBox(height: 18),
           for (int i = 0; i < _engine.presets.length; i++) ...<Widget>[
             _presetRow(_engine.presets[i]),
-            if (i != _engine.presets.length - 1) const SizedBox(height: 10),
+            if (i != _engine.presets.length - 1)
+              const SizedBox(height: AppSpacing.cardGap),
           ],
           if (_engine.hasSnapshot) ...<Widget>[
-            const SizedBox(height: 10),
+            const SizedBox(height: AppSpacing.cardGap),
             OutlinedButton.icon(
               onPressed: () {
                 _engine.rollbackSnapshot();
@@ -879,7 +886,7 @@ class _StrategyPageState extends State<StrategyPage> {
         color: selected
             ? primary.withValues(alpha: 0.09)
             : context.palette.surfaceElevated,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
         border: Border.all(
           color: selected
               ? primary.withValues(alpha: 0.55)
@@ -942,8 +949,9 @@ class _StrategyPageState extends State<StrategyPage> {
                   },
                   borderRadius: BorderRadius.circular(13),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 22, vertical: 10),
+                    height: 40,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 22),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(13),
                       border:
@@ -968,8 +976,9 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: () => _previewTemplate(preset),
                   borderRadius: BorderRadius.circular(13),
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 22, vertical: 10),
+                    height: 40,
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(horizontal: 22),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(13),
                       border: Border.all(color: context.palette.border),
@@ -1191,7 +1200,8 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
           for (int i = 0; i < pools.length; i++) ...<Widget>[
             _poolRow(pools[i]),
-            if (i != pools.length - 1) const SizedBox(height: 8),
+            if (i != pools.length - 1)
+              const SizedBox(height: AppSpacing.cardGap),
           ],
         ],
       ),
@@ -1228,10 +1238,10 @@ class _StrategyPageState extends State<StrategyPage> {
             ? '当前 ${currentNode?.name ?? '未选'}'
             : '最快 待测速';
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
         color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.tile),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
         border: Border.all(color: context.palette.border),
       ),
       child: Column(
@@ -1508,7 +1518,7 @@ class _StrategyPageState extends State<StrategyPage> {
               const SizedBox(height: 10),
               for (final entry in RulesetSource.labels.entries) ...<Widget>[
                 _sourceCard(entry.key, entry.value),
-                const SizedBox(height: 8),
+                const SizedBox(height: AppSpacing.cardGap),
               ],
               if (_engine.rulesetProgress != null) ...<Widget>[
                 const SizedBox(height: AppSpacing.sm),
@@ -1597,7 +1607,7 @@ class _StrategyPageState extends State<StrategyPage> {
     return InkWell(
       onTap: () => _editRuleSet(ruleSet),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 13, 10, 13),
+        padding: const EdgeInsets.fromLTRB(18, 14, 10, 14),
         child: Row(
           children: <Widget>[
             _iconTile(icon, color),
@@ -1725,7 +1735,7 @@ class _StrategyPageState extends State<StrategyPage> {
         1,
       )..enabled = policy.enabled),
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 13, 14, 13),
+        padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
         child: Row(
           children: <Widget>[
             _iconTile(Icons.hub_outlined, color),
@@ -1777,7 +1787,7 @@ class _StrategyPageState extends State<StrategyPage> {
         InkWell(
           onTap: () => _editBehaviour(def.$1),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 13, 14, 13),
+            padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
             child: Row(
               children: <Widget>[
                 _iconTile(def.$4, def.$5),
@@ -1875,7 +1885,7 @@ class _StrategyPageState extends State<StrategyPage> {
         Container(
           decoration: BoxDecoration(
             color: context.palette.surface,
-            borderRadius: BorderRadius.circular(22),
+            borderRadius: BorderRadius.circular(AppRadius.card),
             border: Border.all(color: context.palette.border),
           ),
           child: ReorderableListView.builder(
@@ -1888,7 +1898,7 @@ class _StrategyPageState extends State<StrategyPage> {
               return Material(
                 color: context.palette.surface,
                 elevation: 6,
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: BorderRadius.circular(AppRadius.innerCard),
                 child: child,
               );
             },
@@ -1936,7 +1946,7 @@ class _StrategyPageState extends State<StrategyPage> {
     return InkWell(
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 13, 14, 13),
+        padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
         child: Row(
           children: <Widget>[
             _iconTile(icon, color),
@@ -1981,7 +1991,7 @@ class _StrategyPageState extends State<StrategyPage> {
       child: InkWell(
         onTap: () => _editPolicy(policy),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 13, 8, 13),
+          padding: const EdgeInsets.fromLTRB(18, 14, 8, 14),
           child: Row(
             children: <Widget>[
               Container(
@@ -2103,10 +2113,10 @@ class _StrategyPageState extends State<StrategyPage> {
     final RouteChainStep step = _chain[index];
     final bool isFinal = index == _chain.length - 1;
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
         color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.tile),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
         border: Border.all(
           color:
               isFinal ? context.palette.borderStrong : context.palette.border,
@@ -2309,7 +2319,7 @@ class _StrategyPageState extends State<StrategyPage> {
         onTap: onPressed,
         borderRadius: BorderRadius.circular(16),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 15),
+          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 10),
           child: Text(
             label,
             style: TextStyle(
@@ -2336,7 +2346,7 @@ class _StrategyPageState extends State<StrategyPage> {
           onTap: onPressed,
           borderRadius: BorderRadius.circular(AppRadius.button),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
             child: Text(
               label,
               style: const TextStyle(
@@ -2360,10 +2370,10 @@ class _StrategyPageState extends State<StrategyPage> {
     ];
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
         color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.tile),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
         border: Border.all(color: context.palette.border),
       ),
       child: Column(
@@ -3822,11 +3832,11 @@ class _StrategyPageState extends State<StrategyPage> {
     final DateTime? updated = _engine.sourceUpdatedAt(source);
     return Material(
       color: context.palette.surfaceMuted,
-      borderRadius: BorderRadius.circular(AppRadius.tile),
+      borderRadius: BorderRadius.circular(AppRadius.innerCard),
       child: Container(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(AppRadius.tile),
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
           border: Border.all(color: context.palette.border),
         ),
         child: Row(
@@ -3921,11 +3931,11 @@ class _StrategyPageState extends State<StrategyPage> {
           for (int i = 0; i < rules.length; i++) ...<Widget>[
             Material(
               color: context.palette.surfaceMuted,
-              borderRadius: BorderRadius.circular(AppRadius.tile),
+              borderRadius: BorderRadius.circular(AppRadius.innerCard),
               child: Container(
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(AppRadius.tile),
+                  borderRadius: BorderRadius.circular(AppRadius.innerCard),
                   border: Border.all(color: context.palette.border),
                 ),
                 child: Row(
@@ -3965,7 +3975,8 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ),
             ),
-            if (i != rules.length - 1) const SizedBox(height: 8),
+            if (i != rules.length - 1)
+              const SizedBox(height: AppSpacing.cardGap),
           ],
         ],
       ),

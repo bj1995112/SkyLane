@@ -11,7 +11,8 @@ import 'status_dot.dart';
 /// Codes that are not two ASCII letters (e.g. `--` for unknown) fall
 /// back to showing the code itself.
 class RegionBadge extends StatelessWidget {
-  const RegionBadge({super.key, required this.code, this.size = 38});
+  const RegionBadge(
+      {super.key, required this.code, this.size = AppSpacing.iconTile});
 
   final String code;
   final double size;
@@ -39,7 +40,7 @@ class RegionBadge extends StatelessWidget {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: context.palette.surfaceElevated,
-        borderRadius: BorderRadius.circular(AppRadius.sm),
+        borderRadius: BorderRadius.circular(11),
         border: Border.all(color: context.palette.borderStrong),
       ),
       child: flag != null
@@ -78,17 +79,18 @@ class ExitNodeTile extends StatelessWidget {
       color: selected
           ? AppColors.accent.withValues(alpha: 0.09)
           : context.palette.surfaceMuted,
-      borderRadius: BorderRadius.circular(AppRadius.md),
+      borderRadius: BorderRadius.circular(AppRadius.innerCard),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
         child: Container(
+          constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
           padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.md,
+            horizontal: AppSpacing.cardPadding,
             vertical: AppSpacing.md,
           ),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.md),
+            borderRadius: BorderRadius.circular(AppRadius.innerCard),
             border: Border.all(
               color: selected
                   ? AppColors.accent.withValues(alpha: 0.55)
@@ -129,7 +131,9 @@ class ExitNodeTile extends StatelessWidget {
                           node.city.isEmpty
                               ? '${node.regionName} · ${node.sourceName}'
                               : '${node.regionName} · ${node.city} · ${node.sourceName}',
-                          style: AppText.of(context).caption(),
+                          style: AppText.of(context)
+                              .bodySmall()
+                              .copyWith(fontSize: 13),
                           overflow: TextOverflow.ellipsis,
                         ),
                         if (node.tags.isNotEmpty) ...<Widget>[

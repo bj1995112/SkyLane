@@ -334,8 +334,18 @@ class AppSpacing {
   static const double xxl = 32;
   static const double page = 16;
 
-  /// Vertical gap between stacked cards.
+  /// Vertical gap between stacked cards (~3% of a 390-wide screen).
   static const double cardGap = 12;
+
+  /// Inner padding of a full-width content card (measured).
+  static const double cardPadding = 18;
+
+  /// Coloured rounded-square icon tile in card/row headers
+  /// (~8% of a 390-wide screen).
+  static const double iconTile = 32;
+
+  /// Standard list-row height inside a card (measured node row).
+  static const double rowHeight = 64;
 }
 
 /// Corner-radius scale.
@@ -349,7 +359,10 @@ class AppRadius {
   static const double pill = 999;
 
   /// Content card corner (measured spec).
-  static const double card = 22;
+  static const double card = 20;
+
+  /// Inner/nested card corner.
+  static const double innerCard = 18;
 
   /// Bottom sheet top corner.
   static const double sheet = 30;
@@ -357,8 +370,8 @@ class AppRadius {
   /// Floating bottom navigation corner.
   static const double nav = 26;
 
-  /// Strategy tile corner.
-  static const double tile = 18;
+  /// Strategy tile corner (measured).
+  static const double tile = 20;
 
   /// Add-entry grid tile corner.
   static const double gridTile = 16;

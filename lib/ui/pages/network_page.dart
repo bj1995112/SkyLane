@@ -339,12 +339,12 @@ class _NetworkPageState extends State<NetworkPage> {
           _loadingInterfaces ? '本机网卡（读取中…）' : '本机网卡',
         ),
         SkyGroupCard(children: _interfaceRows()),
-        const SizedBox(height: AppSpacing.md),
+        const SizedBox(height: AppSpacing.cardGap),
         Align(
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
             onPressed: _loadingInterfaces ? null : _loadInterfaces,
-            icon: const Icon(Icons.refresh, size: 17),
+            icon: const Icon(Icons.refresh, size: 18),
             label: const Text('刷新网卡信息'),
             style: OutlinedButton.styleFrom(
               foregroundColor: context.palette.textSecondary,

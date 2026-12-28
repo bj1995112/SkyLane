@@ -58,7 +58,8 @@ class SkyGroupCard extends StatelessWidget {
         rows.add(
           Divider(
             height: 1,
-            indent: 52,
+            // iconTile (32) + row gap (12)
+            indent: 44,
             color: context.palette.border,
           ),
         );
@@ -80,7 +81,7 @@ class SkyGroupCard extends StatelessWidget {
         ],
       ),
       padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.lg,
+        horizontal: AppSpacing.cardPadding,
         vertical: AppSpacing.xs,
       ),
       child: Column(children: rows),
@@ -99,13 +100,14 @@ class SkyGroupTitle extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.xs,
-        AppSpacing.lg,
+        AppSpacing.cardGap,
         AppSpacing.xs,
         AppSpacing.sm,
       ),
       child: Text(
         title,
         style: AppText.of(context).caption().copyWith(
+              fontSize: 13,
               fontWeight: FontWeight.w700,
               letterSpacing: 0.4,
             ),
@@ -124,13 +126,13 @@ class SkyIconTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 36,
-      height: 36,
+      width: AppSpacing.iconTile,
+      height: AppSpacing.iconTile,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(11),
       ),
-      child: Icon(icon, size: 19, color: color),
+      child: Icon(icon, size: 18, color: color),
     );
   }
 }
@@ -175,7 +177,14 @@ class SkyRow extends StatelessWidget {
                 ),
                 if (subtitle != null) ...<Widget>[
                   const SizedBox(height: 1),
-                  Text(subtitle!, style: AppText.of(context).caption()),
+                  Text(
+                    subtitle!,
+                    style: AppText.of(context)
+                        .bodySmall()
+                        .copyWith(fontSize: 13),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ],
               ],
             ),
@@ -199,7 +208,7 @@ class SkyRow extends StatelessWidget {
       type: MaterialType.transparency,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
         child: row,
       ),
     );
@@ -348,9 +357,9 @@ Future<void> showSkyDrawer(
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(
-                  AppSpacing.xl,
+                  AppSpacing.cardPadding,
                   AppSpacing.md,
-                  AppSpacing.xl,
+                  AppSpacing.cardPadding,
                   0,
                 ),
                 child: Column(
@@ -366,7 +375,9 @@ Future<void> showSkyDrawer(
                       const SizedBox(height: 2),
                       Text(
                         subtitle,
-                        style: AppText.of(sheetContext).bodySmall(),
+                        style: AppText.of(sheetContext)
+                            .bodySmall()
+                            .copyWith(fontSize: 13),
                       ),
                     ],
                   ],
@@ -375,9 +386,9 @@ Future<void> showSkyDrawer(
               Flexible(
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(
-                    AppSpacing.page,
+                    AppSpacing.cardPadding,
                     AppSpacing.sm,
-                    AppSpacing.page,
+                    AppSpacing.cardPadding,
                     AppSpacing.xl,
                   ),
                   children: <Widget>[child],

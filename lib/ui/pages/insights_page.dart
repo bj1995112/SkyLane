@@ -79,17 +79,17 @@ class _InsightsPageState extends State<InsightsPage> {
                     .firstWhere((_Range r) => _rangeLabels[r] == label);
               }),
             ),
-            const SizedBox(height: AppSpacing.md),
+            const SizedBox(height: AppSpacing.cardGap),
             _overviewCard(context, snap),
-            const SizedBox(height: AppSpacing.md),
+            const SizedBox(height: AppSpacing.cardGap),
             _decisionCard(context),
-            const SizedBox(height: AppSpacing.md),
+            const SizedBox(height: AppSpacing.cardGap),
             _destinationsCard(context),
-            const SizedBox(height: AppSpacing.md),
+            const SizedBox(height: AppSpacing.cardGap),
             _byPolicyCard(context),
-            const SizedBox(height: AppSpacing.md),
+            const SizedBox(height: AppSpacing.cardGap),
             _recentConnectionsCard(context),
-            const SizedBox(height: AppSpacing.md),
+            const SizedBox(height: AppSpacing.cardGap),
             _logsCard(context),
           ],
         );
@@ -359,13 +359,10 @@ class _InsightsPageState extends State<InsightsPage> {
   Widget _chartEmpty(BuildContext context, String title, String detail) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.lg,
-        vertical: AppSpacing.xl,
-      ),
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: context.palette.surfaceMuted.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
       ),
       child: Column(
         children: <Widget>[
@@ -529,35 +526,37 @@ class _InsightsPageState extends State<InsightsPage> {
     required String title,
     required String detail,
   }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            color: context.palette.surfaceMuted,
-            borderRadius: BorderRadius.circular(13),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: AppSpacing.iconTile,
+            height: AppSpacing.iconTile,
+            decoration: BoxDecoration(
+              color: context.palette.surfaceMuted,
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(icon, size: 18, color: context.palette.textMuted),
           ),
-          child: Icon(icon, size: 21, color: context.palette.textMuted),
-        ),
-        const SizedBox(width: AppSpacing.md),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                title,
-                style: AppText.of(context)
-                    .body(context.palette.textPrimary)
-                    .copyWith(fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 2),
-              Text(detail, style: AppText.of(context).bodySmall()),
-            ],
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: AppText.of(context)
+                      .body(context.palette.textPrimary)
+                      .copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 2),
+                Text(detail, style: AppText.of(context).bodySmall()),
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -579,7 +578,7 @@ class _InsightsPageState extends State<InsightsPage> {
                 for (int i = 0; i < policies.length; i++) ...<Widget>[
                   _policyRow(context, policies[i]),
                   if (i != policies.length - 1)
-                    Divider(height: 14, color: context.palette.border),
+                    Divider(height: 1, color: context.palette.border),
                 ],
                 const SizedBox(height: AppSpacing.sm),
                 Text(
@@ -603,58 +602,61 @@ class _InsightsPageState extends State<InsightsPage> {
     final String target = policy.action.type == FlowActionType.route
         ? (pool?.name ?? '未绑定出口池')
         : actionLabel;
-    return Row(
-      children: <Widget>[
-        Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.13),
-            borderRadius: BorderRadius.circular(11),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: AppSpacing.iconTile,
+            height: AppSpacing.iconTile,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.13),
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: Icon(
+              policy.enabled
+                  ? Icons.alt_route_outlined
+                  : Icons.pause_circle_outline,
+              size: 18,
+              color: policy.enabled ? color : context.palette.textMuted,
+            ),
           ),
-          child: Icon(
-            policy.enabled
-                ? Icons.alt_route_outlined
-                : Icons.pause_circle_outline,
-            size: 18,
-            color: policy.enabled ? color : context.palette.textMuted,
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  policy.name,
+                  style: AppText.of(context)
+                      .bodySmall(
+                        policy.enabled
+                            ? context.palette.textPrimary
+                            : context.palette.textMuted,
+                      )
+                      .copyWith(fontWeight: FontWeight.w600),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  '${policy.flowClass.name} → $target'
+                  '${policy.enabled ? '' : ' · 已停用'}',
+                  style: AppText.of(context).caption(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
           ),
-        ),
-        const SizedBox(width: AppSpacing.sm),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(
-                policy.name,
-                style: AppText.of(context)
-                    .bodySmall(
-                      policy.enabled
-                          ? context.palette.textPrimary
-                          : context.palette.textMuted,
-                    )
-                    .copyWith(fontWeight: FontWeight.w600),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              Text(
-                '${policy.flowClass.name} → $target'
-                '${policy.enabled ? '' : ' · 已停用'}',
-                style: AppText.of(context).caption(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ],
+          Text(
+            '—',
+            style: AppText.of(context).mono(
+              size: 14,
+              color: context.palette.textMuted,
+            ),
           ),
-        ),
-        Text(
-          '—',
-          style: AppText.of(context).mono(
-            size: 14,
-            color: context.palette.textMuted,
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 

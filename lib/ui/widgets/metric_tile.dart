@@ -28,10 +28,10 @@ class MetricTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(AppSpacing.md),
+      padding: const EdgeInsets.all(AppSpacing.lg),
       decoration: BoxDecoration(
         color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.md),
+        borderRadius: BorderRadius.circular(AppRadius.gridTile),
         border: Border.all(color: context.palette.border),
       ),
       child: Column(
@@ -43,13 +43,13 @@ class MetricTile extends StatelessWidget {
                 StatusDot(color: accentColor, size: 7),
                 const SizedBox(width: AppSpacing.sm),
               ] else if (icon != null) ...<Widget>[
-                Icon(icon, size: 15, color: accentColor),
+                Icon(icon, size: 18, color: accentColor),
                 const SizedBox(width: AppSpacing.sm),
               ],
               Expanded(
                 child: Text(
                   label,
-                  style: AppText.of(context).caption(),
+                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -63,7 +63,8 @@ class MetricTile extends StatelessWidget {
               Flexible(
                 child: Text(
                   value,
-                  style: AppText.of(context).numeric(size: 22, color: accentColor),
+                  style:
+                      AppText.of(context).numeric(size: 22, color: accentColor),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),

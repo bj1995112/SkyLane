@@ -11,7 +11,7 @@ class SectionCard extends StatelessWidget {
     this.title,
     this.subtitle,
     this.trailing,
-    this.padding = const EdgeInsets.all(AppSpacing.lg),
+    this.padding = const EdgeInsets.all(AppSpacing.cardPadding),
     this.accentColor,
   });
 
@@ -65,10 +65,20 @@ class SectionCard extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
-                        Text(title!, style: AppText.of(context).sectionTitle()),
+                        Text(
+                          title!,
+                          style: AppText.of(context)
+                              .sectionTitle()
+                              .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
+                        ),
                         if (subtitle != null) ...<Widget>[
-                          const SizedBox(height: 2),
-                          Text(subtitle!, style: AppText.of(context).caption()),
+                          const SizedBox(height: 3),
+                          Text(
+                            subtitle!,
+                            style: AppText.of(context)
+                                .bodySmall()
+                                .copyWith(fontSize: 13),
+                          ),
                         ],
                       ],
                     ),

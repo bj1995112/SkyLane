@@ -260,11 +260,11 @@ class _ToolsPageState extends State<ToolsPage> {
             ),
           ],
         ),
-        const SizedBox(height: AppSpacing.lg),
+        const SizedBox(height: AppSpacing.cardGap),
         Text(
           '标注「待内核支持 / 未实现」的项目只会保存你的偏好，'
           '不会假装已经生效；接入后将直接沿用已保存的值。',
-          style: AppText.of(context).caption(),
+          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
         ),
       ],
     );
@@ -363,10 +363,13 @@ class _AutomationPageState extends State<_AutomationPage> {
         ),
         const SizedBox(height: AppSpacing.md),
         Container(
-          padding: const EdgeInsets.all(AppSpacing.md),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.cardPadding,
+            vertical: 14,
+          ),
           decoration: BoxDecoration(
             color: SkyTileColors.orange.withValues(alpha: 0.1),
-            borderRadius: BorderRadius.circular(AppRadius.md),
+            borderRadius: BorderRadius.circular(AppRadius.innerCard),
             border: Border.all(
               color: SkyTileColors.orange.withValues(alpha: 0.35),
             ),
@@ -384,7 +387,7 @@ class _AutomationPageState extends State<_AutomationPage> {
                 child: Text(
                   '规则会真实保存到本地，但自动执行引擎尚未接入'
                   '（需要 Wi-Fi 状态监听与后台调度），保存后不会自动触发。',
-                  style: AppText.of(context).bodySmall(),
+                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
                 ),
               ),
             ],
@@ -408,12 +411,16 @@ class _AutomationPageState extends State<_AutomationPage> {
                     const SizedBox(height: AppSpacing.sm),
                     Text(
                       '还没有自动化规则',
-                      style: AppText.of(context).sectionTitle(),
+                      style: AppText.of(context)
+                          .sectionTitle()
+                          .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       '新建一条按 Wi-Fi 名称或时间段触发的规则',
-                      style: AppText.of(context).caption(),
+                      style: AppText.of(context)
+                          .bodySmall()
+                          .copyWith(fontSize: 13),
                     ),
                     const SizedBox(height: AppSpacing.md),
                     SkyPrimaryButton(
@@ -791,11 +798,14 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
                   color: context.palette.textMuted,
                 ),
                 const SizedBox(height: AppSpacing.sm),
-                Text('暂无可测速的节点', style: AppText.of(context).sectionTitle()),
+                Text('暂无可测速的节点',
+                    style: AppText.of(context)
+                        .sectionTitle()
+                        .copyWith(fontSize: 18, fontWeight: FontWeight.w700)),
                 const SizedBox(height: 2),
                 Text(
                   '先在代理页导入订阅或添加节点',
-                  style: AppText.of(context).caption(),
+                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
                 ),
               ],
             ),
@@ -885,7 +895,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
         Text(
           '说明：这是从本机直连节点地址的 TCP 建连耗时，用于粗筛可用节点；'
           '它不经过代理协议，也不写入节点评分。连接 TUN 时路径会受隧道影响。',
-          style: AppText.of(context).caption(),
+          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
         ),
       ],
     );
@@ -970,12 +980,16 @@ class _LogsDrawerState extends State<_LogsDrawer> {
                     const SizedBox(height: AppSpacing.sm),
                     Text(
                       _filter == '全部' ? '暂无日志' : '没有$_filter级别的日志',
-                      style: AppText.of(context).sectionTitle(),
+                      style: AppText.of(context)
+                          .sectionTitle()
+                          .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       '连接内核或更新规则集后，这里会出现记录',
-                      style: AppText.of(context).caption(),
+                      style: AppText.of(context)
+                          .bodySmall()
+                          .copyWith(fontSize: 13),
                     ),
                   ],
                 ),
@@ -1110,7 +1124,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
         Text(
           '同步引擎尚未实现：现在只能保存备份目标地址与用户名，'
           '不会上传任何数据；在引擎接入前也不收集密码。',
-          style: AppText.of(context).caption(),
+          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
         ),
         const SizedBox(height: AppSpacing.lg),
         Row(
@@ -1313,7 +1327,7 @@ class _DnsDrawerState extends State<_DnsDrawer> {
             'custom' => '分别填写境外与国内服务器，并选择解析策略',
             _ => '境外域名经代理出口解析用的服务器',
           },
-          style: AppText.of(context).caption(),
+          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
         ),
         const SizedBox(height: AppSpacing.md),
         SkyGroupCard(
@@ -1389,7 +1403,7 @@ class _DnsDrawerState extends State<_DnsDrawer> {
           '国内 ${applied.directServer} · '
           'FakeIP ${applied.fakeIpEnabled ? '开' : '关'} · '
           '策略 ${applied.strategy}',
-          style: AppText.of(context).caption(),
+          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
         ),
         if (_error != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
