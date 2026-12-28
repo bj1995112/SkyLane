@@ -174,6 +174,20 @@ jobs:
       - name: Flutter pub get
         run: flutter pub get
 
+      # 内置规则集：构建时下载预置分类 .srs 打进 assets，首次连接
+      # 不再下载。仓库不提交 .srs 二进制（已 gitignore），每次构建
+      # 拉上游最新版；下载失败让整包失败，不静默出无内置规则集的包
+      # （App 对无 assets 构建会降级为下载路径，但 CI 包必须内置）。
+      - name: Bundle rule-sets into assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          dart run tool/bundle_rulesets.dart
+          ls -lh assets/rulesets/
+          {
+            echo "内置规则集：$(ls assets/rulesets/*.srs | wc -l) 个，$(du -sh assets/rulesets | awk '{print $1}')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       # 多路并发集成初期，lint 问题不应阻塞出包验证，故暂不设为硬门槛。
       # 代码稳定后应去掉 continue-on-error，让 analyze 成为合并门槛。
       - name: Flutter analyze (non-blocking for now)
