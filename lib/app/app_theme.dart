@@ -346,6 +346,25 @@ class AppSpacing {
 
   /// Standard list-row height inside a card (measured node row).
   static const double rowHeight = 64;
+
+  /// Bottom offset that clears the floating bottom navigation
+  /// (70 tall + 10 bottom gap, plus a 2px breathing margin).
+  /// Toasts sit this far above the safe-area bottom edge.
+  static const double floatingNavClearance = 82;
+}
+
+/// Shared motion tokens. Widgets must still honour
+/// `MediaQuery.disableAnimations` (reduced motion) at use sites.
+class AppMotion {
+  const AppMotion._();
+
+  /// Tab/page switch: fade-in with a slight rise.
+  static const Duration pageSwitch = Duration(milliseconds: 350);
+  static const Curve pageSwitchCurve = Curves.easeOutCubic;
+
+  /// Rise distance for the page-switch entrance, as a fraction of
+  /// the page height (SlideTransition offset units).
+  static const double pageSwitchRise = 0.025;
 }
 
 /// Corner-radius scale.
@@ -573,10 +592,36 @@ class AppTheme {
               : palette.borderStrong,
         ),
       ),
+      // Primary-button morphology for plain FilledButtons: solid twin
+      // of the primary gradient, white label, 13px corner (the
+      // gradient itself lives in SkyPrimaryButton, since ButtonStyle
+      // backgrounds are flat colours). Explicit per-button styles
+      // still win over this theme.
+      filledButtonTheme: FilledButtonThemeData(
+        style: FilledButton.styleFrom(
+          backgroundColor: palette.primarySolid,
+          foregroundColor: Colors.white,
+          disabledBackgroundColor: palette.surfaceElevated,
+          disabledForegroundColor: palette.textMuted,
+          minimumSize: const Size(0, 50),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.xl,
+            vertical: AppSpacing.md,
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(AppRadius.button),
+          ),
+          textStyle: const TextStyle(
+            fontFamily: AppFonts.ui,
+            fontFamilyFallback: AppFonts.uiFallback,
+            fontSize: 15,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
       snackBarTheme: SnackBarThemeData(
-        backgroundColor: isDark
-            ? palette.surfaceElevated
-            : palette.capsuleSelected,
+        backgroundColor:
+            isDark ? palette.surfaceElevated : palette.capsuleSelected,
         contentTextStyle: TextStyle(
           color: isDark ? palette.textPrimary : palette.capsuleSelectedText,
         ),

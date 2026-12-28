@@ -112,7 +112,13 @@ class CompileOptions {
   /// Effective sing-box log level for [profileLevel].
   String effectiveLogLevel(String profileLevel) {
     const known = <String>{
-      'trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic',
+      'trace',
+      'debug',
+      'info',
+      'warn',
+      'error',
+      'fatal',
+      'panic',
     };
     final level = known.contains(profileLevel) ? profileLevel : 'info';
     if (!verboseCoreLogs && (level == 'trace' || level == 'debug')) {
@@ -256,6 +262,7 @@ class _Compiler {
       ..._poolOutbounds(),
       ..._chainOutbounds(),
       ..._policyChainOutbounds(),
+      ..._policySelectorOutbounds(),
       ...nodes
           .where((n) => n.protocol != ProxyProtocol.wireguard)
           .map(_nodeOutbound),
@@ -352,16 +359,10 @@ class _Compiler {
   }
 
   List<Map<String, dynamic>> _poolOutbounds() {
-    // A pool's selector strategy comes from the first policy bound to it
-    // (the final pool uses auto). This keeps one outbound per pool even
-    // when several policies share it.
-    final strategyByPool = <String, FlowPolicy>{};
-    for (final policy in profile.policies) {
-      if (policy.poolId != null) {
-        strategyByPool.putIfAbsent(policy.poolId!, () => policy);
-      }
-    }
-
+    // A pool outbound uses the pool's own selector only. Policies
+    // whose selector differs route via a cloned group (see
+    // _policySelectorOutbounds), so one policy never rewrites the
+    // shared pool outbound for the others.
     return profile.pools.map((pool) {
       // Proxy chain: the pool is a selector pinned to the last
       // hop's clone (the exit); earlier hops exist only as the
@@ -382,19 +383,12 @@ class _Compiler {
       final memberTags = members.isEmpty
           ? <String>[kDirectTag]
           : members.map((n) => _nodeTags[n.id]!).toList();
-      final policy = strategyByPool[pool.id];
-      // Pool-level selector wins (final pools may have no policy);
-      // fall back to the first bound policy for older profiles.
-      final bool poolHasSelector =
-          pool.selectorType != SelectorType.auto || pool.selectedNodeId != null;
-      final selector = poolHasSelector
-          ? pool.selectorType
-          : (policy?.selectorType ?? SelectorType.auto);
+      final selector = pool.selectorType;
       final tag = _poolTags[pool.id]!;
 
       switch (selector) {
         case SelectorType.manual:
-          final selected = pool.selectedNodeId ?? policy?.selectedNodeId;
+          final selected = pool.selectedNodeId;
           final defaultTag =
               (selected != null && memberTags.contains(_nodeTags[selected]))
                   ? _nodeTags[selected]!
@@ -525,6 +519,63 @@ class _Compiler {
         policy.id, () => _claimTag('${policy.name}二跳', '${policy.id}二跳'));
   }
 
+  /// Per-policy selector isolation: when a policy's selector mode
+  /// (or manual node) differs from its pool's, it routes via a
+  /// cloned group outbound over the same members, so editing one
+  /// policy's behaviour never rewrites policies sharing the pool.
+  final Map<String, String> _policySelectorTags = <String, String>{};
+
+  String? _policySelectorTag(FlowPolicy policy) {
+    if (policy.action.type != FlowActionType.route ||
+        policy.chainPoolId != null) {
+      return null;
+    }
+    final ExitPool? pool = profile.poolById(policy.poolId);
+    if (pool == null || _poolMembers(pool).isEmpty) return null;
+    final bool sameMode = policy.selectorType == pool.selectorType &&
+        (policy.selectorType != SelectorType.manual ||
+            policy.selectedNodeId == null ||
+            policy.selectedNodeId == pool.selectedNodeId);
+    if (sameMode) return null;
+    return _policySelectorTags.putIfAbsent(
+        policy.id, () => _claimTag('${policy.name}出口', '${policy.id}出口'));
+  }
+
+  List<Map<String, dynamic>> _policySelectorOutbounds() {
+    final List<Map<String, dynamic>> outbounds = <Map<String, dynamic>>[];
+    for (final FlowPolicy policy in profile.policies) {
+      final String? tag = _policySelectorTag(policy);
+      if (tag == null) continue;
+      final ExitPool pool = profile.poolById(policy.poolId)!;
+      final List<String> memberTags =
+          _poolMembers(pool).map((n) => _nodeTags[n.id]!).toList();
+      switch (policy.selectorType) {
+        case SelectorType.manual:
+          final String? selected = policy.selectedNodeId;
+          outbounds.add(<String, dynamic>{
+            'type': 'selector',
+            'tag': tag,
+            'outbounds': memberTags,
+            'default':
+                (selected != null && memberTags.contains(_nodeTags[selected]))
+                    ? _nodeTags[selected]!
+                    : memberTags.first,
+            'interrupt_exist_connections': false,
+          });
+        case SelectorType.auto:
+          outbounds
+              .add(_urltest(tag, memberTags, interval: '3m', tolerance: 50));
+        case SelectorType.failover:
+          outbounds
+              .add(_urltest(tag, memberTags, interval: '1m', tolerance: 0));
+        case SelectorType.loadBalance:
+          outbounds
+              .add(_urltest(tag, memberTags, interval: '3m', tolerance: 50));
+      }
+    }
+    return outbounds;
+  }
+
   List<Map<String, dynamic>> _policyChainOutbounds() {
     final List<Map<String, dynamic>> outbounds = <Map<String, dynamic>>[];
     for (final FlowPolicy policy in profile.policies) {
@@ -545,11 +596,17 @@ class _Compiler {
         outbound['detour'] = chainTag;
         outbounds.add(outbound);
       }
+      // Honour a manual pick on the policy: default to that
+      // member's clone instead of always the first.
+      final int selectedIndex = policy.selectorType == SelectorType.manual
+          ? members.indexWhere((n) => n.id == policy.selectedNodeId)
+          : -1;
       outbounds.add(<String, dynamic>{
         'type': 'selector',
         'tag': tag,
         'outbounds': cloneTags,
-        'default': cloneTags.first,
+        'default':
+            selectedIndex >= 0 ? cloneTags[selectedIndex] : cloneTags.first,
         'interrupt_exist_connections': false,
       });
     }
@@ -890,8 +947,8 @@ class _Compiler {
     // then reaches the direct outbound, whose domain_resolver
     // applies prefer_ipv4. Without FakeIP, refuse AAAA so apps
     // fall back to A.
-    final bool preferV4 = dns.strategy == 'prefer_ipv4' ||
-        dns.strategy == 'ipv4_only';
+    final bool preferV4 =
+        dns.strategy == 'prefer_ipv4' || dns.strategy == 'ipv4_only';
     if (preferV4 && directTags.isNotEmpty) {
       rules.add(<String, dynamic>{
         'rule_set': <String>[
@@ -1224,13 +1281,26 @@ class _Compiler {
     ];
   }
 
+  String _fallbackTagOf(FlowPolicy policy) {
+    if (policy.fallbackDirect) return kDirectTag;
+    final ExitPool? fb = profile.poolById(policy.fallbackPoolId);
+    if (fb != null && _poolMembers(fb).isNotEmpty) return _poolTags[fb.id]!;
+    return _finalTag;
+  }
+
   void _applyAction(Map<String, dynamic> rule, FlowPolicy policy) {
     switch (policy.action.type) {
       case FlowActionType.route:
         final pool = profile.poolById(policy.poolId);
         rule['action'] = 'route';
+        // Per-policy fallback: pool missing/empty routes to this
+        // policy's own fallback (direct or another pool), else the
+        // global final. Never silently the global value dressed as
+        // a per-policy field.
+        final bool poolUsable = pool != null && _poolMembers(pool).isNotEmpty;
         rule['outbound'] = _policyChainTag(policy) ??
-            (pool != null ? _poolTags[pool.id] : _finalTag);
+            _policySelectorTag(policy) ??
+            (poolUsable ? _poolTags[pool.id] : _fallbackTagOf(policy));
         break;
       case FlowActionType.direct:
         rule['action'] = 'route';

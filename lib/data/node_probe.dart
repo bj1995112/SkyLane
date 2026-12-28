@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:io';
 
 import '../core/models.dart';
+import 'app_store.dart';
 
 class ProbeResult {
   const ProbeResult({this.latencyMs, this.error, this.unsupported = false});
@@ -20,6 +21,16 @@ class ProbeResult {
   final bool unsupported;
 
   bool get ok => latencyMs != null;
+
+  /// Unified failure wording （超时 / 未连通 / UDP 不支持）; null
+  /// when [ok]. Unsupported is its own category, not a failure.
+  String? get failureLabel => ok
+      ? null
+      : unsupported
+          ? LatencyLabels.udpUnsupported
+          : (error?.contains('超时') ?? false)
+              ? LatencyLabels.timeout
+              : LatencyLabels.unreachable;
 }
 
 bool isTcpProbeable(ProxyProtocol protocol) => switch (protocol) {
@@ -59,22 +70,30 @@ Future<ProbeResult> probeNode(
   }
 }
 
-/// Probes [nodes] with bounded concurrency, reporting progress as
-/// each result lands. Returns node id -> result.
+/// Probes [nodes] with bounded concurrency (default 8 workers,
+/// 5 s per-node timeout), reporting progress and each result as
+/// it lands. [isCancelled] is checked before starting each node;
+/// probes already in flight finish (bounded by [timeout]) and
+/// their results are still returned. Returns node id -> result
+/// for every node actually probed.
 Future<Map<String, ProbeResult>> probeNodes(
   List<ProxyNode> nodes, {
   int concurrency = 8,
   Duration timeout = const Duration(seconds: 5),
   void Function(int done, int total)? onProgress,
+  void Function(ProxyNode node, ProbeResult result)? onResult,
+  bool Function()? isCancelled,
 }) async {
   final Map<String, ProbeResult> results = <String, ProbeResult>{};
   int index = 0;
   int done = 0;
   Future<void> worker() async {
-    while (index < nodes.length) {
+    while (index < nodes.length && !(isCancelled?.call() ?? false)) {
       final ProxyNode node = nodes[index++];
-      results[node.id] = await probeNode(node, timeout: timeout);
+      final ProbeResult result = await probeNode(node, timeout: timeout);
+      results[node.id] = result;
       done++;
+      onResult?.call(node, result);
       onProgress?.call(done, nodes.length);
     }
   }

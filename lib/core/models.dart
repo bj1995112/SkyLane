@@ -816,6 +816,8 @@ class FlowPolicy {
     this.priority = 0,
     this.chainPoolId,
     this.logHits = true,
+    this.fallbackPoolId,
+    this.fallbackDirect = false,
   });
 
   final String id;
@@ -844,6 +846,12 @@ class FlowPolicy {
   /// Whether hits of this policy are recorded in hit analysis.
   final bool logHits;
 
+  /// Per-policy fallback exit, used when this policy's pool has no
+  /// usable members. Null + [fallbackDirect] false = follow the
+  /// global final. Distinct per policy (not the global value).
+  final String? fallbackPoolId;
+  final bool fallbackDirect;
+
   FlowPolicy copyWith({
     String? name,
     FlowClass? flowClass,
@@ -857,6 +865,9 @@ class FlowPolicy {
     String? chainPoolId,
     bool clearChainPoolId = false,
     bool? logHits,
+    String? fallbackPoolId,
+    bool clearFallback = false,
+    bool? fallbackDirect,
   }) {
     return FlowPolicy(
       id: id,
@@ -871,6 +882,10 @@ class FlowPolicy {
       priority: priority ?? this.priority,
       chainPoolId: clearChainPoolId ? null : (chainPoolId ?? this.chainPoolId),
       logHits: logHits ?? this.logHits,
+      fallbackPoolId:
+          clearFallback ? null : (fallbackPoolId ?? this.fallbackPoolId),
+      fallbackDirect:
+          clearFallback ? false : (fallbackDirect ?? this.fallbackDirect),
     );
   }
 
@@ -886,6 +901,8 @@ class FlowPolicy {
         'enabled': enabled,
         if (chainPoolId != null) 'chainPoolId': chainPoolId,
         if (!logHits) 'logHits': false,
+        if (fallbackPoolId != null) 'fallbackPoolId': fallbackPoolId,
+        if (fallbackDirect) 'fallbackDirect': true,
       };
 
   factory FlowPolicy.fromJson(Map<String, dynamic> json) => FlowPolicy(
@@ -899,6 +916,8 @@ class FlowPolicy {
         enabled: _bool(json['enabled'], true),
         chainPoolId: _strOrNull(json['chainPoolId']),
         logHits: json['logHits'] != false,
+        fallbackPoolId: _strOrNull(json['fallbackPoolId']),
+        fallbackDirect: _bool(json['fallbackDirect']),
         priority:
             json['priority'] is num ? (json['priority'] as num).toInt() : 0,
       );

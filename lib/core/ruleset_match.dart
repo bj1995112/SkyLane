@@ -1,0 +1,378 @@
+/// Local domain matching against cached rule-set contents, for the
+/// match simulator （匹配模拟）.
+///
+/// Cache reality (see ruleset_updater.dart): source-format sets are
+/// stored as sing-box source JSON (`<tag>.json`, YAML/text lists are
+/// converted to that form on store), binary sets as `.srs` files
+/// whose payload is compressed — the domain trie inside is not
+/// decoded here. So:
+///
+///  - source JSON cache → definite hit / miss, evaluated with the
+///    same field semantics the kernel uses for domain matching
+///    (domain / domain_suffix / domain_keyword / domain_regex,
+///    logical `and`/`or` nesting, `invert`);
+///  - `.srs` cache, missing cache, unreadable cache, or a rule that
+///    only carries non-domain fields (ip_cidr, port, process…)
+///    → [RulesetVerdict.unknown], reported honestly by the UI
+///    instead of a guessed conclusion.
+///
+/// Verdicts are three-valued and combine with Kleene logic, so a
+/// class mixing explicit suffixes with a binary rule-set can still
+/// produce a definite hit (suffix matched) or, under AND, a definite
+/// miss (suffix did not match).
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'custom_ruleset.dart' show RulesetInspection, inspectRulesetBytes;
+import 'models.dart';
+
+/// Three-valued match outcome for one domain.
+enum RulesetVerdict {
+  hit,
+  miss,
+  unknown;
+
+  /// OR combination: any hit wins, all-miss is a miss.
+  RulesetVerdict or(RulesetVerdict other) {
+    if (this == RulesetVerdict.hit || other == RulesetVerdict.hit) {
+      return RulesetVerdict.hit;
+    }
+    if (this == RulesetVerdict.miss && other == RulesetVerdict.miss) {
+      return RulesetVerdict.miss;
+    }
+    return RulesetVerdict.unknown;
+  }
+
+  /// AND combination: any miss wins, all-hit is a hit.
+  RulesetVerdict and(RulesetVerdict other) {
+    if (this == RulesetVerdict.miss || other == RulesetVerdict.miss) {
+      return RulesetVerdict.miss;
+    }
+    if (this == RulesetVerdict.hit && other == RulesetVerdict.hit) {
+      return RulesetVerdict.hit;
+    }
+    return RulesetVerdict.unknown;
+  }
+
+  RulesetVerdict get inverted => switch (this) {
+        RulesetVerdict.hit => RulesetVerdict.miss,
+        RulesetVerdict.miss => RulesetVerdict.hit,
+        RulesetVerdict.unknown => RulesetVerdict.unknown,
+      };
+}
+
+/// One verdict plus the human-readable reason shown in the
+/// simulator's Why section.
+class DomainVerdict {
+  const DomainVerdict(this.verdict, this.detail);
+
+  final RulesetVerdict verdict;
+
+  /// e.g. `命中规则集 geosite-openai 的后缀 openai.com`,
+  /// `规则集 geosite-cn 为二进制缓存，本地无法解析`.
+  final String detail;
+}
+
+bool _suffixMatches(String domain, String suffix) {
+  final String s = suffix.toLowerCase().replaceFirst(RegExp(r'^\.'), '');
+  return domain == s || domain.endsWith('.$s');
+}
+
+List<String> _stringValues(Object? value) {
+  if (value is List) {
+    return value.map((Object? v) => v.toString()).toList();
+  }
+  if (value is String && value.isNotEmpty) return <String>[value];
+  return const <String>[];
+}
+
+/// Fields in a source rule that a bare domain cannot decide.
+const List<String> _nonDomainFields = <String>[
+  'ip_cidr',
+  'source_ip_cidr',
+  'port',
+  'port_range',
+  'source_port',
+  'source_port_range',
+  'process_name',
+  'process_path',
+  'package_name',
+  'network',
+  'protocol',
+  'wifi_ssid',
+  'ip_is_private',
+  'source_ip_is_private',
+];
+
+/// Evaluates one source-JSON rule object against [domain]
+/// (already lower-cased). Returns the verdict and, on a hit, which
+/// field/value matched.
+(RulesetVerdict, String?) _evalSourceRule(
+  Map<dynamic, dynamic> rule,
+  String domain,
+) {
+  final Object? nested = rule['rules'];
+  if (nested is List && nested.isNotEmpty) {
+    // Logical rule: mode and/or over child rules.
+    final bool isAnd = rule['mode'] == 'and';
+    RulesetVerdict combined = isAnd ? RulesetVerdict.hit : RulesetVerdict.miss;
+    String? hitDetail;
+    for (final Object? child in nested) {
+      if (child is! Map) continue;
+      final (RulesetVerdict v, String? d) = _evalSourceRule(child, domain);
+      if (v == RulesetVerdict.hit) hitDetail ??= d;
+      combined = isAnd ? combined.and(v) : combined.or(v);
+    }
+    final RulesetVerdict out =
+        rule['invert'] == true ? combined.inverted : combined;
+    return (out, out == RulesetVerdict.hit ? hitDetail : null);
+  }
+
+  bool hasDomainField = false;
+  String? hitDetail;
+  for (final String v in _stringValues(rule['domain'])) {
+    hasDomainField = true;
+    if (domain == v.toLowerCase()) hitDetail ??= '域名 $v';
+  }
+  for (final String v in _stringValues(rule['domain_suffix'])) {
+    hasDomainField = true;
+    if (_suffixMatches(domain, v)) hitDetail ??= '后缀 $v';
+  }
+  for (final String v in _stringValues(rule['domain_keyword'])) {
+    hasDomainField = true;
+    if (domain.contains(v.toLowerCase())) hitDetail ??= '关键词 $v';
+  }
+  for (final String v in _stringValues(rule['domain_regex'])) {
+    hasDomainField = true;
+    try {
+      if (RegExp(v).hasMatch(domain)) hitDetail ??= '正则 $v';
+    } catch (_) {
+      // A regex Dart cannot compile might still be valid for the
+      // kernel (RE2); treat the field as undecidable below.
+      return (RulesetVerdict.unknown, null);
+    }
+  }
+  final bool hasNonDomain = _nonDomainFields.any(
+    (String f) => rule[f] != null && _stringValues(rule[f]).isNotEmpty,
+  );
+  // Within one default rule every present field group must match
+  // (AND across groups, OR inside a group).
+  final RulesetVerdict domainVerdict = !hasDomainField
+      ? RulesetVerdict.unknown
+      : hitDetail != null
+          ? RulesetVerdict.hit
+          : RulesetVerdict.miss;
+  final RulesetVerdict combined =
+      hasNonDomain ? domainVerdict.and(RulesetVerdict.unknown) : domainVerdict;
+  final RulesetVerdict out =
+      rule['invert'] == true ? combined.inverted : combined;
+  return (out, out == RulesetVerdict.hit ? hitDetail : null);
+}
+
+/// Matches [domain] against decoded source-JSON rule-set content
+/// (`{version, rules: [...]}`). Pure; unit-tested directly.
+DomainVerdict matchDomainInSourceRuleset(
+  Map<String, dynamic> decoded,
+  String domain,
+  String tag,
+) {
+  final Object? rules = decoded['rules'];
+  if (rules is! List || rules.isEmpty) {
+    return DomainVerdict(
+      RulesetVerdict.unknown,
+      '规则集 $tag 缓存内容无法识别',
+    );
+  }
+  RulesetVerdict combined = RulesetVerdict.miss;
+  String? hitDetail;
+  for (final Object? rule in rules) {
+    if (rule is! Map) continue;
+    final (RulesetVerdict v, String? d) = _evalSourceRule(rule, domain);
+    if (v == RulesetVerdict.hit) hitDetail ??= d;
+    combined = combined.or(v);
+    if (combined == RulesetVerdict.hit) break;
+  }
+  return switch (combined) {
+    RulesetVerdict.hit =>
+      DomainVerdict(combined, '命中规则集 $tag（${hitDetail ?? '域名规则'}）'),
+    RulesetVerdict.miss => DomainVerdict(combined, '未命中规则集 $tag 的域名规则'),
+    RulesetVerdict.unknown => DomainVerdict(
+        combined,
+        '规则集 $tag 含非域名条件，单凭域名无法判定',
+      ),
+  };
+}
+
+/// Matches [domain] against the cached file for [ref].
+///
+/// Binary `.srs` caches and missing/unreadable caches yield
+/// [RulesetVerdict.unknown] with the reason — never a guess.
+Future<DomainVerdict> matchDomainInCachedRuleset(
+  RuleSetRef ref,
+  String domain,
+) async {
+  final String tag = ref.logicalTag;
+  final String? path = ref.path;
+  if (path == null || path.isEmpty) {
+    return DomainVerdict(
+      RulesetVerdict.unknown,
+      '规则集 $tag 尚未下载缓存，无法本地判定',
+    );
+  }
+  final List<int> bytes;
+  try {
+    bytes = await File(path).readAsBytes();
+  } catch (_) {
+    return DomainVerdict(
+      RulesetVerdict.unknown,
+      '规则集 $tag 缓存文件不可读，无法本地判定',
+    );
+  }
+  if (bytes.isEmpty) {
+    return DomainVerdict(
+      RulesetVerdict.unknown,
+      '规则集 $tag 缓存为空，无法本地判定',
+    );
+  }
+  // inspectRulesetBytes sniffs the real format and converts
+  // YAML/text caches to source JSON; .srs stays binary.
+  final RulesetInspection inspection;
+  try {
+    inspection = inspectRulesetBytes(bytes, urlHint: ref.url);
+  } on FormatException {
+    return DomainVerdict(
+      RulesetVerdict.unknown,
+      '规则集 $tag 缓存内容无法识别，无法本地判定',
+    );
+  }
+  if (inspection.format == 'binary') {
+    return DomainVerdict(
+      RulesetVerdict.unknown,
+      '规则集 $tag 为二进制（.srs）缓存，本地无法解析内容',
+    );
+  }
+  try {
+    final Object? decoded = jsonDecode(utf8.decode(inspection.storedBytes));
+    if (decoded is! Map) {
+      return DomainVerdict(
+        RulesetVerdict.unknown,
+        '规则集 $tag 缓存内容无法识别',
+      );
+    }
+    return matchDomainInSourceRuleset(
+      decoded.cast<String, dynamic>(),
+      domain,
+      tag,
+    );
+  } catch (_) {
+    return DomainVerdict(
+      RulesetVerdict.unknown,
+      '规则集 $tag 缓存解析失败，无法本地判定',
+    );
+  }
+}
+
+/// Evaluates a whole [FlowClass] against [domain], combining its
+/// explicit domain conditions, its rule-sets (via
+/// [matchDomainInCachedRuleset] over the enabled variants declared
+/// in [profile]) and any non-domain conditions under the class
+/// logic/invert, with three-valued semantics.
+Future<DomainVerdict> evaluateFlowClassDomain(
+  FlowClass flowClass,
+  RoutingProfile profile,
+  String domain,
+) async {
+  if (flowClass.isCatchAll) {
+    return const DomainVerdict(RulesetVerdict.hit, '兜底分类，匹配全部流量');
+  }
+  final bool isAnd = flowClass.logic == FlowLogic.and;
+  RulesetVerdict combined = isAnd ? RulesetVerdict.hit : RulesetVerdict.miss;
+  final List<String> details = <String>[];
+  void absorb(RulesetVerdict v, String? detail) {
+    combined = isAnd ? combined.and(v) : combined.or(v);
+    if (detail != null && detail.isNotEmpty) details.add(detail);
+  }
+
+  // Explicit domain conditions (OR inside the group).
+  final bool hasExplicit = flowClass.domains.isNotEmpty ||
+      flowClass.domainSuffixes.isNotEmpty ||
+      flowClass.domainKeywords.isNotEmpty ||
+      flowClass.domainRegexes.isNotEmpty;
+  if (hasExplicit) {
+    String? hit;
+    for (final String v in flowClass.domains) {
+      if (domain == v.toLowerCase()) hit ??= '命中显式域名 $v';
+    }
+    for (final String v in flowClass.domainSuffixes) {
+      if (_suffixMatches(domain, v)) hit ??= '命中显式后缀 $v';
+    }
+    for (final String v in flowClass.domainKeywords) {
+      if (domain.contains(v.toLowerCase())) hit ??= '命中显式关键词 $v';
+    }
+    var regexUnknown = false;
+    for (final String v in flowClass.domainRegexes) {
+      try {
+        if (RegExp(v).hasMatch(domain)) hit ??= '命中显式正则 $v';
+      } catch (_) {
+        regexUnknown = true;
+      }
+    }
+    absorb(
+      hit != null
+          ? RulesetVerdict.hit
+          : regexUnknown
+              ? RulesetVerdict.unknown
+              : RulesetVerdict.miss,
+      hit,
+    );
+  }
+
+  // Rule-sets: a logical tag matches when any enabled source
+  // variant matches (compiler expansion); no enabled variant means
+  // the reference is dropped from the compiled config entirely.
+  for (final String tag in flowClass.ruleSetTags) {
+    final List<RuleSetRef> variants = profile.ruleSets
+        .where((RuleSetRef r) => r.enabled && r.logicalTag == tag)
+        .toList();
+    if (variants.isEmpty) {
+      absorb(RulesetVerdict.miss, '规则集 $tag 未启用，不参与匹配');
+      continue;
+    }
+    RulesetVerdict tagVerdict = RulesetVerdict.miss;
+    String? tagDetail;
+    for (final RuleSetRef variant in variants) {
+      final DomainVerdict v = await matchDomainInCachedRuleset(variant, domain);
+      if (v.verdict == RulesetVerdict.hit) tagDetail = v.detail;
+      tagVerdict = tagVerdict.or(v.verdict);
+      if (tagVerdict == RulesetVerdict.hit) break;
+      tagDetail ??= v.detail;
+    }
+    absorb(tagVerdict, tagDetail);
+  }
+
+  // Non-domain conditions cannot be decided from a domain alone.
+  final bool hasNonDomain = flowClass.ipCidrs.isNotEmpty ||
+      flowClass.ports.isNotEmpty ||
+      flowClass.portRanges.isNotEmpty ||
+      flowClass.processNames.isNotEmpty ||
+      flowClass.processPaths.isNotEmpty ||
+      flowClass.packageNames.isNotEmpty ||
+      flowClass.protocols.isNotEmpty ||
+      flowClass.networks.isNotEmpty ||
+      flowClass.wifiSsids.isNotEmpty ||
+      flowClass.sourceIpCidrs.isNotEmpty ||
+      flowClass.sourcePorts.isNotEmpty ||
+      flowClass.ipIsPrivate != null;
+  if (hasNonDomain) {
+    absorb(RulesetVerdict.unknown, '含端口/IP/应用等非域名条件，单凭域名无法判定');
+  }
+
+  final RulesetVerdict out = flowClass.invert ? combined.inverted : combined;
+  final String detail = details.join('；');
+  return DomainVerdict(
+    out,
+    flowClass.invert && detail.isNotEmpty ? '$detail（分类取反）' : detail,
+  );
+}

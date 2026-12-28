@@ -334,14 +334,209 @@ InputDecoration skyInputDecoration(
   );
 }
 
-/// Transient feedback helper: short confirmation snackbar.
+/// Transient feedback helper: short confirmation toast.
+///
+/// Sits [AppSpacing.floatingNavClearance] (82) above the safe-area
+/// bottom edge so it clears the floating bottom navigation
+/// (70 tall + 10 gap) instead of sliding underneath it. The shell
+/// Scaffold uses `extendBody`, so it does not lift snack bars above
+/// the bar or the safe area for us — the margin has to carry both.
+/// While the keyboard is up the bar is covered anyway and the
+/// Scaffold already lifts the toast above the keyboard, so only a
+/// small gap is kept then.
+///
+/// A new toast replaces any visible/queued one immediately
+/// (no queue build-up, no duplicate stacking); re-showing the same
+/// message simply restarts its 2400ms timer.
 void showSkySnackBar(BuildContext context, String message) {
-  ScaffoldMessenger.of(context).showSnackBar(
+  final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+  final bool keyboardUp = MediaQuery.viewInsetsOf(context).bottom > 0;
+  final double bottomMargin = keyboardUp
+      ? AppSpacing.lg
+      : AppSpacing.floatingNavClearance +
+          MediaQuery.viewPaddingOf(context).bottom;
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
     SnackBar(
       content: Text(message),
       duration: const Duration(milliseconds: 2400),
+      behavior: SnackBarBehavior.floating,
+      margin: EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        0,
+        AppSpacing.lg,
+        bottomMargin,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+      ),
     ),
   );
+}
+
+/// Shared primary action button: violet -> indigo -> cyan gradient
+/// (135deg, [SkyPalette.primaryGradient]), white label, 13px corner.
+/// Pass `onPressed: null` for the muted disabled state; [expand]
+/// stretches it to the available width (drawer/footer actions).
+class SkyPrimaryButton extends StatelessWidget {
+  const SkyPrimaryButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.icon,
+    this.expand = false,
+    this.height = 50,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+  final bool expand;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    final SkyPalette palette = context.palette;
+    final bool enabled = onPressed != null;
+    final BorderRadius radius = BorderRadius.circular(AppRadius.button);
+    final Color foreground = enabled ? Colors.white : palette.textMuted;
+    return SizedBox(
+      width: expand ? double.infinity : null,
+      height: height,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: enabled ? palette.primaryGradient : null,
+          color: enabled ? null : palette.surfaceElevated,
+          borderRadius: radius,
+          boxShadow: enabled
+              ? <BoxShadow>[
+                  BoxShadow(
+                    color: palette.primarySolid.withValues(alpha: 0.28),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                    spreadRadius: -6,
+                  ),
+                ]
+              : null,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: radius,
+          child: InkWell(
+            onTap: onPressed,
+            borderRadius: radius,
+            splashColor: Colors.white.withValues(alpha: 0.18),
+            highlightColor: Colors.white.withValues(alpha: 0.08),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.xl,
+              ),
+              child: Row(
+                mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: <Widget>[
+                  if (icon != null) ...<Widget>[
+                    Icon(icon, size: 18, color: foreground),
+                    const SizedBox(width: AppSpacing.sm),
+                  ],
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontFamily: AppFonts.ui,
+                        fontFamilyFallback: AppFonts.uiFallback,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: foreground,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Shared empty state: centred icon disc, title, explanation and an
+/// optional primary action button ([actionLabel] + [onAction]) that
+/// guides the user to the fix (import, connect, create...).
+class SkyEmptyState extends StatelessWidget {
+  const SkyEmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.actionLabel,
+    this.onAction,
+    this.actionIcon,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final IconData? actionIcon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 72,
+            height: 72,
+            decoration: BoxDecoration(
+              color: context.palette.surface,
+              shape: BoxShape.circle,
+              border: Border.all(color: context.palette.border),
+            ),
+            child: Icon(
+              icon,
+              size: 32,
+              color: context.palette.textSecondary,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.lg),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: AppText.of(context).sectionTitle().copyWith(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
+            child: Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              style: AppText.of(context)
+                  .bodySmall()
+                  .copyWith(fontSize: 13, height: 1.5),
+            ),
+          ),
+          if (actionLabel != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.lg),
+            SkyPrimaryButton(
+              label: actionLabel!,
+              icon: actionIcon,
+              onPressed: onAction,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 /// Formats a duration in seconds as `12:34` or `1:02:03`.

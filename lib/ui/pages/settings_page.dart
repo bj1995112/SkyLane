@@ -390,7 +390,7 @@ Future<void> showSkyDrawer(
       ),
     ),
     builder: (BuildContext sheetContext) {
-      final double maxHeight = MediaQuery.of(sheetContext).size.height * 0.92;
+      final double maxHeight = MediaQuery.of(sheetContext).size.height * 0.72;
       return ConstrainedBox(
         constraints: BoxConstraints(maxHeight: maxHeight),
         child: Padding(
@@ -457,40 +457,6 @@ Future<void> showSkyDrawer(
       );
     },
   );
-}
-
-/// Black pill primary button used inside drawers.
-class SkyPrimaryButton extends StatelessWidget {
-  const SkyPrimaryButton({
-    super.key,
-    required this.label,
-    required this.onPressed,
-    this.icon,
-  });
-
-  final String label;
-  final VoidCallback? onPressed;
-  final IconData? icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return FilledButton.icon(
-      onPressed: onPressed,
-      icon: Icon(icon ?? Icons.check, size: 18),
-      label: Text(label),
-      style: FilledButton.styleFrom(
-        backgroundColor: context.palette.capsuleSelected,
-        foregroundColor: context.palette.capsuleSelectedText,
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.xl,
-          vertical: AppSpacing.md,
-        ),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-        ),
-      ),
-    );
-  }
 }
 
 /// Opens the settings drawer (the tools tab entry point).

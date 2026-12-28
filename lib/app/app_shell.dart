@@ -31,7 +31,10 @@ import 'app_theme.dart';
 /// connection status lives on the home tab) with a floating
 /// frosted-glass bottom navigation (70px tall, 26px radius,
 /// 12px side margins).
-/// Pages keep their state across tab switches via [IndexedStack].
+/// Pages are lazy-mounted on first visit and then kept alive in an
+/// [IndexedStack], so unvisited tabs cost nothing at startup while
+/// visited tabs keep their state across switches. Switching plays a
+/// 350ms fade-in + rise entrance (skipped under reduced motion).
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
@@ -74,7 +77,29 @@ class _AppShellState extends State<AppShell> {
   AppController get _controller => widget.appController;
   EngineController get _engine => widget.engine;
   int _selectedIndex = 0;
+
+  /// Tabs mounted so far. Only these get a real page in the stack;
+  /// the rest are placeholders until first selected (lazy mount).
+  final Set<int> _visited = <int>{0};
+
+  /// Keeps page state alive when the layout flips between the wide
+  /// rail and the narrow floating bar (the stack is reparented).
+  final GlobalKey _bodyKey = GlobalKey();
+
+  /// False until the first tab switch, so the home page does not
+  /// play the entrance animation on cold start.
+  bool _switchedOnce = false;
+
   bool get _connected => _engine.connected;
+
+  void _selectTab(int index) {
+    if (index == _selectedIndex && _visited.contains(index)) return;
+    setState(() {
+      _selectedIndex = index;
+      _visited.add(index);
+      _switchedOnce = true;
+    });
+  }
 
   @override
   void initState() {
@@ -182,33 +207,55 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  /// Builds one tab page. Only called for visited tabs, so an
+  /// unvisited tab's page (and its initState work) never runs.
+  Widget _pageAt(int index) {
+    switch (index) {
+      case 0:
+        return DashboardPage(
+          engine: _engine,
+          controller: _controller,
+          exits: _exits,
+          selectedExit: _selectedExit,
+          onToggleConnection: _toggleConnection,
+          onExitSelected: _selectExit,
+        );
+      case 1:
+        return SubscriptionsPage(
+          controller: _controller,
+          engine: _engine,
+          askImportScope: _askImportScope,
+          onAskImportScopeChanged: _setAskImportScope,
+        );
+      case 2:
+        return StrategyPage(engine: _engine);
+      case 3:
+        return InsightsPage(engine: _engine);
+      default:
+        // Tools/settings redraw: the page now takes the controller
+        // directly (settings + automation persistence) instead of
+        // individual callbacks; network grouping entry was removed.
+        return ToolsPage(
+          themeMode: widget.themeMode,
+          onThemeModeChanged: widget.onThemeModeChanged,
+          engine: _engine,
+          controller: _controller,
+        );
+    }
+  }
+
   List<Widget> _pages() {
     return <Widget>[
-      DashboardPage(
-        engine: _engine,
-        controller: _controller,
-        exits: _exits,
-        selectedExit: _selectedExit,
-        onToggleConnection: _toggleConnection,
-        onExitSelected: _selectExit,
-      ),
-      SubscriptionsPage(
-        controller: _controller,
-        engine: _engine,
-        askImportScope: _askImportScope,
-        onAskImportScopeChanged: _setAskImportScope,
-      ),
-      StrategyPage(engine: _engine),
-      InsightsPage(engine: _engine),
-      // Tools/settings redraw: the page now takes the controller
-      // directly (settings + automation persistence) instead of
-      // individual callbacks; network grouping entry was removed.
-      ToolsPage(
-        themeMode: widget.themeMode,
-        onThemeModeChanged: widget.onThemeModeChanged,
-        engine: _engine,
-        controller: _controller,
-      ),
+      for (int i = 0; i < _modules.length; i++)
+        if (_visited.contains(i))
+          _PageEntrance(
+            key: ValueKey<int>(i),
+            active: i == _selectedIndex,
+            entranceOnMount: _switchedOnce,
+            child: _pageAt(i),
+          )
+        else
+          SizedBox.shrink(key: ValueKey<int>(i)),
     ];
   }
 
@@ -218,6 +265,7 @@ class _AppShellState extends State<AppShell> {
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool wide = constraints.maxWidth >= AppShell.wideBreakpoint;
         final Widget body = IndexedStack(
+          key: _bodyKey,
           index: _selectedIndex,
           children: _pages(),
         );
@@ -309,7 +357,7 @@ class _AppShellState extends State<AppShell> {
                       label: _modules[i].label,
                       icon: _modules[i].icon,
                       selected: i == _selectedIndex,
-                      onTap: () => setState(() => _selectedIndex = i),
+                      onTap: () => _selectTab(i),
                     ),
                 ],
               ),
@@ -440,7 +488,7 @@ class _AppShellState extends State<AppShell> {
     final Color color = selected ? primary : context.palette.textMuted;
     return Expanded(
       child: InkWell(
-        onTap: () => setState(() => _selectedIndex = index),
+        onTap: () => _selectTab(index),
         borderRadius: BorderRadius.circular(AppRadius.nav),
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -489,6 +537,90 @@ class _AppShellState extends State<AppShell> {
         border: Border.all(color: AppColors.accent.withValues(alpha: 0.5)),
       ),
       child: CustomPaint(painter: _BrandMarkPainter()),
+    );
+  }
+}
+
+/// Tab-switch entrance: 350ms fade-in with a slight rise, replayed
+/// each time the page becomes the active tab. The page itself stays
+/// mounted in the stack, so its state is untouched. Under reduced
+/// motion (`MediaQuery.disableAnimations`) the page appears settled
+/// with no animation.
+class _PageEntrance extends StatefulWidget {
+  const _PageEntrance({
+    super.key,
+    required this.active,
+    required this.entranceOnMount,
+    required this.child,
+  });
+
+  final bool active;
+
+  /// Play the entrance when first mounted (first visit via a tab
+  /// switch). False for the cold-start home page.
+  final bool entranceOnMount;
+
+  final Widget child;
+
+  @override
+  State<_PageEntrance> createState() => _PageEntranceState();
+}
+
+class _PageEntranceState extends State<_PageEntrance>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: AppMotion.pageSwitch,
+    value: widget.active && widget.entranceOnMount ? 0 : 1,
+  );
+
+  late final Animation<double> _fade = CurvedAnimation(
+    parent: _controller,
+    curve: AppMotion.pageSwitchCurve,
+  );
+
+  late final Animation<Offset> _rise = Tween<Offset>(
+    begin: const Offset(0, AppMotion.pageSwitchRise),
+    end: Offset.zero,
+  ).animate(_fade);
+
+  bool _reduceMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion) {
+      _controller.value = 1;
+    } else if (widget.active && _controller.value == 0) {
+      // First visit (mounted by the switch that selected this tab).
+      _controller.forward();
+    }
+  }
+
+  @override
+  void didUpdateWidget(_PageEntrance oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active) {
+      if (_reduceMotion) {
+        _controller.value = 1;
+      } else {
+        _controller.forward(from: 0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _fade,
+      child: SlideTransition(position: _rise, child: widget.child),
     );
   }
 }

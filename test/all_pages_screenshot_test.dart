@@ -44,7 +44,7 @@ AppController _seededApp() {
     name: '示例机场',
     url: 'https://example.com/sub?token=demo',
     nodes: nodes,
-    lastUpdatedAt: DateTime(2026, 12, 28, 9, 30),
+    lastUpdatedAt: DateTime(2026, 11, 1, 9, 30),
   ));
   app.state.metaBySubscriptionId['sub1'] = SubscriptionMeta(
     usedBytes: 42 * 1024 * 1024 * 1024,
@@ -61,13 +61,13 @@ AppController _seededApp() {
     profile: RoutingProfile.fromJson(templateProfile.toJson()
       ..['id'] = 'sub-template-sub1'
       ..['name'] = '示例机场'),
-    updatedAt: DateTime(2026, 12, 28, 9, 30),
+    updatedAt: DateTime(2026, 11, 1, 9, 30),
   ));
   app.state.nodeLatencies.addAll(<String, NodeLatency>{
-    'hk1': NodeLatency(latencyMs: 38, checkedAt: DateTime(2026, 12, 28)),
-    'jp1': NodeLatency(latencyMs: 72, checkedAt: DateTime(2026, 12, 28)),
-    'sg1': NodeLatency(latencyMs: 96, checkedAt: DateTime(2026, 12, 28)),
-    'us1': NodeLatency(latencyMs: 168, checkedAt: DateTime(2026, 12, 28)),
+    'hk1': NodeLatency(latencyMs: 38, checkedAt: DateTime(2026, 11, 1)),
+    'jp1': NodeLatency(latencyMs: 72, checkedAt: DateTime(2026, 11, 1)),
+    'sg1': NodeLatency(latencyMs: 96, checkedAt: DateTime(2026, 11, 1)),
+    'us1': NodeLatency(latencyMs: 168, checkedAt: DateTime(2026, 11, 1)),
   });
   return app;
 }
@@ -144,8 +144,7 @@ void main() {
     await _loadFonts();
     _appController = _seededApp();
     _engine = EngineController(app: _appController);
-    const MethodChannel methods =
-        MethodChannel('com.bj1995112.skylane/kernel');
+    const MethodChannel methods = MethodChannel('com.bj1995112.skylane/kernel');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(methods, (MethodCall call) async => null);
     const MethodChannel events =

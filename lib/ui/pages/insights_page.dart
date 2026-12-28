@@ -13,14 +13,19 @@ import '../widgets/status_dot.dart';
 
 /// 洞察 — 流量总览、决策分布、热门目的地、按策略流量与最近连接。
 ///
-/// Honesty rules: lifetime/session totals and the recent-rate bars
-/// come from real kernel traffic events; the decision donut counts
-/// enabled policies by action (labelled as such, not traffic share).
-/// Per-destination, per-policy traffic and per-connection rows need
-/// kernel connection stats the channel does not report yet, so those
-/// sections show an explicit empty state instead of invented rows.
-/// 7天/30天 chart the persisted per-day buckets (real accumulated
-/// deltas, zero-filled); days before the store existed read as 0.
+/// Honesty rules / 口径:
+/// * 流量总览随上方时间范围走：今日 = 今日按日桶，7/30 天 =
+///   持久化按日桶之和（真实累计增量，零填充；按日统计上线之前
+///   的日子读作 0，不倒推）。累计总量只作次级标注。
+/// * 决策分布、按策略流量来自内核连接事件的出口命中聚合
+///   （[EngineController.outboundHits]），热门目的地与最近连接
+///   来自当前活动连接（[EngineController.activeConnectionList]）。
+///   两者都是「本次连接会话」口径：内核停止即清空、没有历史
+///   持久化，因此不随时间范围变化，卡片上明确标注；无数据时
+///   显示空状态，绝不用策略条数冒充流量占比。
+/// * 出口命中只能定位到出口（池名 / `<策略>二跳` / direct），
+///   多条策略共用同一出口时合并成一行并明示无法拆分，不把
+///   共用流量硬摊到单条策略头上。
 class InsightsPage extends StatefulWidget {
   const InsightsPage({super.key, required this.engine});
 
@@ -42,17 +47,38 @@ class _InsightsPageState extends State<InsightsPage> {
     _Range.month: '30 天',
   };
 
+  /// Calendar-aligned range start so the headline total, the daily
+  /// chart and the log filter all cover the same days: 今日 = today,
+  /// 7 天 = today + previous 6 days, 30 天 = today + previous 29.
   DateTime get _rangeStart {
     final DateTime now = DateTime.now();
+    final DateTime today = DateTime(now.year, now.month, now.day);
     return switch (_range) {
-      _Range.today => DateTime(now.year, now.month, now.day),
-      _Range.week => now.subtract(const Duration(days: 7)),
-      _Range.month => now.subtract(const Duration(days: 30)),
+      _Range.today => today,
+      _Range.week => today.subtract(const Duration(days: 6)),
+      _Range.month => today.subtract(const Duration(days: 29)),
     };
   }
 
+  /// (downlink, uplink) bytes inside the selected range, from the
+  /// persisted per-day buckets.
+  (int, int) _rangeTotals(InsightsSnapshot snap) {
+    if (_range == _Range.today) {
+      return (snap.todayDownlinkBytes, snap.todayUplinkBytes);
+    }
+    final List<DailyTraffic> series =
+        engine.dailyTrafficLastDays(_range == _Range.week ? 7 : 30);
+    int down = 0;
+    int up = 0;
+    for (final DailyTraffic d in series) {
+      down += d.downlinkBytes;
+      up += d.uplinkBytes;
+    }
+    return (down, up);
+  }
+
   List<EngineLogEntry> get _rangeLogs => engine.logs
-      .where((EngineLogEntry e) => !e.at.isBefore(_rangeStart))
+      .where((EngineLogEntry e) => !e.latestAt.isBefore(_rangeStart))
       .toList();
 
   @override
@@ -147,15 +173,24 @@ class _InsightsPageState extends State<InsightsPage> {
   // Traffic overview: real totals + recent-rate bars
   // ------------------------------------------------------------------
   Widget _overviewCard(BuildContext context, InsightsSnapshot snap) {
-    final int total = snap.totalDownlinkBytes + snap.totalUplinkBytes;
+    final (int rangeDown, int rangeUp) = _rangeTotals(snap);
+    final int rangeTotal = rangeDown + rangeUp;
+    final int lifetimeTotal = snap.totalDownlinkBytes + snap.totalUplinkBytes;
     final int sessionTotal =
         snap.sessionDownlinkBytes + snap.sessionUplinkBytes;
     final List<EngineLogEntry> rangeLogs = _rangeLogs;
-    final int rangeErrors =
-        rangeLogs.where((EngineLogEntry e) => e.level == 'error').length;
+    final int rangeErrors = rangeLogs
+        .where((EngineLogEntry e) =>
+            e.level == 'error' && !e.isRoutineConnectionError)
+        .length;
+    final String rangeName = switch (_range) {
+      _Range.today => '今日流量',
+      _Range.week => '近 7 天流量',
+      _Range.month => '近 30 天流量',
+    };
     return SectionCard(
       title: '流量总览',
-      subtitle: snap.hasData ? '累计总量为本机持久化的真实计数' : '连接并产生流量后，这里会显示真实累计',
+      subtitle: snap.hasData ? '总量随上方时间范围 · 按日桶真实累计' : '连接并产生流量后，这里会显示真实累计',
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -164,23 +199,27 @@ class _InsightsPageState extends State<InsightsPage> {
             textBaseline: TextBaseline.alphabetic,
             children: <Widget>[
               Text(
-                _bytes(total),
+                _bytes(rangeTotal),
                 style: AppText.of(context).numeric(size: 30),
               ),
               const SizedBox(width: AppSpacing.sm),
-              Text('累计总流量', style: AppText.of(context).caption()),
+              Text(rangeName, style: AppText.of(context).caption()),
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
-          _splitBar(context, snap),
+          _splitBar(context, rangeDown, rangeUp),
           const SizedBox(height: AppSpacing.sm),
           Row(
             children: <Widget>[
-              _legendDot(context, AppColors.accent,
-                  '下载 ${_bytes(snap.totalDownlinkBytes)}'),
+              _legendDot(context, AppColors.accent, '下载 ${_bytes(rangeDown)}'),
               const SizedBox(width: AppSpacing.lg),
-              _legendDot(context, AppColors.accentMint,
-                  '上传 ${_bytes(snap.totalUplinkBytes)}'),
+              _legendDot(
+                  context, AppColors.accentMint, '上传 ${_bytes(rangeUp)}'),
+              const Spacer(),
+              Text(
+                '累计 ${_bytes(lifetimeTotal)}',
+                style: AppText.of(context).caption(),
+              ),
             ],
           ),
           const SizedBox(height: AppSpacing.md),
@@ -221,9 +260,9 @@ class _InsightsPageState extends State<InsightsPage> {
     );
   }
 
-  Widget _splitBar(BuildContext context, InsightsSnapshot snap) {
-    final int total = snap.totalDownlinkBytes + snap.totalUplinkBytes;
-    final double downRatio = total == 0 ? 0.5 : snap.totalDownlinkBytes / total;
+  Widget _splitBar(BuildContext context, int downlinkBytes, int uplinkBytes) {
+    final int total = downlinkBytes + uplinkBytes;
+    final double downRatio = total == 0 ? 0.5 : downlinkBytes / total;
     return ClipRRect(
       borderRadius: BorderRadius.circular(AppRadius.pill),
       child: Row(
@@ -458,45 +497,41 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   // ------------------------------------------------------------------
-  // Decision distribution (enabled-policy counts by action)
+  // Decision distribution: this session's outbound hits, weighted by
+  // real bytes (falling back to connection count while bytes are 0).
+  // Never policy counts.
   // ------------------------------------------------------------------
   Widget _decisionCard(BuildContext context) {
-    final List<FlowPolicy> enabled =
-        engine.profile.policies.where((FlowPolicy p) => p.enabled).toList();
-    int countOf(Set<FlowActionType> types) =>
-        enabled.where((FlowPolicy p) => types.contains(p.action.type)).length;
-    final List<(String, int, Color)> slices = <(String, int, Color)>[
-      (
-        '走代理',
-        countOf(<FlowActionType>{FlowActionType.route}),
-        AppColors.accentBlue
-      ),
-      (
-        '直连',
-        countOf(<FlowActionType>{FlowActionType.direct}),
-        AppColors.accentMint
-      ),
-      (
-        '拦截',
-        countOf(<FlowActionType>{
-          FlowActionType.reject,
-          FlowActionType.block,
-        }),
-        AppColors.danger
-      ),
-      ('DNS', countOf(<FlowActionType>{FlowActionType.dns}), AppColors.warning),
-    ].where(((String, int, Color) s) => s.$2 > 0).toList();
-    final int total =
-        slices.fold(0, (int sum, (String, int, Color) s) => sum + s.$2);
+    final List<DecisionSliceData> slices =
+        decisionSlicesFromHits(engine.outboundHits);
+    final int totalBytes =
+        slices.fold(0, (int sum, DecisionSliceData s) => sum + s.bytes);
+    final int totalConnections =
+        slices.fold(0, (int sum, DecisionSliceData s) => sum + s.connections);
+    final bool byBytes = totalBytes > 0;
+    int weightOf(DecisionSliceData s) => byBytes ? s.bytes : s.connections;
+    final int totalWeight = byBytes ? totalBytes : totalConnections;
+    Color colorOf(DecisionKind kind) => switch (kind) {
+          DecisionKind.proxy => AppColors.accentBlue,
+          DecisionKind.direct => AppColors.accentMint,
+          DecisionKind.block => AppColors.danger,
+          DecisionKind.dns => AppColors.warning,
+          DecisionKind.unknown => AppColors.neutral,
+        };
 
     return SectionCard(
       title: '决策分布',
-      subtitle: '按启用策略的动作条数统计（非流量占比）',
-      child: total == 0
-          ? Text(
-              '当前方案没有启用的策略。到「策略」页启用或添加策略后，'
-              '这里会显示动作分布。',
-              style: AppText.of(context).bodySmall(),
+      subtitle: totalWeight == 0
+          ? '本次连接会话 · 按出口命中统计'
+          : '本次连接会话 · 按${byBytes ? '流量' : '连接数'}加权（不随时间范围）',
+      child: totalWeight == 0
+          ? _emptyRow(
+              context,
+              icon: Icons.pie_chart_outline,
+              title: '暂无命中数据',
+              detail: engine.connected
+                  ? '内核运行中，等待连接事件上报；产生流量后这里会按真实命中画占比。'
+                  : '连接并产生流量后，这里会按出口命中画占比；不会用策略条数冒充。',
             )
           : Row(
               children: <Widget>[
@@ -508,15 +543,37 @@ class _InsightsPageState extends State<InsightsPage> {
                     children: <Widget>[
                       CustomPaint(
                         size: const Size(128, 128),
-                        painter: _DonutPainter(slices: slices),
+                        painter: _DonutPainter(
+                          slices: <(String, int, Color)>[
+                            for (final DecisionSliceData s in slices)
+                              if (weightOf(s) > 0)
+                                (s.label, weightOf(s), colorOf(s.kind)),
+                          ],
+                        ),
                       ),
-                      Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Text('$total',
-                              style: AppText.of(context).numeric(size: 24)),
-                          Text('条策略', style: AppText.of(context).caption()),
-                        ],
+                      SizedBox(
+                        width: 84,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                byBytes
+                                    ? _bytes(totalBytes)
+                                    : '$totalConnections',
+                                style: AppText.of(context).numeric(size: 20),
+                                maxLines: 1,
+                              ),
+                            ),
+                            Text(
+                              byBytes ? '会话命中流量' : '条连接',
+                              style: AppText.of(context).caption(),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
                       ),
                     ],
                   ),
@@ -525,8 +582,7 @@ class _InsightsPageState extends State<InsightsPage> {
                 Expanded(
                   child: Column(
                     children: <Widget>[
-                      for (final (String label, int count, Color color)
-                          in slices)
+                      for (final DecisionSliceData s in slices)
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 5),
                           child: Row(
@@ -535,19 +591,32 @@ class _InsightsPageState extends State<InsightsPage> {
                                 width: 10,
                                 height: 10,
                                 decoration: BoxDecoration(
-                                  color: color,
+                                  color: colorOf(s.kind),
                                   borderRadius: BorderRadius.circular(3),
                                 ),
                               ),
                               const SizedBox(width: AppSpacing.sm),
                               Expanded(
-                                child: Text(label,
-                                    style: AppText.of(context).bodySmall(
-                                        context.palette.textPrimary)),
+                                flex: 2,
+                                child: Text(
+                                  s.label,
+                                  style: AppText.of(context)
+                                      .bodySmall(context.palette.textPrimary),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
-                              Text(
-                                '$count 条 · ${(count / total * 100).toStringAsFixed(0)}%',
-                                style: AppText.of(context).mono(size: 12),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                flex: 3,
+                                child: Text(
+                                  '${_bytes(s.bytes)} · ${s.connections} 连接 · '
+                                  '${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}%',
+                                  style: AppText.of(context).mono(size: 11),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.right,
+                                ),
                               ),
                             ],
                           ),
@@ -561,30 +630,226 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   // ------------------------------------------------------------------
-  // Sections that need kernel connection stats (honest empty states)
+  // Hot destinations: live connections aggregated by host.
   // ------------------------------------------------------------------
   Widget _destinationsCard(BuildContext context) {
+    final List<DestinationTraffic> destinations =
+        aggregateDestinations(engine.activeConnectionList);
+    final List<DestinationTraffic> shown = destinations.take(8).toList();
     return SectionCard(
       title: '热门目的地',
-      subtitle: '按流量排序的域名与地区',
-      child: _emptyRow(
-        context,
-        icon: Icons.public_outlined,
-        title: '暂无目的地数据',
-        detail: '连接并产生流量后，这里会按真实流量排序。',
+      subtitle: destinations.isEmpty
+          ? '当前活动连接按域名聚合'
+          : '当前活动连接按域名聚合 · 共 ${destinations.length} 个目的地'
+              '（不随时间范围）',
+      child: destinations.isEmpty
+          ? _emptyRow(
+              context,
+              icon: Icons.public_outlined,
+              title: engine.connected ? '暂无活动连接' : '暂无目的地数据',
+              detail: engine.connected
+                  ? '产生连接后，这里会按当前活动连接的真实流量排序。'
+                  : '连接后，这里会按当前活动连接的真实流量排序；'
+                      '连接关闭后即移出，不保留历史。',
+            )
+          : Column(
+              children: <Widget>[
+                for (int i = 0; i < shown.length; i++) ...<Widget>[
+                  _destinationRow(context, i + 1, shown[i], shown.first),
+                  if (i != shown.length - 1)
+                    Divider(height: 1, color: context.palette.border),
+                ],
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  '仅统计当前活动连接，连接关闭后即移出；'
+                  '历史目的地没有持久化，不随上方时间范围变化。',
+                  style: AppText.of(context).caption(),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _destinationRow(
+    BuildContext context,
+    int rank,
+    DestinationTraffic dest,
+    DestinationTraffic top,
+  ) {
+    final double ratio =
+        top.totalBytes == 0 ? 0 : dest.totalBytes / top.totalBytes;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              SizedBox(
+                width: 22,
+                child: Text(
+                  '$rank',
+                  style: AppText.of(context).mono(
+                    size: 13,
+                    color: context.palette.textMuted,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      dest.host,
+                      style: AppText.of(context)
+                          .bodySmall(context.palette.textPrimary)
+                          .copyWith(fontWeight: FontWeight.w600),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    Text(
+                      '${dest.connections} 条活动连接'
+                      '${dest.outbounds.isEmpty ? '' : ' · 经 ${dest.outbounds.join('、')}'}',
+                      style: AppText.of(context).caption(),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  Text(
+                    _bytes(dest.totalBytes),
+                    style: AppText.of(context).mono(size: 13),
+                  ),
+                  Text(
+                    '↓ ${_bytes(dest.downlinkBytes)}'
+                    ' ↑ ${_bytes(dest.uplinkBytes)}',
+                    style: AppText.of(context).caption(),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Padding(
+            padding: const EdgeInsets.only(left: 22),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: LinearProgressIndicator(
+                value: ratio.clamp(0.0, 1.0),
+                minHeight: 4,
+                backgroundColor: context.palette.surfaceMuted,
+                color: AppColors.accent,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
 
+  // ------------------------------------------------------------------
+  // Recent connections: the live set, newest-started first. Closed
+  // connections leave the list (the kernel channel keeps no history).
+  // ------------------------------------------------------------------
   Widget _recentConnectionsCard(BuildContext context) {
+    final List<ActiveConnection> connections =
+        List<ActiveConnection>.of(engine.activeConnectionList)
+          ..sort((ActiveConnection a, ActiveConnection b) {
+            final int bySince = b.since.compareTo(a.since);
+            return bySince != 0
+                ? bySince
+                : b.totalBytes.compareTo(a.totalBytes);
+          });
+    final List<ActiveConnection> shown = connections.take(10).toList();
     return SectionCard(
       title: '最近连接',
-      subtitle: '逐连接的域名、应用与出口',
-      child: _emptyRow(
-        context,
-        icon: Icons.cable_outlined,
-        title: '暂无连接明细',
-        detail: '连接后这里会显示逐连接明细；事件记录见下方日志。',
+      subtitle: connections.isEmpty
+          ? '当前活动连接（新→旧）'
+          : '当前活动连接 · 共 ${connections.length} 条，显示最近开始的 '
+              '${shown.length} 条（不随时间范围）',
+      child: connections.isEmpty
+          ? _emptyRow(
+              context,
+              icon: Icons.cable_outlined,
+              title: engine.connected ? '暂无活动连接' : '暂无连接明细',
+              detail: engine.connected
+                  ? '产生连接后，这里会逐条显示域名、出口与上下行。'
+                  : '连接后这里会逐条显示活动连接；已关闭的连接不保留，'
+                      '事件记录见下方日志。',
+            )
+          : Column(
+              children: <Widget>[
+                for (int i = 0; i < shown.length; i++) ...<Widget>[
+                  _connectionRow(context, shown[i]),
+                  if (i != shown.length - 1)
+                    Divider(height: 1, color: context.palette.border),
+                ],
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  '仅当前活动连接，关闭后即移出；不随上方时间范围变化。',
+                  style: AppText.of(context).caption(),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _connectionRow(BuildContext context, ActiveConnection conn) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    final String started = '${two(conn.since.hour)}:${two(conn.since.minute)}:'
+        '${two(conn.since.second)}';
+    final String outbound = conn.outbound.isEmpty ? '未知出口' : conn.outbound;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 7),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  conn.host.isEmpty ? '未知目标' : conn.host,
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textPrimary)
+                      .copyWith(fontWeight: FontWeight.w600),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                Text(
+                  <String>[
+                    if (conn.network.isNotEmpty) conn.network.toUpperCase(),
+                    '经 $outbound',
+                    if (conn.rule.isNotEmpty) conn.rule,
+                    '$started 开始',
+                  ].join(' · '),
+                  style: AppText.of(context).caption(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Text(
+                _bytes(conn.totalBytes),
+                style: AppText.of(context).mono(size: 13),
+              ),
+              Text(
+                '↓ ${_bytes(conn.downlinkBytes)}'
+                ' ↑ ${_bytes(conn.uplinkBytes)}',
+                style: AppText.of(context).caption(),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -628,28 +893,42 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   // ------------------------------------------------------------------
-  // Traffic by policy: real policy list, traffic column pending
+  // Traffic by policy: outbound hits mapped back to policies. Shared
+  // outbounds stay one merged row (see policyTrafficRows).
   // ------------------------------------------------------------------
   Widget _byPolicyCard(BuildContext context) {
-    final List<FlowPolicy> policies = engine.profile.policies;
+    final List<OutboundHits> hits = engine.outboundHits;
+    final List<PolicyTrafficRow> rows = policyTrafficRows(hits, engine.profile);
+    final int totalConnections =
+        hits.fold(0, (int sum, OutboundHits h) => sum + h.connections);
     return SectionCard(
       title: '按策略流量',
-      subtitle: '当前方案「${engine.profile.name}」的策略清单',
-      child: policies.isEmpty
+      subtitle: hits.isEmpty
+          ? '当前方案「${engine.profile.name}」· 本次会话暂无命中'
+          : '本次连接会话 · $totalConnections 条连接命中'
+              '（不随时间范围）',
+      child: rows.isEmpty
           ? Text(
               '当前方案没有策略。到「策略」页添加后，这里会逐条列出。',
               style: AppText.of(context).bodySmall(),
             )
           : Column(
               children: <Widget>[
-                for (int i = 0; i < policies.length; i++) ...<Widget>[
-                  _policyRow(context, policies[i]),
-                  if (i != policies.length - 1)
+                for (int i = 0; i < rows.length; i++) ...<Widget>[
+                  _policyTrafficRow(context, rows[i]),
+                  if (i != rows.length - 1)
                     Divider(height: 1, color: context.palette.border),
                 ],
                 const SizedBox(height: AppSpacing.sm),
                 Text(
-                  '逐策略流量统计显示前以「—」标注，不做估算。',
+                  hits.isEmpty
+                      ? (engine.connected
+                          ? '等待连接事件上报；命中后按真实字节与连接数显示，'
+                              '不做估算。'
+                          : '连接并产生流量后按真实命中显示；'
+                              '无数据时以「—」标注，不做估算。')
+                      : '命中只能定位到出口：多条策略共用同一出口时合并一行，'
+                          '不硬拆到单条策略；关闭「记录命中」的策略不计入。',
                   style: AppText.of(context).caption(),
                 ),
               ],
@@ -657,17 +936,21 @@ class _InsightsPageState extends State<InsightsPage> {
     );
   }
 
-  Widget _policyRow(BuildContext context, FlowPolicy policy) {
-    final (String actionLabel, Color color) = switch (policy.action.type) {
-      FlowActionType.route => ('代理', AppColors.accentBlue),
-      FlowActionType.direct => ('直连', AppColors.accentMint),
-      FlowActionType.reject || FlowActionType.block => ('拦截', AppColors.danger),
-      FlowActionType.dns => ('DNS', AppColors.warning),
+  Widget _policyTrafficRow(BuildContext context, PolicyTrafficRow row) {
+    final Color color = switch (row.actionType) {
+      FlowActionType.route => AppColors.accentBlue,
+      FlowActionType.direct => AppColors.accentMint,
+      FlowActionType.reject || FlowActionType.block => AppColors.danger,
+      FlowActionType.dns => AppColors.warning,
+      null => AppColors.neutral,
     };
-    final ExitPool? pool = engine.profile.poolById(policy.poolId);
-    final String target = policy.action.type == FlowActionType.route
-        ? (pool?.name ?? '未绑定出口池')
-        : actionLabel;
+    final IconData icon = switch (row.kind) {
+      PolicyTrafficKind.policy => Icons.alt_route_outlined,
+      PolicyTrafficKind.shared => Icons.call_split_outlined,
+      PolicyTrafficKind.unmatched => Icons.help_outline,
+      PolicyTrafficKind.zero => Icons.pause_circle_outline,
+    };
+    final bool dimmed = row.kind == PolicyTrafficKind.zero;
     return ConstrainedBox(
       constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
       child: Row(
@@ -676,15 +959,13 @@ class _InsightsPageState extends State<InsightsPage> {
             width: AppSpacing.iconTile,
             height: AppSpacing.iconTile,
             decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.13),
+              color: color.withValues(alpha: dimmed ? 0.07 : 0.13),
               borderRadius: BorderRadius.circular(11),
             ),
             child: Icon(
-              policy.enabled
-                  ? Icons.alt_route_outlined
-                  : Icons.pause_circle_outline,
+              icon,
               size: 18,
-              color: policy.enabled ? color : context.palette.textMuted,
+              color: dimmed ? context.palette.textMuted : color,
             ),
           ),
           const SizedBox(width: AppSpacing.sm),
@@ -693,34 +974,51 @@ class _InsightsPageState extends State<InsightsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  policy.name,
+                  row.title,
                   style: AppText.of(context)
                       .bodySmall(
-                        policy.enabled
-                            ? context.palette.textPrimary
-                            : context.palette.textMuted,
+                        dimmed
+                            ? context.palette.textMuted
+                            : context.palette.textPrimary,
                       )
                       .copyWith(fontWeight: FontWeight.w600),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                 ),
                 Text(
-                  '${policy.flowClass.name} → $target'
-                  '${policy.enabled ? '' : ' · 已停用'}',
+                  row.subtitle,
                   style: AppText.of(context).caption(),
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
           ),
-          Text(
-            '—',
-            style: AppText.of(context).mono(
-              size: 14,
-              color: context.palette.textMuted,
+          const SizedBox(width: AppSpacing.sm),
+          if (row.hasHits)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                Text(
+                  _bytes(row.totalBytes),
+                  style: AppText.of(context).mono(size: 14),
+                ),
+                Text(
+                  '↓ ${_bytes(row.downlinkBytes)}'
+                  ' ↑ ${_bytes(row.uplinkBytes)}'
+                  ' · ${row.connections} 连接',
+                  style: AppText.of(context).caption(),
+                ),
+              ],
+            )
+          else
+            Text(
+              row.logHitsOff ? '未记录' : '—',
+              style: AppText.of(context).mono(
+                size: 14,
+                color: context.palette.textMuted,
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -765,15 +1063,19 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   Widget _logRow(BuildContext context, EngineLogEntry entry) {
-    final Color color = switch (entry.level) {
-      'error' => AppColors.danger,
-      'warn' => AppColors.warning,
-      _ => AppColors.accentMint,
-    };
+    final bool routine = entry.isRoutineConnectionError;
+    final Color color = routine
+        ? context.palette.textMuted
+        : switch (entry.level) {
+            'error' => AppColors.danger,
+            'warn' => AppColors.warning,
+            _ => AppColors.accentMint,
+          };
     String two(int v) => v.toString().padLeft(2, '0');
+    final DateTime at = entry.latestAt;
     final String when = _range == _Range.today
-        ? '${two(entry.at.hour)}:${two(entry.at.minute)}:${two(entry.at.second)}'
-        : '${entry.at.month}/${entry.at.day} ${two(entry.at.hour)}:${two(entry.at.minute)}';
+        ? '${two(at.hour)}:${two(at.minute)}:${two(at.second)}'
+        : '${at.month}/${at.day} ${two(at.hour)}:${two(at.minute)}';
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -794,9 +1096,11 @@ class _InsightsPageState extends State<InsightsPage> {
           const SizedBox(width: AppSpacing.sm),
           Expanded(
             child: Text(
-              entry.message,
+              entry.count > 1
+                  ? '${entry.message}（×${entry.count}）'
+                  : entry.message,
               style: AppText.of(context).bodySmall(
-                entry.level == 'error'
+                entry.level == 'error' && !routine
                     ? AppColors.danger
                     : context.palette.textPrimary,
               ),
@@ -907,4 +1211,414 @@ class _DonutPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _DonutPainter oldDelegate) =>
       oldDelegate.slices != slices;
+}
+
+// --------------------------------------------------------------------
+// Aggregation helpers (pure, unit-tested in test/insights_wiring_test.dart)
+// --------------------------------------------------------------------
+
+/// One destination host aggregated from live connections.
+class DestinationTraffic {
+  const DestinationTraffic({
+    required this.host,
+    required this.connections,
+    required this.uplinkBytes,
+    required this.downlinkBytes,
+    required this.outbounds,
+  });
+
+  final String host;
+  final int connections;
+  final int uplinkBytes;
+  final int downlinkBytes;
+
+  /// Distinct non-empty outbounds carrying this host, busiest first
+  /// is not tracked — first-seen order from the (bytes-sorted) input.
+  final List<String> outbounds;
+
+  int get totalBytes => uplinkBytes + downlinkBytes;
+}
+
+/// Groups live connections by host (sniffed domain, else destination
+/// with the port stripped) and sorts by total bytes desc, then
+/// connection count desc, then host for stability.
+List<DestinationTraffic> aggregateDestinations(
+  List<ActiveConnection> connections,
+) {
+  final Map<String, _DestinationAcc> byHost = <String, _DestinationAcc>{};
+  for (final ActiveConnection conn in connections) {
+    final String host = _destinationHost(conn);
+    final _DestinationAcc acc =
+        byHost.putIfAbsent(host, () => _DestinationAcc(host));
+    acc.connections++;
+    acc.uplinkBytes += conn.uplinkBytes;
+    acc.downlinkBytes += conn.downlinkBytes;
+    if (conn.outbound.isNotEmpty && !acc.outbounds.contains(conn.outbound)) {
+      acc.outbounds.add(conn.outbound);
+    }
+  }
+  final List<DestinationTraffic> result = byHost.values
+      .map(
+        (_DestinationAcc a) => DestinationTraffic(
+          host: a.host,
+          connections: a.connections,
+          uplinkBytes: a.uplinkBytes,
+          downlinkBytes: a.downlinkBytes,
+          outbounds: List<String>.unmodifiable(a.outbounds),
+        ),
+      )
+      .toList()
+    ..sort((DestinationTraffic a, DestinationTraffic b) {
+      final int byBytes = b.totalBytes.compareTo(a.totalBytes);
+      if (byBytes != 0) return byBytes;
+      final int byCount = b.connections.compareTo(a.connections);
+      return byCount != 0 ? byCount : a.host.compareTo(b.host);
+    });
+  return result;
+}
+
+class _DestinationAcc {
+  _DestinationAcc(this.host);
+  final String host;
+  int connections = 0;
+  int uplinkBytes = 0;
+  int downlinkBytes = 0;
+  final List<String> outbounds = <String>[];
+}
+
+String _destinationHost(ActiveConnection conn) {
+  if (conn.domain.isNotEmpty) return conn.domain.toLowerCase();
+  final String dest = conn.destination.trim();
+  if (dest.isEmpty) return '未知目标';
+  if (dest.startsWith('[')) {
+    final int end = dest.indexOf(']');
+    if (end > 0) return dest.substring(1, end);
+    return dest;
+  }
+  final List<String> parts = dest.split(':');
+  if (parts.length == 2 && int.tryParse(parts[1]) != null) {
+    return parts[0].toLowerCase();
+  }
+  return dest.toLowerCase();
+}
+
+/// Decision bucket for one outbound's hits.
+enum DecisionKind { proxy, direct, block, dns, unknown }
+
+class DecisionSliceData {
+  const DecisionSliceData({
+    required this.kind,
+    required this.label,
+    required this.bytes,
+    required this.connections,
+  });
+
+  final DecisionKind kind;
+  final String label;
+  final int bytes;
+  final int connections;
+}
+
+/// Buckets outbound hits into 走代理 / 直连 / 拦截 / DNS / 未知出口 by
+/// outbound tag + type. Reject / hijack-dns rules carry no outbound
+/// in kernel connection events, so they land in 未知出口 rather than
+/// being guessed into 拦截/DNS; those buckets only fill when the
+/// kernel actually reports such an outbound.
+List<DecisionSliceData> decisionSlicesFromHits(List<OutboundHits> hits) {
+  const Map<DecisionKind, String> labels = <DecisionKind, String>{
+    DecisionKind.proxy: '走代理',
+    DecisionKind.direct: '直连',
+    DecisionKind.block: '拦截',
+    DecisionKind.dns: 'DNS',
+    DecisionKind.unknown: '未知出口',
+  };
+  final Map<DecisionKind, (int, int)> acc = <DecisionKind, (int, int)>{};
+  for (final OutboundHits hit in hits) {
+    final DecisionKind kind = _decisionKindOf(hit.outbound, hit.outboundType);
+    final (int bytes, int conns) = acc[kind] ?? (0, 0);
+    acc[kind] = (bytes + hit.totalBytes, conns + hit.connections);
+  }
+  return <DecisionSliceData>[
+    for (final DecisionKind kind in DecisionKind.values)
+      if (acc.containsKey(kind) && (acc[kind]!.$1 > 0 || acc[kind]!.$2 > 0))
+        DecisionSliceData(
+          kind: kind,
+          label: labels[kind]!,
+          bytes: acc[kind]!.$1,
+          connections: acc[kind]!.$2,
+        ),
+  ];
+}
+
+DecisionKind _decisionKindOf(String outbound, String outboundType) {
+  final String type = outboundType.trim().toLowerCase();
+  final String tag = outbound.trim();
+  if (type == 'direct' || tag == 'direct') return DecisionKind.direct;
+  if (type == 'block' || type == 'reject' || tag == 'block') {
+    return DecisionKind.block;
+  }
+  if (type == 'dns' || tag == 'dns') return DecisionKind.dns;
+  if (tag.isEmpty || tag == '未知出口') return DecisionKind.unknown;
+  return DecisionKind.proxy;
+}
+
+/// How a [PolicyTrafficRow] was attributed.
+enum PolicyTrafficKind {
+  /// Unambiguously one policy's traffic.
+  policy,
+
+  /// Several policies (and/or the final fallback) share the outbound;
+  /// shown merged because hits cannot be split per policy.
+  shared,
+
+  /// Outbound matches no policy/pool in the current profile
+  /// (a node tag, or traffic from an older config).
+  unmatched,
+
+  /// Policy with no hits this session (or hit recording off).
+  zero,
+}
+
+class PolicyTrafficRow {
+  const PolicyTrafficRow({
+    required this.kind,
+    required this.title,
+    required this.subtitle,
+    required this.connections,
+    required this.uplinkBytes,
+    required this.downlinkBytes,
+    this.actionType,
+    this.logHitsOff = false,
+  });
+
+  final PolicyTrafficKind kind;
+  final String title;
+  final String subtitle;
+  final int connections;
+  final int uplinkBytes;
+  final int downlinkBytes;
+  final FlowActionType? actionType;
+
+  /// Zero row whose policy opted out of hit recording.
+  final bool logHitsOff;
+
+  int get totalBytes => uplinkBytes + downlinkBytes;
+  bool get hasHits => kind != PolicyTrafficKind.zero;
+}
+
+/// Maps per-outbound hits back to policies of [profile].
+///
+/// Compiler outbound tags are: pool name for route policies,
+/// `<policy>二跳` for a policy's second hop, `direct` for direct
+/// policies and the direct fallback. A hit group is attributed to a
+/// single policy only when that mapping is unambiguous (second-hop
+/// tag, sole policy bound to the pool and pool is not the fallback,
+/// sole direct policy and fallback is not direct). Otherwise it
+/// becomes one shared row naming every policy that could have
+/// produced it. Policies with no attributable hits get a zero row
+/// (unless already named in a shared row).
+List<PolicyTrafficRow> policyTrafficRows(
+  List<OutboundHits> hits,
+  RoutingProfile profile,
+) {
+  // Group hits by outbound first (the engine keys by outbound+rule).
+  final Map<String, _HitGroup> groups = <String, _HitGroup>{};
+  for (final OutboundHits hit in hits) {
+    final _HitGroup g =
+        groups.putIfAbsent(hit.outbound, () => _HitGroup(hit.outbound));
+    g.connections += hit.connections;
+    g.uplinkBytes += hit.uplinkBytes;
+    g.downlinkBytes += hit.downlinkBytes;
+    if (hit.outboundType.isNotEmpty) g.types.add(hit.outboundType);
+    if (hit.rule.isNotEmpty) g.rules.add(hit.rule);
+  }
+
+  final List<PolicyTrafficRow> rows = <PolicyTrafficRow>[];
+  final Set<String> coveredPolicyIds = <String>{};
+  // Merge multiple groups attributed to the same policy.
+  final Map<String, _HitGroup> byPolicy = <String, _HitGroup>{};
+  final Map<String, FlowPolicy> policyById = <String, FlowPolicy>{
+    for (final FlowPolicy p in profile.policies) p.id: p,
+  };
+
+  void attribute(FlowPolicy policy, _HitGroup g) {
+    coveredPolicyIds.add(policy.id);
+    final _HitGroup merged =
+        byPolicy.putIfAbsent(policy.id, () => _HitGroup(g.outbound));
+    merged.connections += g.connections;
+    merged.uplinkBytes += g.uplinkBytes;
+    merged.downlinkBytes += g.downlinkBytes;
+    merged.outbounds.add(g.outbound);
+    merged.rules.addAll(g.rules);
+  }
+
+  for (final _HitGroup g in groups.values) {
+    final String outbound = g.outbound;
+    // Second-hop tag names its policy directly.
+    FlowPolicy? secondHop;
+    for (final FlowPolicy p in profile.policies) {
+      if (outbound == '${p.name}二跳') {
+        secondHop = p;
+        break;
+      }
+    }
+    if (secondHop != null) {
+      attribute(secondHop, g);
+      continue;
+    }
+    if (_decisionKindOf(outbound, g.types.firstOrNull ?? '') ==
+        DecisionKind.direct) {
+      final List<FlowPolicy> directPolicies = profile.policies
+          .where((FlowPolicy p) => p.action.type == FlowActionType.direct)
+          .toList();
+      if (directPolicies.length == 1 && !profile.finalDirect) {
+        attribute(directPolicies.single, g);
+      } else {
+        coveredPolicyIds.addAll(directPolicies.map((FlowPolicy p) => p.id));
+        final List<String> names = <String>[
+          for (final FlowPolicy p in directPolicies) p.name,
+          if (profile.finalDirect) '兜底直连',
+        ];
+        rows.add(PolicyTrafficRow(
+          kind: names.isEmpty
+              ? PolicyTrafficKind.unmatched
+              : PolicyTrafficKind.shared,
+          title: '直连出口',
+          subtitle: names.isEmpty
+              ? '当前方案无直连策略（可能为旧配置流量）'
+              : '由${names.join('、')}共用，无法拆分到单条策略',
+          connections: g.connections,
+          uplinkBytes: g.uplinkBytes,
+          downlinkBytes: g.downlinkBytes,
+          actionType: FlowActionType.direct,
+        ));
+      }
+      continue;
+    }
+    final ExitPool? pool = _poolForOutbound(profile, outbound);
+    if (pool != null) {
+      final List<FlowPolicy> bound = profile.policies
+          .where((FlowPolicy p) =>
+              p.action.type == FlowActionType.route && p.poolId == pool.id)
+          .toList();
+      final bool isFinal =
+          !profile.finalDirect && profile.finalPoolId == pool.id;
+      if (bound.length == 1 && !isFinal) {
+        attribute(bound.single, g);
+      } else {
+        coveredPolicyIds.addAll(bound.map((FlowPolicy p) => p.id));
+        final List<String> names = <String>[
+          for (final FlowPolicy p in bound) p.name,
+          if (isFinal) '兜底流量',
+        ];
+        rows.add(PolicyTrafficRow(
+          kind: names.isEmpty
+              ? PolicyTrafficKind.unmatched
+              : PolicyTrafficKind.shared,
+          title: '出口「${pool.name}」',
+          subtitle: names.isEmpty
+              ? '当前方案无策略绑定此出口（可能为旧配置流量）'
+              : '由${names.join('、')}共用，无法拆分到单条策略',
+          connections: g.connections,
+          uplinkBytes: g.uplinkBytes,
+          downlinkBytes: g.downlinkBytes,
+          actionType: FlowActionType.route,
+        ));
+      }
+      continue;
+    }
+    rows.add(PolicyTrafficRow(
+      kind: PolicyTrafficKind.unmatched,
+      title: outbound.isEmpty ? '未知出口' : '出口「$outbound」',
+      subtitle: <String>[
+        if (g.types.isNotEmpty) g.types.join('/'),
+        if (g.rules.isNotEmpty) g.rules.first,
+        '未匹配当前策略（节点出口或旧配置）',
+      ].join(' · '),
+      connections: g.connections,
+      uplinkBytes: g.uplinkBytes,
+      downlinkBytes: g.downlinkBytes,
+    ));
+  }
+
+  byPolicy.forEach((String policyId, _HitGroup g) {
+    final FlowPolicy policy = policyById[policyId]!;
+    final ExitPool? pool = profile.poolById(policy.poolId);
+    final String target = switch (policy.action.type) {
+      FlowActionType.route => pool?.name ?? '未绑定出口池',
+      FlowActionType.direct => '直连',
+      FlowActionType.reject || FlowActionType.block => '拦截',
+      FlowActionType.dns => 'DNS',
+    };
+    rows.add(PolicyTrafficRow(
+      kind: PolicyTrafficKind.policy,
+      title: policy.name,
+      subtitle: '${policy.flowClass.name} → $target'
+          '${policy.enabled ? '' : ' · 已停用'}'
+          '${g.rules.isEmpty ? '' : ' · ${g.rules.first}'}',
+      connections: g.connections,
+      uplinkBytes: g.uplinkBytes,
+      downlinkBytes: g.downlinkBytes,
+      actionType: policy.action.type,
+    ));
+  });
+
+  rows.sort((PolicyTrafficRow a, PolicyTrafficRow b) {
+    final int byBytes = b.totalBytes.compareTo(a.totalBytes);
+    if (byBytes != 0) return byBytes;
+    final int byCount = b.connections.compareTo(a.connections);
+    return byCount != 0 ? byCount : a.title.compareTo(b.title);
+  });
+
+  // Zero rows for policies nothing was attributed to, in profile
+  // order, after the real-traffic rows.
+  for (final FlowPolicy policy in profile.policies) {
+    if (coveredPolicyIds.contains(policy.id)) continue;
+    final ExitPool? pool = profile.poolById(policy.poolId);
+    final String target = switch (policy.action.type) {
+      FlowActionType.route => pool?.name ?? '未绑定出口池',
+      FlowActionType.direct => '直连',
+      FlowActionType.reject || FlowActionType.block => '拦截',
+      FlowActionType.dns => 'DNS',
+    };
+    rows.add(PolicyTrafficRow(
+      kind: PolicyTrafficKind.zero,
+      title: policy.name,
+      subtitle: '${policy.flowClass.name} → $target'
+          '${policy.enabled ? '' : ' · 已停用'}'
+          '${policy.logHits ? ' · 本次会话无命中' : ' · 已关闭记录命中'}',
+      connections: 0,
+      uplinkBytes: 0,
+      downlinkBytes: 0,
+      actionType: policy.action.type,
+      logHitsOff: !policy.logHits,
+    ));
+  }
+  return rows;
+}
+
+class _HitGroup {
+  _HitGroup(this.outbound);
+  final String outbound;
+  int connections = 0;
+  int uplinkBytes = 0;
+  int downlinkBytes = 0;
+  final Set<String> types = <String>{};
+  final Set<String> rules = <String>{};
+  final Set<String> outbounds = <String>{};
+}
+
+/// Pool whose compiler tag is [outbound]. Tags are pool names,
+/// de-duplicated with a ` #2`-style suffix when a node/pool already
+/// claimed the name, so a suffixed tag still maps back when exactly
+/// one pool matches the stripped name.
+ExitPool? _poolForOutbound(RoutingProfile profile, String outbound) {
+  for (final ExitPool pool in profile.pools) {
+    if (pool.name == outbound) return pool;
+  }
+  final RegExpMatch? match = RegExp(r'^(.*) #\d+$').firstMatch(outbound);
+  if (match == null) return null;
+  final List<ExitPool> candidates =
+      profile.pools.where((ExitPool p) => p.name == match.group(1)).toList();
+  return candidates.length == 1 ? candidates.single : null;
 }

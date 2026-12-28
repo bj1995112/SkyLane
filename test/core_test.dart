@@ -165,11 +165,9 @@ void main() {
     });
 
     test('base64 tolerance: urlsafe alphabet and missing padding', () {
-      final encoded = base64Url
-          .encode(utf8.encode('aes-256-gcm:pw?>'))
-          .replaceAll('=', '');
-      final node =
-          parseShareLink('ss://$encoded@a.example.com:8388#x');
+      final encoded =
+          base64Url.encode(utf8.encode('aes-256-gcm:pw?>')).replaceAll('=', '');
+      final node = parseShareLink('ss://$encoded@a.example.com:8388#x');
       expect(node.password, 'pw?>');
     });
   });
@@ -299,8 +297,8 @@ rules:
         jsonDecode(jsonEncode(sub.toJson())) as Map<String, dynamic>,
       );
       expect(restored.nodes.single.region, 'HK');
-      expect(restored.nodes.single.options['realityPublicKey'],
-          'test-public-key');
+      expect(
+          restored.nodes.single.options['realityPublicKey'], 'test-public-key');
     });
   });
 
@@ -314,8 +312,16 @@ rules:
       final config = compileConfig(recommendedProfile(), nodes);
 
       // Top-level sections.
-      expect(config.keys,
-          containsAll(<String>['log', 'dns', 'inbounds', 'outbounds', 'route', 'experimental']));
+      expect(
+          config.keys,
+          containsAll(<String>[
+            'log',
+            'dns',
+            'inbounds',
+            'outbounds',
+            'route',
+            'experimental'
+          ]));
 
       // Inbounds: tun + mixed 7890.
       final inbounds = config['inbounds'] as List<dynamic>;
@@ -327,8 +333,8 @@ rules:
       expect(mixed['listen_port'], 7890);
 
       // Outbounds: pool urltest + nodes + direct (no block/dns: removed in 1.13).
-      final outbounds = (config['outbounds'] as List<dynamic>)
-          .cast<Map<String, dynamic>>();
+      final outbounds =
+          (config['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
       final byTag = <String, Map<String, dynamic>>{
         for (final o in outbounds) o['tag'] as String: o,
       };
@@ -363,8 +369,7 @@ rules:
 
       int indexOfRuleSet(String tag) => rules.indexWhere(
             (r) =>
-                r['rule_set'] is List &&
-                (r['rule_set'] as List).contains(tag),
+                r['rule_set'] is List && (r['rule_set'] as List).contains(tag),
           );
       final adsIndex = indexOfRuleSet('geosite-category-ads-all');
       final aiIndex = indexOfRuleSet('geosite-openai');
@@ -418,17 +423,17 @@ rules:
       final dns = capped['dns'] as Map<String, dynamic>;
       final dnsRules =
           (dns['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
-      final aaaa = dnsRules.firstWhere(
-          (r) => (r['query_type'] as List?)?.contains('AAAA') == true &&
-              r['rule_set'] != null);
+      final aaaa = dnsRules.firstWhere((r) =>
+          (r['query_type'] as List?)?.contains('AAAA') == true &&
+          r['rule_set'] != null);
       expect(aaaa['server'], 'dns-fake');
       final outbounds =
           (capped['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
       final direct = outbounds.firstWhere((o) => o['tag'] == 'direct');
       expect((direct['domain_resolver'] as Map)['strategy'], 'prefer_ipv4');
       final route = capped['route'] as Map<String, dynamic>;
-      expect((route['default_domain_resolver'] as Map)['strategy'],
-          'prefer_ipv4');
+      expect(
+          (route['default_domain_resolver'] as Map)['strategy'], 'prefer_ipv4');
     });
 
     test('domestic direct: dns fallback filter and rule order', () {
@@ -437,8 +442,7 @@ rules:
       final dnsRules =
           (dns['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
 
-      int idx(bool Function(Map<String, dynamic>) f) =>
-          dnsRules.indexWhere(f);
+      int idx(bool Function(Map<String, dynamic>) f) => dnsRules.indexWhere(f);
       final cnDirect = idx((r) =>
           r['server'] == 'dns-direct' &&
           r['rule_set'] is List &&
@@ -449,7 +453,8 @@ rules:
           r['match_response'] == true &&
           r['rule_set'] is List &&
           (r['rule_set'] as List).contains('geoip-cn'));
-      final fake = idx((r) => r['server'] == 'dns-fake' &&
+      final fake = idx((r) =>
+          r['server'] == 'dns-fake' &&
           (r['query_type'] as List?)?.contains('A') == true &&
           r['rule_set'] == null);
       // Known CN names resolve direct without evaluating; unknown
@@ -510,17 +515,21 @@ rules:
         finalPoolId: 'pool-proxy',
       );
       final config = compileConfig(profile, nodes);
-      final outbounds = (config['outbounds'] as List<dynamic>)
-          .cast<Map<String, dynamic>>();
+      final outbounds =
+          (config['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
+      // Policy selector is the truth source: the shared pool stays
+      // auto and the policy routes via a cloned selector group.
       final pool = outbounds.firstWhere((o) => o['tag'] == 'Proxy');
-      expect(pool['type'], 'selector');
-      expect(pool['default'], 'JP 01');
+      expect(pool['type'], 'urltest');
+      final clone = outbounds.firstWhere((o) => o['tag'] == 'all出口');
+      expect(clone['type'], 'selector');
+      expect(clone['default'], 'JP 01');
     });
 
     test('empty pool falls back to direct, config still valid', () {
       final config = compileConfig(recommendedProfile(), const []);
-      final outbounds = (config['outbounds'] as List<dynamic>)
-          .cast<Map<String, dynamic>>();
+      final outbounds =
+          (config['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
       final pool = outbounds.firstWhere((o) => o['tag'] == 'Proxy');
       expect(pool['outbounds'], <String>['direct']);
       expect((config['route'] as Map)['final'], 'Proxy');
@@ -536,8 +545,8 @@ rules:
         finalPoolId: 'pool-hk',
       );
       final config = compileConfig(profile, nodes);
-      final outbounds = (config['outbounds'] as List<dynamic>)
-          .cast<Map<String, dynamic>>();
+      final outbounds =
+          (config['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
       final pool = outbounds.firstWhere((o) => o['tag'] == 'HK Pool');
       expect(pool['outbounds'], <String>['HK 01']);
     });
@@ -574,10 +583,11 @@ rules:
           expect((server as Map)['detour'], isNot('direct'),
               reason: '${preset.name} ${server['tag']}');
         }
-        final sets = (config['route']
-            as Map<String, dynamic>)['rule_set'] as List<dynamic>;
+        final sets = (config['route'] as Map<String, dynamic>)['rule_set']
+            as List<dynamic>;
         for (final set in sets) {
-          expect(((set as Map)['http_client'] as Map)['detour'], isNot('direct'));
+          expect(
+              ((set as Map)['http_client'] as Map)['detour'], isNot('direct'));
         }
       }
     });

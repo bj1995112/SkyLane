@@ -3,11 +3,14 @@
 /// node operations to the UI. Pages listen via [ChangeNotifier].
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 
 import '../core/models.dart';
 import '../core/parsers.dart';
 import 'app_store.dart';
+import 'node_probe.dart';
 import 'subscription_service.dart';
 
 /// UI import-scope names (kept as strings here to avoid a data->UI
@@ -99,6 +102,104 @@ class AppController extends ChangeNotifier {
     _state = await _store.load();
     _loaded = true;
     notifyListeners();
+    startAutoUpdateScheduler();
+  }
+
+  Timer? _autoUpdateTimer;
+  final Set<String> _autoUpdating = <String>{};
+
+  /// Real scheduler for per-subscription auto-update: checks on
+  /// load and every 5 minutes while the process lives. A source is
+  /// due when its interval is > 0 and lastUpdatedAt is missing or
+  /// older than the interval. Failures land in meta.lastError (via
+  /// updateSubscription) and retry on the next tick after the
+  /// interval from the last attempt stamp below.
+  final Map<String, DateTime> _autoUpdateAttemptAt = <String, DateTime>{};
+
+  void startAutoUpdateScheduler() {
+    _autoUpdateTimer ??= Timer.periodic(const Duration(minutes: 5), (_) {
+      unawaited(runDueAutoUpdates());
+    });
+    unawaited(runDueAutoUpdates());
+  }
+
+  bool isAutoUpdateDue(Subscription sub, {DateTime? now}) {
+    if (sub.updateIntervalHours <= 0 || sub.url.trim().isEmpty) return false;
+    if (_autoUpdating.contains(sub.id)) return false;
+    final DateTime at = now ?? DateTime.now();
+    final Duration interval = Duration(hours: sub.updateIntervalHours);
+    final DateTime? last = sub.lastUpdatedAt;
+    if (last != null && at.difference(last) < interval) return false;
+    final DateTime? attempt = _autoUpdateAttemptAt[sub.id];
+    // Failed attempts back off 30 minutes instead of hammering.
+    if (attempt != null &&
+        at.difference(attempt) < const Duration(minutes: 30) &&
+        (last == null || attempt.isAfter(last))) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<int> runDueAutoUpdates({DateTime? now}) async {
+    if (!_loaded) return 0;
+    int done = 0;
+    for (final Subscription sub
+        in List<Subscription>.of(_state.subscriptions)) {
+      if (!isAutoUpdateDue(sub, now: now)) continue;
+      _autoUpdating.add(sub.id);
+      _autoUpdateAttemptAt[sub.id] = now ?? DateTime.now();
+      try {
+        await updateSubscription(
+          sub,
+          scope: rememberedScope(sub.id) ?? ImportScopeNames.nodesOnly,
+        );
+        done++;
+      } catch (_) {
+        // lastError already recorded; next tick retries after backoff.
+      } finally {
+        _autoUpdating.remove(sub.id);
+      }
+    }
+    return done;
+  }
+
+  /// 全部更新: sequentially refresh every subscription, returning
+  /// (succeeded, failed). One failure never blocks the rest.
+  Future<(int, int)> updateAllSubscriptions() async {
+    int ok = 0;
+    int failed = 0;
+    for (final Subscription sub
+        in List<Subscription>.of(_state.subscriptions)) {
+      if (_autoUpdating.contains(sub.id)) continue;
+      _autoUpdating.add(sub.id);
+      try {
+        await updateSubscription(
+          sub,
+          scope: rememberedScope(sub.id) ?? ImportScopeNames.nodesOnly,
+        );
+        ok++;
+      } catch (_) {
+        failed++;
+      } finally {
+        _autoUpdating.remove(sub.id);
+      }
+    }
+    return (ok, failed);
+  }
+
+  /// 清空全部订阅与节点 (templates kept, like single delete).
+  void clearAllSubscriptionsAndNodes() {
+    _state.subscriptions.clear();
+    _state.manualNodes.clear();
+    _state.metaBySubscriptionId.clear();
+    _state.scopeBySubscriptionId.clear();
+    _persist();
+  }
+
+  @override
+  void dispose() {
+    _autoUpdateTimer?.cancel();
+    super.dispose();
   }
 
   /// Serialised, fire-and-forget persistence; errors are swallowed so
@@ -172,21 +273,76 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
-  /// Records probe results (node id -> latency ms, null =
-  /// failed/unsupported) and persists them. This is the single
-  /// shared latency store every page reads （首页路线行 / 代理页节点
-  /// 列表）, so a speed test anywhere shows up everywhere and
-  /// survives restarts. Info pseudo-nodes are never recorded.
+  /// Records probe results (node id -> latency ms, null = failed)
+  /// and persists them. This is the single shared latency store
+  /// every page reads （首页路线行 / 代理页节点列表 / 工具页测速
+  /// 抽屉）, so a speed test anywhere shows up everywhere and
+  /// survives restarts. Each record also appends to the node's
+  /// [NodeLatency.history] (capped, oldest dropped) for the
+  /// average/min/jitter summary. Info pseudo-nodes are never
+  /// recorded.
   void recordLatencies(Map<String, int?> results, {String source = 'tcp'}) {
+    _recordLatencies(<String, ({int? ms, String? error})>{
+      for (final MapEntry<String, int?> e in results.entries)
+        e.key: (ms: e.value, error: null),
+    }, source: source);
+  }
+
+  /// [recordLatencies] for full [ProbeResult]s: keeps the failure
+  /// reason (so 超时 vs 未连通 survives a restart) and skips
+  /// UDP-unsupported results entirely — TCP probing cannot measure
+  /// those nodes, so it must not overwrite a good urltest value
+  /// with a fake failure.
+  void recordProbeResults(
+    Map<String, ProbeResult> results, {
+    String source = 'tcp',
+  }) {
+    _recordLatencies(<String, ({int? ms, String? error})>{
+      for (final MapEntry<String, ProbeResult> e in results.entries)
+        if (!e.value.unsupported)
+          e.key: (ms: e.value.latencyMs, error: e.value.error),
+    }, source: source);
+  }
+
+  void _recordLatencies(
+    Map<String, ({int? ms, String? error})> results, {
+    required String source,
+  }) {
+    if (results.isEmpty) return;
     final Set<String> infoIds = <String>{
       for (final ProxyNode n in allNodes)
         if (n.isInfoNode) n.id,
     };
     final DateTime now = DateTime.now();
-    results.forEach((String id, int? ms) {
+    results.forEach((String id, ({int? ms, String? error}) r) {
       if (infoIds.contains(id)) return;
-      _state.nodeLatencies[id] =
-          NodeLatency(latencyMs: ms, checkedAt: now, source: source);
+      final NodeLatency? previous = _state.nodeLatencies[id];
+      final List<NodeLatencySample> history = <NodeLatencySample>[
+        ...?previous?.history,
+      ];
+      // The kernel urltest path reports each delay twice in quick
+      // succession (group event + round result); an identical
+      // sample within 2 s is the same measurement, not a new one.
+      final NodeLatencySample? last = history.lastOrNull;
+      final bool duplicate = last != null &&
+          last.latencyMs == r.ms &&
+          last.source == source &&
+          now.difference(last.checkedAt) < const Duration(seconds: 2);
+      if (!duplicate) {
+        history.add(NodeLatencySample(
+          checkedAt: now,
+          latencyMs: r.ms,
+          source: source,
+          error: r.error,
+        ));
+      }
+      _state.nodeLatencies[id] = NodeLatency(
+        latencyMs: r.ms,
+        checkedAt: now,
+        source: source,
+        error: r.error,
+        history: history,
+      );
     });
     _persist();
   }

@@ -37,9 +37,9 @@ enum ImportScope {
 /// 代理 — large title with speed-test / search actions and a black
 /// circular add button, segmented 订阅·N / 分组·N / 全部·N capsule,
 /// subscription cards, purpose groups and the flat node list.
-/// Adding goes through a drawer: four dashed primary cards
-/// （链接 / 扫码 / 本地文件 / 粘贴配置） plus a 更多方式 section keeping
-/// the manual entries （协议地址 / 网页代理 / 端点网络 / 局域网共享）.
+/// Adding goes through a drawer: six dashed cards in a 2x3 grid
+/// （链接 / 扫码 / 协议地址 / 网页代理 / 端点 / 局域网）, with 本地文件 /
+/// 粘贴配置 kept as secondary entries at the drawer bottom.
 /// Importing a
 /// subscription that also carries strategy data asks for the import
 /// scope in a sheet stacked over the import sheet.
@@ -651,11 +651,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final Map<String, ProbeResult> results;
     if (viaUrltest) {
       final Map<String, int?> delays = await widget.engine!.urlTestAll();
+      // Absent from delays = not in any pool, urltest cannot
+      // measure it: leave unrecorded, never fake a failure.
       results = <String, ProbeResult>{
         for (final core.ProxyNode n in coreNodes)
-          n.id: delays[n.id] == null
-              ? const ProbeResult(error: '经代理未连通')
-              : ProbeResult(latencyMs: delays[n.id]),
+          if (delays.containsKey(n.id))
+            n.id: delays[n.id] == null
+                ? const ProbeResult(error: '经代理未连通')
+                : ProbeResult(latencyMs: delays[n.id]),
       };
       if (mounted) {
         setState(() => _speedDone = coreNodes.length);
@@ -713,7 +716,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       _speedTestNodes(<ExitNode>[node], scopeLabel: '');
 
   // ------------------------------------------------------------------
-  // Add-entry flows (drawer: four primary cards + 更多方式）
+  // Add-entry flows (drawer: six dashed cards + secondary entries)
   // ------------------------------------------------------------------
 
   Future<void> _startLinkImport() async {
@@ -743,10 +746,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Add drawer: four dashed primary cards （链接 / 扫码 / 本地文件 /
-  /// 粘贴配置） on top, then 更多方式 keeping the manual entries that
-  /// used to sit in the six-grid （协议地址 / 网页代理 / 端点网络 /
-  /// 局域网共享） so no real feature is lost in the redesign.
+  /// Add drawer: six dashed cards (2 columns x 3 rows: 链接 / 扫码 /
+  /// 协议地址 / 网页代理 / 端点 / 局域网）, same in the empty and
+  /// populated states; 本地文件 / 粘贴配置 stay reachable as secondary
+  /// entries at the bottom so no import path is lost.
   Future<void> _openAddSheet() async {
     final String? action = await showModalBottomSheet<String>(
       context: context,
@@ -1882,6 +1885,42 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       ];
     }
     return <Widget>[
+      Row(
+        children: <Widget>[
+          _capsuleAction(Icons.refresh, '全部更新', () async {
+            final (int ok, int failed) =
+                await widget.controller.updateAllSubscriptions();
+            if (mounted) {
+              showSkySnackBar(
+                  context, '全部更新完成：$ok 成功${failed > 0 ? '，$failed 失败' : ''}');
+            }
+          }, expand: true),
+          const SizedBox(width: AppSpacing.sm),
+          _capsuleAction(Icons.delete_outline, '清空全部', () async {
+            final bool? yes = await showDialog<bool>(
+              context: context,
+              builder: (BuildContext c) => AlertDialog(
+                title: const Text('清空全部订阅与节点？'),
+                content: const Text('所有订阅源与手动节点都会删除，策略模板保留。此操作不可恢复。'),
+                actions: <Widget>[
+                  TextButton(
+                      onPressed: () => Navigator.of(c).pop(false),
+                      child: const Text('取消')),
+                  TextButton(
+                      onPressed: () => Navigator.of(c).pop(true),
+                      child: const Text('清空',
+                          style: TextStyle(color: AppColors.danger))),
+                ],
+              ),
+            );
+            if (yes == true) {
+              widget.controller.clearAllSubscriptionsAndNodes();
+              if (mounted) showSkySnackBar(context, '已清空全部订阅与节点');
+            }
+          }, expand: true),
+        ],
+      ),
+      const SizedBox(height: AppSpacing.cardGap),
       for (int i = 0; i < _sources.length; i++) ...<Widget>[
         _sourceCard(context, _sources[i]),
         if (i != _sources.length - 1)
@@ -2384,6 +2423,37 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   '更多',
                   () => _openGroupDetail(group.id),
                 ),
+                if (_isPoolGroup(group.id))
+                  _capsuleAction(
+                    Icons.delete_outline,
+                    group.isChain ? '删除代理链' : '删除出口池',
+                    () async {
+                      final bool? yes = await showDialog<bool>(
+                        context: context,
+                        builder: (BuildContext c) => AlertDialog(
+                          title: Text(
+                              '删除${group.isChain ? '代理链' : '出口池'}「${group.name}」？'),
+                          content: const Text('被流策略或全局兜底引用的池不能删除，需先改绑。'),
+                          actions: <Widget>[
+                            TextButton(
+                                onPressed: () => Navigator.of(c).pop(false),
+                                child: const Text('取消')),
+                            TextButton(
+                                onPressed: () => Navigator.of(c).pop(true),
+                                child: const Text('删除',
+                                    style: TextStyle(color: AppColors.danger))),
+                          ],
+                        ),
+                      );
+                      if (yes != true || !mounted) return;
+                      final bool ok = widget.engine!.deletePool(group.id);
+                      showSkySnackBar(
+                          context,
+                          ok
+                              ? '「${group.name}」已删除'
+                              : '删除失败：仍被流策略或全局兜底引用，先到策略页改绑');
+                    },
+                  ),
                 if (_isPoolGroup(group.id) && group.policiesEnabled != null)
                   Row(
                     mainAxisSize: MainAxisSize.min,
@@ -2437,10 +2507,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       '故障转移' => '故障转移',
       _ => '自动',
     };
+    // Members only: excluded candidates start unpicked so saving
+    // does not silently restore them.
     final Set<String> picked = <String>{
-      ...(existing?.allCandidateIds.isNotEmpty == true
-          ? existing!.allCandidateIds
-          : existing?.candidateIds ?? const <String>[]),
+      ...(existing?.candidateIds ?? const <String>[]),
     };
     String query = '';
     final bool? saved = await showModalBottomSheet<bool>(
@@ -2526,9 +2596,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         id: oldPool?.id ?? 'pool-${DateTime.now().millisecondsSinceEpoch}',
         name: name,
         nodeIds: picked.toList(),
-        regionFilter: const <String>[],
-        excludedNodeIds: (oldPool?.excludedNodeIds ?? const <String>[])
-            .where(picked.contains)
+        // Preserve region/includeAll definition: editing a region
+        // pool must not freeze it into a static member table.
+        regionFilter: oldPool?.regionFilter ?? const <String>[],
+        includeAll: oldPool?.includeAll ?? false,
+        chainNodeIds: oldPool?.chainNodeIds ?? const <String>[],
+        excludedNodeIds: (existing?.allCandidateIds ?? const <String>[])
+            .where((String id) => !picked.contains(id))
             .toList(),
         selectorType: selector,
         selectedNodeId: picked.contains(oldPool?.selectedNodeId)
@@ -3209,8 +3283,11 @@ class _AddEntry {
   final Color color;
 }
 
-/// Add drawer: four dashed primary cards, then 更多方式 rows for the
-/// manual entries. Pops with the chosen action name.
+/// Add drawer: six dashed cards in a 2-column x 3-row grid
+/// （链接 / 扫码 / 协议地址 / 网页代理 / 端点 / 局域网）, shown the same
+/// whether or not any subscription exists yet. 本地文件 / 粘贴配置 are
+/// kept as secondary entries at the bottom. Pops with the chosen
+/// action name.
 class _AddSheet extends StatelessWidget {
   const _AddSheet({required this.lanShareEnabled});
 
@@ -3218,15 +3295,51 @@ class _AddSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const List<_AddEntry> primary = <_AddEntry>[
-      _AddEntry(Icons.link, '链接订阅', '粘贴订阅 URL', 'link', AppColors.accentBlue),
-      _AddEntry(
+    final List<_AddEntry> cards = <_AddEntry>[
+      const _AddEntry(
+        Icons.link,
+        '链接订阅',
+        '粘贴订阅 URL',
+        'link',
+        AppColors.accentBlue,
+      ),
+      const _AddEntry(
         Icons.qr_code_scanner,
         '扫码导入',
         '扫描二维码添加',
         'scan',
         AppColors.accent,
       ),
+      const _AddEntry(
+        Icons.key_outlined,
+        '协议地址导入',
+        '批量粘贴分享链接',
+        'protocol',
+        AppColors.accentViolet,
+      ),
+      const _AddEntry(
+        Icons.add_circle_outline,
+        '网页代理',
+        '手动填写节点信息',
+        'manual',
+        AppColors.accentMint,
+      ),
+      const _AddEntry(
+        Icons.output_outlined,
+        '端点网络',
+        'WireGuard / Tailscale',
+        'endpoint',
+        AppColors.accentBlue,
+      ),
+      _AddEntry(
+        Icons.wifi,
+        lanShareEnabled ? '局域网共享 · 开' : '局域网共享',
+        lanShareEnabled ? '已开启，点按调整' : '让局域网设备共用代理',
+        'lan',
+        AppColors.accent,
+      ),
+    ];
+    const List<_AddEntry> secondary = <_AddEntry>[
       _AddEntry(
         Icons.folder_open_outlined,
         '本地文件',
@@ -3242,86 +3355,36 @@ class _AddSheet extends StatelessWidget {
         AppColors.accentViolet,
       ),
     ];
-    final List<_AddEntry> more = <_AddEntry>[
-      const _AddEntry(
-        Icons.key_outlined,
-        '协议地址导入',
-        '批量粘贴分享链接',
-        'protocol',
-        AppColors.accentBlue,
-      ),
-      const _AddEntry(
-        Icons.add_circle_outline,
-        '网页代理',
-        '手动填写节点信息',
-        'manual',
-        AppColors.accent,
-      ),
-      const _AddEntry(
-        Icons.output_outlined,
-        '端点网络',
-        'WireGuard / Tailscale',
-        'endpoint',
-        AppColors.accentMint,
-      ),
-      _AddEntry(
-        Icons.wifi,
-        '局域网共享',
-        lanShareEnabled ? '已开启，点按调整' : '让局域网设备共用代理',
-        'lan',
-        AppColors.accentViolet,
-      ),
-    ];
     return _SheetScaffold(
       title: '添加订阅',
       subtitle: '支持主流订阅格式，自动去重并按地区归组；'
           '带策略的订阅导入前会询问范围。',
       children: <Widget>[
-        for (int row = 0; row < 2; row++) ...<Widget>[
+        for (int row = 0; row < 3; row++) ...<Widget>[
           Row(
             children: <Widget>[
               for (int col = 0; col < 2; col++) ...<Widget>[
-                Expanded(child: _primaryCard(context, primary[row * 2 + col])),
+                Expanded(child: _dashedCard(context, cards[row * 2 + col])),
                 if (col == 0) const SizedBox(width: AppSpacing.md),
               ],
             ],
           ),
-          if (row == 0) const SizedBox(height: AppSpacing.md),
+          if (row != 2) const SizedBox(height: AppSpacing.md),
         ],
         const SizedBox(height: AppSpacing.lg),
-        Text(
-          '更多方式',
-          style: AppText.of(
-            context,
-          ).caption().copyWith(fontSize: 13, fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Container(
-          decoration: BoxDecoration(
-            color: context.palette.surface,
-            borderRadius: BorderRadius.circular(AppRadius.card),
-            border: Border.all(color: context.palette.border),
-          ),
-          child: Column(
-            children: <Widget>[
-              for (int i = 0; i < more.length; i++) ...<Widget>[
-                _moreRow(context, more[i]),
-                if (i != more.length - 1)
-                  Divider(
-                    height: 1,
-                    // cardPadding (18) + iconTile (32) + gap (12)
-                    indent: 62,
-                    color: context.palette.border,
-                  ),
-              ],
+        Row(
+          children: <Widget>[
+            for (int i = 0; i < secondary.length; i++) ...<Widget>[
+              Expanded(child: _secondaryEntry(context, secondary[i])),
+              if (i == 0) const SizedBox(width: AppSpacing.md),
             ],
-          ),
+          ],
         ),
       ],
     );
   }
 
-  Widget _primaryCard(BuildContext context, _AddEntry entry) {
+  Widget _dashedCard(BuildContext context, _AddEntry entry) {
     return Material(
       color: Colors.transparent,
       borderRadius: BorderRadius.circular(AppRadius.gridTile),
@@ -3331,23 +3394,25 @@ class _AddSheet extends StatelessWidget {
         child: DashedBorderBox(
           child: Padding(
             padding: const EdgeInsets.symmetric(
-              vertical: AppSpacing.lg,
+              vertical: AppSpacing.md,
               horizontal: AppSpacing.md,
             ),
             child: Column(
               children: <Widget>[
                 Container(
-                  width: 44,
-                  height: 44,
+                  width: 40,
+                  height: 40,
                   decoration: BoxDecoration(
                     color: entry.color.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(13),
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(entry.icon, size: 22, color: entry.color),
+                  child: Icon(entry.icon, size: 21, color: entry.color),
                 ),
-                const SizedBox(height: AppSpacing.md),
+                const SizedBox(height: AppSpacing.sm),
                 Text(
                   entry.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: AppText.of(
                     context,
                   ).body().copyWith(fontWeight: FontWeight.w700),
@@ -3355,6 +3420,8 @@ class _AddSheet extends StatelessWidget {
                 const SizedBox(height: 2),
                 Text(
                   entry.subtitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                   style: AppText.of(context).caption(),
                 ),
@@ -3366,51 +3433,41 @@ class _AddSheet extends StatelessWidget {
     );
   }
 
-  Widget _moreRow(BuildContext context, _AddEntry entry) {
-    return InkWell(
-      onTap: () => Navigator.of(context).pop(entry.action),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.cardPadding,
-          vertical: AppSpacing.md,
-        ),
-        child: Row(
-          children: <Widget>[
-            Container(
-              width: AppSpacing.iconTile,
-              height: AppSpacing.iconTile,
-              decoration: BoxDecoration(
-                color: entry.color.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(11),
+  /// Bottom secondary entry （本地文件 / 粘贴配置）: quieter than the
+  /// dashed cards, same pop-with-action contract.
+  Widget _secondaryEntry(BuildContext context, _AddEntry entry) {
+    return Material(
+      color: context.palette.surface,
+      borderRadius: BorderRadius.circular(AppRadius.gridTile),
+      child: InkWell(
+        onTap: () => Navigator.of(context).pop(entry.action),
+        borderRadius: BorderRadius.circular(AppRadius.gridTile),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.md,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.gridTile),
+            border: Border.all(color: context.palette.border),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(entry.icon, size: 18, color: entry.color),
+              const SizedBox(width: AppSpacing.sm),
+              Flexible(
+                child: Text(
+                  entry.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.of(
+                    context,
+                  ).body().copyWith(fontWeight: FontWeight.w600),
+                ),
               ),
-              child: Icon(entry.icon, size: 18, color: entry.color),
-            ),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    entry.label,
-                    style: AppText.of(
-                      context,
-                    ).body().copyWith(fontWeight: FontWeight.w600),
-                  ),
-                  Text(
-                    entry.subtitle,
-                    style: AppText.of(
-                      context,
-                    ).bodySmall().copyWith(fontSize: 13),
-                  ),
-                ],
-              ),
-            ),
-            Icon(
-              Icons.chevron_right,
-              size: 20,
-              color: context.palette.textMuted,
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

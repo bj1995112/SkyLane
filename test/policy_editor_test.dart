@@ -1,6 +1,7 @@
 // Widget test: editing a flow policy, switching the selector to
 // manual, picking a node from the bound pool, and saving must write
-// through to the pool (the compiler's source of truth).
+// to the policy itself (the selector source of truth) without
+// rewriting the shared pool.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -78,9 +79,11 @@ void main() {
     await tester.tap(find.text('保存'));
     await tester.pump(const Duration(milliseconds: 600));
 
+    // The policy is the selector source of truth; the shared pool
+    // keeps its own mode so other policies are unaffected.
     final ExitPool pool = engine.profile.poolById('pool-proxy')!;
-    expect(pool.selectorType, SelectorType.manual);
-    expect(pool.selectedNodeId, 'jp1');
+    expect(pool.selectorType, SelectorType.auto);
+    expect(pool.selectedNodeId, isNull);
     final FlowPolicy ai =
         engine.profile.policies.firstWhere((p) => p.id == 'policy-ai');
     expect(ai.selectorType, SelectorType.manual);
@@ -88,10 +91,15 @@ void main() {
 
     final Map<String, dynamic> config =
         compileConfig(engine.profile, engine.nodes);
+    // Pool outbound stays auto (urltest); the policy routes via a
+    // cloned selector group defaulting to the picked node.
     final Map<dynamic, dynamic> poolOutbound = (config['outbounds'] as List)
         .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
-    expect(poolOutbound['type'], 'selector');
-    expect(poolOutbound['default'], 'JP 01');
+    expect(poolOutbound['type'], 'urltest');
+    final Map<dynamic, dynamic> policyOutbound = (config['outbounds'] as List)
+        .firstWhere((o) => (o as Map)['tag'] == '${ai.name}出口') as Map;
+    expect(policyOutbound['type'], 'selector');
+    expect(policyOutbound['default'], 'JP 01');
   });
 
   testWidgets('manual selector with no nodes shows an empty state',

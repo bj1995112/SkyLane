@@ -1025,11 +1025,9 @@ class _DashboardPageState extends State<DashboardPage>
       };
 
   /// The node a route row reports for [pool]: the pinned node for a
-  /// manual pool (compiler default = first member when none is
-  /// pinned), or the fastest TCP-probed member for auto / failover /
-  /// load-balance pools. The kernel's urltest pick is not reported
-  /// back to the UI, so auto pools never claim a node they have not
-  /// measured — they show null and the row says so.
+  /// manual pool, else the kernel-reported selected member for
+  /// auto / failover / load-balance pools (null until the kernel
+  /// reports — never a TCP-fastest guess).
   ProxyNode? _routeDisplayNode(ExitPool pool, List<ProxyNode> members) {
     if (members.isEmpty) return null;
     if (pool.selectorType == SelectorType.manual) {
@@ -1038,16 +1036,11 @@ class _DashboardPageState extends State<DashboardPage>
       }
       return members.first;
     }
-    ProxyNode? fastest;
-    int? fastestMs;
+    final String? selectedId = engine.kernelSelectedNodeId(pool);
     for (final ProxyNode member in members) {
-      final int? ms = _latencyMs[member.id];
-      if (ms != null && (fastestMs == null || ms < fastestMs)) {
-        fastest = member;
-        fastestMs = ms;
-      }
+      if (member.id == selectedId) return member;
     }
-    return fastest;
+    return null;
   }
 
   /// One expanded route row per exit pool: indigo bar, blue bold pool
@@ -1067,7 +1060,7 @@ class _DashboardPageState extends State<DashboardPage>
     } else if (pool.selectorType == SelectorType.manual) {
       nodeLine = current!.name;
     } else if (current != null) {
-      nodeLine = '测速最快 · ${current.name}';
+      nodeLine = '当前 · ${current.name}';
     } else {
       nodeLine = '由内核自动选择';
     }
@@ -1476,7 +1469,7 @@ class _DashboardPageState extends State<DashboardPage>
         return SafeArea(
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxHeight: MediaQuery.of(sheetContext).size.height * 0.82,
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.72,
             ),
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(
@@ -1571,11 +1564,14 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   Widget _logRow(BuildContext context, EngineLogEntry entry) {
-    final Color color = switch (entry.level) {
-      'error' => AppColors.danger,
-      'warn' => AppColors.warning,
-      _ => AppColors.accentMint,
-    };
+    final bool routine = entry.isRoutineConnectionError;
+    final Color color = routine
+        ? context.palette.textMuted
+        : switch (entry.level) {
+            'error' => AppColors.danger,
+            'warn' => AppColors.warning,
+            _ => AppColors.accentMint,
+          };
     String two(int v) => v.toString().padLeft(2, '0');
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
@@ -1588,7 +1584,7 @@ class _DashboardPageState extends State<DashboardPage>
           ),
           const SizedBox(width: AppSpacing.sm),
           Text(
-            '${two(entry.at.hour)}:${two(entry.at.minute)}:${two(entry.at.second)}',
+            '${two(entry.latestAt.hour)}:${two(entry.latestAt.minute)}:${two(entry.latestAt.second)}',
             style: AppText.of(
               context,
             ).mono(size: 11, color: context.palette.textMuted),
@@ -1596,9 +1592,11 @@ class _DashboardPageState extends State<DashboardPage>
           const SizedBox(width: AppSpacing.sm),
           Expanded(
             child: Text(
-              entry.message,
+              entry.count > 1
+                  ? '${entry.message}（×${entry.count}）'
+                  : entry.message,
               style: AppText.of(context).bodySmall(
-                entry.level == 'error'
+                entry.level == 'error' && !routine
                     ? AppColors.danger
                     : context.palette.textPrimary,
               ),
@@ -1655,7 +1653,7 @@ class _DashboardPageState extends State<DashboardPage>
             return SafeArea(
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  maxHeight: MediaQuery.of(context).size.height * 0.82,
+                  maxHeight: MediaQuery.of(context).size.height * 0.72,
                 ),
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(
@@ -1773,7 +1771,8 @@ class _DashboardPageState extends State<DashboardPage>
         // the shared store.
         final Map<String, int?> delays = await engine.urlTestAll();
         _probeOverlay.addAll(<String, int?>{
-          for (final ProxyNode n in nodes) n.id: delays[n.id],
+          for (final ProxyNode n in nodes)
+            if (delays.containsKey(n.id)) n.id: delays[n.id],
         });
         onProgress();
       } else {

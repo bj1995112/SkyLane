@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -7,6 +5,8 @@ import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../core/custom_ruleset.dart';
 import '../../core/models.dart';
+import '../../core/presets.dart';
+import '../../core/ruleset_match.dart';
 import '../../core/ruleset_sources.dart';
 import '../../data/app_store.dart' show SubscriptionTemplate;
 import '../../data/node_view.dart';
@@ -61,6 +61,7 @@ class _StrategyPageState extends State<StrategyPage> {
   bool _simWhy = false;
   _SimResult? _simResult;
   String? _simError;
+  bool _simRunning = false;
 
   /// Expanded pool ids (view-only state).
   final Set<String> _expandedPools = <String>{};
@@ -136,8 +137,7 @@ class _StrategyPageState extends State<StrategyPage> {
         _ => policy.action.type == FlowActionType.route,
       };
 
-  SelectorType _selectorOfPolicy(FlowPolicy policy) =>
-      _profile.poolById(policy.poolId)?.selectorType ?? policy.selectorType;
+  SelectorType _selectorOfPolicy(FlowPolicy policy) => policy.selectorType;
 
   String _behaviourLabelOf(FlowPolicy policy) {
     for (final def in _behaviourDefs) {
@@ -378,8 +378,6 @@ class _StrategyPageState extends State<StrategyPage> {
                       .copyWith(fontSize: 32, height: 1.15),
                 ),
               ),
-              _healthCapsule(),
-              const SizedBox(width: 8),
               Material(
                 color: Colors.transparent,
                 borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -413,61 +411,6 @@ class _StrategyPageState extends State<StrategyPage> {
         ],
         ..._subPageContent(),
       ],
-    );
-  }
-
-  /// Health = enabled policies (60%) + enabled rule-sets (25%) +
-  /// having usable exit nodes (15%), all from the live model.
-  double get _healthFraction {
-    final int totalPolicies = _profile.policies.length;
-    final double policyPart = totalPolicies == 0
-        ? 0
-        : _profile.policies.where((p) => p.enabled).length / totalPolicies;
-    final int totalSets = _ruleSets.length;
-    final double setPart = totalSets == 0
-        ? 1
-        : _ruleSets.where((_RuleSet r) => r.enabled).length / totalSets;
-    final double nodePart = _engine.nodes.isEmpty ? 0 : 1;
-    return policyPart * 0.6 + setPart * 0.25 + nodePart * 0.15;
-  }
-
-  Widget _healthCapsule() {
-    final int percent = (_healthFraction * 100).round();
-    final Color dot = percent >= 80
-        ? context.palette.success
-        : (percent >= 50 ? context.palette.warning : context.palette.danger);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        color: context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        border: Border.all(color: context.palette.border),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Container(
-            width: 9,
-            height: 9,
-            decoration: BoxDecoration(
-              color: dot,
-              shape: BoxShape.circle,
-              boxShadow: <BoxShadow>[
-                BoxShadow(color: dot.withValues(alpha: 0.45), blurRadius: 7),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Text(
-            '配置健康 $percent%',
-            style: AppText.of(context)
-                .bodySmall(
-                  context.palette.textSecondary,
-                )
-                .copyWith(fontWeight: FontWeight.w600),
-          ),
-        ],
-      ),
     );
   }
 
@@ -828,7 +771,7 @@ class _StrategyPageState extends State<StrategyPage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           _cardHeader(
-            '策略去向分布',
+            '策略去向（按条数）',
             trailing: Text(
               '已启用  $coverage%',
               style: AppText.of(context).bodySmall(
@@ -1096,6 +1039,15 @@ class _StrategyPageState extends State<StrategyPage> {
             ],
           ),
           const SizedBox(height: 18),
+          Text(
+            '场景模板',
+            style: AppText.of(context)
+                .bodySmall(context.palette.textSecondary)
+                .copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 10),
+          _scenarioCards(),
+          const SizedBox(height: AppSpacing.cardGap),
           if (_engine.subscriptionTemplates.isNotEmpty) ...<Widget>[
             Text(
               '订阅模板',
@@ -1109,19 +1061,25 @@ class _StrategyPageState extends State<StrategyPage> {
               _subscriptionTemplateRow(template),
               const SizedBox(height: AppSpacing.cardGap),
             ],
-            Text(
-              '内置模板',
-              style: AppText.of(context)
-                  .bodySmall(context.palette.textSecondary)
-                  .copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 10),
           ],
-          for (int i = 0; i < _engine.presets.length; i++) ...<Widget>[
-            _presetRow(_engine.presets[i]),
-            if (i != _engine.presets.length - 1)
-              const SizedBox(height: AppSpacing.cardGap),
+          Text(
+            '通用方案',
+            style: AppText.of(context)
+                .bodySmall(context.palette.textSecondary)
+                .copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 10),
+          for (final RoutingProfile preset in _engine.presets.where(
+            (RoutingProfile p) => !isScenarioPresetId(p.id),
+          )) ...<Widget>[
+            _presetRow(preset),
+            const SizedBox(height: AppSpacing.cardGap),
           ],
+          OutlinedButton.icon(
+            onPressed: () => _exportTemplate(_profile),
+            icon: const Icon(Icons.ios_share_outlined, size: 16),
+            label: Text('导出当前方案「${_profile.name}」'),
+          ),
           if (_engine.hasSnapshot) ...<Widget>[
             const SizedBox(height: AppSpacing.cardGap),
             OutlinedButton.icon(
@@ -1135,6 +1093,280 @@ class _StrategyPageState extends State<StrategyPage> {
           ],
         ],
       ),
+    );
+  }
+
+  /// Horizontal scenario cards （日常 / 隐私 / 流媒体 / 工作）: each
+  /// applies a genuinely different wiring via the preset channel.
+  Widget _scenarioCards() {
+    const Map<String, (IconData, Color)> visuals = <String, (IconData, Color)>{
+      'preset-daily': (Icons.wb_sunny_outlined, Color(0xFFE8A13A)),
+      'preset-privacy': (Icons.shield_outlined, Color(0xFF4F46E5)),
+      'preset-streaming': (Icons.play_circle_outline, Color(0xFFD64545)),
+      'preset-work': (Icons.work_outline, Color(0xFF0891B2)),
+    };
+    final List<RoutingProfile> scenarios = scenarioProfiles();
+    return SizedBox(
+      height: 168,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: scenarios.length,
+        separatorBuilder: (BuildContext context, int index) =>
+            const SizedBox(width: AppSpacing.cardGap),
+        itemBuilder: (BuildContext context, int index) {
+          final RoutingProfile preset = scenarios[index];
+          final bool selected = preset.id == _engine.activePresetId;
+          final (IconData, Color) visual =
+              visuals[preset.id] ?? (Icons.tune_outlined, AppColors.accentBlue);
+          final Color primary = context.palette.primarySolid;
+          return Container(
+            width: 176,
+            padding: const EdgeInsets.fromLTRB(14, 14, 14, 12),
+            decoration: BoxDecoration(
+              color: selected
+                  ? primary.withValues(alpha: 0.09)
+                  : context.palette.surfaceElevated,
+              borderRadius: BorderRadius.circular(AppRadius.innerCard),
+              border: Border.all(
+                color: selected
+                    ? primary.withValues(alpha: 0.55)
+                    : context.palette.border,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    _iconTile(visual.$1, visual.$2),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        preset.name,
+                        style: AppText.of(context).body().copyWith(
+                            fontSize: 16, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                    if (selected)
+                      Icon(Icons.check_circle, size: 18, color: primary),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Expanded(
+                  child: Text(
+                    preset.description,
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textSecondary)
+                        .copyWith(fontSize: 12),
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Material(
+                        color: primary.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(11),
+                        child: InkWell(
+                          onTap: () {
+                            if (selected) {
+                              showSkySnackBar(
+                                  context, '模板「${preset.name}」已在使用中');
+                              return;
+                            }
+                            _engine.selectPreset(preset.id);
+                            showSkySnackBar(
+                              context,
+                              '已应用模板「${preset.name}」'
+                              '${_engine.connected ? '，内核已热重载' : ''}',
+                            );
+                          },
+                          borderRadius: BorderRadius.circular(11),
+                          child: Container(
+                            height: 34,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(
+                                  color: primary.withValues(alpha: 0.45)),
+                            ),
+                            child: Text(
+                              selected ? '使用中' : '应用',
+                              style: TextStyle(
+                                color: primary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      tooltip: '预览',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _previewTemplate(preset),
+                      icon: const Icon(Icons.visibility_outlined, size: 18),
+                    ),
+                    IconButton(
+                      tooltip: '导出',
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _exportTemplate(preset),
+                      icon: const Icon(Icons.ios_share_outlined, size: 18),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// Export sheet: template JSON (current scheme or a chosen
+  /// template), copyable / selectable for sharing. Including nodes
+  /// is opt-in (default off) with an explicit credential warning.
+  Future<void> _exportTemplate(RoutingProfile profile) async {
+    bool includeNodes = false;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.palette.sheetBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+      ),
+      builder: (BuildContext sheetContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheetState) {
+            final String text = buildTemplateExport(
+              profile,
+              nodes: _engine.nodes,
+              includeNodes: includeNodes,
+            );
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.of(sheetContext).size.height * 0.85,
+                ),
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+                  children: <Widget>[
+                    Center(
+                      child: Container(
+                        width: 44,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: context.palette.borderStrong,
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Text(
+                      '导出模板「${profile.name}」',
+                      style: AppText.of(context).sectionTitle().copyWith(
+                            fontSize: 19,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${profile.policies.length} 条策略 · '
+                      '${profile.ruleSets.map((RuleSetRef r) => r.logicalTag).toSet().length} 个规则集 · '
+                      '${profile.pools.length} 个出口池。'
+                      '复制后可在另一台设备的「导入」里粘贴应用。',
+                      style: AppText.of(context)
+                          .bodySmall(context.palette.textSecondary),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                '同时包含节点（${_engine.nodes.where((ProxyNode n) => !n.isInfoNode).length} 个）',
+                                style: AppText.of(context)
+                                    .body()
+                                    .copyWith(fontWeight: FontWeight.w600),
+                              ),
+                              Text(
+                                includeNodes
+                                    ? '警告：节点含服务器地址与密码/UUID 等凭据，'
+                                        '拿到这份文本的人就能使用你的节点，只发给可信的人。'
+                                    : '默认不含节点，只导出分流方案本身。',
+                                style: AppText.of(context).bodySmall(
+                                  includeNodes
+                                      ? AppColors.danger
+                                      : context.palette.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        skyIosSwitch(
+                          context,
+                          value: includeNodes,
+                          onChanged: (bool v) =>
+                              setSheetState(() => includeNodes = v),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      constraints: const BoxConstraints(maxHeight: 260),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color:
+                            context.palette.surfaceMuted.withValues(alpha: 0.6),
+                        borderRadius:
+                            BorderRadius.circular(AppRadius.innerCard),
+                        border: Border.all(color: context.palette.border),
+                      ),
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          text,
+                          style: AppText.of(context).mono(size: 11),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: <Widget>[
+                        OutlinedButton(
+                          onPressed: () => Navigator.of(sheetContext).pop(),
+                          child: const Text('关闭'),
+                        ),
+                        const SizedBox(width: 10),
+                        _primaryButton('复制导出文本', () async {
+                          await Clipboard.setData(ClipboardData(text: text));
+                          if (sheetContext.mounted) {
+                            Navigator.of(sheetContext).pop();
+                          }
+                          if (mounted) {
+                            showSkySnackBar(
+                              context,
+                              includeNodes
+                                  ? '已复制（含节点凭据，请勿外泄）'
+                                  : '已复制模板「${profile.name}」',
+                            );
+                          }
+                        }),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1283,6 +1515,25 @@ class _StrategyPageState extends State<StrategyPage> {
                           .bodySmall()
                           .copyWith(fontWeight: FontWeight.w700),
                     ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Material(
+                color: context.palette.surface,
+                borderRadius: BorderRadius.circular(13),
+                child: InkWell(
+                  onTap: () => _exportTemplate(preset),
+                  borderRadius: BorderRadius.circular(13),
+                  child: Container(
+                    height: 40,
+                    width: 44,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(color: context.palette.border),
+                    ),
+                    child: const Icon(Icons.ios_share_outlined, size: 18),
                   ),
                 ),
               ),
@@ -1436,7 +1687,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  '粘贴模板 JSON（RoutingProfile 格式），导入前会自动保存当前方案快照。',
+                  '粘贴导出的模板文本（可含节点），导入前会自动保存当前方案快照。',
                   style: AppText.of(context).bodySmall(
                     context.palette.textSecondary,
                   ),
@@ -1480,19 +1731,20 @@ class _StrategyPageState extends State<StrategyPage> {
     controller.dispose();
     if (text == null || text.trim().isEmpty || !mounted) return;
     try {
-      final Object? decoded = jsonDecode(text);
-      if (decoded is! Map) throw const FormatException('不是 JSON 对象');
-      final RoutingProfile profile =
-          RoutingProfile.fromJson(decoded.cast<String, dynamic>());
-      if (profile.policies.isEmpty) {
-        throw const FormatException('模板不含策略');
-      }
-      _engine.importProfile(profile);
+      // Accepts the export envelope (optionally with nodes) and the
+      // older bare RoutingProfile JSON.
+      final TemplateImport parsed = parseTemplateExport(text);
+      final int importedNodes =
+          parsed.nodes.isEmpty ? 0 : _engine.importTemplateNodes(parsed.nodes);
+      _engine.importProfile(parsed.profile);
       showSkySnackBar(
         context,
-        '已导入模板「${profile.name}」'
+        '已导入模板「${parsed.profile.name}」'
+        '${importedNodes > 0 ? '，含 $importedNodes 个节点' : ''}'
         '${_engine.connected ? '，内核已热重载' : ''}',
       );
+    } on FormatException catch (e) {
+      showSkySnackBar(context, '导入失败：${e.message}');
     } catch (e) {
       showSkySnackBar(context, '导入失败：$e');
     }
@@ -1789,6 +2041,50 @@ class _StrategyPageState extends State<StrategyPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         _pasteAddRuleSetsButton(),
+        const SizedBox(height: AppSpacing.cardGap),
+        _plainCard(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text('自动更新规则集',
+                        style: AppText.of(context)
+                            .body()
+                            .copyWith(fontWeight: FontWeight.w600)),
+                  ),
+                  skyIosSwitch(
+                    context,
+                    value: _engine.rulesetAutoUpdateEnabled,
+                    onChanged: (bool v) =>
+                        _engine.setRulesetAutoUpdate(enabled: v),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              ChoiceChips(
+                options: const <String>['每 6 小时', '每 12 小时', '每天', '每周'],
+                selected: switch (_engine.rulesetAutoUpdateIntervalHours) {
+                  6 => '每 6 小时',
+                  12 => '每 12 小时',
+                  168 => '每周',
+                  _ => '每天',
+                },
+                onSelected: _engine.rulesetAutoUpdateEnabled
+                    ? (String v) => _engine.setRulesetAutoUpdate(
+                          intervalHours: switch (v) {
+                            '每 6 小时' => 6,
+                            '每 12 小时' => 12,
+                            '每周' => 168,
+                            _ => 24,
+                          },
+                        )
+                    : (_) {},
+              ),
+            ],
+          ),
+        ),
         const SizedBox(height: AppSpacing.cardGap),
         _recommendedRuleSetsCard(),
         const SizedBox(height: AppSpacing.cardGap),
@@ -2992,7 +3288,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
-              _blackButton('测试', _runSimulation),
+              _blackButton(_simRunning ? '判定中…' : '测试', _runSimulation),
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
@@ -3147,7 +3443,8 @@ class _StrategyPageState extends State<StrategyPage> {
             const SizedBox(height: 4),
             Text(
               '按流策略列表自上而下匹配，首个命中的分类决定行为与出口；'
-              '规则集内容需内核加载后判定，模拟只对显式域名规则给出确定结论。',
+              '显式域名规则与本地源码格式规则集缓存可确定判定；'
+              '二进制（.srs）缓存与非域名条件无法本地解析，会明确标为无法确定。',
               style: AppText.of(context).caption(),
             ),
           ],
@@ -3156,7 +3453,8 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  void _runSimulation() {
+  Future<void> _runSimulation() async {
+    if (_simRunning) return;
     String domain = _simController.text.trim().toLowerCase();
     domain = domain
         .replaceFirst(RegExp(r'^[a-z]+://'), '')
@@ -3171,43 +3469,36 @@ class _StrategyPageState extends State<StrategyPage> {
       });
       return;
     }
-    // Real matching against the current profile's explicit domain
-    // rules, in compile order. Rule-set (.srs) contents cannot be
-    // evaluated locally, so classes that only match via rule-sets
-    // are reported as candidates instead of a false certainty.
+    setState(() => _simRunning = true);
+    // Three-valued matching in compile order: explicit domain
+    // conditions and locally cached source-format rule-sets give
+    // definite hit/miss; binary (.srs) caches, missing caches and
+    // non-domain conditions stay "unknown" and are reported as
+    // candidates instead of a false certainty (ruleset_match.dart).
+    final RoutingProfile profile = _profile;
     FlowPolicy? matched;
-    String matchedBy = '';
-    final List<String> ruleSetCandidates = <String>[];
-    for (final FlowPolicy policy in _profile.policies) {
+    String matchedDetail = '';
+    final List<String> unknownBefore = <String>[];
+    final List<String> unknownDetails = <String>[];
+    for (final FlowPolicy policy in profile.policies) {
       if (!policy.enabled) continue;
-      final FlowClass c = policy.flowClass;
-      bool regexHit(String pattern) {
-        try {
-          return RegExp(pattern).hasMatch(domain);
-        } catch (_) {
-          return false;
-        }
+      final DomainVerdict verdict =
+          await evaluateFlowClassDomain(policy.flowClass, profile, domain);
+      switch (verdict.verdict) {
+        case RulesetVerdict.hit:
+          matched = policy;
+          matchedDetail = verdict.detail;
+        case RulesetVerdict.unknown:
+          unknownBefore.add(policy.name);
+          if (verdict.detail.isNotEmpty) {
+            unknownDetails.add('「${policy.name}」${verdict.detail}');
+          }
+        case RulesetVerdict.miss:
+          break;
       }
-
-      final bool domainHit = c.domains.contains(domain) ||
-          c.domainSuffixes.any((String suffix) =>
-              domain == suffix || domain.endsWith('.$suffix')) ||
-          c.domainKeywords.any((String k) => domain.contains(k)) ||
-          c.domainRegexes.any(regexHit);
-      // AND classes with non-domain conditions and inverted classes
-      // cannot be decided from a domain alone: candidate, not hit.
-      final bool undecidable =
-          c.invert || (c.logic == FlowLogic.and && _conditionEntries(c) > 1);
-      final bool explicit = domainHit && !undecidable;
-      if (explicit) {
-        matched = policy;
-        matchedBy = '命中显式域名规则';
-        break;
-      }
-      if (c.ruleSetTags.isNotEmpty || (domainHit && undecidable)) {
-        ruleSetCandidates.add(policy.name);
-      }
+      if (matched != null) break;
     }
+    if (!mounted) return;
     String exitOf(FlowPolicy policy) {
       switch (policy.action.type) {
         case FlowActionType.direct:
@@ -3218,7 +3509,7 @@ class _StrategyPageState extends State<StrategyPage> {
         case FlowActionType.dns:
           return 'DNS 模块';
         case FlowActionType.route:
-          final ExitPool? pool = _profile.poolById(policy.poolId);
+          final ExitPool? pool = profile.poolById(policy.poolId);
           if (pool == null) return '未绑定出口池';
           if (_selectorOfPolicy(policy) == SelectorType.manual &&
               policy.selectedNodeId != null) {
@@ -3234,23 +3525,48 @@ class _StrategyPageState extends State<StrategyPage> {
 
     final _SimResult result;
     if (matched != null) {
+      final bool certain = unknownBefore.isEmpty;
       result = _SimResult(
         domain,
         matched.flowClass.name,
         _behaviourLabelOf(matched),
         matched.name,
         exitOf(matched),
-        '$matchedBy，按编译顺序首中即停。'
-        '${ruleSetCandidates.isEmpty ? '' : '更靠前的规则集分类（${ruleSetCandidates.join('、')}）需内核加载 .srs 后判定，可能先命中。'}',
+        '${certain ? '确定命中' : '命中（但非首选确定）'}：'
+        '${matchedDetail.isEmpty ? '命中该分类' : matchedDetail}，'
+        '按流策略顺序首中即停。'
+        '${certain ? '' : '更靠前的「${unknownBefore.join('、')}」本地无法判定，可能先命中：${unknownDetails.join('；')}。'}',
+      );
+    } else if (unknownBefore.isNotEmpty) {
+      // No definite hit, but undecidable classes sit ahead of the
+      // fallback: say so instead of claiming the fallback.
+      final FlowPolicy? fallback = profile.policies.isEmpty
+          ? null
+          : profile.policies.lastWhere(
+              (FlowPolicy p) => p.enabled && _isCatchAll(p),
+              orElse: () => profile.policies.lastWhere(
+                (FlowPolicy p) => p.enabled,
+                orElse: () => profile.policies.last,
+              ),
+            );
+      result = _SimResult(
+        domain,
+        '无法确定（候选：${unknownBefore.first}）',
+        fallback == null ? '-' : _behaviourLabelOf(fallback),
+        fallback?.name ?? '-',
+        fallback == null ? '-' : exitOf(fallback),
+        '未确定命中任何分类；「${unknownBefore.join('、')}」本地无法判定'
+            '（${unknownDetails.join('；')}），需内核加载规则集后才能确认；'
+            '若均未命中，则落到兜底策略「${fallback?.name ?? '-'}」。',
       );
     } else {
-      final FlowPolicy? fallback = _profile.policies.isEmpty
+      final FlowPolicy? fallback = profile.policies.isEmpty
           ? null
-          : _profile.policies.lastWhere(
+          : profile.policies.lastWhere(
               (FlowPolicy p) => p.enabled && _isCatchAll(p),
-              orElse: () => _profile.policies.lastWhere(
+              orElse: () => profile.policies.lastWhere(
                 (FlowPolicy p) => p.enabled,
-                orElse: () => _profile.policies.last,
+                orElse: () => profile.policies.last,
               ),
             );
       result = _SimResult(
@@ -3259,13 +3575,11 @@ class _StrategyPageState extends State<StrategyPage> {
         fallback == null ? '-' : _behaviourLabelOf(fallback),
         fallback?.name ?? '-',
         fallback == null ? '-' : exitOf(fallback),
-        ruleSetCandidates.isEmpty
-            ? '未命中显式域名规则，落到兜底策略。'
-            : '未命中显式域名规则；规则集分类（${ruleSetCandidates.join('、')}）'
-                '需内核加载 .srs 后判定，未命中时落到兜底策略。',
+        '确定未命中全部已启用分类（含本地可解析的规则集缓存），落到兜底策略。',
       );
     }
     setState(() {
+      _simRunning = false;
       _simError = null;
       _simResult = result;
     });
@@ -3857,7 +4171,7 @@ class _StrategyPageState extends State<StrategyPage> {
                       const SizedBox(height: 8),
                       Text(
                         '直接改每条策略的行为，点保存才生效，取消不改动。'
-                        '故障转移 / 负载均衡会同步其出口池的选择模式。',
+                        '故障转移 / 负载均衡只作用于该条策略，不影响共用同一出口池的其他策略。',
                         style: AppText.of(context).caption(),
                       ),
                       const SizedBox(height: 12),
@@ -3973,7 +4287,6 @@ class _StrategyPageState extends State<StrategyPage> {
       },
     );
     if (saved != true || !mounted) return;
-    final Map<String, SelectorType> poolSelectors = <String, SelectorType>{};
     final List<FlowPolicy> policies = <FlowPolicy>[
       for (final FlowPolicy policy in _profile.policies)
         () {
@@ -3994,21 +4307,10 @@ class _StrategyPageState extends State<StrategyPage> {
                   selector == SelectorType.loadBalance)) {
             selector = SelectorType.auto;
           }
-          if (action.type == FlowActionType.route && policy.poolId != null) {
-            poolSelectors[policy.poolId!] = selector;
-          }
           return policy.copyWith(action: action, selectorType: selector);
         }(),
     ];
-    _engine.applyProfile(_profile.copyWith(
-      policies: policies,
-      pools: <ExitPool>[
-        for (final ExitPool pool in _profile.pools)
-          poolSelectors.containsKey(pool.id)
-              ? pool.copyWith(selectorType: poolSelectors[pool.id])
-              : pool,
-      ],
-    ));
+    _engine.applyProfile(_profile.copyWith(policies: policies));
     showSkySnackBar(context, '流行为已保存');
   }
 
@@ -4108,12 +4410,11 @@ class _StrategyPageState extends State<StrategyPage> {
     bool chainOn = policy?.chainPoolId != null;
     String chainPoolId = policy?.chainPoolId ?? '';
     bool logHits = policy?.logHits ?? true;
-    String fallback =
-        _profile.finalDirect || _profile.poolById(_profile.finalPoolId) == null
-            ? (_profile.finalDirect || _profile.pools.isEmpty
-                ? 'direct'
-                : _profile.pools.first.id)
-            : _profile.finalPoolId!;
+    String fallback = policy?.fallbackDirect == true
+        ? 'direct'
+        : (_profile.poolById(policy?.fallbackPoolId) != null
+            ? policy!.fallbackPoolId!
+            : 'global');
     bool manualNode = selector == SelectorType.manual;
     String? error;
 
@@ -4395,9 +4696,10 @@ class _StrategyPageState extends State<StrategyPage> {
                       ],
                       const SizedBox(height: AppSpacing.sm),
                       _dropdownField<String>(
-                        label: '兜底（全部未命中时 · 全局）',
+                        label: '兜底（本条出口池无可用节点时）',
                         value: fallback,
                         options: <(String, String)>[
+                          ('global', '跟随全局兜底'),
                           ('direct', '直连'),
                           for (final ExitPool p in _profile.pools)
                             (p.id, '出口池 · ${p.name}'),
@@ -4543,6 +4845,9 @@ class _StrategyPageState extends State<StrategyPage> {
       chainPoolId:
           chainOn && action.type == FlowActionType.route ? chainPoolId : null,
       logHits: logHits,
+      fallbackPoolId:
+          fallback == 'global' || fallback == 'direct' ? null : fallback,
+      fallbackDirect: fallback == 'direct',
     );
     final List<FlowPolicy> policies = List<FlowPolicy>.of(_profile.policies);
     if (policy == null) {
@@ -4557,22 +4862,12 @@ class _StrategyPageState extends State<StrategyPage> {
       if (index < 0) return;
       policies[index] = saved;
     }
-    _engine.applyProfile(_profile.copyWith(
-      policies: policies,
-      finalDirect: fallback == 'direct',
-      finalPoolId: fallback == 'direct' ? _profile.finalPoolId : fallback,
-    ));
+    _engine.applyProfile(_profile.copyWith(policies: policies));
     // Visual order is the match order: renumber priorities to match.
     _applyPolicyOrder(_profile.policies);
-    // Write the selector through the pool so the pool sub-page, the
-    // proxy-page group and the compiled config all agree.
-    if (pool != null && action.type == FlowActionType.route) {
-      _engine.setPoolSelector(
-        pool.id,
-        selectorType: selector,
-        selectedNodeId: pickedNodeId,
-      );
-    }
+    // Selector stays on this policy only; the compiler clones a
+    // group outbound when it differs from the pool's, so shared
+    // pools are not rewritten.
     showSkySnackBar(
       context,
       selector == SelectorType.manual && pickedNodeId == null

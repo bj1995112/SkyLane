@@ -12,11 +12,14 @@ import '../../app/engine_controller.dart';
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
+import '../../data/node_probe.dart';
 import '../../data/webdav_sync.dart';
 import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/common_widgets.dart';
 import 'network_page.dart';
+// SkyPrimaryButton also exists in common_widgets; hide the
+// settings_page copy so this file has one unambiguous definition.
 import 'settings_page.dart';
 
 /// 05 工具 — grouped white-card entries (clean-room wording).
@@ -142,7 +145,8 @@ class _ToolsPageState extends State<ToolsPage> {
                     ? '已连接：内核经每个节点请求测速地址的真实延迟（urltest）'
                     : '未连接：直连每个节点地址的 TCP 建连耗时，'
                         '不代表经代理的实际延迟',
-                child: _SpeedTestDrawer(engine: _engine),
+                child:
+                    _SpeedTestDrawer(engine: _engine, controller: _controller),
               ),
             ),
             SkyRow(
@@ -340,10 +344,8 @@ class _AutomationPageState extends State<_AutomationPage> {
     if (mounted) setState(() => _device = device);
   }
 
-  String _ruleSubtitle(AutomationRule rule) {
-    final String action = rule.action == 'disconnect' ? '断开连接' : '自动连接';
-    return '${automationTriggerLabel(rule)} · $action';
-  }
+  String _ruleSubtitle(AutomationRule rule) =>
+      '${automationTriggerLabel(rule)} · ${automationActionLabel(rule)}';
 
   String get _deviceSummary {
     final DeviceState? device = _device ?? _engine.automation?.lastDeviceState;
@@ -364,7 +366,11 @@ class _AutomationPageState extends State<_AutomationPage> {
       context,
       title: rule == null ? '新建自动化规则' : '编辑自动化规则',
       subtitle: '保存后立即按新规则检查一次，之后每 30 秒自动检查',
-      child: _AutomationRuleEditor(controller: _controller, rule: rule),
+      child: _AutomationRuleEditor(
+        controller: _controller,
+        engine: _engine,
+        rule: rule,
+      ),
     );
     if (mounted) setState(() {});
   }
@@ -394,7 +400,7 @@ class _AutomationPageState extends State<_AutomationPage> {
         PageHeader(
           number: '05',
           title: '自动化',
-          subtitle: '按 Wi-Fi、时间或充电状态自动连接 / 断开',
+          subtitle: '按 Wi-Fi、时间或充电状态自动连接 / 断开 / 切换方案',
           trailing: OutlinedButton.icon(
             onPressed: () => _editRule(),
             icon: const Icon(Icons.add, size: 17),
@@ -434,7 +440,8 @@ class _AutomationPageState extends State<_AutomationPage> {
                 child: Text(
                   'App 运行期间每 30 秒检查一次并真实执行（连接状态变化时也会检查）；'
                   'App 被系统杀掉期间不会触发，重新打开后会立即补检。'
-                  '多条规则同时命中且动作冲突时，断开优先。'
+                  '多条规则同时命中且动作冲突时，断开优先（切换方案会被压住）；'
+                  '切换方案可与自动连接组合（先切换再连接），切换前会保留快照可回滚。'
                   '手动切换连接后，引擎不会反复干预，直到条件发生变化。',
                   style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
                 ),
@@ -552,15 +559,50 @@ class _AutomationPageState extends State<_AutomationPage> {
               );
             }).toList(),
           ),
+        const SkyGroupTitle('执行历史'),
+        SkyGroupCard(
+          children: _historyRows(),
+        ),
       ],
     );
+  }
+
+  List<Widget> _historyRows() {
+    final List<AutomationHistoryEntry> history =
+        _controller.settings.automationHistory;
+    if (history.isEmpty) {
+      return <Widget>[
+        SkyRow(
+          icon: Icons.history_outlined,
+          color: SkyTileColors.slate,
+          title: '暂无执行记录',
+          subtitle: '规则触发连接、断开或切换方案后会记录在这里（最近 30 条）',
+        ),
+      ];
+    }
+    String two(int v) => v.toString().padLeft(2, '0');
+    return history.map((AutomationHistoryEntry entry) {
+      final DateTime at = entry.at;
+      return SkyRow(
+        icon: entry.success ? Icons.check_circle_outline : Icons.error_outline,
+        color: entry.success ? SkyTileColors.green : SkyTileColors.pink,
+        title: entry.summary,
+        subtitle: '${at.month}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}'
+            '${entry.ruleNames.isEmpty ? '' : ' · 规则「${entry.ruleNames.join('、')}」'}',
+      );
+    }).toList();
   }
 }
 
 class _AutomationRuleEditor extends StatefulWidget {
-  const _AutomationRuleEditor({required this.controller, this.rule});
+  const _AutomationRuleEditor({
+    required this.controller,
+    required this.engine,
+    this.rule,
+  });
 
   final AppController controller;
+  final EngineController engine;
   final AutomationRule? rule;
 
   @override
@@ -575,7 +617,21 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
   late String _kind = widget.rule?.kind ?? 'wifi';
   late bool _chargingWhen = widget.rule?.chargingWhen ?? true;
   late String _action = widget.rule?.action ?? 'connect';
+  late String _targetProfileId = widget.rule?.targetProfileId ?? '';
   late bool _enabled = widget.rule?.enabled ?? true;
+  @override
+  void initState() {
+    super.initState();
+    // A saved target that no longer exists (template deleted)
+    // falls back to the first option so what the dropdown shows
+    // is what saving writes.
+    if (_action == 'switchProfile' &&
+        _targetOption(_targetProfileId) == null &&
+        _targetOptions.isNotEmpty) {
+      _targetProfileId = _targetOptions.first.$1;
+    }
+  }
+
   late TimeOfDay _start = _parseTime(widget.rule?.startTime, 8, 0);
   late TimeOfDay _end = _parseTime(widget.rule?.endTime, 23, 0);
   String? _error;
@@ -654,6 +710,23 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
     });
   }
 
+  /// Switch targets: built-in/scenario presets plus subscription
+  /// templates, as (id, display name) pairs.
+  List<(String, String)> get _targetOptions => <(String, String)>[
+        for (final RoutingProfile preset in widget.engine.presets)
+          (preset.id, preset.name),
+        for (final SubscriptionTemplate template
+            in widget.engine.subscriptionTemplates)
+          (template.id, '${template.name}（订阅模板）'),
+      ];
+
+  (String, String)? _targetOption(String id) {
+    for (final (String, String) option in _targetOptions) {
+      if (option.$1 == id) return option;
+    }
+    return null;
+  }
+
   void _save() {
     final String name = _nameController.text.trim();
     final String ssid = _ssidController.text.trim();
@@ -663,6 +736,12 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
     }
     if (_kind == 'wifi' && ssid.isEmpty) {
       setState(() => _error = 'Wi-Fi 规则需要填写网络名称（SSID）');
+      return;
+    }
+    final (String, String)? target =
+        _action == 'switchProfile' ? _targetOption(_targetProfileId) : null;
+    if (_action == 'switchProfile' && target == null) {
+      setState(() => _error = '切换方案需要选择一个目标模板');
       return;
     }
     final List<AutomationRule> rules =
@@ -680,6 +759,8 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
           endTime: _formatTime(_end),
           chargingWhen: _chargingWhen,
           action: _action,
+          targetProfileId: target?.$1 ?? '',
+          targetProfileName: target?.$2 ?? '',
         ),
       );
     } else {
@@ -691,7 +772,9 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
         ..startTime = _formatTime(_start)
         ..endTime = _formatTime(_end)
         ..chargingWhen = _chargingWhen
-        ..action = _action;
+        ..action = _action
+        ..targetProfileId = target?.$1 ?? ''
+        ..targetProfileName = target?.$2 ?? '';
     }
     persistAppSettings(widget.controller);
     final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
@@ -804,10 +887,30 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
               options: const <(String, String)>[
                 ('connect', '自动连接'),
                 ('disconnect', '断开连接'),
+                ('switchProfile', '切换方案'),
               ],
               value: _action,
-              onChanged: (String v) => setState(() => _action = v),
+              onChanged: (String v) => setState(() {
+                _action = v;
+                if (v == 'switchProfile' &&
+                    _targetOption(_targetProfileId) == null &&
+                    _targetOptions.isNotEmpty) {
+                  _targetProfileId = _targetOptions.first.$1;
+                }
+              }),
             ),
+            if (_action == 'switchProfile')
+              SkyDropdownRow(
+                icon: Icons.swap_horiz_outlined,
+                color: SkyTileColors.blue,
+                title: '目标模板',
+                options: _targetOptions.isEmpty
+                    ? const <(String, String)>[('', '暂无可用模板')]
+                    : _targetOptions,
+                value: _targetOption(_targetProfileId)?.$1 ??
+                    (_targetOptions.isEmpty ? '' : _targetOptions.first.$1),
+                onChanged: (String v) => setState(() => _targetProfileId = v),
+              ),
             SkySwitchRow(
               icon: Icons.toggle_on_outlined,
               color: SkyTileColors.green,
@@ -833,31 +936,31 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
 }
 
 // ---------------------------------------------------------------------------
-// 测速抽屉：已连接时经代理 urltest（内核上报真实延迟并持久化），
-// 未连接时直连 TCP 建连耗时。两种口径在标题与说明中明确区分。
+// 测速抽屉：与首页/代理页共用同一套测速与共享延迟库。打开即显示
+// 共享库已有值（带「x 分钟前测」与历史平均/最低/抖动）；未连接时
+// 直连 TCP 建连耗时（node_probe.probeNodes，并发 8、超时 5 秒，
+// UDP 协议不支持并单列），结果回写共享库；已连接时经代理 urltest
+// （内核上报并由引擎落盘，仅出口池成员，池外保留上次结果）。
 // ---------------------------------------------------------------------------
 
-class _SpeedResult {
-  const _SpeedResult({this.latencyMs, this.error});
-
-  final int? latencyMs;
-  final String? error;
-}
-
 class _SpeedTestDrawer extends StatefulWidget {
-  const _SpeedTestDrawer({required this.engine});
+  const _SpeedTestDrawer({required this.engine, required this.controller});
 
   final EngineController engine;
+  final AppController controller;
 
   @override
   State<_SpeedTestDrawer> createState() => _SpeedTestDrawerState();
 }
 
 class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
-  final Map<String, _SpeedResult> _results = <String, _SpeedResult>{};
+  /// Results of the current/last run in this drawer; nodes without
+  /// an entry fall back to the shared latency store.
+  final Map<String, ProbeResult> _results = <String, ProbeResult>{};
   bool _running = false;
   bool _cancelled = false;
   int _done = 0;
+  int _total = 0;
 
   @override
   void dispose() {
@@ -872,79 +975,64 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
       _running = true;
       _cancelled = false;
       _done = 0;
+      _total = nodes.length;
       _results.clear();
     });
     if (widget.engine.connected) {
-      // Through-proxy urltest: kernel sweeps every pool group and
-      // reports delays; engine persists them as urltest latencies.
+      // Through-proxy urltest: the kernel sweeps every pool group
+      // and the engine persists the delays as urltest latencies.
+      // Nodes outside every pool are absent from the result: they
+      // keep their stored value instead of a fake 未连通.
       final Map<String, int?> delays = await widget.engine.urlTestAll();
-      if (!mounted || _cancelled) {
-        if (mounted) setState(() => _running = false);
-        return;
-      }
+      if (!mounted) return;
       setState(() {
-        for (final ProxyNode node in nodes) {
-          final int? ms = delays[node.id];
-          _results[node.id] = ms == null
-              ? const _SpeedResult(error: '经代理未连通')
-              : _SpeedResult(latencyMs: ms);
+        if (!_cancelled) {
+          for (final MapEntry<String, int?> e in delays.entries) {
+            _results[e.key] = e.value == null
+                ? const ProbeResult(error: '经代理未连通')
+                : ProbeResult(latencyMs: e.value);
+          }
+          _done = delays.length;
         }
-        _done = nodes.length;
         _running = false;
       });
       return;
     }
-    int next = 0;
-    Future<void> worker() async {
-      while (!_cancelled && next < nodes.length) {
-        final ProxyNode node = nodes[next++];
-        final Stopwatch watch = Stopwatch()..start();
-        Socket? socket;
-        try {
-          socket = await Socket.connect(
-            node.server,
-            node.port,
-            timeout: const Duration(seconds: 4),
-          );
-          watch.stop();
-          _record(node.id, _SpeedResult(latencyMs: watch.elapsedMilliseconds));
-        } catch (e) {
-          watch.stop();
-          _record(node.id, _SpeedResult(error: _shortError(e)));
-        } finally {
-          socket?.destroy();
-        }
-      }
-    }
-
-    final int workers = nodes.length < 8 ? nodes.length : 8;
-    await Future.wait(
-      List<Future<void>>.generate(workers, (_) => worker()),
+    final Map<String, ProbeResult> results = await probeNodes(
+      nodes,
+      concurrency: 8,
+      timeout: const Duration(seconds: 5),
+      isCancelled: () => _cancelled,
+      onResult: (ProxyNode node, ProbeResult result) {
+        if (!mounted) return;
+        setState(() {
+          _results[node.id] = result;
+          _done++;
+        });
+      },
     );
+    // Write back to the shared store (also when stopped early or
+    // the drawer was closed mid-run: finished probes are real).
+    // UDP-unsupported entries are skipped inside, so they never
+    // overwrite a good urltest value.
+    widget.controller.recordProbeResults(results);
     if (mounted) setState(() => _running = false);
   }
 
-  void _record(String nodeId, _SpeedResult result) {
-    if (!mounted) return;
-    setState(() {
-      _results[nodeId] = result;
-      _done++;
-    });
-  }
-
-  String _shortError(Object e) {
-    if (e is SocketException) {
-      return e.osError?.message ?? '连接失败';
-    }
-    return '连接失败';
+  /// Effective latency ms for sorting/display: this run's result
+  /// first, then the shared store.
+  int? _effectiveMs(ProxyNode node) {
+    final ProbeResult? result = _results[node.id];
+    if (result != null) return result.latencyMs;
+    return widget.controller.latencyOf(node.id)?.latencyMs;
   }
 
   @override
   Widget build(BuildContext context) {
     final List<ProxyNode> nodes = List<ProxyNode>.of(widget.engine.nodes)
       ..sort((ProxyNode a, ProxyNode b) {
-        final int? la = _results[a.id]?.latencyMs;
-        final int? lb = _results[b.id]?.latencyMs;
+        final int? la = _effectiveMs(a);
+        final int? lb = _effectiveMs(b);
         if (la != null && lb != null) return la.compareTo(lb);
         if (la != null) return -1;
         if (lb != null) return 1;
@@ -972,12 +1060,62 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
                   '先在代理页导入订阅或添加节点',
                   style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
                 ),
+                const SizedBox(height: AppSpacing.md),
+                SkyPrimaryButton(
+                  label: '去代理页添加',
+                  icon: Icons.add,
+                  onPressed: () => Navigator.of(context).maybePop(),
+                ),
               ],
             ),
           ),
         ],
       );
     }
+    // Summary over the effective state (this run merged over the
+    // shared store); UDP-unsupported counted separately, never
+    // as 未连通.
+    int ok = 0;
+    int timeout = 0;
+    int unreachable = 0;
+    int udp = 0;
+    int untested = 0;
+    for (final ProxyNode node in nodes) {
+      final ProbeResult? result = _results[node.id];
+      if (result != null) {
+        if (result.ok) {
+          ok++;
+        } else if (result.unsupported) {
+          udp++;
+        } else if (result.failureLabel == LatencyLabels.timeout) {
+          timeout++;
+        } else {
+          unreachable++;
+        }
+        continue;
+      }
+      final NodeLatency? stored = widget.controller.latencyOf(node.id);
+      if (stored == null) {
+        if (!widget.engine.connected && !isTcpProbeable(node.protocol)) {
+          udp++;
+        } else {
+          untested++;
+        }
+      } else if (stored.ok) {
+        ok++;
+      } else if (stored.failureLabel == LatencyLabels.timeout) {
+        timeout++;
+      } else {
+        unreachable++;
+      }
+    }
+    final String summary = <String>[
+      '连通 $ok/${nodes.length}',
+      if (timeout > 0) '${LatencyLabels.timeout} $timeout',
+      if (unreachable > 0) '${LatencyLabels.unreachable} $unreachable',
+      if (udp > 0) '${LatencyLabels.udpUnsupported} $udp',
+      if (untested > 0) '${LatencyLabels.untested} $untested',
+    ].join(' · ');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -986,10 +1124,10 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
             Expanded(
               child: Text(
                 _running
-                    ? '测速中 $_done/${nodes.length}…'
+                    ? '测速中 $_done/$_total…'
                     : _results.isEmpty
-                        ? '共 ${nodes.length} 个节点'
-                        : '已完成 $_done/${nodes.length}，按耗时排序',
+                        ? '共 ${nodes.length} 个节点 · $summary'
+                        : '已完成 $_done/$_total · $summary',
                 style: AppText.of(context).bodySmall(),
               ),
             ),
@@ -1016,62 +1154,106 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
         if (_running) ...<Widget>[
           const SizedBox(height: AppSpacing.md),
           SkyProgressBar(
-            fraction: nodes.isEmpty ? 0 : _done / nodes.length,
+            fraction: _total == 0 ? 0 : _done / _total,
             color: SkyTileColors.orange,
           ),
         ],
         const SizedBox(height: AppSpacing.md),
         SkyGroupCard(
-          children: nodes.map((ProxyNode node) {
-            final _SpeedResult? result = _results[node.id];
-            final Widget trailing;
-            if (result == null) {
-              trailing = Text(
-                _running ? '等待中' : '未测',
-                style: AppText.of(context).caption(),
-              );
-            } else if (result.latencyMs != null) {
-              trailing = Text(
-                '${result.latencyMs} ms',
-                style: AppText.of(context).mono(
-                  size: 13,
-                  color: AppColors.latencyColor(result.latencyMs!),
-                  weight: FontWeight.w700,
-                ),
-              );
-            } else {
-              trailing = Text(
-                '不可达',
-                style: AppText.of(context).bodySmall(AppColors.danger),
-              );
-            }
-            return SkyRow(
-              icon: Icons.dns_outlined,
-              color: SkyTileColors.teal,
-              title: node.name,
-              subtitle: result?.error ??
-                  '${node.server}:${node.port}'
-                      '${node.region == null ? '' : ' · ${node.region}'}',
-              trailing: trailing,
-            );
-          }).toList(),
+          children:
+              nodes.map((ProxyNode node) => _nodeRow(context, node)).toList(),
         ),
         const SizedBox(height: AppSpacing.md),
         Text(
           widget.engine.connected
               ? '说明：这是内核经每个节点请求测速地址的往返延迟（urltest），'
-                  '已写入节点延迟；统一延迟开启时会跑两轮取第二轮。'
-              : '说明：这是从本机直连节点地址的 TCP 建连耗时，用于粗筛可用节点；'
-                  '它不经过代理协议。连接后测速会改用经代理的 urltest 延迟。',
+                  '已写入共享节点延迟；仅出口池成员参与，池外节点保留上次结果。'
+                  '统一延迟开启时会跑两轮取第二轮。'
+              : '说明：这是从本机直连节点地址的 TCP 建连耗时（并发 8、超时 5 秒），'
+                  '用于粗筛可用节点，结果已写入共享节点延迟；它不经过代理协议，'
+                  'UDP 协议（Hysteria2/TUIC/WireGuard）不支持 TCP 测速。'
+                  '连接后测速会改用经代理的 urltest 延迟。',
           style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
         ),
       ],
     );
   }
+
+  Widget _nodeRow(BuildContext context, ProxyNode node) {
+    final ProbeResult? result = _results[node.id];
+    final NodeLatency? stored = widget.controller.latencyOf(node.id);
+    final Widget trailing;
+    if (result != null && result.ok) {
+      trailing = _msText(context, result.latencyMs!);
+    } else if (result != null) {
+      trailing = Text(
+        result.failureLabel!,
+        style: AppText.of(context).bodySmall(
+          result.unsupported ? null : AppColors.danger,
+        ),
+      );
+    } else if (stored != null && stored.ok) {
+      trailing = _msText(context, stored.latencyMs!);
+    } else if (stored != null) {
+      trailing = Text(
+        stored.failureLabel!,
+        style: AppText.of(context).bodySmall(AppColors.danger),
+      );
+    } else if (_running) {
+      trailing = Text('等待中', style: AppText.of(context).caption());
+    } else if (!widget.engine.connected && !isTcpProbeable(node.protocol)) {
+      trailing = Text(
+        LatencyLabels.udpUnsupported,
+        style: AppText.of(context).bodySmall(),
+      );
+    } else {
+      trailing = Text(
+        LatencyLabels.untested,
+        style: AppText.of(context).caption(),
+      );
+    }
+    // Subtitle: address, then provenance/freshness of the value on
+    // show, then the history summary when there is enough of it.
+    final List<String> parts = <String>[
+      '${node.server}:${node.port}',
+      if (node.region != null) node.region!,
+    ];
+    if (result != null && !result.unsupported) {
+      parts.add(widget.engine.connected ? '经代理 urltest' : '直连 TCP');
+      parts.add('刚刚测');
+    } else if (stored?.checkedAt != null) {
+      parts.add(stored!.source == 'urltest' ? '经代理 urltest' : '直连 TCP');
+      parts.add(latencyCheckedAgoLabel(stored.checkedAt!));
+    }
+    if (stored != null && stored.sampleCount >= 2) {
+      parts.add(
+        '近 ${stored.sampleCount} 次平均 ${stored.averageMs} · '
+        '最低 ${stored.minMs} · 抖动 ±${stored.jitterMs} ms',
+      );
+    }
+    return SkyRow(
+      icon: Icons.dns_outlined,
+      color: SkyTileColors.teal,
+      title: node.name,
+      subtitle: parts.join(' · '),
+      trailing: trailing,
+    );
+  }
+
+  Widget _msText(BuildContext context, int ms) => Text(
+        '$ms ms',
+        style: AppText.of(context).mono(
+          size: 13,
+          color: AppColors.latencyColor(ms),
+          weight: FontWeight.w700,
+        ),
+      );
 }
 
 // ---------------------------------------------------------------------------
-// 日志抽屉：真实引擎日志，可筛选、复制。
+// 日志抽屉：真实引擎日志，可搜索、按来源（内核 core / 引擎）与级别过滤、
+// 复制、导出为 txt 文件。引擎暂无清除日志接口，「清除」只隐藏当前抽屉
+// 视图里已有的条目并如实标注，新日志仍会出现，重开抽屉旧日志会再现。
 // ---------------------------------------------------------------------------
 
 class _LogsDrawer extends StatefulWidget {
@@ -1084,7 +1266,17 @@ class _LogsDrawer extends StatefulWidget {
 }
 
 class _LogsDrawerState extends State<_LogsDrawer> {
-  String _filter = '全部';
+  final TextEditingController _searchController = TextEditingController();
+  String _levelFilter = '全部';
+  String _sourceFilter = '全部来源';
+  String _query = '';
+
+  /// Local-view clear watermark: entries up to and including this one
+  /// are hidden in this drawer instance only. The engine has no
+  /// clear-logs API, so nothing is deleted engine-side.
+  EngineLogEntry? _clearedThrough;
+  bool _exporting = false;
+  String? _exportedPath;
 
   @override
   void initState() {
@@ -1099,15 +1291,76 @@ class _LogsDrawerState extends State<_LogsDrawer> {
   @override
   void dispose() {
     widget.engine.removeListener(_onChanged);
+    _searchController.dispose();
     super.dispose();
   }
 
-  bool _matches(String level) {
-    return switch (_filter) {
+  /// Core lines carry a [core] / [core-file] message prefix; anything
+  /// else was logged by the app engine itself.
+  static bool _isCore(EngineLogEntry entry) =>
+      entry.message.startsWith('[core]') ||
+      entry.message.startsWith('[core-file]');
+
+  bool _matchesLevel(String level) {
+    return switch (_levelFilter) {
       '信息' => level == 'info',
       '警告' => level == 'warn',
       '错误' => level == 'error',
       _ => true,
+    };
+  }
+
+  bool _matchesSource(EngineLogEntry entry) {
+    return switch (_sourceFilter) {
+      '内核 core' => _isCore(entry),
+      '引擎' => !_isCore(entry),
+      _ => true,
+    };
+  }
+
+  bool _matchesQuery(EngineLogEntry entry) {
+    final String query = _query.trim().toLowerCase();
+    if (query.isEmpty) return true;
+    return entry.message.toLowerCase().contains(query) ||
+        entry.level.toLowerCase().contains(query);
+  }
+
+  bool get _filterActive =>
+      _levelFilter != '全部' ||
+      _sourceFilter != '全部来源' ||
+      _query.trim().isNotEmpty;
+
+  /// Entries not hidden by the local-view clear, oldest first.
+  List<EngineLogEntry> get _visibleEntries {
+    final List<EngineLogEntry> all = widget.engine.logs;
+    final EngineLogEntry? through = _clearedThrough;
+    if (through == null) return all;
+    final int index = all.indexWhere(
+      (EngineLogEntry e) => identical(e, through),
+    );
+    // Watermark already trimmed by the engine cap: everything left
+    // is newer than the clear.
+    if (index < 0) return all;
+    return all.sublist(index + 1);
+  }
+
+  List<EngineLogEntry> get _shownLogs => _visibleEntries.reversed
+      .where(
+        (EngineLogEntry e) =>
+            _matchesLevel(e.level) && _matchesSource(e) && _matchesQuery(e),
+      )
+      .toList();
+
+  int get _hiddenCount => widget.engine.logs.length - _visibleEntries.length;
+
+  static String _levelLabel(String level) {
+    return switch (level) {
+      'info' => '信息',
+      'warn' => '警告',
+      'error' => '错误',
+      'debug' => '调试',
+      'trace' => '跟踪',
+      _ => level,
     };
   }
 
@@ -1119,49 +1372,204 @@ class _LogsDrawerState extends State<_LogsDrawer> {
     };
   }
 
+  String _formatEntries(List<EngineLogEntry> entries) => entries
+      .map(
+        (EngineLogEntry e) =>
+            '${e.latestAt.toIso8601String()} [${e.level}]${e.count > 1 ? ' (×${e.count})' : ''} ${e.message}',
+      )
+      .join('\n');
+
+  void _resetFilters() {
+    setState(() {
+      _levelFilter = '全部';
+      _sourceFilter = '全部来源';
+      _query = '';
+      _searchController.clear();
+    });
+  }
+
+  Future<void> _confirmClearView() async {
+    final int count = _visibleEntries.length;
+    if (count == 0) return;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('清除日志（仅当前视图）？'),
+        content: Text(
+          '引擎暂无清除日志接口，此操作不会删除引擎里的日志，'
+          '只把当前抽屉里已有的 $count 条隐藏起来，方便看之后的新日志。'
+          '关闭并重开抽屉后，这些日志会再次出现。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('仅清当前视图'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    setState(() => _clearedThrough = widget.engine.logs.last);
+    showSkySnackBar(context, '已隐藏当前视图的 $count 条日志（引擎未删除）');
+  }
+
+  /// Same export route as the diagnostics file in the system drawer:
+  /// a timestamped .txt in the app documents directory, with the
+  /// path shown in the drawer and copied for pasting elsewhere.
+  Future<void> _exportLogsFile() async {
+    if (_exporting) return;
+    final List<EngineLogEntry> shown = _shownLogs.reversed.toList();
+    if (shown.isEmpty) return;
+    setState(() => _exporting = true);
+    try {
+      final Directory dir = await getApplicationDocumentsDirectory();
+      final DateTime now = DateTime.now();
+      String two(int v) => v.toString().padLeft(2, '0');
+      final String name = 'skylane-logs-'
+          '${now.year}${two(now.month)}${two(now.day)}-'
+          '${two(now.hour)}${two(now.minute)}${two(now.second)}.txt';
+      final File file = File('${dir.path}/$name');
+      final String header = 'SkyLane 运行日志\n'
+          '导出时间：${now.toIso8601String()}\n'
+          '范围：${_filterActive ? '当前筛选结果' : '全部日志'}'
+          '（级别 $_levelFilter · 来源 $_sourceFilter'
+          '${_query.trim().isEmpty ? '' : ' · 搜索「${_query.trim()}」'}）'
+          '，共 ${shown.length} 条\n'
+          '---\n';
+      await file.writeAsString(
+        '$header${_formatEntries(shown)}\n',
+        flush: true,
+      );
+      await Clipboard.setData(ClipboardData(text: file.path));
+      if (!mounted) return;
+      setState(() => _exportedPath = file.path);
+      showSkySnackBar(context, '日志文件已导出，文件路径已复制');
+    } catch (e) {
+      if (!mounted) return;
+      showSkySnackBar(context, '导出失败：$e');
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
+  }
+
+  Widget _emptyState(BuildContext context) {
+    final bool clearedEmpty =
+        _visibleEntries.isEmpty && widget.engine.logs.isNotEmpty;
+    final String title;
+    final String hint;
+    final Widget action;
+    if (_filterActive && _visibleEntries.isNotEmpty) {
+      title = '没有匹配的日志';
+      hint = '换个关键词，或清除级别 / 来源筛选再看';
+      action = SkyPrimaryButton(
+        label: '清除筛选',
+        icon: Icons.filter_alt_off_outlined,
+        onPressed: _resetFilters,
+      );
+    } else if (clearedEmpty) {
+      title = '当前视图已清空';
+      hint = '只是隐藏了已有条目，新日志出现时会在这里显示；'
+          '引擎里的日志并未删除';
+      action = SkyPrimaryButton(
+        label: '恢复显示',
+        icon: Icons.visibility_outlined,
+        onPressed: () => setState(() => _clearedThrough = null),
+      );
+    } else {
+      title = '暂无日志';
+      hint = '去首页连接内核，或更新规则集后，这里会出现记录';
+      action = SkyPrimaryButton(
+        label: '关闭',
+        icon: Icons.close,
+        onPressed: () => Navigator.of(context).maybePop(),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
+      child: Column(
+        children: <Widget>[
+          Icon(
+            Icons.terminal_outlined,
+            size: 36,
+            color: context.palette.textMuted,
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            title,
+            style: AppText.of(context)
+                .sectionTitle()
+                .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            hint,
+            textAlign: TextAlign.center,
+            style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          action,
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final List<EngineLogEntry> logs = widget.engine.logs.reversed
-        .where((EngineLogEntry e) => _matches(e.level))
-        .toList();
+    final List<EngineLogEntry> logs = _shownLogs;
+    final int visibleTotal = _visibleEntries.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SegmentedCapsule(
-          options: const <String>['全部', '信息', '警告', '错误'],
-          selected: _filter,
-          onSelected: (String v) => setState(() => _filter = v),
+        TextField(
+          controller: _searchController,
+          autocorrect: false,
+          style: AppText.of(context).body(),
+          decoration: skyInputDecoration(
+            context,
+            label: '搜索日志',
+            hint: '输入关键词过滤日志内容',
+            icon: Icons.search_outlined,
+          ).copyWith(
+            suffixIcon: _query.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: '清除搜索',
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: () => setState(() {
+                      _query = '';
+                      _searchController.clear();
+                    }),
+                  ),
+          ),
+          onChanged: (String v) => setState(() => _query = v),
         ),
         const SizedBox(height: AppSpacing.md),
+        SegmentedCapsule(
+          options: const <String>['全部来源', '内核 core', '引擎'],
+          selected: _sourceFilter,
+          onSelected: (String v) => setState(() => _sourceFilter = v),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        SegmentedCapsule(
+          options: const <String>['全部', '信息', '警告', '错误'],
+          selected: _levelFilter,
+          onSelected: (String v) => setState(() => _levelFilter = v),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Text(
+          '显示 ${logs.length} 条 · 当前视图共 $visibleTotal 条'
+          '${_hiddenCount > 0 ? '（已隐藏 $_hiddenCount 条，仅本视图）' : ''}',
+          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+        ),
+        const SizedBox(height: AppSpacing.sm),
         SkyGroupCard(
           children: <Widget>[
             if (logs.isEmpty)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
-                child: Column(
-                  children: <Widget>[
-                    Icon(
-                      Icons.terminal_outlined,
-                      size: 36,
-                      color: context.palette.textMuted,
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    Text(
-                      _filter == '全部' ? '暂无日志' : '没有$_filter级别的日志',
-                      style: AppText.of(context)
-                          .sectionTitle()
-                          .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '连接内核或更新规则集后，这里会出现记录',
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: 13),
-                    ),
-                  ],
-                ),
-              )
+              _emptyState(context)
             else
               ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 420),
@@ -1171,16 +1579,18 @@ class _LogsDrawerState extends State<_LogsDrawer> {
                   itemBuilder: (BuildContext context, int i) {
                     final EngineLogEntry log = logs[i];
                     final String time =
-                        '${log.at.hour.toString().padLeft(2, '0')}:'
-                        '${log.at.minute.toString().padLeft(2, '0')}:'
-                        '${log.at.second.toString().padLeft(2, '0')}';
+                        '${log.latestAt.hour.toString().padLeft(2, '0')}:'
+                        '${log.latestAt.minute.toString().padLeft(2, '0')}:'
+                        '${log.latestAt.second.toString().padLeft(2, '0')}';
                     return Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4),
                       child: Text(
-                        '$time [${log.level}] ${log.message}',
+                        '$time [${_levelLabel(log.level)}]${log.count > 1 ? ' ×${log.count}' : ''} ${log.message}',
                         style: AppText.of(context).mono(
                           size: 11.5,
-                          color: _levelColor(context, log.level),
+                          color: log.isRoutineConnectionError
+                              ? context.palette.textMuted
+                              : _levelColor(context, log.level),
                         ),
                       ),
                     );
@@ -1189,20 +1599,80 @@ class _LogsDrawerState extends State<_LogsDrawer> {
               ),
           ],
         ),
+        if (_exportedPath != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            '日志文件：$_exportedPath（路径已复制）',
+            style: AppText.of(context).mono(
+              size: 11.5,
+              color: context.palette.textSecondary,
+            ),
+          ),
+        ],
         const SizedBox(height: AppSpacing.lg),
-        SkyPrimaryButton(
-          label: '复制全部日志',
-          icon: Icons.copy_outlined,
-          onPressed: widget.engine.logs.isEmpty
-              ? null
-              : () async {
-                  await Clipboard.setData(
-                    ClipboardData(text: widget.engine.exportLogs()),
-                  );
-                  if (context.mounted) {
-                    showSkySnackBar(context, '日志已复制到剪贴板');
-                  }
-                },
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: SkyPrimaryButton(
+                label: _filterActive ? '复制筛选结果' : '复制全部日志',
+                icon: Icons.copy_outlined,
+                onPressed: logs.isEmpty
+                    ? null
+                    : () async {
+                        await Clipboard.setData(
+                          ClipboardData(
+                            text: _formatEntries(logs.reversed.toList()),
+                          ),
+                        );
+                        if (context.mounted) {
+                          showSkySnackBar(
+                            context,
+                            _filterActive
+                                ? '已复制 ${logs.length} 条筛选结果'
+                                : '日志已复制到剪贴板',
+                          );
+                        }
+                      },
+              ),
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: OutlinedButton.icon(
+                onPressed: logs.isEmpty || _exporting ? null : _exportLogsFile,
+                icon: _exporting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.file_download_outlined, size: 18),
+                label: const Text('导出日志文件'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: context.palette.textSecondary,
+                  side: BorderSide(color: context.palette.borderStrong),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: AppSpacing.md,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: visibleTotal == 0 ? null : _confirmClearView,
+            icon: const Icon(Icons.delete_outline, size: 17),
+            label: const Text('清除日志（仅当前视图）'),
+            style: TextButton.styleFrom(
+              foregroundColor: AppColors.danger,
+              padding: EdgeInsets.zero,
+            ),
+          ),
         ),
       ],
     );

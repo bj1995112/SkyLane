@@ -96,10 +96,19 @@ void main() {
             .toList(),
       );
       final manual = compileConfig(manualProfile, nodes);
+      // Policies carry the manual selector; the shared pool stays
+      // urltest and each policy gets a cloned selector group.
       final manualPool = (manual['outbounds'] as List)
           .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
-      expect(manualPool['type'], 'selector');
-      expect(manualPool['default'], 'JP 01');
+      expect(manualPool['type'], 'urltest');
+      final clones = (manual['outbounds'] as List)
+          .where((o) => ((o as Map)['tag'] as String).endsWith('出口'))
+          .toList();
+      expect(clones, isNotEmpty);
+      for (final clone in clones) {
+        expect((clone as Map)['type'], 'selector');
+        expect(clone['default'], 'JP 01');
+      }
     });
 
     test('empty pool falls back to direct; direct profile final', () {
@@ -232,6 +241,56 @@ void main() {
           <String>['[core] WARN slow', '已连接']);
     });
 
+    test('repeated connection refused aggregates, no badge/notify', () {
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      for (int i = 0; i < 5; i++) {
+        engine.debugIngestKernelEvent(KernelLogEvent(
+            'error',
+            '[core] ERROR[000${i + 5}] [${1000 + i} 332ms] connection: '
+                'open connection to 36.155.230.28:63861 using '
+                'outbound/direct[direct]: dial wlan0 (23): dial tcp '
+                '36.155.230.28:63861: connect: connection refused',
+            0));
+      }
+      // Same target + error merges into one counted entry.
+      final refused = engine.logs
+          .where((e) => e.message.contains('connection refused'))
+          .toList();
+      expect(refused.length, 1);
+      expect(refused.single.count, 5);
+      // Routine refusal: log only, not notifications, no badge.
+      expect(engine.notifications, isEmpty);
+      expect(engine.importantErrorCount, 0);
+      expect(engine.insights.errorCount, 0);
+      // A different port is a different target: separate entry,
+      // still routine.
+      engine.debugIngestKernelEvent(const KernelLogEvent(
+          'error',
+          '[core] ERROR[0010] [2000 331ms] connection: open connection '
+              'to 36.155.230.28:53861 using outbound/direct[direct]: '
+              'dial tcp 36.155.230.28:53861: connect: connection refused',
+          0));
+      expect(
+          engine.logs
+              .where((e) => e.message.contains('connection refused'))
+              .length,
+          2);
+      expect(engine.importantErrorCount, 0);
+      // A real kernel error notifies and counts once even repeated.
+      for (int i = 0; i < 3; i++) {
+        engine.debugIngestKernelEvent(KernelLogEvent(
+            'error', '[core] ERROR[002$i] start service: bad config', 0));
+      }
+      expect(engine.importantErrorCount, 1);
+      expect(engine.notifications.length, 1);
+      expect(engine.notifications.single.count, 3);
+      // JSON round-trip keeps the aggregate count.
+      final restored =
+          EngineLogEntry.fromJson(engine.notifications.single.toJson());
+      expect(restored.count, 3);
+    });
+
     test('debug/trace core lines dropped unless verbose', () {
       final engine = EngineController(store: MemoryEngineStateStore());
       addTearDown(engine.dispose);
@@ -239,8 +298,8 @@ void main() {
           'info', '[core] DEBUG[0118] router: match[0] => sniff', 0));
       engine.debugIngestKernelEvent(const KernelLogEvent(
           'trace', '[core] TRACE[0126] connection: closed', 0));
-      engine.debugIngestKernelEvent(const KernelLogEvent(
-          'info', '[core] INFO[0118] router: ok', 0));
+      engine.debugIngestKernelEvent(
+          const KernelLogEvent('info', '[core] INFO[0118] router: ok', 0));
       expect(engine.logs.map((e) => e.message),
           <String>['[core] INFO[0118] router: ok']);
     });

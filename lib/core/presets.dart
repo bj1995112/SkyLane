@@ -10,6 +10,8 @@
 /// must be checked against the upstream branch before being added here.
 library;
 
+import 'dart:convert';
+
 import 'models.dart';
 
 /// URL template for SagerNet geosite rule-sets.
@@ -427,9 +429,243 @@ RoutingProfile directProfile() {
   );
 }
 
-/// All built-in presets, recommended first.
+/// All built-in presets, recommended first, then the scenario
+/// templates, then the two whole-traffic modes the dashboard mode
+/// switch maps onto (global / direct keep their historical ids).
 List<RoutingProfile> presetProfiles() => <RoutingProfile>[
       recommendedProfile(),
+      ...scenarioProfiles(),
       globalProfile(),
       directProfile(),
     ];
+
+/// Scenario template ids, in display order （日常 / 隐私 / 流媒体 / 工作）.
+const List<String> scenarioPresetIds = <String>[
+  'preset-daily',
+  'preset-privacy',
+  'preset-streaming',
+  'preset-work',
+];
+
+bool isScenarioPresetId(String id) => scenarioPresetIds.contains(id);
+
+/// Derives a scenario profile from the recommended wiring with real
+/// routing differences: policies named in [enablePolicies] /
+/// [disablePolicies] flip their enabled flag (their rule-sets follow,
+/// so disabled categories are not downloaded), [policyOrder] moves
+/// the named policies to the front in that order, and [finalDirect]
+/// flips the catch-all exit. Everything else (pools, DNS, custom
+/// rules handling on switch) rides the existing preset mechanism.
+RoutingProfile _deriveScenario({
+  required String id,
+  required String name,
+  required String description,
+  Set<String> enablePolicies = const <String>{},
+  Set<String> disablePolicies = const <String>{},
+  List<String> policyOrder = const <String>[],
+  bool? finalDirect,
+  String? logLevel,
+}) {
+  final RoutingProfile base = recommendedProfile();
+  final List<FlowPolicy> policies = base.policies.map((FlowPolicy p) {
+    if (enablePolicies.contains(p.id)) return p.copyWith(enabled: true);
+    if (disablePolicies.contains(p.id)) return p.copyWith(enabled: false);
+    return p;
+  }).toList();
+  if (policyOrder.isNotEmpty) {
+    final Map<String, FlowPolicy> byId = <String, FlowPolicy>{
+      for (final FlowPolicy p in policies) p.id: p,
+    };
+    final List<FlowPolicy> front = <FlowPolicy>[
+      for (final String pid in policyOrder)
+        if (byId[pid] != null) byId[pid]!,
+    ];
+    policies
+      ..removeWhere((FlowPolicy p) => policyOrder.contains(p.id))
+      ..insertAll(0, front);
+  }
+  // Rule-sets follow their policies: a set stays enabled only while
+  // an enabled policy still references its logical tag.
+  final Set<String> referenced = <String>{
+    for (final FlowPolicy p in policies)
+      if (p.enabled) ...p.flowClass.ruleSetTags,
+  };
+  final List<RuleSetRef> ruleSets = base.ruleSets
+      .map((RuleSetRef r) =>
+          r.copyWith(enabled: referenced.contains(r.logicalTag)))
+      .toList();
+  return RoutingProfile(
+    id: id,
+    name: name,
+    description: description,
+    policies: policies,
+    pools: base.pools,
+    ruleSets: ruleSets,
+    dns: base.dns,
+    finalPoolId: base.finalPoolId,
+    finalDirect: finalDirect ?? base.finalDirect,
+    logLevel: logLevel ?? base.logLevel,
+  );
+}
+
+/// The four scenario templates shown as horizontal cards. Each is a
+/// genuinely different routing wiring, not a renamed copy:
+///
+///  - 日常： recommended + games / P2P-direct / Apple & Microsoft
+///    direct switched on, catch-all via proxy.
+///  - 隐私： no CN-direct carve-out at all — everything except the
+///    LAN leaves through the proxy, ads/tracking rejected first,
+///    quieter core logs.
+///  - 流媒体： streaming claimed before the CN-direct rule (so
+///    domestic CDNs of global platforms still exit abroad), games
+///    on, and the catch-all goes direct so only the named
+///    categories use the proxy.
+///  - 工作： dev / AI / Google / mail claimed first, social,
+///    streaming and entertainment policies off, Apple/Microsoft
+///    direct, catch-all direct.
+List<RoutingProfile> scenarioProfiles() => <RoutingProfile>[
+      _deriveScenario(
+        id: 'preset-daily',
+        name: '日常',
+        description: '均衡分流：常用海外服务走代理，国内与局域网直连，'
+            '游戏与 P2P 直连，广告拦截，其余走代理。',
+        enablePolicies: const <String>{
+          'policy-games',
+          'policy-p2p',
+          'policy-apple',
+          'policy-microsoft',
+        },
+      ),
+      _deriveScenario(
+        id: 'preset-privacy',
+        name: '隐私',
+        description: '除局域网外全部走代理（国内流量也不直连），'
+            '广告与追踪先拦截，日志更克制。',
+        disablePolicies: const <String>{
+          'policy-cn',
+          'policy-apple',
+          'policy-microsoft',
+        },
+        policyOrder: const <String>['policy-ads', 'policy-private'],
+        logLevel: 'warn',
+      ),
+      _deriveScenario(
+        id: 'preset-streaming',
+        name: '流媒体',
+        description: '流媒体与游戏优先走代理（排在国内直连之前），'
+            'AI/社交走代理，其余全部直连，省流量。',
+        enablePolicies: const <String>{'policy-games'},
+        policyOrder: const <String>[
+          'policy-ads',
+          'policy-streaming',
+          'policy-games',
+          'policy-private',
+        ],
+        finalDirect: true,
+      ),
+      _deriveScenario(
+        id: 'preset-work',
+        name: '工作',
+        description: '开发/AI/谷歌/邮件走代理，社交、流媒体与娱乐关闭，'
+            '苹果与微软服务直连，其余直连。',
+        enablePolicies: const <String>{
+          'policy-apple',
+          'policy-microsoft',
+        },
+        disablePolicies: const <String>{
+          'policy-social',
+          'policy-streaming',
+          'policy-entertainment',
+        },
+        policyOrder: const <String>[
+          'policy-ads',
+          'policy-dev',
+          'policy-ai',
+          'policy-google',
+          'policy-mail',
+          'policy-private',
+        ],
+        finalDirect: true,
+      ),
+    ];
+
+// ---------------------------------------------------------------------------
+// Template export / import codec
+// ---------------------------------------------------------------------------
+
+/// Builds the shareable template JSON for [profile].
+///
+/// The envelope is `{skylaneTemplate: 1, exportedAt, profile, nodes?}`
+/// so the importer can tell a template bundle apart from a bare
+/// RoutingProfile. Nodes are only included when [includeNodes] is
+/// true — they carry server addresses and credentials, so the UI
+/// defaults it off and warns before enabling. Local rule-set cache
+/// paths are stripped: they are device-specific and meaningless (and
+/// mildly identifying) on another install.
+String buildTemplateExport(
+  RoutingProfile profile, {
+  List<ProxyNode> nodes = const <ProxyNode>[],
+  bool includeNodes = false,
+  DateTime? exportedAt,
+}) {
+  final RoutingProfile cleaned = profile.copyWith(
+    ruleSets: profile.ruleSets
+        .map((RuleSetRef r) => r.copyWith(clearCache: true))
+        .toList(),
+  );
+  final Map<String, dynamic> envelope = <String, dynamic>{
+    'skylaneTemplate': 1,
+    'exportedAt': (exportedAt ?? DateTime.now()).toIso8601String(),
+    'profile': cleaned.toJson(),
+    if (includeNodes)
+      'nodes': nodes
+          .where((ProxyNode n) => !n.isInfoNode)
+          .map((ProxyNode n) => n.toJson())
+          .toList(),
+  };
+  return const JsonEncoder.withIndent('  ').convert(envelope);
+}
+
+/// One parsed template import: the routing profile plus any bundled
+/// nodes (empty for template-only exports and bare profiles).
+typedef TemplateImport = ({RoutingProfile profile, List<ProxyNode> nodes});
+
+/// Parses template text produced by [buildTemplateExport], and also
+/// accepts a bare RoutingProfile JSON (the pre-export import format).
+/// Throws [FormatException] with a plain-Chinese reason otherwise.
+TemplateImport parseTemplateExport(String text) {
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(text);
+  } on FormatException {
+    throw const FormatException('不是有效的 JSON');
+  }
+  if (decoded is! Map) {
+    throw const FormatException('不是 JSON 对象');
+  }
+  final Map<String, dynamic> root = decoded.cast<String, dynamic>();
+  final Object? profileJson = root['profile'];
+  final RoutingProfile profile;
+  final List<ProxyNode> nodes = <ProxyNode>[];
+  if (profileJson is Map) {
+    profile = RoutingProfile.fromJson(profileJson.cast<String, dynamic>());
+    final Object? rawNodes = root['nodes'];
+    if (rawNodes is List) {
+      for (final Object? entry in rawNodes) {
+        if (entry is Map) {
+          final ProxyNode node =
+              ProxyNode.fromJson(entry.cast<String, dynamic>());
+          if (node.server.isNotEmpty && node.port > 0 && !node.isInfoNode) {
+            nodes.add(node);
+          }
+        }
+      }
+    }
+  } else {
+    profile = RoutingProfile.fromJson(root);
+  }
+  if (profile.policies.isEmpty) {
+    throw const FormatException('模板不含策略');
+  }
+  return (profile: profile, nodes: nodes);
+}

@@ -125,22 +125,58 @@ class EngineLogEntry {
     required this.at,
     required this.level,
     required this.message,
+    this.count = 1,
+    this.lastAt,
   });
 
+  /// First occurrence.
   final DateTime at;
   final String level;
   final String message;
+
+  /// Aggregated occurrences of the same event (same target +
+  /// error); repeats merge into one entry instead of flooding
+  /// the log / notification sheet.
+  final int count;
+
+  /// Most recent occurrence when [count] > 1.
+  final DateTime? lastAt;
+
+  DateTime get latestAt => lastAt ?? at;
+
+  /// Routine per-connection failures (the peer refused / was
+  /// unreachable / timed out). Apps retry these constantly; they
+  /// belong in the log, not in notifications or the badge count.
+  bool get isRoutineConnectionError {
+    if (level != 'error' && level != 'warn') return false;
+    final String m = message.toLowerCase();
+    if (!m.contains('connection: open connection to') &&
+        !m.contains('dial tcp') &&
+        !m.contains('dial udp')) {
+      return false;
+    }
+    return m.contains('connection refused') ||
+        m.contains('network is unreachable') ||
+        m.contains('no route to host') ||
+        m.contains('i/o timeout') ||
+        m.contains('connection reset by peer') ||
+        m.contains('connection timed out');
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'at': at.toIso8601String(),
         'level': level,
         'message': message,
+        if (count > 1) 'count': count,
+        if (lastAt != null) 'lastAt': lastAt!.toIso8601String(),
       };
 
   factory EngineLogEntry.fromJson(Map<String, dynamic> json) => EngineLogEntry(
         at: DateTime.tryParse('${json['at']}') ?? DateTime.now(),
         level: '${json['level'] ?? 'info'}',
         message: '${json['message'] ?? ''}',
+        count: (json['count'] as num?)?.toInt() ?? 1,
+        lastAt: DateTime.tryParse('${json['lastAt'] ?? ''}'),
       );
 }
 
@@ -686,6 +722,33 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
   }
 
+  /// Imports nodes bundled in a template export as manual nodes
+  /// (subscription linkage stripped: the source subscription does
+  /// not exist on this install). Returns how many were imported.
+  int importTemplateNodes(List<ProxyNode> nodes) {
+    final AppController? app = _app;
+    if (app == null) return 0;
+    var count = 0;
+    for (final ProxyNode node in nodes) {
+      app.addManualNode(ProxyNode(
+        id: node.id,
+        name: node.name,
+        protocol: node.protocol,
+        server: node.server,
+        port: node.port,
+        password: node.password,
+        uuid: node.uuid,
+        method: node.method,
+        region: node.region,
+        tags: List<String>.of(node.tags),
+        options: Map<String, dynamic>.of(node.options),
+      ));
+      count++;
+    }
+    if (count > 0) _log('info', '已随模板导入 $count 个节点');
+    return count;
+  }
+
   /// Applies an edited profile wholesale (strategy page editors).
   void applyProfile(RoutingProfile profile) {
     _profile = profile;
@@ -822,7 +885,15 @@ class EngineController extends ChangeNotifier {
 
   /// Returns false when a policy still references the pool.
   bool deletePool(String poolId) {
-    if (_profile.policies.any((p) => p.poolId == poolId)) return false;
+    if (_profile.policies.any((p) =>
+        p.poolId == poolId ||
+        p.chainPoolId == poolId ||
+        p.fallbackPoolId == poolId)) {
+      return false;
+    }
+    if (!_profile.finalDirect && _profile.finalPoolId == poolId) {
+      return false;
+    }
     _profile = _profile.copyWith(
       pools: _profile.pools.where((p) => p.id != poolId).toList(),
     );
@@ -1445,6 +1516,36 @@ class EngineController extends ChangeNotifier {
         connect: connect,
         disconnect: disconnect,
         log: _log,
+        // switchProfile rules ride the existing template channels:
+        // built-in/scenario presets via selectPreset, subscription
+        // templates via applySubscriptionTemplate (both keep the
+        // rollback snapshot). Unknown id = template deleted.
+        switchProfile: (String targetId) async {
+          if (targetId == _profile.id) return true;
+          for (final RoutingProfile preset in presetProfiles()) {
+            if (preset.id == targetId) {
+              selectPreset(targetId);
+              return true;
+            }
+          }
+          for (final SubscriptionTemplate template in subscriptionTemplates) {
+            if (template.id == targetId) {
+              applySubscriptionTemplate(template);
+              return true;
+            }
+          }
+          return false;
+        },
+        currentProfileId: () => _profile.id,
+        onHistory: (AutomationHistoryEntry entry) {
+          _app.updateSettings((AppSettings settings) {
+            settings.automationHistory.insert(0, entry);
+            if (settings.automationHistory.length > 30) {
+              settings.automationHistory
+                  .removeRange(30, settings.automationHistory.length);
+            }
+          });
+        },
         deviceState: _deviceStateFetcher,
         clock: _clock,
       )..start();
@@ -1841,6 +1942,22 @@ class EngineController extends ChangeNotifier {
   Map<String, String> get groupSelections =>
       Map<String, String>.unmodifiable(_groupSelections);
 
+  /// Node id the kernel currently has selected in [pool] (urltest /
+  /// selector report), or null when no report has arrived. This is
+  /// the real current exit for auto pools — never a TCP-fastest
+  /// guess.
+  String? kernelSelectedNodeId(ExitPool pool) {
+    final tags = compileTags(_profile, _nodes);
+    final String? poolTag = tags.poolTags[pool.id];
+    if (poolTag == null) return null;
+    final String? selectedTag = _groupSelections[poolTag];
+    if (selectedTag == null || selectedTag.isEmpty) return null;
+    for (final MapEntry<String, String> e in tags.nodeTags.entries) {
+      if (e.value == selectedTag) return e.key;
+    }
+    return null;
+  }
+
   final List<void Function()> _groupsWaiters = <void Function()>[];
 
   void _onGroups(List<KernelGroup> groups) {
@@ -1896,7 +2013,14 @@ class EngineController extends ChangeNotifier {
 
   Future<Map<String, int?>> _urlTestRound(Duration timeout) async {
     final tags = compileTags(_profile, _nodes);
-    final Set<String> wanted = tags.nodeTags.keys.toSet();
+    // Only pool members are in a urltest group; nodes outside every
+    // pool get no report and must not be recorded as unreachable
+    // (that would overwrite good TCP data with a fake failure).
+    final Set<String> wanted = <String>{
+      for (final ExitPool pool in _profile.pools)
+        for (final ProxyNode n in poolMembers(pool))
+          if (tags.nodeTags.containsKey(n.id)) n.id,
+    };
     final Map<String, int?> results = <String, int?>{
       for (final String id in wanted) id: null,
     };
@@ -2055,11 +2179,46 @@ class EngineController extends ChangeNotifier {
   static String stripAnsi(String message) =>
       message.replaceAll(_ansiPattern, '');
 
+  /// Aggregation key: same level + same event with volatile
+  /// parts stripped (core log sequence / connection id /
+  /// elapsed), so repeats against the same target with the
+  /// same error merge into one counted entry.
+  static String _logKey(String level, String message) {
+    final String normalized = message
+        .replaceAll(RegExp(r'(ERROR|WARN|INFO|DEBUG|TRACE)\[\d+\]'), r'$1')
+        .replaceAll(RegExp(r'\[\d+ [\d.]+(ms|s|m)\]'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return '$level|$normalized';
+  }
+
   void _log(String level, String message, {DateTime? at}) {
+    final DateTime when = at ?? DateTime.now();
+    final String clean = stripAnsi(message);
+    // Merge repeats (warn/error bursts especially) into the
+    // existing entry, bumped to the end so it sorts as latest.
+    if (level == 'error' || level == 'warn') {
+      final String key = _logKey(level, clean);
+      for (int i = _logs.length - 1; i >= 0; i--) {
+        final EngineLogEntry e = _logs[i];
+        if (_logKey(e.level, e.message) == key) {
+          _logs.removeAt(i);
+          _logs.add(EngineLogEntry(
+            at: e.at,
+            level: e.level,
+            message: e.message,
+            count: e.count + 1,
+            lastAt: when,
+          ));
+          _persistThrottled();
+          return;
+        }
+      }
+    }
     _logs.add(EngineLogEntry(
-      at: at ?? DateTime.now(),
+      at: when,
       level: level,
-      message: stripAnsi(message),
+      message: clean,
     ));
     if (_logs.length > _maxLogEntries) {
       _logs.removeRange(0, _logs.length - _maxLogEntries);
@@ -2094,10 +2253,19 @@ class EngineController extends ChangeNotifier {
   /// Routine core info/debug lines stay in the log page only —
   /// they arrive by the hundred while connected.
   List<EngineLogEntry> get notifications => _logs.where((e) {
+        // Routine connection refusals/unreachable stay in the
+        // log only; they must not flood notifications.
+        if (e.isRoutineConnectionError) return false;
         if (e.level == 'warn' || e.level == 'error') return true;
         return !e.message.startsWith('[core]') &&
             !e.message.startsWith('[core-file]');
       }).toList();
+
+  /// Badge count: distinct important errors only (aggregated,
+  /// routine connection failures excluded).
+  int get importantErrorCount => _logs
+      .where((e) => e.level == 'error' && !e.isRoutineConnectionError)
+      .length;
 
   // -- hit analysis (connection events) ------------------------------------
 
@@ -2220,7 +2388,8 @@ class EngineController extends ChangeNotifier {
 
   /// Plain-text recent log for copy/share from the settings page.
   String exportLogs() => _logs
-      .map((e) => '${e.at.toIso8601String()} [${e.level}] ${e.message}')
+      .map((e) => '${e.latestAt.toIso8601String()} [${e.level}]'
+          '${e.count > 1 ? ' (×${e.count})' : ''} ${e.message}')
       .join('\n');
 
   InsightsSnapshot get insights => InsightsSnapshot(
@@ -2234,7 +2403,7 @@ class EngineController extends ChangeNotifier {
         todayUplinkBytes: todayTraffic.uplinkBytes,
         todayDownlinkBytes: todayTraffic.downlinkBytes,
         logCount: _logs.length,
-        errorCount: _logs.where((e) => e.level == 'error').length,
+        errorCount: importantErrorCount,
         connectedSince: _connectedSince,
       );
 
@@ -3014,6 +3183,23 @@ class EngineController extends ChangeNotifier {
     unawaited(_installBundledRulesets());
   }
 
+  int get rulesetAutoUpdateIntervalHours =>
+      _app?.settings.rulesetAutoUpdateIntervalHours ?? 24;
+  bool get rulesetAutoUpdateEnabled => _app?.settings.rulesetAutoUpdate ?? true;
+
+  void setRulesetAutoUpdate({bool? enabled, int? intervalHours}) {
+    _app?.updateSettings((s) {
+      if (enabled != null) s.rulesetAutoUpdate = enabled;
+      if (intervalHours != null) {
+        s.rulesetAutoUpdateIntervalHours = intervalHours;
+      }
+    });
+    notifyListeners();
+    if (enabled ?? rulesetAutoUpdateEnabled) {
+      unawaited(_maintenanceTick());
+    }
+  }
+
   Timer? _maintenanceTimer;
 
   /// Periodic housekeeping while the app process is alive:
@@ -3031,8 +3217,10 @@ class EngineController extends ChangeNotifier {
     final AppSettings? s = _app?.settings;
     if (s == null || !s.rulesetAutoUpdate || _updatingRuleSets) return;
     final DateTime? latest = rulesetsUpdatedAt;
+    final int intervalHours =
+        s.rulesetAutoUpdateIntervalHours.clamp(1, 24 * 30);
     final bool stale = latest == null ||
-        _clock().difference(latest) > const Duration(hours: 24);
+        _clock().difference(latest) > Duration(hours: intervalHours);
     if (!stale) return;
     // Only refresh sets that already have a local cache copy or
     // when connected: a cold start must not spend its first

@@ -144,30 +144,110 @@ String? _decodeProfileTitle(String? header) {
   return raw;
 }
 
-/// De-duplicates nodes by endpoint identity (protocol + server + port
-/// + credential), keeping the first occurrence. Returns the kept list
-/// and how many duplicates were dropped.
+/// De-duplicates nodes by full endpoint identity: protocol + server +
+/// port + credentials + every transport/TLS option (network type, ws
+/// path/host, gRPC service, SNI, REALITY keys, flow, plugin, obfs,
+/// ...). Providers commonly list several usable nodes on the same
+/// server:port with the same credential that differ only in those
+/// options (e.g. tcp vs ws vs reality) — those are distinct nodes and
+/// must all survive. Only truly identical endpoints are dropped,
+/// keeping the first occurrence. Returns the kept list and how many
+/// duplicates were dropped.
+///
+/// Kept nodes that share a display name get a numeric suffix
+/// (`香港 01`, `香港 01 2`, ...) so same-named distinct nodes stay
+/// tellable apart, and kept nodes whose parser-derived id collides
+/// (Clash/sing-box ids hash only name@server:port) get a uniquified
+/// id so the compiler's id-based de-dupe cannot drop them either.
 (List<ProxyNode>, int) dedupeNodes(List<ProxyNode> nodes) {
   final Set<String> seen = <String>{};
+  final Set<String> usedNames = <String>{};
+  final Set<String> usedIds = <String>{};
   final List<ProxyNode> kept = <ProxyNode>[];
   int dropped = 0;
   for (final ProxyNode n in nodes) {
-    final String key = <String>[
-      n.protocol.wireName,
-      n.server.toLowerCase(),
-      '${n.port}',
-      n.uuid ?? '',
-      n.password ?? '',
-      n.method ?? '',
-      n.optionString('username') ?? '',
-    ].join('|');
-    if (seen.add(key)) {
-      kept.add(n);
-    } else {
+    if (!seen.add(_nodeIdentityKey(n))) {
       dropped++;
+      continue;
     }
+    String name = n.name;
+    if (!usedNames.add(name)) {
+      int suffix = 2;
+      while (!usedNames.add('$name $suffix')) {
+        suffix++;
+      }
+      name = '$name $suffix';
+    }
+    String id = n.id;
+    if (!usedIds.add(id)) {
+      int suffix = 2;
+      while (!usedIds.add('$id-$suffix')) {
+        suffix++;
+      }
+      id = '$id-$suffix';
+    }
+    kept.add(
+      (name == n.name && id == n.id)
+          ? n
+          : ProxyNode(
+              id: id,
+              name: name,
+              protocol: n.protocol,
+              server: n.server,
+              port: n.port,
+              password: n.password,
+              uuid: n.uuid,
+              method: n.method,
+              region: n.region,
+              tags: List<String>.of(n.tags),
+              subscriptionId: n.subscriptionId,
+              options: Map<String, dynamic>.of(n.options),
+            ),
+    );
   }
   return (kept, dropped);
+}
+
+/// Canonical identity of a node endpoint. Options are encoded with
+/// sorted keys; absent-equivalent values (null / false / empty string
+/// / empty list or map) and the non-identity `manual` marker are
+/// dropped so `tls` absent and `tls: false` do not split a duplicate.
+String _nodeIdentityKey(ProxyNode n) {
+  final String server = n.server.trim().toLowerCase();
+  return <String>[
+    n.protocol.wireName,
+    server.endsWith('.') ? server.substring(0, server.length - 1) : server,
+    '${n.port}',
+    n.uuid ?? '',
+    n.password ?? '',
+    n.method ?? '',
+    _canonicalOptionValue(n.options),
+  ].join('|');
+}
+
+String _canonicalOptionValue(Object? value) {
+  if (value is Map) {
+    final List<String> keys = value.keys
+        .map((Object? k) => '$k')
+        .where((String k) => k != 'manual')
+        .toList()
+      ..sort();
+    final List<String> parts = <String>[];
+    for (final String k in keys) {
+      final Object? v = value[k];
+      if (v == null || v == false || v == '') continue;
+      // Absent transport means plain tcp in the compiler.
+      if (k == 'transportType' && v == 'tcp') continue;
+      if (v is List && v.isEmpty) continue;
+      if (v is Map && v.isEmpty) continue;
+      parts.add('$k=${_canonicalOptionValue(v)}');
+    }
+    return '{${parts.join(',')}}';
+  }
+  if (value is List) {
+    return '[${value.map(_canonicalOptionValue).join(',')}]';
+  }
+  return '$value';
 }
 
 /// Groups nodes by region code (`HK`, `JP`, ...; `其他` when unknown),

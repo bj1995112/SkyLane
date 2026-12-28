@@ -33,6 +33,8 @@ class AutomationRule {
     this.endTime = '23:00',
     this.chargingWhen = true,
     this.action = 'connect',
+    this.targetProfileId = '',
+    this.targetProfileName = '',
   });
 
   final String id;
@@ -53,8 +55,17 @@ class AutomationRule {
   /// false matches while not charging.
   bool chargingWhen;
 
-  /// `connect` or `disconnect`.
+  /// `connect`, `disconnect` or `switchProfile`.
   String action;
+
+  /// For `switchProfile` rules: the template to apply — a built-in
+  /// preset id (`preset-*`, incl. scenario templates) or a
+  /// subscription template id (`sub-template-*`). [targetProfileName]
+  /// is the display name captured when the rule was saved, so the UI
+  /// and history stay readable even if the template is later deleted
+  /// (the engine then records a failed switch instead of guessing).
+  String targetProfileId;
+  String targetProfileName;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
@@ -66,6 +77,9 @@ class AutomationRule {
         'endTime': endTime,
         'chargingWhen': chargingWhen,
         'action': action,
+        if (targetProfileId.isNotEmpty) 'targetProfileId': targetProfileId,
+        if (targetProfileName.isNotEmpty)
+          'targetProfileName': targetProfileName,
       };
 
   factory AutomationRule.fromJson(Map<String, dynamic> json) => AutomationRule(
@@ -81,7 +95,55 @@ class AutomationRule {
         startTime: json['startTime']?.toString() ?? '08:00',
         endTime: json['endTime']?.toString() ?? '23:00',
         chargingWhen: json['chargingWhen'] != false,
-        action: json['action'] == 'disconnect' ? 'disconnect' : 'connect',
+        action: switch (json['action']) {
+          'disconnect' => 'disconnect',
+          'switchProfile' => 'switchProfile',
+          _ => 'connect',
+        },
+        targetProfileId: json['targetProfileId']?.toString() ?? '',
+        targetProfileName: json['targetProfileName']?.toString() ?? '',
+      );
+}
+
+/// One executed automation action, newest first in
+/// [AppSettings.automationHistory] (capped, see the engine wiring).
+/// Recorded for connect / disconnect / profile switches alike,
+/// including switches that failed because the target template no
+/// longer exists.
+class AutomationHistoryEntry {
+  AutomationHistoryEntry({
+    required this.at,
+    required this.ruleNames,
+    required this.summary,
+    this.success = true,
+  });
+
+  final DateTime at;
+
+  /// Names of the matched rules that caused the action.
+  final List<String> ruleNames;
+
+  /// Human-readable outcome, e.g. `切换方案到「工作」`.
+  final String summary;
+  final bool success;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'at': at.toIso8601String(),
+        'ruleNames': ruleNames,
+        'summary': summary,
+        'success': success,
+      };
+
+  factory AutomationHistoryEntry.fromJson(Map<String, dynamic> json) =>
+      AutomationHistoryEntry(
+        at: DateTime.tryParse(json['at']?.toString() ?? '') ?? DateTime.now(),
+        ruleNames: json['ruleNames'] is List
+            ? (json['ruleNames'] as List)
+                .map((Object? v) => v.toString())
+                .toList()
+            : <String>[],
+        summary: json['summary']?.toString() ?? '',
+        success: json['success'] != false,
       );
 }
 
@@ -118,6 +180,7 @@ class AppSettings {
     this.tlsFingerprint = '',
     this.autoCheckUpdate = true,
     this.rulesetAutoUpdate = true,
+    this.rulesetAutoUpdateIntervalHours = 24,
     this.lastUpdateCheckAt = '',
     this.lastUpdateCheckResult = '',
     this.language = 'zh-Hans',
@@ -131,7 +194,9 @@ class AppSettings {
     this.perAppMode = 'off',
     List<String>? perAppPackages,
     List<AutomationRule>? automationRules,
+    List<AutomationHistoryEntry>? automationHistory,
   })  : automationRules = automationRules ?? <AutomationRule>[],
+        automationHistory = automationHistory ?? <AutomationHistoryEntry>[],
         perAppPackages = perAppPackages ?? <String>[];
 
   /// `light` / `dark` / `system` (ThemeMode.name).
@@ -211,6 +276,9 @@ class AppSettings {
   /// and a maintenance timer refreshes stale sets while running.
   bool rulesetAutoUpdate;
 
+  /// Hours between automatic rule-set refreshes (UI in 规则集页).
+  int rulesetAutoUpdateIntervalHours;
+
   /// ISO time / human result of the last manual update check.
   String lastUpdateCheckAt;
   String lastUpdateCheckResult;
@@ -248,6 +316,10 @@ class AppSettings {
   /// Automation rules, executed in-app by the automation engine.
   final List<AutomationRule> automationRules;
 
+  /// Recent automation executions, newest first (capped at 30 by
+  /// the engine wiring in engine_controller).
+  final List<AutomationHistoryEntry> automationHistory;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'themeMode': themeMode,
         'askImportScope': askImportScope,
@@ -273,6 +345,7 @@ class AppSettings {
         'tlsFingerprint': tlsFingerprint,
         'autoCheckUpdate': autoCheckUpdate,
         'rulesetAutoUpdate': rulesetAutoUpdate,
+        'rulesetAutoUpdateIntervalHours': rulesetAutoUpdateIntervalHours,
         'lastUpdateCheckAt': lastUpdateCheckAt,
         'lastUpdateCheckResult': lastUpdateCheckResult,
         'language': language,
@@ -287,6 +360,9 @@ class AppSettings {
         'webdavLastSyncResult': webdavLastSyncResult,
         'automationRules':
             automationRules.map((AutomationRule r) => r.toJson()).toList(),
+        'automationHistory': automationHistory
+            .map((AutomationHistoryEntry e) => e.toJson())
+            .toList(),
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
@@ -316,6 +392,8 @@ class AppSettings {
         tlsFingerprint: json['tlsFingerprint']?.toString() ?? '',
         autoCheckUpdate: json['autoCheckUpdate'] != false,
         rulesetAutoUpdate: json['rulesetAutoUpdate'] != false,
+        rulesetAutoUpdateIntervalHours:
+            (json['rulesetAutoUpdateIntervalHours'] as num?)?.toInt() ?? 24,
         lastUpdateCheckAt: json['lastUpdateCheckAt']?.toString() ?? '',
         lastUpdateCheckResult: json['lastUpdateCheckResult']?.toString() ?? '',
         language: json['language']?.toString() ?? 'zh-Hans',
@@ -349,6 +427,19 @@ class AppSettings {
                 )
                 .toList()
             : <AutomationRule>[],
+        automationHistory: json['automationHistory'] is List
+            ? (json['automationHistory'] as List)
+                .whereType<Map>()
+                .map(
+                  (Map<dynamic, dynamic> e) => AutomationHistoryEntry.fromJson(
+                    e.map(
+                      (dynamic k, dynamic v) =>
+                          MapEntry<String, dynamic>(k.toString(), v),
+                    ),
+                  ),
+                )
+                .toList()
+            : <AutomationHistoryEntry>[],
       );
 }
 
@@ -403,10 +494,83 @@ class SubscriptionMeta {
       );
 }
 
-/// Last measured TCP-connect latency for one node (代理页测速）.
-/// [latencyMs] null = probe failed/unsupported at [checkedAt].
+/// Unified latency-state wording shared by every speed-test entry
+/// （首页 / 代理页 / 工具页）: never measured, timed out, or
+/// measured-but-unreachable. UDP-only protocols that TCP probing
+/// cannot measure are labelled separately, never as a failure.
+abstract final class LatencyLabels {
+  static const String untested = '未测速';
+  static const String timeout = '超时';
+  static const String unreachable = '未连通';
+  static const String udpUnsupported = 'UDP 不支持';
+}
+
+/// Freshness wording for a stored latency: 刚刚测 / x 分钟前测 /
+/// x 小时前测 / x 天前测.
+String latencyCheckedAgoLabel(DateTime checkedAt, {DateTime? now}) {
+  final Duration age = (now ?? DateTime.now()).difference(checkedAt);
+  if (age.inMinutes < 1) return '刚刚测';
+  if (age.inMinutes < 60) return '${age.inMinutes} 分钟前测';
+  if (age.inHours < 24) return '${age.inHours} 小时前测';
+  return '${age.inDays} 天前测';
+}
+
+/// One historical latency measurement for a node. [latencyMs] null
+/// = that probe failed; [error] keeps the raw reason so the UI can
+/// tell 超时 from 未连通 after a restart.
+class NodeLatencySample {
+  const NodeLatencySample({
+    required this.checkedAt,
+    this.latencyMs,
+    this.source = 'tcp',
+    this.error,
+  });
+
+  final DateTime checkedAt;
+  final int? latencyMs;
+
+  /// `tcp` = direct TCP connect probe; `urltest` = through-proxy
+  /// delay reported by the kernel.
+  final String source;
+  final String? error;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'at': checkedAt.toIso8601String(),
+        if (latencyMs != null) 'ms': latencyMs,
+        'source': source,
+        if (error != null) 'error': error,
+      };
+
+  static NodeLatencySample? fromJson(Map<String, dynamic> json) {
+    final DateTime? at = DateTime.tryParse(json['at']?.toString() ?? '');
+    if (at == null) return null;
+    return NodeLatencySample(
+      checkedAt: at,
+      latencyMs: (json['ms'] as num?)?.toInt(),
+      source: json['source'] == 'urltest' ? 'urltest' : 'tcp',
+      error: json['error']?.toString(),
+    );
+  }
+}
+
+/// Last measured latency for one node, plus its recent history
+/// (shared by 首页 / 代理页 / 工具页测速）. [latencyMs] null = the
+/// latest probe failed at [checkedAt]; no record at all = 未测速.
 class NodeLatency {
-  NodeLatency({this.latencyMs, this.checkedAt, this.source = 'tcp'});
+  NodeLatency({
+    this.latencyMs,
+    this.checkedAt,
+    this.source = 'tcp',
+    this.error,
+    List<NodeLatencySample> history = const <NodeLatencySample>[],
+  }) : history = List<NodeLatencySample>.unmodifiable(
+          history.length <= maxHistory
+              ? history
+              : history.sublist(history.length - maxHistory),
+        );
+
+  /// History kept per node (oldest samples drop off).
+  static const int maxHistory = 20;
 
   final int? latencyMs;
   final DateTime? checkedAt;
@@ -415,19 +579,111 @@ class NodeLatency {
   /// delay reported by the kernel. Not comparable; UI labels it.
   final String source;
 
+  /// Raw failure reason of the latest probe; null on success or
+  /// when the recording path only knew "failed".
+  final String? error;
+
+  /// Recent measurements, oldest first, capped at [maxHistory].
+  /// The latest entry mirrors [latencyMs]/[checkedAt]/[source].
+  final List<NodeLatencySample> history;
+
+  bool get ok => latencyMs != null;
+
+  /// Unified failure wording for the latest probe; null when [ok].
+  String? get failureLabel => ok
+      ? null
+      : (error?.contains('超时') ?? false)
+          ? LatencyLabels.timeout
+          : LatencyLabels.unreachable;
+
+  /// Successful samples in [history] from the same [source] as
+  /// the latest measurement (TCP and urltest delays are not
+  /// comparable, so stats never mix them; failures carry no ms).
+  List<int> get _successfulMs => <int>[
+        for (final NodeLatencySample s in history)
+          if (s.latencyMs != null && s.source == source) s.latencyMs!,
+      ];
+
+  /// Number of successful measurements behind the stats below.
+  int get sampleCount => _successfulMs.length;
+
+  /// Mean of successful history samples; null when none succeeded.
+  int? get averageMs {
+    final List<int> ms = _successfulMs;
+    if (ms.isEmpty) return null;
+    return (ms.reduce((int a, int b) => a + b) / ms.length).round();
+  }
+
+  /// Best (lowest) successful history sample; null when none.
+  int? get minMs {
+    final List<int> ms = _successfulMs;
+    if (ms.isEmpty) return null;
+    return ms.reduce((int a, int b) => a < b ? a : b);
+  }
+
+  /// Stability as jitter: mean absolute step between consecutive
+  /// successful samples, in ms. 0 with fewer than two samples;
+  /// null when no sample succeeded.
+  int? get jitterMs {
+    final List<int> ms = _successfulMs;
+    if (ms.isEmpty) return null;
+    if (ms.length < 2) return 0;
+    int total = 0;
+    for (int i = 1; i < ms.length; i++) {
+      total += (ms[i] - ms[i - 1]).abs();
+    }
+    return (total / (ms.length - 1)).round();
+  }
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         if (latencyMs != null) 'latencyMs': latencyMs,
         if (checkedAt != null) 'checkedAt': checkedAt!.toIso8601String(),
         'source': source,
+        if (error != null) 'error': error,
+        if (history.isNotEmpty)
+          'history': <Map<String, dynamic>>[
+            for (final NodeLatencySample s in history) s.toJson(),
+          ],
       };
 
-  factory NodeLatency.fromJson(Map<String, dynamic> json) => NodeLatency(
-        latencyMs: (json['latencyMs'] as num?)?.toInt(),
-        checkedAt: DateTime.tryParse(json['checkedAt']?.toString() ?? ''),
-        source: json['source'] == 'urltest' ? 'urltest' : 'tcp',
-      );
+  factory NodeLatency.fromJson(Map<String, dynamic> json) {
+    final int? latencyMs = (json['latencyMs'] as num?)?.toInt();
+    final DateTime? checkedAt =
+        DateTime.tryParse(json['checkedAt']?.toString() ?? '');
+    final String source = json['source'] == 'urltest' ? 'urltest' : 'tcp';
+    final String? error = json['error']?.toString();
+    List<NodeLatencySample> history = <NodeLatencySample>[
+      if (json['history'] is List)
+        for (final Object? raw in json['history'] as List)
+          if (raw is Map)
+            if (NodeLatencySample.fromJson(
+              raw.map((Object? k, Object? v) =>
+                  MapEntry<String, dynamic>(k.toString(), v)),
+            )
+                case final NodeLatencySample sample)
+              sample,
+    ];
+    // Legacy JSON (pre-history) only stored the latest value: seed
+    // the history with it so stats/freshness keep working.
+    if (history.isEmpty && checkedAt != null) {
+      history = <NodeLatencySample>[
+        NodeLatencySample(
+          checkedAt: checkedAt,
+          latencyMs: latencyMs,
+          source: source,
+          error: error,
+        ),
+      ];
+    }
+    return NodeLatency(
+      latencyMs: latencyMs,
+      checkedAt: checkedAt,
+      source: source,
+      error: error,
+      history: history,
+    );
+  }
 }
-
 
 /// A routing template captured from a subscription import
 /// （导入节点和策略 / 路由模板）: shown in the strategy template
