@@ -459,15 +459,15 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   /// Coloured rounded-square icon tile used by sub-page rows.
-  Widget _iconTile(IconData icon, Color color, {double size = 42}) {
+  Widget _iconTile(IconData icon, Color color, {double size = 38}) {
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(13),
+        borderRadius: BorderRadius.circular(12),
       ),
-      child: Icon(icon, size: size * 0.52, color: color),
+      child: Icon(icon, size: size * 0.53, color: color),
     );
   }
 
@@ -486,7 +486,7 @@ class _StrategyPageState extends State<StrategyPage> {
             if (i != rows.length - 1)
               Divider(
                 height: 1,
-                indent: 70,
+                indent: 66,
                 color: context.palette.border,
               ),
           ],
@@ -702,7 +702,7 @@ class _StrategyPageState extends State<StrategyPage> {
         onTap: () => _goTo(tile.target),
         borderRadius: BorderRadius.circular(24),
         child: Container(
-          padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(24),
             border: Border.all(color: context.palette.border),
@@ -714,19 +714,19 @@ class _StrategyPageState extends State<StrategyPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Container(
-                    width: 46,
-                    height: 46,
+                    width: 38,
+                    height: 38,
                     decoration: BoxDecoration(
                       color: primary.withValues(alpha: 0.13),
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    child: Icon(tile.icon, size: 23, color: primary),
+                    child: Icon(tile.icon, size: 20, color: primary),
                   ),
                   const Spacer(),
                   Text(
                     tile.count,
                     style: TextStyle(
-                      fontSize: 27,
+                      fontSize: 24,
                       height: 1.1,
                       fontWeight: FontWeight.w700,
                       color: primary,
@@ -734,12 +734,12 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               Text(
                 tile.label,
                 style: AppText.of(context)
                     .sectionTitle()
-                    .copyWith(fontSize: 17, fontWeight: FontWeight.w700),
+                    .copyWith(fontSize: 16, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 4),
               Row(
@@ -1479,7 +1479,7 @@ class _StrategyPageState extends State<StrategyPage> {
                       '规则集来源',
                       style: AppText.of(context)
                           .sectionTitle()
-                          .copyWith(fontSize: 17, fontWeight: FontWeight.w700),
+                          .copyWith(fontSize: 16, fontWeight: FontWeight.w700),
                     ),
                   ),
                   TextButton.icon(

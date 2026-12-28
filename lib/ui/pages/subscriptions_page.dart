@@ -8,7 +8,9 @@ import '../../app/engine_controller.dart';
 import '../../core/models.dart' as core;
 import '../../core/parsers.dart';
 import '../../data/app_controller.dart';
+import '../../data/node_probe.dart';
 import '../../data/node_view.dart';
+import '../../data/share_link.dart';
 import '../../data/qr_scanner.dart';
 import '../../data/subscription_service.dart';
 import '../mock_data.dart';
@@ -92,15 +94,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     };
   }
 
-  /// Chain proxy: node id -> detour (front) node id. Absent = direct.
-  final Map<String, String> _detourByNodeId = <String, String>{};
+  /// Chain proxy: node id -> detour (front) node id, persisted in
+  /// the data layer and compiled into outbound detours.
+  Map<String, String> get _detourByNodeId =>
+      widget.controller.state.nodeDetours;
 
   bool get _lanShareEnabled => widget.controller.settings.lanShareEnabled;
   String get _lanPort => '${widget.controller.settings.lanPort}';
   bool get _lanAuthEnabled => widget.controller.settings.lanAuthEnabled;
 
   bool _speedTesting = false;
-  int _speedRound = 0;
+  int _speedDone = 0;
+  int _speedTotal = 0;
   final Set<String> _updatingIds = <String>{};
 
   @override
@@ -148,9 +153,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     _nodes = <ExitNode>[
       for (final core.Subscription sub in c.subscriptions)
         for (final core.ProxyNode n in sub.nodes)
-          exitNodeOf(n, sourceName: sub.name),
+          exitNodeOf(n,
+              sourceName: sub.name,
+              latencyMs: c.latencyOf(n.id)?.latencyMs),
       for (final core.ProxyNode n in c.manualNodes)
-        exitNodeOf(n, sourceName: '手动添加'),
+        exitNodeOf(n,
+            sourceName: '手动添加',
+            latencyMs: c.latencyOf(n.id)?.latencyMs),
     ];
     final core.RoutingProfile? profile =
         widget.engine?.profile ?? c.state.activeProfile;
@@ -176,6 +185,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     .firstOrNull
                     ?.selectedNodeId ??
                 c.state.groupSelections[pool.id];
+            final List<String> allIds = widget.engine != null
+                ? widget.engine!
+                    .poolCandidates(pool)
+                    .map((core.ProxyNode n) => n.id)
+                    .where((id) => _nodes.any((n) => n.id == id))
+                    .toList()
+                : candidateIds;
+            final List<core.FlowPolicy> bound = profile.policies
+                .where((pol) => pol.poolId == pool.id)
+                .toList();
             return ExitGroup(
               id: pool.id,
               name: pool.name,
@@ -190,6 +209,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               description: pool.regionFilter.isEmpty
                   ? '全部节点'
                   : '地区：${pool.regionFilter.join(' / ')}',
+              allCandidateIds: allIds,
+              excludedIds: pool.excludedNodeIds
+                  .where((id) => allIds.contains(id))
+                  .toList(),
+              policiesEnabled: bound.isEmpty
+                  ? null
+                  : bound.any((core.FlowPolicy pol) => pol.enabled),
             );
           }(),
       ];
@@ -503,64 +529,81 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   // ------------------------------------------------------------------
-  // Speed test (simulated, updates latency state in place)
+  // Speed test: real TCP connect probes, persisted per node.
   // ------------------------------------------------------------------
 
-  int _jitteredLatency(ExitNode node) {
-    final int base = node.latencyMs <= 0 ? 90 : node.latencyMs;
-    final int delta =
-        ((node.id.hashCode + _speedRound * 97) % 31) - 15; // -15..15 %
-    final int next = (base * (100 + delta) / 100).round();
-    return next < 18 ? 18 : next;
+  core.ProxyNode? _coreNodeById(String id) {
+    for (final core.ProxyNode n in widget.controller.allNodes) {
+      if (n.id == id) return n;
+    }
+    return null;
   }
 
-  void _applyLatency(String nodeId) {
-    final int i = _nodes.indexWhere((ExitNode n) => n.id == nodeId);
-    if (i < 0) return;
-    _nodes[i] = _nodes[i].copyWith(latencyMs: _jitteredLatency(_nodes[i]));
-  }
-
-  Future<void> _speedTestAll() async {
+  Future<void> _speedTestNodes(
+    List<ExitNode> targets, {
+    required String scopeLabel,
+  }) async {
     if (_speedTesting) return;
-    final List<ExitNode> targets = _visibleNodes;
-    if (targets.isEmpty) {
+    final List<core.ProxyNode> coreNodes = <core.ProxyNode>[
+      for (final ExitNode n in targets)
+        if (_coreNodeById(n.id) != null) _coreNodeById(n.id)!,
+    ];
+    if (coreNodes.isEmpty) {
       showSkySnackBar(context, '暂无可测速的节点，先添加订阅吧');
       return;
     }
     setState(() {
       _speedTesting = true;
-      _speedRound++;
+      _speedDone = 0;
+      _speedTotal = coreNodes.length;
     });
-    for (final ExitNode node in targets) {
-      await Future<void>.delayed(const Duration(milliseconds: 55));
-      if (!mounted) return;
-      setState(() => _applyLatency(node.id));
-    }
+    final Map<String, ProbeResult> results = await probeNodes(
+      coreNodes,
+      onProgress: (int done, int total) {
+        if (mounted) {
+          setState(() {
+            _speedDone = done;
+            _speedTotal = total;
+          });
+        }
+      },
+    );
+    widget.controller.recordLatencies(<String, int?>{
+      for (final MapEntry<String, ProbeResult> e in results.entries)
+        e.key: e.value.latencyMs,
+    });
     if (!mounted) return;
     setState(() => _speedTesting = false);
-    final List<ExitNode> done = _visibleNodes
-        .where((ExitNode n) => n.latencyMs > 0)
+    final List<MapEntry<String, ProbeResult>> ok = results.entries
+        .where((MapEntry<String, ProbeResult> e) => e.value.ok)
         .toList()
-      ..sort((ExitNode a, ExitNode b) => a.latencyMs.compareTo(b.latencyMs));
-    if (done.isNotEmpty) {
+      ..sort((a, b) => a.value.latencyMs!.compareTo(b.value.latencyMs!));
+    final int unsupported =
+        results.values.where((ProbeResult r) => r.unsupported).length;
+    final int failed = results.length - ok.length - unsupported;
+    if (ok.isEmpty) {
       showSkySnackBar(
         context,
-        '已测速 ${targets.length} 个节点，最快 '
-        '${done.first.name} · ${done.first.latencyMs} ms（模拟）',
+        '$scopeLabel测速完成：${results.length} 个节点均未连通'
+        '${unsupported > 0 ? '（$unsupported 个 UDP 协议不支持 TCP 测速）' : ''}',
+      );
+    } else {
+      showSkySnackBar(
+        context,
+        '$scopeLabel测速完成：${ok.length}/${results.length} 连通，最快 '
+        '${_nodeById(ok.first.key).name} · ${ok.first.value.latencyMs} ms'
+        '${failed > 0 ? '，$failed 个未连通' : ''}'
+        '${unsupported > 0 ? '，$unsupported 个 UDP 不支持' : ''}'
+        '（TCP 建连延迟）',
       );
     }
   }
 
-  Future<void> _speedTestNode(ExitNode node) async {
-    setState(() => _speedRound++);
-    await Future<void>.delayed(const Duration(milliseconds: 450));
-    if (!mounted) return;
-    setState(() => _applyLatency(node.id));
-    showSkySnackBar(
-      context,
-      '${node.name} 延迟 ${_nodeById(node.id).latencyMs} ms（模拟）',
-    );
-  }
+  Future<void> _speedTestAll() =>
+      _speedTestNodes(_visibleNodes, scopeLabel: '');
+
+  Future<void> _speedTestNode(ExitNode node) =>
+      _speedTestNodes(<ExitNode>[node], scopeLabel: '');
 
   // ------------------------------------------------------------------
   // Add-entry flows (drawer: four primary cards + 更多方式）
@@ -1049,13 +1092,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       case 'detour':
         await _pickDetour(node);
       case 'share':
+        final core.ProxyNode? coreNode = _coreNodeById(node.id);
+        if (coreNode == null) {
+          showSkySnackBar(context, '节点数据不存在，无法生成分享链接');
+          return;
+        }
         await Clipboard.setData(
-          ClipboardData(
-            text: '${node.protocol.toLowerCase()}://'
-                '${node.exitIp}#${Uri.encodeComponent(node.name)}',
-          ),
+          ClipboardData(text: shareLinkOf(coreNode)),
         );
-        if (mounted) showSkySnackBar(context, '节点链接已复制（模拟）');
+        if (mounted) {
+          showSkySnackBar(context, '节点分享链接已复制（含凭据，勿公开传播）');
+        }
       case 'delete':
         final bool isManual = widget.controller.manualNodes
             .any((core.ProxyNode n) => n.id == node.id);
@@ -1064,7 +1111,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           return;
         }
         widget.controller.removeManualNode(node.id);
-        _detourByNodeId.remove(node.id);
+        widget.controller.setNodeDetour(node.id, null);
         showSkySnackBar(context, '已删除 ${node.name}');
     }
   }
@@ -1155,18 +1202,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       },
     );
     if (picked == null || !mounted) return;
-    setState(() {
-      if (picked.isEmpty) {
-        _detourByNodeId.remove(node.id);
-      } else {
-        _detourByNodeId[node.id] = picked;
-      }
-    });
+    widget.controller.setNodeDetour(node.id, picked.isEmpty ? null : picked);
+    widget.engine?.notifyExternalConfigChange();
+    setState(() {});
     showSkySnackBar(
       context,
       picked.isEmpty
-          ? '${node.name} 已改为直连'
-          : '${node.name} 将经 ${_nodeById(picked).name} 中转（模拟）',
+          ? '${node.name} 已改为直连（已保存，连接时生效）'
+          : '${node.name} 将经 ${_nodeById(picked).name} 中转'
+              '（已保存，连接时生效）',
     );
   }
 
@@ -1259,6 +1303,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   Future<void> _openGroupDetail(String groupId) async {
+    String memberSort = '延迟';
+    String memberQuery = '';
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -1267,11 +1313,38 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           builder: (BuildContext context, StateSetter sheetSetState) {
             final ExitGroup group =
                 _groups.firstWhere((ExitGroup g) => g.id == groupId);
-            final List<ExitNode> candidates =
-                group.candidateIds.map(_nodeById).toList();
+            final bool isPool = _isPoolGroup(groupId);
+            final List<String> allIds = group.allCandidateIds.isEmpty
+                ? group.candidateIds
+                : group.allCandidateIds;
+            List<ExitNode> members = allIds.map(_nodeById).toList();
+            final String q = memberQuery.trim().toLowerCase();
+            if (q.isNotEmpty) {
+              members = members
+                  .where((ExitNode n) =>
+                      n.name.toLowerCase().contains(q) ||
+                      n.regionName.contains(q) ||
+                      n.protocol.toLowerCase().contains(q))
+                  .toList();
+            }
+            switch (memberSort) {
+              case '名称':
+                members.sort((a, b) => a.name.compareTo(b.name));
+              case '地区':
+                members.sort((a, b) =>
+                    '${a.regionName}${a.name}'.compareTo('${b.regionName}${b.name}'));
+              default:
+                members.sort((a, b) {
+                  final int la = a.latencyMs <= 0 ? 1 << 30 : a.latencyMs;
+                  final int lb = b.latencyMs <= 0 ? 1 << 30 : b.latencyMs;
+                  return la.compareTo(lb);
+                });
+            }
             return _SheetScaffold(
               title: group.name,
-              subtitle: '${group.purpose} · ${group.description}',
+              subtitle: '${group.purpose} · ${group.description}'
+                  ' · ${group.candidateIds.length} 个可用节点'
+                  '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length} 个'}',
               cancelLabel: '关闭',
               children: <Widget>[
                 Text('选择器', style: AppText.of(context).caption()),
@@ -1284,13 +1357,51 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     sheetSetState(() {});
                   },
                 ),
+                if (group.mode == '智能选择' ||
+                    group.mode == '负载均衡') ...<Widget>[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    '内核无原生${group.mode}出站，当前以 urltest '
+                    '最低延迟近似（与策略页一致）。',
+                    style: AppText.of(context).caption(),
+                  ),
+                ],
+                if (isPool && group.policiesEnabled != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.md),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text('启用引用策略',
+                                style: AppText.of(context).body()),
+                            Text(
+                              '关闭后引用本组的 ${group.ruleCount} 条策略'
+                              '不参与匹配（出口池保留）',
+                              style: AppText.of(context).caption(),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: group.policiesEnabled!,
+                        onChanged: (bool v) {
+                          widget.engine!
+                              .setPoolPoliciesEnabled(groupId, v);
+                          sheetSetState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: AppSpacing.lg),
                 Row(
                   children: <Widget>[
                     Expanded(
                       child: Text(
                         '组内节点 · 健康 ${_healthyCount(group)}'
-                        '/${candidates.length}',
+                        '/${group.candidateIds.length}',
                         style: AppText.of(context).caption(),
                       ),
                     ),
@@ -1298,41 +1409,57 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       onPressed: _speedTesting
                           ? null
                           : () async {
-                              await _speedTestAll();
+                              await _speedTestNodes(
+                                group.candidateIds.map(_nodeById).toList(),
+                                scopeLabel: '本组',
+                              );
                               sheetSetState(() {});
                             },
                       icon: const Icon(Icons.bolt_outlined, size: 16),
-                      label: Text(_speedTesting ? '测速中…' : '测速'),
+                      label: Text(_speedTesting
+                          ? '测速中 $_speedDone/$_speedTotal'
+                          : '测速本组'),
                     ),
                   ],
                 ),
                 const SizedBox(height: AppSpacing.sm),
-                for (int i = 0; i < candidates.length; i++) ...<Widget>[
-                  _nodeRow(
-                    candidates[i],
-                    selected: candidates[i].id == group.selectedExitId,
-                    onTap: () {
-                      final bool wasAuto = group.mode != '手动选择';
-                      setState(() {
-                        final int gi = _groups.indexWhere(
-                          (ExitGroup g) => g.id == groupId,
-                        );
-                        _groups[gi] = group.copyWith(
-                          mode: '手动选择',
-                          selectedExitId: candidates[i].id,
-                        );
-                      });
-                      _writeGroupSelection(groupId, '手动选择', candidates[i].id);
-                      sheetSetState(() {});
-                      if (wasAuto) {
-                        showSkySnackBar(
-                          context,
-                          '已手动指定 ${candidates[i].name}，自动选择暂停',
-                        );
-                      }
-                    },
+                TextField(
+                  onChanged: (String v) =>
+                      sheetSetState(() => memberQuery = v),
+                  style: AppText.of(context).body(),
+                  decoration: skyInputDecoration(
+                    context,
+                    label: '搜索组内节点',
+                    hint: '名称、地区或协议',
+                    icon: Icons.search,
                   ),
-                  if (i != candidates.length - 1)
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                ChoiceChips(
+                  options: const <String>['延迟', '名称', '地区'],
+                  selected: memberSort,
+                  onSelected: (String v) =>
+                      sheetSetState(() => memberSort = v),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                if (members.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    child: Center(
+                      child: Text(
+                        q.isEmpty ? '组内暂无节点' : '没有匹配的节点',
+                        style: AppText.of(context).caption(),
+                      ),
+                    ),
+                  ),
+                for (int i = 0; i < members.length; i++) ...<Widget>[
+                  _groupMemberRow(
+                    group,
+                    members[i],
+                    isPool: isPool,
+                    onChanged: () => sheetSetState(() {}),
+                  ),
+                  if (i != members.length - 1)
                     const SizedBox(height: AppSpacing.sm),
                 ],
               ],
@@ -1340,6 +1467,73 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           },
         );
       },
+    );
+  }
+
+  /// One member row in the group detail: tap selects (manual),
+  /// trailing button excludes/restores the node in the pool.
+  Widget _groupMemberRow(
+    ExitGroup group,
+    ExitNode node, {
+    required bool isPool,
+    required VoidCallback onChanged,
+  }) {
+    final bool excluded = group.excludedIds.contains(node.id);
+    return Opacity(
+      opacity: excluded ? 0.45 : 1,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: _nodeRow(
+              node,
+              selected: !excluded && node.id == group.selectedExitId,
+              onTap: excluded
+                  ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
+                  : () {
+                      final bool wasAuto = group.mode != '手动选择';
+                      setState(() {
+                        final int gi = _groups.indexWhere(
+                          (ExitGroup g) => g.id == group.id,
+                        );
+                        _groups[gi] = group.copyWith(
+                          mode: '手动选择',
+                          selectedExitId: node.id,
+                        );
+                      });
+                      _writeGroupSelection(group.id, '手动选择', node.id);
+                      onChanged();
+                      if (wasAuto) {
+                        showSkySnackBar(
+                          context,
+                          '已手动指定 ${node.name}，自动选择暂停',
+                        );
+                      }
+                    },
+            ),
+          ),
+          if (isPool)
+            IconButton(
+              tooltip: excluded ? '恢复到本组' : '从本组排除',
+              icon: Icon(
+                excluded
+                    ? Icons.add_circle_outline
+                    : Icons.remove_circle_outline,
+                size: 20,
+              ),
+              onPressed: () {
+                widget.engine!
+                    .setPoolNodeExcluded(group.id, node.id, !excluded);
+                onChanged();
+                showSkySnackBar(
+                  context,
+                  excluded
+                      ? '${node.name} 已恢复到本组'
+                      : '${node.name} 已从本组排除（策略页同步）',
+                );
+              },
+            ),
+        ],
+      ),
     );
   }
 
@@ -1801,6 +1995,30 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       ];
     }
     return <Widget>[
+      Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              '分组与策略出口池同一真相：选择器、成员与启停'
+              '都会同步到策略页与连接配置。',
+              style: AppText.of(context).caption(),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _speedTesting ? null : _speedTestAll,
+            icon: _speedTesting
+                ? const SizedBox(
+                    width: 15,
+                    height: 15,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.bolt_outlined, size: 16),
+            label: Text(
+                _speedTesting ? '测速中 $_speedDone/$_speedTotal' : '全部测速'),
+          ),
+        ],
+      ),
+      const SizedBox(height: AppSpacing.md),
       for (int i = 0; i < _groups.length; i++) ...<Widget>[
         _groupCard(_groups[i]),
         if (i != _groups.length - 1) const SizedBox(height: AppSpacing.md),
@@ -1835,16 +2053,27 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   const SizedBox(width: AppSpacing.sm),
                   TagChip(label: group.mode, color: AppColors.accentViolet),
                   const Spacer(),
-                  Icon(
-                    Icons.chevron_right,
-                    size: 20,
-                    color: context.palette.textMuted,
-                  ),
+                  if (_isPoolGroup(group.id) &&
+                      group.policiesEnabled != null)
+                    Switch(
+                      value: group.policiesEnabled!,
+                      onChanged: (bool v) => widget.engine!
+                          .setPoolPoliciesEnabled(group.id, v),
+                    )
+                  else
+                    Icon(
+                      Icons.chevron_right,
+                      size: 20,
+                      color: context.palette.textMuted,
+                    ),
                 ],
               ),
               const SizedBox(height: 2),
               Text(
-                '${group.purpose} · ${group.ruleCount} 条规则',
+                '${group.purpose} · ${group.ruleCount} 条规则 · '
+                '${group.candidateIds.length} 个节点'
+                '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}'
+                '${group.policiesEnabled == false ? ' · 已停用' : ''}',
                 style: AppText.of(context).caption(),
               ),
               const SizedBox(height: AppSpacing.md),

@@ -52,6 +52,12 @@ AppController _seededApp() {
     formatLabel: 'Clash',
     containsStrategy: true,
   );
+  app.state.nodeLatencies.addAll(<String, NodeLatency>{
+    'hk1': NodeLatency(latencyMs: 38, checkedAt: DateTime(2026, 12, 28)),
+    'jp1': NodeLatency(latencyMs: 72, checkedAt: DateTime(2026, 12, 28)),
+    'sg1': NodeLatency(latencyMs: 96, checkedAt: DateTime(2026, 12, 28)),
+    'us1': NodeLatency(latencyMs: 168, checkedAt: DateTime(2026, 12, 28)),
+  });
   return app;
 }
 
