@@ -399,6 +399,33 @@ rules:
       expect((config['log'] as Map)['level'], 'info');
     });
 
+    test('log level capped at info unless verbose; ipv4 dns guard', () {
+      final profile = recommendedProfile().copyWith(logLevel: 'debug');
+      final capped = compileConfig(profile, nodes);
+      expect((capped['log'] as Map)['level'], 'info');
+      final verbose = compileConfig(profile, nodes,
+          options: const CompileOptions(verboseCoreLogs: true));
+      expect((verbose['log'] as Map)['level'], 'debug');
+
+      // prefer_ipv4: CN AAAA goes to FakeIP, never real v6;
+      // direct outbound resolves domains prefer_ipv4 (1.15
+      // domain_resolver form, domain_strategy was removed).
+      final dns = capped['dns'] as Map<String, dynamic>;
+      final dnsRules =
+          (dns['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
+      final aaaa = dnsRules.firstWhere(
+          (r) => (r['query_type'] as List?)?.contains('AAAA') == true &&
+              r['rule_set'] != null);
+      expect(aaaa['server'], 'dns-fake');
+      final outbounds =
+          (capped['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
+      final direct = outbounds.firstWhere((o) => o['tag'] == 'direct');
+      expect((direct['domain_resolver'] as Map)['strategy'], 'prefer_ipv4');
+      final route = capped['route'] as Map<String, dynamic>;
+      expect((route['default_domain_resolver'] as Map)['strategy'],
+          'prefer_ipv4');
+    });
+
     test('manual selector uses selected node as default', () {
       final profile = RoutingProfile(
         id: 'p',

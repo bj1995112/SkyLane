@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.DnsResolver
@@ -716,7 +717,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             InetSocketAddress(destinationAddress, destinationPort),
         )
         if (uid == Process.INVALID_UID) error("android: connection owner not found")
-        val packages = packageManager.getPackagesForUid(uid)?.toList() ?: emptyList()
+        val packages = packagesForUid(uid)
         return ConnectionOwner(
             userId = uid,
             userName = packages.firstOrNull() ?: "",
@@ -724,6 +725,37 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             processPaths = emptyList(),
             androidPackageNames = packages,
         )
+    }
+
+    // Shared system UIDs own dozens of packages; returning them
+    // all made every core log line list ~70 package names and
+    // cost a PackageManager call per connection. Cache per UID,
+    // prefer non-system packages (the ones per-app rules target),
+    // cap the list.
+    private val uidPackagesCache = mutableMapOf<Int, List<String>>()
+
+    private fun packagesForUid(uid: Int): List<String> {
+        synchronized(uidPackagesCache) {
+            uidPackagesCache[uid]?.let { return it }
+        }
+        val all = packageManager.getPackagesForUid(uid)
+            ?.toList()?.distinct() ?: emptyList()
+        val sorted = all.sortedWith(
+            compareBy<String> { pkg ->
+                try {
+                    val info = packageManager.getApplicationInfo(pkg, 0)
+                    if (info.flags and ApplicationInfo.FLAG_SYSTEM != 0) 1 else 0
+                } catch (_: Exception) {
+                    1
+                }
+            }.thenBy { it },
+        )
+        val capped = sorted.take(8)
+        synchronized(uidPackagesCache) {
+            if (uidPackagesCache.size > 512) uidPackagesCache.clear()
+            uidPackagesCache[uid] = capped
+        }
+        return capped
     }
 
     // ---- 默认接口监控 ----
@@ -1254,10 +1286,16 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
      * before saved lines are sent), so a hang in Initialize leaves
      * no core log at all without this.
      */
+    @Volatile private var coreLogVerbose = false
+
     private fun withCoreLogOutput(configJson: String): String {
         return try {
             val root = JSONObject(configJson)
             val log = root.optJSONObject("log") ?: JSONObject()
+            // Compiled level already caps at info unless the user
+            // enabled verbose logs; mirror it for UI forwarding.
+            val level = log.optString("level", "info")
+            coreLogVerbose = level == "debug" || level == "trace"
             val coreLog = File(filesDir, "core.log")
             try { coreLog.writeText("") } catch (_: Exception) {}
             log.put("output", coreLog.absolutePath)
@@ -1278,9 +1316,16 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             }
             val lines = coreLog.readLines()
             stageLog("core.log tail ($reason) totalLines=${lines.size}")
-            lines.takeLast(80).forEach { line ->
-                KernelEvents.emitLog("info", "[core-file] $line")
-            }
+            lines
+                .filter { line ->
+                    coreLogVerbose ||
+                        (!line.contains(" DEBUG[") &&
+                            !line.contains(" TRACE["))
+                }
+                .takeLast(80)
+                .forEach { line ->
+                    KernelEvents.emitLog("info", "[core-file] $line")
+                }
         } catch (e: Throwable) {
             stageLog("emitCoreLogTail failed: ${e.message}")
         }
@@ -1329,9 +1374,16 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
         override fun writeLogs(messageList: List<LogEntry>) {
             for (entry in messageList) {
+                // sing-box levels: panic0 fatal1 error2 warn3
+                // info4 debug5 trace6. Debug/trace used to be
+                // relabeled info and flood the UI; drop them
+                // unless verbose logs are on.
+                if (entry.level >= 5 && !coreLogVerbose) continue
                 val level = when (entry.level) {
                     0, 1, 2 -> "error"
                     3 -> "warn"
+                    5 -> "debug"
+                    6 -> "trace"
                     else -> "info"
                 }
                 KernelEvents.emitLog(level, "[core] ${entry.message}")

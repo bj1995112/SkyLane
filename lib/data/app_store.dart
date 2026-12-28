@@ -112,6 +112,7 @@ class AppSettings {
     this.ipv6LeakProtection = true,
     this.webrtcLeakProtection = false,
     this.sniffEnabled = true,
+    this.verboseCoreLogs = false,
     this.unifiedDelayEnabled = false,
     this.tlsSkipVerify = false,
     this.tlsFingerprint = '',
@@ -183,6 +184,11 @@ class AppSettings {
   /// Protocol sniffing (`sniff` route action). Forced on while
   /// the WebRTC guard needs STUN detection.
   bool sniffEnabled;
+
+  /// Allow trace/debug core logs (settings switch, default off).
+  /// Off caps the compiled log level at info and keeps DEBUG/TRACE
+  /// core lines out of the UI log, whatever the profile stored.
+  bool verboseCoreLogs;
 
   /// Unified delay: speed tests run two urltest rounds through
   /// the proxy and report the second (warm) round for every node,
@@ -261,6 +267,7 @@ class AppSettings {
         'ipv6LeakProtection': ipv6LeakProtection,
         'webrtcLeakProtection': webrtcLeakProtection,
         'sniffEnabled': sniffEnabled,
+        'verboseCoreLogs': verboseCoreLogs,
         'unifiedDelayEnabled': unifiedDelayEnabled,
         'tlsSkipVerify': tlsSkipVerify,
         'tlsFingerprint': tlsFingerprint,
@@ -303,6 +310,7 @@ class AppSettings {
         ipv6LeakProtection: json['ipv6LeakProtection'] != false,
         webrtcLeakProtection: json['webrtcLeakProtection'] == true,
         sniffEnabled: json['sniffEnabled'] != false,
+        verboseCoreLogs: json['verboseCoreLogs'] == true,
         unifiedDelayEnabled: json['unifiedDelayEnabled'] == true,
         tlsSkipVerify: json['tlsSkipVerify'] == true,
         tlsFingerprint: json['tlsFingerprint']?.toString() ?? '',

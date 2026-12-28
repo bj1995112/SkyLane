@@ -1099,6 +1099,15 @@ class _SettingsContentState extends State<_SettingsContent> {
                   _applyProfile(_profile.copyWith(logLevel: v)),
             ),
             SkySwitchRow(
+              icon: Icons.bug_report_outlined,
+              color: SkyTileColors.slate,
+              title: '详细内核日志',
+              subtitle: '关：级别上限 Info，Debug/Trace 不进界面（防卡顿）',
+              value: _settings.verboseCoreLogs,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.verboseCoreLogs = v),
+            ),
+            SkySwitchRow(
               icon: Icons.travel_explore_outlined,
               color: SkyTileColors.orange,
               title: '协议嗅探',

@@ -40,6 +40,7 @@ class CompileOptions {
     this.lanPassword = '',
     this.perAppMode = 'off',
     this.perAppPackages = const <String>[],
+    this.verboseCoreLogs = false,
   });
 
   /// TUN stack preference (`gvisor` / `system` / `mixed`).
@@ -100,6 +101,25 @@ class CompileOptions {
   /// in openTun. An empty package list compiles to no restriction.
   final String perAppMode;
   final List<String> perAppPackages;
+
+  /// Allow trace/debug core logs. Off (default) caps the compiled
+  /// log level at info: profiles persisted while the compiler
+  /// forced debug (or a user once picked Debug) must not flood
+  /// the UI log / notifications forever. The settings switch
+  /// re-enables verbose levels explicitly.
+  final bool verboseCoreLogs;
+
+  /// Effective sing-box log level for [profileLevel].
+  String effectiveLogLevel(String profileLevel) {
+    const known = <String>{
+      'trace', 'debug', 'info', 'warn', 'error', 'fatal', 'panic',
+    };
+    final level = known.contains(profileLevel) ? profileLevel : 'info';
+    if (!verboseCoreLogs && (level == 'trace' || level == 'debug')) {
+      return 'info';
+    }
+    return level;
+  }
 
   String get effectiveStack =>
       const <String>{'gvisor', 'system', 'mixed'}.contains(tunStack)
@@ -239,7 +259,18 @@ class _Compiler {
       ...nodes
           .where((n) => n.protocol != ProxyProtocol.wireguard)
           .map(_nodeOutbound),
-      <String, dynamic>{'type': 'direct', 'tag': kDirectTag},
+      <String, dynamic>{
+        'type': 'direct',
+        'tag': kDirectTag,
+        // 1.15 form of the removed `domain_strategy` dial field:
+        // domains routed direct resolve with the profile DNS
+        // strategy, so prefer_ipv4 really picks v4 instead of
+        // dialing an unreachable v6 on v4-only Wi-Fi.
+        'domain_resolver': <String, dynamic>{
+          'server': 'dns-direct',
+          'strategy': profile.dns.strategy,
+        },
+      },
       // No block/dns outbounds: removed in sing-box 1.13. Blocking is
       // the reject route action, DNS hijack is hijack-dns (see _route).
     ];
@@ -247,9 +278,9 @@ class _Compiler {
     final route = _route();
     return <String, dynamic>{
       'log': <String, dynamic>{
-        // Kernel startup verified on device; honor the profile's
-        // configured level again (debug flooded notifications).
-        'level': profile.logLevel,
+        // Capped at info unless verbose logs are explicitly on
+        // (see CompileOptions.verboseCoreLogs).
+        'level': options.effectiveLogLevel(profile.logLevel),
         'timestamp': true,
       },
       'dns': _dns(),
@@ -834,6 +865,10 @@ class _Compiler {
         .map((r) => r.tag)
         .toList();
     final rules = <Map<String, dynamic>>[];
+    final directTags = <String>[
+      if (declaredTags.contains('geosite-cn')) 'geosite-cn',
+      if (declaredTags.contains('geosite-private')) 'geosite-private',
+    ];
 
     // Ads: refuse at DNS level too (cheap, stops trackers early).
     final adsTag = _firstDeclared(declaredTags, const [
@@ -847,11 +882,28 @@ class _Compiler {
       });
     }
 
+    // prefer_ipv4 / ipv4_only must actually keep real AAAA answers
+    // away from apps: with only dns.strategy set, CN names still
+    // returned real v6 addresses and direct dials died with
+    // "network is unreachable" on v4-only Wi-Fi. Route AAAA for
+    // direct categories to FakeIP instead — the sniffed domain
+    // then reaches the direct outbound, whose domain_resolver
+    // applies prefer_ipv4. Without FakeIP, refuse AAAA so apps
+    // fall back to A.
+    final bool preferV4 = dns.strategy == 'prefer_ipv4' ||
+        dns.strategy == 'ipv4_only';
+    if (preferV4 && directTags.isNotEmpty) {
+      rules.add(<String, dynamic>{
+        'rule_set': <String>[
+          for (final t in directTags) ...variantsOf(t),
+        ],
+        'query_type': <String>['AAAA'],
+        'action': dns.fakeIpEnabled ? 'route' : 'reject',
+        if (dns.fakeIpEnabled) 'server': 'dns-fake',
+      });
+    }
+
     // CN + private names resolve directly for correct CDN answers.
-    final directTags = <String>[
-      if (declaredTags.contains('geosite-cn')) 'geosite-cn',
-      if (declaredTags.contains('geosite-private')) 'geosite-private',
-    ];
     if (options.dnsRespectRules && directTags.isNotEmpty) {
       rules.add(<String, dynamic>{
         'rule_set': <String>[
@@ -1019,7 +1071,10 @@ class _Compiler {
       // Resolve outbound server domains via platform local DNS:
       // direct DoH needs a working default interface first, which
       // is exactly what startup is still establishing.
-      'default_domain_resolver': 'dns-local',
+      'default_domain_resolver': <String, dynamic>{
+        'server': 'dns-local',
+        'strategy': profile.dns.strategy,
+      },
     };
   }
 

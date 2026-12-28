@@ -232,6 +232,19 @@ void main() {
           <String>['[core] WARN slow', '已连接']);
     });
 
+    test('debug/trace core lines dropped unless verbose', () {
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      engine.debugIngestKernelEvent(const KernelLogEvent(
+          'info', '[core] DEBUG[0118] router: match[0] => sniff', 0));
+      engine.debugIngestKernelEvent(const KernelLogEvent(
+          'trace', '[core] TRACE[0126] connection: closed', 0));
+      engine.debugIngestKernelEvent(const KernelLogEvent(
+          'info', '[core] INFO[0118] router: ok', 0));
+      expect(engine.logs.map((e) => e.message),
+          <String>['[core] INFO[0118] router: ok']);
+    });
+
     test('connection events aggregate hits per outbound', () {
       final engine = EngineController(store: MemoryEngineStateStore());
       addTearDown(engine.dispose);

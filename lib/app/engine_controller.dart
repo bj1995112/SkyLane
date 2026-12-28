@@ -345,6 +345,7 @@ class EngineController extends ChangeNotifier {
       s.perAppMode,
       s.perAppPackages,
       s.autoConnectOnBoot,
+      s.verboseCoreLogs,
     ]);
   }
 
@@ -370,6 +371,7 @@ class EngineController extends ChangeNotifier {
       lanPassword: s.lanPassword,
       perAppMode: s.perAppMode,
       perAppPackages: List<String>.of(s.perAppPackages),
+      verboseCoreLogs: s.verboseCoreLogs,
     );
   }
 
@@ -1457,13 +1459,45 @@ class EngineController extends ChangeNotifier {
       case KernelGroupsEvent(:final groups):
         _onGroups(groups);
       case KernelLogEvent(:final level, :final message, :final epochMs):
+        // DEBUG/TRACE core lines stay out of the UI log unless
+        // verbose logs are explicitly on: at debug level the core
+        // emits hundreds of lines a minute and every one used to
+        // rebuild the whole UI (device jank report 2026-12-28).
+        if (!_verboseCoreLogs && _isVerboseCoreLine(level, message)) {
+          return;
+        }
         _log(
           level,
           message,
           at: epochMs > 0 ? DateTime.fromMillisecondsSinceEpoch(epochMs) : null,
         );
+        // Batch UI refreshes: log bursts coalesce into one
+        // notify per 300 ms instead of one per line.
+        _scheduleLogNotify();
+        return;
     }
     notifyListeners();
+  }
+
+  bool get _verboseCoreLogs => _app?.settings.verboseCoreLogs ?? false;
+
+  static bool _isVerboseCoreLine(String level, String message) {
+    if (level == 'debug' || level == 'trace') return true;
+    // Older/native paths tag every core line info; the embedded
+    // sing-box level marker is authoritative then.
+    return message.contains(' DEBUG[') ||
+        message.contains(' TRACE[') ||
+        message.startsWith('[core] DEBUG') ||
+        message.startsWith('[core] TRACE');
+  }
+
+  Timer? _logNotifyTimer;
+
+  void _scheduleLogNotify() {
+    if (_logNotifyTimer?.isActive ?? false) return;
+    _logNotifyTimer = Timer(const Duration(milliseconds: 300), () {
+      if (!_disposed) notifyListeners();
+    });
   }
 
   /// Human-readable connect stage for the UI (准备授权 / 下载规则集
@@ -1950,10 +1984,30 @@ class EngineController extends ChangeNotifier {
     if (_logs.length > _maxLogEntries) {
       _logs.removeRange(0, _logs.length - _maxLogEntries);
     }
-    // Persist errors/warnings immediately: a kernel that exits on
-    // start must leave its message behind for the settings page,
-    // even if the app is killed right after.
-    if (level == 'error' || level == 'warn') _persist();
+    // Persist errors/warnings so a kernel that exits on start
+    // leaves its message behind, but throttle: _persist rewrites
+    // the whole state file, and error bursts (e.g. unreachable v6
+    // dials) used to trigger it per line and jank the UI.
+    if (level == 'error' || level == 'warn') _persistThrottled();
+  }
+
+  DateTime? _lastLogPersistAt;
+  Timer? _logPersistTimer;
+
+  void _persistThrottled() {
+    final DateTime now = DateTime.now();
+    final DateTime? last = _lastLogPersistAt;
+    if (last == null || now.difference(last) >= const Duration(seconds: 5)) {
+      _lastLogPersistAt = now;
+      _persist();
+      return;
+    }
+    // Flush the tail of the burst once the window opens.
+    _logPersistTimer ??= Timer(const Duration(seconds: 5), () {
+      _logPersistTimer = null;
+      _lastLogPersistAt = DateTime.now();
+      if (!_disposed) _persist();
+    });
   }
 
   /// Notifications surface: warnings/errors plus key app events.
@@ -2338,6 +2392,8 @@ class EngineController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _maintenanceTimer?.cancel();
+    _logNotifyTimer?.cancel();
+    _logPersistTimer?.cancel();
     _automation?.stop();
     _cancelWatchdog();
     _app?.removeListener(_syncFromApp);
