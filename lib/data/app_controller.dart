@@ -80,8 +80,8 @@ class AppController extends ChangeNotifier {
   void _persist() {
     final StoredState snapshot = _state;
     _saveChain = _saveChain.then((_) => _store.save(snapshot)).catchError(
-      (Object _) {},
-    );
+          (Object _) {},
+        );
     notifyListeners();
   }
 
@@ -104,6 +104,15 @@ class AppController extends ChangeNotifier {
 
   void setSelectedNodeId(String? id) {
     settings.selectedNodeId = id;
+    _persist();
+  }
+
+  bool isFavoriteNode(String nodeId) => _state.favoriteNodeIds.contains(nodeId);
+
+  void toggleFavoriteNode(String nodeId) {
+    if (!_state.favoriteNodeIds.remove(nodeId)) {
+      _state.favoriteNodeIds.add(nodeId);
+    }
     _persist();
   }
 
@@ -221,13 +230,11 @@ class AppController extends ChangeNotifier {
     if (scope != ImportScopeNames.nodesOnly && parsed.hasRoutingInfo) {
       _state.activeProfile = outcome.profile;
     }
-    final (List<ProxyNode> deduped, int dropped) =
-        dedupeNodes(outcome.nodes);
+    final (List<ProxyNode> deduped, int dropped) = dedupeNodes(outcome.nodes);
     final List<String> warnings = <String>[
       ...parsed.errors,
       ...outcome.warnings,
-      if (scope == ImportScopeNames.nodesAndTemplate &&
-          !parsed.hasRoutingInfo)
+      if (scope == ImportScopeNames.nodesAndTemplate && !parsed.hasRoutingInfo)
         '该订阅未检测到路由模板，已按仅节点导入',
     ];
     return (deduped, warnings, dropped);
@@ -237,14 +244,19 @@ class AppController extends ChangeNotifier {
     List<ProxyNode> nodes,
     String subscriptionId,
   ) =>
-      nodes
-          .map((n) => n.copyWith(subscriptionId: subscriptionId))
-          .toList();
+      nodes.map((n) => n.copyWith(subscriptionId: subscriptionId)).toList();
 
   /// Fetches and parses a subscription URL without committing, so the
   /// UI can ask the import-scope question with real detection results.
-  Future<(FetchedSubscription, ParseResult)> previewUrl(String url) async {
-    final FetchedSubscription fetched = await _fetcher.fetch(url);
+  String? _proxyEndpoint(bool viaProxy) =>
+      viaProxy ? '127.0.0.1:${_state.activeProfile?.mixedPort ?? 7890}' : null;
+
+  Future<(FetchedSubscription, ParseResult)> previewUrl(
+    String url, {
+    bool viaProxy = false,
+  }) async {
+    final FetchedSubscription fetched =
+        await _fetcher.fetch(url, proxy: _proxyEndpoint(viaProxy));
     return (fetched, parseSubscription(fetched.body));
   }
 
@@ -255,6 +267,8 @@ class AppController extends ChangeNotifier {
     required String scope,
     required FetchedSubscription fetched,
     required ParseResult parsed,
+    int updateIntervalHours = 24,
+    bool fetchViaProxy = false,
   }) {
     final String id =
         'sub-${DateTime.now().millisecondsSinceEpoch}-${stableNodeId(url)}';
@@ -267,6 +281,7 @@ class AppController extends ChangeNotifier {
       id: id,
       name: displayName,
       url: url.trim(),
+      updateIntervalHours: updateIntervalHours,
       nodes: _tagSubscription(nodes, id),
       lastUpdatedAt: DateTime.now(),
       lastImportMode: _modeOf(scope),
@@ -278,6 +293,7 @@ class AppController extends ChangeNotifier {
       expiresAt: fetched.expiresAt,
       formatLabel: formatLabelOf(parsed.format),
       containsStrategy: parsed.hasRoutingInfo,
+      fetchViaProxy: fetchViaProxy,
     );
     _rememberScope(scope, id);
     _persist();
@@ -344,8 +360,10 @@ class AppController extends ChangeNotifier {
   }) async {
     final SubscriptionMeta meta = metaOf(subscription.id);
     try {
-      final FetchedSubscription fetched =
-          await _fetcher.fetch(subscription.url);
+      final FetchedSubscription fetched = await _fetcher.fetch(
+        subscription.url,
+        proxy: _proxyEndpoint(meta.fetchViaProxy),
+      );
       final ParseResult parsed = parseSubscription(fetched.body);
       if (parsed.nodes.isEmpty) {
         throw SubscriptionFetchException(

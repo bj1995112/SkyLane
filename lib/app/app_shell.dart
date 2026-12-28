@@ -21,8 +21,8 @@ import 'app_theme.dart';
 
 /// App shell: five-tab navigation （首页 / 代理 / 策略 / 洞察 / 工具）
 /// plus shared UI state (connection switch, current exit, per-group
-/// exit selections, import-scope prompt preference). Settings and
-/// network grouping live inside the tools tab as pushed sub-pages.
+/// exit selections, import-scope prompt preference). Settings live
+/// inside the tools tab as a bottom drawer.
 ///
 /// Wide screens (>= [wideBreakpoint]) get a left navigation rail;
 /// narrow screens go straight to the page content (no top brand bar;
@@ -111,8 +111,6 @@ class _AppShellState extends State<AppShell> {
     setState(() {});
   }
 
-  Map<String, String> get _groupSelections => _controller.state.groupSelections;
-
   /// Real exits from imported nodes (empty until the user imports).
   List<ExitNode> get _exits => _engine.nodes
       .map((ProxyNode node) => exitNodeOf(
@@ -165,16 +163,14 @@ class _AppShellState extends State<AppShell> {
       ),
       StrategyPage(engine: _engine),
       InsightsPage(engine: _engine),
+      // Tools/settings redraw: the page now takes the controller
+      // directly (settings + automation persistence) instead of
+      // individual callbacks; network grouping entry was removed.
       ToolsPage(
         themeMode: widget.themeMode,
         onThemeModeChanged: widget.onThemeModeChanged,
         engine: _engine,
-        groupSelections: _groupSelections,
-        onGroupSelected: (String groupId, String exitId) {
-          _controller.setGroupSelection(groupId, exitId);
-        },
-        askImportScope: _askImportScope,
-        onAskImportScopeChanged: _setAskImportScope,
+        controller: _controller,
       ),
     ];
   }

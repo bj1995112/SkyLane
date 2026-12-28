@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -5,97 +8,447 @@ import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../core/models.dart';
+import '../../data/app_controller.dart';
+import '../../data/app_store.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/common_widgets.dart';
-import '../widgets/section_card.dart';
-import '../widgets/status_dot.dart';
 
-/// 设置（工具页子页） — network inbounds, DNS, core, appearance and backup.
-class SettingsPage extends StatefulWidget {
+/// 设置抽屉 + 工具页共用的行/卡片/抽屉原语（clean-room 自写文案）。
+///
+/// 接线原则：能写进 [RoutingProfile] 并被 compiler 消费的开关走
+/// [EngineController.setProfile] 真接（运行中自动热重载）；只能
+/// 持久化、消费者尚未接入的开关写入 [AppSettings] 并在副标题
+/// 明确标注「待内核支持 / 待平台支持」，不假装已生效。
+
+/// Persist [AppController.settings] after an in-place mutation.
+///
+/// AppController has no generic settings-update entry point yet
+/// (app_controller.dart belongs to another route), so re-applying an
+/// unchanged preference is used as the public persist + notify
+/// trigger: it serialises the whole stored state, new fields
+/// included. Replace with a dedicated `updateSettings` when the
+/// data layer grows one.
+void persistAppSettings(AppController controller) {
+  controller.setAskImportScope(controller.settings.askImportScope);
+}
+
+/// Icon-tile colours beyond the shared accent set (tint background +
+/// saturated glyph, legible on both themes).
+abstract final class SkyTileColors {
+  static const Color blue = Color(0xFF2563EB);
+  static const Color teal = Color(0xFF0D9488);
+  static const Color green = Color(0xFF16A34A);
+  static const Color orange = Color(0xFFEA580C);
+  static const Color purple = Color(0xFF7C3AED);
+  static const Color pink = Color(0xFFDB2777);
+  static const Color slate = Color(0xFF64748B);
+}
+
+/// White grouped card holding divider-separated rows.
+class SkyGroupCard extends StatelessWidget {
+  const SkyGroupCard({super.key, required this.children});
+
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final List<Widget> rows = <Widget>[];
+    for (int i = 0; i < children.length; i++) {
+      if (i > 0) {
+        rows.add(
+          Divider(
+            height: 1,
+            indent: 52,
+            color: context.palette.border,
+          ),
+        );
+      }
+      rows.add(children[i]);
+    }
+    return Container(
+      decoration: BoxDecoration(
+        color: context.palette.surface,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: context.palette.border),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: context.palette.shadowColor,
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+            spreadRadius: -14,
+          ),
+        ],
+      ),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.lg,
+        vertical: AppSpacing.xs,
+      ),
+      child: Column(children: rows),
+    );
+  }
+}
+
+/// Small group heading above a [SkyGroupCard].
+class SkyGroupTitle extends StatelessWidget {
+  const SkyGroupTitle(this.title, {super.key});
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.xs,
+        AppSpacing.lg,
+        AppSpacing.xs,
+        AppSpacing.sm,
+      ),
+      child: Text(
+        title,
+        style: AppText.of(context).caption().copyWith(
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+            ),
+      ),
+    );
+  }
+}
+
+/// Colourful rounded-square icon tile used by every settings row.
+class SkyIconTile extends StatelessWidget {
+  const SkyIconTile({super.key, required this.icon, required this.color});
+
+  final IconData icon;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 36,
+      height: 36,
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Icon(icon, size: 19, color: color),
+    );
+  }
+}
+
+/// One tappable / informational row: icon tile, title, subtitle and
+/// a trailing widget (chevron by default when [onTap] is set).
+class SkyRow extends StatelessWidget {
+  const SkyRow({
+    super.key,
+    required this.icon,
+    required this.color,
+    required this.title,
+    this.subtitle,
+    this.trailing,
+    this.onTap,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget row = Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+      child: Row(
+        children: <Widget>[
+          SkyIconTile(icon: icon, color: color),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: AppText.of(context)
+                      .body()
+                      .copyWith(fontWeight: FontWeight.w600),
+                ),
+                if (subtitle != null) ...<Widget>[
+                  const SizedBox(height: 1),
+                  Text(subtitle!, style: AppText.of(context).caption()),
+                ],
+              ],
+            ),
+          ),
+          if (trailing != null) ...<Widget>[
+            const SizedBox(width: AppSpacing.sm),
+            trailing!,
+          ] else if (onTap != null) ...<Widget>[
+            const SizedBox(width: AppSpacing.sm),
+            Icon(
+              Icons.chevron_right,
+              size: 20,
+              color: context.palette.textMuted,
+            ),
+          ],
+        ],
+      ),
+    );
+    if (onTap == null) return row;
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: row,
+      ),
+    );
+  }
+}
+
+/// Row with a trailing switch.
+class SkySwitchRow extends StatelessWidget {
+  const SkySwitchRow({
+    super.key,
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.subtitle,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String? subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SkyRow(
+      icon: icon,
+      color: color,
+      title: title,
+      subtitle: subtitle,
+      trailing: Switch(value: value, onChanged: onChanged),
+    );
+  }
+}
+
+/// Row with a trailing dropdown. [options] are (value, label) pairs;
+/// a [value] outside the list falls back to the first option so the
+/// dropdown never asserts on stale persisted data.
+class SkyDropdownRow extends StatelessWidget {
+  const SkyDropdownRow({
+    super.key,
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.options,
+    required this.value,
+    required this.onChanged,
+    this.subtitle,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String? subtitle;
+  final List<(String, String)> options;
+  final String value;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final String effective = options.any(((String, String) o) => o.$1 == value)
+        ? value
+        : options.first.$1;
+    return SkyRow(
+      icon: icon,
+      color: color,
+      title: title,
+      subtitle: subtitle,
+      trailing: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 140),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            value: effective,
+            isDense: true,
+            isExpanded: true,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            dropdownColor: context.palette.surface,
+            style: AppText.of(context).bodySmall(
+              context.palette.textPrimary,
+            ),
+            icon: Icon(
+              Icons.unfold_more,
+              size: 18,
+              color: context.palette.textMuted,
+            ),
+            items: options
+                .map(
+                  ((String, String) o) => DropdownMenuItem<String>(
+                    value: o.$1,
+                    child: Text(o.$2, overflow: TextOverflow.ellipsis),
+                  ),
+                )
+                .toList(),
+            onChanged: (String? v) {
+              if (v != null) onChanged(v);
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Bottom drawer shell: drag handle, title, scrollable content,
+/// tap-outside-to-dismiss (modal barrier), keyboard-aware padding.
+Future<void> showSkyDrawer(
+  BuildContext context, {
+  required String title,
+  String? subtitle,
+  required Widget child,
+}) {
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: context.palette.background,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(
+        top: Radius.circular(AppRadius.sheet),
+      ),
+    ),
+    builder: (BuildContext sheetContext) {
+      final double maxHeight = MediaQuery.of(sheetContext).size.height * 0.92;
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.of(sheetContext).viewInsets.bottom,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              const SizedBox(height: AppSpacing.sm),
+              Center(
+                child: Container(
+                  width: 40,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: sheetContext.palette.borderStrong,
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.xl,
+                  AppSpacing.md,
+                  AppSpacing.xl,
+                  0,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      title,
+                      style: AppText.of(sheetContext).pageTitle().copyWith(
+                            fontSize: 22,
+                          ),
+                    ),
+                    if (subtitle != null) ...<Widget>[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: AppText.of(sheetContext).bodySmall(),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              Flexible(
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.page,
+                    AppSpacing.sm,
+                    AppSpacing.page,
+                    AppSpacing.xl,
+                  ),
+                  children: <Widget>[child],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}
+
+/// Black pill primary button used inside drawers.
+class SkyPrimaryButton extends StatelessWidget {
+  const SkyPrimaryButton({
+    super.key,
+    required this.label,
+    required this.onPressed,
+    this.icon,
+  });
+
+  final String label;
+  final VoidCallback? onPressed;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton.icon(
+      onPressed: onPressed,
+      icon: Icon(icon ?? Icons.check, size: 18),
+      label: Text(label),
+      style: FilledButton.styleFrom(
+        backgroundColor: context.palette.capsuleSelected,
+        foregroundColor: context.palette.capsuleSelectedText,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.xl,
+          vertical: AppSpacing.md,
+        ),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+        ),
+      ),
+    );
+  }
+}
+
+/// Opens the settings drawer (the tools tab entry point).
+Future<void> showSettingsDrawer(
+  BuildContext context, {
+  required EngineController engine,
+  required AppController controller,
+}) {
+  return showSkyDrawer(
+    context,
+    title: '设置',
+    subtitle: '连接、TUN、防泄漏、内核、TLS 与更新',
+    child: _SettingsContent(engine: engine, controller: controller),
+  );
+}
+
+/// Full-page variant kept for any non-drawer entry; same content.
+class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
     required this.engine,
-    required this.themeMode,
-    required this.onThemeModeChanged,
-    required this.askImportScope,
-    required this.onAskImportScopeChanged,
+    required this.controller,
   });
 
   final EngineController engine;
-  final ThemeMode themeMode;
-  final ValueChanged<ThemeMode> onThemeModeChanged;
-
-  /// Prompt for the import scope when a subscription carries
-  /// strategy data; off reuses the last chosen scope silently.
-  final bool askImportScope;
-  final ValueChanged<bool> onAskImportScopeChanged;
-
-  @override
-  State<SettingsPage> createState() => _SettingsPageState();
-}
-
-class _SettingsPageState extends State<SettingsPage> {
-  bool _tunEnabled = true;
-  bool _systemProxyEnabled = false;
-  bool _autoStart = false;
-  bool _ipv6Enabled = true;
-  bool _fakeIpEnabled = true;
-  bool _ruleAutoUpdate = true;
-  String _dnsProvider = 'DoH · Cloudflare';
-  String _language = '简体中文';
-  bool _autoCheckUpdate = true;
-  String _lastUpdateCheck = '尚未检查';
-
-  final TextEditingController _mixedPortController = TextEditingController(
-    text: '${AppConfig.defaultMixedPort}',
-  );
-  final TextEditingController _mtuController =
-      TextEditingController(text: '9000');
-
-  static const List<String> _dnsOptions = <String>[
-    'DoH · Cloudflare',
-    'DoH · AliDNS',
-    'DoT · Quad9',
-    '本地 DNS',
-  ];
-
-  EngineController get _engine => widget.engine;
-
-  String get _rulesetUpdatedLabel {
-    DateTime? latest;
-    int cached = 0;
-    for (final RuleSetRef ref in _engine.profile.ruleSets) {
-      if (ref.path != null && ref.path!.isNotEmpty) cached++;
-      if (ref.updatedAt != null &&
-          (latest == null || ref.updatedAt!.isAfter(latest))) {
-        latest = ref.updatedAt;
-      }
-    }
-    if (latest == null) return '未下载（远程引用）· 缓存 0/${_engine.profile.ruleSets.length}';
-    return '${latest.year}-${latest.month.toString().padLeft(2, '0')}-'
-        '${latest.day.toString().padLeft(2, '0')} '
-        '${latest.hour.toString().padLeft(2, '0')}:'
-        '${latest.minute.toString().padLeft(2, '0')} 更新 · '
-        '缓存 $cached/${_engine.profile.ruleSets.length}';
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    _engine.addListener(_onEngineChanged);
-  }
-
-  void _onEngineChanged() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  void dispose() {
-    _engine.removeListener(_onEngineChanged);
-    _mixedPortController.dispose();
-    _mtuController.dispose();
-    super.dispose();
-  }
+  final AppController controller;
 
   @override
   Widget build(BuildContext context) {
@@ -107,180 +460,434 @@ class _SettingsPageState extends State<SettingsPage> {
         110,
       ),
       children: <Widget>[
-        const SizedBox(height: AppSpacing.sm),
-        _networkCard(),
-        const SizedBox(height: AppSpacing.md),
-        _subscriptionCard(),
-        const SizedBox(height: AppSpacing.md),
-        _dnsCard(),
-        const SizedBox(height: AppSpacing.md),
-        ResponsiveGrid(
-          minTileWidth: 360,
-          maxColumns: 2,
-          children: <Widget>[
-            _coreCard(context),
-            _appearanceCard(),
-          ],
+        const PageHeader(
+          number: '05',
+          title: '设置',
+          subtitle: '连接、TUN、防泄漏、内核、TLS 与更新',
         ),
-        const SizedBox(height: AppSpacing.md),
-        _backupCard(context),
-        const SizedBox(height: AppSpacing.md),
-        _updateCard(context),
-        const SizedBox(height: AppSpacing.md),
-        _aboutCard(),
+        _SettingsContent(engine: engine, controller: controller),
+      ],
+    );
+  }
+}
+
+class _SettingsContent extends StatefulWidget {
+  const _SettingsContent({required this.engine, required this.controller});
+
+  final EngineController engine;
+  final AppController controller;
+
+  @override
+  State<_SettingsContent> createState() => _SettingsContentState();
+}
+
+class _SettingsContentState extends State<_SettingsContent> {
+  EngineController get _engine => widget.engine;
+  AppController get _controller => widget.controller;
+  AppSettings get _settings => _controller.settings;
+  RoutingProfile get _profile => _engine.profile;
+
+  late final TextEditingController _mtuController =
+      TextEditingController(text: '${_settings.tunMtu}');
+  late final TextEditingController _mixedPortController =
+      TextEditingController(text: '${_profile.mixedPort}');
+  late final TextEditingController _lanPortController =
+      TextEditingController(text: '${_settings.lanPort}');
+  late final TextEditingController _lanUserController =
+      TextEditingController(text: _settings.lanUsername);
+  late final TextEditingController _lanPasswordController =
+      TextEditingController(text: _settings.lanPassword);
+
+  bool _checkingUpdate = false;
+  String? _latestReleaseUrl;
+
+  @override
+  void initState() {
+    super.initState();
+    _engine.addListener(_onChanged);
+    _controller.addListener(_onChanged);
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _engine.removeListener(_onChanged);
+    _controller.removeListener(_onChanged);
+    _mtuController.dispose();
+    _mixedPortController.dispose();
+    _lanPortController.dispose();
+    _lanUserController.dispose();
+    _lanPasswordController.dispose();
+    super.dispose();
+  }
+
+  /// Mutate persisted settings, then flush + notify.
+  void _save(void Function(AppSettings settings) mutate) {
+    mutate(_settings);
+    persistAppSettings(_controller);
+    if (mounted) setState(() {});
+  }
+
+  /// Apply a profile edit through the engine: persists the profile
+  /// and hot-reloads the kernel when it is running.
+  void _applyProfile(RoutingProfile profile) {
+    _engine.setProfile(profile);
+    if (mounted) setState(() {});
+  }
+
+  void _saveLan({
+    bool? enabled,
+    bool? authEnabled,
+  }) {
+    final int port =
+        int.tryParse(_lanPortController.text.trim()) ?? _settings.lanPort;
+    _controller.setLanShare(
+      enabled: enabled ?? _settings.lanShareEnabled,
+      port: port.clamp(1, 65535).toInt(),
+      authEnabled: authEnabled ?? _settings.lanAuthEnabled,
+      username: _lanUserController.text.trim(),
+      password: _lanPasswordController.text,
+    );
+    if (mounted) setState(() {});
+  }
+
+  String get _rulesetLabel {
+    final DateTime? latest = _engine.rulesetsUpdatedAt;
+    final int total = _profile.ruleSets.length;
+    final int cached = _profile.ruleSets
+        .where((RuleSetRef r) => r.path != null && r.path!.isNotEmpty)
+        .length;
+    if (latest == null) return '尚未下载到本地 · 缓存 $cached/$total';
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${latest.year}-${two(latest.month)}-${two(latest.day)} '
+        '${two(latest.hour)}:${two(latest.minute)} 更新 · 缓存 $cached/$total';
+  }
+
+  String get _lastCheckLabel {
+    if (_settings.lastUpdateCheckAt.isEmpty) return '尚未检查';
+    final DateTime? at = DateTime.tryParse(_settings.lastUpdateCheckAt);
+    final String when = at == null
+        ? _settings.lastUpdateCheckAt
+        : '${at.month}月${at.day}日 '
+            '${at.hour.toString().padLeft(2, '0')}:'
+            '${at.minute.toString().padLeft(2, '0')}';
+    final String result = _settings.lastUpdateCheckResult;
+    return result.isEmpty ? when : '$when · $result';
+  }
+
+  /// Real update check against the project's GitHub Releases.
+  /// 404 (no release yet / not publicly readable) and network
+  /// failures are reported as-is, never as "already latest".
+  Future<void> _checkUpdate() async {
+    if (_checkingUpdate) return;
+    setState(() => _checkingUpdate = true);
+    String result;
+    String? releaseUrl;
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final HttpClientRequest request = await client
+          .getUrl(
+            Uri.https(
+              'api.github.com',
+              '/repos/bj1995112/SkyLane/releases/latest',
+            ),
+          )
+          .timeout(const Duration(seconds: 12));
+      request.headers
+          .set(HttpHeaders.acceptHeader, 'application/vnd.github+json');
+      request.headers.set(
+        HttpHeaders.userAgentHeader,
+        'SkyLane/${AppConfig.version}',
+      );
+      final HttpClientResponse response =
+          await request.close().timeout(const Duration(seconds: 12));
+      final String body = await response.transform(utf8.decoder).join();
+      if (response.statusCode == 200) {
+        final Object? decoded = jsonDecode(body);
+        final Map<String, dynamic> json = decoded is Map
+            ? decoded.map(
+                (dynamic k, dynamic v) =>
+                    MapEntry<String, dynamic>(k.toString(), v),
+              )
+            : <String, dynamic>{};
+        final String tag = json['tag_name']?.toString() ?? '';
+        releaseUrl = json['html_url']?.toString();
+        if (tag.isEmpty) {
+          result = '发布信息不完整（缺少版本号）';
+        } else if (_isNewer(tag, AppConfig.version)) {
+          result = '发现新版本 $tag（当前 ${AppConfig.version}）';
+        } else {
+          result = '已是最新版本（最新发布 $tag）';
+          releaseUrl = null;
+        }
+      } else if (response.statusCode == 404) {
+        result = '未找到发布信息（仓库可能暂无 Release 或不可公开访问）';
+      } else {
+        result = '检查失败：HTTP ${response.statusCode}';
+      }
+    } catch (e) {
+      result = '检查失败：网络错误（$e）';
+    } finally {
+      client.close(force: true);
+    }
+    if (!mounted) return;
+    _latestReleaseUrl = releaseUrl;
+    _save((AppSettings s) {
+      s.lastUpdateCheckAt = DateTime.now().toIso8601String();
+      s.lastUpdateCheckResult = result;
+    });
+    setState(() => _checkingUpdate = false);
+    showSkySnackBar(context, result);
+  }
+
+  /// Numeric semver-ish comparison; `v1.2.3-custom.1` vs `0.1.0`.
+  bool _isNewer(String tag, String current) {
+    List<int> parse(String v) {
+      final String core =
+          v.trim().replaceFirst(RegExp(r'^v'), '').split('-').first;
+      return core
+          .split('.')
+          .map((String p) =>
+              int.tryParse(p.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0)
+          .toList();
+    }
+
+    final List<int> a = parse(tag);
+    final List<int> b = parse(current);
+    for (int i = 0; i < a.length || i < b.length; i++) {
+      final int x = i < a.length ? a[i] : 0;
+      final int y = i < b.length ? b[i] : 0;
+      if (x != y) return x > y;
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _connectionGroup(),
+        _tunGroup(),
+        _leakGroup(),
+        _coreGroup(),
+        _tlsGroup(),
+        _updateGroup(),
+        _aboutGroup(),
       ],
     );
   }
 
-  Widget _subscriptionCard() {
-    return SectionCard(
-      title: '订阅',
-      subtitle: '导入与更新订阅时的行为',
-      accentColor: AppColors.accentViolet,
-      child: SwitchRow(
-        title: '导入时询问范围',
-        subtitle: '订阅带有策略组与规则时，先询问只导入节点还是连同策略一起导入；关闭后沿用上次选择',
-        icon: Icons.rss_feed_outlined,
-        value: widget.askImportScope,
-        onChanged: widget.onAskImportScopeChanged,
-      ),
-    );
-  }
+  // -- 连接 ------------------------------------------------------------
 
-  Widget _networkCard() {
-    return SectionCard(
-      title: '网络',
-      subtitle: '流量接管方式与本地入站',
-      accentColor: AppColors.accent,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          SwitchRow(
-            title: 'TUN 模式',
-            subtitle: '通过虚拟网卡接管全部流量（推荐）',
-            icon: Icons.vpn_lock_outlined,
-            value: _tunEnabled,
-            onChanged: (bool value) => setState(() => _tunEnabled = value),
-          ),
-          Divider(height: 1, color: context.palette.border),
-          SwitchRow(
-            title: '系统代理',
-            subtitle: '把本机代理地址写入系统设置',
-            icon: Icons.settings_system_daydream_outlined,
-            value: _systemProxyEnabled,
-            onChanged: (bool value) =>
-                setState(() => _systemProxyEnabled = value),
-          ),
-          Divider(height: 1, color: context.palette.border),
-          SwitchRow(
-            title: '开机自启',
-            subtitle: '系统启动后自动恢复上次连接状态',
-            icon: Icons.power_settings_new_outlined,
-            value: _autoStart,
-            onChanged: (bool value) => setState(() => _autoStart = value),
-          ),
-          Divider(height: 1, color: context.palette.border),
-          SwitchRow(
-            title: 'IPv6',
-            subtitle: '接管 IPv6 流量，避免绕过代理',
-            icon: Icons.language_outlined,
-            value: _ipv6Enabled,
-            onChanged: (bool value) => setState(() => _ipv6Enabled = value),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          ResponsiveGrid(
-            minTileWidth: 220,
-            maxColumns: 2,
-            children: <Widget>[
-              TextField(
-                controller: _mixedPortController,
-                keyboardType: TextInputType.number,
-                style: AppText.of(context).mono(size: 14),
-                decoration: skyInputDecoration(context, 
-                  label: '混合代理端口',
-                  hint: '${AppConfig.defaultMixedPort}',
-                  icon: Icons.settings_ethernet,
-                ),
+  Widget _connectionGroup() {
+    final bool lan = _settings.lanShareEnabled;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('连接'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkySwitchRow(
+              icon: Icons.power_settings_new,
+              color: SkyTileColors.green,
+              title: '开机自连',
+              subtitle: '设备重启后自动恢复连接 · 待平台支持（尚无开机接收器）',
+              value: _settings.autoConnectOnBoot,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.autoConnectOnBoot = v),
+            ),
+            SkySwitchRow(
+              icon: Icons.shield_outlined,
+              color: SkyTileColors.orange,
+              title: 'Kill switch',
+              subtitle: '隧道中断时阻断流量防直连泄漏 · TUN 当前固定开启'
+                  '严格路由，关闭待内核支持',
+              value: _settings.killSwitchEnabled,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.killSwitchEnabled = v),
+            ),
+            SkySwitchRow(
+              icon: Icons.lan_outlined,
+              color: SkyTileColors.blue,
+              title: '允许局域网连接',
+              subtitle: '同网设备经本机端口上网 · 混合入站当前固定监听'
+                  ' 127.0.0.1，局域网监听待内核支持',
+              value: lan,
+              onChanged: (bool v) => _saveLan(enabled: v),
+            ),
+            if (lan) ...<Widget>[
+              _numberRow(
+                icon: Icons.settings_ethernet,
+                color: SkyTileColors.blue,
+                title: '局域网端口',
+                subtitle: '保存到本地设置，待内核支持后生效',
+                controller: _lanPortController,
+                onApply: () {
+                  _saveLan();
+                  showSkySnackBar(context, '局域网端口已保存');
+                },
               ),
-              TextField(
-                controller: _mtuController,
-                enabled: _tunEnabled,
-                keyboardType: TextInputType.number,
-                style: AppText.of(context).mono(size: 14),
-                decoration: skyInputDecoration(context, 
-                  label: 'TUN MTU',
-                  hint: '9000',
-                  icon: Icons.straighten_outlined,
-                ),
+              SkySwitchRow(
+                icon: Icons.lock_outline,
+                color: SkyTileColors.slate,
+                title: '连接认证',
+                subtitle: '要求局域网设备提供用户名与密码',
+                value: _settings.lanAuthEnabled,
+                onChanged: (bool v) => _saveLan(authEnabled: v),
               ),
+              if (_settings.lanAuthEnabled) ...<Widget>[
+                _textRow(
+                  icon: Icons.person_outline,
+                  color: SkyTileColors.slate,
+                  title: '用户名',
+                  controller: _lanUserController,
+                  onApply: () {
+                    _saveLan();
+                    showSkySnackBar(context, '局域网用户名已保存');
+                  },
+                ),
+                _textRow(
+                  icon: Icons.password_outlined,
+                  color: SkyTileColors.slate,
+                  title: '密码',
+                  controller: _lanPasswordController,
+                  obscure: true,
+                  onApply: () {
+                    _saveLan();
+                    showSkySnackBar(context, '局域网密码已保存');
+                  },
+                ),
+              ],
             ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            '本地入站地址 127.0.0.1:${_mixedPortController.text.trim()}'
-            '（HTTP / SOCKS5 混合）。修改端口后需重启内核生效。',
-            style: AppText.of(context).caption(),
-          ),
-        ],
-      ),
+          ],
+        ),
+      ],
     );
   }
 
-  Widget _dnsCard() {
-    return SectionCard(
-      title: 'DNS',
-      subtitle: '解析方式与防泄漏设置',
-      accentColor: AppColors.accentMint,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text('上游解析服务', style: AppText.of(context).caption()),
-          const SizedBox(height: AppSpacing.sm),
-          ChoiceChips(
-            options: _dnsOptions,
-            selected: _dnsProvider,
-            onSelected: (String value) =>
-                setState(() => _dnsProvider = value),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          SwitchRow(
-            title: 'Fake-IP',
-            subtitle: '用虚拟 IP 占位解析结果，路由匹配更准确',
-            icon: Icons.badge_outlined,
-            value: _fakeIpEnabled,
-            onChanged: (bool value) =>
-                setState(() => _fakeIpEnabled = value),
-          ),
-          Divider(height: 1, color: context.palette.border),
-          SwitchRow(
-            title: '规则集自动更新',
-            subtitle: '域名 / IP 规则集每日自动拉取最新版本',
-            icon: Icons.update_outlined,
-            value: _ruleAutoUpdate,
-            onChanged: (bool value) =>
-                setState(() => _ruleAutoUpdate = value),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          const InfoRow(
-            label: 'Fake-IP 网段',
-            value: '198.18.0.0/15',
-            monoValue: true,
-          ),
-          const InfoRow(
-            label: '国内域名解析',
-            value: '本地直连解析',
-          ),
-          const InfoRow(
-            label: '海外域名解析',
-            value: '经代理出口解析',
-          ),
-        ],
-      ),
+  // -- TUN -------------------------------------------------------------
+
+  Widget _tunGroup() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('TUN'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkySwitchRow(
+              icon: Icons.vpn_lock_outlined,
+              color: SkyTileColors.teal,
+              title: 'TUN 模式',
+              subtitle: '虚拟网卡接管全部流量 · 写入当前方案，运行中自动热重载',
+              value: _profile.tunEnabled,
+              onChanged: (bool v) =>
+                  _applyProfile(_profile.copyWith(tunEnabled: v)),
+            ),
+            SkyDropdownRow(
+              icon: Icons.layers_outlined,
+              color: SkyTileColors.purple,
+              title: 'Stack',
+              subtitle: 'TUN 网络栈 · 当前固定 gVisor，待内核支持',
+              options: const <(String, String)>[
+                ('gvisor', 'gVisor'),
+                ('system', 'System'),
+                ('mixed', 'Mixed'),
+              ],
+              value: _settings.tunStack,
+              onChanged: (String v) => _save((AppSettings s) => s.tunStack = v),
+            ),
+            _numberRow(
+              icon: Icons.straighten_outlined,
+              color: SkyTileColors.slate,
+              title: 'MTU',
+              subtitle: '当前内核配置固定 9000 · 待内核支持',
+              controller: _mtuController,
+              onApply: () {
+                final int? mtu = int.tryParse(_mtuController.text.trim());
+                if (mtu == null || mtu < 576 || mtu > 9000) {
+                  showSkySnackBar(context, 'MTU 需为 576–9000 的整数');
+                  return;
+                }
+                _save((AppSettings s) => s.tunMtu = mtu);
+                showSkySnackBar(context, 'MTU 已保存（待内核支持后生效）');
+              },
+            ),
+            _numberRow(
+              icon: Icons.settings_input_component_outlined,
+              color: SkyTileColors.blue,
+              title: '混合入站端口',
+              subtitle: '本机 HTTP / SOCKS5 端口，0 为关闭 · 写入当前方案',
+              controller: _mixedPortController,
+              onApply: () {
+                final int? port =
+                    int.tryParse(_mixedPortController.text.trim());
+                if (port == null ||
+                    !(port == 0 || (port >= 1024 && port <= 65535))) {
+                  showSkySnackBar(context, '端口需为 0 或 1024–65535');
+                  return;
+                }
+                _applyProfile(_profile.copyWith(mixedPort: port));
+                showSkySnackBar(context, '混合入站端口已应用到当前方案');
+              },
+            ),
+          ],
+        ),
+      ],
     );
   }
 
-  Widget _coreCard(BuildContext context) {
-    final bool running = _engine.connected;
+  // -- 泄漏防护 ----------------------------------------------------------
+
+  Widget _leakGroup() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('泄漏防护'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkySwitchRow(
+              icon: Icons.dns_outlined,
+              color: SkyTileColors.teal,
+              title: 'DNS 泄漏防护',
+              subtitle: 'DNS 请求经隧道解析 · 当前固定劫持 DNS，关闭待内核支持',
+              value: _settings.dnsLeakProtection,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.dnsLeakProtection = v),
+            ),
+            SkySwitchRow(
+              icon: Icons.language_outlined,
+              color: SkyTileColors.blue,
+              title: 'IPv6 泄漏防护',
+              subtitle: '避免 IPv6 绕过隧道直连 · TUN 已含 IPv6 地址，'
+                  '独立开关待内核支持',
+              value: _settings.ipv6LeakProtection,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.ipv6LeakProtection = v),
+            ),
+            SkySwitchRow(
+              icon: Icons.videocam_outlined,
+              color: SkyTileColors.pink,
+              title: 'WebRTC 泄漏防护',
+              subtitle: '减少浏览器暴露本地地址 · 待内核支持'
+                  '（还取决于浏览器自身设置）',
+              value: _settings.webrtcLeakProtection,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.webrtcLeakProtection = v),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // -- 内核 --------------------------------------------------------------
+
+  Widget _coreGroup() {
     final String stateLabel = switch (_engine.kernelState) {
       KernelState.running => '运行中',
       KernelState.starting => '启动中',
@@ -288,387 +895,300 @@ class _SettingsPageState extends State<SettingsPage> {
       KernelState.error => '异常',
       KernelState.stopped => _engine.kernelAvailable ? '已停止' : '未集成',
     };
-    return SectionCard(
-      title: '内核',
-      subtitle: 'sing-box 运行状态',
-      accentColor: AppColors.accentBlue,
-      trailing: StatusLabel(
-        color: running
-            ? AppColors.success
-            : (_engine.kernelState == KernelState.error
-                ? AppColors.danger
-                : AppColors.neutral),
-        label: stateLabel,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          InfoRow(
-            label: '内核版本',
-            value: _engine.kernelVersion ?? '未集成（当前构建无 libbox）',
-            monoValue: true,
-          ),
-          InfoRow(
-            label: '运行模式',
-            value: _engine.profile.tunEnabled
-                ? 'TUN + 混合入站 ${ _engine.profile.mixedPort}'
-                : '混合入站 ${_engine.profile.mixedPort}',
-          ),
-          InfoRow(
-            label: '运行时长',
-            value: running
-                ? formatDuration(_engine.insights.connectedSeconds)
-                : '-',
-            monoValue: true,
-          ),
-          if (_engine.connectStage != null)
-            InfoRow(label: '启动阶段', value: _engine.connectStage!),
-          if (_engine.lastError != null)
-            InfoRow(
-              label: '最近错误',
-              value: _engine.lastError!,
-              valueColor: AppColors.danger,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('内核'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkyRow(
+              icon: Icons.memory_outlined,
+              color: SkyTileColors.purple,
+              title: 'sing-box 内核',
+              subtitle: _engine.kernelVersion == null
+                  ? '状态 $stateLabel · 当前构建未集成内核'
+                  : '状态 $stateLabel · 版本 ${_engine.kernelVersion}',
+              trailing: Text(
+                stateLabel,
+                style: AppText.of(context).bodySmall(
+                  _engine.connected
+                      ? AppColors.success
+                      : context.palette.textMuted,
+                ),
+              ),
             ),
-          const SizedBox(height: AppSpacing.md),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            children: <Widget>[
-              OutlinedButton.icon(
-                onPressed: () async {
-                  if (_engine.connected) {
-                    await _engine.disconnect();
-                  }
-                  final bool ok = await _engine.connect();
-                  if (context.mounted) {
-                    showSkySnackBar(
-                      context,
-                      ok ? '内核已重启' : (_engine.lastError ?? '内核启动失败'),
-                    );
-                  }
-                },
-                icon: const Icon(Icons.restart_alt, size: 17),
-                label: const Text('重启内核'),
-                style: _outlineStyle(),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => _showLogs(context),
-                icon: const Icon(Icons.terminal_outlined, size: 17),
-                label: const Text('查看日志'),
-                style: _outlineStyle(),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showLogs(BuildContext context) {
-    final List<EngineLogEntry> logs = _engine.logs.reversed.toList();
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (BuildContext sheetContext) {
-        return ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(sheetContext).size.height * 0.7,
-          ),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text('内核日志',
-                          style: AppText.of(sheetContext).sectionTitle()),
-                    ),
-                    TextButton.icon(
-                      onPressed: logs.isEmpty
-                          ? null
-                          : () async {
-                              await Clipboard.setData(
-                                ClipboardData(text: _engine.exportLogs()),
-                              );
-                              if (sheetContext.mounted) {
-                                showSkySnackBar(sheetContext, '日志已复制');
-                              }
-                            },
-                      icon: const Icon(Icons.copy_outlined, size: 16),
-                      label: const Text('复制日志'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.md),
-                Flexible(
-                  child: logs.isEmpty
-                      ? Text('暂无日志',
-                          style: AppText.of(sheetContext).bodySmall())
-                      : ListView.builder(
-                          shrinkWrap: true,
-                          itemCount: logs.length,
-                          itemBuilder: (BuildContext context, int i) {
-                            final EngineLogEntry log = logs[i];
-                            return Padding(
-                              padding:
-                                  const EdgeInsets.symmetric(vertical: 3),
-                              child: Text(
-                                '[${log.level}] ${log.message}',
-                                style: AppText.of(context).mono(
-                                  size: 11.5,
-                                  color: log.level == 'error'
-                                      ? AppColors.danger
-                                      : context.palette.textSecondary,
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                ),
+            SkyDropdownRow(
+              icon: Icons.terminal_outlined,
+              color: SkyTileColors.slate,
+              title: '日志级别',
+              subtitle: '写入当前方案，运行中自动热重载',
+              options: const <(String, String)>[
+                ('trace', 'Trace'),
+                ('debug', 'Debug'),
+                ('info', 'Info'),
+                ('warn', 'Warn'),
+                ('error', 'Error'),
+                ('fatal', 'Fatal'),
+                ('panic', 'Panic'),
               ],
+              value: _profile.logLevel,
+              onChanged: (String v) =>
+                  _applyProfile(_profile.copyWith(logLevel: v)),
+            ),
+            SkySwitchRow(
+              icon: Icons.travel_explore_outlined,
+              color: SkyTileColors.orange,
+              title: '协议嗅探',
+              subtitle: '识别域名以便规则匹配 · 当前固定开启，关闭待内核支持',
+              value: _settings.sniffEnabled,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.sniffEnabled = v),
+            ),
+            SkySwitchRow(
+              icon: Icons.timer_outlined,
+              color: SkyTileColors.teal,
+              title: 'Unified delay',
+              subtitle: '统一延迟测量口径再选最优节点 · 待内核支持',
+              value: _settings.unifiedDelayEnabled,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.unifiedDelayEnabled = v),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // -- TLS ---------------------------------------------------------------
+
+  Widget _tlsGroup() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('TLS'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkySwitchRow(
+              icon: Icons.verified_user_outlined,
+              color: SkyTileColors.orange,
+              title: '跳过证书验证',
+              subtitle: '全局默认值 · 节点自身的设置优先，全局项待内核支持',
+              value: _settings.tlsSkipVerify,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.tlsSkipVerify = v),
+            ),
+            SkyDropdownRow(
+              icon: Icons.fingerprint,
+              color: SkyTileColors.purple,
+              title: 'uTLS 指纹',
+              subtitle: '全局默认值 · 待内核支持（节点指纹优先）',
+              options: const <(String, String)>[
+                ('', '跟随节点'),
+                ('chrome', 'Chrome'),
+                ('firefox', 'Firefox'),
+                ('safari', 'Safari'),
+                ('edge', 'Edge'),
+                ('random', 'Random'),
+              ],
+              value: _settings.tlsFingerprint,
+              onChanged: (String v) =>
+                  _save((AppSettings s) => s.tlsFingerprint = v),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // -- 更新 --------------------------------------------------------------
+
+  Widget _updateGroup() {
+    final bool updating = _engine.rulesetUpdating;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('更新'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkyRow(
+              icon: Icons.system_update_alt,
+              color: SkyTileColors.blue,
+              title: '检查更新',
+              subtitle: '当前 ${AppConfig.versionLabel} · 上次检查：$_lastCheckLabel',
+              trailing: _checkingUpdate
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : null,
+              onTap: _checkingUpdate ? null : _checkUpdate,
+            ),
+            if (_latestReleaseUrl != null)
+              SkyRow(
+                icon: Icons.link_outlined,
+                color: SkyTileColors.teal,
+                title: '复制新版本下载链接',
+                subtitle: _latestReleaseUrl,
+                onTap: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: _latestReleaseUrl!),
+                  );
+                  if (mounted) showSkySnackBar(context, '下载链接已复制');
+                },
+              ),
+            SkyRow(
+              icon: Icons.rule_outlined,
+              color: SkyTileColors.green,
+              title: '规则集更新',
+              subtitle: _engine.rulesetStatus ?? _rulesetLabel,
+              trailing: updating
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : null,
+              onTap: updating
+                  ? null
+                  : () async {
+                      final String message =
+                          await _engine.updateRuleSets(force: true);
+                      if (mounted) showSkySnackBar(context, message);
+                    },
+            ),
+            SkySwitchRow(
+              icon: Icons.autorenew_outlined,
+              color: SkyTileColors.slate,
+              title: '自动检查更新',
+              subtitle: '手动检查已可用 · 自动调度待平台支持',
+              value: _settings.autoCheckUpdate,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.autoCheckUpdate = v),
+            ),
+            SkySwitchRow(
+              icon: Icons.update_outlined,
+              color: SkyTileColors.teal,
+              title: '规则集自动更新',
+              subtitle: '连接时会自动补齐本地缓存 · 定期调度待平台支持',
+              value: _settings.rulesetAutoUpdate,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.rulesetAutoUpdate = v),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // -- 订阅与关于 ----------------------------------------------------------
+
+  Widget _aboutGroup() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('订阅与关于'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkySwitchRow(
+              icon: Icons.rss_feed_outlined,
+              color: SkyTileColors.purple,
+              title: '导入时询问范围',
+              subtitle: '订阅带策略时询问只导入节点还是连同策略一起导入',
+              value: _settings.askImportScope,
+              onChanged: (bool v) => _controller.setAskImportScope(v),
+            ),
+            SkyRow(
+              icon: Icons.apps_outlined,
+              color: SkyTileColors.slate,
+              title: AppConfig.appName,
+              subtitle:
+                  '版本 ${AppConfig.versionLabel} · ${AppConfig.packageName}',
+              trailing: Text(
+                _engine.kernelVersion ?? '内核未集成',
+                style: AppText.of(context).mono(
+                  size: 12,
+                  color: context.palette.textMuted,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // -- field rows ---------------------------------------------------------
+
+  Widget _numberRow({
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String subtitle,
+    required TextEditingController controller,
+    required VoidCallback onApply,
+  }) {
+    return SkyRow(
+      icon: icon,
+      color: color,
+      title: title,
+      subtitle: subtitle,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SizedBox(
+            width: 92,
+            child: TextField(
+              controller: controller,
+              keyboardType: TextInputType.number,
+              textAlign: TextAlign.right,
+              style: AppText.of(context).mono(size: 14),
+              decoration: skyInputDecoration(context),
+              onSubmitted: (_) => onApply(),
             ),
           ),
-        );
-      },
-    );
-  }
-
-  Widget _appearanceCard() {
-    return SectionCard(
-      title: '外观与语言',
-      subtitle: '浅色暖米与深色蓝灰双主题，切换立即生效',
-      accentColor: AppColors.accentViolet,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text('主题', style: AppText.of(context).caption()),
-          const SizedBox(height: AppSpacing.sm),
-          ChoiceChips(
-            options: const <String>['浅色', '深色', '跟随系统'],
-            selected: _themeModeLabel(widget.themeMode),
-            onSelected: (String value) {
-              widget.onThemeModeChanged(_themeModeFromLabel(value));
-            },
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          Text('界面语言', style: AppText.of(context).caption()),
-          const SizedBox(height: AppSpacing.sm),
-          ChoiceChips(
-            options: const <String>['简体中文', 'English'],
-            selected: _language,
-            onSelected: (String value) =>
-                setState(() => _language = value),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          const InfoRow(label: '字体', value: 'Inter + JetBrains Mono'),
-          const InfoRow(label: '数字样式', value: '等宽数字（tabular）'),
-        ],
-      ),
-    );
-  }
-
-  Widget _backupCard(BuildContext context) {
-    return SectionCard(
-      title: '备份与恢复',
-      subtitle: '订阅、策略与设置的本地备份文件',
-      accentColor: AppColors.warning,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const InfoRow(label: '上次备份', value: '2026-12-27 21:14'),
-          const InfoRow(
-            label: '备份内容',
-            value: '订阅源 · 策略方案 · 分组选择 · 设置',
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            children: <Widget>[
-              FilledButton.icon(
-                onPressed: () =>
-                    showSkySnackBar(context, '备份文件已导出（模拟）'),
-                icon: const Icon(Icons.upload_file_outlined, size: 17),
-                label: const Text('导出备份'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.accent,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                  ),
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: () =>
-                    showSkySnackBar(context, '选择备份文件恢复（模拟）'),
-                icon: const Icon(Icons.download_outlined, size: 17),
-                label: const Text('导入恢复'),
-                style: _outlineStyle(),
-              ),
-              OutlinedButton.icon(
-                onPressed: () =>
-                    showSkySnackBar(context, 'WebDAV 同步（规划中）'),
-                icon: const Icon(Icons.cloud_sync_outlined, size: 17),
-                label: const Text('WebDAV 同步'),
-                style: _outlineStyle(),
-              ),
-            ],
+          IconButton(
+            tooltip: '保存',
+            onPressed: onApply,
+            icon: const Icon(Icons.check_circle_outline, size: 20),
           ),
         ],
       ),
     );
   }
 
-  String _themeModeLabel(ThemeMode mode) {
-    switch (mode) {
-      case ThemeMode.light:
-        return '浅色';
-      case ThemeMode.dark:
-        return '深色';
-      case ThemeMode.system:
-        return '跟随系统';
-    }
-  }
-
-  ThemeMode _themeModeFromLabel(String label) {
-    switch (label) {
-      case '深色':
-        return ThemeMode.dark;
-      case '跟随系统':
-        return ThemeMode.system;
-      default:
-        return ThemeMode.light;
-    }
-  }
-
-  /// App / core version display plus update entry points (UI skeleton;
-  /// real update checks are wired by the platform layer later).
-  Widget _updateCard(BuildContext context) {
-    return SectionCard(
-      title: '版本与更新',
-      subtitle: '应用、内核与规则集的版本状态',
-      accentColor: AppColors.accentBlue,
-      trailing: TagChip(
-        label: _engine.rulesetUpdating ? '规则集更新中' : '规则集 ${_engine.profile.ruleSets.length} 个',
-        color: AppColors.accentBlue,
-        mono: true,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+  Widget _textRow({
+    required IconData icon,
+    required Color color,
+    required String title,
+    required TextEditingController controller,
+    required VoidCallback onApply,
+    bool obscure = false,
+  }) {
+    return SkyRow(
+      icon: icon,
+      color: color,
+      title: title,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          const InfoRow(
-            label: 'App 版本',
-            value: AppConfig.versionLabel,
-            monoValue: true,
+          SizedBox(
+            width: 140,
+            child: TextField(
+              controller: controller,
+              obscureText: obscure,
+              textAlign: TextAlign.right,
+              style: AppText.of(context).body(),
+              decoration: skyInputDecoration(context),
+              onSubmitted: (_) => onApply(),
+            ),
           ),
-          InfoRow(
-            label: '内核版本',
-            value: _engine.kernelVersion ?? '未集成（随整包更新）',
-            monoValue: true,
-          ),
-          InfoRow(label: '上次检查更新', value: _lastUpdateCheck),
-          InfoRow(
-            label: '规则集',
-            value: _rulesetUpdatedLabel,
-            monoValue: true,
-          ),
-          if (_engine.rulesetStatus != null)
-            InfoRow(label: '更新状态', value: _engine.rulesetStatus!),
-          const SizedBox(height: AppSpacing.sm),
-          SwitchRow(
-            title: '自动检查更新',
-            subtitle: '启动时检查 App 与规则集的新版本',
-            icon: Icons.system_update_outlined,
-            value: _autoCheckUpdate,
-            onChanged: (bool value) =>
-                setState(() => _autoCheckUpdate = value),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            children: <Widget>[
-              FilledButton.icon(
-                onPressed: () {
-                  setState(() => _lastUpdateCheck = '刚刚');
-                  showSkySnackBar(
-                    context,
-                    '整包更新检查尚未接入自有 Releases；规则集可直接更新',
-                  );
-                },
-                icon: const Icon(Icons.system_update_alt, size: 17),
-                label: const Text('检查更新'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.accent,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                  ),
-                ),
-              ),
-              OutlinedButton.icon(
-                onPressed: _engine.rulesetUpdating
-                    ? null
-                    : () async {
-                        final String message =
-                            await _engine.updateRuleSets(force: true);
-                        if (context.mounted) {
-                          showSkySnackBar(context, message);
-                        }
-                      },
-                icon: _engine.rulesetUpdating
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.rule_outlined, size: 17),
-                label: Text(_engine.rulesetUpdating ? '更新中' : '规则集更新'),
-                style: _outlineStyle(),
-              ),
-            ],
+          IconButton(
+            tooltip: '保存',
+            onPressed: onApply,
+            icon: const Icon(Icons.check_circle_outline, size: 20),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _aboutCard() {
-    return SectionCard(
-      title: '关于',
-      accentColor: AppColors.neutral,
-      child: Column(
-        children: <Widget>[
-          const InfoRow(label: '应用', value: AppConfig.appName),
-          const InfoRow(
-            label: '版本',
-            value: AppConfig.versionLabel,
-            monoValue: true,
-          ),
-          const InfoRow(
-            label: '包名',
-            value: AppConfig.packageName,
-            monoValue: true,
-          ),
-          const InfoRow(
-            label: '内核',
-            value: AppConfig.coreVersionLabel,
-            monoValue: true,
-          ),
-        ],
-      ),
-    );
-  }
-
-  ButtonStyle _outlineStyle() {
-    return OutlinedButton.styleFrom(
-      foregroundColor: context.palette.textSecondary,
-      side: BorderSide(color: context.palette.borderStrong),
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
     );
   }

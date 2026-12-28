@@ -48,10 +48,15 @@ class SubscriptionFetcher {
   final HttpClient Function() _clientFactory;
 
   /// Many providers gate the Clash YAML format behind a client UA.
-  static const String defaultUserAgent =
-      'clash.meta/1.18.0 SkyLane/0.1.0';
+  static const String defaultUserAgent = 'clash.meta/1.18.0 SkyLane/0.1.0';
 
-  Future<FetchedSubscription> fetch(String url, {String? userAgent}) async {
+  /// [proxy] is `host:port` of a local HTTP proxy (the mixed
+  /// inbound); null fetches directly.
+  Future<FetchedSubscription> fetch(
+    String url, {
+    String? userAgent,
+    String? proxy,
+  }) async {
     final Uri? uri = Uri.tryParse(url.trim());
     if (uri == null ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||
@@ -61,6 +66,9 @@ class SubscriptionFetcher {
     final HttpClient client = _clientFactory()
       ..connectionTimeout = timeout
       ..userAgent = userAgent ?? defaultUserAgent;
+    if (proxy != null && proxy.isNotEmpty) {
+      client.findProxy = (Uri _) => 'PROXY $proxy';
+    }
     try {
       final HttpClientRequest request =
           await client.getUrl(uri).timeout(timeout);
@@ -73,9 +81,8 @@ class SubscriptionFetcher {
           '订阅拉取失败：HTTP ${response.statusCode}',
         );
       }
-      final List<int> bytes = await response
-          .fold<List<int>>(<int>[], (acc, chunk) => acc..addAll(chunk))
-          .timeout(timeout);
+      final List<int> bytes = await response.fold<List<int>>(
+          <int>[], (acc, chunk) => acc..addAll(chunk)).timeout(timeout);
       final String body = utf8.decode(bytes, allowMalformed: true);
       if (body.trim().isEmpty) {
         throw SubscriptionFetchException('订阅内容为空');
@@ -116,8 +123,7 @@ class _UserInfo {
 _UserInfo _parseUserInfo(String? header) {
   if (header == null || header.isEmpty) return const _UserInfo(0, 0, null);
   int valueOf(String key) {
-    final RegExpMatch? m =
-        RegExp('$key\\s*=\\s*(\\d+)').firstMatch(header);
+    final RegExpMatch? m = RegExp('$key\\s*=\\s*(\\d+)').firstMatch(header);
     return m == null ? 0 : int.tryParse(m.group(1)!) ?? 0;
   }
 
@@ -125,9 +131,7 @@ _UserInfo _parseUserInfo(String? header) {
   return _UserInfo(
     valueOf('upload') + valueOf('download'),
     valueOf('total'),
-    expire > 0
-        ? DateTime.fromMillisecondsSinceEpoch(expire * 1000)
-        : null,
+    expire > 0 ? DateTime.fromMillisecondsSinceEpoch(expire * 1000) : null,
   );
 }
 

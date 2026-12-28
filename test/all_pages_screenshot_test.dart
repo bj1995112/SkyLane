@@ -12,6 +12,7 @@ import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
+import 'package:skylane/ui/pages/strategy_page.dart';
 
 AppController _seededApp() {
   final AppController app = AppController();
@@ -176,19 +177,19 @@ void main() {
       ('命中分析', 'strategy_hits'),
       ('匹配模拟', 'strategy_simulator'),
     ]) {
-      // Sub-page capsule bar is at top once inside a sub-page; on the
-      // overview the tiles carry the same labels. Tap the first match
-      // that is hit-testable after scrolling it into view.
-      final Finder f = find.text(label);
-      bool tapped = false;
-      for (int i = 0; i < f.evaluate().length && !tapped; i++) {
-        try {
-          await tester.ensureVisible(f.at(i));
-          await tester.pump(const Duration(milliseconds: 250));
-          await tester.tap(f.at(i), warnIfMissed: false);
-          tapped = true;
-        } catch (_) {}
-      }
+      // Render each sub-page directly: overview tiles sit below the
+      // fold and tap navigation in the harness is unreliable.
+      await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: StrategyPage(
+            key: ValueKey<String>(label),
+            engine: _engine,
+            initialSubPage: label,
+          ),
+        ),
+      ));
       await tester.pump(const Duration(milliseconds: 500));
       await _shot(tester, name);
     }
@@ -208,9 +209,10 @@ void main() {
     await _shot(tester, 'tools');
     await _tapText(tester, '设置', last: false);
     await _shot(tester, 'settings');
-    await tester.pageBack();
+    // Settings is a bottom drawer now: tap the barrier to close it.
+    await tester.tapAt(const Offset(195, 60));
     await tester.pump(const Duration(milliseconds: 500));
-    await _tapText(tester, '网络与分组', last: false);
+    await _tapText(tester, '网络检测', last: false);
     await _shot(tester, 'network');
   });
 

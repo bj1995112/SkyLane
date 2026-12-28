@@ -1,76 +1,222 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
-import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
-import '../mock_data.dart';
+import '../../app/engine_controller.dart';
+import '../../platform/kernel_channel.dart';
 import '../widgets/common_widgets.dart';
-import '../widgets/exit_node_tile.dart';
-import '../widgets/section_card.dart';
-import '../widgets/status_dot.dart';
+import 'settings_page.dart';
 
-/// 02 网络 — purpose-based exit groups with per-group selectors, plus
-/// LAN sharing controls.
+/// 网络检测 — real local network information and probes.
+///
+/// Replaces the old mock exit-grouping page: everything shown here
+/// comes from the OS (`dart:io` interfaces / resolver / sockets) or
+/// from the live engine/profile. Nothing is simulated; a probe that
+/// cannot run says why.
 class NetworkPage extends StatefulWidget {
-  const NetworkPage({
-    super.key,
-    required this.groupSelections,
-    required this.onGroupSelected,
-  });
+  const NetworkPage({super.key, required this.engine});
 
-  /// groupId -> selected exitId (owned by the shell).
-  final Map<String, String> groupSelections;
-  final void Function(String groupId, String exitId) onGroupSelected;
+  final EngineController engine;
 
   @override
   State<NetworkPage> createState() => _NetworkPageState();
 }
 
 class _NetworkPageState extends State<NetworkPage> {
-  final Map<String, String> _groupModes = <String, String>{
-    for (final ExitGroup group in MockData.groups) group.id: group.mode,
-  };
+  EngineController get _engine => widget.engine;
 
-  bool _lanEnabled = false;
-  bool _lanAuthEnabled = true;
-  final TextEditingController _lanPortController = TextEditingController(
-    text: '${AppConfig.defaultLanPort}',
-  );
-  final TextEditingController _lanUserController = TextEditingController(
-    text: 'skylane',
-  );
+  final TextEditingController _domainController =
+      TextEditingController(text: 'www.example.com');
 
-  static const List<String> _modes = <String>['自动最优', '手动选择', '故障转移'];
+  List<NetworkInterface>? _interfaces;
+  String? _interfacesError;
+  bool _loadingInterfaces = false;
+
+  bool _probing = false;
+  String? _lookupResult;
+  String? _tcpResult;
+  String? _mixedResult;
+
+  @override
+  void initState() {
+    super.initState();
+    _engine.addListener(_onChanged);
+    _loadInterfaces();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void dispose() {
-    _lanPortController.dispose();
-    _lanUserController.dispose();
+    _engine.removeListener(_onChanged);
+    _domainController.dispose();
     super.dispose();
   }
 
-  IconData _groupIcon(String groupId) {
-    switch (groupId) {
-      case 'ai':
-        return Icons.auto_awesome_outlined;
-      case 'streaming':
-        return Icons.play_circle_outline;
-      case 'social':
-        return Icons.forum_outlined;
-      case 'dev':
-        return Icons.code;
-      case 'gaming':
-        return Icons.sports_esports_outlined;
-      case 'domestic':
-        return Icons.home_outlined;
-      case 'ads':
-        return Icons.block_outlined;
-      default:
-        return Icons.hub_outlined;
+  Future<void> _loadInterfaces() async {
+    if (_loadingInterfaces) return;
+    setState(() => _loadingInterfaces = true);
+    try {
+      final List<NetworkInterface> list = await NetworkInterface.list(
+        includeLoopback: true,
+        includeLinkLocal: true,
+      ).timeout(const Duration(seconds: 8));
+      if (!mounted) return;
+      setState(() {
+        _interfaces = list;
+        _interfacesError = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _interfacesError = '读取网卡失败：$e');
+    } finally {
+      if (mounted) setState(() => _loadingInterfaces = false);
     }
+  }
+
+  String get _domain {
+    String value = _domainController.text.trim().toLowerCase();
+    value = value
+        .replaceFirst(RegExp(r'^https?://'), '')
+        .split('/')
+        .first
+        .split(':')
+        .first;
+    return value;
+  }
+
+  /// DNS lookup through the system resolver (which the TUN captures
+  /// while connected, so the answer reflects the tunnel path then).
+  Future<void> _runLookup() async {
+    final String domain = _domain;
+    if (domain.isEmpty) {
+      showSkySnackBar(context, '先输入要检测的域名');
+      return;
+    }
+    setState(() {
+      _probing = true;
+      _lookupResult = '解析中…';
+    });
+    final Stopwatch watch = Stopwatch()..start();
+    try {
+      final List<InternetAddress> addresses =
+          await InternetAddress.lookup(domain)
+              .timeout(const Duration(seconds: 8));
+      watch.stop();
+      if (!mounted) return;
+      setState(() {
+        _lookupResult = addresses.isEmpty
+            ? '无解析结果 · ${watch.elapsedMilliseconds} ms'
+            : '${addresses.map((InternetAddress a) => a.address).join('、')}'
+                ' · ${watch.elapsedMilliseconds} ms';
+      });
+    } catch (e) {
+      watch.stop();
+      if (!mounted) return;
+      setState(
+          () => _lookupResult = '解析失败（${watch.elapsedMilliseconds} ms）：$e');
+    } finally {
+      if (mounted) setState(() => _probing = false);
+    }
+  }
+
+  /// TCP connect timing to `domain:443` — a reachability probe, not
+  /// a through-proxy latency measurement.
+  Future<void> _runTcp() async {
+    final String domain = _domain;
+    if (domain.isEmpty) {
+      showSkySnackBar(context, '先输入要检测的域名');
+      return;
+    }
+    setState(() {
+      _probing = true;
+      _tcpResult = '连接中…';
+    });
+    final Stopwatch watch = Stopwatch()..start();
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        domain,
+        443,
+        timeout: const Duration(seconds: 6),
+      );
+      watch.stop();
+      if (!mounted) return;
+      setState(() {
+        _tcpResult = 'TCP 443 可达 · 建连 ${watch.elapsedMilliseconds} ms'
+            '（${socket!.remoteAddress.address}）';
+      });
+    } catch (e) {
+      watch.stop();
+      if (!mounted) return;
+      setState(
+        () => _tcpResult = 'TCP 443 不可达（${watch.elapsedMilliseconds} ms）：$e',
+      );
+    } finally {
+      socket?.destroy();
+      if (mounted) setState(() => _probing = false);
+    }
+  }
+
+  /// Whether the local mixed inbound is actually listening.
+  Future<void> _runMixedCheck() async {
+    final int port = _engine.profile.mixedPort;
+    if (port <= 0) {
+      setState(() => _mixedResult = '混合入站已关闭（端口为 0）');
+      return;
+    }
+    setState(() {
+      _probing = true;
+      _mixedResult = '检测中…';
+    });
+    Socket? socket;
+    try {
+      socket = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        port,
+        timeout: const Duration(seconds: 3),
+      );
+      if (!mounted) return;
+      setState(() => _mixedResult = '127.0.0.1:$port 正在监听');
+    } catch (_) {
+      if (!mounted) return;
+      setState(
+        () => _mixedResult = '127.0.0.1:$port 未监听'
+            '${_engine.connected ? '（内核运行中却未监听，请查看日志）' : '（内核未连接时属正常）'}',
+      );
+    } finally {
+      socket?.destroy();
+      if (mounted) setState(() => _probing = false);
+    }
+  }
+
+  String _kernelStateLabel() {
+    return switch (_engine.kernelState) {
+      KernelState.running => '运行中',
+      KernelState.starting => '启动中',
+      KernelState.stopping => '停止中',
+      KernelState.error => '异常',
+      KernelState.stopped => _engine.kernelAvailable ? '已停止' : '未集成',
+    };
+  }
+
+  String _formatBytes(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    if (bytes < 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
   @override
   Widget build(BuildContext context) {
+    final profile = _engine.profile;
+    final insights = _engine.insights;
     return ListView(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.page,
@@ -79,288 +225,186 @@ class _NetworkPageState extends State<NetworkPage> {
         110,
       ),
       children: <Widget>[
-        const SizedBox(height: AppSpacing.sm),
-        ResponsiveGrid(
-          minTileWidth: 360,
-          maxColumns: 2,
-          children: MockData.groups
-              .map((ExitGroup group) => _groupCard(context, group))
-              .toList(),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => Navigator.of(context).maybePop(),
+            icon: const Icon(Icons.chevron_left, size: 20),
+            label: const Text('返回'),
+            style: TextButton.styleFrom(
+              foregroundColor: AppColors.accentBlue,
+              padding: EdgeInsets.zero,
+            ),
+          ),
         ),
+        const PageHeader(
+          number: '05',
+          title: '网络检测',
+          subtitle: '本机网卡、解析与连通性，均为真实探测结果',
+        ),
+        const SkyGroupTitle('当前连接'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkyRow(
+              icon: Icons.vpn_lock_outlined,
+              color:
+                  _engine.connected ? SkyTileColors.green : SkyTileColors.slate,
+              title: '内核状态',
+              subtitle: _engine.kernelVersion == null
+                  ? '当前构建未集成内核'
+                  : 'sing-box ${_engine.kernelVersion}',
+              trailing: Text(
+                _kernelStateLabel(),
+                style: AppText.of(context).bodySmall(
+                  _engine.connected
+                      ? AppColors.success
+                      : context.palette.textMuted,
+                ),
+              ),
+            ),
+            SkyRow(
+              icon: Icons.alt_route_outlined,
+              color: SkyTileColors.teal,
+              title: '当前方案',
+              subtitle:
+                  '${profile.name} · TUN ${profile.tunEnabled ? '开' : '关'}'
+                  ' · 混合入站 ${profile.mixedPort > 0 ? profile.mixedPort : '关'}'
+                  ' · 节点 ${_engine.nodes.length} 个',
+            ),
+            SkyRow(
+              icon: Icons.dns_outlined,
+              color: SkyTileColors.blue,
+              title: 'DNS 配置',
+              subtitle: '境外 ${profile.dns.remoteServer} · '
+                  '国内 ${profile.dns.directServer} · '
+                  'FakeIP ${profile.dns.fakeIpEnabled ? '开' : '关'}',
+            ),
+            SkyRow(
+              icon: Icons.swap_vert_outlined,
+              color: SkyTileColors.purple,
+              title: '本次会话流量',
+              subtitle: _engine.connected
+                  ? '已连接 ${formatDuration(insights.connectedSeconds)}'
+                  : '未连接时显示上次会话累计',
+              trailing: Text(
+                '↓ ${_formatBytes(insights.sessionDownlinkBytes)}'
+                '  ↑ ${_formatBytes(insights.sessionUplinkBytes)}',
+                style: AppText.of(context).mono(size: 12),
+              ),
+            ),
+            SkyRow(
+              icon: Icons.settings_input_component_outlined,
+              color: SkyTileColors.orange,
+              title: '混合入站监听',
+              subtitle: _mixedResult ?? '点按检测 127.0.0.1 端口是否在监听',
+              onTap: _probing ? null : _runMixedCheck,
+            ),
+          ],
+        ),
+        const SkyGroupTitle('域名探测'),
+        SkyGroupCard(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+              child: TextField(
+                controller: _domainController,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                style: AppText.of(context).mono(size: 14),
+                decoration: skyInputDecoration(
+                  context,
+                  label: '域名',
+                  hint: 'www.example.com',
+                  icon: Icons.public_outlined,
+                ),
+              ),
+            ),
+            SkyRow(
+              icon: Icons.travel_explore_outlined,
+              color: SkyTileColors.teal,
+              title: 'DNS 解析',
+              subtitle: _lookupResult ?? '经系统解析器查询（连接 TUN 时走隧道路径）',
+              onTap: _probing ? null : _runLookup,
+            ),
+            SkyRow(
+              icon: Icons.cable_outlined,
+              color: SkyTileColors.blue,
+              title: 'TCP 443 连通性',
+              subtitle: _tcpResult ?? '直连建连耗时，不代表经代理延迟',
+              onTap: _probing ? null : _runTcp,
+            ),
+          ],
+        ),
+        SkyGroupTitle(
+          _loadingInterfaces ? '本机网卡（读取中…）' : '本机网卡',
+        ),
+        SkyGroupCard(children: _interfaceRows()),
         const SizedBox(height: AppSpacing.md),
-        _lanCard(context),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: _loadingInterfaces ? null : _loadInterfaces,
+            icon: const Icon(Icons.refresh, size: 17),
+            label: const Text('刷新网卡信息'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: context.palette.textSecondary,
+              side: BorderSide(color: context.palette.borderStrong),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+              ),
+            ),
+          ),
+        ),
       ],
     );
   }
 
-  Widget _groupCard(BuildContext context, ExitGroup group) {
-    final String selectedId =
-        widget.groupSelections[group.id] ?? group.selectedExitId;
-    final ExitNode selected = MockData.exitById(selectedId);
-    final String mode = _groupModes[group.id] ?? group.mode;
-    return SectionCard(
-      accentColor: AppColors.accent,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: AppColors.accent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(AppRadius.sm),
-                  border: Border.all(
-                    color: AppColors.accent.withValues(alpha: 0.4),
-                  ),
-                ),
-                child: Icon(
-                  _groupIcon(group.id),
-                  size: 20,
-                  color: AppColors.accent,
-                ),
-              ),
-              const SizedBox(width: AppSpacing.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(group.name, style: AppText.of(context).sectionTitle()),
-                    Text(
-                      '${group.purpose} · ${group.ruleCount} 条规则',
-                      style: AppText.of(context).caption(),
-                    ),
-                  ],
-                ),
-              ),
-              StatusDot(color: AppColors.scoreColor(selected.score)),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Text(group.description, style: AppText.of(context).bodySmall()),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            children: <Widget>[
-              RegionBadge(code: selected.regionCode, size: 32),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Text(
-                  '当前：${selected.name}',
-                  style: AppText.of(context).body().copyWith(fontWeight: FontWeight.w600),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              Text(
-                selected.latencyMs <= 0
-                    ? '-'
-                    : '${selected.latencyMs} ms',
-                style: AppText.of(context).mono(
-                  size: 13,
-                  color: AppColors.latencyColor(selected.latencyMs),
-                  weight: FontWeight.w700,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Text('选择方式', style: AppText.of(context).caption()),
-          const SizedBox(height: AppSpacing.sm),
-          ChoiceChips(
-            options: _modes,
-            selected: mode,
-            onSelected: (String value) {
-              setState(() => _groupModes[group.id] = value);
-            },
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Text('候选出口', style: AppText.of(context).caption()),
-          const SizedBox(height: AppSpacing.sm),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            children: group.candidateIds.map((String exitId) {
-              final ExitNode node = MockData.exitById(exitId);
-              final bool isSelected = exitId == selectedId;
-              return Material(
-                color: isSelected
-                    ? AppColors.accentMint.withValues(alpha: 0.14)
-                    : context.palette.surfaceMuted,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                child: InkWell(
-                  onTap: () {
-                    widget.onGroupSelected(group.id, exitId);
-                    showSkySnackBar(
-                      context,
-                      '${group.name} 已切换到 ${node.name}',
-                    );
-                  },
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.md,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                      border: Border.all(
-                        color: isSelected
-                            ? AppColors.accentMint.withValues(alpha: 0.6)
-                            : context.palette.border,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          node.regionCode,
-                          style: AppText.of(context).mono(
-                            size: 10.5,
-                            color: context.palette.textMuted,
-                            weight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          node.name,
-                          style: AppText.of(context).bodySmall(
-                            isSelected
-                                ? context.palette.textPrimary
-                                : context.palette.textSecondary,
-                          ).copyWith(
-                            fontWeight: isSelected
-                                ? FontWeight.w600
-                                : FontWeight.w400,
-                          ),
-                        ),
-                        if (node.latencyMs > 0) ...<Widget>[
-                          const SizedBox(width: 6),
-                          Text(
-                            '${node.latencyMs}ms',
-                            style: AppText.of(context).mono(
-                              size: 10.5,
-                              color:
-                                  AppColors.latencyColor(node.latencyMs),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }).toList(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _lanCard(BuildContext context) {
-    return SectionCard(
-      title: '局域网共享',
-      subtitle: '让同一局域网内的其他设备经本机代理上网',
-      accentColor: AppColors.accentMint,
-      trailing: StatusLabel(
-        color: _lanEnabled ? AppColors.success : AppColors.neutral,
-        label: _lanEnabled ? '共享中' : '未开启',
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          SwitchRow(
-            title: '开启局域网共享',
-            subtitle: '监听 0.0.0.0，局域网设备可连接本机代理端口',
-            icon: Icons.lan_outlined,
-            value: _lanEnabled,
-            onChanged: (bool value) {
-              setState(() => _lanEnabled = value);
-              showSkySnackBar(
-                context,
-                value ? '局域网共享已开启' : '局域网共享已关闭',
-              );
-            },
-          ),
-          Divider(height: 1, color: context.palette.border),
-          SwitchRow(
-            title: '连接认证',
-            subtitle: '要求局域网设备使用用户名与密码连接',
-            icon: Icons.lock_outline,
-            value: _lanAuthEnabled,
-            onChanged: _lanEnabled
-                ? (bool value) => setState(() => _lanAuthEnabled = value)
-                : (_) {},
-          ),
-          const SizedBox(height: AppSpacing.md),
-          ResponsiveGrid(
-            minTileWidth: 220,
-            maxColumns: 3,
-            children: <Widget>[
-              TextField(
-                controller: _lanPortController,
-                enabled: _lanEnabled,
-                keyboardType: TextInputType.number,
-                style: AppText.of(context).mono(size: 14),
-                decoration: skyInputDecoration(context, 
-                  label: '共享端口',
-                  hint: '${AppConfig.defaultLanPort}',
-                  icon: Icons.settings_ethernet,
-                ),
-              ),
-              TextField(
-                controller: _lanUserController,
-                enabled: _lanEnabled && _lanAuthEnabled,
-                style: AppText.of(context).body(),
-                decoration: skyInputDecoration(context, 
-                  label: '用户名',
-                  hint: 'skylane',
-                  icon: Icons.person_outline,
-                ),
-              ),
-              _lanAddressBox(),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Text(
-            '提示：开启共享后，局域网内设备将共享本机的分流策略与出口；'
-            '建议同时开启连接认证，避免被陌生设备蹭用。',
-            style: AppText.of(context).caption(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _lanAddressBox() {
-    final String port = _lanPortController.text.trim().isEmpty
-        ? '${AppConfig.defaultLanPort}'
-        : _lanPortController.text.trim();
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.md),
-      decoration: BoxDecoration(
-        color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        border: Border.all(color: context.palette.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text('局域网连接地址', style: AppText.of(context).caption()),
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            _lanEnabled ? '192.168.1.20:$port' : '未开启共享',
-            style: AppText.of(context).mono(
-              size: 15,
-              color: _lanEnabled
-                  ? AppColors.accentMint
-                  : context.palette.textMuted,
-              weight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 2),
-          Text('HTTP / SOCKS5 混合入站', style: AppText.of(context).caption()),
-        ],
-      ),
-    );
+  List<Widget> _interfaceRows() {
+    if (_interfacesError != null) {
+      return <Widget>[
+        SkyRow(
+          icon: Icons.error_outline,
+          color: SkyTileColors.orange,
+          title: '网卡信息不可用',
+          subtitle: _interfacesError,
+        ),
+      ];
+    }
+    final List<NetworkInterface>? list = _interfaces;
+    if (list == null) {
+      return const <Widget>[
+        SkyRow(
+          icon: Icons.hourglass_empty,
+          color: SkyTileColors.slate,
+          title: '正在读取…',
+        ),
+      ];
+    }
+    if (list.isEmpty) {
+      return const <Widget>[
+        SkyRow(
+          icon: Icons.lan_outlined,
+          color: SkyTileColors.slate,
+          title: '未发现网卡',
+          subtitle: '系统未返回任何网络接口',
+        ),
+      ];
+    }
+    return list.map((NetworkInterface iface) {
+      final String addresses = iface.addresses.isEmpty
+          ? '无地址'
+          : iface.addresses
+              .map(
+                (InternetAddress a) =>
+                    '${a.address}${a.isLoopback ? '（回环）' : ''}',
+              )
+              .join('\n');
+      return SkyRow(
+        icon: Icons.lan_outlined,
+        color: SkyTileColors.teal,
+        title: iface.name,
+        subtitle: addresses,
+      );
+    }).toList();
   }
 }

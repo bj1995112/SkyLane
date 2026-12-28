@@ -35,21 +35,18 @@ Future<EngineController> _pumpStrategy(
   await tester.pumpWidget(
     MaterialApp(
       theme: AppTheme.light(),
-      home: Scaffold(body: StrategyPage(engine: engine)),
+      home: Scaffold(
+        body: StrategyPage(engine: engine, initialSubPage: '流策略')),
     ),
   );
   await tester.pump(const Duration(milliseconds: 400));
-  final Finder chip = find.text('流策略').first;
-  await tester.scrollUntilVisible(chip, 200);
-  await tester.pump(const Duration(milliseconds: 300));
-  await tester.tap(chip);
-  await tester.pump(const Duration(milliseconds: 400));
-  final Finder row = find.text('AI 服务').first;
-  await tester.scrollUntilVisible(row, 200);
+  final Finder row = find.textContaining('AI 服务').first;
+  await tester.scrollUntilVisible(row, 200,
+      scrollable: find.byType(Scrollable).first);
   await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(row);
   await tester.pump(const Duration(milliseconds: 600));
-  expect(find.text('编辑流策略'), findsOneWidget);
+  expect(find.text('流策略详情'), findsOneWidget);
   return engine;
 }
 
@@ -62,12 +59,14 @@ void main() {
     );
 
     // Automatic mode explains itself instead of listing nodes.
-    expect(find.textContaining('每 3 分钟测速'), findsOneWidget);
+    expect(find.textContaining('定期测速'), findsOneWidget);
     expect(find.text('HK 01'), findsNothing);
 
-    await tester.ensureVisible(find.text('手动').last);
+    await tester.ensureVisible(find.text('自动（选最快）'));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('手动').last);
+    await tester.tap(find.text('自动（选最快）'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('手动（指定节点）').last);
     await tester.pump(const Duration(milliseconds: 400));
 
     // Bound pool members are listed for single choice.
@@ -101,9 +100,11 @@ void main() {
   testWidgets('manual selector with no nodes shows an empty state',
       (WidgetTester tester) async {
     await _pumpStrategy(tester, const <ProxyNode>[]);
-    await tester.ensureVisible(find.text('手动').last);
+    await tester.ensureVisible(find.text('自动（选最快）'));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('手动').last);
+    await tester.tap(find.text('自动（选最快）'));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('手动（指定节点）').last);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('还没有节点'), findsOneWidget);
     expect(find.textContaining('导入订阅'), findsWidgets);
@@ -133,13 +134,10 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
-        home: Scaffold(body: StrategyPage(engine: engine)),
+        home: Scaffold(
+          body: StrategyPage(engine: engine, initialSubPage: '出口池')),
       ),
     );
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.scrollUntilVisible(find.text('出口池').first, 200);
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('出口池').first);
     await tester.pump(const Duration(milliseconds: 400));
     // Pool card shows reference count and honest health state.
     expect(find.textContaining('未被流策略引用'), findsWidgets);
