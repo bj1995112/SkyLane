@@ -1453,7 +1453,10 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   void _showNotifications(BuildContext context) {
-    final List<EngineLogEntry> events = engine.logs.reversed.toList();
+    // Warn/error + key app events only; routine core info/debug
+    // lines live in the log page, not notifications.
+    final List<EngineLogEntry> events =
+        engine.notifications.reversed.toList();
     _showSheet(
       context,
       title: '通知',

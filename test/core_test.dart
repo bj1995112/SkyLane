@@ -395,8 +395,8 @@ rules:
       // No clash_api: control plane is the libbox CommandClient.
       final experimental = config['experimental'] as Map<String, dynamic>;
       expect(experimental.containsKey('clash_api'), isFalse);
-      // Temporary diagnostic log level (see compiler).
-      expect((config['log'] as Map)['level'], 'debug');
+      // Profile log level is honored (default info).
+      expect((config['log'] as Map)['level'], 'info');
     });
 
     test('manual selector uses selected node as default', () {

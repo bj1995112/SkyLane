@@ -20,5 +20,7 @@ class MainActivity : FlutterActivity() {
         // VPN 系统授权结果：回复挂起的 prepareVpn，Dart 侧随即
         // 自动继续启动，无需用户再点一次连接。
         KernelChannel.onVpnPermissionResult(this, requestCode, resultCode)
+        // SAF 文件选择结果：读取内容回复挂起的 pickTextFile。
+        KernelChannel.onPickFileResult(this, requestCode, resultCode, data)
     }
 }

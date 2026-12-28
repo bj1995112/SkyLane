@@ -2244,14 +2244,76 @@ class _StrategyPageState extends State<StrategyPage> {
   // zero-hit rows are visually weakened.
   // ------------------------------------------------------------------
   Widget _hitsCard() {
+    final hits = _engine.outboundHits;
+    if (hits.isEmpty) {
+      return _plainCard(
+        child: Text(
+          _engine.connected
+              ? '内核运行中，等待连接事件上报…产生流量后这里会按出口'
+                  '聚合命中次数与流量。'
+              : '暂无数据：连接内核并产生流量后，这里会显示逐出口命中统计。'
+                  '当前不会用模拟数据填充。',
+          style: AppText.of(context).bodySmall(),
+        ),
+      );
+    }
+    final int totalConnections =
+        hits.fold(0, (sum, h) => sum + h.connections);
     return _plainCard(
-      child: Text(
-        _engine.connected
-            ? '内核运行中，但当前版本尚未上报逐策略命中统计；'
-                '连接日志与总流量见「洞察」页。'
-            : '暂无数据：连接内核并产生流量后，这里会显示逐策略命中统计。'
-                '当前不会用模拟数据填充。',
-        style: AppText.of(context).bodySmall(),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          _cardHeader('出口命中'),
+          const SizedBox(height: 4),
+          Text(
+            '本次会话 $totalConnections 条连接 · '
+            '当前活跃 ${_engine.activeConnections} 条',
+            style: AppText.of(context).bodySmall(),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          for (final hit in hits) ...<Widget>[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          hit.outbound,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.of(context).body(
+                            context.palette.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          <String>[
+                            if (hit.outboundType.isNotEmpty) hit.outboundType,
+                            if (hit.rule.isNotEmpty) hit.rule,
+                            '${hit.connections} 条连接',
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.of(context).bodySmall(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Text(
+                    '↓${formatBytes(hit.downlinkBytes)} '
+                    '↑${formatBytes(hit.uplinkBytes)}',
+                    style: AppText.of(context).mono(size: 12),
+                  ),
+                ],
+              ),
+            ),
+            if (hit != hits.last)
+              Divider(height: 1, color: context.palette.border),
+          ],
+        ],
       ),
     );
   }

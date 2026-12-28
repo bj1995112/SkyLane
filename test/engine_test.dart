@@ -217,6 +217,54 @@ void main() {
       expect(globalPool['default'], 'JP 01');
     });
 
+    test('ansi codes stripped; notifications exclude core info', () {
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      engine.debugIngestKernelEvent(const KernelLogEvent(
+          'info', '[core] \x1B[36mINFO\x1B[0m[0147] router: ok', 0));
+      engine.debugIngestKernelEvent(
+          const KernelLogEvent('warn', '[core] [33mWARN[0m slow', 0));
+      engine.debugIngestKernelEvent(
+          const KernelLogEvent('info', '已连接', 0));
+      expect(engine.logs.first.message, '[core] INFO[0147] router: ok');
+      expect(engine.logs[1].message, '[core] WARN slow');
+      // Core info stays in logs only; warn + app events notify.
+      expect(engine.notifications.map((e) => e.message),
+          <String>['[core] WARN slow', '已连接']);
+    });
+
+    test('connection events aggregate hits per outbound', () {
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      KernelConnectionEvent ev(int type, String id, int up, int down,
+              String outbound) =>
+          KernelConnectionEvent(
+            type: type,
+            id: id,
+            uplinkDelta: up,
+            downlinkDelta: down,
+            outbound: outbound,
+            outboundType: 'selector',
+            rule: 'rule_set=geosite-cn',
+            domain: 'example.com',
+            destination: 'example.com:443',
+            network: 'tcp',
+          );
+      engine.debugIngestKernelEvent(KernelConnectionsEvent(<KernelConnectionEvent>[
+        ev(0, 'a', 100, 200, 'HK 01'),
+        ev(0, 'b', 0, 50, 'direct'),
+        ev(1, 'a', 10, 20, 'HK 01'),
+        ev(2, 'b', 5, 5, 'direct'),
+      ]));
+      expect(engine.activeConnections, 1);
+      final hits = engine.outboundHits;
+      expect(hits.first.outbound, 'HK 01');
+      expect(hits.first.connections, 1);
+      expect(hits.first.uplinkBytes, 110);
+      expect(hits.first.downlinkBytes, 220);
+      expect(hits.last.outbound, 'direct');
+    });
+
     test('connect without nodes is an explicit error, not fake success',
         () async {
       final engine = EngineController(store: MemoryEngineStateStore());

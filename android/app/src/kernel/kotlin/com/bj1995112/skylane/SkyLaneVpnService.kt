@@ -1187,6 +1187,22 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         }
 
         override fun writeStatus(message: StatusMessage) {
+            KernelState.uplinkBytes = message.uplinkTotal
+            KernelState.downlinkBytes = message.downlinkTotal
+            KernelState.uplinkBps = message.uplink
+            KernelState.downlinkBps = message.downlink
+            KernelState.connectionsIn = message.connectionsIn
+            KernelState.connectionsOut = message.connectionsOut
+            KernelEvents.emitTraffic(
+                mapOf(
+                    "uplinkBytes" to message.uplinkTotal,
+                    "downlinkBytes" to message.downlinkTotal,
+                    "uplinkBps" to message.uplink,
+                    "downlinkBps" to message.downlink,
+                    "connectionsIn" to message.connectionsIn,
+                    "connectionsOut" to message.connectionsOut,
+                ),
+            )
         }
 
         override fun writeGroups(message: OutboundGroupIterator) {
@@ -1202,6 +1218,31 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         }
 
         override fun writeConnectionEvents(events: ConnectionEvents) {
+            // type: 0=new 1=update 2=closed (libbox ConnectionEvent*).
+            // Dart aggregates hits/traffic per outbound+rule.
+            val out = mutableListOf<Map<String, Any?>>()
+            val iterator = events.iterator()
+            while (iterator.hasNext()) {
+                val event = iterator.next()
+                val conn = event.connection
+                out.add(
+                    mapOf(
+                        "type" to event.type,
+                        "id" to event.id,
+                        "uplinkDelta" to event.uplinkDelta,
+                        "downlinkDelta" to event.downlinkDelta,
+                        "outbound" to (conn?.outbound ?: ""),
+                        "outboundType" to (conn?.outboundType ?: ""),
+                        "rule" to (conn?.rule ?: ""),
+                        "domain" to (conn?.domain ?: ""),
+                        "destination" to (conn?.destination ?: ""),
+                        "network" to (conn?.network ?: ""),
+                    ),
+                )
+            }
+            if (out.isNotEmpty() || events.reset) {
+                KernelEvents.emitConnections(out)
+            }
         }
     }
 
@@ -1232,6 +1273,12 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             try { logClient?.disconnect() } catch (_: Throwable) {}
             val options = CommandClientOptions().apply {
                 addCommand(Libbox.CommandLog)
+                // Traffic rates/totals + connection events for the
+                // dashboard, insights and hit analysis. StatusInterval
+                // left 0: daemon defaults to 1s ticks, and Uplink/
+                // Downlink are bytes-per-interval (== B/s at 1s).
+                addCommand(Libbox.CommandStatus)
+                addCommand(Libbox.CommandConnections)
             }
             val client = Libbox.newCommandClient(logClientHandler, options)
             logClient = client

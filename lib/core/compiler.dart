@@ -87,11 +87,9 @@ class _Compiler {
 
     return <String, dynamic>{
       'log': <String, dynamic>{
-        // TEMPORARY diagnostic: force debug until kernel startup is
-        // verified on device (hang after getInterfaces, core logs
-        // now subscribed via CommandClient). Restore profile.logLevel
-        // once startup is confirmed.
-        'level': 'debug',
+        // Kernel startup verified on device; honor the profile's
+        // configured level again (debug flooded notifications).
+        'level': profile.logLevel,
         'timestamp': true,
       },
       'dns': _dns(),

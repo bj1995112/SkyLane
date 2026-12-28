@@ -170,6 +170,38 @@ class InsightsSnapshot {
       : DateTime.now().difference(connectedSince!).inSeconds;
 }
 
+/// Per-outbound hit aggregate from real connection events
+/// (CommandConnections): new-connection count + byte deltas.
+class OutboundHits {
+  const OutboundHits({
+    required this.outbound,
+    required this.outboundType,
+    required this.rule,
+    required this.connections,
+    required this.uplinkBytes,
+    required this.downlinkBytes,
+  });
+
+  final String outbound;
+  final String outboundType;
+  final String rule;
+  final int connections;
+  final int uplinkBytes;
+  final int downlinkBytes;
+
+  int get totalBytes => uplinkBytes + downlinkBytes;
+}
+
+class _HitsAccumulator {
+  _HitsAccumulator(this.outbound, this.outboundType, this.rule);
+  final String outbound;
+  final String outboundType;
+  final String rule;
+  int connections = 0;
+  int uplinkBytes = 0;
+  int downlinkBytes = 0;
+}
+
 // ---------------------------------------------------------------------------
 // Controller
 // ---------------------------------------------------------------------------
@@ -1178,6 +1210,9 @@ class EngineController extends ChangeNotifier {
     }
   }
 
+  @visibleForTesting
+  void debugIngestKernelEvent(KernelEvent event) => _onKernelEvent(event);
+
   void _onKernelEvent(KernelEvent event) {
     switch (event) {
       case KernelStateEvent(:final state, :final message):
@@ -1193,7 +1228,11 @@ class EngineController extends ChangeNotifier {
           _connectStage = null;
           _cancelWatchdog();
         }
-        if (state == KernelState.stopped) _connectedSince = null;
+        if (state == KernelState.stopped) {
+          _connectedSince = null;
+          _hits.clear();
+          _activeConnectionIds.clear();
+        }
         if (state == KernelState.error && message != null) {
           _lastError = message;
         }
@@ -1202,6 +1241,8 @@ class EngineController extends ChangeNotifier {
         }
       case KernelTrafficEvent(:final stats):
         _onTraffic(stats);
+      case KernelConnectionsEvent(:final events):
+        _onConnectionEvents(events);
       case KernelLogEvent(:final level, :final message, :final epochMs):
         _log(
           level,
@@ -1500,11 +1541,19 @@ class EngineController extends ChangeNotifier {
     }
   }
 
+  static final RegExp _ansiPattern =
+      RegExp(r'\x1B\[[0-9;]*m|\[[0-9;]+m');
+
+  /// Strip ANSI color escapes core logs carry ([36mINFO[0m ...).
+  /// Kotlin strips too; this also cleans entries persisted earlier.
+  static String stripAnsi(String message) =>
+      message.replaceAll(_ansiPattern, '');
+
   void _log(String level, String message, {DateTime? at}) {
     _logs.add(EngineLogEntry(
       at: at ?? DateTime.now(),
       level: level,
-      message: message,
+      message: stripAnsi(message),
     ));
     if (_logs.length > _maxLogEntries) {
       _logs.removeRange(0, _logs.length - _maxLogEntries);
@@ -1513,6 +1562,62 @@ class EngineController extends ChangeNotifier {
     // start must leave its message behind for the settings page,
     // even if the app is killed right after.
     if (level == 'error' || level == 'warn') _persist();
+  }
+
+  /// Notifications surface: warnings/errors plus key app events.
+  /// Routine core info/debug lines stay in the log page only —
+  /// they arrive by the hundred while connected.
+  List<EngineLogEntry> get notifications => _logs.where((e) {
+        if (e.level == 'warn' || e.level == 'error') return true;
+        return !e.message.startsWith('[core]') &&
+            !e.message.startsWith('[core-file]');
+      }).toList();
+
+  // -- hit analysis (connection events) ------------------------------------
+
+  final Map<String, _HitsAccumulator> _hits = <String, _HitsAccumulator>{};
+  final Set<String> _activeConnectionIds = <String>{};
+
+  int get activeConnections => _activeConnectionIds.length;
+
+  /// Hits sorted by traffic desc, then connection count desc.
+  List<OutboundHits> get outboundHits {
+    final list = _hits.values
+        .map((a) => OutboundHits(
+              outbound: a.outbound,
+              outboundType: a.outboundType,
+              rule: a.rule,
+              connections: a.connections,
+              uplinkBytes: a.uplinkBytes,
+              downlinkBytes: a.downlinkBytes,
+            ))
+        .toList()
+      ..sort((a, b) {
+        final byBytes = b.totalBytes.compareTo(a.totalBytes);
+        return byBytes != 0
+            ? byBytes
+            : b.connections.compareTo(a.connections);
+      });
+    return list;
+  }
+
+  void _onConnectionEvents(List<KernelConnectionEvent> events) {
+    for (final event in events) {
+      if (event.isNew) _activeConnectionIds.add(event.id);
+      if (event.isClosed) _activeConnectionIds.remove(event.id);
+      final outbound =
+          event.outbound.isEmpty ? '未知出口' : event.outbound;
+      final key = '$outbound\u0000${event.rule}';
+      final acc = _hits.putIfAbsent(
+        key,
+        () => _HitsAccumulator(outbound, event.outboundType, event.rule),
+      );
+      if (event.isNew) acc.connections++;
+      if (event.uplinkDelta > 0) acc.uplinkBytes += event.uplinkDelta;
+      if (event.downlinkDelta > 0) {
+        acc.downlinkBytes += event.downlinkDelta;
+      }
+    }
   }
 
   /// Plain-text recent log for copy/share from the settings page.

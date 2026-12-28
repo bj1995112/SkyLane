@@ -349,6 +349,16 @@ String formatDuration(int totalSeconds) {
   return '$mm:$ss';
 }
 
+/// Formats a byte count as B / KB / MB / GB.
+String formatBytes(int bytes) {
+  if (bytes < 1024) return '$bytes B';
+  if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
+  if (bytes < 1024 * 1024 * 1024) {
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+  return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+}
+
 /// Formats kilobytes as KB / MB with one decimal.
 String formatKb(double kilobytes) {
   if (kilobytes >= 1024) {

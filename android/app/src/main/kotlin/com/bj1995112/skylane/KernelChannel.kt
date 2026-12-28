@@ -20,6 +20,14 @@ object KernelState {
     @Volatile var state: String = "stopped"
     @Volatile var profileName: String? = null
     @Volatile var startedAtEpochMs: Long = 0L
+    // Latest CommandStatus sample, written by the VPN service's
+    // CommandClient subscription; read by getTrafficStats.
+    @Volatile var uplinkBytes: Long = 0L
+    @Volatile var downlinkBytes: Long = 0L
+    @Volatile var uplinkBps: Long = 0L
+    @Volatile var downlinkBps: Long = 0L
+    @Volatile var connectionsIn: Int = 0
+    @Volatile var connectionsOut: Int = 0
 }
 
 /** Kotlin → Dart 事件推送（state / traffic / log）。 */
@@ -40,15 +48,25 @@ object KernelEvents {
         emit(mapOf("type" to "state", "state" to state, "message" to message))
     }
 
+    // Core log lines carry ANSI color escapes ([36mINFO[0m ...);
+    // strip them centrally so no UI surface shows raw codes.
+    private val ansiPattern = Regex("\u001B\\[[0-9;]*m|\\[[0-9;]+m")
+
+    fun stripAnsi(message: String): String = ansiPattern.replace(message, "")
+
     fun emitLog(level: String, message: String) {
         emit(
             mapOf(
                 "type" to "log",
                 "level" to level,
-                "message" to message,
+                "message" to stripAnsi(message),
                 "epochMs" to System.currentTimeMillis(),
             ),
         )
+    }
+
+    fun emitConnections(events: List<Map<String, Any?>>) {
+        emit(mapOf("type" to "connections", "events" to events))
     }
 
     fun emitTraffic(stats: Map<String, Any?>) {
@@ -177,6 +195,7 @@ object KernelChannel {
                     "getCoreVersion" -> result.success(coreVersion())
                     "getTrafficStats" -> result.success(trafficStats())
                     "listInstalledApps" -> listInstalledApps(activity, result)
+                    "pickTextFile" -> pickTextFile(activity, result)
                     else -> result.notImplemented()
                 }
             }
@@ -248,16 +267,98 @@ object KernelChannel {
         }
     }
 
-    private fun trafficStats(): Map<String, Any?> {
-        // TODO(kernel): 接入 libbox 流量统计。候选路径：
-        // CommandServer 的 status 订阅（CommandClient）或 clash_api
-        // 的 /traffic；接入时二选一并在此填充真实值，同时由服务侧
-        // 每秒 emitTraffic。MVP 先返回全 0 占位。
-        return mapOf(
-            "uplinkBytes" to 0L,
-            "downlinkBytes" to 0L,
-            "uplinkBps" to 0L,
-            "downlinkBps" to 0L,
-        )
+    private fun trafficStats(): Map<String, Any?> = mapOf(
+        "uplinkBytes" to KernelState.uplinkBytes,
+        "downlinkBytes" to KernelState.downlinkBytes,
+        "uplinkBps" to KernelState.uplinkBps,
+        "downlinkBps" to KernelState.downlinkBps,
+        "connectionsIn" to KernelState.connectionsIn,
+        "connectionsOut" to KernelState.connectionsOut,
+    )
+
+    // ---- SAF 本地文件选择 ----
+    // Manual path entry cannot read shared storage under scoped
+    // storage; ACTION_OPEN_DOCUMENT grants per-file access instead.
+    private val pendingPickResults = mutableListOf<MethodChannel.Result>()
+    const val PICK_FILE_REQUEST_CODE = 1003
+
+    private fun pickTextFile(activity: Activity, result: MethodChannel.Result) {
+        if (pendingPickResults.isNotEmpty()) {
+            pendingPickResults.add(result)
+            return
+        }
+        pendingPickResults.add(result)
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            activity.startActivityForResult(intent, PICK_FILE_REQUEST_CODE)
+        } catch (e: Exception) {
+            pendingPickResults.remove(result)
+            result.error("pick_file_failed", e.message, null)
+        }
+    }
+
+    /** MainActivity.onActivityResult 转发到这里。 */
+    fun onPickFileResult(
+        activity: Activity,
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ) {
+        if (requestCode != PICK_FILE_REQUEST_CODE) return
+        val pending = pendingPickResults.toList()
+        pendingPickResults.clear()
+        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            pending.forEach { it.success(null) }
+            return
+        }
+        appListExecutor.execute {
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+            try {
+                val name = queryDisplayName(activity, uri)
+                val bytes = activity.contentResolver.openInputStream(uri)
+                    ?.use { it.readBytes() }
+                    ?: throw IllegalStateException("无法打开所选文件")
+                if (bytes.size > 5 * 1024 * 1024) {
+                    throw IllegalStateException("文件过大（超过 5 MB）")
+                }
+                val content = String(bytes, Charsets.UTF_8)
+                mainHandler.post {
+                    pending.forEach {
+                        it.success(mapOf("name" to name, "content" to content))
+                    }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    pending.forEach {
+                        it.error("read_file_failed", e.message, null)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun queryDisplayName(activity: Activity, uri: android.net.Uri): String {
+        try {
+            activity.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val index = cursor.getColumnIndex(
+                        android.provider.OpenableColumns.DISPLAY_NAME,
+                    )
+                    if (index >= 0) cursor.getString(index)?.let { return it }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return uri.lastPathSegment ?: "本地文件"
     }
 }

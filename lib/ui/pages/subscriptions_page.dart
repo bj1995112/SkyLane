@@ -12,6 +12,7 @@ import '../../data/node_probe.dart';
 import '../../data/node_view.dart';
 import '../../data/share_link.dart';
 import '../../data/qr_scanner.dart';
+import '../../platform/kernel_channel.dart';
 import '../../data/subscription_service.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
@@ -3767,9 +3768,10 @@ class _ProtocolImportSheetState extends State<_ProtocolImportSheet> {
   }
 }
 
-/// 本地文件导入： read the file at the given path and feed its
-/// content into the shared import flow. (No file-picker plugin in
-/// the project yet, so the path is entered/pasted directly.)
+/// 本地文件导入：系统文件选择器（SAF）选文件读取后走共享导入
+/// 流程；手动路径作为兜底。失败必须在抽屉内可见提示——此前
+/// 手填路径在分区存储下读不到共享目录且提示被抽屉遮住，
+/// 表现为点「读取并导入」无反应。
 class _LocalFileImportSheet extends StatefulWidget {
   const _LocalFileImportSheet({required this.onImport});
 
@@ -3782,6 +3784,8 @@ class _LocalFileImportSheet extends StatefulWidget {
 class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
   final TextEditingController _pathController = TextEditingController();
   bool _busy = false;
+  String? _error;
+  String? _pickedName;
 
   @override
   void dispose() {
@@ -3789,30 +3793,68 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _pickFile() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final picked = await KernelChannel.pickTextFile();
+      if (!mounted) return;
+      if (picked == null) {
+        setState(() => _busy = false);
+        return;
+      }
+      setState(() => _pickedName = picked.name);
+      await _importContent(picked.content);
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = '读取文件失败：${e.message ?? e.code}。'
+            '可换个文件重试，或改用「粘贴配置」。';
+      });
+    } on MissingPluginException {
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _error = '当前平台不支持文件选择，请填写路径或改用「粘贴配置」。';
+      });
+    }
+  }
+
+  Future<void> _submitPath() async {
     final String path = _pathController.text.trim();
     if (path.isEmpty) {
-      showSkySnackBar(context, '请先填写文件路径');
+      setState(() => _error = '请先选择文件，或填写文件路径');
       return;
     }
-    setState(() => _busy = true);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
     final String content;
     try {
       content = await File(path).readAsString();
     } on FileSystemException catch (e) {
       if (!mounted) return;
-      setState(() => _busy = false);
-      showSkySnackBar(
-        context,
-        '读取失败：${e.message}。确认路径无误且应用有访问权限，'
-        '或改用「粘贴配置」。',
-      );
+      setState(() {
+        _busy = false;
+        _error = '读取失败：${e.message}。共享目录文件请用上方'
+            '「选择文件」，或改用「粘贴配置」。';
+      });
       return;
     }
     if (!mounted) return;
+    await _importContent(content);
+  }
+
+  Future<void> _importContent(String content) async {
     if (content.trim().isEmpty) {
-      setState(() => _busy = false);
-      showSkySnackBar(context, '文件内容为空');
+      setState(() {
+        _busy = false;
+        _error = '文件内容为空';
+      });
       return;
     }
     final bool done = await widget.onImport(content);
@@ -3820,7 +3862,11 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
     if (done) {
       Navigator.of(context).pop();
     } else {
-      setState(() => _busy = false);
+      setState(() {
+        _busy = false;
+        _error = '导入未完成：内容未能识别为订阅或配置，'
+            '确认文件格式后重试。';
+      });
     }
   }
 
@@ -3828,19 +3874,33 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
   Widget build(BuildContext context) {
     return _SheetScaffold(
       title: '本地文件',
-      subtitle: '填写订阅或配置文件在本机上的完整路径，'
-          '内容会按订阅格式自动识别导入。',
+      subtitle: '选择订阅或配置文件，内容会按订阅格式自动识别导入。',
       children: <Widget>[
+        _GradientButton(
+          label: _busy
+              ? '导入中…'
+              : (_pickedName == null ? '选择文件' : '已选：$_pickedName'),
+          onTap: _busy ? null : _pickFile,
+        ),
+        const SizedBox(height: AppSpacing.md),
         _sheetField(
           context,
           controller: _pathController,
-          label: '文件路径',
+          label: '或填写文件路径',
           hint: '/storage/emulated/0/Download/sub.yaml',
           icon: Icons.folder_open_outlined,
         ),
+        if (_error != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            _error!,
+            style: AppText.of(context).bodySmall(AppColors.danger),
+          ),
+        ],
+        const SizedBox(height: AppSpacing.md),
         _GradientButton(
           label: _busy ? '导入中…' : '读取并导入',
-          onTap: _busy ? null : _submit,
+          onTap: _busy ? null : _submitPath,
         ),
       ],
     );

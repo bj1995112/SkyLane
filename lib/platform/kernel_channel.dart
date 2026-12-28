@@ -33,12 +33,53 @@ class TrafficStats {
     required this.downlinkBytes,
     required this.uplinkBps,
     required this.downlinkBps,
+    this.connectionsIn = 0,
+    this.connectionsOut = 0,
   });
 
   final int uplinkBytes;
   final int downlinkBytes;
   final int uplinkBps;
   final int downlinkBps;
+  final int connectionsIn;
+  final int connectionsOut;
+}
+
+/// One libbox connection event (CommandConnections subscription).
+/// [type]: 0=new, 1=update, 2=closed. Deltas are bytes since the
+/// previous event for this connection.
+class KernelConnectionEvent {
+  const KernelConnectionEvent({
+    required this.type,
+    required this.id,
+    required this.uplinkDelta,
+    required this.downlinkDelta,
+    required this.outbound,
+    required this.outboundType,
+    required this.rule,
+    required this.domain,
+    required this.destination,
+    required this.network,
+  });
+
+  final int type;
+  final String id;
+  final int uplinkDelta;
+  final int downlinkDelta;
+  final String outbound;
+  final String outboundType;
+  final String rule;
+  final String domain;
+  final String destination;
+  final String network;
+
+  bool get isNew => type == 0;
+  bool get isClosed => type == 2;
+}
+
+class KernelConnectionsEvent extends KernelEvent {
+  const KernelConnectionsEvent(this.events);
+  final List<KernelConnectionEvent> events;
 }
 
 sealed class KernelEvent {
@@ -115,7 +156,35 @@ class KernelChannel {
         downlinkBytes: (map?['downlinkBytes'] as num?)?.toInt() ?? 0,
         uplinkBps: (map?['uplinkBps'] as num?)?.toInt() ?? 0,
         downlinkBps: (map?['downlinkBps'] as num?)?.toInt() ?? 0,
+        connectionsIn: (map?['connectionsIn'] as num?)?.toInt() ?? 0,
+        connectionsOut: (map?['connectionsOut'] as num?)?.toInt() ?? 0,
       );
+
+  static KernelConnectionEvent _parseConnection(Map<String, Object?> map) =>
+      KernelConnectionEvent(
+        type: (map['type'] as num?)?.toInt() ?? 1,
+        id: map['id'] as String? ?? '',
+        uplinkDelta: (map['uplinkDelta'] as num?)?.toInt() ?? 0,
+        downlinkDelta: (map['downlinkDelta'] as num?)?.toInt() ?? 0,
+        outbound: map['outbound'] as String? ?? '',
+        outboundType: map['outboundType'] as String? ?? '',
+        rule: map['rule'] as String? ?? '',
+        domain: map['domain'] as String? ?? '',
+        destination: map['destination'] as String? ?? '',
+        network: map['network'] as String? ?? '',
+      );
+
+  /// SAF 文件选择：返回 (文件名, 文本内容)，用户取消返回 null。
+  /// 读取失败抛 PlatformException，调用方必须给用户提示。
+  static Future<({String name, String content})?> pickTextFile() async {
+    final map =
+        await _methods.invokeMapMethod<String, Object?>('pickTextFile');
+    if (map == null) return null;
+    return (
+      name: map['name'] as String? ?? '本地文件',
+      content: map['content'] as String? ?? '',
+    );
+  }
 
   static Stream<KernelEvent>? _eventStream;
 
@@ -124,6 +193,12 @@ class KernelChannel {
         final map = (raw as Map).cast<String, Object?>();
         return switch (map['type']) {
           'traffic' => KernelTrafficEvent(_parseTraffic(map)),
+          'connections' => KernelConnectionsEvent(
+              ((map['events'] as List?) ?? const <Object?>[])
+                  .whereType<Map>()
+                  .map((e) => _parseConnection(e.cast<String, Object?>()))
+                  .toList(),
+            ),
           'log' => KernelLogEvent(
               map['level'] as String? ?? 'info',
               map['message'] as String? ?? '',
