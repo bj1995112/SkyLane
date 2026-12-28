@@ -6,9 +6,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 网络状态监测（切网重连、接口变化）与订阅拉取 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- requestNetwork/bestMatching 默认网络监控需要（官方客户端同款） -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- 可选：读 SSID 做 Wi-Fi 规则时才需要，MVP 不申请定位权限 -->
-    <!-- <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" /> -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <application
         android:label="SkyLane"
