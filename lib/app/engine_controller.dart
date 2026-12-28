@@ -444,6 +444,25 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
   }
 
+  /// Enables/disables every policy bound to [poolId] (代理页分组
+  /// 开关； the pool itself stays editable while disabled).
+  void setPoolPoliciesEnabled(String poolId, bool enabled) {
+    _profile = _profile.copyWith(
+      policies: _profile.policies
+          .map((policy) => policy.poolId == poolId
+              ? policy.copyWith(enabled: enabled)
+              : policy)
+          .toList(),
+    );
+    notifyListeners();
+    _persist();
+    _reloadIfRunning();
+  }
+
+  /// External config inputs changed (e.g. node detours stored in
+  /// the data layer): hot-reload the kernel when running.
+  void notifyExternalConfigChange() => _reloadIfRunning();
+
   void setRuleSetEnabled(String tag, bool enabled) {
     _profile = _profile.copyWith(
       ruleSets: _profile.ruleSets
@@ -1255,7 +1274,8 @@ class EngineController extends ChangeNotifier {
       await _ensureRuleSetsCached();
       if (cancelled()) return false;
       _setStage('编译配置');
-      final config = compileConfig(_profileForCompile(), _nodes);
+      final config = compileConfig(_profileForCompile(), _nodes,
+          detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
       final configJson = jsonEncode(config);
       _setStage('启动内核');
       final accepted = await KernelChannel.start(
@@ -1373,7 +1393,9 @@ class EngineController extends ChangeNotifier {
     unawaited(() async {
       try {
         final configJson =
-            jsonEncode(compileConfig(_profileForCompile(), _nodes));
+            jsonEncode(compileConfig(_profileForCompile(), _nodes,
+              detourByNodeId:
+                  _app?.state.nodeDetours ?? const <String, String>{}));
         await KernelChannel.start(configJson, profileName: _profile.name);
         _log('info', '配置已热重载');
       } catch (e) {

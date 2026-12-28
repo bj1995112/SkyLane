@@ -22,14 +22,19 @@ const String kMixedInTag = 'mixed-in';
 /// falls back to `direct` so the generated config always starts.
 Map<String, dynamic> compileConfig(
   RoutingProfile profile,
-  List<ProxyNode> nodes,
-) {
-  final compiler = _Compiler(profile, nodes);
+  List<ProxyNode> nodes, {
+  Map<String, String> detourByNodeId = const <String, String>{},
+}) {
+  final compiler = _Compiler(profile, nodes, detourByNodeId);
   return compiler.compile();
 }
 
 class _Compiler {
-  _Compiler(this.profile, List<ProxyNode> nodes) : nodes = _dedupeNodes(nodes);
+  _Compiler(this.profile, List<ProxyNode> nodes, this.detourByNodeId)
+      : nodes = _dedupeNodes(nodes);
+
+  /// Chain proxy: node id -> front node id (outbound `detour`).
+  final Map<String, String> detourByNodeId;
 
   final RoutingProfile profile;
   final List<ProxyNode> nodes;
@@ -291,7 +296,30 @@ class _Compiler {
       case ProxyProtocol.unknown:
         break; // filtered out in _dedupeNodes
     }
+    final String? detourTag = _detourTagFor(node);
+    if (detourTag != null) base['detour'] = detourTag;
     return base;
+  }
+
+  /// Front-node tag for a chained node, or null when unset, the
+  /// front node is unknown/WireGuard, or the chain would cycle
+  /// (cycle members after the first hop are dropped so the config
+  /// always starts).
+  String? _detourTagFor(ProxyNode node) {
+    final String? frontId = detourByNodeId[node.id];
+    if (frontId == null || frontId == node.id) return null;
+    final Set<String> seen = <String>{node.id};
+    String? cursor = frontId;
+    while (cursor != null) {
+      if (!seen.add(cursor)) return null; // cycle
+      cursor = detourByNodeId[cursor];
+    }
+    final ProxyNode? front =
+        nodes.where((ProxyNode n) => n.id == frontId).firstOrNull;
+    if (front == null || front.protocol == ProxyProtocol.wireguard) {
+      return null;
+    }
+    return _nodeTags[frontId];
   }
 
   /// WireGuard nodes as sing-box endpoints (1.11+ format), routable

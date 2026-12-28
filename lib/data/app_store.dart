@@ -341,6 +341,25 @@ class SubscriptionMeta {
       );
 }
 
+/// Last measured TCP-connect latency for one node (代理页测速）.
+/// [latencyMs] null = probe failed/unsupported at [checkedAt].
+class NodeLatency {
+  NodeLatency({this.latencyMs, this.checkedAt});
+
+  final int? latencyMs;
+  final DateTime? checkedAt;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        if (latencyMs != null) 'latencyMs': latencyMs,
+        if (checkedAt != null) 'checkedAt': checkedAt!.toIso8601String(),
+      };
+
+  factory NodeLatency.fromJson(Map<String, dynamic> json) => NodeLatency(
+        latencyMs: (json['latencyMs'] as num?)?.toInt(),
+        checkedAt: DateTime.tryParse(json['checkedAt']?.toString() ?? ''),
+      );
+}
+
 /// The whole persisted document.
 class StoredState {
   StoredState({
@@ -350,6 +369,8 @@ class StoredState {
     Map<String, String>? scopeBySubscriptionId,
     Map<String, String>? groupSelections,
     List<String>? favoriteNodeIds,
+    Map<String, NodeLatency>? nodeLatencies,
+    Map<String, String>? nodeDetours,
     this.activeProfile,
     AppSettings? settings,
   })  : subscriptions = subscriptions ?? <Subscription>[],
@@ -359,6 +380,8 @@ class StoredState {
         scopeBySubscriptionId = scopeBySubscriptionId ?? <String, String>{},
         groupSelections = groupSelections ?? <String, String>{},
         favoriteNodeIds = favoriteNodeIds ?? <String>[],
+        nodeLatencies = nodeLatencies ?? <String, NodeLatency>{},
+        nodeDetours = nodeDetours ?? <String, String>{},
         settings = settings ?? AppSettings();
 
   static const int schemaVersion = 1;
@@ -380,6 +403,13 @@ class StoredState {
   /// Starred node ids (代理页「收藏」筛选）, in starring order.
   final List<String> favoriteNodeIds;
 
+  /// Node id -> last TCP probe result (persisted across restarts).
+  final Map<String, NodeLatency> nodeLatencies;
+
+  /// Chain proxy: node id -> front (detour) node id. Compiled into
+  /// the node's outbound `detour` by the config compiler.
+  final Map<String, String> nodeDetours;
+
   /// Routing profile produced by the last import-mode application
   /// (preset for nodes-only, mapped policies otherwise).
   RoutingProfile? activeProfile;
@@ -400,6 +430,9 @@ class StoredState {
         'scopeBySubscriptionId': scopeBySubscriptionId,
         'groupSelections': groupSelections,
         'favoriteNodeIds': favoriteNodeIds,
+        'nodeLatencies':
+            nodeLatencies.map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
+        'nodeDetours': nodeDetours,
         if (activeProfile != null) 'activeProfile': activeProfile!.toJson(),
         'settings': settings.toJson(),
       };
@@ -431,6 +464,13 @@ class StoredState {
               .map((Object? v) => v.toString())
               .toList()
           : <String>[],
+      nodeLatencies: asMap(json['nodeLatencies']).map(
+        (k, v) => MapEntry<String, NodeLatency>(
+          k,
+          NodeLatency.fromJson(asMap(v)),
+        ),
+      ),
+      nodeDetours: asStringMap(json['nodeDetours']),
       activeProfile: json['activeProfile'] is Map
           ? RoutingProfile.fromJson(asMap(json['activeProfile']))
           : null,

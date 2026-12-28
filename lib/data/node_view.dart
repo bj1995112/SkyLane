@@ -1,7 +1,8 @@
 /// Adapters from core models to the UI view shapes in mock_data.dart.
-/// Health metrics (latency/score/...) are unknown until the kernel
-/// route measures them, so real nodes render with neutral zeros —
-/// the tile already hides non-positive latency.
+/// Latency comes from persisted TCP probes (see node_probe.dart);
+/// unprobed/failed nodes render with neutral zeros — the tile
+/// already hides non-positive latency. Score is derived from the
+/// measured latency only.
 library;
 
 import '../core/models.dart';
@@ -59,7 +60,8 @@ String protocolLabelOf(ProxyProtocol protocol) {
   };
 }
 
-ExitNode exitNodeOf(ProxyNode node, {required String sourceName}) {
+ExitNode exitNodeOf(ProxyNode node,
+    {required String sourceName, int? latencyMs}) {
   final String code =
       (node.region == null || node.region!.isEmpty) ? '--' : node.region!;
   return ExitNode(
@@ -69,10 +71,10 @@ ExitNode exitNodeOf(ProxyNode node, {required String sourceName}) {
     regionName: regionNameOf(node.region),
     city: '',
     protocol: protocolLabelOf(node.protocol),
-    latencyMs: 0,
+    latencyMs: latencyMs ?? 0,
     jitterMs: 0,
     lossPercent: 0,
-    score: 0,
+    score: latencyScore(latencyMs),
     loadPercent: 0,
     uptimePercent: 0,
     downloadMbps: 0,
@@ -81,6 +83,13 @@ ExitNode exitNodeOf(ProxyNode node, {required String sourceName}) {
     sourceName: sourceName,
     tags: node.tags,
   );
+}
+
+/// 0-100 score from measured latency; 0 when unknown.
+int latencyScore(int? latencyMs) {
+  if (latencyMs == null || latencyMs <= 0) return 0;
+  final int score = 100 - (latencyMs / 8).round();
+  return score.clamp(5, 99);
 }
 
 String updatedLabelOf(DateTime? at) {

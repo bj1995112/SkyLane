@@ -115,6 +115,9 @@ class ExitGroup {
     required this.selectedExitId,
     required this.ruleCount,
     required this.description,
+    this.allCandidateIds = const <String>[],
+    this.excludedIds = const <String>[],
+    this.policiesEnabled,
   });
 
   final String id;
@@ -129,6 +132,15 @@ class ExitGroup {
   final int ruleCount;
   final String description;
 
+  /// Candidates before exclusions (for restore UI); falls back to
+  /// [candidateIds] when empty.
+  final List<String> allCandidateIds;
+  final List<String> excludedIds;
+
+  /// Whether policies bound to this pool are enabled; null when no
+  /// policy references the group (nothing to toggle).
+  final bool? policiesEnabled;
+
   ExitGroup copyWith({String? mode, String? selectedExitId}) {
     return ExitGroup(
       id: id,
@@ -139,6 +151,9 @@ class ExitGroup {
       selectedExitId: selectedExitId ?? this.selectedExitId,
       ruleCount: ruleCount,
       description: description,
+      allCandidateIds: allCandidateIds,
+      excludedIds: excludedIds,
+      policiesEnabled: policiesEnabled,
     );
   }
 }

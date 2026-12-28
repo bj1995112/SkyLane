@@ -121,6 +121,28 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
+  /// Records TCP probe results (node id -> latency ms, null =
+  /// failed/unsupported) and persists them.
+  void recordLatencies(Map<String, int?> results) {
+    final DateTime now = DateTime.now();
+    results.forEach((String id, int? ms) {
+      _state.nodeLatencies[id] = NodeLatency(latencyMs: ms, checkedAt: now);
+    });
+    _persist();
+  }
+
+  NodeLatency? latencyOf(String nodeId) => _state.nodeLatencies[nodeId];
+
+  /// Chain proxy front node for [nodeId]; null clears it.
+  void setNodeDetour(String nodeId, String? detourNodeId) {
+    if (detourNodeId == null || detourNodeId.isEmpty) {
+      _state.nodeDetours.remove(nodeId);
+    } else {
+      _state.nodeDetours[nodeId] = detourNodeId;
+    }
+    _persist();
+  }
+
   /// Engine route (B) writes profile edits (preset switch, pool
   /// selector, rule-set refs) back through here so there is exactly
   /// one persisted copy of the active profile.
