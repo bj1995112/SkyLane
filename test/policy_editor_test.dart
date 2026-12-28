@@ -75,6 +75,8 @@ void main() {
 
     await tester.tap(find.text('JP 01'));
     await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(find.text('保存'));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('保存'));
     await tester.pump(const Duration(milliseconds: 600));
 

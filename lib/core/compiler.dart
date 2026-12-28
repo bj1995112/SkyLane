@@ -561,31 +561,35 @@ class _Compiler {
         if (rule.enabled && rule.value.trim().isNotEmpty) _customRule(rule),
     ];
 
-    for (final policy in profile.policies) {
-      if (!policy.enabled) continue;
-      final Map<String, dynamic> rule = _policyRule(policy);
+    final List<FlowPolicy> ordered = <FlowPolicy>[
+      for (int i = 0; i < profile.policies.length; i++)
+        if (profile.policies[i].enabled) profile.policies[i],
+    ];
+    // Stable sort by priority (higher first); Dart sort is not
+    // stable, so tie-break on the original index.
+    final Map<FlowPolicy, int> indexOf = <FlowPolicy, int>{
+      for (int i = 0; i < ordered.length; i++) ordered[i]: i,
+    };
+    ordered.sort((FlowPolicy a, FlowPolicy b) {
+      final int byPriority = b.priority.compareTo(a.priority);
+      return byPriority != 0
+          ? byPriority
+          : indexOf[a]!.compareTo(indexOf[b]!);
+    });
+    for (final policy in ordered) {
+      final List<Map<String, dynamic>> policyRules = _policyRules(policy);
       // A class whose only matchers were disabled rule-sets would
       // compile to a match-all rule; drop it instead. A genuinely
       // matcher-less class is the intended catch-all and stays.
       final FlowClass c = policy.flowClass;
-      final bool hadMatchers = c.domains.isNotEmpty ||
-          c.domainSuffixes.isNotEmpty ||
-          c.domainKeywords.isNotEmpty ||
-          c.domainRegexes.isNotEmpty ||
-          c.ipCidrs.isNotEmpty ||
-          c.ports.isNotEmpty ||
-          c.portRanges.isNotEmpty ||
-          c.processNames.isNotEmpty ||
-          c.processPaths.isNotEmpty ||
-          c.packageNames.isNotEmpty ||
-          c.protocols.isNotEmpty ||
-          c.networks.isNotEmpty ||
-          c.ruleSetTags.isNotEmpty;
-      final bool hasMatchers = rule.keys.any(
-        (String k) => k != 'action' && k != 'outbound' && k != 'method',
+      final bool hadMatchers = c.conditionCount > 0;
+      final bool hasMatchers = policyRules.any(
+        (Map<String, dynamic> rule) => rule.keys.any(
+          (String k) => k != 'action' && k != 'outbound' && k != 'method',
+        ),
       );
       if (hadMatchers && !hasMatchers) continue;
-      rules.add(rule);
+      rules.addAll(policyRules);
     }
 
     return <String, dynamic>{
@@ -637,36 +641,73 @@ class _Compiler {
     return out;
   }
 
-  Map<String, dynamic> _policyRule(FlowPolicy policy) {
+  /// One policy compiles to one route rule per condition group when
+  /// the class logic is OR (any group hits), or a single combined
+  /// rule when AND / inverted / matcher-less (catch-all).
+  List<Map<String, dynamic>> _policyRules(FlowPolicy policy) {
     final c = policy.flowClass;
-    final rule = <String, dynamic>{};
-    void addList(String key, List<Object> values) {
-      if (values.isNotEmpty) rule[key] = values;
+    // Matcher fields in a stable order; empty fields dropped.
+    final groups = <MapEntry<String, Object>>[
+      if (c.domains.isNotEmpty) MapEntry('domain', c.domains),
+      if (c.domainSuffixes.isNotEmpty)
+        MapEntry('domain_suffix', c.domainSuffixes),
+      if (c.domainKeywords.isNotEmpty)
+        MapEntry('domain_keyword', c.domainKeywords),
+      if (c.domainRegexes.isNotEmpty)
+        MapEntry('domain_regex', c.domainRegexes),
+      if (c.ipCidrs.isNotEmpty) MapEntry('ip_cidr', c.ipCidrs),
+      if (c.ports.isNotEmpty) MapEntry('port', c.ports),
+      if (c.portRanges.isNotEmpty) MapEntry('port_range', c.portRanges),
+      if (c.processNames.isNotEmpty)
+        MapEntry('process_name', c.processNames),
+      if (c.processPaths.isNotEmpty)
+        MapEntry('process_path', c.processPaths),
+      if (c.packageNames.isNotEmpty)
+        MapEntry('package_name', c.packageNames),
+      if (c.protocols.isNotEmpty) MapEntry('protocol', c.protocols),
+      if (c.networks.isNotEmpty) MapEntry('network', c.networks),
+      if (c.wifiSsids.isNotEmpty) MapEntry('wifi_ssid', c.wifiSsids),
+      if (c.sourceIpCidrs.isNotEmpty)
+        MapEntry('source_ip_cidr', c.sourceIpCidrs),
+      if (c.sourcePorts.isNotEmpty)
+        MapEntry('source_port', c.sourcePorts),
+      if (c.ipIsPrivate != null)
+        MapEntry('ip_is_private', c.ipIsPrivate!),
+      // Policies reference logical tags; expand to every enabled
+      // source variant (multi-source merge).
+      if (c.ruleSetTags.isNotEmpty)
+        MapEntry(
+          'rule_set',
+          <String>[
+            for (final tag in c.ruleSetTags)
+              for (final r in profile.ruleSets)
+                if (r.enabled && r.logicalTag == tag) r.tag,
+          ],
+        ),
+    ]..removeWhere(
+        (MapEntry<String, Object> e) =>
+            e.value is List && (e.value as List).isEmpty,
+      );
+
+    Map<String, dynamic> build(List<MapEntry<String, Object>> fields) {
+      final rule = <String, dynamic>{
+        for (final MapEntry<String, Object> e in fields) e.key: e.value,
+      };
+      if (c.invert) rule['invert'] = true;
+      _applyAction(rule, policy);
+      return rule;
     }
 
-    addList('domain', c.domains);
-    addList('domain_suffix', c.domainSuffixes);
-    addList('domain_keyword', c.domainKeywords);
-    addList('domain_regex', c.domainRegexes);
-    addList('ip_cidr', c.ipCidrs);
-    addList('port', c.ports);
-    addList('port_range', c.portRanges);
-    addList('process_name', c.processNames);
-    addList('process_path', c.processPaths);
-    addList('package_name', c.packageNames);
-    addList('protocol', c.protocols);
-    addList('network', c.networks);
-    // Policies reference logical tags; expand to every enabled
-    // source variant (multi-source merge).
-    addList(
-      'rule_set',
-      <String>[
-        for (final tag in c.ruleSetTags)
-          for (final r in profile.ruleSets)
-            if (r.enabled && r.logicalTag == tag) r.tag,
-      ],
-    );
-    if (c.invert) rule['invert'] = true;
+    if (c.logic == FlowLogic.and || c.invert || groups.length <= 1) {
+      return <Map<String, dynamic>>[build(groups)];
+    }
+    return <Map<String, dynamic>>[
+      for (final MapEntry<String, Object> e in groups)
+        build(<MapEntry<String, Object>>[e]),
+    ];
+  }
+
+  void _applyAction(Map<String, dynamic> rule, FlowPolicy policy) {
 
     switch (policy.action.type) {
       case FlowActionType.route:
@@ -692,7 +733,6 @@ class _Compiler {
         rule['action'] = 'hijack-dns';
         break;
     }
-    return rule;
   }
 
   Map<String, dynamic> _ruleSet(RuleSetRef ref) {

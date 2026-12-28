@@ -87,6 +87,9 @@ RoutingProfile recommendedProfile() {
     _geosite('whatsapp'),
     _geosite('google'),
     _geosite('github'),
+    _geosite('category-dev'),
+    _geosite('category-communication'),
+    _geosite('category-entertainment'),
     _geosite('cn'),
     _geoip('cn'),
     // Optional categories (verified upstream 2026-12-28, HEAD 200):
@@ -204,7 +207,7 @@ RoutingProfile recommendedProfile() {
       flowClass: FlowClass(
         id: 'class-dev',
         name: '开发工具',
-        ruleSetTags: const ['geosite-github'],
+        ruleSetTags: const ['geosite-github', 'geosite-category-dev'],
         domainSuffixes: const [
           'gitlab.com',
           'docker.io',
@@ -226,6 +229,54 @@ RoutingProfile recommendedProfile() {
         name: 'Google',
         ruleSetTags: const ['geosite-google'],
       ),
+    ),
+    _policy(
+      id: 'policy-communication',
+      name: '通讯',
+      flowClass: FlowClass(
+        id: 'class-communication',
+        name: '即时通讯',
+        ruleSetTags: const ['geosite-category-communication'],
+      ),
+    ),
+    _policy(
+      id: 'policy-entertainment',
+      name: '娱乐',
+      flowClass: FlowClass(
+        id: 'class-entertainment',
+        name: '娱乐平台',
+        ruleSetTags: const ['geosite-category-entertainment'],
+      ),
+    ),
+    _policy(
+      id: 'policy-mail',
+      name: '邮件服务',
+      flowClass: FlowClass(
+        id: 'class-mail',
+        name: '邮件',
+        domainSuffixes: const [
+          'gmail.com',
+          'outlook.com',
+          'hotmail.com',
+          'yahoo.com',
+          'icloud.com',
+          'proton.me',
+          'protonmail.com',
+        ],
+        // IMAPS / SMTPS / submission ports, any-hit with the suffixes.
+        ports: const [993, 995, 465, 587],
+      ),
+    ),
+    _policy(
+      id: 'policy-p2p',
+      name: 'P2P 直连',
+      enabled: false,
+      flowClass: FlowClass(
+        id: 'class-p2p',
+        name: 'BitTorrent',
+        protocols: const ['bittorrent'],
+      ),
+      action: const FlowAction.direct(),
     ),
     _policy(
       id: 'policy-games',

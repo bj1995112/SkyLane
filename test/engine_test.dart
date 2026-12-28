@@ -51,7 +51,7 @@ void main() {
       expect(route['final'], 'Proxy');
       expect(route['auto_detect_interface'], isTrue);
       final ruleSets = route['rule_set'] as List;
-      expect(ruleSets, hasLength(22));
+      expect(ruleSets, hasLength(25));
       for (final raw in ruleSets) {
         final ref = raw as Map;
         expect(ref['type'], 'remote');
@@ -169,7 +169,7 @@ void main() {
       final engine = EngineController(store: store);
       addTearDown(engine.dispose);
       expect(engine.activePresetId, 'preset-recommended');
-      expect(engine.profile.ruleSets, hasLength(28));
+      expect(engine.profile.ruleSets, hasLength(31));
 
       engine.selectPreset('preset-global');
       expect(engine.activePresetId, 'preset-global');

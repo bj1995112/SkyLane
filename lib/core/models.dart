@@ -312,11 +312,21 @@ class Subscription {
 // Four-layer routing model
 // ---------------------------------------------------------------------------
 
+/// How the conditions of a [FlowClass] combine.
+///
+/// [or]: any condition group hits (the compiler emits one route rule
+/// per matcher field; values inside one list are OR as in sing-box).
+/// This is the default and matches how preset classes mix rule-sets
+/// with hand-written suffixes. [and]: every non-empty field must hit
+/// (a single sing-box route rule).
+enum FlowLogic { or, and }
+
 /// Layer 1 — match conditions describing a class of traffic.
 ///
-/// Every non-empty field contributes a sing-box route-rule matcher; fields
-/// combine with AND across field types, OR within one list (sing-box
-/// semantics). An all-empty class matches everything (catch-all).
+/// Every non-empty field contributes a sing-box route-rule matcher;
+/// field groups combine per [logic] (OR by default), values within
+/// one list always combine with OR. An all-empty class matches
+/// everything (catch-all).
 class FlowClass {
   FlowClass({
     required this.id,
@@ -334,6 +344,11 @@ class FlowClass {
     List<String>? protocols,
     List<String>? networks,
     List<String>? ruleSetTags,
+    List<String>? wifiSsids,
+    List<String>? sourceIpCidrs,
+    List<int>? sourcePorts,
+    this.ipIsPrivate,
+    this.logic = FlowLogic.or,
     this.invert = false,
   })  : domains = domains ?? <String>[],
         domainSuffixes = domainSuffixes ?? <String>[],
@@ -347,7 +362,10 @@ class FlowClass {
         packageNames = packageNames ?? <String>[],
         protocols = protocols ?? <String>[],
         networks = networks ?? <String>[],
-        ruleSetTags = ruleSetTags ?? <String>[];
+        ruleSetTags = ruleSetTags ?? <String>[],
+        wifiSsids = wifiSsids ?? <String>[],
+        sourceIpCidrs = sourceIpCidrs ?? <String>[],
+        sourcePorts = sourcePorts ?? <int>[];
 
   final String id;
   final String name;
@@ -392,8 +410,93 @@ class FlowClass {
   /// Tags of [RuleSetRef]s declared on the profile (`rule_set`).
   final List<String> ruleSetTags;
 
-  /// Invert the whole match (`invert`).
+  /// Wi-Fi SSIDs (`wifi_ssid`); Android needs location permission to
+  /// read the current SSID, otherwise this never matches.
+  final List<String> wifiSsids;
+
+  /// Source CIDRs (`source_ip_cidr`), e.g. a LAN segment.
+  final List<String> sourceIpCidrs;
+
+  /// Source ports (`source_port`).
+  final List<int> sourcePorts;
+
+  /// Match private destination IPs (`ip_is_private`); null = unset.
+  final bool? ipIsPrivate;
+
+  /// How condition groups combine; see [FlowLogic].
+  final FlowLogic logic;
+
+  /// Invert the whole match (`invert`). Only meaningful with
+  /// [FlowLogic.and]; the compiler keeps a single rule then.
   final bool invert;
+
+  /// Number of non-empty condition groups.
+  int get conditionCount => <bool>[
+        domains.isNotEmpty,
+        domainSuffixes.isNotEmpty,
+        domainKeywords.isNotEmpty,
+        domainRegexes.isNotEmpty,
+        ipCidrs.isNotEmpty,
+        ports.isNotEmpty,
+        portRanges.isNotEmpty,
+        processNames.isNotEmpty,
+        processPaths.isNotEmpty,
+        packageNames.isNotEmpty,
+        protocols.isNotEmpty,
+        networks.isNotEmpty,
+        ruleSetTags.isNotEmpty,
+        wifiSsids.isNotEmpty,
+        sourceIpCidrs.isNotEmpty,
+        sourcePorts.isNotEmpty,
+        ipIsPrivate != null,
+      ].where((bool b) => b).length;
+
+  FlowClass copyWith({
+    String? name,
+    List<String>? domains,
+    List<String>? domainSuffixes,
+    List<String>? domainKeywords,
+    List<String>? domainRegexes,
+    List<String>? ipCidrs,
+    List<int>? ports,
+    List<String>? portRanges,
+    List<String>? processNames,
+    List<String>? processPaths,
+    List<String>? packageNames,
+    List<String>? protocols,
+    List<String>? networks,
+    List<String>? ruleSetTags,
+    List<String>? wifiSsids,
+    List<String>? sourceIpCidrs,
+    List<int>? sourcePorts,
+    bool? ipIsPrivate,
+    bool clearIpIsPrivate = false,
+    FlowLogic? logic,
+    bool? invert,
+  }) =>
+      FlowClass(
+        id: id,
+        name: name ?? this.name,
+        domains: domains ?? this.domains,
+        domainSuffixes: domainSuffixes ?? this.domainSuffixes,
+        domainKeywords: domainKeywords ?? this.domainKeywords,
+        domainRegexes: domainRegexes ?? this.domainRegexes,
+        ipCidrs: ipCidrs ?? this.ipCidrs,
+        ports: ports ?? this.ports,
+        portRanges: portRanges ?? this.portRanges,
+        processNames: processNames ?? this.processNames,
+        processPaths: processPaths ?? this.processPaths,
+        packageNames: packageNames ?? this.packageNames,
+        protocols: protocols ?? this.protocols,
+        networks: networks ?? this.networks,
+        ruleSetTags: ruleSetTags ?? this.ruleSetTags,
+        wifiSsids: wifiSsids ?? this.wifiSsids,
+        sourceIpCidrs: sourceIpCidrs ?? this.sourceIpCidrs,
+        sourcePorts: sourcePorts ?? this.sourcePorts,
+        ipIsPrivate: clearIpIsPrivate ? null : (ipIsPrivate ?? this.ipIsPrivate),
+        logic: logic ?? this.logic,
+        invert: invert ?? this.invert,
+      );
 
   bool get isCatchAll =>
       domains.isEmpty &&
@@ -408,7 +511,11 @@ class FlowClass {
       packageNames.isEmpty &&
       protocols.isEmpty &&
       networks.isEmpty &&
-      ruleSetTags.isEmpty;
+      ruleSetTags.isEmpty &&
+      wifiSsids.isEmpty &&
+      sourceIpCidrs.isEmpty &&
+      sourcePorts.isEmpty &&
+      ipIsPrivate == null;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
@@ -426,6 +533,11 @@ class FlowClass {
         'protocols': protocols,
         'networks': networks,
         'ruleSetTags': ruleSetTags,
+        'wifiSsids': wifiSsids,
+        'sourceIpCidrs': sourceIpCidrs,
+        'sourcePorts': sourcePorts,
+        'ipIsPrivate': ipIsPrivate,
+        'logic': logic.name,
         'invert': invert,
       };
 
@@ -445,6 +557,14 @@ class FlowClass {
         protocols: _strList(json['protocols']),
         networks: _strList(json['networks']),
         ruleSetTags: _strList(json['ruleSetTags']),
+        wifiSsids: _strList(json['wifiSsids']),
+        sourceIpCidrs: _strList(json['sourceIpCidrs']),
+        sourcePorts: _intList(json['sourcePorts']),
+        ipIsPrivate:
+            json['ipIsPrivate'] is bool ? json['ipIsPrivate'] as bool : null,
+        // Profiles saved before logic existed mixed rule-sets with
+        // suffixes intending OR; default to or for compatibility.
+        logic: json['logic'] == 'and' ? FlowLogic.and : FlowLogic.or,
         invert: _bool(json['invert']),
       );
 }
@@ -623,11 +743,15 @@ class FlowPolicy {
     this.selectorType = SelectorType.auto,
     this.selectedNodeId,
     this.enabled = true,
+    this.priority = 0,
   });
 
   final String id;
   final String name;
   final FlowClass flowClass;
+
+  /// Higher matches first; equal priorities keep list order.
+  final int priority;
   final FlowAction action;
 
   /// Target [ExitPool.id]; required when [action] is
@@ -650,6 +774,7 @@ class FlowPolicy {
     String? selectedNodeId,
     bool clearSelectedNodeId = false,
     bool? enabled,
+    int? priority,
   }) {
     return FlowPolicy(
       id: id,
@@ -661,6 +786,7 @@ class FlowPolicy {
       selectedNodeId:
           clearSelectedNodeId ? null : (selectedNodeId ?? this.selectedNodeId),
       enabled: enabled ?? this.enabled,
+      priority: priority ?? this.priority,
     );
   }
 
@@ -668,6 +794,7 @@ class FlowPolicy {
         'id': id,
         'name': name,
         'flowClass': flowClass.toJson(),
+        'priority': priority,
         'action': action.toJson(),
         if (poolId != null) 'poolId': poolId,
         'selectorType': selectorType.name,
@@ -684,6 +811,9 @@ class FlowPolicy {
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
         enabled: _bool(json['enabled'], true),
+        priority: json['priority'] is num
+            ? (json['priority'] as num).toInt()
+            : 0,
       );
 }
 

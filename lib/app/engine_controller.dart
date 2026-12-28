@@ -296,8 +296,31 @@ class EngineController extends ChangeNotifier {
   /// Switch the whole four-layer wiring to a preset. Pool selector
   /// choices (auto/manual + picked node) carry over by pool id so
   /// flipping presets does not lose the user's exit selection.
+  RoutingProfile? _snapshot;
+  DateTime? _snapshotAt;
+  bool get hasSnapshot => _snapshot != null;
+  String? get snapshotName => _snapshot?.name;
+  DateTime? get snapshotAt => _snapshotAt;
+
+  /// Restores the profile kept before the last preset switch
+  /// (the current one becomes the new snapshot, so it toggles).
+  void rollbackSnapshot() {
+    final RoutingProfile? snap = _snapshot;
+    if (snap == null) return;
+    _snapshot = _profile;
+    _snapshotAt = DateTime.now();
+    _profile = snap;
+    _log('info', '已回滚到快照方案：${_profile.name}');
+    notifyListeners();
+    _persist();
+    _reloadIfRunning();
+  }
+
   void selectPreset(String presetId) {
     if (presetId == _profile.id) return;
+    // Keep a snapshot so applying a preset is reversible.
+    _snapshot = _profile;
+    _snapshotAt = DateTime.now();
     RoutingProfile? next;
     for (final preset in presetProfiles()) {
       if (preset.id == presetId) next = preset;
@@ -419,6 +442,9 @@ class EngineController extends ChangeNotifier {
     String? name,
     String? poolId,
     SelectorType? selectorType,
+    FlowAction? action,
+    int? priority,
+    List<String>? ruleSetTags,
   }) {
     _profile = _profile.copyWith(
       policies: _profile.policies
@@ -427,6 +453,11 @@ class EngineController extends ChangeNotifier {
                   name: name,
                   poolId: poolId,
                   selectorType: selectorType,
+                  action: action,
+                  priority: priority,
+                  flowClass: ruleSetTags == null
+                      ? null
+                      : p.flowClass.copyWith(ruleSetTags: ruleSetTags),
                 )
               : p)
           .toList(),
@@ -445,18 +476,22 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
   }
 
-  /// Creates a route policy from a new flow class (domain suffixes),
-  /// bound to the default pool; inserted before the catch-all.
+  /// Creates a route policy from a new flow class, bound to the
+  /// default pool; inserted before the catch-all.
   void addClassPolicy(String name, List<String> domainSuffixes) {
+    addFlowClassPolicy(FlowClass(
+      id: 'class-${DateTime.now().millisecondsSinceEpoch}',
+      name: name,
+      domainSuffixes: domainSuffixes,
+    ));
+  }
+
+  void addFlowClassPolicy(FlowClass flowClass) {
     final String id = 'pol-${DateTime.now().millisecondsSinceEpoch}';
     final policy = FlowPolicy(
       id: id,
-      name: name,
-      flowClass: FlowClass(
-        id: 'class-$id',
-        name: name,
-        domainSuffixes: domainSuffixes,
-      ),
+      name: flowClass.name,
+      flowClass: flowClass,
       poolId: _profile.pools.isEmpty ? null : _profile.pools.first.id,
     );
     final policies = List<FlowPolicy>.of(_profile.policies);
@@ -481,30 +516,15 @@ class EngineController extends ChangeNotifier {
     String policyId, {
     String? name,
     List<String>? domainSuffixes,
+    FlowClass? flowClass,
   }) {
     _profile = _profile.copyWith(
       policies: _profile.policies.map((p) {
         if (p.id != policyId) return p;
         final FlowClass old = p.flowClass;
         return p.copyWith(
-          flowClass: FlowClass(
-            id: old.id,
-            name: name ?? old.name,
-            domains: old.domains,
-            domainSuffixes: domainSuffixes ?? old.domainSuffixes,
-            domainKeywords: old.domainKeywords,
-            domainRegexes: old.domainRegexes,
-            ipCidrs: old.ipCidrs,
-            ports: old.ports,
-            portRanges: old.portRanges,
-            processNames: old.processNames,
-            processPaths: old.processPaths,
-            packageNames: old.packageNames,
-            protocols: old.protocols,
-            networks: old.networks,
-            ruleSetTags: old.ruleSetTags,
-            invert: old.invert,
-          ),
+          flowClass: flowClass ??
+              old.copyWith(name: name, domainSuffixes: domainSuffixes),
         );
       }).toList(),
     );
