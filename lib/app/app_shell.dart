@@ -402,8 +402,8 @@ class _AppShellState extends State<AppShell> {
   Widget _navTab(int index) {
     final _Module module = _modules[index];
     final bool selected = index == _selectedIndex;
-    final Color color =
-        selected ? context.palette.textPrimary : context.palette.textMuted;
+    final Color primary = context.palette.primarySolid;
+    final Color color = selected ? primary : context.palette.textMuted;
     return Expanded(
       child: InkWell(
         onTap: () => setState(() => _selectedIndex = index),
@@ -411,14 +411,26 @@ class _AppShellState extends State<AppShell> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            Icon(module.icon, size: 22, color: color),
-            const SizedBox(height: 3),
+            Container(
+              width: 56,
+              height: 34,
+              decoration: BoxDecoration(
+                color: selected
+                    ? primary.withValues(alpha: 0.16)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+              ),
+              child: Icon(module.icon, size: 22, color: color),
+            ),
+            const SizedBox(height: 2),
             Text(
               module.label,
               style: TextStyle(
                 fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: color,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                color: selected
+                    ? context.palette.textPrimary
+                    : context.palette.textMuted,
               ),
             ),
           ],

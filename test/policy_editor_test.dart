@@ -40,11 +40,13 @@ Future<EngineController> _pumpStrategy(
   );
   await tester.pump(const Duration(milliseconds: 400));
   final Finder chip = find.text('流策略').first;
-  await tester.ensureVisible(chip);
+  await tester.scrollUntilVisible(chip, 200);
+  await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(chip);
   await tester.pump(const Duration(milliseconds: 400));
   final Finder row = find.text('AI 服务').first;
-  await tester.ensureVisible(row);
+  await tester.scrollUntilVisible(row, 200);
+  await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(row);
   await tester.pump(const Duration(milliseconds: 600));
   expect(find.text('编辑流策略'), findsOneWidget);
@@ -135,7 +137,8 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.ensureVisible(find.text('出口池').first);
+    await tester.scrollUntilVisible(find.text('出口池').first, 200);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('出口池').first);
     await tester.pump(const Duration(milliseconds: 400));
     // Pool card shows reference count and honest health state.

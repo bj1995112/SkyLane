@@ -26,15 +26,6 @@ class PageHeader extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(
-                'MODULE $number',
-                style: AppText.of(context).mono(
-                  size: 11,
-                  color: AppColors.accent,
-                  weight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.xs),
               Text(title, style: AppText.of(context).pageTitle()),
               const SizedBox(height: AppSpacing.xs),
               Text(subtitle, style: AppText.of(context).bodySmall()),
@@ -305,7 +296,7 @@ class TagChip extends StatelessWidget {
 /// Shared input decoration so text fields match the card surfaces.
 InputDecoration skyInputDecoration(
   BuildContext context, {
-  required String label,
+  String? label,
   String? hint,
   IconData? icon,
 }) {

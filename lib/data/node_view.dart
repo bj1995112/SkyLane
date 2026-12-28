@@ -67,7 +67,7 @@ ExitNode exitNodeOf(ProxyNode node, {required String sourceName}) {
     name: node.name,
     regionCode: code,
     regionName: regionNameOf(node.region),
-    city: regionNameOf(node.region),
+    city: '',
     protocol: protocolLabelOf(node.protocol),
     latencyMs: 0,
     jitterMs: 0,

@@ -79,12 +79,7 @@ class _NetworkPageState extends State<NetworkPage> {
         110,
       ),
       children: <Widget>[
-        const PageHeader(
-          number: 'NET',
-          title: '网络',
-          subtitle: '按用途划分出口分组，并管理局域网共享',
-        ),
-        const SizedBox(height: AppSpacing.xl),
+        const SizedBox(height: AppSpacing.sm),
         ResponsiveGrid(
           minTileWidth: 360,
           maxColumns: 2,

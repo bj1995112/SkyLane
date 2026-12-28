@@ -443,6 +443,17 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
   }
 
+  /// Imports a template profile, keeping a snapshot for rollback.
+  void importProfile(RoutingProfile profile) {
+    _snapshot = _profile;
+    _snapshotAt = DateTime.now();
+    _profile = profile;
+    _log('info', '已导入策略模板：${_profile.name}');
+    _persist();
+    notifyListeners();
+    _reloadIfRunning();
+  }
+
   /// Applies an edited profile wholesale (strategy page editors).
   void applyProfile(RoutingProfile profile) {
     _profile = profile;

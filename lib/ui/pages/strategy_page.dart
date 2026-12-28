@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
@@ -229,6 +232,7 @@ class _StrategyPageState extends State<StrategyPage> {
 
   @override
   Widget build(BuildContext context) {
+    final bool overview = _subPage == '总览';
     return ListView(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.page,
@@ -237,17 +241,100 @@ class _StrategyPageState extends State<StrategyPage> {
         110,
       ),
       children: <Widget>[
-        Text(
-          '策略',
-          style: AppText.of(context)
-              .pageTitle()
-              .copyWith(fontSize: 32, height: 1.15),
-        ),
-        const SizedBox(height: 18),
-        _subPageBar(),
-        const SizedBox(height: AppSpacing.cardGap),
+        if (overview) ...<Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Expanded(
+                child: Text(
+                  '策略',
+                  style: AppText.of(context)
+                      .pageTitle()
+                      .copyWith(fontSize: 32, height: 1.15),
+                ),
+              ),
+              _healthCapsule(),
+            ],
+          ),
+          const SizedBox(height: 18),
+        ] else ...<Widget>[
+          Row(
+            children: <Widget>[
+              IconButton(
+                onPressed: () => _goTo('总览'),
+                icon: const Icon(Icons.arrow_back),
+                tooltip: '返回策略总览',
+                visualDensity: VisualDensity.compact,
+              ),
+              Text(
+                _subPage,
+                style: AppText.of(context)
+                    .pageTitle()
+                    .copyWith(fontSize: 26, height: 1.15),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          _subPageBar(),
+          const SizedBox(height: AppSpacing.cardGap),
+        ],
         ..._subPageContent(),
       ],
+    );
+  }
+
+  /// Health = enabled policies (60%) + enabled rule-sets (25%) +
+  /// having usable exit nodes (15%), all from the live model.
+  double get _healthFraction {
+    final int totalPolicies = _profile.policies.length;
+    final double policyPart = totalPolicies == 0
+        ? 0
+        : _profile.policies.where((p) => p.enabled).length / totalPolicies;
+    final int totalSets = _ruleSets.length;
+    final double setPart = totalSets == 0
+        ? 1
+        : _ruleSets.where((_RuleSet r) => r.enabled).length / totalSets;
+    final double nodePart = _engine.nodes.isEmpty ? 0 : 1;
+    return policyPart * 0.6 + setPart * 0.25 + nodePart * 0.15;
+  }
+
+  Widget _healthCapsule() {
+    final int percent = (_healthFraction * 100).round();
+    final Color dot = percent >= 80
+        ? context.palette.success
+        : (percent >= 50
+            ? context.palette.warning
+            : context.palette.danger);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: context.palette.surface,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 9,
+            height: 9,
+            decoration: BoxDecoration(
+              color: dot,
+              shape: BoxShape.circle,
+              boxShadow: <BoxShadow>[
+                BoxShadow(color: dot.withValues(alpha: 0.45), blurRadius: 7),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            '健康 $percent%',
+            style: AppText.of(context).bodySmall(
+              context.palette.textSecondary,
+            ).copyWith(fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
     );
   }
 
@@ -301,9 +388,9 @@ class _StrategyPageState extends State<StrategyPage> {
         return <Widget>[_simulatorCard()];
       default:
         return <Widget>[
-          _overviewCard(),
+          _trafficCard(),
           const SizedBox(height: AppSpacing.cardGap),
-          _healthCard(),
+          _overviewTiles(),
           const SizedBox(height: AppSpacing.cardGap),
           _presetsCard(),
           const SizedBox(height: AppSpacing.cardGap),
@@ -389,86 +476,192 @@ class _StrategyPageState extends State<StrategyPage> {
   void _goTo(String page) => setState(() => _subPage = page);
 
   // ------------------------------------------------------------------
-  // Overview: four layers + rule-set / exit counts as .ptile tiles
-  // (2-column grid, gap 8, radius 18, padding 12).
+  // Overview (screenshot-aligned): traffic-direction card, 2x2 main
+  // tiles, secondary entry tiles. All counts/shares are derived from
+  // the live profile; copy is SkyLane's own.
   // ------------------------------------------------------------------
-  Widget _overviewCard() {
-    final List<_Tile> tiles = <_Tile>[
-      _Tile('流分类', '${_classes.length}', '用途分组', Icons.category_outlined,
-          AppColors.accent, '流分类',
-          enabled: _classes.where((_LayerItem i) => i.enabled).length),
-      _Tile('流行为', '${_behaviours.length}', '五种处置', Icons.call_split_outlined,
-          AppColors.accentMint, '流行为',
-          enabled: _behaviours.where((_LayerItem i) => i.enabled).length),
-      _Tile('流策略', '${_policies.length}', '绑池 + 选择器', Icons.tune_outlined,
-          AppColors.accentBlue, '流策略',
-          enabled: _policies.where((_LayerItem i) => i.enabled).length),
-      _Tile('出口池', '${_pools.length}', '按地区组织', Icons.hub_outlined,
-          AppColors.accentViolet, '出口池',
-          enabled: _pools.where((_Pool p) => p.enabled).length),
-      _Tile('规则集', '${_ruleSets.length}', '域名/IP集',
-          Icons.library_books_outlined, AppColors.accent, '规则集',
-          enabled: _ruleSets.where((_RuleSet r) => r.enabled).length),
-      _Tile('可用出口', '$_availableExits', '订阅节点', Icons.public_outlined,
-          AppColors.accentMint, '出口池'),
-    ];
-    return SectionCard(
-      title: '策略总览',
-      subtitle: '一条连接依次经过四层，最终落到具体出口；点瓷砖进入对应子页',
-      accentColor: AppColors.accentViolet,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              final int columns = constraints.maxWidth >= 760 ? 3 : 2;
-              const double gap = 8;
-              final double tileWidth =
-                  (constraints.maxWidth - gap * (columns - 1)) / columns;
-              return Wrap(
-                spacing: gap,
-                runSpacing: gap,
-                children: tiles
-                    .map(
-                      (_Tile tile) =>
-                          SizedBox(width: tileWidth, child: _tile(tile)),
-                    )
-                    .toList(),
-              );
-            },
+  Widget _plainCard({required Widget child}) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: context.palette.surface,
+        borderRadius: BorderRadius.circular(26),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: child,
+    );
+  }
+
+  Widget _cardHeader(String title, {Widget? trailing}) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        Expanded(
+          child: Text(
+            title,
+            style: AppText.of(context)
+                .sectionTitle()
+                .copyWith(fontSize: 19, fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: AppSpacing.md),
+        ),
+        if (trailing != null) trailing,
+      ],
+    );
+  }
+
+  Widget _trafficCard() {
+    final List<FlowPolicy> enabled =
+        _profile.policies.where((p) => p.enabled).toList();
+    int countOf(Set<FlowActionType> types) =>
+        enabled.where((p) => types.contains(p.action.type)).length;
+    final int proxy = countOf(<FlowActionType>{FlowActionType.route});
+    final int direct = countOf(<FlowActionType>{FlowActionType.direct});
+    final int block = countOf(
+        <FlowActionType>{FlowActionType.block, FlowActionType.reject});
+    final int total = proxy + direct + block;
+    double share(int n) => total == 0 ? 0 : n / total;
+    final int coverage = _profile.policies.isEmpty
+        ? 0
+        : (enabled.length / _profile.policies.length * 100).round();
+    final Color proxyColor = context.palette.primarySolid;
+    final Color directColor = const Color(0xFF3E9B4F);
+    final Color blockColor = const Color(0xFFD64545);
+    Widget legend(Color color, String label, int n) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
           Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
+            width: 11,
+            height: 11,
             decoration: BoxDecoration(
-              color: context.palette.surfaceMuted,
-              borderRadius: BorderRadius.circular(AppRadius.tile),
-              border: Border.all(color: context.palette.border),
+              color: color,
+              borderRadius: BorderRadius.circular(3.5),
             ),
-            child: Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: <Widget>[
-                Text('当前方案：', style: AppText.of(context).caption()),
-                TagChip(label: _profile.name),
-                _arrow(),
-                TagChip(
-                    label:
-                        '启用策略 ${_profile.policies.where((p) => p.enabled).length} 条'),
-                _arrow(),
-                TagChip(label: '出口池 ${_profile.pools.length} 个'),
-                _arrow(),
-                TagChip(
-                  label: '可用节点 ${_engine.nodes.length} 个',
-                  color: AppColors.accentMint,
-                ),
-              ],
+          ),
+          const SizedBox(width: 7),
+          Text(
+            '$label ${(share(n) * 100).round()}%',
+            style: AppText.of(context).bodySmall(
+              context.palette.textSecondary,
             ),
           ),
         ],
+      );
+    }
+
+    return _plainCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          _cardHeader(
+            '流量去向',
+            trailing: Text(
+              '覆盖率  $coverage%',
+              style: AppText.of(context).bodySmall(
+                context.palette.textSecondary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: SizedBox(
+              height: 13,
+              child: Row(
+                children: <Widget>[
+                  if (proxy > 0)
+                    Expanded(
+                      flex: proxy,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: <Color>[
+                              context.palette.primaryGradientMid,
+                              context.palette.primaryGradientEnd,
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (direct > 0)
+                    Expanded(
+                      flex: direct,
+                      child: Container(color: directColor),
+                    ),
+                  if (block > 0)
+                    Expanded(
+                      flex: block,
+                      child: Container(color: blockColor),
+                    ),
+                  if (total == 0)
+                    Expanded(
+                      child: Container(color: context.palette.surfaceMuted),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 22,
+            runSpacing: 6,
+            children: <Widget>[
+              legend(proxyColor, '代理', proxy),
+              legend(directColor, '直连', direct),
+              legend(blockColor, '拦截', block),
+            ],
+          ),
+        ],
       ),
+    );
+  }
+
+  Widget _overviewTiles() {
+    final List<_Tile> main = <_Tile>[
+      _Tile('规则集', '${_ruleSets.length}', '预定义的流量规则',
+          Icons.format_list_bulleted, AppColors.accent, '规则集'),
+      _Tile('流分类', '${_classes.length}', '按特征将流量分类',
+          Icons.hub_outlined, AppColors.accent, '流分类'),
+      _Tile('流行为', '${_behaviours.length}', '对流量的操作：代理 / 直连 / 拦截',
+          Icons.refresh, AppColors.accent, '流行为'),
+      _Tile('流策略', '${_policies.length}', '流量转发策略',
+          Icons.alt_route, AppColors.accent, '流策略'),
+    ];
+    final List<_Tile> more = <_Tile>[
+      _Tile('出口池', '${_pools.length}', '候选出口集合 · 可用节点 $_availableExits',
+          Icons.group_work_outlined, AppColors.accent, '出口池'),
+      _Tile('路由链', '${_chain.length}', '策略匹配顺序',
+          Icons.account_tree_outlined, AppColors.accent, '路由链'),
+      _Tile('命中分析', '${_policies.where((_LayerItem i) => i.enabled).length}',
+          '逐策略命中统计', Icons.bar_chart_outlined, AppColors.accent, '命中分析'),
+      _Tile('自定义规则', '${_profile.customRules.length}', '最高优先级手动规则',
+          Icons.tune_outlined, AppColors.accent, '自定义规则'),
+    ];
+    Widget grid(List<_Tile> tiles) {
+      return LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final int columns = constraints.maxWidth >= 760 ? 4 : 2;
+          const double gap = 12;
+          final double tileWidth =
+              (constraints.maxWidth - gap * (columns - 1)) / columns;
+          return Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: tiles
+                .map((tile) => SizedBox(width: tileWidth, child: _tile(tile)))
+                .toList(),
+          );
+        },
+      );
+    }
+
+    return Column(
+      children: <Widget>[
+        grid(main),
+        const SizedBox(height: 12),
+        grid(more),
+      ],
     );
   }
 
@@ -479,50 +672,69 @@ class _StrategyPageState extends State<StrategyPage> {
       );
 
   Widget _tile(_Tile tile) {
+    final Color primary = context.palette.primarySolid;
     return Material(
-      color: context.palette.surfaceMuted,
-      borderRadius: BorderRadius.circular(AppRadius.tile),
+      color: context.palette.surface,
+      borderRadius: BorderRadius.circular(24),
       child: InkWell(
         onTap: () => _goTo(tile.target),
-        borderRadius: BorderRadius.circular(AppRadius.tile),
+        borderRadius: BorderRadius.circular(24),
         child: Container(
-          padding: const EdgeInsets.all(12),
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.tile),
-            border: Border.all(color: tile.color.withValues(alpha: 0.4)),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: context.palette.border),
           ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Icon(tile.icon, size: 18, color: tile.color),
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: primary.withValues(alpha: 0.13),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Icon(tile.icon, size: 23, color: primary),
+                  ),
                   const Spacer(),
                   Text(
                     tile.count,
-                    style: AppText.of(context).mono(
-                      size: 20,
-                      color: context.palette.textPrimary,
-                      weight: FontWeight.w700,
+                    style: TextStyle(
+                      fontSize: 27,
+                      height: 1.1,
+                      fontWeight: FontWeight.w700,
+                      color: primary,
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: AppSpacing.sm),
-              Text(tile.label, style: AppText.of(context).sectionTitle()),
-              const SizedBox(height: 2),
+              const SizedBox(height: 16),
+              Text(
+                tile.label,
+                style: AppText.of(context)
+                    .sectionTitle()
+                    .copyWith(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 4),
               Row(
                 children: <Widget>[
-                  StatusDot(color: tile.color, size: 6),
-                  const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      tile.enabled == null
-                          ? tile.detail
-                          : '${tile.detail} · 启用 ${tile.enabled}',
-                      style: AppText.of(context).caption(),
+                      tile.detail,
+                      style: AppText.of(context).bodySmall(
+                        context.palette.textSecondary,
+                      ),
                       overflow: TextOverflow.ellipsis,
                     ),
+                  ),
+                  Icon(
+                    Icons.chevron_right,
+                    size: 17,
+                    color: context.palette.textMuted,
                   ),
                 ],
               ),
@@ -534,89 +746,90 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   // ------------------------------------------------------------------
-  // Health: rule coverage + proxy / direct / block traffic share,
-  // derived from today's hit analysis.
-  // ------------------------------------------------------------------
-  Widget _healthCard() {
-    final int totalPolicies = _profile.policies.length;
-    final int enabledPolicies =
-        _profile.policies.where((p) => p.enabled).length;
-    final int cachedSets = _profile.ruleSets
-        .where((r) => r.path != null && r.path!.isNotEmpty)
-        .length;
-    final double policyFraction =
-        totalPolicies == 0 ? 0 : enabledPolicies / totalPolicies;
-    final double cacheFraction =
-        _profile.ruleSets.isEmpty ? 0 : cachedSets / _profile.ruleSets.length;
-    return SectionCard(
-      title: '策略健康',
-      subtitle: '启用策略与规则集本地缓存情况（真实模型数据）',
-      accentColor: AppColors.accentMint,
-      trailing: TagChip(
-        label: _engine.connected ? '内核运行中' : '内核未运行',
-        color: _engine.connected ? AppColors.success : AppColors.neutral,
-        mono: true,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              Text(
-                '${(policyFraction * 100).round()}%',
-                style: AppText.of(context).numeric(size: 30),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(
-                  '$enabledPolicies / $totalPolicies 条策略启用中',
-                  style: AppText.of(context).caption(),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          SkyProgressBar(fraction: policyFraction, color: AppColors.accentMint),
-          const SizedBox(height: AppSpacing.md),
-          Text(
-            '规则集本地缓存 $cachedSets / ${_profile.ruleSets.length}'
-            '${cachedSets < _profile.ruleSets.length ? '（其余走远程引用，更新后可离线启动）' : ''}',
-            style: AppText.of(context).caption(),
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          SkyProgressBar(fraction: cacheFraction, color: AppColors.accentBlue),
-          const SizedBox(height: AppSpacing.md),
-          Text(
-            _engine.nodes.isEmpty
-                ? '尚未导入节点：代理类策略暂无可用出口。'
-                : '可用节点 ${_engine.nodes.length} 个，'
-                    '默认出口池成员 ${_profile.pools.isEmpty ? 0 : _engine.poolMembers(_profile.pools.first).length} 个。',
-            style: AppText.of(context).bodySmall(),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------------
   // Preset schemes: one tap applies the whole four-layer wiring;
   // a snapshot of the current wiring is kept first.
   // ------------------------------------------------------------------
   Widget _presetsCard() {
-    return SectionCard(
-      title: '预置方案',
-      subtitle: '一键切换整套四层配置；切换前自动保存快照，可回滚',
-      accentColor: AppColors.accent,
+    return _plainCard(
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Text(
+                '策略模板',
+                style: AppText.of(context)
+                    .sectionTitle()
+                    .copyWith(fontSize: 19, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  '方案导入与切换',
+                  style: AppText.of(context).bodySmall(
+                    context.palette.textSecondary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Material(
+                color: context.palette.surface,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                child: InkWell(
+                  onTap: _importTemplate,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      border: Border.all(color: context.palette.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: context.palette.success,
+                            shape: BoxShape.circle,
+                            boxShadow: <BoxShadow>[
+                              BoxShadow(
+                                color: context.palette.success
+                                    .withValues(alpha: 0.45),
+                                blurRadius: 7,
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '导入',
+                          style: AppText.of(context).bodySmall(
+                            context.palette.textSecondary,
+                          ).copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        Icon(
+                          Icons.chevron_right,
+                          size: 16,
+                          color: context.palette.textMuted,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
           for (int i = 0; i < _engine.presets.length; i++) ...<Widget>[
             _presetRow(_engine.presets[i]),
-            if (i != _engine.presets.length - 1) const SizedBox(height: 8),
+            if (i != _engine.presets.length - 1) const SizedBox(height: 10),
           ],
           if (_engine.hasSnapshot) ...<Widget>[
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             OutlinedButton.icon(
               onPressed: () {
                 _engine.rollbackSnapshot();
@@ -633,112 +846,309 @@ class _StrategyPageState extends State<StrategyPage> {
 
   Widget _presetRow(RoutingProfile preset) {
     final bool selected = preset.id == _engine.activePresetId;
-    return Material(
-      color: selected
-          ? AppColors.accent.withValues(alpha: 0.09)
-          : context.palette.surfaceMuted,
-      borderRadius: BorderRadius.circular(AppRadius.tile),
-      child: InkWell(
-        onTap: () {
-          if (selected) {
-            showSkySnackBar(context, '方案「${preset.name}」已在使用中');
-            return;
-          }
-          _engine.selectPreset(preset.id);
-          showSkySnackBar(
-            context,
-            '已应用方案「${preset.name}」'
-            '${_engine.connected ? '，内核已热重载' : ''}',
-          );
-        },
-        borderRadius: BorderRadius.circular(AppRadius.tile),
-        child: Container(
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.tile),
-            border: Border.all(
-              color: selected
-                  ? AppColors.accent.withValues(alpha: 0.55)
-                  : context.palette.border,
-            ),
-          ),
-          child: Row(
+    final Color primary = context.palette.primarySolid;
+    final int setCount = preset.ruleSets
+        .map((RuleSetRef r) => r.logicalTag)
+        .toSet()
+        .length;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+      decoration: BoxDecoration(
+        color: selected
+            ? primary.withValues(alpha: 0.09)
+            : context.palette.surfaceElevated,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: selected
+              ? primary.withValues(alpha: 0.55)
+              : context.palette.border,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Icon(
-                selected ? Icons.check_circle : Icons.radio_button_unchecked,
-                size: 21,
-                color: selected ? AppColors.accent : context.palette.textMuted,
-              ),
-              const SizedBox(width: AppSpacing.md),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Row(
+                child: Text(
+                  preset.name,
+                  style: AppText.of(context)
+                      .body()
+                      .copyWith(fontSize: 16, fontWeight: FontWeight.w700),
+                ),
+              ),
+              if (selected)
+                Container(
+                  width: 30,
+                  height: 30,
+                  decoration:
+                      BoxDecoration(color: primary, shape: BoxShape.circle),
+                  child: const Icon(Icons.check, size: 18, color: Colors.white),
+                ),
+            ],
+          ),
+          const SizedBox(height: 5),
+          Text(
+            '${preset.description.isEmpty ? '流分类分流' : preset.description}'
+            ' · $setCount 规则集 / ${preset.policies.length} 策略',
+            style: AppText.of(context).bodySmall(
+              context.palette.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: <Widget>[
+              Material(
+                color: selected
+                    ? primary.withValues(alpha: 0.16)
+                    : primary.withValues(alpha: 0.10),
+                borderRadius: BorderRadius.circular(13),
+                child: InkWell(
+                  onTap: () {
+                    if (selected) {
+                      showSkySnackBar(context, '模板「${preset.name}」已在使用中');
+                      return;
+                    }
+                    _engine.selectPreset(preset.id);
+                    showSkySnackBar(
+                      context,
+                      '已应用模板「${preset.name}」'
+                      '${_engine.connected ? '，内核已热重载' : ''}',
+                    );
+                  },
+                  borderRadius: BorderRadius.circular(13),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 22, vertical: 10),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(13),
+                      border:
+                          Border.all(color: primary.withValues(alpha: 0.45)),
+                    ),
+                    child: Text(
+                      '应用',
+                      style: TextStyle(
+                        color: primary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Material(
+                color: context.palette.surface,
+                borderRadius: BorderRadius.circular(13),
+                child: InkWell(
+                  onTap: () => _previewTemplate(preset),
+                  borderRadius: BorderRadius.circular(13),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 22, vertical: 10),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(13),
+                      border: Border.all(color: context.palette.border),
+                    ),
+                    child: Text(
+                      '预览',
+                      style: AppText.of(context)
+                          .bodySmall()
+                          .copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _previewTemplate(RoutingProfile preset) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.palette.sheetBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+      ),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.72,
+            ),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 44,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: context.palette.borderStrong,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  preset.name,
+                  style: AppText.of(context)
+                      .sectionTitle()
+                      .copyWith(fontSize: 20, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '${preset.description} · 规则集 '
+                  '${preset.ruleSets.map((r) => r.logicalTag).toSet().length} 个'
+                  ' · 策略 ${preset.policies.length} 条'
+                  ' · 出口池 ${preset.pools.length} 个',
+                  style: AppText.of(context).bodySmall(
+                    context.palette.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                for (final FlowPolicy policy in preset.policies)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: Row(
                       children: <Widget>[
-                        Flexible(
+                        StatusDot(
+                          color: policy.enabled
+                              ? context.palette.success
+                              : context.palette.textMuted,
+                          size: 7,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
                           child: Text(
-                            preset.name,
+                            policy.name,
                             style: AppText.of(context)
-                                .body()
+                                .bodySmall()
                                 .copyWith(fontWeight: FontWeight.w600),
-                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
-                        if (preset.id == 'preset-recommended') ...<Widget>[
-                          const SizedBox(width: AppSpacing.sm),
-                          const TagChip(
-                            label: '推荐',
-                            color: AppColors.accentMint,
-                          ),
-                        ],
-                        if (selected) ...<Widget>[
-                          const SizedBox(width: AppSpacing.sm),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              const StatusDot(
-                                color: AppColors.success,
-                                size: 6,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                '使用中',
-                                style: AppText.of(context)
-                                    .caption(AppColors.success)
-                                    .copyWith(fontWeight: FontWeight.w600),
-                              ),
-                            ],
-                          ),
-                        ],
+                        Text(
+                          _actionLabel(policy.action.type),
+                          style: AppText.of(context).caption(),
+                        ),
                       ],
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      preset.description,
-                      style: AppText.of(context).bodySmall(),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _importTemplate() async {
+    final TextEditingController controller = TextEditingController();
+    final String? text = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.palette.sheetBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+      ),
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              14,
+              20,
+              24 + MediaQuery.of(sheetContext).viewInsets.bottom,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 44,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: context.palette.borderStrong,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
                     ),
-                    const SizedBox(height: AppSpacing.xs),
-                    Text(
-                      '策略 ${preset.policies.length} 条 · 出口池 '
-                      '${preset.pools.length} 个 · 规则集 '
-                      '${preset.ruleSets.length} 个',
-                      style: AppText.of(context).mono(
-                        size: 11,
-                        color: context.palette.textMuted,
-                      ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  '导入策略模板',
+                  style: AppText.of(context)
+                      .sectionTitle()
+                      .copyWith(fontSize: 19, fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '粘贴模板 JSON（RoutingProfile 格式），导入前会自动保存当前方案快照。',
+                  style: AppText.of(context).bodySmall(
+                    context.palette.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: controller,
+                  minLines: 5,
+                  maxLines: 9,
+                  decoration: skyInputDecoration(
+                    context,
+                    label: '模板 JSON',
+                    hint: '{"id": "...", "name": "...", ...}',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: <Widget>[
+                    OutlinedButton(
+                      onPressed: () async {
+                        final ClipboardData? data =
+                            await Clipboard.getData(Clipboard.kTextPlain);
+                        if (data?.text != null) controller.text = data!.text!;
+                      },
+                      child: const Text('粘贴剪贴板'),
+                    ),
+                    const SizedBox(width: 10),
+                    _primaryButton(
+                      '导入',
+                      () => Navigator.of(sheetContext).pop(controller.text),
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(width: AppSpacing.md),
-              Text(selected ? '当前' : '', style: AppText.of(context).caption()),
-            ],
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
+    controller.dispose();
+    if (text == null || text.trim().isEmpty || !mounted) return;
+    try {
+      final Object? decoded = jsonDecode(text);
+      if (decoded is! Map) throw const FormatException('不是 JSON 对象');
+      final RoutingProfile profile =
+          RoutingProfile.fromJson(decoded.cast<String, dynamic>());
+      if (profile.policies.isEmpty) {
+        throw const FormatException('模板不含策略');
+      }
+      _engine.importProfile(profile);
+      showSkySnackBar(
+        context,
+        '已导入模板「${profile.name}」'
+        '${_engine.connected ? '，内核已热重载' : ''}',
+      );
+    } catch (e) {
+      showSkySnackBar(context, '导入失败：$e');
+    }
   }
 
   // ------------------------------------------------------------------
@@ -1451,13 +1861,20 @@ class _StrategyPageState extends State<StrategyPage> {
   // sub-page. Type a domain, see the hit chain and why.
   // ------------------------------------------------------------------
   Widget _simulatorCard() {
-    return SectionCard(
-      title: '匹配模拟',
-      subtitle: '输入域名，预览它会命中哪条分类、行为、策略与出口',
-      accentColor: AppColors.accent,
+    return _plainCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          _cardHeader(
+            '匹配模拟',
+            trailing: Text(
+              '这个域名走哪？',
+              style: AppText.of(context).bodySmall(
+                context.palette.textSecondary,
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -1469,14 +1886,12 @@ class _StrategyPageState extends State<StrategyPage> {
                   onSubmitted: (_) => _runSimulation(),
                   decoration: skyInputDecoration(
                     context,
-                    label: '域名',
-                    hint: '例如 api.openai.com',
-                    icon: Icons.travel_explore_outlined,
+                    hint: '例如 chat.openai.com',
                   ),
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
-              _primaryButton('模拟', _runSimulation),
+              _blackButton('测试', _runSimulation),
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
@@ -1512,6 +1927,28 @@ class _StrategyPageState extends State<StrategyPage> {
             _simResultView(_simResult!),
           ],
         ],
+      ),
+    );
+  }
+
+  Widget _blackButton(String label, VoidCallback onPressed) {
+    return Material(
+      color: context.palette.capsuleSelected,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 15),
+          child: Text(
+            label,
+            style: TextStyle(
+              color: context.palette.capsuleSelectedText,
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -2989,9 +3426,8 @@ class _Tile {
     this.detail,
     this.icon,
     this.color,
-    this.target, {
-    this.enabled,
-  });
+    this.target,
+  );
 
   final String label;
   final String count;
@@ -2999,7 +3435,6 @@ class _Tile {
   final IconData icon;
   final Color color;
   final String target;
-  final int? enabled;
 }
 
 /// A named row in one of the four layers.

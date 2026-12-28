@@ -1969,8 +1969,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${node.regionName} · ${node.city} · '
-                      '${node.sourceName}'
+                      '${node.regionName} · ${node.sourceName}'
                       '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
                       overflow: TextOverflow.ellipsis,
                       style: AppText.of(context).caption(),

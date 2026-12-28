@@ -107,7 +107,9 @@ class ExitNodeTile extends StatelessWidget {
                         ),
                         const SizedBox(height: 2),
                         Text(
-                          '${node.regionName} · ${node.city} · ${node.sourceName}',
+                          node.city.isEmpty
+                            ? '${node.regionName} · ${node.sourceName}'
+                            : '${node.regionName} · ${node.city} · ${node.sourceName}',
                           style: AppText.of(context).caption(),
                           overflow: TextOverflow.ellipsis,
                         ),

@@ -140,7 +140,7 @@ class DashboardPage extends StatelessWidget {
                     const SizedBox(height: AppSpacing.xs),
                     Text(
                       node.name,
-                      style: AppText.of(context).numeric(size: 28),
+                      style: AppText.of(context).numeric(size: 20),
                       overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: 2),
@@ -151,7 +151,7 @@ class DashboardPage extends StatelessWidget {
                       children: <Widget>[
                         TagChip(label: node.protocol, mono: true),
                         Text(
-                          '${node.regionName} · ${node.city}',
+                          node.city.isEmpty ? node.regionName : '${node.regionName} · ${node.city}',
                           style: AppText.of(context).bodySmall(),
                         ),
                         Text(
@@ -274,7 +274,9 @@ class DashboardPage extends StatelessWidget {
               height: 164,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: palette.surface,
+                // Opaque: palette.surface is translucent in dark mode
+                // and would let the ring gradient flood the disc.
+                color: Color.alphaBlend(palette.surface, palette.backgroundRaised),
               ),
             ),
             Column(

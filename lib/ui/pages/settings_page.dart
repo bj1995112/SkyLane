@@ -106,12 +106,7 @@ class _SettingsPageState extends State<SettingsPage> {
         110,
       ),
       children: <Widget>[
-        const PageHeader(
-          number: 'SET',
-          title: '设置',
-          subtitle: '网络入站、DNS、内核、外观与备份',
-        ),
-        const SizedBox(height: AppSpacing.xl),
+        const SizedBox(height: AppSpacing.sm),
         _networkCard(),
         const SizedBox(height: AppSpacing.md),
         _subscriptionCard(),
