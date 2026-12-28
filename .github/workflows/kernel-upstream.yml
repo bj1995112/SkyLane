@@ -1,0 +1,97 @@
+name: Kernel upstream check
+on:
+  schedule:
+    - cron: "30 19 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+  actions: write
+concurrency:
+  group: kernel-upstream
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      action: ${{ steps.classify.outputs.action }}
+      target: ${{ steps.classify.outputs.target }}
+      current: ${{ steps.classify.outputs.current }}
+      reason: ${{ steps.classify.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: classify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          CURRENT="$(grep -oE "inputs\.sing_box_version \|\| 'v[^']+'" .github/workflows/build-apk.yml | grep -oE "v[0-9][^']*" | head -n1)"
+          test -n "${CURRENT}"
+          gh api "repos/SagerNet/sing-box/releases?per_page=30" > releases.json
+          python3 tool/singbox_upstream.py --current "${CURRENT}" --releases-file releases.json > verdict.json
+          cat verdict.json
+          echo "current=${CURRENT}" >> "${GITHUB_OUTPUT}"
+          echo "action=$(python3 -c 'import json;print(json.load(open("verdict.json"))["action"])')" >> "${GITHUB_OUTPUT}"
+          echo "target=$(python3 -c 'import json;print(json.load(open("verdict.json"))["target"] or "")')" >> "${GITHUB_OUTPUT}"
+          echo "reason=$(python3 -c 'import json;print(json.load(open("verdict.json"))["reason"])')" >> "${GITHUB_OUTPUT}"
+  trial-build:
+    needs: check
+    if: needs.check.outputs.action == 'minor'
+    uses: ./.github/workflows/build-apk.yml
+    with:
+      sing_box_version: ${{ needs.check.outputs.target }}
+    secrets: inherit
+  bump:
+    needs: [check, trial-build]
+    if: needs.check.outputs.action == 'minor'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - shell: bash
+        env:
+          CURRENT: ${{ needs.check.outputs.current }}
+          TARGET: ${{ needs.check.outputs.target }}
+        run: |
+          set -euo pipefail
+          perl -i -pe "s/(inputs\.sing_box_version \|\| ')v[^']+/\${1}${TARGET}/" .github/workflows/build-apk.yml
+          grep -q "inputs.sing_box_version || '${TARGET}'" .github/workflows/build-apk.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/workflows/build-apk.yml
+          git commit -m "chore(kernel): bump sing-box ${CURRENT} -> ${TARGET} (trial build passed)"
+          git push origin main
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build-apk.yml --ref main
+  notify-major:
+    needs: check
+    if: needs.check.outputs.action == 'major'
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ needs.check.outputs.target }}
+          REASON: ${{ needs.check.outputs.reason }}
+        run: |
+          TITLE="[kernel] sing-box ${TARGET} new line, manual adaptation"
+          EXISTING="$(gh issue list --state open --search "in:title ${TARGET}" --json number,title --jq "[.[] | select(.title == \"${TITLE}\")][0].number // empty")"
+          if [ -z "${EXISTING}" ]; then gh issue create --title "${TITLE}" --body "${REASON}"; fi
+  notify-trial-failure:
+    needs: [check, trial-build]
+    if: always() && needs.check.outputs.action == 'minor' && needs.trial-build.result == 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ needs.check.outputs.target }}
+        run: |
+          TITLE="[kernel] sing-box ${TARGET} trial build failed"
+          EXISTING="$(gh issue list --state open --search "in:title ${TARGET}" --json number,title --jq "[.[] | select(.title == \"${TITLE}\")][0].number // empty")"
+          if [ -z "${EXISTING}" ]; then gh issue create --title "${TITLE}" --body "Locked version unchanged. Log: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"; fi
