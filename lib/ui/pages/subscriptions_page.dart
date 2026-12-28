@@ -144,14 +144,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       chosen = _scopeBySourceId[source.id] ??
           (_scopeChosenOnce ? _lastImportScope : ImportScope.nodesOnly);
     }
+    final ImportScope scope = chosen!;
     setState(() {
-      _lastImportScope = chosen;
+      _lastImportScope = scope;
       _scopeChosenOnce = true;
-      _scopeBySourceId[source.id] = chosen;
+      _scopeBySourceId[source.id] = scope;
     });
     showSkySnackBar(
       context,
-      switch (chosen) {
+      switch (scope) {
         ImportScope.nodesOnly => '「${source.name}」已更新节点，保留本地策略',
         ImportScope.nodesAndStrategy => '「${source.name}」已更新节点和策略',
         ImportScope.nodesAndTemplate => '「${source.name}」已更新节点和路由模板',
