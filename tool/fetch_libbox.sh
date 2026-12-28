@@ -49,7 +49,7 @@ mkdir -p "${FFI_OUT}"
 go tool sing-ffi build experimental/libbox/ffi.json \
   --set "VERSION=${SING_BOX_VERSION#v}" \
   --set "OUT=${FFI_OUT}" \
-  --platform android-main --target arm64
+  --platform android-main --target android/arm64
 
 cp -f "${FFI_OUT}/libbox.aar" "${LIBS_DIR}/libbox.aar"
 echo "libbox.aar SHA-256:"
