@@ -1,0 +1,207 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/core/compiler.dart';
+import 'package:skylane/core/models.dart';
+
+ProxyNode _node(
+  String id, {
+  String? name,
+  ProxyProtocol protocol = ProxyProtocol.vless,
+}) =>
+    ProxyNode(
+      id: id,
+      name: name ?? id,
+      protocol: protocol,
+      server: '$id.example.com',
+      port: 443,
+      uuid: '00000000-0000-4000-8000-000000000001',
+    );
+
+RoutingProfile _profileWith(ExitPool pool) => RoutingProfile(
+      id: 'p1',
+      name: 'test',
+      pools: <ExitPool>[pool],
+      finalPoolId: pool.id,
+    );
+
+List<Map<dynamic, dynamic>> _outbounds(Map<String, dynamic> config) =>
+    (config['outbounds'] as List<dynamic>)
+        .whereType<Map<dynamic, dynamic>>()
+        .toList();
+
+Map<dynamic, dynamic> _byTag(Map<String, dynamic> config, String tag) =>
+    _outbounds(config).firstWhere((Map<dynamic, dynamic> o) => o['tag'] == tag);
+
+void main() {
+  group('ExitPool.chainNodeIds JSON', () {
+    test('round-trips hop order; copyWith replaces and preserves', () {
+      final ExitPool pool = ExitPool(
+        id: 'pool-chain',
+        name: '链池',
+        nodeIds: <String>['a', 'b'],
+        chainNodeIds: <String>['a', 'b'],
+      );
+      final ExitPool back = ExitPool.fromJson(pool.toJson());
+      expect(back.chainNodeIds, <String>['a', 'b']);
+      expect(back.isChain, isTrue);
+
+      expect(pool.copyWith(name: '改名').chainNodeIds, <String>['a', 'b']);
+      expect(
+        pool.copyWith(chainNodeIds: <String>['b']).chainNodeIds,
+        <String>['b'],
+      );
+      expect(pool.copyWith(chainNodeIds: <String>[]).isChain, isFalse);
+    });
+
+    test('old JSON without the key loads as an ordinary pool', () {
+      final ExitPool pool = ExitPool.fromJson(<String, dynamic>{
+        'id': 'pool-old',
+        'name': '旧池',
+        'nodeIds': <String>['a'],
+      });
+      expect(pool.chainNodeIds, isEmpty);
+      expect(pool.isChain, isFalse);
+      // Ordinary pools serialise without the key, as before.
+      expect(pool.toJson().containsKey('chainNodeIds'), isFalse);
+    });
+  });
+
+  group('chain pool compilation', () {
+    test('two hops: clones detour in order, pool selects the exit', () {
+      final ExitPool pool = ExitPool(
+        id: 'pool-chain',
+        name: '链池',
+        nodeIds: <String>['a', 'b'],
+        chainNodeIds: <String>['a', 'b'],
+      );
+      final Map<String, dynamic> config = compileConfig(
+        _profileWith(pool),
+        <ProxyNode>[_node('a'), _node('b'), _node('c')],
+        // Global per-node detours must not leak into the clones:
+        // hop 1 stays direct-dialed, hop 2 detours via hop 1 only.
+        detourByNodeId: <String, String>{'a': 'c', 'b': 'c'},
+      );
+
+      final Map<dynamic, dynamic> poolOut = _byTag(config, '链池');
+      expect(poolOut['type'], 'selector');
+      expect(poolOut['outbounds'], <String>['链池链路2']);
+      expect(poolOut['default'], '链池链路2');
+
+      final Map<dynamic, dynamic> hop1 = _byTag(config, '链池链路1');
+      expect(hop1['server'], 'a.example.com');
+      expect(hop1.containsKey('detour'), isFalse);
+
+      final Map<dynamic, dynamic> hop2 = _byTag(config, '链池链路2');
+      expect(hop2['server'], 'b.example.com');
+      expect(hop2['detour'], '链池链路1');
+
+      // The nodes' own outbounds keep their global detours.
+      expect(_byTag(config, 'a')['detour'], 'c');
+      expect(_byTag(config, 'b')['detour'], 'c');
+
+      // Every outbound tag is unique.
+      final List<dynamic> tags = _outbounds(config)
+          .map((Map<dynamic, dynamic> o) => o['tag'])
+          .toList();
+      expect(tags.toSet().length, tags.length);
+    });
+
+    test('single usable hop still compiles as a chain', () {
+      final ExitPool pool = ExitPool(
+        id: 'pool-chain',
+        name: '链池',
+        nodeIds: <String>['a'],
+        chainNodeIds: <String>['a'],
+      );
+      final Map<String, dynamic> config =
+          compileConfig(_profileWith(pool), <ProxyNode>[_node('a')]);
+
+      final Map<dynamic, dynamic> poolOut = _byTag(config, '链池');
+      expect(poolOut['type'], 'selector');
+      expect(poolOut['default'], '链池链路1');
+      expect(_byTag(config, '链池链路1').containsKey('detour'), isFalse);
+    });
+
+    test('invalid hops are skipped, duplicates keep first occurrence', () {
+      final ExitPool pool = ExitPool(
+        id: 'pool-chain',
+        name: '链池',
+        nodeIds: <String>['a', 'b'],
+        chainNodeIds: <String>['missing', 'a', 'wg', 'a', 'b'],
+      );
+      final Map<String, dynamic> config = compileConfig(
+        _profileWith(pool),
+        <ProxyNode>[
+          _node('a'),
+          _node('b'),
+          _node('wg', protocol: ProxyProtocol.wireguard),
+        ],
+      );
+
+      expect(_byTag(config, '链池')['default'], '链池链路2');
+      expect(_byTag(config, '链池链路1')['server'], 'a.example.com');
+      expect(_byTag(config, '链池链路1').containsKey('detour'), isFalse);
+      expect(_byTag(config, '链池链路2')['server'], 'b.example.com');
+      expect(_byTag(config, '链池链路2')['detour'], '链池链路1');
+      expect(
+        _outbounds(config)
+            .where((Map<dynamic, dynamic> o) =>
+                (o['tag'] as String).startsWith('链池链路3'))
+            .length,
+        0,
+      );
+    });
+
+    test('all hops invalid falls back to ordinary pool logic', () {
+      final ExitPool pool = ExitPool(
+        id: 'pool-chain',
+        name: '链池',
+        nodeIds: <String>['a', 'b'],
+        chainNodeIds: <String>['missing', 'wg'],
+      );
+      final Map<String, dynamic> config = compileConfig(
+        _profileWith(pool),
+        <ProxyNode>[
+          _node('a'),
+          _node('b'),
+          _node('wg', protocol: ProxyProtocol.wireguard),
+        ],
+      );
+
+      final Map<dynamic, dynamic> poolOut = _byTag(config, '链池');
+      // Default selectorType.auto -> urltest over the members.
+      expect(poolOut['type'], 'urltest');
+      expect(poolOut['outbounds'], <String>['a', 'b']);
+      expect(
+        _outbounds(config).where(
+            (Map<dynamic, dynamic> o) => (o['tag'] as String).contains('链路')),
+        isEmpty,
+      );
+    });
+
+    test('clone tags stay unique when a node name collides', () {
+      final ExitPool pool = ExitPool(
+        id: 'pool-chain',
+        name: '链池',
+        nodeIds: <String>['a', 'b'],
+        chainNodeIds: <String>['a', 'b'],
+      );
+      final Map<String, dynamic> config = compileConfig(
+        _profileWith(pool),
+        <ProxyNode>[
+          _node('a'),
+          _node('b'),
+          _node('x', name: '链池链路1'),
+        ],
+      );
+
+      final List<dynamic> tags = _outbounds(config)
+          .map((Map<dynamic, dynamic> o) => o['tag'])
+          .toList();
+      expect(tags.toSet().length, tags.length);
+      // References point at the claimed (suffixed) clone tags.
+      expect(_byTag(config, '链池')['default'], '链池链路2');
+      expect(_byTag(config, '链池链路2')['detour'], '链池链路1 #2');
+      expect(_byTag(config, '链池链路1 #2')['server'], 'a.example.com');
+    });
+  });
+}

@@ -10,6 +10,7 @@ import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../core/models.dart';
+import '../../data/node_view.dart' show protocolLabelOf;
 import '../../data/share_link.dart';
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
@@ -66,6 +67,11 @@ class _DashboardPageState extends State<DashboardPage>
   /// Last TCP-probe latency per node id (ms); null value = probe failed.
   final Map<String, int?> _latencyMs = <String, int?>{};
   bool _probing = false;
+
+  /// Whether the current-exit stacked card is expanded to show one
+  /// route row per exit pool. Collapsed (default) shows only the
+  /// current exit row.
+  bool _routesExpanded = false;
   String? _lastExitIp;
 
   @override
@@ -653,12 +659,64 @@ class _DashboardPageState extends State<DashboardPage>
   Widget _exitStackCard(BuildContext context) {
     final ExitNode? node = widget.selectedExit;
     final List<ExitPool> pools = engine.profile.pools;
+    final bool expandable = pools.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Padding(
           padding: const EdgeInsets.only(left: 2, bottom: AppSpacing.sm),
-          child: Text('当前出口', style: AppText.of(context).sectionTitle()),
+          child: Row(
+            children: <Widget>[
+              Text('当前出口', style: AppText.of(context).sectionTitle()),
+              if (expandable) ...<Widget>[
+                const SizedBox(width: AppSpacing.sm),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: AppColors.success.withValues(alpha: 0.13),
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    border: Border.all(
+                      color: AppColors.success.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      const Icon(
+                        Icons.route_outlined,
+                        size: 12,
+                        color: AppColors.success,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        '${pools.length} 条路线',
+                        style: const TextStyle(
+                          color: AppColors.success,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              const Spacer(),
+              // The exit picker drawer stays one tap away even though
+              // tapping the card itself now expands the route list.
+              if (node != null)
+                TextButton(
+                  onPressed: () => _showExitPicker(context),
+                  style: TextButton.styleFrom(
+                    foregroundColor: AppColors.accentBlue,
+                    minimumSize: const Size(0, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  child: const Text('选择出口'),
+                ),
+            ],
+          ),
         ),
         Stack(
           children: <Widget>[
@@ -699,10 +757,17 @@ class _DashboardPageState extends State<DashboardPage>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     if (node == null)
-                      _emptyExit(context)
+                      _emptyExit(context, expandable: expandable)
                     else
                       InkWell(
-                        onTap: () => _showExitPicker(context),
+                        // Tap the card (or its arrow) to expand/collapse
+                        // the route list; with no pools there is nothing
+                        // to expand, so the tap opens the exit picker.
+                        onTap: expandable
+                            ? () => setState(
+                                  () => _routesExpanded = !_routesExpanded,
+                                )
+                            : () => _showExitPicker(context),
                         borderRadius: BorderRadius.circular(AppRadius.md),
                         child: Row(
                           children: <Widget>[
@@ -751,21 +816,69 @@ class _DashboardPageState extends State<DashboardPage>
                               label: connected ? '使用中' : '待连接',
                             ),
                             const SizedBox(width: 2),
-                            Icon(
-                              Icons.chevron_right,
-                              size: 20,
-                              color: context.palette.textMuted,
-                            ),
+                            if (expandable)
+                              AnimatedRotation(
+                                turns: _routesExpanded ? 0.5 : 0,
+                                duration: const Duration(milliseconds: 200),
+                                child: Icon(
+                                  Icons.expand_more,
+                                  size: 22,
+                                  color: context.palette.textMuted,
+                                ),
+                              )
+                            else
+                              Icon(
+                                Icons.chevron_right,
+                                size: 20,
+                                color: context.palette.textMuted,
+                              ),
                           ],
                         ),
                       ),
-                    if (pools.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: AppSpacing.md),
-                      Divider(height: 1, color: context.palette.border),
-                      const SizedBox(height: AppSpacing.sm),
-                      for (final ExitPool pool in pools)
-                        _poolRow(context, pool),
-                    ],
+                    AnimatedSize(
+                      duration: const Duration(milliseconds: 240),
+                      curve: Curves.easeInOut,
+                      alignment: Alignment.topCenter,
+                      child: !expandable || !_routesExpanded
+                          ? const SizedBox(width: double.infinity)
+                          : Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                const SizedBox(height: AppSpacing.md),
+                                Divider(
+                                    height: 1, color: context.palette.border),
+                                const SizedBox(height: AppSpacing.sm),
+                                Row(
+                                  children: <Widget>[
+                                    Text(
+                                      '路线',
+                                      style: AppText.of(context)
+                                          .caption(
+                                              context.palette.textSecondary)
+                                          .copyWith(
+                                              fontWeight: FontWeight.w700),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      '点按路线切换该池出口',
+                                      style: AppText.of(context).caption(),
+                                    ),
+                                  ],
+                                ),
+                                for (int i = 0;
+                                    i < pools.length;
+                                    i++) ...<Widget>[
+                                  if (i > 0)
+                                    Divider(
+                                      height: 1,
+                                      indent: 14,
+                                      color: context.palette.border,
+                                    ),
+                                  _routeRow(context, pools[i]),
+                                ],
+                              ],
+                            ),
+                    ),
                   ],
                 ),
               ),
@@ -782,8 +895,8 @@ class _DashboardPageState extends State<DashboardPage>
     return ms == null ? ' · 测速超时' : ' · $ms ms';
   }
 
-  Widget _emptyExit(BuildContext context) {
-    return Row(
+  Widget _emptyExit(BuildContext context, {required bool expandable}) {
+    final Widget row = Row(
       children: <Widget>[
         Container(
           width: 48,
@@ -816,50 +929,299 @@ class _DashboardPageState extends State<DashboardPage>
             ],
           ),
         ),
+        if (expandable)
+          AnimatedRotation(
+            turns: _routesExpanded ? 0.5 : 0,
+            duration: const Duration(milliseconds: 200),
+            child: Icon(
+              Icons.expand_more,
+              size: 22,
+              color: context.palette.textMuted,
+            ),
+          ),
+      ],
+    );
+    if (!expandable) return row;
+    return InkWell(
+      onTap: () => setState(() => _routesExpanded = !_routesExpanded),
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      child: row,
+    );
+  }
+
+  static String _selectorLabel(SelectorType type) => switch (type) {
+        SelectorType.manual => '手动',
+        SelectorType.auto => '自动',
+        SelectorType.failover => '故障转移',
+        SelectorType.loadBalance => '负载均衡',
+      };
+
+  static Color _selectorColor(SelectorType type) => switch (type) {
+        SelectorType.manual => AppColors.neutral,
+        SelectorType.auto => AppColors.accentBlue,
+        SelectorType.failover => AppColors.warning,
+        SelectorType.loadBalance => AppColors.accentViolet,
+      };
+
+  /// The node a route row reports for [pool]: the pinned node for a
+  /// manual pool (compiler default = first member when none is
+  /// pinned), or the fastest TCP-probed member for auto / failover /
+  /// load-balance pools. The kernel's urltest pick is not reported
+  /// back to the UI, so auto pools never claim a node they have not
+  /// measured — they show null and the row says so.
+  ProxyNode? _routeDisplayNode(ExitPool pool, List<ProxyNode> members) {
+    if (members.isEmpty) return null;
+    if (pool.selectorType == SelectorType.manual) {
+      for (final ProxyNode member in members) {
+        if (member.id == pool.selectedNodeId) return member;
+      }
+      return members.first;
+    }
+    ProxyNode? fastest;
+    int? fastestMs;
+    for (final ProxyNode member in members) {
+      final int? ms = _latencyMs[member.id];
+      if (ms != null && (fastestMs == null || ms < fastestMs)) {
+        fastest = member;
+        fastestMs = ms;
+      }
+    }
+    return fastest;
+  }
+
+  /// One expanded route row per exit pool: indigo bar, blue bold pool
+  /// name, selector mode, current node, protocol · member count and a
+  /// mono latency (or 未测速) on the right. Tapping opens that pool's
+  /// member picker.
+  Widget _routeRow(BuildContext context, ExitPool pool) {
+    final List<ProxyNode> members = engine.poolMembers(pool);
+    final ProxyNode? current = _routeDisplayNode(pool, members);
+    final bool isFinal =
+        engine.profile.finalPoolId == pool.id && !engine.profile.finalDirect;
+    final Color modeColor = _selectorColor(pool.selectorType);
+
+    final String nodeLine;
+    if (members.isEmpty) {
+      nodeLine = '暂无成员节点';
+    } else if (pool.selectorType == SelectorType.manual) {
+      nodeLine = current!.name;
+    } else if (current != null) {
+      nodeLine = '测速最快 · ${current.name}';
+    } else {
+      nodeLine = '由内核自动选择';
+    }
+
+    final String protocolLine;
+    if (members.isEmpty) {
+      protocolLine = '0 个成员';
+    } else {
+      final String protocol = current != null
+          ? protocolLabelOf(current.protocol)
+          : (members
+                  .every((ProxyNode m) => m.protocol == members.first.protocol)
+              ? protocolLabelOf(members.first.protocol)
+              : '多协议');
+      protocolLine = '$protocol · ${members.length} 个成员';
+    }
+
+    final int? ms = current == null ? null : _latencyMs[current.id];
+    final bool probed = current != null && _latencyMs.containsKey(current.id);
+    final String latencyText = !probed ? '未测速' : (ms == null ? '超时' : '$ms ms');
+    final Color latencyColor = !probed
+        ? context.palette.textMuted
+        : (ms == null ? AppColors.danger : AppColors.latencyColor(ms));
+
+    return InkWell(
+      onTap: () => _showPoolMemberPicker(context, pool),
+      borderRadius: BorderRadius.circular(AppRadius.md),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 4,
+              height: 48,
+              decoration: BoxDecoration(
+                color:
+                    AppColors.accentBlue.withValues(alpha: isFinal ? 1 : 0.55),
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Flexible(
+                        child: Text(
+                          pool.name,
+                          style: AppText.of(context)
+                              .body(AppColors.accentBlue)
+                              .copyWith(
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15,
+                              ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: modeColor.withValues(alpha: 0.13),
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                        ),
+                        child: Text(
+                          _selectorLabel(pool.selectorType),
+                          style: TextStyle(
+                            color: modeColor,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (isFinal) ...<Widget>[
+                        const SizedBox(width: 6),
+                        Text(
+                          '默认出口',
+                          style: TextStyle(
+                            color: AppColors.success,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    nodeLine,
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textPrimary),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    protocolLine,
+                    style: AppText.of(context).caption(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Text(
+              latencyText,
+              style: AppText.of(context).mono(
+                size: 13,
+                color: latencyColor,
+                weight: FontWeight.w700,
+              ),
+            ),
+            Icon(
+              Icons.chevron_right,
+              size: 18,
+              color: context.palette.textMuted,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Member picker for one pool (route-row tap). Picking a member
+  /// pins the pool to it via [EngineController.setPoolSelector]
+  /// (hot-reloaded while connected); for the default `pool-proxy`
+  /// pool it goes through [DashboardPage.onExitSelected] so the
+  /// current-exit row stays in sync. On a non-manual pool the sheet
+  /// states plainly that picking a member switches the pool to
+  /// manual, and a manual pool can be restored to auto from here.
+  void _showPoolMemberPicker(BuildContext context, ExitPool pool) {
+    final List<ProxyNode> members = engine.poolMembers(pool);
+    final bool manual = pool.selectorType == SelectorType.manual;
+    final String modeNote = manual
+        ? '手动固定到所选节点'
+        : '当前为${_selectorLabel(pool.selectorType)}模式，点按成员将切换为手动并固定该节点';
+    _showSheet(
+      context,
+      title: pool.name,
+      subtitle: '$modeNote${connected ? '，连接中将热重载' : ''}',
+      children: <Widget>[
+        if (members.isEmpty)
+          const _SheetEmpty(
+            icon: Icons.hub_outlined,
+            title: '该池暂无成员',
+            detail: '到「代理」页编辑这个出口池的成员后，再回来选择出口。',
+          )
+        else ...<Widget>[
+          for (final ProxyNode member in members)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: RegionBadge(code: member.region ?? '--', size: 38),
+              title: Text(member.name,
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+              subtitle: Text(
+                '${protocolLabelOf(member.protocol)}${_latencyLabel(member.id)}',
+              ),
+              trailing: manual && member.id == pool.selectedNodeId
+                  ? const Icon(Icons.check_circle,
+                      color: AppColors.success, size: 20)
+                  : null,
+              onTap: () {
+                _selectPoolNode(pool, member);
+                Navigator.of(context).pop();
+                showSkySnackBar(
+                  context,
+                  manual
+                      ? '「${pool.name}」出口已切换为 ${member.name}'
+                      : '「${pool.name}」已切换为手动 · ${member.name}',
+                );
+              },
+            ),
+          if (manual) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () {
+                  engine.setPoolSelector(
+                    pool.id,
+                    selectorType: SelectorType.auto,
+                  );
+                  Navigator.of(context).pop();
+                  showSkySnackBar(context, '「${pool.name}」已恢复自动选择');
+                },
+                icon: const Icon(Icons.auto_awesome_outlined, size: 17),
+                label: const Text('恢复自动选择（内核选最快）'),
+              ),
+            ),
+          ],
+        ],
       ],
     );
   }
 
-  Widget _poolRow(BuildContext context, ExitPool pool) {
-    final int members = engine.poolMembers(pool).length;
-    final String selector = switch (pool.selectorType) {
-      SelectorType.auto => '自动选最快',
-      SelectorType.manual => '手动固定',
-      SelectorType.failover => '故障转移',
-      SelectorType.loadBalance => '负载均衡',
-    };
-    String selection = '自动选择';
-    if (pool.selectorType == SelectorType.manual &&
-        pool.selectedNodeId != null) {
-      for (final ProxyNode n in engine.nodes) {
-        if (n.id == pool.selectedNodeId) selection = n.name;
+  void _selectPoolNode(ExitPool pool, ProxyNode node) {
+    // onExitSelected also pins pool-proxy (and persists the selected
+    // exit), so route through it for that pool to avoid a duplicate
+    // hot reload; every other pool writes straight to the engine.
+    if (pool.id == 'pool-proxy') {
+      for (final ExitNode exit in widget.exits) {
+        if (exit.id == node.id) {
+          widget.onExitSelected(exit);
+          return;
+        }
       }
     }
-    final bool isFinal =
-        engine.profile.finalPoolId == pool.id && !engine.profile.finalDirect;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        children: <Widget>[
-          Icon(Icons.hub_outlined,
-              size: 17, color: context.palette.textSecondary),
-          const SizedBox(width: AppSpacing.sm),
-          Expanded(
-            child: Text(
-              '${pool.name}${isFinal ? '（默认出口）' : ''}',
-              style: AppText.of(context).bodySmall(context.palette.textPrimary),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          Text(
-            '$selector · $members 个节点 · $selection',
-            style: AppText.of(context).caption(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
-      ),
+    engine.setPoolSelector(
+      pool.id,
+      selectorType: SelectorType.manual,
+      selectedNodeId: node.id,
     );
   }
 
@@ -1428,7 +1790,6 @@ class _DashboardPageState extends State<DashboardPage>
       ],
     );
   }
-
 
   static String _formatBytes(int bytes) {
     if (bytes < 1024) return '$bytes B';

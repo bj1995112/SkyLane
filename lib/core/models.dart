@@ -493,7 +493,8 @@ class FlowClass {
         wifiSsids: wifiSsids ?? this.wifiSsids,
         sourceIpCidrs: sourceIpCidrs ?? this.sourceIpCidrs,
         sourcePorts: sourcePorts ?? this.sourcePorts,
-        ipIsPrivate: clearIpIsPrivate ? null : (ipIsPrivate ?? this.ipIsPrivate),
+        ipIsPrivate:
+            clearIpIsPrivate ? null : (ipIsPrivate ?? this.ipIsPrivate),
         logic: logic ?? this.logic,
         invert: invert ?? this.invert,
       );
@@ -626,6 +627,12 @@ class FlowAction {
 /// Membership is [nodeIds] plus, optionally, every node whose
 /// [ProxyNode.region] is in [regionFilter], plus every node when
 /// [includeAll] is set. Filters union; the compiler de-duplicates.
+///
+/// When [chainNodeIds] is non-empty the pool is a proxy chain
+/// （代理链） instead: traffic enters the first hop and each hop
+/// dials through the previous one, leaving from the last hop.
+/// By convention [nodeIds] then mirrors [chainNodeIds] so member
+/// counting / display keep working unchanged.
 class ExitPool {
   ExitPool({
     required this.id,
@@ -633,16 +640,28 @@ class ExitPool {
     List<String>? nodeIds,
     List<String>? regionFilter,
     List<String>? excludedNodeIds,
+    List<String>? chainNodeIds,
     this.includeAll = false,
     this.selectorType = SelectorType.auto,
     this.selectedNodeId,
   })  : nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[],
-        excludedNodeIds = excludedNodeIds ?? <String>[];
+        excludedNodeIds = excludedNodeIds ?? <String>[],
+        chainNodeIds = chainNodeIds ?? <String>[];
 
   final String id;
   final String name;
   final List<String> nodeIds;
+
+  /// Ordered hop node ids for a proxy chain （代理链）: hop 1 is
+  /// dialed directly, hop i+1 is dialed through hop i, and traffic
+  /// exits from the last hop. Empty (the default) = ordinary pool.
+  /// The compiler skips unknown / WireGuard / duplicate hops and
+  /// falls back to ordinary pool behaviour when no hop is usable.
+  final List<String> chainNodeIds;
+
+  /// Whether this pool is configured as a proxy chain.
+  bool get isChain => chainNodeIds.isNotEmpty;
 
   /// Region codes (`HK`, `JP`, ...) whose nodes join the pool.
   final List<String> regionFilter;
@@ -665,6 +684,7 @@ class ExitPool {
     List<String>? nodeIds,
     List<String>? regionFilter,
     List<String>? excludedNodeIds,
+    List<String>? chainNodeIds,
     bool? includeAll,
     SelectorType? selectorType,
     String? selectedNodeId,
@@ -676,6 +696,7 @@ class ExitPool {
       nodeIds: nodeIds ?? List<String>.of(this.nodeIds),
       regionFilter: regionFilter ?? List<String>.of(this.regionFilter),
       excludedNodeIds: excludedNodeIds ?? List<String>.of(this.excludedNodeIds),
+      chainNodeIds: chainNodeIds ?? List<String>.of(this.chainNodeIds),
       includeAll: includeAll ?? this.includeAll,
       selectorType: selectorType ?? this.selectorType,
       selectedNodeId:
@@ -689,6 +710,10 @@ class ExitPool {
         'nodeIds': nodeIds,
         'regionFilter': regionFilter,
         if (excludedNodeIds.isNotEmpty) 'excludedNodeIds': excludedNodeIds,
+        // Omitted when empty so ordinary pools serialise exactly as
+        // before chains existed; fromJson defaults a missing key
+        // to an empty list for the reverse direction.
+        if (chainNodeIds.isNotEmpty) 'chainNodeIds': chainNodeIds,
         'includeAll': includeAll,
         'selectorType': selectorType.name,
         if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
@@ -700,6 +725,7 @@ class ExitPool {
         nodeIds: _strList(json['nodeIds']),
         regionFilter: _strList(json['regionFilter']),
         excludedNodeIds: _strList(json['excludedNodeIds']),
+        chainNodeIds: _strList(json['chainNodeIds']),
         includeAll: _bool(json['includeAll']),
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
@@ -811,9 +837,8 @@ class FlowPolicy {
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
         enabled: _bool(json['enabled'], true),
-        priority: json['priority'] is num
-            ? (json['priority'] as num).toInt()
-            : 0,
+        priority:
+            json['priority'] is num ? (json['priority'] as num).toInt() : 0,
       );
 }
 

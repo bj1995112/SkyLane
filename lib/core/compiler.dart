@@ -20,6 +20,13 @@ const String kMixedInTag = 'mixed-in';
 /// Pure function: same input, same output map (JSON-encodable). Unknown
 /// node ids in pools are ignored; a pool that resolves to zero nodes
 /// falls back to `direct` so the generated config always starts.
+///
+/// A pool with [ExitPool.chainNodeIds] compiles to a proxy chain:
+/// one cloned outbound per usable hop (`<poolTag>链路1..N`), each
+/// hop's `detour` pointing at the previous hop's clone, and the
+/// pool itself a selector on the last hop. Unusable hops (unknown,
+/// WireGuard, duplicates) are skipped; with none left the pool
+/// compiles as an ordinary pool.
 Map<String, dynamic> compileConfig(
   RoutingProfile profile,
   List<ProxyNode> nodes, {
@@ -45,6 +52,16 @@ class _Compiler {
   /// pool id -> outbound tag (pool name, de-duplicated against nodes).
   final Map<String, String> _poolTags = <String, String>{};
 
+  /// Every outbound tag claimed so far (pools, nodes, chain clones).
+  final Set<String> _usedTags = <String>{kDirectTag};
+
+  /// pool id -> usable chain hops, in order (see [_chainHops]).
+  final Map<String, List<ProxyNode>> _chainHopsCache =
+      <String, List<ProxyNode>>{};
+
+  /// pool id -> cloned outbound tag per hop, parallel to [_chainHops].
+  final Map<String, List<String>> _chainTagsCache = <String, List<String>>{};
+
   static List<ProxyNode> _dedupeNodes(List<ProxyNode> input) {
     final seen = <String>{};
     final out = <ProxyNode>[];
@@ -59,6 +76,7 @@ class _Compiler {
     _assignTags();
     final outbounds = <Map<String, dynamic>>[
       ..._poolOutbounds(),
+      ..._chainOutbounds(),
       ...nodes
           .where((n) => n.protocol != ProxyProtocol.wireguard)
           .map(_nodeOutbound),
@@ -83,25 +101,26 @@ class _Compiler {
 
   // -- tags -----------------------------------------------------------------
 
-  void _assignTags() {
-    final used = <String>{kDirectTag};
-    String claim(String wanted, String fallback) {
-      var base = wanted.trim();
-      if (base.isEmpty) base = fallback;
-      var tag = base;
-      var i = 2;
-      while (!used.add(tag)) {
-        tag = '$base #$i';
-        i++;
-      }
-      return tag;
+  /// Claims a unique outbound tag, suffixing ` #2`, ` #3`, ... on
+  /// collision with an already-claimed tag.
+  String _claimTag(String wanted, String fallback) {
+    var base = wanted.trim();
+    if (base.isEmpty) base = fallback;
+    var tag = base;
+    var i = 2;
+    while (!_usedTags.add(tag)) {
+      tag = '$base #$i';
+      i++;
     }
+    return tag;
+  }
 
+  void _assignTags() {
     for (final pool in profile.pools) {
-      _poolTags[pool.id] = claim(pool.name, pool.id);
+      _poolTags[pool.id] = _claimTag(pool.name, pool.id);
     }
     for (final node in nodes) {
-      _nodeTags[node.id] = claim(node.name, node.id);
+      _nodeTags[node.id] = _claimTag(node.name, node.id);
     }
   }
 
@@ -145,6 +164,21 @@ class _Compiler {
     }
 
     return profile.pools.map((pool) {
+      // Proxy chain: the pool is a selector pinned to the last
+      // hop's clone (the exit); earlier hops exist only as the
+      // detour path of that clone (see _chainOutbounds). The
+      // pool's selectorType does not apply to a chain.
+      final List<String> chainTags = _chainTags(pool);
+      if (chainTags.isNotEmpty) {
+        return <String, dynamic>{
+          'type': 'selector',
+          'tag': _poolTags[pool.id]!,
+          'outbounds': <String>[chainTags.last],
+          'default': chainTags.last,
+          'interrupt_exist_connections': false,
+        };
+      }
+
       final members = _poolMembers(pool);
       final memberTags = members.isEmpty
           ? <String>[kDirectTag]
@@ -207,12 +241,86 @@ class _Compiler {
     };
   }
 
+  // -- proxy chains -----------------------------------------------------------
+
+  /// Usable hops of a chain pool, in order: duplicates removed
+  /// (first occurrence wins), unknown ids and WireGuard nodes
+  /// skipped (WireGuard is an endpoint and cannot take a detour
+  /// chain). Empty for ordinary pools and for chains whose hops
+  /// are all unusable, which then fall back to ordinary pool
+  /// behaviour. Membership filters ([ExitPool.excludedNodeIds]
+  /// etc.) do not apply: the hop list is explicit, and by
+  /// convention [ExitPool.nodeIds] mirrors it.
+  List<ProxyNode> _chainHops(ExitPool pool) {
+    return _chainHopsCache.putIfAbsent(pool.id, () {
+      final Map<String, ProxyNode> byId = <String, ProxyNode>{
+        for (final ProxyNode node in nodes) node.id: node,
+      };
+      final Set<String> seen = <String>{};
+      final List<ProxyNode> hops = <ProxyNode>[];
+      for (final String id in pool.chainNodeIds) {
+        if (!seen.add(id)) continue;
+        final ProxyNode? node = byId[id];
+        if (node == null || node.protocol == ProxyProtocol.wireguard) {
+          continue;
+        }
+        hops.add(node);
+      }
+      return hops;
+    });
+  }
+
+  /// Cloned outbound tags for a chain pool's hops:
+  /// `<poolTag>链路1..N`, claimed unique against pool / node tags.
+  List<String> _chainTags(ExitPool pool) {
+    return _chainTagsCache.putIfAbsent(pool.id, () {
+      final String poolTag = _poolTags[pool.id]!;
+      final int hopCount = _chainHops(pool).length;
+      return <String>[
+        for (int i = 0; i < hopCount; i++)
+          _claimTag('$poolTag链路${i + 1}', '$poolTag链路${i + 1}'),
+      ];
+    });
+  }
+
+  /// One cloned outbound per chain hop across all pools. Hop i
+  /// (i > 0) detours through hop i-1's clone; the first hop has
+  /// no detour. Clones never inherit the global per-node detours
+  /// ([detourByNodeId]): those describe the node's own outbound,
+  /// and inheriting them here could cycle back into the chain.
+  List<Map<String, dynamic>> _chainOutbounds() {
+    final List<Map<String, dynamic>> outbounds = <Map<String, dynamic>>[];
+    for (final ExitPool pool in profile.pools) {
+      final List<ProxyNode> hops = _chainHops(pool);
+      if (hops.isEmpty) continue;
+      final List<String> tags = _chainTags(pool);
+      for (int i = 0; i < hops.length; i++) {
+        final Map<String, dynamic> outbound =
+            _buildNodeOutbound(hops[i], tags[i]);
+        if (i > 0) outbound['detour'] = tags[i - 1];
+        outbounds.add(outbound);
+      }
+    }
+    return outbounds;
+  }
+
   // -- node outbounds ---------------------------------------------------------
 
   Map<String, dynamic> _nodeOutbound(ProxyNode node) {
+    final Map<String, dynamic> base =
+        _buildNodeOutbound(node, _nodeTags[node.id]!);
+    final String? detourTag = _detourTagFor(node);
+    if (detourTag != null) base['detour'] = detourTag;
+    return base;
+  }
+
+  /// A node's outbound under an explicit [tag], without any
+  /// detour; callers add `detour` themselves (global chain for
+  /// the node's own outbound, previous hop for a chain clone).
+  Map<String, dynamic> _buildNodeOutbound(ProxyNode node, String tag) {
     final base = <String, dynamic>{
       'type': node.protocol.wireName,
-      'tag': _nodeTags[node.id],
+      'tag': tag,
       'server': node.server,
       'server_port': node.port,
     };
@@ -296,8 +404,6 @@ class _Compiler {
       case ProxyProtocol.unknown:
         break; // filtered out in _dedupeNodes
     }
-    final String? detourTag = _detourTagFor(node);
-    if (detourTag != null) base['detour'] = detourTag;
     return base;
   }
 
@@ -614,9 +720,7 @@ class _Compiler {
     };
     ordered.sort((FlowPolicy a, FlowPolicy b) {
       final int byPriority = b.priority.compareTo(a.priority);
-      return byPriority != 0
-          ? byPriority
-          : indexOf[a]!.compareTo(indexOf[b]!);
+      return byPriority != 0 ? byPriority : indexOf[a]!.compareTo(indexOf[b]!);
     });
     for (final policy in ordered) {
       final List<Map<String, dynamic>> policyRules = _policyRules(policy);
@@ -697,26 +801,20 @@ class _Compiler {
         MapEntry('domain_suffix', c.domainSuffixes),
       if (c.domainKeywords.isNotEmpty)
         MapEntry('domain_keyword', c.domainKeywords),
-      if (c.domainRegexes.isNotEmpty)
-        MapEntry('domain_regex', c.domainRegexes),
+      if (c.domainRegexes.isNotEmpty) MapEntry('domain_regex', c.domainRegexes),
       if (c.ipCidrs.isNotEmpty) MapEntry('ip_cidr', c.ipCidrs),
       if (c.ports.isNotEmpty) MapEntry('port', c.ports),
       if (c.portRanges.isNotEmpty) MapEntry('port_range', c.portRanges),
-      if (c.processNames.isNotEmpty)
-        MapEntry('process_name', c.processNames),
-      if (c.processPaths.isNotEmpty)
-        MapEntry('process_path', c.processPaths),
-      if (c.packageNames.isNotEmpty)
-        MapEntry('package_name', c.packageNames),
+      if (c.processNames.isNotEmpty) MapEntry('process_name', c.processNames),
+      if (c.processPaths.isNotEmpty) MapEntry('process_path', c.processPaths),
+      if (c.packageNames.isNotEmpty) MapEntry('package_name', c.packageNames),
       if (c.protocols.isNotEmpty) MapEntry('protocol', c.protocols),
       if (c.networks.isNotEmpty) MapEntry('network', c.networks),
       if (c.wifiSsids.isNotEmpty) MapEntry('wifi_ssid', c.wifiSsids),
       if (c.sourceIpCidrs.isNotEmpty)
         MapEntry('source_ip_cidr', c.sourceIpCidrs),
-      if (c.sourcePorts.isNotEmpty)
-        MapEntry('source_port', c.sourcePorts),
-      if (c.ipIsPrivate != null)
-        MapEntry('ip_is_private', c.ipIsPrivate!),
+      if (c.sourcePorts.isNotEmpty) MapEntry('source_port', c.sourcePorts),
+      if (c.ipIsPrivate != null) MapEntry('ip_is_private', c.ipIsPrivate!),
       // Policies reference logical tags; expand to every enabled
       // source variant (multi-source merge).
       if (c.ruleSetTags.isNotEmpty)
@@ -752,7 +850,6 @@ class _Compiler {
   }
 
   void _applyAction(Map<String, dynamic> rule, FlowPolicy policy) {
-
     switch (policy.action.type) {
       case FlowActionType.route:
         final pool = profile.poolById(policy.poolId);

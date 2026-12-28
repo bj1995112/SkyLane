@@ -106,6 +106,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   bool _speedTesting = false;
   int _speedDone = 0;
   int _speedTotal = 0;
+
+  /// Group cards expanded inline (pool id / 'ungrouped').
+  final Set<String> _expandedGroups = <String>{};
   final Set<String> _updatingIds = <String>{};
 
   @override
@@ -154,12 +157,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       for (final core.Subscription sub in c.subscriptions)
         for (final core.ProxyNode n in sub.nodes)
           exitNodeOf(n,
-              sourceName: sub.name,
-              latencyMs: c.latencyOf(n.id)?.latencyMs),
+              sourceName: sub.name, latencyMs: c.latencyOf(n.id)?.latencyMs),
       for (final core.ProxyNode n in c.manualNodes)
         exitNodeOf(n,
-            sourceName: '手动添加',
-            latencyMs: c.latencyOf(n.id)?.latencyMs),
+            sourceName: '手动添加', latencyMs: c.latencyOf(n.id)?.latencyMs),
     ];
     final core.RoutingProfile? profile =
         widget.engine?.profile ?? c.state.activeProfile;
@@ -192,9 +193,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     .where((id) => _nodes.any((n) => n.id == id))
                     .toList()
                 : candidateIds;
-            final List<core.FlowPolicy> bound = profile.policies
-                .where((pol) => pol.poolId == pool.id)
-                .toList();
+            final List<core.FlowPolicy> bound =
+                profile.policies.where((pol) => pol.poolId == pool.id).toList();
             return ExitGroup(
               id: pool.id,
               name: pool.name,
@@ -216,6 +216,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               policiesEnabled: bound.isEmpty
                   ? null
                   : bound.any((core.FlowPolicy pol) => pol.enabled),
+              regionCode: pool.regionFilter.isNotEmpty
+                  ? pool.regionFilter.first
+                  : (candidateIds.isEmpty
+                      ? ''
+                      : _nodes
+                          .firstWhere(
+                            (ExitNode n) => n.id == candidateIds.first,
+                            orElse: () => _nodes.first,
+                          )
+                          .regionCode),
+              chainIds: pool.chainNodeIds,
             );
           }(),
       ];
@@ -234,6 +245,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 c.state.groupSelections['region-${e.key}'] ?? e.value.first.id,
             ruleCount: 0,
             description: '${e.value.length} 个节点',
+            regionCode: e.key,
           ),
       ];
     }
@@ -1046,6 +1058,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           children: <Widget>[
             _menuTile(
               sheetContext,
+              Icons.alt_route_outlined,
+              detourId == null ? '设置上游（链式）' : '更换上游',
+              'detour',
+            ),
+            _menuTile(
+              sheetContext,
               Icons.bolt_outlined,
               '测速此节点',
               'speed',
@@ -1055,12 +1073,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               _isFavorite(node.id) ? Icons.star : Icons.star_border,
               _isFavorite(node.id) ? '取消收藏' : '收藏节点',
               'favorite',
-            ),
-            _menuTile(
-              sheetContext,
-              Icons.alt_route_outlined,
-              detourId == null ? '设置前置代理（链式）' : '更换前置代理',
-              'detour',
             ),
             _menuTile(
               sheetContext,
@@ -1142,7 +1154,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
         return _SheetScaffold(
-          title: '前置代理',
+          title: '设置上游',
           subtitle: '流量先经前置节点再到「${node.name}」；'
               '成环的组合不可选，失效时自动降级为直连。',
           children: <Widget>[
@@ -1331,8 +1343,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               case '名称':
                 members.sort((a, b) => a.name.compareTo(b.name));
               case '地区':
-                members.sort((a, b) =>
-                    '${a.regionName}${a.name}'.compareTo('${b.regionName}${b.name}'));
+                members.sort((a, b) => '${a.regionName}${a.name}'
+                    .compareTo('${b.regionName}${b.name}'));
               default:
                 members.sort((a, b) {
                   final int la = a.latencyMs <= 0 ? 1 << 30 : a.latencyMs;
@@ -1357,8 +1369,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     sheetSetState(() {});
                   },
                 ),
-                if (group.mode == '智能选择' ||
-                    group.mode == '负载均衡') ...<Widget>[
+                if (group.mode == '智能选择' || group.mode == '负载均衡') ...<Widget>[
                   const SizedBox(height: AppSpacing.sm),
                   Text(
                     '内核无原生${group.mode}出站，当前以 urltest '
@@ -1374,8 +1385,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
-                            Text('启用引用策略',
-                                style: AppText.of(context).body()),
+                            Text('启用引用策略', style: AppText.of(context).body()),
                             Text(
                               '关闭后引用本组的 ${group.ruleCount} 条策略'
                               '不参与匹配（出口池保留）',
@@ -1387,8 +1397,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       Switch(
                         value: group.policiesEnabled!,
                         onChanged: (bool v) {
-                          widget.engine!
-                              .setPoolPoliciesEnabled(groupId, v);
+                          widget.engine!.setPoolPoliciesEnabled(groupId, v);
                           sheetSetState(() {});
                         },
                       ),
@@ -1424,8 +1433,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 TextField(
-                  onChanged: (String v) =>
-                      sheetSetState(() => memberQuery = v),
+                  onChanged: (String v) => sheetSetState(() => memberQuery = v),
                   style: AppText.of(context).body(),
                   decoration: skyInputDecoration(
                     context,
@@ -1438,8 +1446,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ChoiceChips(
                   options: const <String>['延迟', '名称', '地区'],
                   selected: memberSort,
-                  onSelected: (String v) =>
-                      sheetSetState(() => memberSort = v),
+                  onSelected: (String v) => sheetSetState(() => memberSort = v),
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 if (members.isEmpty)
@@ -1981,8 +1988,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   // --- 分组 segment ---------------------------------------------------
 
+  List<ExitNode> get _ungroupedNodes {
+    final Set<String> grouped = <String>{
+      for (final ExitGroup g in _groups) ...g.allCandidateIds,
+      for (final ExitGroup g in _groups) ...g.candidateIds,
+    };
+    return _visibleNodes
+        .where((ExitNode n) => !grouped.contains(n.id))
+        .toList();
+  }
+
   List<Widget> _groupsTab(BuildContext context) {
-    if (_groups.isEmpty) {
+    if (_visibleNodes.isEmpty) {
       return <Widget>[
         _emptyState(
           icon: Icons.folder_off_outlined,
@@ -1994,31 +2011,34 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
       ];
     }
+    final List<ExitNode> ungrouped = _ungroupedNodes;
     return <Widget>[
-      Row(
-        children: <Widget>[
-          Expanded(
-            child: Text(
-              '分组与策略出口池同一真相：选择器、成员与启停'
-              '都会同步到策略页与连接配置。',
-              style: AppText.of(context).caption(),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: <Widget>[
+            _capsuleAction(
+                Icons.add_circle_outline, '新建出口池', () => _openPoolEditor()),
+            const SizedBox(width: AppSpacing.sm),
+            _capsuleAction(
+                Icons.alt_route_outlined, '新建代理链', () => _openChainEditor()),
+            const SizedBox(width: AppSpacing.sm),
+            _capsuleAction(
+                Icons.public_outlined, '按地区重新生成', _regenerateRegionPools),
+            const SizedBox(width: AppSpacing.sm),
+            _capsuleAction(
+              Icons.bolt_outlined,
+              _speedTesting ? '测速中 $_speedDone/$_speedTotal' : '全部测速',
+              _speedTesting ? null : _speedTestAll,
             ),
-          ),
-          TextButton.icon(
-            onPressed: _speedTesting ? null : _speedTestAll,
-            icon: _speedTesting
-                ? const SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.bolt_outlined, size: 16),
-            label: Text(
-                _speedTesting ? '测速中 $_speedDone/$_speedTotal' : '全部测速'),
-          ),
-        ],
+          ],
+        ),
       ),
       const SizedBox(height: AppSpacing.md),
+      if (ungrouped.isNotEmpty) ...<Widget>[
+        _ungroupedCard(ungrouped),
+        const SizedBox(height: AppSpacing.md),
+      ],
       for (int i = 0; i < _groups.length; i++) ...<Widget>[
         _groupCard(_groups[i]),
         if (i != _groups.length - 1) const SizedBox(height: AppSpacing.md),
@@ -2026,91 +2046,551 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     ];
   }
 
-  Widget _groupCard(ExitGroup group) {
-    final ExitNode selected = _nodeById(group.selectedExitId);
+  Widget _capsuleAction(IconData icon, String label, VoidCallback? onTap) {
     return Material(
-      color: Colors.transparent,
-      borderRadius: BorderRadius.circular(AppRadius.card),
+      color: context.palette.surface,
+      borderRadius: BorderRadius.circular(AppRadius.pill),
       child: InkWell(
-        onTap: () => _openGroupDetail(group.id),
-        borderRadius: BorderRadius.circular(AppRadius.card),
-        child: _card(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(color: context.palette.borderStrong),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Row(
-                children: <Widget>[
-                  Flexible(
-                    child: Text(
-                      group.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context).body().copyWith(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                          ),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  TagChip(label: group.mode, color: AppColors.accentViolet),
-                  const Spacer(),
-                  if (_isPoolGroup(group.id) &&
-                      group.policiesEnabled != null)
-                    Switch(
-                      value: group.policiesEnabled!,
-                      onChanged: (bool v) => widget.engine!
-                          .setPoolPoliciesEnabled(group.id, v),
-                    )
-                  else
-                    Icon(
-                      Icons.chevron_right,
-                      size: 20,
-                      color: context.palette.textMuted,
-                    ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '${group.purpose} · ${group.ruleCount} 条规则 · '
-                '${group.candidateIds.length} 个节点'
-                '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}'
-                '${group.policiesEnabled == false ? ' · 已停用' : ''}',
-                style: AppText.of(context).caption(),
-              ),
-              const SizedBox(height: AppSpacing.md),
-              Row(
-                children: <Widget>[
-                  RegionBadge(code: selected.regionCode, size: 30),
-                  const SizedBox(width: AppSpacing.sm),
-                  Flexible(
-                    child: Text(
-                      selected.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context)
-                          .bodySmall(context.palette.textPrimary),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  Text(
-                    selected.latencyMs <= 0 ? '—' : '${selected.latencyMs} ms',
-                    style: AppText.of(context).mono(
-                      size: 12,
-                      color: AppColors.latencyColor(selected.latencyMs),
-                      weight: FontWeight.w700,
-                    ),
-                  ),
-                  const Spacer(),
-                  Text(
-                    '健康 ${_healthyCount(group)}'
-                    '/${group.candidateIds.length}',
-                    style: AppText.of(context).caption(),
-                  ),
-                ],
-              ),
+              Icon(icon, size: 16, color: context.palette.primarySolid),
+              const SizedBox(width: 6),
+              Text(label,
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textPrimary)
+                      .copyWith(fontWeight: FontWeight.w600)),
             ],
           ),
         ),
       ),
     );
+  }
+
+  static String _modeBadgeOf(String mode) => switch (mode) {
+        '手动选择' => 'Manual',
+        '故障转移' => 'Failover',
+        '负载均衡' => 'Balance',
+        _ => 'Auto',
+      };
+
+  static Color _modeColorOf(String mode) => switch (mode) {
+        '手动选择' => AppColors.neutral,
+        '故障转移' => AppColors.warning,
+        '负载均衡' => AppColors.accentViolet,
+        _ => AppColors.accent,
+      };
+
+  Widget _countCapsule(int count) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: AppColors.success.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      child: Text('$count 节点',
+          style: AppText.of(context)
+              .caption(AppColors.success)
+              .copyWith(fontWeight: FontWeight.w700)),
+    );
+  }
+
+  Widget _ungroupedCard(List<ExitNode> nodes) {
+    final bool expanded = _expandedGroups.contains('ungrouped');
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          InkWell(
+            onTap: () => setState(() => expanded
+                ? _expandedGroups.remove('ungrouped')
+                : _expandedGroups.add('ungrouped')),
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.folder_outlined,
+                    size: 22, color: context.palette.textSecondary),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text('未分组',
+                          style: AppText.of(context)
+                              .body()
+                              .copyWith(fontWeight: FontWeight.w700)),
+                      Text('不在任何出口池中的节点', style: AppText.of(context).caption()),
+                    ],
+                  ),
+                ),
+                _countCapsule(nodes.length),
+                Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                    color: context.palette.textMuted),
+              ],
+            ),
+          ),
+          if (expanded) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            for (int i = 0; i < nodes.length; i++) ...<Widget>[
+              _nodeRow(nodes[i],
+                  selected: nodes[i].id == _selectedNodeId,
+                  onTap: () => _selectNode(nodes[i])),
+              if (i != nodes.length - 1) const SizedBox(height: AppSpacing.sm),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _groupCard(ExitGroup group) {
+    final ExitNode selected = _nodeById(group.selectedExitId);
+    final bool expanded = _expandedGroups.contains(group.id);
+    final bool isAuto = group.mode != '手动选择';
+    final List<String> memberIds = group.allCandidateIds.isEmpty
+        ? group.candidateIds
+        : group.allCandidateIds;
+    return _card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          InkWell(
+            onTap: () => setState(() => expanded
+                ? _expandedGroups.remove(group.id)
+                : _expandedGroups.add(group.id)),
+            child: Row(
+              children: <Widget>[
+                RegionBadge(
+                    code: group.regionCode.isEmpty
+                        ? selected.regionCode
+                        : group.regionCode,
+                    size: 40),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(group.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.of(context).body().copyWith(
+                                    fontSize: 15, fontWeight: FontWeight.w700)),
+                          ),
+                          const SizedBox(width: 6),
+                          TagChip(
+                              label: group.isChain
+                                  ? 'Chain'
+                                  : _modeBadgeOf(group.mode),
+                              color: group.isChain
+                                  ? AppColors.accentViolet
+                                  : _modeColorOf(group.mode)),
+                          const SizedBox(width: 6),
+                          _countCapsule(group.candidateIds.length),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        group.isChain
+                            ? '代理链 · ${group.chainIds.map((id) => _nodeById(id).name).join(' → ')}'
+                            : '${group.mode} · 当前 ${selected.name}'
+                                '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}'
+                                '${group.policiesEnabled == false ? ' · 已停用' : ''}',
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(context).caption(),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Text(
+                  selected.latencyMs <= 0 ? '未测速' : '${selected.latencyMs} ms',
+                  style: AppText.of(context).mono(
+                    size: 12,
+                    color: selected.latencyMs <= 0
+                        ? context.palette.textMuted
+                        : AppColors.latencyColor(selected.latencyMs),
+                    weight: FontWeight.w700,
+                  ),
+                ),
+                Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                    color: context.palette.textMuted),
+              ],
+            ),
+          ),
+          if (expanded) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              children: <Widget>[
+                if (isAuto && !group.isChain)
+                  _capsuleAction(Icons.touch_app_outlined, '切换手动', () {
+                    setState(() => _applyGroupMode(group, '手动选择'));
+                    showSkySnackBar(context, '「${group.name}」已切换为手动选择');
+                  }),
+                _capsuleAction(
+                    Icons.edit_outlined,
+                    group.isChain ? '编辑代理链' : '编辑成员',
+                    () => group.isChain
+                        ? _openChainEditor(existing: group)
+                        : _openPoolEditor(existing: group)),
+                _capsuleAction(Icons.tune_outlined, '更多',
+                    () => _openGroupDetail(group.id)),
+                if (_isPoolGroup(group.id) && group.policiesEnabled != null)
+                  Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
+                    Text('启用策略', style: AppText.of(context).caption()),
+                    Switch(
+                      value: group.policiesEnabled!,
+                      onChanged: (bool v) =>
+                          widget.engine!.setPoolPoliciesEnabled(group.id, v),
+                    ),
+                  ]),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.md),
+            if (memberIds.isEmpty)
+              Text('组内暂无节点，点「编辑成员」添加。', style: AppText.of(context).caption()),
+            for (int i = 0; i < memberIds.length; i++) ...<Widget>[
+              _groupMemberRow(group, _nodeById(memberIds[i]),
+                  isPool: _isPoolGroup(group.id), onChanged: () {}),
+              if (i != memberIds.length - 1)
+                const SizedBox(height: AppSpacing.sm),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Create / edit an exit pool: name, three mode capsules,
+  /// member search + multi-select, gradient save.
+  Future<void> _openPoolEditor({ExitGroup? existing}) async {
+    if (widget.engine == null) {
+      showSkySnackBar(context, '引擎未就绪，无法编辑出口池');
+      return;
+    }
+    final core.ExitPool? oldPool =
+        existing == null ? null : widget.engine!.profile.poolById(existing.id);
+    final TextEditingController nameController =
+        TextEditingController(text: existing?.name ?? '');
+    String mode = switch (existing?.mode) {
+      '手动选择' => '手动',
+      '故障转移' => '故障转移',
+      _ => '自动',
+    };
+    final Set<String> picked = <String>{
+      ...(existing?.allCandidateIds.isNotEmpty == true
+          ? existing!.allCandidateIds
+          : existing?.candidateIds ?? const <String>[]),
+    };
+    String query = '';
+    final bool? saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter sheetSetState) {
+            final List<ExitNode> members = _visibleNodes.where((ExitNode n) {
+              final String q = query.trim().toLowerCase();
+              return q.isEmpty ||
+                  n.name.toLowerCase().contains(q) ||
+                  n.regionName.contains(q) ||
+                  n.protocol.toLowerCase().contains(q);
+            }).toList();
+            return _SheetScaffold(
+              title: existing == null ? '新建出口池' : '编辑出口池',
+              subtitle: '选择模式与成员，保存后同步策略页与连接配置。',
+              children: <Widget>[
+                _sheetField(context,
+                    controller: nameController,
+                    label: '名称',
+                    hint: '如 日本池',
+                    icon: Icons.label_outline),
+                Text('选择模式', style: AppText.of(context).caption()),
+                const SizedBox(height: AppSpacing.sm),
+                ChoiceChips(
+                  options: const <String>['手动', '自动', '故障转移'],
+                  selected: mode,
+                  onSelected: (String v) => sheetSetState(() => mode = v),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                TextField(
+                  onChanged: (String v) => sheetSetState(() => query = v),
+                  style: AppText.of(context).body(),
+                  decoration: skyInputDecoration(context,
+                      label: '搜索成员', hint: '名称、地区或协议', icon: Icons.search),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Text('已选 ${picked.length} 个成员',
+                    style: AppText.of(context).caption()),
+                const SizedBox(height: AppSpacing.sm),
+                for (final ExitNode node in members)
+                  _pickRow(node, picked.contains(node.id), () {
+                    sheetSetState(() => picked.contains(node.id)
+                        ? picked.remove(node.id)
+                        : picked.add(node.id));
+                  }),
+                const SizedBox(height: AppSpacing.md),
+                _GradientButton(
+                  label: '保存出口池',
+                  onTap: picked.isEmpty
+                      ? null
+                      : () => Navigator.of(sheetContext).pop(true),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (saved != true || !mounted) return;
+    final String name = nameController.text.trim().isEmpty
+        ? (existing?.name ?? '新出口池')
+        : nameController.text.trim();
+    final core.SelectorType selector = switch (mode) {
+      '手动' => core.SelectorType.manual,
+      '故障转移' => core.SelectorType.failover,
+      _ => core.SelectorType.auto,
+    };
+    widget.engine!.upsertPool(core.ExitPool(
+      id: oldPool?.id ?? 'pool-${DateTime.now().millisecondsSinceEpoch}',
+      name: name,
+      nodeIds: picked.toList(),
+      regionFilter: const <String>[],
+      excludedNodeIds: (oldPool?.excludedNodeIds ?? const <String>[])
+          .where(picked.contains)
+          .toList(),
+      selectorType: selector,
+      selectedNodeId: picked.contains(oldPool?.selectedNodeId)
+          ? oldPool!.selectedNodeId
+          : picked.first,
+    ));
+    showSkySnackBar(context, '出口池「$name」已保存（${picked.length} 个成员）');
+  }
+
+  Widget _pickRow(ExitNode node, bool picked, VoidCallback onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Material(
+        color: picked
+            ? AppColors.accent.withValues(alpha: 0.10)
+            : context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md, vertical: 10),
+            child: Row(
+              children: <Widget>[
+                RegionBadge(code: node.regionCode, size: 34),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(node.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.of(context)
+                              .body()
+                              .copyWith(fontWeight: FontWeight.w600)),
+                      Text('${node.protocol} · ${node.regionName}',
+                          style: AppText.of(context).caption()),
+                    ],
+                  ),
+                ),
+                if (picked)
+                  const Icon(Icons.check_circle,
+                      size: 20, color: AppColors.accent),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Create / edit a proxy chain: ordered hops, tap to append,
+  /// compiled as detour-linked cloned outbounds.
+  Future<void> _openChainEditor({ExitGroup? existing}) async {
+    if (widget.engine == null) {
+      showSkySnackBar(context, '引擎未就绪，无法编辑代理链');
+      return;
+    }
+    final TextEditingController nameController =
+        TextEditingController(text: existing?.name ?? '');
+    final List<String> hops = List<String>.of(existing?.chainIds ?? const []);
+    final bool? saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter sheetSetState) {
+            return _SheetScaffold(
+              title: existing == null ? '新建代理链' : '编辑代理链',
+              subtitle: '流量按顺序经每一跳转发，最后一跳为出口。',
+              children: <Widget>[
+                _sheetField(context,
+                    controller: nameController,
+                    label: '链名',
+                    hint: '如 香港中转日本',
+                    icon: Icons.alt_route_outlined),
+                Text('转发顺序（${hops.length} 跳）',
+                    style: AppText.of(context).caption()),
+                const SizedBox(height: AppSpacing.sm),
+                if (hops.isEmpty)
+                  Text('在下方点选节点依次添加。', style: AppText.of(context).caption()),
+                for (int i = 0; i < hops.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                    child: Row(
+                      children: <Widget>[
+                        CircleAvatar(
+                          radius: 13,
+                          backgroundColor:
+                              AppColors.accent.withValues(alpha: 0.15),
+                          child: Text('${i + 1}',
+                              style: AppText.of(context)
+                                  .caption(AppColors.accent)),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        Expanded(
+                            child: Text(_nodeById(hops[i]).name,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.of(context).body())),
+                        IconButton(
+                          tooltip: '上移',
+                          icon: const Icon(Icons.arrow_upward, size: 17),
+                          onPressed: i == 0
+                              ? null
+                              : () => sheetSetState(() {
+                                    final String t = hops[i - 1];
+                                    hops[i - 1] = hops[i];
+                                    hops[i] = t;
+                                  }),
+                        ),
+                        IconButton(
+                          tooltip: '下移',
+                          icon: const Icon(Icons.arrow_downward, size: 17),
+                          onPressed: i == hops.length - 1
+                              ? null
+                              : () => sheetSetState(() {
+                                    final String t = hops[i + 1];
+                                    hops[i + 1] = hops[i];
+                                    hops[i] = t;
+                                  }),
+                        ),
+                        IconButton(
+                          tooltip: '移除',
+                          icon: const Icon(Icons.close, size: 17),
+                          onPressed: () =>
+                              sheetSetState(() => hops.removeAt(i)),
+                        ),
+                      ],
+                    ),
+                  ),
+                const SizedBox(height: AppSpacing.md),
+                Text('点选添加一跳', style: AppText.of(context).caption()),
+                const SizedBox(height: AppSpacing.sm),
+                for (final ExitNode node in _visibleNodes)
+                  _pickRow(node, hops.contains(node.id), () {
+                    sheetSetState(() => hops.contains(node.id)
+                        ? hops.remove(node.id)
+                        : hops.add(node.id));
+                  }),
+                const SizedBox(height: AppSpacing.md),
+                _GradientButton(
+                  label: '保存代理链',
+                  onTap: hops.length < 2
+                      ? null
+                      : () => Navigator.of(sheetContext).pop(true),
+                ),
+                if (hops.length < 2)
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.sm),
+                    child:
+                        Text('至少需要两跳。', style: AppText.of(context).caption()),
+                  ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    if (saved != true || !mounted) return;
+    final String name = nameController.text.trim().isEmpty
+        ? (existing?.name ?? '新代理链')
+        : nameController.text.trim();
+    widget.engine!.upsertPool(core.ExitPool(
+      id: existing?.id ?? 'chain-${DateTime.now().millisecondsSinceEpoch}',
+      name: name,
+      nodeIds: List<String>.of(hops),
+      selectorType: core.SelectorType.manual,
+      selectedNodeId: hops.last,
+      chainNodeIds: List<String>.of(hops),
+    ));
+    showSkySnackBar(context, '代理链「$name」已保存（${hops.length} 跳）');
+  }
+
+  /// Regenerate one auto pool per region from current nodes.
+  Future<void> _regenerateRegionPools() async {
+    if (widget.engine == null) {
+      showSkySnackBar(context, '引擎未就绪，无法生成地区池');
+      return;
+    }
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('按地区重新生成'),
+        content: const Text('将按当前节点地区生成/更新地区出口池，'
+            '旧的地区生成池会被替换，其他出口池与策略不受影响。'),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消')),
+          TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('生成')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final Map<String, List<ExitNode>> byRegion = <String, List<ExitNode>>{};
+    for (final ExitNode n in _visibleNodes) {
+      if (n.regionCode == '--' || n.regionCode.isEmpty) continue;
+      byRegion.putIfAbsent(n.regionCode, () => <ExitNode>[]).add(n);
+    }
+    final Set<String> keep = <String>{};
+    byRegion.forEach((String code, List<ExitNode> nodes) {
+      final String id = 'region-pool-$code';
+      keep.add(id);
+      final core.ExitPool? old = widget.engine!.profile.poolById(id);
+      widget.engine!.upsertPool(core.ExitPool(
+        id: id,
+        name: '${regionNameOf(code)}池',
+        nodeIds: nodes.map((ExitNode n) => n.id).toList(),
+        regionFilter: <String>[code],
+        selectorType: old?.selectorType ?? core.SelectorType.auto,
+        selectedNodeId: old?.selectedNodeId,
+      ));
+    });
+    for (final core.ExitPool pool
+        in List<core.ExitPool>.of(widget.engine!.profile.pools)) {
+      if (pool.id.startsWith('region-pool-') && !keep.contains(pool.id)) {
+        widget.engine!.deletePool(pool.id);
+      }
+    }
+    showSkySnackBar(context, '已按地区生成 ${byRegion.length} 个出口池');
   }
 
   // --- 全部 segment ---------------------------------------------------
@@ -2182,7 +2662,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       ),
       if (_visibleNodes.isNotEmpty) ...<Widget>[
         Text(
-          '点按选中节点，星标收藏，长按可测速、设置前置代理、分享或删除。',
+          '点按选中节点，星标收藏，长按可设置上游、测速、分享或删除。',
           style: AppText.of(context).caption(),
         ),
         const SizedBox(height: AppSpacing.md),
@@ -2234,9 +2714,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     ];
   }
 
-  /// Flat node row: region badge, name + status dot, protocol tag,
-  /// coloured latency and the selected marker. Long-press opens
-  /// speed-test / chain / share / delete.
+  /// Flat node row (~64 high): flag badge, bold name, protocol
+  /// full name in grey, mono latency capsule, light-violet when
+  /// selected. Long-press opens upstream-chain / speed / share.
   Widget _nodeRow(
     ExitNode node, {
     required bool selected,
@@ -2245,7 +2725,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final String? detourId = _detourByNodeId[node.id];
     return Material(
       color: selected
-          ? AppColors.accent.withValues(alpha: 0.09)
+          ? AppColors.accentViolet.withValues(alpha: 0.10)
           : context.palette.surface,
       borderRadius: BorderRadius.circular(AppRadius.lg),
       child: InkWell(
@@ -2253,49 +2733,39 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         onLongPress: () => _nodeMenu(node),
         borderRadius: BorderRadius.circular(AppRadius.lg),
         child: Container(
+          constraints: const BoxConstraints(minHeight: 64),
           padding: const EdgeInsets.symmetric(
             horizontal: AppSpacing.md,
-            vertical: AppSpacing.md,
+            vertical: 10,
           ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.lg),
             border: Border.all(
               color: selected
-                  ? AppColors.accent.withValues(alpha: 0.55)
+                  ? AppColors.accentViolet.withValues(alpha: 0.45)
                   : context.palette.border,
             ),
           ),
           child: Row(
             children: <Widget>[
-              RegionBadge(code: node.regionCode),
+              RegionBadge(code: node.regionCode, size: 40),
               const SizedBox(width: AppSpacing.md),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
                   children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            node.name,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppText.of(context).body().copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
+                    Text(
+                      node.name,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.of(context).body().copyWith(
+                            fontWeight: FontWeight.w700,
                           ),
-                        ),
-                        const SizedBox(width: 6),
-                        StatusDot(
-                          size: 7,
-                          color: node.latencyMs <= 0
-                              ? AppColors.neutral
-                              : AppColors.scoreColor(node.score),
-                        ),
-                      ],
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${node.regionName} · ${node.sourceName}'
+                      '${node.protocol} · ${node.regionName}'
+                      '${node.sourceName.isEmpty ? '' : ' · ${node.sourceName}'}'
                       '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
                       overflow: TextOverflow.ellipsis,
                       style: AppText.of(context).caption(),
@@ -2304,43 +2774,38 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: <Widget>[
-                  Text(
-                    node.latencyMs <= 0 ? '—' : '${node.latencyMs} ms',
-                    style: AppText.of(context).mono(
-                      size: 13,
-                      color: AppColors.latencyColor(node.latencyMs),
-                      weight: FontWeight.w700,
-                    ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: context.palette.surfaceMuted,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Text(
+                  node.latencyMs <= 0 ? '未测速' : '${node.latencyMs} ms',
+                  style: AppText.of(context).mono(
+                    size: 11.5,
+                    color: node.latencyMs <= 0
+                        ? context.palette.textMuted
+                        : AppColors.latencyColor(node.latencyMs),
+                    weight: FontWeight.w700,
                   ),
-                  const SizedBox(height: 4),
-                  TagChip(label: node.protocol, mono: true),
-                ],
+                ),
               ),
               IconButton(
                 tooltip: _isFavorite(node.id) ? '取消收藏' : '收藏',
                 visualDensity: VisualDensity.compact,
                 icon: Icon(
                   _isFavorite(node.id) ? Icons.star : Icons.star_border,
-                  size: 20,
+                  size: 19,
                   color: _isFavorite(node.id)
                       ? AppColors.warning
                       : context.palette.textMuted,
                 ),
                 onPressed: () => widget.controller.toggleFavoriteNode(node.id),
               ),
-              SizedBox(
-                width: 20,
-                child: selected
-                    ? const Icon(
-                        Icons.check_circle,
-                        size: 20,
-                        color: AppColors.accent,
-                      )
-                    : null,
-              ),
+              if (selected)
+                const Icon(Icons.check_circle,
+                    size: 20, color: AppColors.accentViolet),
             ],
           ),
         ),

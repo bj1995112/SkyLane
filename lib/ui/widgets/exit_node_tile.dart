@@ -5,17 +5,34 @@ import '../mock_data.dart';
 import 'common_widgets.dart';
 import 'status_dot.dart';
 
-/// Region badge: two-letter code in a tinted rounded box. This is
-/// SkyLane's own redraw in place of flag artwork (clean-room: no flag
-/// assets are copied or bundled).
+/// Region badge: flag emoji for a two-letter ISO region code in a
+/// tinted rounded box. The flag is rendered by the system emoji font
+/// from regional-indicator code points — no flag assets are bundled.
+/// Codes that are not two ASCII letters (e.g. `--` for unknown) fall
+/// back to showing the code itself.
 class RegionBadge extends StatelessWidget {
   const RegionBadge({super.key, required this.code, this.size = 38});
 
   final String code;
   final double size;
 
+  /// Flag emoji for [code], or null when it is not a two-letter code.
+  static String? flagOf(String code) {
+    String normalized = code.trim().toUpperCase();
+    // UK is not an ISO 3166-1 alpha-2 code (its regional indicators
+    // would render Ukraine); map it to GB.
+    if (normalized == 'UK') normalized = 'GB';
+    if (normalized.length != 2) return null;
+    final List<int> units = normalized.codeUnits;
+    if (units.any((int u) => u < 0x41 || u > 0x5A)) return null;
+    return String.fromCharCodes(
+      units.map((int u) => 0x1F1E6 + (u - 0x41)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final String? flag = flagOf(code);
     return Container(
       width: size,
       height: size,
@@ -25,14 +42,16 @@ class RegionBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.sm),
         border: Border.all(color: context.palette.borderStrong),
       ),
-      child: Text(
-        code,
-        style: AppText.of(context).mono(
-          size: 12,
-          color: AppColors.accent,
-          weight: FontWeight.w700,
-        ),
-      ),
+      child: flag != null
+          ? Text(flag, style: TextStyle(fontSize: size * 0.55, height: 1))
+          : Text(
+              code.trim().isEmpty ? '—' : code,
+              style: AppText.of(context).mono(
+                size: size <= 40 ? 12 : 14,
+                color: AppColors.accent,
+                weight: FontWeight.w700,
+              ),
+            ),
     );
   }
 }
@@ -93,8 +112,8 @@ class ExitNodeTile extends StatelessWidget {
                               child: Text(
                                 node.name,
                                 style: AppText.of(context).body().copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
+                                      fontWeight: FontWeight.w600,
+                                    ),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
@@ -108,8 +127,8 @@ class ExitNodeTile extends StatelessWidget {
                         const SizedBox(height: 2),
                         Text(
                           node.city.isEmpty
-                            ? '${node.regionName} · ${node.sourceName}'
-                            : '${node.regionName} · ${node.city} · ${node.sourceName}',
+                              ? '${node.regionName} · ${node.sourceName}'
+                              : '${node.regionName} · ${node.city} · ${node.sourceName}',
                           style: AppText.of(context).caption(),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -136,7 +155,8 @@ class ExitNodeTile extends StatelessWidget {
                   const SizedBox(width: AppSpacing.md),
                   TagChip(label: node.protocol, mono: true),
                   const SizedBox(width: AppSpacing.lg),
-                  _metric(context,
+                  _metric(
+                    context,
                     '延迟',
                     node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
                     'ms',
@@ -144,14 +164,16 @@ class ExitNodeTile extends StatelessWidget {
                   ),
                   if (wide) ...<Widget>[
                     const SizedBox(width: AppSpacing.lg),
-                    _metric(context,
+                    _metric(
+                      context,
                       '抖动',
                       '${node.jitterMs}',
                       'ms',
                       context.palette.textSecondary,
                     ),
                     const SizedBox(width: AppSpacing.lg),
-                    _metric(context,
+                    _metric(
+                      context,
                       '丢包',
                       node.lossPercent.toStringAsFixed(1),
                       '%',
@@ -180,7 +202,8 @@ class ExitNodeTile extends StatelessWidget {
     );
   }
 
-  Widget _metric(BuildContext context, String label, String value, String unit, Color color) {
+  Widget _metric(BuildContext context, String label, String value, String unit,
+      Color color) {
     return SizedBox(
       width: 58,
       child: Column(
@@ -225,7 +248,8 @@ class ExitNodeTile extends StatelessWidget {
         children: <Widget>[
           Text(
             '${node.score}',
-            style: AppText.of(context).mono(size: 15, color: color, weight: FontWeight.w700),
+            style: AppText.of(context)
+                .mono(size: 15, color: color, weight: FontWeight.w700),
           ),
           Text('评分', style: AppText.of(context).caption(color)),
         ],

@@ -118,6 +118,8 @@ class ExitGroup {
     this.allCandidateIds = const <String>[],
     this.excludedIds = const <String>[],
     this.policiesEnabled,
+    this.regionCode = '',
+    this.chainIds = const <String>[],
   });
 
   final String id;
@@ -141,6 +143,14 @@ class ExitGroup {
   /// policy references the group (nothing to toggle).
   final bool? policiesEnabled;
 
+  /// Dominant region code for the flag badge ('' when mixed).
+  final String regionCode;
+
+  /// Ordered hop node ids when this group is a proxy chain.
+  final List<String> chainIds;
+
+  bool get isChain => chainIds.isNotEmpty;
+
   ExitGroup copyWith({String? mode, String? selectedExitId}) {
     return ExitGroup(
       id: id,
@@ -154,6 +164,8 @@ class ExitGroup {
       allCandidateIds: allCandidateIds,
       excludedIds: excludedIds,
       policiesEnabled: policiesEnabled,
+      regionCode: regionCode,
+      chainIds: chainIds,
     );
   }
 }
@@ -671,8 +683,7 @@ class MockData {
     ),
   ];
 
-  static const List<SubscriptionSource> subscriptions =
-      <SubscriptionSource>[
+  static const List<SubscriptionSource> subscriptions = <SubscriptionSource>[
     SubscriptionSource(
       id: 'sub-main',
       name: '主力订阅',
