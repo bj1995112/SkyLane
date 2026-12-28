@@ -43,7 +43,8 @@ void main() {
         .where((Map<String, dynamic> r) =>
             r.containsKey('rule_set') ||
             r.containsKey('domain_suffix') ||
-            r.containsKey('port'))
+            // port 53 is the DNS hijack rule, not this policy.
+            (r.containsKey('port') && r['action'] != 'hijack-dns'))
         .toList();
     expect(mine, hasLength(3));
     expect(mine.every((Map<String, dynamic> r) => r.length <= 3), isTrue);

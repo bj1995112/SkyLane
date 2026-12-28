@@ -914,6 +914,44 @@ class _Compiler {
       });
     }
 
+    // Fallback filter (the Clash `fallback-filter: geoip CN`
+    // equivalent, sing-box 1.14+ evaluate + match_response):
+    // geosite-cn cannot list every domestic domain (app APIs and
+    // CDN hosts on .com/.net slip through). Without this, such a
+    // name got a FakeIP (or a foreign-CDN answer via the proxy),
+    // geoip-cn could never match the fake/foreign address, and
+    // domestic traffic silently went through the proxy. So for
+    // names no category claimed, first evaluate the direct
+    // resolver's answer: a private or CN address means the name
+    // is domestic — hand back the real direct answer and let
+    // geoip-cn route it direct even when sniffing fails.
+    // Anything else falls through to FakeIP / dns-remote as
+    // before. A queries only: an AAAA direct answer would
+    // reintroduce unreachable-v6 dials under prefer_ipv4, and
+    // the A answer already decides domestic vs foreign.
+    final geoipCnVariants = variantsOf('geoip-cn');
+    if (options.dnsRespectRules &&
+        geoipCnVariants.isNotEmpty &&
+        _finalTag != kDirectTag) {
+      rules.add(<String, dynamic>{
+        'query_type': <String>['A'],
+        'action': 'evaluate',
+        'server': 'dns-direct',
+      });
+      rules.add(<String, dynamic>{
+        'match_response': true,
+        'ip_is_private': true,
+        'action': 'route',
+        'server': 'dns-direct',
+      });
+      rules.add(<String, dynamic>{
+        'match_response': true,
+        'rule_set': geoipCnVariants,
+        'action': 'route',
+        'server': 'dns-direct',
+      });
+    }
+
     if (dns.fakeIpEnabled) {
       rules.add(<String, dynamic>{
         'query_type': <String>['A', 'AAAA'],
@@ -1018,11 +1056,21 @@ class _Compiler {
           'action': 'reject',
           'method': 'default',
         },
-      if (options.dnsLeakProtection)
+      if (options.dnsLeakProtection) ...<Map<String, dynamic>>[
         <String, dynamic>{
           'protocol': <String>['dns'],
           'action': 'hijack-dns',
         },
+        // Apps with a hard-coded resolver (8.8.8.8 etc.) bypass
+        // the TUN DNS address; sniffing may not label their UDP
+        // payloads `dns`, so hijack by port as well. Without
+        // this their answers are real foreign IPs and domestic
+        // names can be sent to the proxy (or leak outright).
+        <String, dynamic>{
+          'port': <int>[53],
+          'action': 'hijack-dns',
+        },
+      ],
       <String, dynamic>{
         'ip_is_private': true,
         'action': 'route',

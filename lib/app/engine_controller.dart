@@ -1129,7 +1129,14 @@ class EngineController extends ChangeNotifier {
     var fresh = 0;
     _profile = _profile.copyWith(
       ruleSets: _profile.ruleSets.map((ref) {
-        final result = byTag[ref.tag];
+        // Multi-source variants are tagged `geosite-cn@sagernet`
+        // while the bundled manifest uses the logical tag; match
+        // on the logical tag too (the URL check below still
+        // ensures only the bundled upstream copy is adopted).
+        // Without this, enabling a second source silently lost
+        // the bundled CN sets and domestic direct vanished until
+        // a download happened to succeed.
+        final result = byTag[ref.tag] ?? byTag[ref.logicalTag];
         // Only refs still pointing at the bundled upstream URL adopt
         // it; other sources / custom templates keep their own path.
         if (result == null || !result.usable || ref.url != result.entry.url) {
@@ -1245,6 +1252,20 @@ class EngineController extends ChangeNotifier {
     final uncached = _profile.ruleSets.any(
         (r) => r.enabled && r.isRemote && (r.path == null || r.path!.isEmpty));
     if (!uncached) return _profile;
+    // Never silently lose domestic direct: if every variant of
+    // geosite-cn / geoip-cn is uncached, those policies compile
+    // away and CN traffic goes to the proxy with no hint why.
+    for (final logical in const <String>['geosite-cn', 'geoip-cn']) {
+      final variants = _profile.ruleSets
+          .where((r) => r.enabled && r.logicalTag == logical)
+          .toList();
+      if (variants.isNotEmpty &&
+          variants.every((r) =>
+              r.isRemote && (r.path == null || r.path!.isEmpty))) {
+        _log('warn',
+            '$logical 规则集未缓存，本次连接国内直连不完整；请在策略页更新规则集后重连');
+      }
+    }
     return _profile.copyWith(
       ruleSets: _profile.ruleSets
           .map((r) =>
@@ -1280,28 +1301,37 @@ class EngineController extends ChangeNotifier {
         ...fresh.flowClass.ruleSetTags,
       }.toList();
       if (merged.length == p.flowClass.ruleSetTags.length) return p;
-      final old = p.flowClass;
       return p.copyWith(
-        flowClass: FlowClass(
-          id: old.id,
-          name: old.name,
-          domains: old.domains,
-          domainSuffixes: old.domainSuffixes,
-          domainKeywords: old.domainKeywords,
-          domainRegexes: old.domainRegexes,
-          ipCidrs: old.ipCidrs,
-          ports: old.ports,
-          portRanges: old.portRanges,
-          processNames: old.processNames,
-          processPaths: old.processPaths,
-          packageNames: old.packageNames,
-          protocols: old.protocols,
-          networks: old.networks,
-          ruleSetTags: merged,
-          invert: old.invert,
-        ),
+        flowClass: p.flowClass.copyWith(ruleSetTags: merged),
       );
     }).toList();
+    // Domestic-direct migration for profiles persisted with the
+    // old preset order (CN last, mail ports OR): broad proxy
+    // categories claimed domestic traffic before 国内直连 ever
+    // saw it, and every 993/465 connection was proxied. Move
+    // policy-cn to right after policy-private (its new preset
+    // slot) when it still sits behind the proxy categories, and
+    // switch the preset mail class to AND. Only the untouched
+    // preset policies are touched; a user who deliberately
+    // reordered CN behind everything gets the new order once —
+    // the old order was the bug being fixed.
+    final cnAt = policies.indexWhere((p) => p.id == 'policy-cn');
+    final privateAt = policies.indexWhere((p) => p.id == 'policy-private');
+    if (cnAt >= 0 && privateAt >= 0 && cnAt > privateAt + 1) {
+      final cn = policies.removeAt(cnAt);
+      policies.insert(privateAt + 1, cn);
+    }
+    for (var i = 0; i < policies.length; i++) {
+      final p = policies[i];
+      if (p.id == 'policy-mail' &&
+          p.flowClass.logic == FlowLogic.or &&
+          p.flowClass.ports.isNotEmpty &&
+          p.flowClass.domainSuffixes.isNotEmpty) {
+        policies[i] = p.copyWith(
+          flowClass: p.flowClass.copyWith(logic: FlowLogic.and),
+        );
+      }
+    }
     if (newSets.isEmpty && newPolicies.isEmpty) {
       return profile.copyWith(policies: policies);
     }

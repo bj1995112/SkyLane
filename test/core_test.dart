@@ -356,7 +356,10 @@ rules:
           (route['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
       expect(rules[0]['action'], 'sniff');
       expect(rules[1]['action'], 'hijack-dns');
-      expect(rules[2]['ip_is_private'], isTrue);
+      // Hard-coded-resolver apps: hijack by port too.
+      expect(rules[2]['action'], 'hijack-dns');
+      expect(rules[2]['port'], <int>[53]);
+      expect(rules[3]['ip_is_private'], isTrue);
 
       int indexOfRuleSet(String tag) => rules.indexWhere(
             (r) =>
@@ -366,12 +369,14 @@ rules:
       final adsIndex = indexOfRuleSet('geosite-category-ads-all');
       final aiIndex = indexOfRuleSet('geosite-openai');
       final cnIndex = indexOfRuleSet('geosite-cn');
-      expect(adsIndex, greaterThan(2));
+      expect(adsIndex, greaterThan(3));
       expect(rules[adsIndex]['action'], 'reject');
-      expect(aiIndex, greaterThan(adsIndex));
-      expect(rules[aiIndex]['outbound'], 'Proxy');
-      expect(cnIndex, greaterThan(aiIndex));
+      // CN direct before every proxy category: broad categories
+      // must not claim domestic traffic first.
+      expect(cnIndex, greaterThan(adsIndex));
       expect(rules[cnIndex]['outbound'], 'direct');
+      expect(aiIndex, greaterThan(cnIndex));
+      expect(rules[aiIndex]['outbound'], 'Proxy');
 
       // Rule-set definitions are remote .srs with update interval.
       final ruleSets =
@@ -424,6 +429,67 @@ rules:
       final route = capped['route'] as Map<String, dynamic>;
       expect((route['default_domain_resolver'] as Map)['strategy'],
           'prefer_ipv4');
+    });
+
+    test('domestic direct: dns fallback filter and rule order', () {
+      final config = compileConfig(recommendedProfile(), nodes);
+      final dns = config['dns'] as Map<String, dynamic>;
+      final dnsRules =
+          (dns['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
+
+      int idx(bool Function(Map<String, dynamic>) f) =>
+          dnsRules.indexWhere(f);
+      final cnDirect = idx((r) =>
+          r['server'] == 'dns-direct' &&
+          r['rule_set'] is List &&
+          (r['rule_set'] as List).contains('geosite-cn') &&
+          r['match_response'] == null);
+      final evaluate = idx((r) => r['action'] == 'evaluate');
+      final geoipFallback = idx((r) =>
+          r['match_response'] == true &&
+          r['rule_set'] is List &&
+          (r['rule_set'] as List).contains('geoip-cn'));
+      final fake = idx((r) => r['server'] == 'dns-fake' &&
+          (r['query_type'] as List?)?.contains('A') == true &&
+          r['rule_set'] == null);
+      // Known CN names resolve direct without evaluating; unknown
+      // names are evaluated against the direct answer and only a
+      // CN/private response is handed back real — the rest still
+      // get FakeIP. Evaluate must precede its match_response rule.
+      expect(cnDirect, greaterThanOrEqualTo(0));
+      expect(evaluate, greaterThan(cnDirect));
+      expect(dnsRules[evaluate]['server'], 'dns-direct');
+      expect(dnsRules[evaluate]['query_type'], <String>['A']);
+      expect(geoipFallback, greaterThan(evaluate));
+      expect(dnsRules[geoipFallback]['server'], 'dns-direct');
+      expect(fake, greaterThan(geoipFallback));
+
+      // Direct mode: no fallback evaluation (nothing to protect).
+      final direct = compileConfig(directProfile(), nodes);
+      final directRules = ((direct['dns'] as Map)['rules'] as List)
+          .cast<Map<String, dynamic>>();
+      expect(directRules.any((r) => r['action'] == 'evaluate'), isFalse);
+
+      // Mail ports are AND with the suffixes: a bare 993 rule
+      // would proxy domestic mail. Exactly one mail rule, carrying
+      // both matchers.
+      final route = config['route'] as Map<String, dynamic>;
+      final rules =
+          (route['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
+      final mailRules = rules
+          .where((r) => (r['port'] as List?)?.contains(993) == true)
+          .toList();
+      expect(mailRules, hasLength(1));
+      expect(mailRules.single['domain_suffix'], contains('gmail.com'));
+      expect(mailRules.single['outbound'], 'Proxy');
+
+      // Preset order: ads, private, CN, then proxy categories.
+      final ids = recommendedProfile().policies.map((p) => p.id).toList();
+      expect(ids.indexOf('policy-cn'),
+          lessThan(ids.indexOf('policy-communication')));
+      expect(ids.indexOf('policy-cn'),
+          lessThan(ids.indexOf('policy-entertainment')));
+      expect(ids.indexOf('policy-cn'), ids.indexOf('policy-private') + 1);
     });
 
     test('manual selector uses selected node as default', () {

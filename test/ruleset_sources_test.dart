@@ -138,11 +138,12 @@ void main() {
       final config = compileConfig(profile, <ProxyNode>[node]);
       final route = config['route'] as Map<String, dynamic>;
       final rules = (route['rules'] as List).cast<Map<String, dynamic>>();
-      // sniff, hijack-dns, private, then custom rules.
-      expect(rules[3]['domain_suffix'], <String>['example.com']);
-      expect(rules[3]['outbound'], 'direct');
-      expect(rules[4]['ip_cidr'], <String>['1.2.3.4/32']);
-      expect(rules[4]['action'], 'reject');
+      // sniff, hijack-dns x2 (protocol + port 53), private, then
+      // custom rules.
+      expect(rules[4]['domain_suffix'], <String>['example.com']);
+      expect(rules[4]['outbound'], 'direct');
+      expect(rules[5]['ip_cidr'], <String>['1.2.3.4/32']);
+      expect(rules[5]['action'], 'reject');
       final sets = (route['rule_set'] as List).cast<Map<String, dynamic>>();
       final cn = sets.firstWhere((s) => s['tag'] == 'geosite-cn');
       expect(cn['url'], contains('cdn.statically.io'));

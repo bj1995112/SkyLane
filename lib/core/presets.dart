@@ -64,7 +64,15 @@ FlowPolicy _policy({
 /// private traffic direct, ads rejected, everything else via proxy.
 ///
 /// Policy order matters (first match wins):
-///   ads → private → AI → streaming → social → dev → CN → (final: proxy)
+///   ads → private → CN direct → AI/streaming/social/dev/… →
+///   (final: proxy)
+///
+/// CN direct sits before every proxy category, not after them:
+/// broad categories (dev/entertainment/communication/mail ports)
+/// overlap domestic domains, and with CN last those overlaps —
+/// plus any domestic name a category happened to list — went
+/// through the proxy. The proxy categories are `!cn`-oriented
+/// upstream, so claiming CN first costs them nothing.
 RoutingProfile recommendedProfile() {
   final ruleSets = <RuleSetRef>[
     _geosite('category-ads-all'),
@@ -121,6 +129,16 @@ RoutingProfile recommendedProfile() {
         id: 'class-private',
         name: '私有网络',
         ruleSetTags: const ['geosite-private'],
+      ),
+      action: const FlowAction.direct(),
+    ),
+    _policy(
+      id: 'policy-cn',
+      name: '国内直连',
+      flowClass: FlowClass(
+        id: 'class-cn',
+        name: '中国大陆',
+        ruleSetTags: const ['geosite-cn', 'geoip-cn'],
       ),
       action: const FlowAction.direct(),
     ),
@@ -263,8 +281,12 @@ RoutingProfile recommendedProfile() {
           'proton.me',
           'protonmail.com',
         ],
-        // IMAPS / SMTPS / submission ports, any-hit with the suffixes.
+        // IMAPS / SMTPS / submission ports. AND with the suffixes:
+        // OR made every connection to these ports proxied, so
+        // domestic mail (QQ/163 on 993/465) went through the
+        // proxy instead of going CN-direct.
         ports: const [993, 995, 465, 587],
+        logic: FlowLogic.and,
       ),
     ),
     _policy(
@@ -329,16 +351,6 @@ RoutingProfile recommendedProfile() {
         name: 'Amazon',
         ruleSetTags: const ['geosite-amazon'],
       ),
-    ),
-    _policy(
-      id: 'policy-cn',
-      name: '国内直连',
-      flowClass: FlowClass(
-        id: 'class-cn',
-        name: '中国大陆',
-        ruleSetTags: const ['geosite-cn', 'geoip-cn'],
-      ),
-      action: const FlowAction.direct(),
     ),
   ];
 
