@@ -106,8 +106,6 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     // cost a PackageManager call per connection. Cache per UID,
     // prefer non-system packages (the ones per-app rules target),
     // cap the list.
-    private val uidPackagesCache = mutableMapOf<Int, List<String>>()
-
     private fun packagesForUid(uid: Int): List<String> {
         synchronized(uidPackagesCache) {
             uidPackagesCache[uid]?.let { return it }
@@ -184,7 +182,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                     type = type,
                     dnsServer = dnsServers,
                     dnsSearchDomain = linkProperties.domains
-                            ?.split(Regex("[,\s]+"))
+                            ?.split(Regex("[,\\s]+"))
                             ?.filter { it.isNotEmpty() }
                             .orEmpty(),
                     gateway = gateways,

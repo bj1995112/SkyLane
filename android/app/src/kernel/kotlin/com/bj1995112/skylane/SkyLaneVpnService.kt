@@ -128,7 +128,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         LocalResolver(
             networkProvider = {
                 networkMonitor.defaultNetwork
-                    ?: networkMonitor.networkMonitor.captureDefaultNetwork()
+                    ?: networkMonitor.captureDefaultNetwork()
             },
             log = ::stageLog,
         )
