@@ -204,4 +204,43 @@ void main() {
       expect(_byTag(config, '链池链路1 #2')['server'], 'a.example.com');
     });
   });
+
+  group('policy second hop', () {
+    test('clones detour through chain pool and rule points at selector', () {
+      final ExitPool exit = ExitPool(id: 'exit', name: '出口', nodeIds: ['a']);
+      final ExitPool front = ExitPool(id: 'front', name: '前置', nodeIds: ['b']);
+      final FlowPolicy policy = FlowPolicy(
+        id: 'pol1',
+        name: '流媒体',
+        flowClass: FlowClass(
+            id: 'c1', name: '流媒体', domainSuffixes: ['netflix.com']),
+        poolId: 'exit',
+        chainPoolId: 'front',
+        logHits: false,
+      );
+      final RoutingProfile profile = RoutingProfile(
+        id: 'p1',
+        name: 'test',
+        pools: [exit, front],
+        policies: [policy],
+        finalPoolId: 'exit',
+      );
+      final Map<String, dynamic> config =
+          compileConfig(profile, [_node('a'), _node('b')]);
+      final Map<dynamic, dynamic> sel = _byTag(config, '流媒体二跳');
+      expect(sel['type'], 'selector');
+      final String clone = (sel['outbounds'] as List).first as String;
+      expect(_byTag(config, clone)['detour'], '前置');
+      final List<dynamic> rules =
+          (config['route'] as Map)['rules'] as List<dynamic>;
+      expect(
+        rules.any((r) =>
+            r is Map && r['outbound'] == '流媒体二跳'),
+        isTrue,
+      );
+      final FlowPolicy round = FlowPolicy.fromJson(policy.toJson());
+      expect(round.chainPoolId, 'front');
+      expect(round.logHits, isFalse);
+    });
+  });
 }

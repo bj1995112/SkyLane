@@ -45,7 +45,12 @@ class _StrategyPageState extends State<StrategyPage> {
   final TextEditingController _simController =
       TextEditingController(text: 'chat.openai.com');
   final TextEditingController _ruleSetSearch = TextEditingController();
+  final TextEditingController _classSearch = TextEditingController();
+  final TextEditingController _policySearch = TextEditingController();
   String _ruleSetQuery = '';
+  String _classQuery = '';
+  String _policyQuery = '';
+  bool _simWhy = false;
   _SimResult? _simResult;
   String? _simError;
 
@@ -226,6 +231,8 @@ class _StrategyPageState extends State<StrategyPage> {
     _engine.removeListener(_onEngineChanged);
     _simController.dispose();
     _ruleSetSearch.dispose();
+    _classSearch.dispose();
+    _policySearch.dispose();
     super.dispose();
   }
 
@@ -255,6 +262,32 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ),
               _healthCapsule(),
+              const SizedBox(width: 8),
+              Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                child: InkWell(
+                  onTap: _showTemplates,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 8),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      border: Border.all(
+                          color: context.palette.primarySolid),
+                    ),
+                    child: Text(
+                      '模板',
+                      style: TextStyle(
+                        color: context.palette.primarySolid,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ],
           ),
           const SizedBox(height: 18),
@@ -347,6 +380,8 @@ class _StrategyPageState extends State<StrategyPage> {
         // simulator. The extra entry tiles (pools / chain / hits /
         // custom rules) sit below so the first screen matches.
         return <Widget>[
+          _howItWorksCard(),
+          const SizedBox(height: AppSpacing.cardGap),
           _trafficCard(),
           const SizedBox(height: AppSpacing.cardGap),
           _overviewTiles(more: false),
@@ -536,6 +571,98 @@ class _StrategyPageState extends State<StrategyPage> {
         ),
         if (trailing != null) trailing,
       ],
+    );
+  }
+
+  Future<void> _showTemplates() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: context.palette.sheetBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+      ),
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.of(context).size.height * 0.85,
+          ),
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+            child: _presetsCard(),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _howItWorksCard() {
+    const List<(String, String, IconData, Color)> steps =
+        <(String, String, IconData, Color)>[
+      ('1 · 流分类', '按域名、IP、应用或规则集把连接归类', Icons.hub_outlined,
+          Color(0xFF4F46E5)),
+      ('2 · 流行为', '决定代理、直连、拦截或故障转移', Icons.alt_route,
+          Color(0xFF0891B2)),
+      ('3 · 出口池', '代理流量从候选节点里挑一个出口', Icons.group_work_outlined,
+          Color(0xFF3E9B4F)),
+    ];
+    return _plainCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          _cardHeader('工作原理'),
+          const SizedBox(height: 14),
+          for (int i = 0; i < steps.length; i++) ...<Widget>[
+            Row(
+              children: <Widget>[
+                _iconTile(steps[i].$3, steps[i].$4),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(steps[i].$1,
+                          style: AppText.of(context)
+                              .body()
+                              .copyWith(fontWeight: FontWeight.w600)),
+                      Text(steps[i].$2,
+                          style: AppText.of(context).caption()),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (i != steps.length - 1) const SizedBox(height: 12),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _emptyState(IconData icon, String title, String subtitle,
+      {String? actionLabel, VoidCallback? onAction}) {
+    return _plainCard(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 18),
+        child: Column(
+          children: <Widget>[
+            _iconTile(icon, context.palette.primarySolid, size: 48),
+            const SizedBox(height: 12),
+            Text(title,
+                style: AppText.of(context)
+                    .body()
+                    .copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(height: 4),
+            Text(subtitle,
+                textAlign: TextAlign.center,
+                style: AppText.of(context).caption()),
+            if (actionLabel != null && onAction != null) ...<Widget>[
+              const SizedBox(height: 14),
+              _blackButton(actionLabel, onAction),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
@@ -1187,6 +1314,11 @@ class _StrategyPageState extends State<StrategyPage> {
   // ------------------------------------------------------------------
   Widget _poolsCard() {
     final List<_Pool> pools = _pools;
+    if (pools.isEmpty) {
+      return _emptyState(Icons.group_work_outlined, '暂无出口池',
+          '新建一个出口池，圈定候选节点与挑选方式。',
+          actionLabel: '新建出口池', onAction: () => _editPool(null));
+    }
     return _plainCard(
       child: Column(
         children: <Widget>[
@@ -1721,10 +1853,34 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
         ),
         const SizedBox(height: AppSpacing.cardGap),
-        _rowsCard(<Widget>[
-          for (int i = 0; i < _profile.policies.length; i++)
-            _classRow(_profile.policies[i], palette[i % palette.length]),
-        ]),
+        TextField(
+          controller: _classSearch,
+          onChanged: (String v) => setState(() => _classQuery = v),
+          decoration: skyOutlineInputDecoration(
+            context,
+            hint: '搜索流分类',
+            icon: Icons.search,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.cardGap),
+        if (_profile.policies.isEmpty)
+          _emptyState(Icons.hub_outlined, '暂无流分类',
+              '新建一个分类，把连接按域名、IP 或应用归组。',
+              actionLabel: '新建流分类', onAction: () => _editClass(null))
+        else if (_profile.policies
+            .where((FlowPolicy p) =>
+                _classQuery.trim().isEmpty ||
+                p.flowClass.name.contains(_classQuery.trim()))
+            .isEmpty)
+          _emptyState(Icons.search_off, '没有匹配的流分类', '换个关键词试试。')
+        else
+          _rowsCard(<Widget>[
+            for (int i = 0; i < _profile.policies.length; i++)
+              if (_classQuery.trim().isEmpty ||
+                  _profile.policies[i].flowClass.name
+                      .contains(_classQuery.trim()))
+                _classRow(_profile.policies[i], palette[i % palette.length]),
+          ]),
       ],
     );
   }
@@ -1904,6 +2060,31 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
         ),
         const SizedBox(height: AppSpacing.cardGap),
+        TextField(
+          controller: _policySearch,
+          onChanged: (String v) => setState(() => _policyQuery = v),
+          decoration: skyOutlineInputDecoration(
+            context,
+            hint: '搜索流策略（搜索时点行编辑，清空后可拖拽调序）',
+            icon: Icons.search,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.cardGap),
+        if (policies.isEmpty)
+          _emptyState(Icons.alt_route, '暂无流策略',
+              '新建一条策略，把流分类绑定到处置方式与出口池。',
+              actionLabel: '新建流策略', onAction: () => _editPolicy(null))
+        else if (_policyQuery.trim().isNotEmpty)
+          _rowsCard(<Widget>[
+            for (int i = 0; i < policies.length; i++)
+              if (policies[i].name.contains(_policyQuery.trim()) ||
+                  policies[i]
+                      .flowClass
+                      .name
+                      .contains(_policyQuery.trim()))
+                _policyRow(policies[i], i, policies.length),
+          ])
+        else
         Container(
           decoration: BoxDecoration(
             color: context.palette.surface,
@@ -2051,6 +2232,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         policy.name,
                         if (policy.action.type == FlowActionType.route)
                           '出口池 ${pool?.name ?? '未绑定'}',
+                        if (policy.chainPoolId != null) '链式二跳',
                         if (catchAll) '兜底 · 固定末尾',
                         if (!policy.enabled) '已停用',
                       ].join(' · '),
@@ -2487,7 +2669,37 @@ class _StrategyPageState extends State<StrategyPage> {
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
-          Text(result.reason, style: AppText.of(context).bodySmall()),
+          InkWell(
+            onTap: () => setState(() => _simWhy = !_simWhy),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text('为什么',
+                    style: TextStyle(
+                      color: context.palette.primarySolid,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    )),
+                Icon(
+                  _simWhy
+                      ? Icons.keyboard_arrow_up
+                      : Icons.keyboard_arrow_down,
+                  size: 17,
+                  color: context.palette.primarySolid,
+                ),
+              ],
+            ),
+          ),
+          if (_simWhy) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(result.reason, style: AppText.of(context).bodySmall()),
+            const SizedBox(height: 4),
+            Text(
+              '按流策略列表自上而下匹配，首个命中的分类决定行为与出口；'
+              '规则集内容需内核加载后判定，模拟只对显式域名规则给出确定结论。',
+              style: AppText.of(context).caption(),
+            ),
+          ],
         ],
       ),
     );
@@ -3231,6 +3443,9 @@ class _StrategyPageState extends State<StrategyPage> {
               : _profile.policies.first.flowClass.ruleSetTags)),
     };
     bool enabled = policy?.enabled ?? true;
+    bool chainOn = policy?.chainPoolId != null;
+    String chainPoolId = policy?.chainPoolId ?? '';
+    bool logHits = policy?.logHits ?? true;
     String fallback =
         _profile.finalDirect || _profile.poolById(_profile.finalPoolId) == null
             ? (_profile.finalDirect || _profile.pools.isEmpty
@@ -3505,10 +3720,25 @@ class _StrategyPageState extends State<StrategyPage> {
                       const SizedBox(height: AppSpacing.md),
                       _switchRow(
                         title: '链式代理（二跳）',
-                        subtitle: '未实现：模型与内核配置暂不支持给单条策略加第二跳出口',
-                        value: false,
-                        onChanged: null,
+                        subtitle: '先经第二跳出口池拨号，再从本策略出口池出站',
+                        value: chainOn,
+                        onChanged: (bool v) =>
+                            setSheetState(() => chainOn = v),
                       ),
+                      if (chainOn) ...<Widget>[
+                        _dropdownField<String>(
+                          label: '第二跳出口池',
+                          value: chainPoolId,
+                          options: <(String, String)>[
+                            ('', '（请选择）'),
+                            for (final ExitPool p in _profile.pools)
+                              if (p.id != poolId) (p.id, p.name),
+                          ],
+                          onChanged: (String v) =>
+                              setSheetState(() => chainPoolId = v),
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                      ],
                       const SizedBox(height: AppSpacing.sm),
                       _dropdownField<String>(
                         label: '兜底（全部未命中时 · 全局）',
@@ -3530,9 +3760,10 @@ class _StrategyPageState extends State<StrategyPage> {
                       ),
                       _switchRow(
                         title: '记录命中',
-                        subtitle: '未实现：内核尚未上报逐策略命中统计（见命中分析）',
-                        value: false,
-                        onChanged: null,
+                        subtitle: '在命中分析中统计这条策略出口的连接与流量',
+                        value: logHits,
+                        onChanged: (bool v) =>
+                            setSheetState(() => logHits = v),
                       ),
                       if (policy != null)
                         Text(
@@ -3574,6 +3805,13 @@ class _StrategyPageState extends State<StrategyPage> {
                             }
                             if (classSourceId == null) {
                               setSheetState(() => error = '暂无流分类可绑，先新建流分类');
+                              return;
+                            }
+                            if (chainOn &&
+                                (chainPoolId.isEmpty ||
+                                    chainPoolId == poolId)) {
+                              setSheetState(
+                                  () => error = '链式代理需选择与出口池不同的第二跳出口池');
                               return;
                             }
                             Navigator.of(context).pop('save');
@@ -3643,6 +3881,8 @@ class _StrategyPageState extends State<StrategyPage> {
       selectedNodeId: pickedNodeId,
       enabled: enabled,
       priority: policy?.priority ?? 0,
+      chainPoolId: chainOn ? chainPoolId : null,
+      logHits: logHits,
     );
     final List<FlowPolicy> policies = List<FlowPolicy>.of(_profile.policies);
     if (policy == null) {

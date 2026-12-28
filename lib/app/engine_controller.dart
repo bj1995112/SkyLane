@@ -1607,6 +1607,15 @@ class EngineController extends ChangeNotifier {
       if (event.isClosed) _activeConnectionIds.remove(event.id);
       final outbound =
           event.outbound.isEmpty ? '未知出口' : event.outbound;
+      // Respect per-policy 记录命中: skip when every policy bound
+      // to this outbound (pool name or `<policy>二跳`) opted out.
+      final List<FlowPolicy> bound = _profile.policies.where((pol) {
+        final ExitPool? pool = _profile.poolById(pol.poolId);
+        return outbound == pool?.name || outbound == '${pol.name}二跳';
+      }).toList();
+      if (bound.isNotEmpty && bound.every((pol) => !pol.logHits)) {
+        continue;
+      }
       final key = '$outbound\u0000${event.rule}';
       final acc = _hits.putIfAbsent(
         key,

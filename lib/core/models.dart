@@ -770,6 +770,8 @@ class FlowPolicy {
     this.selectedNodeId,
     this.enabled = true,
     this.priority = 0,
+    this.chainPoolId,
+    this.logHits = true,
   });
 
   final String id;
@@ -791,6 +793,13 @@ class FlowPolicy {
 
   final bool enabled;
 
+  /// Optional second-hop exit pool (chain proxy): traffic first
+  /// dials through this pool, then exits via [poolId] members.
+  final String? chainPoolId;
+
+  /// Whether hits of this policy are recorded in hit analysis.
+  final bool logHits;
+
   FlowPolicy copyWith({
     String? name,
     FlowClass? flowClass,
@@ -801,6 +810,9 @@ class FlowPolicy {
     bool clearSelectedNodeId = false,
     bool? enabled,
     int? priority,
+    String? chainPoolId,
+    bool clearChainPoolId = false,
+    bool? logHits,
   }) {
     return FlowPolicy(
       id: id,
@@ -813,6 +825,9 @@ class FlowPolicy {
           clearSelectedNodeId ? null : (selectedNodeId ?? this.selectedNodeId),
       enabled: enabled ?? this.enabled,
       priority: priority ?? this.priority,
+      chainPoolId:
+          clearChainPoolId ? null : (chainPoolId ?? this.chainPoolId),
+      logHits: logHits ?? this.logHits,
     );
   }
 
@@ -826,6 +841,8 @@ class FlowPolicy {
         'selectorType': selectorType.name,
         if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
         'enabled': enabled,
+        if (chainPoolId != null) 'chainPoolId': chainPoolId,
+        if (!logHits) 'logHits': false,
       };
 
   factory FlowPolicy.fromJson(Map<String, dynamic> json) => FlowPolicy(
@@ -837,6 +854,8 @@ class FlowPolicy {
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
         enabled: _bool(json['enabled'], true),
+        chainPoolId: _strOrNull(json['chainPoolId']),
+        logHits: json['logHits'] != false,
         priority:
             json['priority'] is num ? (json['priority'] as num).toInt() : 0,
       );

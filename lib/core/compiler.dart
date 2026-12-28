@@ -77,6 +77,7 @@ class _Compiler {
     final outbounds = <Map<String, dynamic>>[
       ..._poolOutbounds(),
       ..._chainOutbounds(),
+      ..._policyChainOutbounds(),
       ...nodes
           .where((n) => n.protocol != ProxyProtocol.wireguard)
           .map(_nodeOutbound),
@@ -302,6 +303,59 @@ class _Compiler {
         if (i > 0) outbound['detour'] = tags[i - 1];
         outbounds.add(outbound);
       }
+    }
+    return outbounds;
+  }
+
+  /// Per-policy second hop: clones of the policy pool members
+  /// detouring through the chain pool, grouped by a selector
+  /// tagged `<policy>二跳`. Empty when no policy chains.
+  final Map<String, String> _policyChainTags = <String, String>{};
+
+  String? _policyChainTag(FlowPolicy policy) {
+    if (policy.action.type != FlowActionType.route ||
+        policy.chainPoolId == null ||
+        policy.chainPoolId == policy.poolId) {
+      return null;
+    }
+    final ExitPool? pool = profile.poolById(policy.poolId);
+    final ExitPool? chain = profile.poolById(policy.chainPoolId);
+    if (pool == null || chain == null) return null;
+    final List<ProxyNode> members = _poolMembers(pool)
+        .where((n) => n.protocol != ProxyProtocol.wireguard)
+        .toList();
+    if (members.isEmpty) return null;
+    return _policyChainTags.putIfAbsent(
+        policy.id, () => _claimTag('${policy.name}二跳', '${policy.id}二跳'));
+  }
+
+  List<Map<String, dynamic>> _policyChainOutbounds() {
+    final List<Map<String, dynamic>> outbounds = <Map<String, dynamic>>[];
+    for (final FlowPolicy policy in profile.policies) {
+      final String? tag = _policyChainTag(policy);
+      if (tag == null) continue;
+      final ExitPool pool = profile.poolById(policy.poolId)!;
+      final String chainTag = _poolTags[policy.chainPoolId]!;
+      final List<ProxyNode> members = _poolMembers(pool)
+          .where((n) => n.protocol != ProxyProtocol.wireguard)
+          .toList();
+      final List<String> cloneTags = <String>[];
+      for (int i = 0; i < members.length; i++) {
+        final String cloneTag =
+            _claimTag('$tag·${members[i].name}', '$tag·${i + 1}');
+        cloneTags.add(cloneTag);
+        final Map<String, dynamic> outbound =
+            _buildNodeOutbound(members[i], cloneTag);
+        outbound['detour'] = chainTag;
+        outbounds.add(outbound);
+      }
+      outbounds.add(<String, dynamic>{
+        'type': 'selector',
+        'tag': tag,
+        'outbounds': cloneTags,
+        'default': cloneTags.first,
+        'interrupt_exist_connections': false,
+      });
     }
     return outbounds;
   }
@@ -856,7 +910,8 @@ class _Compiler {
       case FlowActionType.route:
         final pool = profile.poolById(policy.poolId);
         rule['action'] = 'route';
-        rule['outbound'] = pool != null ? _poolTags[pool.id] : _finalTag;
+        rule['outbound'] = _policyChainTag(policy) ??
+            (pool != null ? _poolTags[pool.id] : _finalTag);
         break;
       case FlowActionType.direct:
         rule['action'] = 'route';
