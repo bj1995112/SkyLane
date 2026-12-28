@@ -58,19 +58,53 @@ object KernelChannel {
     private const val EVENT_CHANNEL = "com.bj1995112.skylane/kernel_events"
     const val VPN_REQUEST_CODE = 1002
 
+    /**
+     * prepareVpn 调用方在系统授权页返回前一直挂起等待，不先回
+     * false。授权允许后 Dart 侧的 connect() 自动继续启动，用户
+     * 只需点一次连接（与官方客户端一致）。并发调用（例如取消后
+     * 立刻重连、旧调用还没返回）共用同一次系统授权，全部在
+     * onActivityResult 时一并回复。
+     */
+    private val pendingVpnResults = mutableListOf<MethodChannel.Result>()
+
+    /** MainActivity.onActivityResult 转发到这里。 */
+    fun onVpnPermissionResult(activity: Activity, requestCode: Int, resultCode: Int) {
+        if (requestCode != VPN_REQUEST_CODE) return
+        val granted = resultCode == Activity.RESULT_OK &&
+            VpnService.prepare(activity) == null
+        val pending = pendingVpnResults.toList()
+        pendingVpnResults.clear()
+        pending.forEach { it.success(granted) }
+    }
+
     fun register(activity: Activity, engine: FlutterEngine) {
         MethodChannel(engine.dartExecutor.binaryMessenger, METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "prepareVpn" -> {
                         val intent = VpnService.prepare(activity)
-                        if (intent == null) {
-                            result.success(true)
-                        } else {
-                            activity.startActivityForResult(intent, VPN_REQUEST_CODE)
-                            // 授权结果由用户在系统页决定；Dart 侧随后
-                            // 再次调用 prepareVpn 确认。此处先回 false。
-                            result.success(false)
+                        when {
+                            intent == null -> result.success(true)
+                            pendingVpnResults.isNotEmpty() -> {
+                                // 系统授权页已在前台，等同一次结果。
+                                pendingVpnResults.add(result)
+                            }
+                            else -> {
+                                pendingVpnResults.add(result)
+                                try {
+                                    activity.startActivityForResult(
+                                        intent,
+                                        VPN_REQUEST_CODE,
+                                    )
+                                } catch (e: Exception) {
+                                    pendingVpnResults.remove(result)
+                                    result.error(
+                                        "vpn_permission_failed",
+                                        e.message,
+                                        null,
+                                    )
+                                }
+                            }
                         }
                     }
                     "start" -> {

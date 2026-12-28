@@ -13,4 +13,12 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         KernelChannel.register(this, flutterEngine)
     }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        // VPN 系统授权结果：回复挂起的 prepareVpn，Dart 侧随即
+        // 自动继续启动，无需用户再点一次连接。
+        KernelChannel.onVpnPermissionResult(this, requestCode, resultCode)
+    }
 }

@@ -1260,13 +1260,16 @@ class EngineController extends ChangeNotifier {
     try {
       // VPN permission first: the system dialog must appear
       // immediately, not after minutes of rule-set downloads.
-      final prepared = await KernelChannel.prepareVpn()
-          .timeout(const Duration(seconds: 15));
+      // prepareVpn waits for the user's decision in the system
+      // dialog; on grant this connect() continues automatically
+      // (one tap total, like the official client). No short
+      // timeout: the user may take a while to decide.
+      final prepared = await KernelChannel.prepareVpn();
       if (cancelled()) return false;
       if (!prepared) {
         _kernelState = KernelState.stopped;
         _connectStage = null;
-        _lastError = '等待 VPN 授权：请在系统弹窗中允许后再次点按连接。';
+        _lastError = 'VPN 授权已取消，未连接。';
         _log('warn', _lastError!);
         notifyListeners();
         return false;

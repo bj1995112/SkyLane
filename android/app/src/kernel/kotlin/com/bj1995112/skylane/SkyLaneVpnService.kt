@@ -60,6 +60,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
@@ -105,6 +106,9 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     private var commandServer: CommandServer? = null
     private var logClient: CommandClient? = null
+    @Volatile private var logClientWanted = false
+    @Volatile private var logClientReady = false
+    private val logClientGeneration = AtomicInteger(0)
     @Volatile private var defaultNetwork: Network? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var setupDone = false
@@ -204,6 +208,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 "watchdog fired gen=$generation currentGen=${startGeneration.get()} " +
                     "guard=${startGuard.get()} state=$state",
             )
+            emitCoreLogTail("watchdog")
             if (startGuard.get() && generation == startGeneration.get() && state != "running") {
                 stageLog("watchdog: startOrReloadService >25s, interrupting")
                 setState("error", "内核启动超时（25s），已中断")
@@ -212,6 +217,11 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 }, "skylane-watchdog-stop").start()
             }
         }, 25, TimeUnit.SECONDS)
+        watchdog.schedule({
+            if (generation == startGeneration.get() && state == "starting") {
+                emitCoreLogTail("starting-8s")
+            }
+        }, 8, TimeUnit.SECONDS)
         try {
             stageLog("startCore begin thread=${Thread.currentThread().name} configBytes=${configJson.length}")
             captureDefaultNetwork()
@@ -227,7 +237,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             }
             connectLogClient()
             stageLog("commandServer ready, startOrReloadService")
-            server.startOrReloadService(configJson, OverrideOptions())
+            server.startOrReloadService(withCoreLogOutput(configJson), OverrideOptions())
             startedAtEpochMs = System.currentTimeMillis()
             stageLog("startOrReloadService returned")
             setState("running", "内核已启动")
@@ -236,6 +246,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             // must still reach the UI instead of leaving it in
             // "启动中" with no message.
             stageLog("startCore failed: ${e.javaClass.simpleName}: ${e.message}")
+            emitCoreLogTail("start-failed")
             Log.e(TAG, "start core failed", e)
             setState("error", e.message ?: e.javaClass.simpleName)
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -455,8 +466,10 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     override fun autoDetectInterfaceControl(fd: Int) {
         // 出站 socket 绕过 TUN，防止回环。
+        // Official client ignores the result; throwing here turns
+        // a transient protect failure into a fatal dial error.
         if (!protect(fd)) {
-            error("android: VpnService.protect($fd) failed")
+            stageLog("autoDetectInterfaceControl protect($fd) returned false")
         }
     }
 
@@ -920,15 +933,18 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             if (javaInterface.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
             if (javaInterface.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
             if (javaInterface.supportsMulticast()) flags = flags or OsConstants.IFF_MULTICAST
+            // Strip IPv6 zone ids (%wlan0): core parses addresses
+            // with netip.MustParsePrefix, which panics on zones.
+            // Official client rebuilds Inet6Address from raw bytes.
             val addresses = javaInterface.interfaceAddresses.map {
-                "${it.address.hostAddress}/${it.networkPrefixLength}"
+                "${stripZone(it.address)}/${it.networkPrefixLength}"
             }
-            val dnsServers = linkProperties.dnsServers.mapNotNull { it.hostAddress }
+            val dnsServers = linkProperties.dnsServers.map { stripZone(it) }
             val gateways = linkProperties.routes
                 .filter { it.destination.prefixLength == 0 }
                 .mapNotNull { it.gateway }
                 .filterNot { it.isAnyLocalAddress }
-                .mapNotNull { it.hostAddress }
+                .map { stripZone(it) }
             result.add(
                 LibboxNetworkInterface().apply {
                     setIndex(javaInterface.index)
@@ -959,7 +975,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                     if (!javaInterface.isUp || javaInterface.isLoopback) continue
                     if (javaInterface.name.startsWith("tun")) continue
                     val addresses = javaInterface.interfaceAddresses.map {
-                        "${it.address.hostAddress}/${it.networkPrefixLength}"
+                        "${stripZone(it.address)}/${it.networkPrefixLength}"
                     }
                     if (addresses.isEmpty()) continue
                     result.add(
@@ -1037,7 +1053,9 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     override fun startNeighborMonitor(listener: NeighborUpdateListener) {
-        error("android: neighbor monitor not supported")
+        // No-op instead of error: throwing here can fail router
+        // Initialize if a neighbor rule is ever present.
+        stageLog("startNeighborMonitor: not supported, ignoring")
     }
 
     override fun closeNeighborMonitor(listener: NeighborUpdateListener) {
@@ -1083,6 +1101,48 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         error("android: platform bridge not supported")
     }
 
+    private fun stripZone(address: InetAddress): String =
+        address.hostAddress?.substringBefore('%') ?: ""
+
+    /**
+     * Force core logs to a file we can tail. CommandLog subscription
+     * cannot deliver during box Initialize (GetDefaultLogLevel
+     * returns ErrInvalid while instance==nil, killing the stream
+     * before saved lines are sent), so a hang in Initialize leaves
+     * no core log at all without this.
+     */
+    private fun withCoreLogOutput(configJson: String): String {
+        return try {
+            val root = JSONObject(configJson)
+            val log = root.optJSONObject("log") ?: JSONObject()
+            val coreLog = File(filesDir, "core.log")
+            try { coreLog.writeText("") } catch (_: Exception) {}
+            log.put("output", coreLog.absolutePath)
+            root.put("log", log)
+            root.toString()
+        } catch (e: Throwable) {
+            stageLog("withCoreLogOutput failed: ${e.message}")
+            configJson
+        }
+    }
+
+    private fun emitCoreLogTail(reason: String) {
+        try {
+            val coreLog = File(filesDir, "core.log")
+            if (!coreLog.exists()) {
+                stageLog("core.log missing ($reason)")
+                return
+            }
+            val lines = coreLog.readLines()
+            stageLog("core.log tail ($reason) totalLines=${lines.size}")
+            lines.takeLast(80).forEach { line ->
+                KernelEvents.emitLog("info", "[core-file] $line")
+            }
+        } catch (e: Throwable) {
+            stageLog("emitCoreLogTail failed: ${e.message}")
+        }
+    }
+
     // ---- CommandClient 日志订阅 ----
     // Core logs do NOT arrive via PlatformInterface (writeLog was
     // removed in libbox 1.14) nor writeDebugMessage (debug only):
@@ -1097,9 +1157,18 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
         override fun disconnected(message: String) {
             stageLog("logClient disconnected: $message")
+            logClientReady = false
+            // Expected while box is still initializing: instance is
+            // nil until newInstance returns, GetDefaultLogLevel
+            // fails with ErrInvalid and libbox kills the stream.
+            // Retry until it succeeds (official client only connects
+            // after service started; we retry to also catch Start).
+            scheduleLogClientRetry()
         }
 
         override fun setDefaultLogLevel(level: Int) {
+            logClientReady = true
+            stageLog("logClient ready level=$level")
         }
 
         override fun clearLogs() {
@@ -1137,32 +1206,57 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     private fun connectLogClient() {
-        if (logClient != null) return
+        logClientWanted = true
+        val generation = logClientGeneration.incrementAndGet()
+        connectLogClientAttempt(generation, 0)
+    }
+
+    private fun scheduleLogClientRetry() {
+        if (!logClientWanted || logClientReady) return
+        if (state != "starting" && state != "running") return
+        val generation = logClientGeneration.get()
+        Thread({
+            try { Thread.sleep(2000) } catch (_: InterruptedException) { return@Thread }
+            if (logClientWanted && !logClientReady &&
+                generation == logClientGeneration.get() &&
+                (state == "starting" || state == "running")
+            ) {
+                connectLogClientAttempt(generation, 1)
+            }
+        }, "skylane-log-retry").start()
+    }
+
+    private fun connectLogClientAttempt(generation: Int, attempt: Int) {
+        if (!logClientWanted || generation != logClientGeneration.get()) return
         try {
+            try { logClient?.disconnect() } catch (_: Throwable) {}
             val options = CommandClientOptions().apply {
                 addCommand(Libbox.CommandLog)
             }
             val client = Libbox.newCommandClient(logClientHandler, options)
             logClient = client
-            // Connect off the core thread: it dials the command
-            // server socket and must not delay startOrReloadService.
             Thread({
                 try {
                     client.connect()
+                    if (attempt == 0) stageLog("logClient connect returned")
                 } catch (e: Throwable) {
                     stageLog("logClient connect failed: ${e.message}")
+                    scheduleLogClientRetry()
                 }
             }, "skylane-log-client").start()
         } catch (e: Throwable) {
             stageLog("logClient create failed: ${e.message}")
+            scheduleLogClientRetry()
         }
     }
 
     private fun disconnectLogClient() {
+        logClientWanted = false
+        logClientReady = false
+        logClientGeneration.incrementAndGet()
         try {
             logClient?.disconnect()
-        } catch (_: Throwable) {
-        }
+        } catch (_: Throwable) {}
         logClient = null
     }
 

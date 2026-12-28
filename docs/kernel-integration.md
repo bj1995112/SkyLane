@@ -118,7 +118,7 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `prepareVpn` | — | `bool` | 调 `VpnService.prepare()`，未授权时拉起系统授权页；已授权返回 true |
+| `prepareVpn` | — | `bool` | 调 `VpnService.prepare()`；已授权立即返回 true，未授权拉起系统授权页并挂起等待 `onActivityResult`：允许返回 true（Dart 侧自动继续启动，只需点一次连接），取消返回 false |
 | `start` | `configJson: String`, `profileName: String?` | `bool` | 写配置、启动前台 VpnService 并 `startOrReloadService`；已运行时等价于 reload |
 | `stop` | — | `bool` | `closeService`、关 TUN、停前台服务 |
 | `getStatus` | — | `Map` | `{state, sinceEpochMs, coreVersion, profileName}`，state ∈ `stopped/starting/running/stopping/error` |

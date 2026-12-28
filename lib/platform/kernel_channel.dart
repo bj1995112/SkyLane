@@ -73,8 +73,9 @@ class KernelChannel {
   static const EventChannel _events =
       EventChannel('com.bj1995112.skylane/kernel_events');
 
-  /// 请求 VPN 授权。返回 true 表示已授权可直接 start；
-  /// false 表示已拉起系统授权页，授权后需再次调用确认。
+  /// 请求 VPN 授权。未授权时拉起系统授权页并挂起等待用户决定：
+  /// 允许返回 true（调用方随即自动继续启动，只需点一次连接），
+  /// 取消/拒绝返回 false。
   static Future<bool> prepareVpn() async =>
       await _methods.invokeMethod<bool>('prepareVpn') ?? false;
 

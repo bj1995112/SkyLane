@@ -266,6 +266,76 @@ void main() {
       expect(engine.connectStage, isNull);
     });
 
+    test('vpn permission grant continues connect automatically (one tap)',
+        () async {
+      const channel = MethodChannel('com.bj1995112.skylane/kernel');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var startCalls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        return switch (call.method) {
+          // Native side holds prepareVpn until the user decides in
+          // the system dialog; simulate a delayed grant.
+          'prepareVpn' => await Future<bool>.delayed(
+              const Duration(milliseconds: 50), () => true),
+          'start' => () {
+              startCalls++;
+              return true;
+            }(),
+          'stop' => true,
+          'getStatus' => <String, Object?>{
+              'state': 'starting',
+              'sinceEpochMs': 0,
+              'coreVersion': '1.14.11',
+            },
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final engine = EngineController(
+        store: MemoryEngineStateStore(),
+        rulesetBudget: const Duration(milliseconds: 100),
+      );
+      addTearDown(engine.dispose);
+      engine.setNodes(<ProxyNode>[node('hk1', 'HK 01')]);
+      final ok = await engine.connect();
+      expect(ok, isTrue);
+      expect(startCalls, 1);
+      expect(engine.kernelState, KernelState.starting);
+    });
+
+    test('vpn permission denied returns to stopped without starting',
+        () async {
+      const channel = MethodChannel('com.bj1995112.skylane/kernel');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var startCalls = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        return switch (call.method) {
+          'prepareVpn' => false, // user cancelled the system dialog
+          'start' => () {
+              startCalls++;
+              return true;
+            }(),
+          'stop' => true,
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      engine.setNodes(<ProxyNode>[node('hk1', 'HK 01')]);
+      final ok = await engine.connect();
+      expect(ok, isFalse);
+      expect(startCalls, 0);
+      expect(engine.kernelState, KernelState.stopped);
+      expect(engine.connected, isFalse);
+      expect(engine.lastError, contains('授权已取消'));
+      expect(engine.connectStage, isNull);
+    });
+
     test('connect with nodes but no kernel reports kernel-not-merged',
         () async {
       final engine = EngineController(store: MemoryEngineStateStore());
