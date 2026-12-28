@@ -8,6 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.DnsResolver
+import android.os.CancellationSignal
+import android.system.ErrnoException
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.ProxyInfo
@@ -22,6 +25,8 @@ import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ExchangeContext
+import io.nekohasekai.libbox.Func
 import io.nekohasekai.libbox.ConnectionOwner
 import io.nekohasekai.libbox.InterfaceUpdateListener
 import io.nekohasekai.libbox.Libbox
@@ -38,7 +43,10 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.io.File
+import java.net.InetAddress
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.net.InetSocketAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
@@ -77,6 +85,8 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     private var commandServer: CommandServer? = null
+    private val startInProgress = AtomicBoolean(false)
+    @Volatile private var defaultNetwork: Network? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var setupDone = false
 
@@ -121,7 +131,10 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 if (state == "stopped") {
                     stopSelf()
                 } else {
-                    coreExecutor.execute { stopCore() }
+                    // Never queue behind a hung startCore on the
+                    // single-thread executor: closeService() must
+                    // reach Go to interrupt the start.
+                    Thread({ stopCore() }, "skylane-stop").start()
                 }
             }
         }
@@ -129,13 +142,12 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     override fun onRevoke() {
-        // 用户在系统设置里撤销 VPN 或其它 VPN 抢占时回调。
-        coreExecutor.execute { stopCore() }
+        Thread({ stopCore() }, "skylane-stop").start()
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        coreExecutor.execute { stopCore() }
+        Thread({ stopCore() }, "skylane-stop").start()
         super.onDestroy()
     }
 
@@ -152,8 +164,26 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     /** Runs on [coreExecutor]; may block while sing-box starts. */
     private fun startCore(configJson: String) {
+        if (!startInProgress.compareAndSet(false, true)) {
+            stageLog("startCore ignored: start already in progress")
+            return
+        }
+        // Watchdog: if startOrReloadService never returns, surface
+        // an error and interrupt the Go start via closeService()
+        // instead of hanging in 启动中 forever.
+        val watchdog = Executors.newSingleThreadScheduledExecutor()
+        watchdog.schedule({
+            if (startInProgress.get() && state == "starting") {
+                stageLog("watchdog: startOrReloadService >25s, interrupting")
+                setState("error", "内核启动超时（25s），已中断")
+                Thread({
+                    try { commandServer?.closeService() } catch (_: Throwable) {}
+                }, "skylane-watchdog-stop").start()
+            }
+        }, 25, TimeUnit.SECONDS)
         try {
-            stageLog("startCore begin")
+            stageLog("startCore begin thread=${Thread.currentThread().name} configBytes=${configJson.length}")
+            captureDefaultNetwork()
             ensureLibboxSetup()
             val server = commandServer ?: Libbox.newCommandServer(this, this).also {
                 it.start()
@@ -173,7 +203,25 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             setState("error", e.message ?: e.javaClass.simpleName)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+        } finally {
+            startInProgress.set(false)
+            watchdog.shutdownNow()
         }
+    }
+
+    private fun captureDefaultNetwork() {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val active = connectivity.activeNetwork
+        val caps = active?.let { connectivity.getNetworkCapabilities(it) }
+        defaultNetwork = if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+            connectivity.allNetworks.firstOrNull { network ->
+                connectivity.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true
+            }
+        } else {
+            active
+        }
+        stageLog("defaultNetwork=${defaultNetwork}")
     }
 
     private fun stopCore() {
@@ -203,6 +251,8 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             setWorkingPath(base.absolutePath)
             setTempPath(cacheDir.absolutePath)
             setFixAndroidStack(true)
+            setLogMaxLines(3000)
+            setCrashReportSource("SkyLane")
         }
         Libbox.setup(options)
         setupDone = true
@@ -250,7 +300,66 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     // ---- PlatformInterface（libbox 回调） ----
 
-    override fun localDNSTransport(): LocalDNSTransport? = null
+    override fun localDNSTransport(): LocalDNSTransport = localResolver
+
+    // Platform local DNS via Android DnsResolver. Returning null
+    // left the Go resolver without /etc/resolv.conf on Android;
+    // resolving outbound/DNS server domains during box start
+    // could then hang before openTun. Official client implements
+    // this; we do the same (clean-room).
+    private val localResolver = object : LocalDNSTransport {
+        override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+
+        override fun exchange(ctx: ExchangeContext, message: ByteArray) {
+            stageLog("localDNS exchange bytes=${message.size}")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                ctx.errorCode(2)
+                return
+            }
+            val network = defaultNetwork ?: run {
+                captureDefaultNetwork()
+                defaultNetwork
+            }
+            if (network == null) {
+                ctx.errorCode(2)
+                return
+            }
+            val signal = CancellationSignal()
+            ctx.onCancel(object : Func {
+                override fun invoke() { signal.cancel() }
+            })
+            DnsResolver.getInstance().rawQuery(
+                network,
+                message,
+                DnsResolver.FLAG_NO_RETRY,
+                { runnable -> Thread(runnable, "skylane-dns").start() },
+                signal,
+                object : DnsResolver.Callback<ByteArray> {
+                    override fun onAnswer(answer: ByteArray, rcode: Int) {
+                        if (rcode == 0) ctx.rawSuccess(answer) else ctx.errorCode(rcode)
+                    }
+                    override fun onError(error: DnsResolver.DnsException) {
+                        val cause = error.cause
+                        if (cause is ErrnoException) ctx.errnoCode(cause.errno)
+                        else ctx.errorCode(2)
+                    }
+                },
+            )
+        }
+
+        override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+            stageLog("localDNS lookup $network $domain")
+            try {
+                val addresses = InetAddress.getAllByName(domain)
+                    .mapNotNull { it.hostAddress }
+                if (addresses.isEmpty()) ctx.errorCode(3)
+                else ctx.success(addresses.joinToString("\n"))
+            } catch (e: Exception) {
+                stageLog("localDNS lookup failed: ${e.message}")
+                ctx.errorCode(2)
+            }
+        }
+    }
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
@@ -389,6 +498,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        stageLog("startDefaultInterfaceMonitor thread=${Thread.currentThread().name}")
         interfaceListener = listener
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
@@ -452,10 +562,13 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             // API 29+：告知系统 VPN 的底层网络，计费/切网判定才准确。
             setUnderlyingNetworks(arrayOf(network))
         }
+        defaultNetwork = network
+        stageLog("updateDefaultInterface $name index=$index")
         listener.updateDefaultInterface(name, index, expensive, false)
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
+        stageLog("getInterfaces thread=${Thread.currentThread().name}")
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val javaInterfaces = JavaNetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList()
         val result = mutableListOf<LibboxNetworkInterface>()
@@ -618,8 +731,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     override fun serviceStop() {
         stageLog("serviceStop callback from core")
-        // Called from a libbox (Go) thread; serialize with start/stop.
-        coreExecutor.execute { stopCore() }
+        Thread({ stopCore() }, "skylane-stop").start()
     }
 
     override fun serviceReload() {
@@ -640,7 +752,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     override fun writeDebugMessage(message: String) {
         Log.d(TAG, message)
-        KernelEvents.emitLog("debug", message)
+        KernelEvents.emitLog("info", "[core] $message")
     }
 
     override fun connectSSHAgent(): Int = -1

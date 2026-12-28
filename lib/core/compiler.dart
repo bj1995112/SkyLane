@@ -447,6 +447,15 @@ class _Compiler {
         // to the empty direct outbound is a runtime FATAL in
         // sing-box 1.14 (kernel exits immediately on start).
       },
+      // Platform local DNS (Android DnsResolver via libbox
+      // LocalDNSTransport): bootstrap resolution for outbound
+      // server domains. Without it the Go resolver has no
+      // /etc/resolv.conf on Android and startup can hang in
+      // startOrReloadService before openTun is ever called.
+      <String, dynamic>{
+        'type': 'local',
+        'tag': 'dns-local',
+      },
       if (dns.fakeIpEnabled)
         <String, dynamic>{
           'type': 'fakeip',
@@ -603,8 +612,10 @@ class _Compiler {
           profile.ruleSets.where((r) => r.enabled).map(_ruleSet).toList(),
       'final': _finalTag,
       'auto_detect_interface': true,
-      // Resolve outbound server domains with the direct DNS server.
-      'default_domain_resolver': 'dns-direct',
+      // Resolve outbound server domains via platform local DNS:
+      // direct DoH needs a working default interface first, which
+      // is exactly what startup is still establishing.
+      'default_domain_resolver': 'dns-local',
     };
   }
 
