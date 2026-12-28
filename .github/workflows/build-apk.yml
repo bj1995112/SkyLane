@@ -24,7 +24,7 @@ env:
   GRADLE_WRAPPER_VERSION: "8.14"
   # sing-box 内核锁定版本（libbox 自构建，见 docs/kernel-integration.md）。
   # 升级内核只改这一处；缓存 key 含此值，自动失效重建。
-  SING_BOX_VERSION: "v1.14.11"
+  SING_BOX_VERSION: "v1.15.0-beta.6"
   # 上游 ffi 配置所指 NDK 版本，显式锁定防 runner 预置值漂移。
   ANDROID_NDK_VERSION: "28.0.13004108"
 
