@@ -180,8 +180,12 @@ class EngineController extends ChangeNotifier {
   /// write back through [AppController.setActiveProfile]. The
   /// [store] then only carries engine bookkeeping (traffic totals,
   /// logs). Without [app] everything persists through [store].
-  EngineController({AppController? app, EngineStateStore? store})
-      : _app = app,
+  EngineController({
+    AppController? app,
+    EngineStateStore? store,
+    this.startTimeout = const Duration(seconds: 30),
+    this.rulesetBudget = const Duration(seconds: 20),
+  })  : _app = app,
         _store = store ?? MemoryEngineStateStore() {
     _profile = _app?.state.activeProfile?.clone() ?? recommendedProfile();
     if (_app != null) {
@@ -193,6 +197,16 @@ class EngineController extends ChangeNotifier {
 
   final AppController? _app;
   final EngineStateStore _store;
+
+  /// Max wait for the kernel to report running/error after the
+  /// start request was accepted; past this the UI gets an explicit
+  /// timeout error instead of spinning in "启动中" forever.
+  final Duration startTimeout;
+
+  /// Max time connect() spends pre-downloading rule-sets. Downloads
+  /// continue in the background past the budget; uncached sets are
+  /// skipped for this run (see [_profileForCompile]).
+  final Duration rulesetBudget;
   bool _writingToApp = false;
 
   void _syncFromApp() {
@@ -800,21 +814,59 @@ class EngineController extends ChangeNotifier {
   }
 
   /// Download enabled remote sets that have no local cache yet
-  /// (mirror fallback inside the updater). Failures never block
-  /// connecting: [_profileForCompile] drops still-uncached remote
-  /// sets so the kernel starts without them.
+  /// (mirror fallback inside the updater). Bounded by
+  /// [rulesetBudget] and parallel inside the updater: a blocked
+  /// mirror must never stall connecting. Failures never block
+  /// connecting either: [_profileForCompile] drops still-uncached
+  /// remote sets so the kernel starts without them.
   Future<void> _ensureRuleSetsCached() async {
+    // Adopt cache files already on disk (e.g. a background download
+    // from a previous connect finished after the budget expired).
+    var adopted = false;
+    final adoptedSets = <RuleSetRef>[];
+    for (final ref in _profile.ruleSets) {
+      if (ref.enabled &&
+          ref.isRemote &&
+          (ref.path == null || ref.path!.isEmpty)) {
+        final cached = File('${_store.rulesetDirectory}/${ref.tag}.srs');
+        if (await cached.exists() && await cached.length() > 4) {
+          adoptedSets.add(ref.copyWith(path: cached.path));
+          adopted = true;
+          continue;
+        }
+      }
+      adoptedSets.add(ref);
+    }
+    if (adopted) {
+      _profile = _profile.copyWith(ruleSets: adoptedSets);
+      _persist();
+    }
+
     final missing = _profile.ruleSets
         .where((r) =>
             r.enabled && r.isRemote && (r.path == null || r.path!.isEmpty))
         .toList();
     if (missing.isEmpty) return;
-    _rulesetStatus = '正在下载规则集（${missing.length} 个）…';
-    notifyListeners();
-    try {
-      final updater =
-          HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
-      final results = await updater.updateAll(missing);
+    _setStage('下载规则集 0/${missing.length}');
+    // Short per-request timeout for the connect path: the primary
+    // raw.githubusercontent host is often unreachable direct, and
+    // waiting 30s per candidate per set is what made first connect
+    // look hung. Mirrors get their chance within the budget.
+    final updater = HttpRulesetUpdater(
+      directoryPath: _store.rulesetDirectory,
+      timeout: const Duration(seconds: 8),
+    );
+    final download = updater.updateAll(
+      missing,
+      concurrency: 8,
+      onProgress: (done, total, tag) {
+        if (_kernelState == KernelState.starting) {
+          _setStage('下载规则集 $done/$total');
+        }
+      },
+    );
+    // Merge results whenever they land, even past the budget.
+    unawaited(download.then((results) {
       final byTag = <String, RuleSetRef>{
         for (final r in results) r.ref.tag: r.ref,
       };
@@ -827,11 +879,15 @@ class EngineController extends ChangeNotifier {
         _log('warn', '$failed 个规则集下载失败，本次连接先跳过它们');
       }
       _persist();
-    } catch (e) {
-      _log('warn', '规则集预下载失败，本次连接先跳过远程集：$e');
-    } finally {
-      _rulesetStatus = null;
       notifyListeners();
+    }).catchError((Object e) {
+      _log('warn', '规则集预下载失败，本次连接先跳过远程集：$e');
+    }));
+    try {
+      await download.timeout(rulesetBudget);
+    } on TimeoutException {
+      _log('warn',
+          '规则集预下载超过 ${rulesetBudget.inSeconds} 秒，先启动内核，未缓存的集后台继续下载');
     }
   }
 
@@ -975,6 +1031,12 @@ class EngineController extends ChangeNotifier {
         if (state == KernelState.running) {
           _connectedSince ??= DateTime.now();
           _lastError = null;
+          _connectStage = null;
+          _cancelWatchdog();
+        }
+        if (state == KernelState.stopped || state == KernelState.error) {
+          _connectStage = null;
+          _cancelWatchdog();
         }
         if (state == KernelState.stopped) _connectedSince = null;
         if (state == KernelState.error && message != null) {
@@ -995,6 +1057,77 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Human-readable connect stage for the UI (准备授权 / 下载规则集
+  /// x/y / 启动内核). Null when not connecting.
+  String? _connectStage;
+  String? get connectStage => _connectStage;
+
+  void _setStage(String? stage) {
+    _connectStage = stage;
+    _rulesetStatus = stage;
+    notifyListeners();
+  }
+
+  /// Incremented on disconnect/cancel so an in-flight [connect]
+  /// aborts at its next await instead of starting after cancel.
+  int _connectGeneration = 0;
+
+  Timer? _startWatchdog;
+
+  void _cancelWatchdog() {
+    _startWatchdog?.cancel();
+    _startWatchdog = null;
+  }
+
+  /// After the start request is accepted the kernel must report
+  /// running/error via events. Poll getStatus as a fallback (an
+  /// event emitted before the sink attached would be dropped) and
+  /// fail loudly on timeout: never sit in "启动中" forever.
+  void _armStartWatchdog(int generation) {
+    _cancelWatchdog();
+    final deadline = DateTime.now().add(startTimeout);
+    _startWatchdog = Timer.periodic(const Duration(seconds: 2), (timer) {
+      if (generation != _connectGeneration ||
+          _kernelState != KernelState.starting) {
+        timer.cancel();
+        return;
+      }
+      unawaited(() async {
+        try {
+          final status =
+              await KernelChannel.getStatus().timeout(const Duration(seconds: 3));
+          if (generation != _connectGeneration ||
+              _kernelState != KernelState.starting) {
+            return;
+          }
+          if (status.state == KernelState.running ||
+              status.state == KernelState.error ||
+              status.state == KernelState.stopped) {
+            _onKernelEvent(KernelStateEvent(
+              status.state,
+              status.state == KernelState.error ? '内核启动失败（状态轮询）' : null,
+            ));
+            return;
+          }
+        } catch (_) {
+          // Poll failures are covered by the deadline below.
+        }
+        if (DateTime.now().isAfter(deadline) &&
+            generation == _connectGeneration &&
+            _kernelState == KernelState.starting) {
+          timer.cancel();
+          _kernelState = KernelState.error;
+          _connectStage = null;
+          _lastError = '内核启动超时（${startTimeout.inSeconds} 秒无响应）：'
+              '请查看日志，或重启 App 后重试。';
+          _log('error', _lastError!);
+          notifyListeners();
+          unawaited(KernelChannel.stop().catchError((Object _) => false));
+        }
+      }());
+    });
+  }
+
   /// Compile the current profile and hand it to the kernel.
   /// Returns true only when the kernel accepted the start request;
   /// the running state itself arrives via events.
@@ -1012,51 +1145,83 @@ class EngineController extends ChangeNotifier {
       return false;
     }
 
+    final generation = ++_connectGeneration;
+    bool cancelled() => generation != _connectGeneration;
     _kernelState = KernelState.starting;
     _lastError = null;
-    notifyListeners();
+    _setStage('准备 VPN 授权');
 
     try {
-      await _ensureRuleSetsCached();
-      final config = compileConfig(_profileForCompile(), _nodes);
-      final configJson = jsonEncode(config);
-      final prepared = await KernelChannel.prepareVpn();
+      // VPN permission first: the system dialog must appear
+      // immediately, not after minutes of rule-set downloads.
+      final prepared = await KernelChannel.prepareVpn()
+          .timeout(const Duration(seconds: 15));
+      if (cancelled()) return false;
       if (!prepared) {
         _kernelState = KernelState.stopped;
+        _connectStage = null;
         _lastError = '等待 VPN 授权：请在系统弹窗中允许后再次点按连接。';
         _log('warn', _lastError!);
         notifyListeners();
         return false;
       }
-      final accepted =
-          await KernelChannel.start(configJson, profileName: _profile.name);
+      await _ensureRuleSetsCached();
+      if (cancelled()) return false;
+      _setStage('编译配置');
+      final config = compileConfig(_profileForCompile(), _nodes);
+      final configJson = jsonEncode(config);
+      _setStage('启动内核');
+      final accepted = await KernelChannel.start(
+        configJson,
+        profileName: _profile.name,
+      ).timeout(const Duration(seconds: 15));
+      if (cancelled()) {
+        unawaited(KernelChannel.stop().catchError((Object _) => false));
+        return false;
+      }
       _kernelAvailable = true;
       if (!accepted) {
         _kernelState = KernelState.error;
+        _connectStage = null;
         _lastError = '内核拒绝启动（配置未被接受）';
         _log('error', _lastError!);
         notifyListeners();
         return false;
       }
-      _log('info', '内核启动请求已受理（方案：${_profile.name}）');
+      _log('info', '内核启动请求已受理（方案：${_profile.name}），等待内核就绪');
+      _armStartWatchdog(generation);
       notifyListeners();
       return true;
+    } on TimeoutException {
+      if (cancelled()) return false;
+      _kernelState = KernelState.error;
+      _connectStage = null;
+      _lastError = '内核通道响应超时：请重启 App 后重试。';
+      _log('error', _lastError!);
+      notifyListeners();
+      return false;
     } on MissingPluginException {
+      if (cancelled()) return false;
       _kernelAvailable = false;
       _kernelState = KernelState.error;
+      _connectStage = null;
       _lastError = '内核未集成：当前构建不含 sing-box 内核（libbox），'
           '连接功能待内核合并后可用。';
       _log('error', _lastError!);
       notifyListeners();
       return false;
     } on PlatformException catch (e) {
+      if (cancelled()) return false;
       _kernelState = KernelState.error;
+      _connectStage = null;
       _lastError = '内核启动失败：${e.message ?? e.code}';
       _log('error', _lastError!);
       notifyListeners();
       return false;
     } catch (e) {
+      if (cancelled()) return false;
       _kernelState = KernelState.error;
+      _connectStage = null;
       _lastError = '连接失败：$e';
       _log('error', _lastError!);
       notifyListeners();
@@ -1066,16 +1231,24 @@ class EngineController extends ChangeNotifier {
 
   Future<void> disconnect() async {
     if (_kernelState == KernelState.stopped) return;
+    // Cancel any in-flight connect (pre-download / waiting for the
+    // kernel) so tapping again during "启动中" actually stops it.
+    _connectGeneration++;
+    _cancelWatchdog();
+    _connectStage = null;
     _kernelState = KernelState.stopping;
     notifyListeners();
     try {
-      await KernelChannel.stop();
+      await KernelChannel.stop().timeout(const Duration(seconds: 10));
       _kernelState = KernelState.stopped;
       _connectedSince = null;
     } on MissingPluginException {
       _kernelAvailable = false;
       _kernelState = KernelState.stopped;
       _connectedSince = null;
+    } on TimeoutException {
+      _kernelState = KernelState.error;
+      _lastError = '断开超时：内核无响应，请重启 App。';
     } catch (e) {
       _kernelState = KernelState.error;
       _lastError = '断开失败：$e';
@@ -1377,6 +1550,7 @@ class EngineController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _cancelWatchdog();
     _app?.removeListener(_syncFromApp);
     unawaited(_eventSub?.cancel());
     super.dispose();

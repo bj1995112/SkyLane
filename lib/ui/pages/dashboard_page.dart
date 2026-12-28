@@ -170,12 +170,13 @@ class DashboardPage extends StatelessWidget {
                 children: <Widget>[
                   Switch(
                     value: connected,
-                    onChanged: _busy
-                        ? null
-                        : (bool value) => onToggleConnection(),
+                    // Tapping during 启动中 cancels the attempt.
+                    onChanged: (bool value) => onToggleConnection(),
                   ),
                   Text(
-                    _busy ? '处理中' : (connected ? '连接中' : '已断开'),
+                    _busy
+                        ? (engine.connectStage ?? '处理中')
+                        : (connected ? '连接中' : '已断开'),
                     style: AppText.of(context).caption(
                       connected ? AppColors.success : context.palette.textMuted,
                     ),
@@ -253,7 +254,7 @@ class DashboardPage extends StatelessWidget {
             palette.borderStrong,
           ];
     return GestureDetector(
-      onTap: _busy ? null : () => onToggleConnection(),
+      onTap: () => onToggleConnection(),
       child: SizedBox(
         width: 176,
         height: 176,
@@ -287,7 +288,7 @@ class DashboardPage extends StatelessWidget {
                 const SizedBox(height: AppSpacing.sm),
                 Text(
                   _busy
-                      ? '处理中'
+                      ? (engine.connectStage ?? '处理中')
                       : (connected
                           ? '已连接'
                           : (engine.kernelState == KernelState.error
@@ -301,7 +302,9 @@ class DashboardPage extends StatelessWidget {
                       ? (node.latencyMs > 0
                           ? '${node.name} · ${node.latencyMs} ms'
                           : node.name)
-                      : (exits.isEmpty ? '先到代理页导入节点' : '点按连接'),
+                      : (_busy
+                          ? '点按取消'
+                          : (exits.isEmpty ? '先到代理页导入节点' : '点按连接')),
                   style: AppText.of(context).caption(),
                 ),
               ],

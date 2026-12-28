@@ -38,6 +38,7 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import io.nekohasekai.libbox.WIFIState
 import java.io.File
+import java.util.concurrent.Executors
 import java.net.InetSocketAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
@@ -65,6 +66,16 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         private const val CORE_CHANNEL_ID = "skylane_core"
     }
 
+    // Kernel start/stop run here, never on the main thread:
+    // startOrReloadService blocks until sing-box is up (TUN setup,
+    // interface monitor, DNS), and the default-network callback is
+    // delivered on the main looper — blocking main while the core
+    // waits for interface updates can deadlock into a permanent
+    // "启动中". A single thread also serializes start/stop.
+    private val coreExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "skylane-core").apply { isDaemon = true }
+    }
+
     private var commandServer: CommandServer? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var setupDone = false
@@ -87,43 +98,58 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 val config = intent.getStringExtra(EXTRA_CONFIG_JSON)
                 profileName = intent.getStringExtra(EXTRA_PROFILE_NAME)
                 if (config.isNullOrBlank()) {
-                    KernelEvents.emitState("error", "missing config")
+                    setState("error", "missing config")
                     stopSelf()
                 } else {
-                    startCore(config)
+                    // Foreground promotion must happen promptly on
+                    // the main thread; the blocking core start runs
+                    // on coreExecutor.
+                    setState("starting")
+                    startForeground(NOTIFICATION_ID, buildNotification())
+                    coreExecutor.execute { startCore(config) }
                 }
             }
-            ACTION_STOP -> stopCore()
+            ACTION_STOP -> {
+                if (state == "stopped") {
+                    stopSelf()
+                } else {
+                    coreExecutor.execute { stopCore() }
+                }
+            }
         }
         return START_STICKY
     }
 
     override fun onRevoke() {
         // 用户在系统设置里撤销 VPN 或其它 VPN 抢占时回调。
-        stopCore()
+        coreExecutor.execute { stopCore() }
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        stopCore()
+        coreExecutor.execute { stopCore() }
         super.onDestroy()
     }
 
+    /** Runs on [coreExecutor]; may block while sing-box starts. */
     private fun startCore(configJson: String) {
-        setState("starting")
-        startForeground(NOTIFICATION_ID, buildNotification())
         try {
+            KernelEvents.emitLog("info", "正在初始化 sing-box 内核…")
             ensureLibboxSetup()
             val server = commandServer ?: Libbox.newCommandServer(this, this).also {
                 it.start()
                 commandServer = it
             }
+            KernelEvents.emitLog("info", "正在启动内核服务（建立 TUN）…")
             server.startOrReloadService(configJson, OverrideOptions())
             startedAtEpochMs = System.currentTimeMillis()
-            setState("running")
-        } catch (e: Exception) {
+            setState("running", "内核已启动")
+        } catch (e: Throwable) {
+            // Throwable, not just Exception: a linkage/native Error
+            // must still reach the UI instead of leaving it in
+            // "启动中" with no message.
             Log.e(TAG, "start core failed", e)
-            setState("error", e.message)
+            setState("error", e.message ?: e.javaClass.simpleName)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         }
@@ -134,7 +160,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         setState("stopping")
         try {
             commandServer?.closeService()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "closeService failed", e)
         }
         try {
@@ -353,7 +379,16 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             }
         }
         networkCallback = callback
-        connectivity.registerDefaultNetworkCallback(callback)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // Explicit main-looper handler: callbacks must not queue
+            // behind the (now background) core start.
+            connectivity.registerDefaultNetworkCallback(
+                callback,
+                android.os.Handler(android.os.Looper.getMainLooper()),
+            )
+        } else {
+            connectivity.registerDefaultNetworkCallback(callback)
+        }
         connectivity.activeNetwork?.let { reportDefaultInterface(it) }
     }
 
@@ -551,7 +586,8 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     // ---- CommandServerHandler（libbox 回调） ----
 
     override fun serviceStop() {
-        stopCore()
+        // Called from a libbox (Go) thread; serialize with start/stop.
+        coreExecutor.execute { stopCore() }
     }
 
     override fun serviceReload() {

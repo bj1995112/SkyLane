@@ -325,6 +325,8 @@ class _SettingsPageState extends State<SettingsPage> {
                 : '-',
             monoValue: true,
           ),
+          if (_engine.connectStage != null)
+            InfoRow(label: '启动阶段', value: _engine.connectStage!),
           if (_engine.lastError != null)
             InfoRow(
               label: '最近错误',

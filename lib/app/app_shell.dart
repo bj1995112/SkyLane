@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import '../core/models.dart';
 import '../data/app_controller.dart';
 import '../data/node_view.dart';
-import '../platform/kernel_channel.dart';
 import '../ui/widgets/common_widgets.dart';
 import '../ui/mock_data.dart';
 import '../ui/pages/dashboard_page.dart';
@@ -338,9 +337,7 @@ class _AppShellState extends State<AppShell> {
               ),
               Switch(
                 value: _connected,
-                onChanged: _engine.kernelState == KernelState.starting
-                    ? null
-                    : (bool value) => _toggleConnection(),
+                onChanged: (bool value) => _toggleConnection(),
               ),
             ],
           ),

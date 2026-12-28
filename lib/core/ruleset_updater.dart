@@ -225,7 +225,7 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
       final client = _clientFactory();
       try {
         final response = await _send(client, 'HEAD', uri);
-        await response.drain<void>();
+        await response.drain<void>().timeout(timeout);
         if (response.statusCode != HttpStatus.ok) {
           lastError = 'HTTP ${response.statusCode} (${uri.host})';
           continue;
@@ -266,7 +266,7 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
       try {
         final response = await _send(client, 'GET', uri);
         if (response.statusCode != HttpStatus.ok) {
-          await response.drain<void>();
+          await response.drain<void>().timeout(timeout);
           lastError = HttpException(
             'HTTP ${response.statusCode} downloading ${ref.tag}',
             uri: uri,
@@ -314,36 +314,50 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
   }
 
   /// Batch update with per-set failure isolation and progress.
+  ///
+  /// Runs [concurrency] downloads in parallel: sequential updates
+  /// meant one blocked mirror (30s timeouts, several candidates)
+  /// multiplied by every set, which could stall first connect for
+  /// many minutes. Result order matches [refs].
   Future<List<RulesetUpdateResult>> updateAll(
     List<RuleSetRef> refs, {
     bool force = false,
+    int concurrency = 6,
     void Function(int done, int total, String tag)? onProgress,
   }) async {
-    final results = <RulesetUpdateResult>[];
+    final results = List<RulesetUpdateResult?>.filled(refs.length, null);
+    var next = 0;
     var done = 0;
-    for (final ref in refs) {
-      onProgress?.call(done, refs.length, ref.tag);
-      if (!ref.isRemote) {
-        results.add(RulesetUpdateResult(ref: ref, updated: false));
-      } else {
-        try {
-          final before = ref.version;
-          final after = await update(ref, force: force);
-          results.add(RulesetUpdateResult(
-            ref: after,
-            updated: force || after.version != before || ref.path == null,
-          ));
-        } catch (e) {
-          results.add(RulesetUpdateResult(
-            ref: ref,
-            updated: false,
-            error: e.toString(),
-          ));
+    Future<void> worker() async {
+      while (next < refs.length) {
+        final index = next++;
+        final ref = refs[index];
+        onProgress?.call(done, refs.length, ref.tag);
+        if (!ref.isRemote) {
+          results[index] = RulesetUpdateResult(ref: ref, updated: false);
+        } else {
+          try {
+            final before = ref.version;
+            final after = await update(ref, force: force);
+            results[index] = RulesetUpdateResult(
+              ref: after,
+              updated: force || after.version != before || ref.path == null,
+            );
+          } catch (e) {
+            results[index] = RulesetUpdateResult(
+              ref: ref,
+              updated: false,
+              error: e.toString(),
+            );
+          }
         }
+        done++;
+        onProgress?.call(done, refs.length, ref.tag);
       }
-      done++;
-      onProgress?.call(done, refs.length, ref.tag);
     }
-    return results;
+
+    final workers = concurrency.clamp(1, refs.isEmpty ? 1 : refs.length);
+    await Future.wait(List.generate(workers, (_) => worker()));
+    return results.cast<RulesetUpdateResult>();
   }
 }

@@ -100,19 +100,29 @@ object KernelChannel {
                                     SkyLaneVpnService.EXTRA_PROFILE_NAME,
                                     call.argument<String>("profileName"),
                                 )
+                            KernelState.state = "starting"
+                            KernelEvents.emitState("starting", "正在启动内核…")
                             // startForegroundService 为 API 26+，minSdk 24 需守卫。
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                activity.startForegroundService(intent)
-                            } else {
-                                activity.startService(intent)
+                            try {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    activity.startForegroundService(intent)
+                                } else {
+                                    activity.startService(intent)
+                                }
+                                result.success(true)
+                            } catch (e: Exception) {
+                                KernelState.state = "error"
+                                KernelEvents.emitState("error", e.message)
+                                result.error("start_failed", e.message, null)
                             }
-                            result.success(true)
                         }
                     }
                     "stop" -> {
-                        val intent = Intent(activity, SkyLaneVpnService::class.java)
-                            .setAction(SkyLaneVpnService.ACTION_STOP)
-                        activity.startService(intent)
+                        if (KernelState.state != "stopped") {
+                            val intent = Intent(activity, SkyLaneVpnService::class.java)
+                                .setAction(SkyLaneVpnService.ACTION_STOP)
+                            activity.startService(intent)
+                        }
                         result.success(true)
                     }
                     "getStatus" -> result.success(

@@ -6,6 +6,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/compiler.dart';
@@ -227,6 +228,44 @@ void main() {
       expect(engine.lastError, contains('尚未导入节点'));
     });
 
+    test('kernel never reports running: watchdog errors, not hang',
+        () async {
+      const channel = MethodChannel('com.bj1995112.skylane/kernel');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        return switch (call.method) {
+          'prepareVpn' => true,
+          'start' => true, // accepted, but no running event ever
+          'stop' => true,
+          'getStatus' => <String, Object?>{
+              'state': 'starting',
+              'sinceEpochMs': 0,
+              'coreVersion': '1.14.11',
+            },
+          _ => null,
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final engine = EngineController(
+        store: MemoryEngineStateStore(),
+        startTimeout: const Duration(milliseconds: 100),
+        rulesetBudget: const Duration(milliseconds: 100),
+      );
+      addTearDown(engine.dispose);
+      engine.setNodes(<ProxyNode>[node('hk1', 'HK 01')]);
+      final ok = await engine.connect();
+      expect(ok, isTrue);
+      expect(engine.kernelState, KernelState.starting);
+      // Watchdog polls every 2s in production; here the deadline is
+      // already past at the first poll, so allow one poll cycle.
+      await Future<void>.delayed(const Duration(seconds: 3));
+      expect(engine.kernelState, KernelState.error);
+      expect(engine.lastError, contains('启动超时'));
+      expect(engine.connectStage, isNull);
+    });
+
     test('connect with nodes but no kernel reports kernel-not-merged',
         () async {
       final engine = EngineController(store: MemoryEngineStateStore());
@@ -338,6 +377,37 @@ void main() {
       expect(results[0].ref.path, isNotNull);
       expect(results[1].error, isNotNull);
       expect(results[2].updated, isFalse);
+    });
+
+    test('updateAll downloads in parallel, preserves order', () async {
+      var inFlight = 0;
+      var maxInFlight = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        inFlight++;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        if (request.method == 'GET') request.response.add(srsBytes);
+        await request.response.close();
+        inFlight--;
+      });
+      final updater = HttpRulesetUpdater(directoryPath: tempDir.path);
+      final refs = <RuleSetRef>[
+        for (var i = 0; i < 6; i++)
+          RuleSetRef(
+            tag: 'geosite-t$i',
+            url: 'http://127.0.0.1:${server.port}/t$i.srs',
+          ),
+      ];
+      final watch = Stopwatch()..start();
+      final results = await updater.updateAll(refs, concurrency: 6);
+      watch.stop();
+      expect(results.map((r) => r.ref.tag), refs.map((r) => r.tag));
+      expect(results.every((r) => r.error == null), isTrue);
+      // Sequential would be >= 6 sets x (HEAD+GET) x 150ms = 1.8s.
+      expect(watch.elapsedMilliseconds, lessThan(1200));
+      expect(maxInFlight, greaterThan(1));
     });
   });
 }
