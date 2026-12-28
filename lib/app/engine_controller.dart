@@ -25,6 +25,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../core/bundled_rulesets.dart';
 import '../core/compiler.dart';
 import '../core/models.dart';
 import '../core/presets.dart';
@@ -185,8 +186,10 @@ class EngineController extends ChangeNotifier {
     EngineStateStore? store,
     this.startTimeout = const Duration(seconds: 30),
     this.rulesetBudget = const Duration(seconds: 20),
+    AssetBytesLoader? bundledAssetLoader,
   })  : _app = app,
-        _store = store ?? MemoryEngineStateStore() {
+        _store = store ?? MemoryEngineStateStore(),
+        _bundledAssetLoader = bundledAssetLoader ?? _rootBundleLoader {
     _profile = _app?.state.activeProfile?.clone() ?? recommendedProfile();
     if (_app != null) {
       _nodes = List<ProxyNode>.of(_app.visibleNodes);
@@ -197,6 +200,15 @@ class EngineController extends ChangeNotifier {
 
   final AppController? _app;
   final EngineStateStore _store;
+
+  /// Loads bundled rule-set assets; injectable for tests. Builds
+  /// without generated assets throw here and degrade to downloads.
+  final AssetBytesLoader _bundledAssetLoader;
+
+  static Future<List<int>> _rootBundleLoader(String key) async {
+    final data = await rootBundle.load(key);
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  }
 
   /// Max wait for the kernel to report running/error after the
   /// start request was accepted; past this the UI gets an explicit
@@ -824,6 +836,67 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
   }
 
+  /// Extract rule-sets bundled in the APK into the cache directory
+  /// and adopt them into the profile, so first connect downloads
+  /// nothing. Idempotent and cheap (hashes ~0.2 MB); app upgrades
+  /// refresh the bundled copies but never overwrite a copy the user
+  /// updated manually. No-op on builds without bundled assets.
+  Future<void>? _bundledInstallInFlight;
+
+  Future<void> _installBundledRulesets() {
+    // Load-time background extraction and connect-time extraction
+    // may overlap; share one run instead of racing on temp files.
+    return _bundledInstallInFlight ??= _installBundledRulesetsOnce()
+        .whenComplete(() => _bundledInstallInFlight = null);
+  }
+
+  Future<void> _installBundledRulesetsOnce() async {
+    final List<BundledInstallResult> results;
+    try {
+      results = await installBundledRulesets(
+        directoryPath: _store.rulesetDirectory,
+        loadAsset: _bundledAssetLoader,
+      );
+    } catch (e) {
+      _log('warn', '内置规则集解压失败，将改为下载：$e');
+      return;
+    }
+    if (results.isEmpty || _disposed) return;
+    final byTag = <String, BundledInstallResult>{
+      for (final r in results) r.entry.tag: r,
+    };
+    var changed = 0;
+    var fresh = 0;
+    _profile = _profile.copyWith(
+      ruleSets: _profile.ruleSets.map((ref) {
+        final result = byTag[ref.tag];
+        // Only refs still pointing at the bundled upstream URL adopt
+        // it; other sources / custom templates keep their own path.
+        if (result == null || !result.usable || ref.url != result.entry.url) {
+          return ref;
+        }
+        if (result.status == BundledInstallStatus.current &&
+            ref.path != null &&
+            ref.path!.isNotEmpty) {
+          return ref;
+        }
+        changed++;
+        if (result.status != BundledInstallStatus.current) fresh++;
+        return ref.copyWith(
+          path: result.path,
+          version: result.entry.sha256,
+          updatedAt: result.generatedAt ?? ref.updatedAt,
+          sizeBytes: result.entry.sizeBytes,
+        );
+      }).toList(),
+    );
+    if (changed > 0) {
+      _log('info', '内置规则集已就绪（$changed 个${fresh > 0 ? '，新解压 $fresh 个' : ''}），无需下载');
+      _persist();
+      notifyListeners();
+    }
+  }
+
   /// Download enabled remote sets that have no local cache yet
   /// (mirror fallback inside the updater). Bounded by
   /// [rulesetBudget] and parallel inside the updater: a blocked
@@ -831,6 +904,9 @@ class EngineController extends ChangeNotifier {
   /// connecting either: [_profileForCompile] drops still-uncached
   /// remote sets so the kernel starts without them.
   Future<void> _ensureRuleSetsCached() async {
+    // Bundled copies first: with them installed, the download below
+    // only fills gaps (other sources, custom sets) and never blocks.
+    await _installBundledRulesets();
     // Adopt cache files already on disk (e.g. a background download
     // from a previous connect finished after the budget expired).
     var adopted = false;
@@ -1550,6 +1626,9 @@ class EngineController extends ChangeNotifier {
     );
     _loaded = true;
     notifyListeners();
+    // Extract bundled rule-sets in the background so the strategy
+    // page shows local copies and first connect downloads nothing.
+    unawaited(_installBundledRulesets());
   }
 
   void _persist() {
@@ -1568,8 +1647,11 @@ class EngineController extends ChangeNotifier {
     }).catchError((Object _) {}));
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     _cancelWatchdog();
     _app?.removeListener(_syncFromApp);
     unawaited(_eventSub?.cancel());

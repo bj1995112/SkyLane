@@ -16,6 +16,8 @@ dependencies:
   # App documents directory for the local JSON state file (route A).
   # HTTP fetching uses dart:io HttpClient, no http package needed.
   path_provider: ^2.1.5
+  # SHA-256 for bundled rule-set manifest verification.
+  crypto: ^3.0.6
 
 dev_dependencies:
   flutter_test:
@@ -23,6 +25,14 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  # Bundled rule-sets: CI generates assets/rulesets/*.srs +
+  # manifest.json before building (tool/bundle_rulesets.dart) so the
+  # first connect needs no download. The repo only carries a
+  # .gitkeep placeholder; without generated assets the app falls
+  # back to downloading rule-sets on demand.
+  assets:
+    - assets/rulesets/
 
   # Fonts: the design system references Inter (UI) and JetBrains Mono
   # (numeric/mono text) by family name with system fallbacks, so the app

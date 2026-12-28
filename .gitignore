@@ -66,3 +66,7 @@ Desktop.ini
 *.log
 *.tmp
 *.bak
+
+# ---- 内置规则集（CI 构建时生成，不入库）----
+assets/rulesets/*.srs
+assets/rulesets/manifest.json
