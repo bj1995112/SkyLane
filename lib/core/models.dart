@@ -926,6 +926,9 @@ class RuleSetRef {
     this.sizeBytes,
     this.lastSource,
     this.sourceId = 'sagernet',
+    this.displayName,
+    this.entryCount,
+    this.lastError,
   });
 
   /// Tag referenced from [FlowClass.ruleSetTags].
@@ -970,6 +973,18 @@ class RuleSetRef {
   /// logical tag and the compiler expands to all variants.
   final String sourceId;
 
+  /// User-facing name for custom rule-sets (presets derive theirs
+  /// from [tag]); null on data saved before this field existed.
+  final String? displayName;
+
+  /// Matcher entry count of the cached copy, when countable
+  /// (source / converted sets; null for .srs binaries).
+  final int? entryCount;
+
+  /// Last download / validation failure, in plain Chinese, shown in
+  /// the UI until a successful update clears it.
+  final String? lastError;
+
   String get logicalTag => tag.split('@').first;
 
   bool get isRemote => url != null && url!.isNotEmpty;
@@ -977,19 +992,25 @@ class RuleSetRef {
   RuleSetRef copyWith({
     String? url,
     String? path,
+    String? format,
     String? version,
     DateTime? updatedAt,
     bool? enabled,
     int? sizeBytes,
     String? lastSource,
     String? sourceId,
+    String? displayName,
+    int? entryCount,
+    String? lastError,
+    bool clearLastError = false,
+    bool clearEntryCount = false,
     bool clearCache = false,
   }) {
     return RuleSetRef(
       tag: tag,
       url: url ?? this.url,
       path: clearCache ? null : (path ?? this.path),
-      format: format,
+      format: format ?? this.format,
       updateIntervalHours: updateIntervalHours,
       downloadDetour: downloadDetour,
       version: clearCache ? null : (version ?? this.version),
@@ -998,6 +1019,11 @@ class RuleSetRef {
       sizeBytes: clearCache ? null : (sizeBytes ?? this.sizeBytes),
       lastSource: clearCache ? null : (lastSource ?? this.lastSource),
       sourceId: sourceId ?? this.sourceId,
+      displayName: displayName ?? this.displayName,
+      entryCount: (clearCache || clearEntryCount)
+          ? null
+          : (entryCount ?? this.entryCount),
+      lastError: clearLastError ? null : (lastError ?? this.lastError),
     );
   }
 
@@ -1014,6 +1040,9 @@ class RuleSetRef {
         if (sizeBytes != null) 'sizeBytes': sizeBytes,
         if (lastSource != null) 'lastSource': lastSource,
         'sourceId': sourceId,
+        if (displayName != null) 'displayName': displayName,
+        if (entryCount != null) 'entryCount': entryCount,
+        if (lastError != null) 'lastError': lastError,
       };
 
   factory RuleSetRef.fromJson(Map<String, dynamic> json) => RuleSetRef(
@@ -1029,6 +1058,11 @@ class RuleSetRef {
         sizeBytes: json['sizeBytes'] == null ? null : _int(json['sizeBytes']),
         lastSource: _strOrNull(json['lastSource']),
         sourceId: _str(json['sourceId'], 'sagernet'),
+        // Absent on profiles saved before custom rule-sets existed.
+        displayName: _strOrNull(json['displayName']),
+        entryCount:
+            json['entryCount'] == null ? null : _int(json['entryCount']),
+        lastError: _strOrNull(json['lastError']),
       );
 }
 

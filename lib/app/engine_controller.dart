@@ -27,6 +27,7 @@ import 'package:flutter/services.dart';
 
 import '../core/bundled_rulesets.dart';
 import '../core/compiler.dart';
+import '../core/custom_ruleset.dart';
 import '../core/models.dart';
 import '../core/presets.dart';
 import '../core/ruleset_sources.dart';
@@ -533,6 +534,7 @@ class EngineController extends ChangeNotifier {
         carry.putIfAbsent(policy.poolId!, () => policy);
       }
     }
+    final Set<String> nextTags = next.ruleSets.map((r) => r.tag).toSet();
     _profile = next.copyWith(
       pools: next.pools.map((pool) {
         for (final old in _profile.pools) {
@@ -575,7 +577,10 @@ class EngineController extends ChangeNotifier {
           }
         }
         return out;
-      }).toList(),
+      }).toList()
+        // User-added single sets survive preset switches too.
+        ..addAll(_profile.ruleSets.where(
+            (r) => r.sourceId == 'custom-single' && !nextTags.contains(r.tag))),
       customRules: _profile.customRules,
       rulesetSource: _profile.rulesetSource,
       customRulesetTemplate: _profile.customRulesetTemplate,
@@ -841,10 +846,43 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
   }
 
+  /// Delete a rule-set. [tag] may be a logical tag: every variant
+  /// goes, the tag is unbound from all flow classes, and a policy
+  /// auto-created for this set alone (now condition-less) is
+  /// removed with it. An exact variant tag (`x@source`) deletes
+  /// only that variant and keeps the binding.
   void deleteRuleSet(String tag) {
-    _profile = _profile.copyWith(
-      ruleSets: _profile.ruleSets.where((r) => r.tag != tag).toList(),
-    );
+    if (tag.contains('@')) {
+      _profile = _profile.copyWith(
+        ruleSets: _profile.ruleSets.where((r) => r.tag != tag).toList(),
+      );
+    } else {
+      final removedNames = <String>{
+        for (final r in _profile.ruleSets)
+          if (r.logicalTag == tag && r.displayName != null) r.displayName!,
+      };
+      final policies = <FlowPolicy>[];
+      for (final policy in _profile.policies) {
+        if (!policy.flowClass.ruleSetTags.contains(tag)) {
+          policies.add(policy);
+          continue;
+        }
+        final unbound = policy.copyWith(
+          flowClass: policy.flowClass.copyWith(
+            ruleSetTags:
+                policy.flowClass.ruleSetTags.where((t) => t != tag).toList(),
+          ),
+        );
+        final bool autoCreated = policy.id.startsWith('pol-custom-') ||
+            removedNames.contains(policy.name);
+        if (autoCreated && unbound.flowClass.isCatchAll) continue;
+        policies.add(unbound);
+      }
+      _profile = _profile.copyWith(
+        ruleSets: _profile.ruleSets.where((r) => r.logicalTag != tag).toList(),
+        policies: policies,
+      );
+    }
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -890,10 +928,13 @@ class EngineController extends ChangeNotifier {
 
   // -- rule-set source ---------------------------------------------------------
 
-  /// Logical categories no enabled source publishes.
+  /// Logical categories no enabled source publishes. User-added
+  /// single sets are excluded: no source publishes them by design,
+  /// and flagging them unsupported would be a false alarm.
   List<String> get unsupportedRuleSetTags {
     final logical = <String>{
-      for (final r in _profile.ruleSets) r.logicalTag,
+      for (final r in _profile.ruleSets)
+        if (r.sourceId != 'custom-single') r.logicalTag,
     };
     return logical
         .where((tag) => !_profile.enabledRulesetSources.any((source) =>
@@ -904,7 +945,8 @@ class EngineController extends ChangeNotifier {
 
   int supportedCountFor(String source) {
     final logical = <String>{
-      for (final r in _profile.ruleSets) r.logicalTag,
+      for (final r in _profile.ruleSets)
+        if (r.sourceId != 'custom-single') r.logicalTag,
     };
     return logical
         .where((tag) => sourceSupports(source, tag,
@@ -957,7 +999,13 @@ class EngineController extends ChangeNotifier {
     final logicalEnabled = <String, bool>{};
     final passthrough = <RuleSetRef>[];
     for (final r in current) {
-      if (logicalCategoryOf(r.logicalTag) == null) {
+      // User-added single sets (paste-link / recommended) are never
+      // rebuilt from a source template — even when their tag looks
+      // like a preset category (geosite-xxx), rebuilding would
+      // silently replace the user's URL with a source variant or
+      // drop the set altogether.
+      if (r.sourceId == 'custom-single' ||
+          logicalCategoryOf(r.logicalTag) == null) {
         passthrough.add(r);
       } else {
         logicalTags.add(r.logicalTag);
@@ -996,6 +1044,9 @@ class EngineController extends ChangeNotifier {
               ? true
               : (sameTag?.enabled ?? logicalEnabled[logical] ?? true),
           sourceId: source,
+          displayName: old?.displayName ?? sameTag?.displayName,
+          entryCount: old?.entryCount,
+          lastError: old?.lastError,
         ));
       }
       if (!any) {
@@ -1260,10 +1311,9 @@ class EngineController extends ChangeNotifier {
           .where((r) => r.enabled && r.logicalTag == logical)
           .toList();
       if (variants.isNotEmpty &&
-          variants.every((r) =>
-              r.isRemote && (r.path == null || r.path!.isEmpty))) {
-        _log('warn',
-            '$logical 规则集未缓存，本次连接国内直连不完整；请在策略页更新规则集后重连');
+          variants.every(
+              (r) => r.isRemote && (r.path == null || r.path!.isEmpty))) {
+        _log('warn', '$logical 规则集未缓存，本次连接国内直连不完整；请在策略页更新规则集后重连');
       }
     }
     return _profile.copyWith(
@@ -2217,7 +2267,9 @@ class EngineController extends ChangeNotifier {
   /// compiler then references the local files.
   List<RulesetUpdateResult> lastRulesetResults = const <RulesetUpdateResult>[];
 
-  /// Returns a user-facing summary message.
+  /// Returns a user-facing summary message. Failures are recorded
+  /// on each set's [RuleSetRef.lastError] (and cleared on success)
+  /// so the list can flag broken sets instead of failing silently.
   Future<String> updateRuleSets({
     bool force = false,
     String? sourceId,
@@ -2227,20 +2279,55 @@ class EngineController extends ChangeNotifier {
     _rulesetStatus = '正在更新规则集…';
     notifyListeners();
     try {
-      final updater =
-          HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
-      final results = await updater.updateAll(
-        _profile.ruleSets
-            .where((r) =>
-                r.enabled && (sourceId == null || r.sourceId == sourceId))
-            .toList(),
-        force: force,
-        onProgress: (done, total, tag) {
-          _rulesetProgress = (done, total, tag);
-          _rulesetStatus = '正在更新规则集 $done/$total（$tag）';
-          notifyListeners();
-        },
-      );
+      final targets = _profile.ruleSets
+          .where(
+              (r) => r.enabled && (sourceId == null || r.sourceId == sourceId))
+          .toList();
+      final regular =
+          targets.where((r) => r.sourceId != 'custom-single').toList();
+      final custom =
+          targets.where((r) => r.sourceId == 'custom-single').toList();
+      final results = <RulesetUpdateResult>[];
+      if (regular.isNotEmpty) {
+        final updater =
+            HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
+        final regularResults = await updater.updateAll(
+          regular,
+          force: force,
+          onProgress: (done, total, tag) {
+            _rulesetProgress = (done, targets.length, tag);
+            _rulesetStatus = '正在更新规则集 $done/${targets.length}（$tag）';
+            notifyListeners();
+          },
+        );
+        for (final r in regularResults) {
+          results.add(RulesetUpdateResult(
+            ref: r.error == null
+                ? r.ref.copyWith(clearLastError: true)
+                : r.ref.copyWith(lastError: _humanizeRulesetError(r.error!)),
+            updated: r.updated,
+            error: r.error,
+          ));
+        }
+      }
+      // User-added sets go through download + inspect so text /
+      // source formats are re-validated and entry counts refresh;
+      // the plain updater would reject anything that is not .srs.
+      for (int i = 0; i < custom.length; i++) {
+        final ref = custom[i];
+        _rulesetProgress = (regular.length + i, targets.length, ref.tag);
+        _rulesetStatus =
+            '正在更新规则集 ${regular.length + i}/${targets.length}（${ref.displayName ?? ref.tag}）';
+        notifyListeners();
+        final outcome = await _refreshCustomRef(ref, force: force);
+        results.add(RulesetUpdateResult(
+          ref: outcome.ref,
+          updated: outcome.updated,
+          error: outcome.error,
+        ));
+        _rulesetProgress = (regular.length + i + 1, targets.length, ref.tag);
+        notifyListeners();
+      }
       final byTag = <String, RuleSetRef>{
         for (final r in results) r.ref.tag: r.ref,
       };
@@ -2250,16 +2337,18 @@ class EngineController extends ChangeNotifier {
       );
       final updated = results.where((r) => r.updated).length;
       final failed = results.where((r) => r.error != null).length;
-      _rulesetStatus = failed == 0
-          ? '规则集已更新（$updated 个有新版本）'
-          : '规则集更新完成：$updated 个更新，$failed 个失败';
+      _rulesetStatus = targets.isEmpty
+          ? '没有可更新的规则集'
+          : failed == 0
+              ? '规则集已更新（$updated 个有新版本）'
+              : '规则集更新完成：$updated 个更新，$failed 个失败（失败原因已标在列表里）';
       _log(failed == 0 ? 'info' : 'warn', _rulesetStatus!);
       lastRulesetResults = results;
       _persist();
       _reloadIfRunning();
       return _rulesetStatus!;
     } catch (e) {
-      _rulesetStatus = '规则集更新失败：$e';
+      _rulesetStatus = '规则集更新失败：${_humanizeRulesetError(e)}';
       _log('error', _rulesetStatus!);
       return _rulesetStatus!;
     } finally {
@@ -2269,33 +2358,591 @@ class EngineController extends ChangeNotifier {
     }
   }
 
-  /// Update one set by tag (row refresh button).
+  /// Update one set. [tag] may be a logical tag (the list row id):
+  /// the first variant of that category is updated, preferring an
+  /// enabled one. Exact tag matches win.
   Future<String> updateRuleSet(String tag) async {
     if (_updatingRuleSets) return '规则集正在更新中';
+    RuleSetRef? ref = _profile.ruleSets.where((r) => r.tag == tag).firstOrNull;
+    if (ref == null) {
+      final variants = _profile.ruleSets
+          .where((r) => r.logicalTag == tag)
+          .toList()
+        ..sort((a, b) => (b.enabled ? 1 : 0) - (a.enabled ? 1 : 0));
+      ref = variants.firstOrNull;
+    }
+    if (ref == null) return '规则集不存在：$tag';
+    final String label = ref.displayName ?? ref.logicalTag;
     _updatingRuleSets = true;
-    _rulesetStatus = '正在更新 $tag…';
+    _rulesetStatus = '正在更新 $label…';
+    _rulesetProgress = (0, 1, ref.tag);
     notifyListeners();
     try {
-      final ref = _profile.ruleSets.where((r) => r.tag == tag).firstOrNull;
-      if (ref == null) return '规则集不存在';
-      final updater =
-          HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
-      final after = await updater.update(ref, force: true);
-      _profile = _profile.copyWith(
-        ruleSets:
-            _profile.ruleSets.map((r) => r.tag == tag ? after : r).toList(),
-      );
-      _rulesetStatus = '$tag 已更新';
+      final RuleSetRef after;
+      if (ref.sourceId == 'custom-single') {
+        final outcome = await _refreshCustomRef(ref, force: true);
+        after = outcome.ref;
+        _replaceRuleSetRef(after);
+        if (outcome.error != null) {
+          _rulesetStatus = '$label 更新失败：${outcome.error}';
+          _persist();
+          return _rulesetStatus!;
+        }
+      } else {
+        final updater =
+            HttpRulesetUpdater(directoryPath: _store.rulesetDirectory);
+        after = (await updater.update(ref, force: true))
+            .copyWith(clearLastError: true);
+        _replaceRuleSetRef(after);
+      }
+      _rulesetStatus = '$label 已更新';
       _persist();
       _reloadIfRunning();
       return _rulesetStatus!;
     } catch (e) {
-      _rulesetStatus = '$tag 更新失败：$e';
+      final String reason = _humanizeRulesetError(e);
+      _replaceRuleSetRef(ref.copyWith(lastError: reason));
+      _rulesetStatus = '$label 更新失败：$reason';
+      _persist();
       return _rulesetStatus!;
     } finally {
       _updatingRuleSets = false;
+      _rulesetProgress = null;
       notifyListeners();
     }
+  }
+
+  void _replaceRuleSetRef(RuleSetRef ref) {
+    _profile = _profile.copyWith(
+      ruleSets:
+          _profile.ruleSets.map((r) => r.tag == ref.tag ? ref : r).toList(),
+    );
+  }
+
+  // -- custom rule-sets (paste-link / recommended) -----------------------------
+
+  /// Source id for user-added single sets. Deliberately not
+  /// 'custom' (that is the URL-template source); [_rebuildVariants]
+  /// passes these through untouched.
+  static const String customSingleSourceId = 'custom-single';
+
+  /// Add rule-sets from pasted links: each URL is really downloaded
+  /// (mirror fallback), inspected/validated, cached on disk, then
+  /// bound either to [bindPolicyId]'s flow class or to a new/reused
+  /// policy named after the set with disposition [action]
+  /// ('proxy' = route via the default pool, 'direct', 'reject').
+  /// The returned message has one line per URL: success with entry
+  /// count / size, failure with a human-readable reason (also
+  /// recorded as lastError when the set already existed).
+  Future<({bool ok, String message})> addCustomRuleSets(
+    List<String> urls, {
+    String action = 'proxy',
+    String? bindPolicyId,
+  }) {
+    return _addCustomRuleSetItems(
+      <({String url, String? name, String? tag})>[
+        for (final String url in urls) (url: url, name: null, tag: null),
+      ],
+      action: action,
+      bindPolicyId: bindPolicyId,
+    );
+  }
+
+  /// One-tap add of a recommended set, keeping its curated name/tag
+  /// and suggested disposition.
+  Future<String> addRecommendedRuleset(RecommendedRuleset r) async {
+    final String? normalized = _tryNormalizeRulesetUrl(r.url);
+    final bool already = _profile.ruleSets.any((ref) =>
+        ref.logicalTag == r.tag ||
+        (normalized != null &&
+            ref.url != null &&
+            _tryNormalizeRulesetUrl(ref.url!) == normalized));
+    if (already) return '「${r.name}」已添加';
+    final result = await _addCustomRuleSetItems(
+      <({String url, String? name, String? tag})>[
+        (url: r.url, name: r.name, tag: r.tag),
+      ],
+      action: r.suggestedAction,
+    );
+    return result.message;
+  }
+
+  Future<({bool ok, String message})> _addCustomRuleSetItems(
+    List<({String url, String? name, String? tag})> items, {
+    String action = 'proxy',
+    String? bindPolicyId,
+  }) async {
+    if (_updatingRuleSets) {
+      return (ok: false, message: '规则集正在更新中，请稍后再试');
+    }
+    if (bindPolicyId != null &&
+        !_profile.policies.any((p) => p.id == bindPolicyId)) {
+      return (ok: false, message: '要绑定的分类不存在，请重新选择');
+    }
+    final lines = <String>[];
+    final pending = <({String url, String? name, String? tag})>[];
+    final seen = <String>{};
+    for (final item in items) {
+      final String? normalized = _tryNormalizeRulesetUrl(item.url);
+      if (normalized == null) {
+        lines.add('✗ ${item.url.trim()}：不是有效的 http(s) 链接');
+      } else if (seen.add(normalized)) {
+        pending.add((url: normalized, name: item.name, tag: item.tag));
+      }
+    }
+    if (pending.isEmpty) {
+      return (
+        ok: false,
+        message: lines.isEmpty
+            ? '没有可添加的链接，请先粘贴规则集地址'
+            : <String>['添加失败', ...lines].join('\n'),
+      );
+    }
+    _updatingRuleSets = true;
+    _rulesetProgress = (0, pending.length, '');
+    _rulesetStatus = '正在添加规则集 0/${pending.length}…';
+    notifyListeners();
+    int succeeded = 0;
+    try {
+      for (int i = 0; i < pending.length; i++) {
+        final item = pending[i];
+        _rulesetProgress = (i, pending.length, item.url);
+        _rulesetStatus = '正在下载校验 ${i + 1}/${pending.length}…';
+        notifyListeners();
+        try {
+          // Same URL already added: refresh that set in place
+          // instead of inventing a duplicate tag.
+          final RuleSetRef? existingByUrl = _profile.ruleSets
+              .where((r) =>
+                  r.url != null && _tryNormalizeRulesetUrl(r.url!) == item.url)
+              .firstOrNull;
+          final String name;
+          final String tag;
+          if (existingByUrl != null &&
+              existingByUrl.sourceId == customSingleSourceId) {
+            name = item.name ?? existingByUrl.displayName ?? existingByUrl.tag;
+            tag = existingByUrl.tag;
+          } else if (item.tag != null) {
+            name = item.name ?? item.tag!;
+            tag = _uniqueRuleSetTag(item.tag!);
+          } else {
+            final CustomRulesetDraft draft = inferCustomRuleset(
+              item.url,
+              existingTags: _profile.ruleSets.map((r) => r.tag).toSet(),
+            );
+            name = item.name ?? draft.name;
+            tag = draft.tag;
+          }
+          // Same display name as another set: suffix it so every
+          // custom entry stays independently identifiable (the tag
+          // is already de-conflicted the same way).
+          final String uniqueName = _uniqueRuleSetName(name, exceptTag: tag);
+          final fetched = await _fetchInspectStore(
+            url: item.url,
+            tag: tag,
+            name: uniqueName,
+            existing: existingByUrl?.tag == tag ? existingByUrl : null,
+          );
+          final sets = List<RuleSetRef>.of(_profile.ruleSets);
+          final int index = sets.indexWhere((r) => r.tag == tag);
+          if (index >= 0) {
+            sets[index] = fetched.ref;
+          } else {
+            sets.add(fetched.ref);
+          }
+          _profile = _profile.copyWith(ruleSets: sets);
+          _bindCustomRuleSet(
+            fetched.ref,
+            action: action,
+            bindPolicyId: bindPolicyId,
+          );
+          succeeded++;
+          lines.add('✓ $uniqueName：${fetched.detail}');
+        } catch (e) {
+          final String reason = _humanizeRulesetError(e);
+          // Record the failure on the pre-existing set (if any) so
+          // the list flags it instead of looking healthy.
+          final RuleSetRef? existingByUrl = _profile.ruleSets
+              .where((r) =>
+                  r.url != null && _tryNormalizeRulesetUrl(r.url!) == item.url)
+              .firstOrNull;
+          if (existingByUrl != null) {
+            _replaceRuleSetRef(existingByUrl.copyWith(lastError: reason));
+          }
+          lines.add('✗ ${item.name ?? item.url}：$reason');
+        }
+        _rulesetProgress = (i + 1, pending.length, item.url);
+        notifyListeners();
+      }
+    } finally {
+      _updatingRuleSets = false;
+      _rulesetProgress = null;
+    }
+    final int failed = lines.where((l) => l.startsWith('✗')).length;
+    final String summary =
+        failed == 0 ? '已添加 $succeeded 个规则集' : '添加完成：$succeeded 个成功，$failed 个失败';
+    _rulesetStatus = summary;
+    _log(failed == 0 ? 'info' : 'warn', summary);
+    _persist();
+    notifyListeners();
+    if (succeeded > 0) _reloadIfRunning();
+    return (
+      ok: succeeded > 0 && failed == 0,
+      message: <String>[summary, ...lines].join('\n'),
+    );
+  }
+
+  String? _tryNormalizeRulesetUrl(String raw) {
+    try {
+      final String? normalized = normalizeRulesetUrl(raw.trim());
+      if (normalized == null || normalized.isEmpty) return null;
+      final Uri? uri = Uri.tryParse(normalized);
+      if (uri == null ||
+          (uri.scheme != 'http' && uri.scheme != 'https') ||
+          uri.host.isEmpty) {
+        return null;
+      }
+      return normalized;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  String _uniqueRuleSetTag(String wanted) {
+    final taken = _profile.ruleSets.map((r) => r.tag).toSet();
+    if (!taken.contains(wanted)) return wanted;
+    for (int i = 2;; i++) {
+      final candidate = '$wanted-$i';
+      if (!taken.contains(candidate)) return candidate;
+    }
+  }
+
+  String _uniqueRuleSetName(String wanted, {required String exceptTag}) {
+    final taken = <String>{
+      for (final r in _profile.ruleSets)
+        if (r.tag != exceptTag && r.displayName != null) r.displayName!,
+    };
+    if (!taken.contains(wanted)) return wanted;
+    for (int i = 2;; i++) {
+      final candidate = '$wanted（$i）';
+      if (!taken.contains(candidate)) return candidate;
+    }
+  }
+
+  static String _normalizeRulesetAction(String action) {
+    switch (action.trim().toLowerCase()) {
+      case 'direct':
+      case '直连':
+        return 'direct';
+      case 'reject':
+      case 'block':
+      case '拦截':
+        return 'reject';
+      default:
+        return 'proxy';
+    }
+  }
+
+  String? get _defaultPoolId {
+    for (final pool in _profile.pools) {
+      if (pool.id == 'pool-proxy') return pool.id;
+    }
+    final String? finalPoolId = _profile.finalPoolId;
+    if (finalPoolId != null && _profile.pools.any((p) => p.id == finalPoolId)) {
+      return finalPoolId;
+    }
+    return _profile.pools.isEmpty ? null : _profile.pools.first.id;
+  }
+
+  /// Bind a freshly added set: into [bindPolicyId]'s flow class
+  /// when given, else a policy named after the set (reused when one
+  /// with the same name/disposition already references it or
+  /// exists), inserted after 国内直连 so broad proxy categories do
+  /// not claim its traffic first, else before the catch-all.
+  void _bindCustomRuleSet(
+    RuleSetRef ref, {
+    required String action,
+    String? bindPolicyId,
+  }) {
+    final String tag = ref.logicalTag;
+    if (bindPolicyId != null) {
+      _profile = _profile.copyWith(
+        policies: _profile.policies.map((p) {
+          if (p.id != bindPolicyId || p.flowClass.ruleSetTags.contains(tag)) {
+            return p;
+          }
+          return p.copyWith(
+            flowClass: p.flowClass.copyWith(
+              ruleSetTags: <String>[...p.flowClass.ruleSetTags, tag],
+            ),
+          );
+        }).toList(),
+      );
+      return;
+    }
+    final String key = _normalizeRulesetAction(action);
+    final String name = ref.displayName ?? tag;
+    // Re-adding a set that is already bound keeps its binding; an
+    // auto-created policy for this set alone follows the newly
+    // chosen disposition. Otherwise every custom entry gets its
+    // own policy — never merged into a same-named one.
+    FlowPolicy? reuse;
+    for (final p in _profile.policies) {
+      if (p.flowClass.ruleSetTags.contains(tag)) {
+        reuse = p;
+        break;
+      }
+    }
+    if (reuse != null) {
+      final String reuseId = reuse.id;
+      final bool autoOwn = reuse.flowClass.ruleSetTags.length == 1 &&
+          (reuse.id.startsWith('pol-custom-') || reuse.name == name);
+      _profile = _profile.copyWith(
+        policies: _profile.policies.map((p) {
+          if (p.id != reuseId) return p;
+          if (!autoOwn) return p.copyWith(enabled: true);
+          return p.copyWith(
+            name: name,
+            enabled: true,
+            action: switch (key) {
+              'direct' => const FlowAction.direct(),
+              'reject' => const FlowAction.reject(),
+              _ => const FlowAction.route(),
+            },
+            // poolId is ignored for direct/reject actions.
+            poolId: key == 'proxy' ? _defaultPoolId : p.poolId,
+          );
+        }).toList(),
+      );
+      return;
+    }
+    final String stamp = DateTime.now().millisecondsSinceEpoch.toString();
+    final policy = FlowPolicy(
+      id: 'pol-custom-$stamp-${tag.hashCode.abs()}',
+      name: name,
+      flowClass: FlowClass(
+        id: 'class-custom-$stamp-${tag.hashCode.abs()}',
+        name: name,
+        ruleSetTags: <String>[tag],
+      ),
+      action: switch (key) {
+        'direct' => const FlowAction.direct(),
+        'reject' => const FlowAction.reject(),
+        _ => const FlowAction.route(),
+      },
+      poolId: key == 'proxy' ? _defaultPoolId : null,
+    );
+    final policies = List<FlowPolicy>.of(_profile.policies);
+    int insertAt = policies.indexWhere((p) => p.id == 'policy-cn');
+    if (insertAt >= 0) {
+      insertAt += 1;
+    } else {
+      final int catchAll =
+          policies.lastIndexWhere((p) => p.flowClass.isCatchAll);
+      insertAt = catchAll >= 0 ? catchAll : policies.length;
+    }
+    policies.insert(insertAt, policy);
+    _profile = _profile.copyWith(policies: policies);
+  }
+
+  /// Download (mirror fallback) → inspect/validate → atomic cache
+  /// write. Throws with a human-readable message on any failure;
+  /// nothing is persisted by the caller in that case.
+  Future<({RuleSetRef ref, String detail})> _fetchInspectStore({
+    required String url,
+    required String tag,
+    required String name,
+    RuleSetRef? existing,
+  }) async {
+    final downloaded = await _downloadRulesetBytes(url);
+    final RulesetInspection inspection =
+        inspectRulesetBytes(downloaded.bytes, urlHint: url);
+    final List<int> stored = inspection.storedBytes;
+    final File target = File('${_store.rulesetDirectory}/$tag.srs');
+    await target.parent.create(recursive: true);
+    final File temp = File('${target.path}.tmp');
+    await temp.writeAsBytes(stored, flush: true);
+    await temp.rename(target.path);
+    final ref = RuleSetRef(
+      tag: tag,
+      url: url,
+      path: target.path,
+      format: inspection.format,
+      updateIntervalHours: existing?.updateIntervalHours ?? 24,
+      downloadDetour: existing?.downloadDetour,
+      version: existing?.version,
+      updatedAt: DateTime.now(),
+      enabled: true,
+      sizeBytes: stored.length,
+      lastSource: downloaded.host,
+      sourceId: customSingleSourceId,
+      displayName: name,
+      entryCount: inspection.entryCount,
+    );
+    final String size = _formatByteSize(stored.length);
+    final int? entryCount = inspection.entryCount;
+    final String detail = entryCount != null && entryCount > 0
+        ? '$entryCount 条 · $size'
+        : (inspection.summary.trim().isNotEmpty
+            ? inspection.summary.trim()
+            : size);
+    return (ref: ref, detail: detail);
+  }
+
+  /// Refresh one user-added set through the inspect pipeline.
+  /// Never throws: the outcome carries the ref to persist (with
+  /// lastError set on failure, cleared on success).
+  Future<({RuleSetRef ref, bool updated, String? error})> _refreshCustomRef(
+    RuleSetRef ref, {
+    required bool force,
+  }) async {
+    final String? url = ref.url;
+    if (url == null || url.isEmpty) {
+      const String reason = '没有远程地址，无法更新';
+      return (
+        ref: ref.copyWith(lastError: reason),
+        updated: false,
+        error: reason
+      );
+    }
+    if (!force && ref.path != null && ref.path!.isNotEmpty) {
+      final DateTime? updatedAt = ref.updatedAt;
+      final bool fresh = updatedAt != null &&
+          ref.updateIntervalHours > 0 &&
+          DateTime.now().difference(updatedAt).inHours <
+              ref.updateIntervalHours &&
+          await File(ref.path!).exists();
+      if (fresh) {
+        return (
+          ref: ref.copyWith(clearLastError: true),
+          updated: false,
+          error: null
+        );
+      }
+    }
+    try {
+      final fetched = await _fetchInspectStore(
+        url: url,
+        tag: ref.tag,
+        name: ref.displayName ?? ref.tag,
+        existing: ref,
+      );
+      return (
+        ref: fetched.ref.copyWith(enabled: ref.enabled),
+        updated: true,
+        error: null,
+      );
+    } catch (e) {
+      final String reason = _humanizeRulesetError(e);
+      return (
+        ref: ref.copyWith(lastError: reason),
+        updated: false,
+        error: reason
+      );
+    }
+  }
+
+  /// GET with mirror fallback (raw.githubusercontent gets CDN
+  /// mirrors via [mirrorCandidatesFor]); reports the serving host.
+  Future<({List<int> bytes, String host})> _downloadRulesetBytes(
+    String url,
+  ) async {
+    Object? lastError;
+    for (final String candidate in mirrorCandidatesFor(url)) {
+      final Uri? uri = Uri.tryParse(candidate);
+      if (uri == null) continue;
+      final HttpClient client = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 10);
+      try {
+        final HttpClientRequest request =
+            await client.getUrl(uri).timeout(const Duration(seconds: 20));
+        request.headers
+            .set(HttpHeaders.userAgentHeader, 'SkyLane/0.1 (sing-box client)');
+        request.followRedirects = true;
+        request.maxRedirects = 5;
+        final HttpClientResponse response =
+            await request.close().timeout(const Duration(seconds: 20));
+        if (response.statusCode != HttpStatus.ok) {
+          await response.drain<void>().timeout(const Duration(seconds: 10));
+          lastError = 'HTTP ${response.statusCode}（${uri.host}）';
+          continue;
+        }
+        final bytes = <int>[];
+        await for (final List<int> chunk
+            in response.timeout(const Duration(seconds: 30))) {
+          bytes.addAll(chunk);
+          if (bytes.length > 64 * 1024 * 1024) {
+            throw StateError('规则集文件过大（超过 64 MB），已中止下载');
+          }
+        }
+        if (bytes.isEmpty) {
+          lastError = '${uri.host} 返回了空文件';
+          continue;
+        }
+        return (bytes: bytes, host: uri.host);
+      } catch (e) {
+        lastError = e;
+      } finally {
+        client.close(force: true);
+      }
+    }
+    throw StateError('下载失败：${_humanizeRulesetError(lastError ?? '无可用下载源')}');
+  }
+
+  static String _formatByteSize(int bytes) {
+    if (bytes < 1024) return '$bytes B';
+    if (bytes < 1024 * 1024) {
+      return '${(bytes / 1024).toStringAsFixed(bytes >= 102400 ? 0 : 1)} KB';
+    }
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  /// Turn download/inspect failures into one human sentence.
+  static String _humanizeRulesetError(Object error) {
+    if (error is FormatException) {
+      final String message = error.message.toString().trim();
+      if (message.isNotEmpty) return message;
+    }
+    if (error is TimeoutException) return '连接超时，请检查网络后重试';
+    if (error is SocketException) return '网络连接失败，请检查网络后重试';
+    String text = error.toString().trim();
+    for (final String prefix in const <String>[
+      'StateError: ',
+      'Exception: ',
+      'HttpException: ',
+    ]) {
+      if (text.startsWith(prefix)) text = text.substring(prefix.length);
+    }
+    // Unwrap the updater's aggregate message to the root cause.
+    final int aggregate = text.indexOf('所有下载源均失败：');
+    if (aggregate >= 0) {
+      text = text.substring(aggregate + '所有下载源均失败：'.length).trim();
+    }
+    final RegExpMatch? http = RegExp(r'HTTP (\d{3})').firstMatch(text);
+    if (http != null) {
+      final String code = http.group(1)!;
+      return switch (code) {
+        '404' => '链接不存在（HTTP 404），请确认地址是否正确',
+        '403' => '下载被拒绝（HTTP 403），该链接可能需要登录或已失效',
+        '401' => '需要登录才能下载（HTTP 401），请换一个公开链接',
+        _ => '下载失败（HTTP $code），请稍后重试',
+      };
+    }
+    if (text.contains('SocketException') ||
+        text.contains('Failed host lookup') ||
+        text.contains('Connection refused') ||
+        text.contains('Connection reset') ||
+        text.contains('Network is unreachable')) {
+      return '网络连接失败，请检查网络后重试';
+    }
+    if (text.contains('TimeoutException') || text.contains('timed out')) {
+      return '连接超时，请检查网络后重试';
+    }
+    if (text.contains('校验失败') || text.contains('verification')) {
+      return '下载到的内容不是有效的规则集，请确认链接指向规则集文件';
+    }
+    if (text.length > 160) text = '${text.substring(0, 160)}…';
+    return text.isEmpty ? '未知错误' : text;
   }
 
   // -- persistence ---------------------------------------------------------------

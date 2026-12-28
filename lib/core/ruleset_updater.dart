@@ -14,6 +14,7 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'custom_ruleset.dart' show inspectRulesetBytes;
 import 'models.dart';
 import 'ruleset_sources.dart' show mirrorCandidatesFor;
 
@@ -66,7 +67,8 @@ abstract class RulesetUpdater {
     if (!result.hasUpdate) return ref;
     final bytes = await download(ref);
     if (!await verify(ref, bytes)) {
-      throw StateError('rule-set ${ref.tag} failed verification');
+      throw StateError('规则集「${ref.displayName ?? ref.tag}」校验失败：'
+          '下载到的内容不是有效的规则集');
     }
     return atomicReplace(ref, bytes, version: result.remoteVersion);
   }
@@ -82,7 +84,10 @@ class LocalRulesetUpdater extends RulesetUpdater {
 
   final String directoryPath;
 
-  String localPathFor(RuleSetRef ref) => '$directoryPath/${ref.tag}.srs';
+  /// Cache file for [ref]: `.srs` for binary sets, `.json` for
+  /// source sets (including YAML / text lists converted on store).
+  String localPathFor(RuleSetRef ref) =>
+      '$directoryPath/${ref.tag}.${ref.format == 'binary' ? 'srs' : 'json'}';
 
   @override
   Future<RulesetUpdateCheck> check(RuleSetRef ref) async {
@@ -110,18 +115,20 @@ class LocalRulesetUpdater extends RulesetUpdater {
     throw UnimplementedError('use HttpRulesetUpdater for network downloads');
   }
 
+  /// Real content validation via [inspectRulesetBytes]: .srs magic,
+  /// source-JSON `rules` structure, or a convertible Clash YAML /
+  /// text list. HTML error pages and empty bodies fail. The stored
+  /// format may end up differing from [RuleSetRef.format] (e.g. a
+  /// `.srs` URL serving a text list); [atomicReplace] records the
+  /// inspected format.
   @override
   Future<bool> verify(RuleSetRef ref, List<int> bytes) async {
-    if (bytes.isEmpty) return false;
-    if (ref.format == 'binary') {
-      // .srs magic "SRS" + version byte (53 52 53 01 ...).
-      return bytes.length > 4 &&
-          bytes[0] == 0x53 &&
-          bytes[1] == 0x52 &&
-          bytes[2] == 0x53;
+    try {
+      inspectRulesetBytes(bytes, urlHint: ref.url);
+      return true;
+    } on FormatException {
+      return false;
     }
-    final head = String.fromCharCodes(bytes.take(64)).trimLeft();
-    return head.startsWith('{');
   }
 
   @override
@@ -131,17 +138,26 @@ class LocalRulesetUpdater extends RulesetUpdater {
     String? version,
     String? source,
   }) async {
-    final target = File(localPathFor(ref));
+    // Validate + convert before touching the working copy: YAML /
+    // text lists are stored as source JSON, and the inspected
+    // format decides the cache extension. A FormatException here
+    // leaves the previous copy untouched.
+    final inspection = inspectRulesetBytes(bytes, urlHint: ref.url);
+    final storedRef = ref.copyWith(format: inspection.format);
+    final target = File(localPathFor(storedRef));
     await target.parent.create(recursive: true);
     final temp = File('${target.path}.tmp');
-    await temp.writeAsBytes(bytes, flush: true);
+    await temp.writeAsBytes(inspection.storedBytes, flush: true);
     await temp.rename(target.path);
-    return ref.copyWith(
+    return storedRef.copyWith(
       path: target.path,
       version: version ?? ref.version,
       updatedAt: DateTime.now(),
-      sizeBytes: bytes.length,
+      sizeBytes: inspection.sizeBytes,
       lastSource: source ?? ref.lastSource,
+      entryCount: inspection.entryCount,
+      clearEntryCount: inspection.entryCount == null,
+      clearLastError: true,
     );
   }
 }
@@ -256,21 +272,53 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
   Future<List<int>> download(RuleSetRef ref) async =>
       (await downloadWithSource(ref)).bytes;
 
+  /// Plain-Chinese reason for an HTTP failure status.
+  static String _humanHttpError(int statusCode) {
+    switch (statusCode) {
+      case HttpStatus.notFound:
+      case HttpStatus.gone:
+        return '地址不存在（HTTP $statusCode），请检查链接是否正确，'
+            '或文件已被删除 / 改名';
+      case HttpStatus.unauthorized:
+      case HttpStatus.forbidden:
+        return '服务器拒绝访问（HTTP $statusCode），链接可能需要登录'
+            '或已过期';
+      case HttpStatus.tooManyRequests:
+        return '请求太频繁被限流（HTTP 429），稍后再试';
+      default:
+        if (statusCode >= 500) {
+          return '服务器暂时不可用（HTTP $statusCode），稍后重试';
+        }
+        return '下载失败（HTTP $statusCode）';
+    }
+  }
+
+  /// Plain-Chinese reason for a transport-level failure.
+  static String _humanTransportError(Object error, Uri uri) {
+    if (error is TimeoutException) {
+      return '连接 ${uri.host} 超时，网络可能不通或需要代理';
+    }
+    if (error is SocketException) {
+      return '无法连接 ${uri.host}，请检查网络';
+    }
+    if (error is StateError) return error.message.toString();
+    if (error is HttpException) return '与 ${uri.host} 的连接中断，请重试';
+    return '下载失败：$error';
+  }
+
   /// Download trying primary then mirrors; reports serving host.
   Future<({List<int> bytes, String source})> downloadWithSource(
     RuleSetRef ref,
   ) async {
-    Object? lastError;
-    for (final uri in _candidateUris(ref)) {
+    final candidates = _candidateUris(ref);
+    String? lastError;
+    for (final uri in candidates) {
       final client = _clientFactory();
       try {
         final response = await _send(client, 'GET', uri);
         if (response.statusCode != HttpStatus.ok) {
           await response.drain<void>().timeout(timeout);
-          lastError = HttpException(
-            'HTTP ${response.statusCode} downloading ${ref.tag}',
-            uri: uri,
-          );
+          lastError = _humanHttpError(response.statusCode);
           continue;
         }
         final bytes = <int>[];
@@ -278,22 +326,28 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
           bytes.addAll(chunk);
           if (bytes.length > maxBytes) {
             throw StateError(
-              'rule-set ${ref.tag} exceeds $maxBytes bytes, aborted',
+              '规则集文件过大（超过 ${maxBytes ~/ (1024 * 1024)} MB），已中止下载',
             );
           }
         }
-        if (!await verify(ref, bytes)) {
-          lastError = StateError('${uri.host} 返回内容校验失败');
+        try {
+          inspectRulesetBytes(bytes, urlHint: ref.url);
+        } on FormatException catch (e) {
+          lastError = '下载到的内容不是规则集：${e.message}';
           continue;
         }
         return (bytes: bytes, source: uri.host);
       } catch (e) {
-        lastError = e;
+        lastError = _humanTransportError(e, uri);
       } finally {
         client.close(force: true);
       }
     }
-    throw StateError('规则集 ${ref.tag} 所有下载源均失败：$lastError');
+    final tried =
+        candidates.length > 1 ? '（已尝试 ${candidates.length} 个下载源）' : '';
+    throw StateError(
+      '规则集「${ref.displayName ?? ref.tag}」下载失败：$lastError$tried',
+    );
   }
 
   @override
@@ -344,10 +398,12 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
               updated: force || after.version != before || ref.path == null,
             );
           } catch (e) {
+            final message =
+                e is StateError ? e.message.toString() : e.toString();
             results[index] = RulesetUpdateResult(
-              ref: ref,
+              ref: ref.copyWith(lastError: message),
               updated: false,
-              error: e.toString(),
+              error: message,
             );
           }
         }

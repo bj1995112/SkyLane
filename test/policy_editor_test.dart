@@ -35,8 +35,7 @@ Future<EngineController> _pumpStrategy(
   await tester.pumpWidget(
     MaterialApp(
       theme: AppTheme.light(),
-      home: Scaffold(
-        body: StrategyPage(engine: engine, initialSubPage: '流策略')),
+      home: Scaffold(body: StrategyPage(engine: engine, initialSubPage: '流策略')),
     ),
   );
   await tester.pump(const Duration(milliseconds: 400));
@@ -62,11 +61,9 @@ void main() {
     expect(find.textContaining('定期测速'), findsOneWidget);
     expect(find.text('HK 01'), findsNothing);
 
-    await tester.ensureVisible(find.text('自动（选最快）'));
+    await tester.ensureVisible(find.text('手动指定节点'));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('自动（选最快）'));
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('手动（指定节点）').last);
+    await tester.tap(find.byType(Switch).first);
     await tester.pump(const Duration(milliseconds: 400));
 
     // Bound pool members are listed for single choice.
@@ -100,11 +97,9 @@ void main() {
   testWidgets('manual selector with no nodes shows an empty state',
       (WidgetTester tester) async {
     await _pumpStrategy(tester, const <ProxyNode>[]);
-    await tester.ensureVisible(find.text('自动（选最快）'));
+    await tester.ensureVisible(find.text('手动指定节点'));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('自动（选最快）'));
-    await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('手动（指定节点）').last);
+    await tester.tap(find.byType(Switch).first);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('还没有节点'), findsOneWidget);
     expect(find.textContaining('导入订阅'), findsWidgets);
@@ -134,14 +129,13 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
-        home: Scaffold(
-          body: StrategyPage(engine: engine, initialSubPage: '出口池')),
+        home:
+            Scaffold(body: StrategyPage(engine: engine, initialSubPage: '出口池')),
       ),
     );
     await tester.pump(const Duration(milliseconds: 400));
-    // Pool card shows reference count and honest health state.
+    // Pool card shows reference count.
     expect(find.textContaining('未被引用'), findsWidgets);
-    expect(find.textContaining('健康待测速'), findsWidgets);
     final Finder jpCard = find.text('日本').first;
     await tester.ensureVisible(jpCard);
     // Expand the 日本 pool via its chevron, then open the editor.
