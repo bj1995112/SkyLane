@@ -433,14 +433,19 @@ class _Compiler {
         'server': dns.remoteServer,
         'path': dns.remotePath,
         // Foreign names resolve through the proxy to avoid pollution.
-        'detour': _finalTag,
+        // No detour when final is direct: sing-box fatals at runtime
+        // ("detour to an empty direct outbound makes no sense") even
+        // though `sing-box check` accepts it.
+        if (_finalTag != kDirectTag) 'detour': _finalTag,
       },
       <String, dynamic>{
         'type': 'https',
         'tag': 'dns-direct',
         'server': dns.directServer,
         'path': dns.directPath,
-        'detour': kDirectTag,
+        // No detour: direct is the default, and an explicit detour
+        // to the empty direct outbound is a runtime FATAL in
+        // sing-box 1.14 (kernel exits immediately on start).
       },
       if (dns.fakeIpEnabled)
         <String, dynamic>{
@@ -759,7 +764,8 @@ class _Compiler {
         // Download via the proxy exit when one exists: node outbounds
         // do not depend on rule-sets, so no deadlock; falls back to
         // direct when the final is direct / no pool.
-        'download_detour': ref.downloadDetour ?? _finalTag,
+        if ((ref.downloadDetour ?? _finalTag) != kDirectTag)
+          'download_detour': ref.downloadDetour ?? _finalTag,
         if (ref.updateIntervalHours > 0)
           'update_interval': '${ref.updateIntervalHours}h',
       };

@@ -1359,7 +1359,16 @@ class EngineController extends ChangeNotifier {
     if (_logs.length > _maxLogEntries) {
       _logs.removeRange(0, _logs.length - _maxLogEntries);
     }
+    // Persist errors/warnings immediately: a kernel that exits on
+    // start must leave its message behind for the settings page,
+    // even if the app is killed right after.
+    if (level == 'error' || level == 'warn') _persist();
   }
+
+  /// Plain-text recent log for copy/share from the settings page.
+  String exportLogs() => _logs
+      .map((e) => '${e.at.toIso8601String()} [${e.level}] ${e.message}')
+      .join('\n');
 
   InsightsSnapshot get insights => InsightsSnapshot(
         hasData: _lastTraffic != null ||

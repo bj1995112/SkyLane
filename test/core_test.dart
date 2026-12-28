@@ -471,4 +471,23 @@ rules:
       }
     });
   });
+
+  group('no empty-direct detour (runtime FATAL regression)', () {
+    test('dns servers never detour to direct', () {
+      for (final preset in presetProfiles()) {
+        final config = compileConfig(preset, const <ProxyNode>[]);
+        final servers =
+            (config['dns'] as Map<String, dynamic>)['servers'] as List<dynamic>;
+        for (final server in servers) {
+          expect((server as Map)['detour'], isNot('direct'),
+              reason: '${preset.name} ${server['tag']}');
+        }
+        final sets = (config['route']
+            as Map<String, dynamic>)['rule_set'] as List<dynamic>;
+        for (final set in sets) {
+          expect((set as Map)['download_detour'], isNot('direct'));
+        }
+      }
+    });
+  });
 }

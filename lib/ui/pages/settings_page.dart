@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
@@ -379,7 +380,28 @@ class _SettingsPageState extends State<SettingsPage> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text('内核日志', style: AppText.of(sheetContext).sectionTitle()),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text('内核日志',
+                          style: AppText.of(sheetContext).sectionTitle()),
+                    ),
+                    TextButton.icon(
+                      onPressed: logs.isEmpty
+                          ? null
+                          : () async {
+                              await Clipboard.setData(
+                                ClipboardData(text: _engine.exportLogs()),
+                              );
+                              if (sheetContext.mounted) {
+                                showSkySnackBar(sheetContext, '日志已复制');
+                              }
+                            },
+                      icon: const Icon(Icons.copy_outlined, size: 16),
+                      label: const Text('复制日志'),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: AppSpacing.md),
                 Flexible(
                   child: logs.isEmpty
