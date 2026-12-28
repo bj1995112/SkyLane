@@ -30,6 +30,7 @@ import '../core/compiler.dart';
 import '../core/custom_ruleset.dart';
 import '../core/models.dart';
 import '../core/presets.dart';
+import '../core/ruleset_recommendation.dart';
 import '../core/ruleset_sources.dart';
 import '../core/ruleset_updater.dart';
 import '../data/app_controller.dart';
@@ -143,6 +144,34 @@ class EngineLogEntry {
   final DateTime? lastAt;
 
   DateTime get latestAt => lastAt ?? at;
+
+  /// Kernel (sing-box core) lines carry a [core] / [core-file]
+  /// prefix; everything else was logged by the app engine itself.
+  bool get isCore =>
+      message.startsWith('[core]') || message.startsWith('[core-file]');
+
+  /// Connection events: per-connection dial / outbound lines from
+  /// the kernel, plus engine connect/disconnect state changes.
+  /// This is the log-center 连接 category (a cross-cutting filter,
+  /// most connection events are also kernel lines).
+  bool get isConnectionEvent {
+    if (isRoutineConnectionError) return true;
+    final String m = message.toLowerCase();
+    return m.contains('connection: open connection') ||
+        m.contains('dial tcp') ||
+        m.contains('dial udp') ||
+        m.contains('outbound/') ||
+        message.contains('已连接') ||
+        message.contains('已断开') ||
+        message.contains('连接失败') ||
+        message.contains('内核启动') ||
+        message.contains('内核停止');
+  }
+
+  /// Log-center category label: 连接事件 wins over source so a
+  /// refused dial reads as a connection event, not generic core.
+  String get categoryLabel =>
+      isConnectionEvent ? '连接事件' : (isCore ? '内核' : '引擎');
 
   /// Routine per-connection failures (the peer refused / was
   /// unreachable / timed out). Apps retry these constantly; they
@@ -321,7 +350,8 @@ class EngineController extends ChangeNotifier {
         _clock = clock ?? DateTime.now,
         _deviceStateFetcher = deviceStateFetcher,
         _bundledAssetLoader = bundledAssetLoader ?? _rootBundleLoader {
-    _profile = _app?.state.activeProfile?.clone() ?? recommendedProfile();
+    _profile = migrateLegacyProfile(
+        _app?.state.activeProfile?.clone() ?? defaultProfile());
     if (_app != null) {
       _nodes = List<ProxyNode>.of(_app.visibleNodes);
       _app.addListener(_syncFromApp);
@@ -435,7 +465,7 @@ class EngineController extends ChangeNotifier {
     final RoutingProfile? incoming = _app.state.activeProfile;
     if (incoming != null &&
         jsonEncode(incoming.toJson()) != jsonEncode(_profile.toJson())) {
-      _profile = _mergePresetAdditions(incoming.clone());
+      _profile = _mergePresetAdditions(migrateLegacyProfile(incoming.clone()));
       _reloadIfRunning();
     }
     notifyListeners();
@@ -555,14 +585,21 @@ class EngineController extends ChangeNotifier {
 
   void selectPreset(String presetId) {
     if (presetId == _profile.id) return;
-    // Keep a snapshot so applying a preset is reversible.
-    _snapshot = _profile;
-    _snapshotAt = DateTime.now();
     RoutingProfile? next;
     for (final preset in presetProfiles()) {
       if (preset.id == presetId) next = preset;
     }
     if (next == null) return;
+    _applySceneProfile(next);
+  }
+
+  /// Applies a scene/preset wiring: snapshot for rollback, pool
+  /// selector choices and custom rules carry over, cached rule-set
+  /// copies and user-added single sets survive.
+  void _applySceneProfile(RoutingProfile next) {
+    // Keep a snapshot so applying a scene is reversible.
+    _snapshot = _profile;
+    _snapshotAt = DateTime.now();
 
     final carry = <String, FlowPolicy>{};
     for (final policy in _profile.policies) {
@@ -586,7 +623,12 @@ class EngineController extends ChangeNotifier {
       }).toList(),
       policies: next.policies.map((policy) {
         final old = policy.poolId == null ? null : carry[policy.poolId];
-        if (old == null) return policy;
+        // Only a manual node pick carries over; the scene's own
+        // selector (e.g. 游戏智能） must not be overwritten by
+        // whatever the previous scene used for the shared pool.
+        if (old == null || old.selectorType != SelectorType.manual) {
+          return policy;
+        }
         return policy.copyWith(
           selectorType: old.selectorType,
           selectedNodeId: old.selectedNodeId,
@@ -619,9 +661,10 @@ class EngineController extends ChangeNotifier {
             (r) => r.sourceId == 'custom-single' && !nextTags.contains(r.tag))),
       customRules: _profile.customRules,
       rulesetSource: _profile.rulesetSource,
+      enabledRulesetSources: _profile.enabledRulesetSources,
       customRulesetTemplate: _profile.customRulesetTemplate,
     );
-    _log('info', '已切换预置方案：${_profile.name}');
+    _log('info', '已切换场景方案：${_profile.name}');
     notifyListeners();
     _persist();
     _reloadIfRunning();
@@ -692,6 +735,71 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
   }
 
+  /// One-tap recommended plan for the current scene (enabled
+  /// policies' sets + 「我的推荐」 pins), computed without applying
+  /// so the rule-set page can show the diff on the card.
+  RecommendedEnablePlan get recommendedRulesetPlan =>
+      planRecommendedEnable(_profile);
+
+  /// Enables exactly the recommended sets for the current scene
+  /// and disables the rest. Returns a human summary. Newly enabled
+  /// sets without a local copy are fetched in the background
+  /// (connect also backfills, so a failed fetch is not fatal).
+  String enableRecommendedRuleSets() {
+    final RecommendedEnablePlan plan = recommendedRulesetPlan;
+    if (plan.isNoop) return plan.summary;
+    _profile = applyRecommendedEnable(_profile);
+    final String message =
+        '已按「${plan.sceneName}」启用推荐规则集：启用 ${plan.toEnable.length} 个、'
+        '关闭 ${plan.toDisable.length} 个'
+        '${plan.missingTags.isEmpty ? '' : '（${plan.missingTags.length} 个被引用但未添加）'}';
+    _log('info', message);
+    _persist();
+    notifyListeners();
+    _reloadIfRunning();
+    if (plan.toEnable.isNotEmpty) {
+      unawaited(updateRuleSets(force: false));
+    }
+    return message;
+  }
+
+  /// Pins/unpins a set (logical tag) into 「我的推荐」: pinned sets
+  /// stay enabled under one-tap recommended enablement in every
+  /// scene, even when the scene's policies do not reference them.
+  void setRuleSetMyRecommended(String tag, bool pinned) {
+    _profile = _profile.copyWith(
+      ruleSets: _profile.ruleSets
+          .map((r) =>
+              r.logicalTag == tag ? r.copyWith(myRecommended: pinned) : r)
+          .toList(),
+    );
+    _persist();
+    notifyListeners();
+  }
+
+  /// Rule-set diff the scene-switch prompt shows before applying
+  /// [presetId]: current profile vs the preset as [selectPreset]
+  /// would land it (user-added custom sets carry over, so they do
+  /// not show as removed). Returns null for an unknown preset.
+  /// Pair with [RulesetProfileDiff.describe] for the dialog body.
+  ({RulesetProfileDiff diff, RoutingProfile target})? rulesetDiffForPreset(
+      String presetId) {
+    RoutingProfile? next;
+    for (final preset in presetProfiles()) {
+      if (preset.id == presetId) next = preset;
+    }
+    if (next == null) return null;
+    final Set<String> nextTags = next.ruleSets.map((r) => r.tag).toSet();
+    final RoutingProfile target = next.copyWith(
+      ruleSets: <RuleSetRef>[
+        ...next.ruleSets,
+        ..._profile.ruleSets.where((r) =>
+            r.sourceId == customSingleSourceId && !nextTags.contains(r.tag)),
+      ],
+    );
+    return (diff: diffRuleSets(_profile, target), target: target);
+  }
+
   /// Templates captured from subscription strategy imports,
   /// shown in the strategy template list next to the presets.
   List<SubscriptionTemplate> get subscriptionTemplates =>
@@ -708,6 +816,38 @@ class EngineController extends ChangeNotifier {
 
   void deleteSubscriptionTemplate(String templateId) {
     _app?.deleteSubscriptionTemplate(templateId);
+    notifyListeners();
+  }
+
+  /// User-saved scenes （我的场景）, newest first.
+  List<RoutingProfile> get userScenarios =>
+      _app?.userScenarios ?? const <RoutingProfile>[];
+
+  /// Saves the current wiring as a user scene named [name].
+  /// Returns the saved profile (null without the data layer).
+  RoutingProfile? saveCurrentAsScenario(String name) {
+    final AppController? app = _app;
+    if (app == null) return null;
+    final String trimmed = name.trim();
+    if (trimmed.isEmpty) return null;
+    final RoutingProfile saved = _profile.clone().copyWith(
+          id: 'user-scene-${DateTime.now().microsecondsSinceEpoch}',
+          name: trimmed,
+          description: '我的场景',
+        );
+    app.saveUserScenario(saved);
+    _log('info', '已保存我的场景：$trimmed');
+    notifyListeners();
+    return saved;
+  }
+
+  void applyUserScenario(RoutingProfile scene) {
+    if (scene.id == _profile.id) return;
+    _applySceneProfile(scene.clone());
+  }
+
+  void deleteUserScenario(String scenarioId) {
+    _app?.deleteUserScenario(scenarioId);
     notifyListeners();
   }
 
@@ -1528,6 +1668,12 @@ class EngineController extends ChangeNotifier {
               return true;
             }
           }
+          for (final RoutingProfile scene in userScenarios) {
+            if (scene.id == targetId) {
+              applyUserScenario(scene);
+              return true;
+            }
+          }
           for (final SubscriptionTemplate template in subscriptionTemplates) {
             if (template.id == targetId) {
               applySubscriptionTemplate(template);
@@ -1743,7 +1889,7 @@ class EngineController extends ChangeNotifier {
           _kernelState = KernelState.error;
           _connectStage = null;
           _lastError = '内核启动超时（${startTimeout.inSeconds} 秒无响应）：'
-              '请查看日志，或重启 App 后重试。';
+              '请到设置 → 日志中心查看，或重启 App 后重试。';
           _log('error', _lastError!);
           notifyListeners();
           unawaited(KernelChannel.stop().catchError((Object _) => false));
@@ -1946,27 +2092,32 @@ class EngineController extends ChangeNotifier {
   /// selector report), or null when no report has arrived. This is
   /// the real current exit for auto pools — never a TCP-fastest
   /// guess.
+  /// The exact config a connect would hand the kernel right now
+  /// (same profile-for-compile, nodes, detours and options), for
+  /// the match simulator to evaluate rule by rule.
+  Map<String, dynamic> compiledConfigForSimulation() => compileConfig(
+        _profileForCompile(),
+        _nodes,
+        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{},
+        options: compileOptions,
+      );
+
   String? kernelSelectedNodeId(ExitPool pool) {
     final tags = compileTags(_profile, _nodes);
     final String? poolTag = tags.poolTags[pool.id];
     if (poolTag == null) return null;
     final String? selectedTag = _groupSelections[poolTag];
     if (selectedTag == null || selectedTag.isEmpty) return null;
-    for (final MapEntry<String, String> e in tags.nodeTags.entries) {
-      if (e.value == selectedTag) return e.key;
-    }
-    return null;
+    return tags.tagToNodeId[selectedTag];
   }
 
   final List<void Function()> _groupsWaiters = <void Function()>[];
 
   void _onGroups(List<KernelGroup> groups) {
     final tags = compileTags(_profile, _nodes);
-    final Map<String, String> nodeIdByTag = <String, String>{
-      for (final MapEntry<String, String> e in tags.nodeTags.entries)
-        e.value: e.key,
-    };
-    final Map<String, int?> changed = <String, int?>{};
+    final Map<String, String> nodeIdByTag = tags.tagToNodeId;
+    final Map<String, ({int? ms, String? error})> changed =
+        <String, ({int? ms, String? error})>{};
     for (final KernelGroup group in groups) {
       if (group.selected.isNotEmpty) {
         _groupSelections[group.tag] = group.selected;
@@ -1978,14 +2129,22 @@ class EngineController extends ChangeNotifier {
         final int? delay = item.urlTestDelayMs > 0 ? item.urlTestDelayMs : null;
         if (delay != null && _urlTestDelays[nodeId] != delay) {
           _urlTestDelays[nodeId] = delay;
-          changed[nodeId] = delay;
-        } else if (delay == null && _urlTestDelays.remove(nodeId) != null) {
-          changed[nodeId] = null;
+          changed[nodeId] = (ms: delay, error: null);
+        } else if (delay == null) {
+          _urlTestDelays.remove(nodeId);
+          // Record the failure even when the node never succeeded
+          // (otherwise it stays 未测速 forever), but only when the
+          // stored record is not already this same failure, so
+          // repeated group reports do not spam history.
+          final NodeLatency? stored = _app?.latencyOf(nodeId);
+          if (stored == null || stored.ok || stored.source != 'urltest') {
+            changed[nodeId] = (ms: null, error: '经代理未连通');
+          }
         }
       }
     }
     if (changed.isNotEmpty) {
-      _app?.recordLatencies(changed, source: 'urltest');
+      _app?.recordLatencyOutcomes(changed, source: 'urltest');
     }
     for (final void Function() waiter
         in List<void Function()>.of(_groupsWaiters)) {
@@ -2054,8 +2213,24 @@ class EngineController extends ChangeNotifier {
     } finally {
       _groupsWaiters.remove(check);
     }
-    // Record the round (including failures) as urltest latencies.
-    _app?.recordLatencies(results, source: 'urltest');
+    // Record the round (including failures) as urltest latencies
+    // with the reason kept: reported-but-failed is 未连通, no
+    // report within the round timeout is 超时 — neither may fall
+    // back to 未测速 in the lists.
+    _app?.recordLatencyOutcomes(
+      <String, ({int? ms, String? error})>{
+        for (final MapEntry<String, int?> e in results.entries)
+          e.key: (
+            ms: e.value,
+            error: e.value != null
+                ? null
+                : reported.contains(e.key)
+                    ? '经代理未连通'
+                    : '经代理测速超时',
+          ),
+      },
+      source: 'urltest',
+    );
     notifyListeners();
     return results;
   }
@@ -2386,7 +2561,27 @@ class EngineController extends ChangeNotifier {
     }
   }
 
-  /// Plain-text recent log for copy/share from the settings page.
+  /// Really delete log entries (the log center is the single
+  /// place logs live, so clearing there clears everywhere,
+  /// including the notification badge). With [where], only the
+  /// matching (filtered) subset is removed. Returns how many
+  /// entries were removed.
+  int clearLogs({bool Function(EngineLogEntry entry)? where}) {
+    final int before = _logs.length;
+    if (where == null) {
+      _logs.clear();
+    } else {
+      _logs.removeWhere(where);
+    }
+    final int removed = before - _logs.length;
+    if (removed > 0) {
+      _persist();
+      notifyListeners();
+    }
+    return removed;
+  }
+
+  /// Plain-text recent log for copy/share from the log center.
   String exportLogs() => _logs
       .map((e) => '${e.latestAt.toIso8601String()} [${e.level}]'
           '${e.count > 1 ? ' (×${e.count})' : ''} ${e.message}')
@@ -2607,6 +2802,7 @@ class EngineController extends ChangeNotifier {
     List<String> urls, {
     String action = 'proxy',
     String? bindPolicyId,
+    bool joinMyRecommendations = false,
   }) {
     return _addCustomRuleSetItems(
       <({String url, String? name, String? tag})>[
@@ -2614,6 +2810,7 @@ class EngineController extends ChangeNotifier {
       ],
       action: action,
       bindPolicyId: bindPolicyId,
+      joinMyRecommendations: joinMyRecommendations,
     );
   }
 
@@ -2640,6 +2837,7 @@ class EngineController extends ChangeNotifier {
     List<({String url, String? name, String? tag})> items, {
     String action = 'proxy',
     String? bindPolicyId,
+    bool joinMyRecommendations = false,
   }) async {
     if (_updatingRuleSets) {
       return (ok: false, message: '规则集正在更新中，请稍后再试');
@@ -2712,16 +2910,20 @@ class EngineController extends ChangeNotifier {
             name: uniqueName,
             existing: existingByUrl?.tag == tag ? existingByUrl : null,
           );
+          final RuleSetRef storedRef = fetched.ref.copyWith(
+            myRecommended: joinMyRecommendations ||
+                (existingByUrl?.myRecommended ?? false),
+          );
           final sets = List<RuleSetRef>.of(_profile.ruleSets);
           final int index = sets.indexWhere((r) => r.tag == tag);
           if (index >= 0) {
-            sets[index] = fetched.ref;
+            sets[index] = storedRef;
           } else {
-            sets.add(fetched.ref);
+            sets.add(storedRef);
           }
           _profile = _profile.copyWith(ruleSets: sets);
           _bindCustomRuleSet(
-            fetched.ref,
+            storedRef,
             action: action,
             bindPolicyId: bindPolicyId,
           );
@@ -2937,7 +3139,7 @@ class EngineController extends ChangeNotifier {
       url: url,
       path: target.path,
       format: inspection.format,
-      updateIntervalHours: existing?.updateIntervalHours ?? 24,
+      updateIntervalHours: existing?.updateIntervalHours ?? 168,
       downloadDetour: existing?.downloadDetour,
       version: existing?.version,
       updatedAt: DateTime.now(),
@@ -3184,7 +3386,7 @@ class EngineController extends ChangeNotifier {
   }
 
   int get rulesetAutoUpdateIntervalHours =>
-      _app?.settings.rulesetAutoUpdateIntervalHours ?? 24;
+      _app?.settings.rulesetAutoUpdateIntervalHours ?? 168;
   bool get rulesetAutoUpdateEnabled => _app?.settings.rulesetAutoUpdate ?? true;
 
   void setRulesetAutoUpdate({bool? enabled, int? intervalHours}) {

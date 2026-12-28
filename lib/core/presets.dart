@@ -367,6 +367,62 @@ RoutingProfile recommendedProfile() {
   );
 }
 
+/// Minimal profile （极简， the default scene): private direct first,
+/// then the user's custom rules (compiler order), ads rejected,
+/// CN direct, everything else via proxy. Only three rule-sets are
+/// referenced — geosite-cn, geoip-cn and the ads set — so startup
+/// and matching stay as light as possible. The private policy
+/// matches `ip_is_private` instead of geosite-private to keep the
+/// set count at three.
+RoutingProfile minimalProfile() {
+  return RoutingProfile(
+    id: 'preset-minimal',
+    name: '极简',
+    description: '国内直连、国外走代理。仅国内与广告三套规则集，'
+        '私有网络直连，拦截广告，其余走代理。',
+    policies: <FlowPolicy>[
+      _policy(
+        id: 'policy-private',
+        name: '局域网直连',
+        flowClass: FlowClass(
+          id: 'class-private',
+          name: '私有网络',
+          ipIsPrivate: true,
+        ),
+        action: const FlowAction.direct(),
+      ),
+      _policy(
+        id: 'policy-ads',
+        name: '广告拦截',
+        flowClass: FlowClass(
+          id: 'class-ads',
+          name: '广告与追踪',
+          ruleSetTags: const ['geosite-category-ads-all'],
+        ),
+        action: const FlowAction.reject(),
+      ),
+      _policy(
+        id: 'policy-cn',
+        name: '国内直连',
+        flowClass: FlowClass(
+          id: 'class-cn',
+          name: '中国大陆',
+          ruleSetTags: const ['geosite-cn', 'geoip-cn'],
+        ),
+        action: const FlowAction.direct(),
+      ),
+    ],
+    pools: <ExitPool>[proxyPool()],
+    ruleSets: <RuleSetRef>[
+      _geosite('category-ads-all'),
+      _geosite('cn'),
+      _geoip('cn'),
+    ],
+    finalPoolId: 'pool-proxy',
+    blockQuic: true,
+  );
+}
+
 /// Global profile: everything via proxy except private traffic and ads.
 RoutingProfile globalProfile() {
   return RoutingProfile(
@@ -433,19 +489,26 @@ RoutingProfile directProfile() {
 /// templates, then the two whole-traffic modes the dashboard mode
 /// switch maps onto (global / direct keep their historical ids).
 List<RoutingProfile> presetProfiles() => <RoutingProfile>[
-      recommendedProfile(),
       ...scenarioProfiles(),
+      recommendedProfile(),
       globalProfile(),
       directProfile(),
     ];
 
-/// Scenario template ids, in display order （日常 / 隐私 / 流媒体 / 工作）.
+/// Scenario template ids, in display order
+/// （极简 / 日常 / 隐私 / 流媒体 / 工作 / 游戏）. Minimal is first
+/// and is the default scene for fresh installs.
 const List<String> scenarioPresetIds = <String>[
+  'preset-minimal',
   'preset-daily',
   'preset-privacy',
   'preset-streaming',
   'preset-work',
+  'preset-game',
 ];
+
+/// The default scene for a fresh install / nodes-only import.
+RoutingProfile defaultProfile() => minimalProfile();
 
 bool isScenarioPresetId(String id) => scenarioPresetIds.contains(id);
 
@@ -465,12 +528,18 @@ RoutingProfile _deriveScenario({
   List<String> policyOrder = const <String>[],
   bool? finalDirect,
   String? logLevel,
+  DnsSettings? dns,
+  bool? blockQuic,
+  Map<String, SelectorType> policySelectors = const <String, SelectorType>{},
 }) {
   final RoutingProfile base = recommendedProfile();
   final List<FlowPolicy> policies = base.policies.map((FlowPolicy p) {
-    if (enablePolicies.contains(p.id)) return p.copyWith(enabled: true);
-    if (disablePolicies.contains(p.id)) return p.copyWith(enabled: false);
-    return p;
+    FlowPolicy out = p;
+    if (enablePolicies.contains(p.id)) out = out.copyWith(enabled: true);
+    if (disablePolicies.contains(p.id)) out = out.copyWith(enabled: false);
+    final SelectorType? selector = policySelectors[p.id];
+    if (selector != null) out = out.copyWith(selectorType: selector);
+    return out;
   }).toList();
   if (policyOrder.isNotEmpty) {
     final Map<String, FlowPolicy> byId = <String, FlowPolicy>{
@@ -501,14 +570,15 @@ RoutingProfile _deriveScenario({
     policies: policies,
     pools: base.pools,
     ruleSets: ruleSets,
-    dns: base.dns,
+    dns: dns ?? base.dns,
     finalPoolId: base.finalPoolId,
     finalDirect: finalDirect ?? base.finalDirect,
+    blockQuic: blockQuic ?? base.blockQuic,
     logLevel: logLevel ?? base.logLevel,
   );
 }
 
-/// The four scenario templates shown as horizontal cards. Each is a
+/// The six scenario templates shown as horizontal cards. Each is a
 /// genuinely different routing wiring, not a renamed copy:
 ///
 ///  - 日常： recommended + games / P2P-direct / Apple & Microsoft
@@ -523,7 +593,11 @@ RoutingProfile _deriveScenario({
 ///  - 工作： dev / AI / Google / mail claimed first, social,
 ///    streaming and entertainment policies off, Apple/Microsoft
 ///    direct, catch-all direct.
+///  - 游戏： games claimed first with the smart selector (fast
+///    urltest), P2P direct, QUIC left alone for UDP titles,
+///    catch-all via proxy.
 List<RoutingProfile> scenarioProfiles() => <RoutingProfile>[
+      minimalProfile(),
       _deriveScenario(
         id: 'preset-daily',
         name: '日常',
@@ -535,6 +609,7 @@ List<RoutingProfile> scenarioProfiles() => <RoutingProfile>[
           'policy-apple',
           'policy-microsoft',
         },
+        blockQuic: true,
       ),
       _deriveScenario(
         id: 'preset-privacy',
@@ -548,6 +623,11 @@ List<RoutingProfile> scenarioProfiles() => <RoutingProfile>[
         },
         policyOrder: const <String>['policy-ads', 'policy-private'],
         logLevel: 'warn',
+        // DNS never resolves direct in this scene: FakeIP on and
+        // the CN sets are disabled with their policy, so names go
+        // to the remote (proxied) resolver.
+        dns: const DnsSettings(fakeIpEnabled: true),
+        blockQuic: true,
       ),
       _deriveScenario(
         id: 'preset-streaming',
@@ -562,6 +642,7 @@ List<RoutingProfile> scenarioProfiles() => <RoutingProfile>[
           'policy-private',
         ],
         finalDirect: true,
+        blockQuic: true,
       ),
       _deriveScenario(
         id: 'preset-work',
@@ -587,7 +668,143 @@ List<RoutingProfile> scenarioProfiles() => <RoutingProfile>[
         ],
         finalDirect: true,
       ),
+      _deriveScenario(
+        id: 'preset-game',
+        name: '游戏',
+        description: '游戏平台优先走智能低延迟出口，P2P 直连，'
+            '国内直连，其余走代理；不拦截 QUIC/UDP。',
+        enablePolicies: const <String>{
+          'policy-games',
+          'policy-p2p',
+        },
+        disablePolicies: const <String>{
+          'policy-entertainment',
+          'policy-crypto',
+        },
+        policyOrder: const <String>[
+          'policy-ads',
+          'policy-games',
+          'policy-private',
+        ],
+        policySelectors: const <String, SelectorType>{
+          'policy-games': SelectorType.smart,
+        },
+        blockQuic: false,
+      ),
     ];
+
+// ---------------------------------------------------------------------------
+// Scene preview diff + legacy migration
+// ---------------------------------------------------------------------------
+
+/// Human-readable differences between [current] and [target], shown
+/// in the scene preview sheet before applying: which policies turn
+/// on/off, the catch-all exit, DNS, QUIC and enabled rule-sets.
+/// Empty when the two wirings are equivalent for routing.
+List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
+  final List<String> lines = <String>[];
+  final Map<String, FlowPolicy> curById = <String, FlowPolicy>{
+    for (final FlowPolicy p in current.policies) p.id: p,
+  };
+  final Map<String, FlowPolicy> tgtById = <String, FlowPolicy>{
+    for (final FlowPolicy p in target.policies) p.id: p,
+  };
+  for (final FlowPolicy p in target.policies) {
+    final FlowPolicy? cur = curById[p.id];
+    if (cur == null) {
+      if (p.enabled) lines.add('新增策略「${p.name}」（启用）');
+    } else if (cur.enabled != p.enabled) {
+      lines.add('${p.enabled ? '启用' : '关闭'}策略「${p.name}」');
+    }
+  }
+  for (final FlowPolicy p in current.policies) {
+    if (!tgtById.containsKey(p.id) && p.enabled) {
+      lines.add('移除策略「${p.name}」');
+    }
+  }
+  final List<String> curOrder = <String>[
+    for (final FlowPolicy p in current.policies)
+      if (p.enabled && tgtById[p.id]?.enabled == true) p.id,
+  ];
+  final List<String> tgtOrder = <String>[
+    for (final FlowPolicy p in target.policies)
+      if (p.enabled && curById[p.id]?.enabled == true) p.id,
+  ];
+  if (curOrder.join(',') != tgtOrder.join(',')) {
+    lines.add('策略匹配顺序变化');
+  }
+  if (current.finalDirect != target.finalDirect) {
+    lines.add('兜底出口：${current.finalDirect ? '直连' : '代理'}'
+        ' → ${target.finalDirect ? '直连' : '代理'}');
+  }
+  if (current.dns.fakeIpEnabled != target.dns.fakeIpEnabled) {
+    lines.add('FakeIP：${current.dns.fakeIpEnabled ? '开' : '关'}'
+        ' → ${target.dns.fakeIpEnabled ? '开' : '关'}');
+  }
+  if (current.dns.strategy != target.dns.strategy) {
+    lines.add('DNS 策略：${current.dns.strategy} → ${target.dns.strategy}');
+  }
+  if (current.blockQuic != target.blockQuic) {
+    lines.add('QUIC 拦截：${current.blockQuic ? '开' : '关'}'
+        ' → ${target.blockQuic ? '开' : '关'}');
+  }
+  Set<String> enabledSets(RoutingProfile p) => <String>{
+        for (final RuleSetRef r in p.ruleSets)
+          if (r.enabled) r.logicalTag,
+      };
+  final Set<String> curSets = enabledSets(current);
+  final Set<String> tgtSets = enabledSets(target);
+  final List<String> added = tgtSets.difference(curSets).toList()..sort();
+  final List<String> removed = curSets.difference(tgtSets).toList()..sort();
+  if (added.isNotEmpty) lines.add('启用规则集：${added.join('、')}');
+  if (removed.isNotEmpty) lines.add('停用规则集：${removed.join('、')}');
+  return lines;
+}
+
+/// Migrates a persisted profile from before the scene redesign.
+///
+/// Existing users keep their wiring: a known scene/recommended
+/// profile only gains policies and rule-sets the new templates
+/// added (appended disabled, so nothing starts matching or
+/// downloading unasked), and profiles saved before [RoutingProfile
+/// .blockQuic] existed keep it off (the JSON default). Unknown
+/// `preset-*` ids from older builds fall back to the minimal
+/// scene instead of a wiring nothing recognises. User/imported
+/// profiles pass through untouched.
+RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
+  RoutingProfile? fresh;
+  for (final RoutingProfile preset in presetProfiles()) {
+    if (preset.id == profile.id) fresh = preset;
+  }
+  if (fresh == null) {
+    if (profile.id.startsWith('preset-')) {
+      return minimalProfile().copyWith(
+        customRules: profile.customRules,
+        rulesetSource: profile.rulesetSource,
+        enabledRulesetSources: profile.enabledRulesetSources,
+        customRulesetTemplate: profile.customRulesetTemplate,
+      );
+    }
+    return profile;
+  }
+  final Set<String> havePolicies =
+      profile.policies.map((FlowPolicy p) => p.id).toSet();
+  final List<FlowPolicy> addedPolicies = fresh.policies
+      .where((FlowPolicy p) => !havePolicies.contains(p.id))
+      .map((FlowPolicy p) => p.copyWith(enabled: false))
+      .toList();
+  final Set<String> haveSets =
+      profile.ruleSets.map((RuleSetRef r) => r.tag).toSet();
+  final List<RuleSetRef> addedSets = fresh.ruleSets
+      .where((RuleSetRef r) => !haveSets.contains(r.tag))
+      .map((RuleSetRef r) => r.copyWith(enabled: false))
+      .toList();
+  if (addedPolicies.isEmpty && addedSets.isEmpty) return profile;
+  return profile.copyWith(
+    policies: <FlowPolicy>[...profile.policies, ...addedPolicies],
+    ruleSets: <RuleSetRef>[...profile.ruleSets, ...addedSets],
+  );
+}
 
 // ---------------------------------------------------------------------------
 // Template export / import codec

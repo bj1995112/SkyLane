@@ -17,6 +17,7 @@ import '../../data/webdav_sync.dart';
 import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/diagnostics_panel.dart';
 import 'network_page.dart';
 // SkyPrimaryButton also exists in common_widgets; hide the
 // settings_page copy so this file has one unambiguous definition.
@@ -25,7 +26,8 @@ import 'settings_page.dart';
 /// 05 工具 — grouped white-card entries (clean-room wording).
 ///
 /// Diagnostics run for real where a data source exists (interfaces,
-/// resolver, TCP connect timing, engine logs, process RSS). WebDAV
+/// resolver, TCP connect timing, process RSS). Logs live only in
+/// 设置 → 日志中心. WebDAV
 /// backup/restore and the in-app automation engine are wired for
 /// real; their limits (plain-text password storage, no background
 /// execution) are stated inside their drawers instead of hidden.
@@ -117,6 +119,12 @@ class _ToolsPageState extends State<ToolsPage> {
           title: '工具',
           subtitle: '检测、解析、系统状态与偏好设置',
         ),
+        const SizedBox(height: AppSpacing.md),
+        DiagnosticsPanel(
+          engine: _engine,
+          controller: _controller,
+          onOpenNetwork: () => _pushPage(NetworkPage(engine: _engine)),
+        ),
         const SkyGroupTitle('诊断'),
         SkyGroupCard(
           children: <Widget>[
@@ -147,21 +155,6 @@ class _ToolsPageState extends State<ToolsPage> {
                         '不代表经代理的实际延迟',
                 child:
                     _SpeedTestDrawer(engine: _engine, controller: _controller),
-              ),
-            ),
-            SkyRow(
-              icon: Icons.terminal_outlined,
-              color: SkyTileColors.slate,
-              title: '运行日志',
-              subtitle: _engine.logs.isEmpty
-                  ? '暂无日志'
-                  : '共 ${_engine.logs.length} 条 · '
-                      '错误 ${_engine.insights.errorCount} 条',
-              onTap: () => showSkyDrawer(
-                context,
-                title: '运行日志',
-                subtitle: '内核与引擎的最近日志，可复制导出',
-                child: _LogsDrawer(engine: _engine),
               ),
             ),
           ],
@@ -989,7 +982,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
         if (!_cancelled) {
           for (final MapEntry<String, int?> e in delays.entries) {
             _results[e.key] = e.value == null
-                ? const ProbeResult(error: '经代理未连通')
+                ? const ProbeResult(error: '经代理测速超时')
                 : ProbeResult(latencyMs: e.value);
           }
           _done = delays.length;
@@ -1248,435 +1241,6 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
           weight: FontWeight.w700,
         ),
       );
-}
-
-// ---------------------------------------------------------------------------
-// 日志抽屉：真实引擎日志，可搜索、按来源（内核 core / 引擎）与级别过滤、
-// 复制、导出为 txt 文件。引擎暂无清除日志接口，「清除」只隐藏当前抽屉
-// 视图里已有的条目并如实标注，新日志仍会出现，重开抽屉旧日志会再现。
-// ---------------------------------------------------------------------------
-
-class _LogsDrawer extends StatefulWidget {
-  const _LogsDrawer({required this.engine});
-
-  final EngineController engine;
-
-  @override
-  State<_LogsDrawer> createState() => _LogsDrawerState();
-}
-
-class _LogsDrawerState extends State<_LogsDrawer> {
-  final TextEditingController _searchController = TextEditingController();
-  String _levelFilter = '全部';
-  String _sourceFilter = '全部来源';
-  String _query = '';
-
-  /// Local-view clear watermark: entries up to and including this one
-  /// are hidden in this drawer instance only. The engine has no
-  /// clear-logs API, so nothing is deleted engine-side.
-  EngineLogEntry? _clearedThrough;
-  bool _exporting = false;
-  String? _exportedPath;
-
-  @override
-  void initState() {
-    super.initState();
-    widget.engine.addListener(_onChanged);
-  }
-
-  void _onChanged() {
-    if (mounted) setState(() {});
-  }
-
-  @override
-  void dispose() {
-    widget.engine.removeListener(_onChanged);
-    _searchController.dispose();
-    super.dispose();
-  }
-
-  /// Core lines carry a [core] / [core-file] message prefix; anything
-  /// else was logged by the app engine itself.
-  static bool _isCore(EngineLogEntry entry) =>
-      entry.message.startsWith('[core]') ||
-      entry.message.startsWith('[core-file]');
-
-  bool _matchesLevel(String level) {
-    return switch (_levelFilter) {
-      '信息' => level == 'info',
-      '警告' => level == 'warn',
-      '错误' => level == 'error',
-      _ => true,
-    };
-  }
-
-  bool _matchesSource(EngineLogEntry entry) {
-    return switch (_sourceFilter) {
-      '内核 core' => _isCore(entry),
-      '引擎' => !_isCore(entry),
-      _ => true,
-    };
-  }
-
-  bool _matchesQuery(EngineLogEntry entry) {
-    final String query = _query.trim().toLowerCase();
-    if (query.isEmpty) return true;
-    return entry.message.toLowerCase().contains(query) ||
-        entry.level.toLowerCase().contains(query);
-  }
-
-  bool get _filterActive =>
-      _levelFilter != '全部' ||
-      _sourceFilter != '全部来源' ||
-      _query.trim().isNotEmpty;
-
-  /// Entries not hidden by the local-view clear, oldest first.
-  List<EngineLogEntry> get _visibleEntries {
-    final List<EngineLogEntry> all = widget.engine.logs;
-    final EngineLogEntry? through = _clearedThrough;
-    if (through == null) return all;
-    final int index = all.indexWhere(
-      (EngineLogEntry e) => identical(e, through),
-    );
-    // Watermark already trimmed by the engine cap: everything left
-    // is newer than the clear.
-    if (index < 0) return all;
-    return all.sublist(index + 1);
-  }
-
-  List<EngineLogEntry> get _shownLogs => _visibleEntries.reversed
-      .where(
-        (EngineLogEntry e) =>
-            _matchesLevel(e.level) && _matchesSource(e) && _matchesQuery(e),
-      )
-      .toList();
-
-  int get _hiddenCount => widget.engine.logs.length - _visibleEntries.length;
-
-  static String _levelLabel(String level) {
-    return switch (level) {
-      'info' => '信息',
-      'warn' => '警告',
-      'error' => '错误',
-      'debug' => '调试',
-      'trace' => '跟踪',
-      _ => level,
-    };
-  }
-
-  Color _levelColor(BuildContext context, String level) {
-    return switch (level) {
-      'error' => AppColors.danger,
-      'warn' => AppColors.warning,
-      _ => context.palette.textSecondary,
-    };
-  }
-
-  String _formatEntries(List<EngineLogEntry> entries) => entries
-      .map(
-        (EngineLogEntry e) =>
-            '${e.latestAt.toIso8601String()} [${e.level}]${e.count > 1 ? ' (×${e.count})' : ''} ${e.message}',
-      )
-      .join('\n');
-
-  void _resetFilters() {
-    setState(() {
-      _levelFilter = '全部';
-      _sourceFilter = '全部来源';
-      _query = '';
-      _searchController.clear();
-    });
-  }
-
-  Future<void> _confirmClearView() async {
-    final int count = _visibleEntries.length;
-    if (count == 0) return;
-    final bool? confirmed = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext dialogContext) => AlertDialog(
-        title: const Text('清除日志（仅当前视图）？'),
-        content: Text(
-          '引擎暂无清除日志接口，此操作不会删除引擎里的日志，'
-          '只把当前抽屉里已有的 $count 条隐藏起来，方便看之后的新日志。'
-          '关闭并重开抽屉后，这些日志会再次出现。',
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('仅清当前视图'),
-          ),
-        ],
-      ),
-    );
-    if (!mounted || confirmed != true) return;
-    setState(() => _clearedThrough = widget.engine.logs.last);
-    showSkySnackBar(context, '已隐藏当前视图的 $count 条日志（引擎未删除）');
-  }
-
-  /// Same export route as the diagnostics file in the system drawer:
-  /// a timestamped .txt in the app documents directory, with the
-  /// path shown in the drawer and copied for pasting elsewhere.
-  Future<void> _exportLogsFile() async {
-    if (_exporting) return;
-    final List<EngineLogEntry> shown = _shownLogs.reversed.toList();
-    if (shown.isEmpty) return;
-    setState(() => _exporting = true);
-    try {
-      final Directory dir = await getApplicationDocumentsDirectory();
-      final DateTime now = DateTime.now();
-      String two(int v) => v.toString().padLeft(2, '0');
-      final String name = 'skylane-logs-'
-          '${now.year}${two(now.month)}${two(now.day)}-'
-          '${two(now.hour)}${two(now.minute)}${two(now.second)}.txt';
-      final File file = File('${dir.path}/$name');
-      final String header = 'SkyLane 运行日志\n'
-          '导出时间：${now.toIso8601String()}\n'
-          '范围：${_filterActive ? '当前筛选结果' : '全部日志'}'
-          '（级别 $_levelFilter · 来源 $_sourceFilter'
-          '${_query.trim().isEmpty ? '' : ' · 搜索「${_query.trim()}」'}）'
-          '，共 ${shown.length} 条\n'
-          '---\n';
-      await file.writeAsString(
-        '$header${_formatEntries(shown)}\n',
-        flush: true,
-      );
-      await Clipboard.setData(ClipboardData(text: file.path));
-      if (!mounted) return;
-      setState(() => _exportedPath = file.path);
-      showSkySnackBar(context, '日志文件已导出，文件路径已复制');
-    } catch (e) {
-      if (!mounted) return;
-      showSkySnackBar(context, '导出失败：$e');
-    } finally {
-      if (mounted) setState(() => _exporting = false);
-    }
-  }
-
-  Widget _emptyState(BuildContext context) {
-    final bool clearedEmpty =
-        _visibleEntries.isEmpty && widget.engine.logs.isNotEmpty;
-    final String title;
-    final String hint;
-    final Widget action;
-    if (_filterActive && _visibleEntries.isNotEmpty) {
-      title = '没有匹配的日志';
-      hint = '换个关键词，或清除级别 / 来源筛选再看';
-      action = SkyPrimaryButton(
-        label: '清除筛选',
-        icon: Icons.filter_alt_off_outlined,
-        onPressed: _resetFilters,
-      );
-    } else if (clearedEmpty) {
-      title = '当前视图已清空';
-      hint = '只是隐藏了已有条目，新日志出现时会在这里显示；'
-          '引擎里的日志并未删除';
-      action = SkyPrimaryButton(
-        label: '恢复显示',
-        icon: Icons.visibility_outlined,
-        onPressed: () => setState(() => _clearedThrough = null),
-      );
-    } else {
-      title = '暂无日志';
-      hint = '去首页连接内核，或更新规则集后，这里会出现记录';
-      action = SkyPrimaryButton(
-        label: '关闭',
-        icon: Icons.close,
-        onPressed: () => Navigator.of(context).maybePop(),
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
-      child: Column(
-        children: <Widget>[
-          Icon(
-            Icons.terminal_outlined,
-            size: 36,
-            color: context.palette.textMuted,
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            title,
-            style: AppText.of(context)
-                .sectionTitle()
-                .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: 2),
-          Text(
-            hint,
-            textAlign: TextAlign.center,
-            style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
-          ),
-          const SizedBox(height: AppSpacing.md),
-          action,
-        ],
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final List<EngineLogEntry> logs = _shownLogs;
-    final int visibleTotal = _visibleEntries.length;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        TextField(
-          controller: _searchController,
-          autocorrect: false,
-          style: AppText.of(context).body(),
-          decoration: skyInputDecoration(
-            context,
-            label: '搜索日志',
-            hint: '输入关键词过滤日志内容',
-            icon: Icons.search_outlined,
-          ).copyWith(
-            suffixIcon: _query.isEmpty
-                ? null
-                : IconButton(
-                    tooltip: '清除搜索',
-                    icon: const Icon(Icons.close, size: 18),
-                    onPressed: () => setState(() {
-                      _query = '';
-                      _searchController.clear();
-                    }),
-                  ),
-          ),
-          onChanged: (String v) => setState(() => _query = v),
-        ),
-        const SizedBox(height: AppSpacing.md),
-        SegmentedCapsule(
-          options: const <String>['全部来源', '内核 core', '引擎'],
-          selected: _sourceFilter,
-          onSelected: (String v) => setState(() => _sourceFilter = v),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        SegmentedCapsule(
-          options: const <String>['全部', '信息', '警告', '错误'],
-          selected: _levelFilter,
-          onSelected: (String v) => setState(() => _levelFilter = v),
-        ),
-        const SizedBox(height: AppSpacing.md),
-        Text(
-          '显示 ${logs.length} 条 · 当前视图共 $visibleTotal 条'
-          '${_hiddenCount > 0 ? '（已隐藏 $_hiddenCount 条，仅本视图）' : ''}',
-          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        SkyGroupCard(
-          children: <Widget>[
-            if (logs.isEmpty)
-              _emptyState(context)
-            else
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxHeight: 420),
-                child: ListView.builder(
-                  shrinkWrap: true,
-                  itemCount: logs.length,
-                  itemBuilder: (BuildContext context, int i) {
-                    final EngineLogEntry log = logs[i];
-                    final String time =
-                        '${log.latestAt.hour.toString().padLeft(2, '0')}:'
-                        '${log.latestAt.minute.toString().padLeft(2, '0')}:'
-                        '${log.latestAt.second.toString().padLeft(2, '0')}';
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      child: Text(
-                        '$time [${_levelLabel(log.level)}]${log.count > 1 ? ' ×${log.count}' : ''} ${log.message}',
-                        style: AppText.of(context).mono(
-                          size: 11.5,
-                          color: log.isRoutineConnectionError
-                              ? context.palette.textMuted
-                              : _levelColor(context, log.level),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-          ],
-        ),
-        if (_exportedPath != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
-          Text(
-            '日志文件：$_exportedPath（路径已复制）',
-            style: AppText.of(context).mono(
-              size: 11.5,
-              color: context.palette.textSecondary,
-            ),
-          ),
-        ],
-        const SizedBox(height: AppSpacing.lg),
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: SkyPrimaryButton(
-                label: _filterActive ? '复制筛选结果' : '复制全部日志',
-                icon: Icons.copy_outlined,
-                onPressed: logs.isEmpty
-                    ? null
-                    : () async {
-                        await Clipboard.setData(
-                          ClipboardData(
-                            text: _formatEntries(logs.reversed.toList()),
-                          ),
-                        );
-                        if (context.mounted) {
-                          showSkySnackBar(
-                            context,
-                            _filterActive
-                                ? '已复制 ${logs.length} 条筛选结果'
-                                : '日志已复制到剪贴板',
-                          );
-                        }
-                      },
-              ),
-            ),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: logs.isEmpty || _exporting ? null : _exportLogsFile,
-                icon: _exporting
-                    ? const SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.file_download_outlined, size: 18),
-                label: const Text('导出日志文件'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: context.palette.textSecondary,
-                  side: BorderSide(color: context.palette.borderStrong),
-                  padding: const EdgeInsets.symmetric(
-                    vertical: AppSpacing.md,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: TextButton.icon(
-            onPressed: visibleTotal == 0 ? null : _confirmClearView,
-            icon: const Icon(Icons.delete_outline, size: 17),
-            label: const Text('清除日志（仅当前视图）'),
-            style: TextButton.styleFrom(
-              foregroundColor: AppColors.danger,
-              padding: EdgeInsets.zero,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
 }
 
 // ---------------------------------------------------------------------------

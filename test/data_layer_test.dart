@@ -26,14 +26,12 @@ void main() {
       await dir.delete(recursive: true);
     });
 
-    test('empty on first run, then save/load round-trips everything',
-        () async {
+    test('empty on first run, then save/load round-trips everything', () async {
       final AppStore store = AppStore(directory: dir);
       final StoredState empty = await store.load();
       expect(empty.subscriptions, isEmpty);
 
-      final ParseResult parsed =
-          parseSubscription('$_ssLink\n$_trojanLink');
+      final ParseResult parsed = parseSubscription('$_ssLink\n$_trojanLink');
       expect(parsed.nodes, hasLength(2));
 
       final StoredState state = StoredState(
@@ -107,14 +105,16 @@ void main() {
     });
   });
 
-  group('dedupe + region grouping', () {
-    test('duplicate endpoints dropped, regions grouped', () {
+  group('exact dedupe + region grouping', () {
+    test('exact duplicate dropped, regions grouped', () {
       final ParseResult parsed = parseSubscription(
         '$_ssLink\n$_ssLink\n$_trojanLink',
       );
       final (List<ProxyNode> kept, int dropped) = dedupeNodes(parsed.nodes);
+      // The exact repeat is dropped; the distinct trojan stays.
       expect(kept, hasLength(2));
       expect(dropped, 1);
+      expect(kept.map((ProxyNode n) => n.id).toSet(), hasLength(2));
       final Map<String, List<ProxyNode>> groups = groupNodesByRegion(kept);
       expect(groups.keys, containsAll(<String>['HK', 'JP']));
     });
@@ -157,8 +157,7 @@ void main() {
           ),
         );
 
-    test('URL import fetches, parses, persists; update re-fetches',
-        () async {
+    test('URL import fetches, parses, persists; update re-fetches', () async {
       body = base64Encode(utf8.encode('$_ssLink\n$_trojanLink'));
       final AppController c = controller();
       await c.load();

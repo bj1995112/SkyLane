@@ -144,29 +144,31 @@ String? _decodeProfileTitle(String? header) {
   return raw;
 }
 
-/// De-duplicates nodes by full endpoint identity: protocol + server +
-/// port + credentials + every transport/TLS option (network type, ws
-/// path/host, gRPC service, SNI, REALITY keys, flow, plugin, obfs,
-/// ...). Providers commonly list several usable nodes on the same
-/// server:port with the same credential that differ only in those
-/// options (e.g. tcp vs ws vs reality) — those are distinct nodes and
-/// must all survive. Only truly identical endpoints are dropped,
-/// keeping the first occurrence. Returns the kept list and how many
-/// duplicates were dropped.
+/// Drops only truly identical nodes — same protocol, server,
+/// port, credentials and every transport/TLS option (canonicalised
+/// via [nodeConfigIdentityKey], so absent-equivalent spellings like
+/// `tls` absent vs `tls: false`, `transportType: tcp`, or a
+/// trailing-dot / upper-case server still count as identical).
+/// Any difference at all (ws path, SNI, REALITY key, flow, plugin,
+/// ...) keeps the node: providers routinely hang several usable
+/// nodes off one server:port+credential, and those must never be
+/// merged. The first occurrence wins.
 ///
-/// Kept nodes that share a display name get a numeric suffix
-/// (`香港 01`, `香港 01 2`, ...) so same-named distinct nodes stay
-/// tellable apart, and kept nodes whose parser-derived id collides
-/// (Clash/sing-box ids hash only name@server:port) get a uniquified
-/// id so the compiler's id-based de-dupe cannot drop them either.
+/// Kept nodes are also made tellable apart and addressable: same
+/// display names get a numeric suffix (`香港 01`, `香港 01 2`, ...)
+/// and colliding parser ids (Clash/sing-box ids hash only
+/// name@server:port) get a uniquified id so id-keyed stores
+/// (latency, pools, compiler tags) never merge two kept nodes.
+///
+/// Returns the kept list and how many exact duplicates were dropped.
 (List<ProxyNode>, int) dedupeNodes(List<ProxyNode> nodes) {
-  final Set<String> seen = <String>{};
+  final Set<String> seenIdentities = <String>{};
   final Set<String> usedNames = <String>{};
   final Set<String> usedIds = <String>{};
   final List<ProxyNode> kept = <ProxyNode>[];
   int dropped = 0;
   for (final ProxyNode n in nodes) {
-    if (!seen.add(_nodeIdentityKey(n))) {
+    if (!seenIdentities.add(nodeConfigIdentityKey(n))) {
       dropped++;
       continue;
     }
@@ -208,11 +210,12 @@ String? _decodeProfileTitle(String? header) {
   return (kept, dropped);
 }
 
-/// Canonical identity of a node endpoint. Options are encoded with
-/// sorted keys; absent-equivalent values (null / false / empty string
-/// / empty list or map) and the non-identity `manual` marker are
-/// dropped so `tls` absent and `tls: false` do not split a duplicate.
-String _nodeIdentityKey(ProxyNode n) {
+/// Canonical endpoint identity (protocol + server + port +
+/// credentials + every transport/TLS option), used only to
+/// recognise "the same node" across a subscription update so its
+/// id (and with it pool membership / latency / favourite) can be
+/// carried over, and by [dedupeNodes] to drop exact repeats only.
+String nodeConfigIdentityKey(ProxyNode n) {
   final String server = n.server.trim().toLowerCase();
   return <String>[
     n.protocol.wireName,
@@ -225,6 +228,9 @@ String _nodeIdentityKey(ProxyNode n) {
   ].join('|');
 }
 
+/// Canonical option encoding: sorted keys; absent-equivalent
+/// values (null / false / empty) and the non-identity `manual`
+/// marker dropped so `tls` absent and `tls: false` match.
 String _canonicalOptionValue(Object? value) {
   if (value is Map) {
     final List<String> keys = value.keys
@@ -236,7 +242,6 @@ String _canonicalOptionValue(Object? value) {
     for (final String k in keys) {
       final Object? v = value[k];
       if (v == null || v == false || v == '') continue;
-      // Absent transport means plain tcp in the compiler.
       if (k == 'transportType' && v == 'tcp') continue;
       if (v is List && v.isEmpty) continue;
       if (v is Map && v.isEmpty) continue;

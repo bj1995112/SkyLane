@@ -265,7 +265,15 @@ void main() {
       await pumpPage(tester, engine);
       expect(find.text('暂无命中数据'), findsOneWidget);
       expect(find.text('暂无目的地数据'), findsOneWidget);
+      // 明细区分段切换：连接 / 规则各自诚实空状态。
+      await tester.tap(find.text('连接'));
+      await tester.pump();
       expect(find.text('暂无连接明细'), findsOneWidget);
+      await tester.tap(find.text('规则'));
+      await tester.pump();
+      expect(find.text('暂无规则命中'), findsOneWidget);
+      await tester.tap(find.text('目的地'));
+      await tester.pump();
       expect(find.textContaining('不会用策略条数冒充'), findsOneWidget);
       expect(find.text('今日流量'), findsOneWidget);
       // Headline total follows the selected range.
@@ -305,6 +313,11 @@ void main() {
       // Per-policy card shows real connection count, not dashes only.
       expect(find.textContaining('条连接命中'), findsOneWidget);
       expect(find.textContaining('不随时间范围'), findsWidgets);
+      // 出口分布小环 + 规则排行分段。
+      expect(find.textContaining('个出口'), findsOneWidget);
+      await tester.tap(find.text('规则'));
+      await tester.pump();
+      expect(find.text('命中规则排行'), findsOneWidget);
     });
   });
 }

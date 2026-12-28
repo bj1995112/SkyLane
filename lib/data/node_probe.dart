@@ -45,6 +45,10 @@ bool isTcpProbeable(ProxyProtocol protocol) => switch (protocol) {
 Future<ProbeResult> probeNode(
   ProxyNode node, {
   Duration timeout = const Duration(seconds: 5),
+
+  /// Injectable connector (tests); defaults to [Socket.connect].
+  Future<Socket> Function(String host, int port, {Duration? timeout})?
+      connector,
 }) async {
   if (!isTcpProbeable(node.protocol)) {
     return const ProbeResult(unsupported: true, error: 'UDP 协议不支持 TCP 测速');
@@ -55,12 +59,23 @@ Future<ProbeResult> probeNode(
   final Stopwatch watch = Stopwatch()..start();
   Socket? socket;
   try {
-    socket = await Socket.connect(node.server, node.port, timeout: timeout);
+    socket = await (connector ?? Socket.connect)(node.server, node.port,
+        timeout: timeout);
     watch.stop();
     final int ms = watch.elapsedMilliseconds;
     return ProbeResult(latencyMs: ms < 1 ? 1 : ms);
   } on SocketException catch (e) {
-    return ProbeResult(error: e.osError?.message ?? e.message);
+    // Socket.connect's timeout surfaces as a SocketException
+    // ("Connection timed out"), not a TimeoutException; normalise
+    // it so the UI labels the node 超时 instead of 未连通/未测速.
+    final String raw = e.osError?.message ?? e.message;
+    final String lower = raw.toLowerCase();
+    if (lower.contains('timed out') ||
+        lower.contains('timeout') ||
+        watch.elapsed >= timeout) {
+      return const ProbeResult(error: '连接超时');
+    }
+    return ProbeResult(error: raw);
   } on TimeoutException {
     return const ProbeResult(error: '连接超时');
   } catch (e) {

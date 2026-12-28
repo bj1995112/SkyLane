@@ -106,7 +106,7 @@ void main() {
       final result = parseSubscription(clashWithPolicies);
       final outcome = applyImportMode(result, ImportMode.nodesOnly);
       expect(outcome.mode, ImportMode.nodesOnly);
-      expect(outcome.profile.id, 'preset-recommended');
+      expect(outcome.profile.id, 'preset-minimal');
       expect(outcome.warnings, isEmpty);
       expect(outcome.nodes, hasLength(2));
     });

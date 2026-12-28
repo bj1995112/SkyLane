@@ -26,6 +26,7 @@ class ExitNode {
     required this.sourceName,
     this.tags = const <String>[],
     this.isInfo = false,
+    this.latencyLabel = '未测速',
   });
 
   final String id;
@@ -40,6 +41,12 @@ class ExitNode {
   final String protocol;
 
   final int latencyMs;
+
+  /// Display wording for the latest measurement: `123 ms` on
+  /// success, 超时 / 未连通 on a recorded failure, 未测速 only when
+  /// the node was never measured. [latencyMs] alone cannot tell a
+  /// failure from never-measured (both are <= 0).
+  final String latencyLabel;
   final int jitterMs;
   final double lossPercent;
 
@@ -71,6 +78,7 @@ class ExitNode {
     int? jitterMs,
     int? score,
     String? sourceName,
+    String? latencyLabel,
   }) {
     return ExitNode(
       id: id,
@@ -91,6 +99,7 @@ class ExitNode {
       sourceName: sourceName ?? this.sourceName,
       tags: tags,
       isInfo: isInfo,
+      latencyLabel: latencyLabel ?? this.latencyLabel,
     );
   }
 }

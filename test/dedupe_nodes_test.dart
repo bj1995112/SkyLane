@@ -28,12 +28,13 @@ ProxyNode _node({
 }
 
 void main() {
-  group('dedupeNodes full-identity', () {
+  group('dedupeNodes exact-duplicates only', () {
     test('truly identical endpoints dropped, first kept', () {
       final (List<ProxyNode> kept, int dropped) = dedupeNodes(<ProxyNode>[
         _node(),
         _node(id: 'n2', name: '香港 01 副本'),
       ]);
+      // Name/id differ but config is fully identical: dropped.
       expect(kept, hasLength(1));
       expect(kept.single.name, '香港 01');
       expect(dropped, 1);
@@ -112,7 +113,7 @@ void main() {
       expect(dropped, 0);
     });
 
-    test('absent-equivalent options do not split a duplicate', () {
+    test('absent-equivalent options count as identical, dropped', () {
       final (List<ProxyNode> kept, int dropped) = dedupeNodes(<ProxyNode>[
         _node(id: 'a'),
         _node(
@@ -150,8 +151,11 @@ void main() {
         '$base&path=%2Fa#HK-A\n$base&path=%2Fb#HK-B\n$base&path=%2Fa#HK-A2',
       );
       final (List<ProxyNode> kept, int dropped) = dedupeNodes(parsed.nodes);
+      // HK-A2 is an exact repeat of HK-A: dropped. HK-B differs
+      // only by ws path: kept.
       expect(kept, hasLength(2));
       expect(dropped, 1);
+      expect(kept.map((ProxyNode n) => n.id).toSet(), hasLength(2));
     });
   });
 }

@@ -30,6 +30,9 @@ Future<EngineController> _pumpStrategy(
   final AppController app = AppController();
   app.state.manualNodes.addAll(nodes);
   final EngineController engine = EngineController(app: app);
+  // Default scene is minimal (no AI policy); this editor test
+  // exercises the recommended wiring.
+  engine.selectPreset('preset-recommended');
   tester.view.physicalSize = const Size(780, 1688);
   tester.view.devicePixelRatio = 2.0;
   addTearDown(tester.view.reset);
@@ -122,6 +125,9 @@ void main() {
       _node('hk1', 'HK 01', 'HK'),
     ]);
     final EngineController engine = EngineController(app: app);
+  // Default scene is minimal (no AI policy); this editor test
+  // exercises the recommended wiring.
+  engine.selectPreset('preset-recommended');
     // Imported strategy-group style pool: explicit nodeIds, no
     // region filter. Editing must prefill the name and must not
     // present it as 全部.
@@ -184,6 +190,9 @@ void main() {
       _node('jp1', 'JP 01', 'JP'),
     ]);
     final EngineController engine = EngineController(app: app);
+  // Default scene is minimal (no AI policy); this editor test
+  // exercises the recommended wiring.
+  engine.selectPreset('preset-recommended');
     engine.setPoolNodeExcluded('pool-proxy', 'hk1', true);
     final ExitPool pool = engine.profile.poolById('pool-proxy')!;
     expect(engine.poolMembers(pool).map((n) => n.id), <String>['jp1']);

@@ -59,7 +59,7 @@ void main() {
         expect(ref['format'], 'binary');
         expect(ref['url'], endsWith('.srs'));
         expect((ref['http_client'] as Map)['detour'], 'Proxy');
-        expect(ref['update_interval'], '24h');
+        expect(ref['update_interval'], '168h');
       }
 
       final rules = route['rules'] as List;
@@ -178,8 +178,9 @@ void main() {
       final store = MemoryEngineStateStore();
       final engine = EngineController(store: store);
       addTearDown(engine.dispose);
-      expect(engine.activePresetId, 'preset-recommended');
-      expect(engine.profile.ruleSets, hasLength(31));
+      // Fresh installs land on the minimal scene.
+      expect(engine.activePresetId, 'preset-minimal');
+      expect(engine.profile.ruleSets, hasLength(3));
 
       engine.selectPreset('preset-global');
       expect(engine.activePresetId, 'preset-global');
@@ -198,6 +199,9 @@ void main() {
       final engine = EngineController(store: MemoryEngineStateStore());
       addTearDown(engine.dispose);
       engine.setNodes(<ProxyNode>[node('hk1', 'HK 01'), node('jp1', 'JP 01')]);
+      // Minimal has no route policy bound to the pool; use the
+      // recommended wiring for the policy-carry assertions.
+      engine.selectPreset('preset-recommended');
       engine.setPoolSelector(
         'pool-proxy',
         selectorType: SelectorType.manual,

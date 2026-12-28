@@ -37,9 +37,13 @@ class InsightsPage extends StatefulWidget {
 
 enum _Range { today, week, month }
 
+enum _Detail { destinations, connections, rules }
+
 class _InsightsPageState extends State<InsightsPage> {
   EngineController get engine => widget.engine;
   _Range _range = _Range.today;
+  _Detail _detail = _Detail.destinations;
+  DecisionKind? _selectedDecision;
 
   static const Map<_Range, String> _rangeLabels = <_Range, String>{
     _Range.today: '今日',
@@ -107,17 +111,37 @@ class _InsightsPageState extends State<InsightsPage> {
               }),
             ),
             const SizedBox(height: AppSpacing.cardGap),
+            // 上部分：可视化（趋势 / 决策环 / 策略条 / 出口环 / 热力）
             _overviewCard(context, snap),
             const SizedBox(height: AppSpacing.cardGap),
             _decisionCard(context),
             const SizedBox(height: AppSpacing.cardGap),
-            _destinationsCard(context),
-            const SizedBox(height: AppSpacing.cardGap),
             _byPolicyCard(context),
             const SizedBox(height: AppSpacing.cardGap),
-            _recentConnectionsCard(context),
+            _exitHeatCard(context),
+            const SizedBox(height: AppSpacing.lg),
+            // 下部分：明细区（分段切换）
+            SegmentedCapsule(
+              options: const <String>['目的地', '连接', '规则'],
+              selected: switch (_detail) {
+                _Detail.destinations => '目的地',
+                _Detail.connections => '连接',
+                _Detail.rules => '规则',
+              },
+              onSelected: (String label) => setState(() {
+                _detail = switch (label) {
+                  '连接' => _Detail.connections,
+                  '规则' => _Detail.rules,
+                  _ => _Detail.destinations,
+                };
+              }),
+            ),
             const SizedBox(height: AppSpacing.cardGap),
-            _logsCard(context),
+            switch (_detail) {
+              _Detail.destinations => _destinationsCard(context),
+              _Detail.connections => _recentConnectionsCard(context),
+              _Detail.rules => _ruleRankingCard(context),
+            },
           ],
         );
       },
@@ -375,10 +399,10 @@ class _InsightsPageState extends State<InsightsPage> {
         ),
         const SizedBox(height: AppSpacing.sm),
         SizedBox(
-          height: 110,
+          height: 130,
           width: double.infinity,
           child: CustomPaint(
-            painter: _BarPainter(
+            painter: _AreaPainter(
               bars: shown
                   .map((TrafficPoint p) => (p.downloadMbps, p.uploadMbps))
                   .toList(),
@@ -441,10 +465,10 @@ class _InsightsPageState extends State<InsightsPage> {
         ),
         const SizedBox(height: AppSpacing.sm),
         SizedBox(
-          height: 110,
+          height: 130,
           width: double.infinity,
           child: CustomPaint(
-            painter: _BarPainter(
+            painter: _AreaPainter(
               bars: series
                   .map((DailyTraffic d) => (
                         d.downlinkBytes.toDouble(),
@@ -535,47 +559,79 @@ class _InsightsPageState extends State<InsightsPage> {
             )
           : Row(
               children: <Widget>[
-                SizedBox(
-                  width: 128,
-                  height: 128,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: <Widget>[
-                      CustomPaint(
-                        size: const Size(128, 128),
-                        painter: _DonutPainter(
-                          slices: <(String, int, Color)>[
-                            for (final DecisionSliceData s in slices)
-                              if (weightOf(s) > 0)
-                                (s.label, weightOf(s), colorOf(s.kind)),
-                          ],
+                GestureDetector(
+                  onTapDown: (TapDownDetails d) {
+                    final Offset c = d.localPosition - const Offset(84, 84);
+                    if (c.distance < 34 || c.distance > 84) return;
+                    double angle = math.atan2(c.dy, c.dx) + math.pi / 2;
+                    if (angle < 0) angle += 2 * math.pi;
+                    double acc = 0;
+                    for (final DecisionSliceData sl in slices) {
+                      if (weightOf(sl) == 0) continue;
+                      acc += weightOf(sl) / totalWeight * 2 * math.pi;
+                      if (angle <= acc) {
+                        setState(() => _selectedDecision =
+                            _selectedDecision == sl.kind ? null : sl.kind);
+                        break;
+                      }
+                    }
+                  },
+                  child: SizedBox(
+                    width: 168,
+                    height: 168,
+                    child: Stack(
+                      alignment: Alignment.center,
+                      children: <Widget>[
+                        CustomPaint(
+                          size: const Size(168, 168),
+                          painter: _DonutPainter(
+                            slices: <(String, int, Color)>[
+                              for (final DecisionSliceData s in slices)
+                                if (weightOf(s) > 0)
+                                  (s.label, weightOf(s), colorOf(s.kind)),
+                            ],
+                          ),
                         ),
-                      ),
-                      SizedBox(
-                        width: 84,
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            FittedBox(
-                              fit: BoxFit.scaleDown,
-                              child: Text(
-                                byBytes
-                                    ? _bytes(totalBytes)
-                                    : '$totalConnections',
-                                style: AppText.of(context).numeric(size: 20),
-                                maxLines: 1,
+                        SizedBox(
+                          width: 112,
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  _selectedDecision == null
+                                      ? (byBytes
+                                          ? _bytes(totalBytes)
+                                          : '$totalConnections')
+                                      : _bytes(slices
+                                          .firstWhere(
+                                              (DecisionSliceData x) =>
+                                                  x.kind == _selectedDecision,
+                                              orElse: () => slices.first)
+                                          .bytes),
+                                  style: AppText.of(context).numeric(size: 20),
+                                  maxLines: 1,
+                                ),
                               ),
-                            ),
-                            Text(
-                              byBytes ? '会话命中流量' : '条连接',
-                              style: AppText.of(context).caption(),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
+                              Text(
+                                _selectedDecision == null
+                                    ? (byBytes ? '会话命中流量' : '条连接')
+                                    : slices
+                                        .firstWhere(
+                                            (DecisionSliceData x) =>
+                                                x.kind == _selectedDecision,
+                                            orElse: () => slices.first)
+                                        .label,
+                                style: AppText.of(context).caption(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(width: AppSpacing.lg),
@@ -583,42 +639,52 @@ class _InsightsPageState extends State<InsightsPage> {
                   child: Column(
                     children: <Widget>[
                       for (final DecisionSliceData s in slices)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 5),
-                          child: Row(
-                            children: <Widget>[
-                              Container(
-                                width: 10,
-                                height: 10,
-                                decoration: BoxDecoration(
-                                  color: colorOf(s.kind),
-                                  borderRadius: BorderRadius.circular(3),
-                                ),
+                        GestureDetector(
+                          onTap: () => setState(() => _selectedDecision =
+                              _selectedDecision == s.kind ? null : s.kind),
+                          child: Opacity(
+                            opacity: _selectedDecision == null ||
+                                    _selectedDecision == s.kind
+                                ? 1
+                                : 0.4,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 5),
+                              child: Row(
+                                children: <Widget>[
+                                  Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: BoxDecoration(
+                                      color: colorOf(s.kind),
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
+                                  ),
+                                  const SizedBox(width: AppSpacing.sm),
+                                  Expanded(
+                                    flex: 2,
+                                    child: Text(
+                                      s.label,
+                                      style: AppText.of(context).bodySmall(
+                                          context.palette.textPrimary),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  const SizedBox(width: AppSpacing.sm),
+                                  Expanded(
+                                    flex: 3,
+                                    child: Text(
+                                      '${_bytes(s.bytes)} · ${s.connections} 连接 · '
+                                      '${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}%',
+                                      style: AppText.of(context).mono(size: 11),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.right,
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(width: AppSpacing.sm),
-                              Expanded(
-                                flex: 2,
-                                child: Text(
-                                  s.label,
-                                  style: AppText.of(context)
-                                      .bodySmall(context.palette.textPrimary),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const SizedBox(width: AppSpacing.sm),
-                              Expanded(
-                                flex: 3,
-                                child: Text(
-                                  '${_bytes(s.bytes)} · ${s.connections} 连接 · '
-                                  '${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}%',
-                                  style: AppText.of(context).mono(size: 11),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.right,
-                                ),
-                              ),
-                            ],
+                            ),
                           ),
                         ),
                     ],
@@ -655,7 +721,13 @@ class _InsightsPageState extends State<InsightsPage> {
           : Column(
               children: <Widget>[
                 for (int i = 0; i < shown.length; i++) ...<Widget>[
-                  _destinationRow(context, i + 1, shown[i], shown.first),
+                  _destinationRow(
+                      context,
+                      i + 1,
+                      shown[i],
+                      shown.first,
+                      destinations.fold(0,
+                          (int a, DestinationTraffic d) => a + d.totalBytes)),
                   if (i != shown.length - 1)
                     Divider(height: 1, color: context.palette.border),
                 ],
@@ -675,79 +747,85 @@ class _InsightsPageState extends State<InsightsPage> {
     int rank,
     DestinationTraffic dest,
     DestinationTraffic top,
+    int totalBytes,
   ) {
     final double ratio =
         top.totalBytes == 0 ? 0 : dest.totalBytes / top.totalBytes;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              SizedBox(
-                width: 22,
-                child: Text(
-                  '$rank',
-                  style: AppText.of(context).mono(
-                    size: 13,
-                    color: context.palette.textMuted,
+    return InkWell(
+      onTap: () => _showDestinationSheet(context, dest),
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 22,
+                  child: Text(
+                    '$rank',
+                    style: AppText.of(context).mono(
+                      size: 13,
+                      color: context.palette.textMuted,
+                    ),
                   ),
                 ),
-              ),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        dest.host,
+                        style: AppText.of(context)
+                            .bodySmall(context.palette.textPrimary)
+                            .copyWith(fontWeight: FontWeight.w600),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        '${dest.connections} 条活动连接'
+                        '${dest.outbounds.isEmpty ? '' : ' · 经 ${dest.outbounds.join('、')}'}',
+                        style: AppText.of(context).caption(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
                   children: <Widget>[
                     Text(
-                      dest.host,
-                      style: AppText.of(context)
-                          .bodySmall(context.palette.textPrimary)
-                          .copyWith(fontWeight: FontWeight.w600),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      '${_bytes(dest.totalBytes)}'
+                      '${totalBytes > 0 ? ' · ${(dest.totalBytes / totalBytes * 100).toStringAsFixed(0)}%' : ''}',
+                      style: AppText.of(context).mono(size: 13),
                     ),
                     Text(
-                      '${dest.connections} 条活动连接'
-                      '${dest.outbounds.isEmpty ? '' : ' · 经 ${dest.outbounds.join('、')}'}',
+                      '↓ ${_bytes(dest.downlinkBytes)}'
+                      ' ↑ ${_bytes(dest.uplinkBytes)}',
                       style: AppText.of(context).caption(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: <Widget>[
-                  Text(
-                    _bytes(dest.totalBytes),
-                    style: AppText.of(context).mono(size: 13),
-                  ),
-                  Text(
-                    '↓ ${_bytes(dest.downlinkBytes)}'
-                    ' ↑ ${_bytes(dest.uplinkBytes)}',
-                    style: AppText.of(context).caption(),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: 5),
-          Padding(
-            padding: const EdgeInsets.only(left: 22),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-              child: LinearProgressIndicator(
-                value: ratio.clamp(0.0, 1.0),
-                minHeight: 4,
-                backgroundColor: context.palette.surfaceMuted,
-                color: AppColors.accent,
+              ],
+            ),
+            const SizedBox(height: 5),
+            Padding(
+              padding: const EdgeInsets.only(left: 22),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                child: LinearProgressIndicator(
+                  value: ratio.clamp(0.0, 1.0),
+                  minHeight: 4,
+                  backgroundColor: context.palette.surfaceMuted,
+                  color: AppColors.accent,
+                ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -780,7 +858,7 @@ class _InsightsPageState extends State<InsightsPage> {
               detail: engine.connected
                   ? '产生连接后，这里会逐条显示域名、出口与上下行。'
                   : '连接后这里会逐条显示活动连接；已关闭的连接不保留，'
-                      '事件记录见下方日志。',
+                      '事件记录见设置里的日志中心。',
             )
           : Column(
               children: <Widget>[
@@ -804,53 +882,223 @@ class _InsightsPageState extends State<InsightsPage> {
     final String started = '${two(conn.since.hour)}:${two(conn.since.minute)}:'
         '${two(conn.since.second)}';
     final String outbound = conn.outbound.isEmpty ? '未知出口' : conn.outbound;
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+    return InkWell(
+      onTap: () => _showConnectionSheet(context, conn),
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    conn.host.isEmpty ? '未知目标' : conn.host,
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textPrimary)
+                        .copyWith(fontWeight: FontWeight.w600),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    <String>[
+                      if (conn.network.isNotEmpty) conn.network.toUpperCase(),
+                      '经 $outbound',
+                      if (conn.rule.isNotEmpty) conn.rule,
+                      '$started 开始',
+                    ].join(' · '),
+                    style: AppText.of(context).caption(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
               children: <Widget>[
                 Text(
-                  conn.host.isEmpty ? '未知目标' : conn.host,
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.textPrimary)
-                      .copyWith(fontWeight: FontWeight.w600),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  _bytes(conn.totalBytes),
+                  style: AppText.of(context).mono(size: 13),
                 ),
                 Text(
-                  <String>[
-                    if (conn.network.isNotEmpty) conn.network.toUpperCase(),
-                    '经 $outbound',
-                    if (conn.rule.isNotEmpty) conn.rule,
-                    '$started 开始',
-                  ].join(' · '),
+                  '↓ ${_bytes(conn.downlinkBytes)}'
+                  ' ↑ ${_bytes(conn.uplinkBytes)}',
                   style: AppText.of(context).caption(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Connection detail sheet + destination connection list.
+  // Fields come from the kernel connection event; source app /
+  // process is not reported by libbox, so it is labelled as such
+  // instead of guessed.
+  // ------------------------------------------------------------------
+  void _showConnectionSheet(BuildContext context, ActiveConnection conn) {
+    final (String ip, String port) = splitDestination(conn.destination);
+    final int seconds =
+        DateTime.now().difference(conn.since).inSeconds.clamp(0, 1 << 31);
+    String two(int v) => v.toString().padLeft(2, '0');
+    final String started = '${conn.since.year}-${two(conn.since.month)}-'
+        '${two(conn.since.day)} ${two(conn.since.hour)}:'
+        '${two(conn.since.minute)}:${two(conn.since.second)}';
+    final List<(String, String)> rows = <(String, String)>[
+      ('域名', conn.domain.isEmpty ? '未嗅探到（按 IP 连接）' : conn.domain),
+      ('目标 IP', ip.isEmpty ? '未上报' : ip),
+      ('端口', port.isEmpty ? '未上报' : port),
+      ('协议', conn.network.isEmpty ? '未上报' : conn.network.toUpperCase()),
+      (
+        '出口',
+        conn.outbound.isEmpty
+            ? '未知出口'
+            : '${conn.outbound}'
+                '${conn.outboundType.isEmpty ? '' : '（${conn.outboundType}）'}'
+      ),
+      ('命中规则', conn.rule.isEmpty ? '未标注（兜底或未上报）' : conn.rule),
+      ('下载', _bytes(conn.downlinkBytes)),
+      ('上传', _bytes(conn.uplinkBytes)),
+      ('合计', _bytes(conn.totalBytes)),
+      ('开始时间', started),
+      ('持续时长', formatDuration(seconds)),
+      ('来源 App', '内核未上报进程信息'),
+      ('连接 ID', conn.id.isEmpty ? '未上报' : conn.id),
+    ];
+    _showSheet(
+      context,
+      title: '连接详情',
+      subtitle: conn.host.isEmpty ? '未知目标' : conn.host,
+      children: <Widget>[
+        for (final (String label, String value) in rows)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                SizedBox(
+                  width: 84,
+                  child: Text(label, style: AppText.of(context).caption()),
+                ),
+                Expanded(
+                  child: SelectableText(
+                    value,
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textPrimary),
+                  ),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: AppSpacing.sm),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              Text(
-                _bytes(conn.totalBytes),
-                style: AppText.of(context).mono(size: 13),
+        const SizedBox(height: AppSpacing.md),
+        Text(
+          '活动连接的实时快照，关闭后即移出列表；出口为内核上报的'
+          ' outbound 标签（池名或节点名）。',
+          style: AppText.of(context).caption(),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        OutlinedButton.icon(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(
+              text: rows
+                  .map(((String, String) r) => '${r.$1}: ${r.$2}')
+                  .join('\n'),
+            ));
+            if (context.mounted) showSkySnackBar(context, '连接详情已复制');
+          },
+          icon: const Icon(Icons.copy_outlined, size: 18),
+          label: const Text('复制详情'),
+        ),
+      ],
+    );
+  }
+
+  void _showDestinationSheet(BuildContext context, DestinationTraffic dest) {
+    final List<ActiveConnection> conns = engine.activeConnectionList
+        .where((ActiveConnection c) => _destinationHost(c) == dest.host)
+        .toList()
+      ..sort((ActiveConnection a, ActiveConnection b) =>
+          b.totalBytes.compareTo(a.totalBytes));
+    _showSheet(
+      context,
+      title: dest.host,
+      subtitle: '${conns.length} 条活动连接 · 合计 ${_bytes(dest.totalBytes)}'
+          '（↓ ${_bytes(dest.downlinkBytes)} ↑ ${_bytes(dest.uplinkBytes)}）',
+      children: <Widget>[
+        if (conns.isEmpty)
+          Text('这些连接刚刚已关闭。', style: AppText.of(context).bodySmall())
+        else
+          for (final ActiveConnection conn in conns)
+            _connectionRow(context, conn),
+        const SizedBox(height: AppSpacing.sm),
+        Text('点任意一条查看连接详情。', style: AppText.of(context).caption()),
+      ],
+    );
+  }
+
+  void _showSheet(
+    BuildContext context, {
+    required String title,
+    String? subtitle,
+    required List<Widget> children,
+  }) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.72,
+            ),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.page,
+                10,
+                AppSpacing.page,
+                AppSpacing.xl,
               ),
-              Text(
-                '↓ ${_bytes(conn.downlinkBytes)}'
-                ' ↑ ${_bytes(conn.uplinkBytes)}',
-                style: AppText.of(context).caption(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: sheetContext.palette.border,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.lg),
+                  Text(
+                    title,
+                    style: AppText.of(sheetContext)
+                        .pageTitle()
+                        .copyWith(fontSize: 21),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (subtitle != null) ...<Widget>[
+                    const SizedBox(height: 2),
+                    Text(subtitle, style: AppText.of(sheetContext).bodySmall()),
+                  ],
+                  const SizedBox(height: AppSpacing.md),
+                  ...children,
+                ],
               ),
-            ],
+            ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -913,12 +1161,29 @@ class _InsightsPageState extends State<InsightsPage> {
               style: AppText.of(context).bodySmall(),
             )
           : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                for (int i = 0; i < rows.length; i++) ...<Widget>[
-                  _policyTrafficRow(context, rows[i]),
-                  if (i != rows.length - 1)
-                    Divider(height: 1, color: context.palette.border),
-                ],
+                // 横向条形排行：有命中的按流量降序，行为配色
+                // （代理蓝 / 直连绿 / 拦截红）；无命中只汇总一行。
+                for (final PolicyTrafficRow row
+                    in rows.where((PolicyTrafficRow r) => r.hasHits))
+                  _policyBarRow(
+                    context,
+                    row,
+                    rows.where((PolicyTrafficRow r) => r.hasHits).fold(
+                        0,
+                        (int a, PolicyTrafficRow r) =>
+                            a > r.totalBytes ? a : r.totalBytes),
+                  ),
+                if (rows.any((PolicyTrafficRow r) => !r.hasHits))
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(
+                      '${rows.where((PolicyTrafficRow r) => !r.hasHits).length} 条策略本次会话无命中'
+                      '${rows.any((PolicyTrafficRow r) => r.logHitsOff) ? '（含已关闭记录命中）' : ''}',
+                      style: AppText.of(context).caption(),
+                    ),
+                  ),
                 const SizedBox(height: AppSpacing.sm),
                 Text(
                   hits.isEmpty
@@ -936,7 +1201,8 @@ class _InsightsPageState extends State<InsightsPage> {
     );
   }
 
-  Widget _policyTrafficRow(BuildContext context, PolicyTrafficRow row) {
+  Widget _policyBarRow(
+      BuildContext context, PolicyTrafficRow row, int maxBytes) {
     final Color color = switch (row.actionType) {
       FlowActionType.route => AppColors.accentBlue,
       FlowActionType.direct => AppColors.accentMint,
@@ -944,170 +1210,287 @@ class _InsightsPageState extends State<InsightsPage> {
       FlowActionType.dns => AppColors.warning,
       null => AppColors.neutral,
     };
-    final IconData icon = switch (row.kind) {
-      PolicyTrafficKind.policy => Icons.alt_route_outlined,
-      PolicyTrafficKind.shared => Icons.call_split_outlined,
-      PolicyTrafficKind.unmatched => Icons.help_outline,
-      PolicyTrafficKind.zero => Icons.pause_circle_outline,
-    };
-    final bool dimmed = row.kind == PolicyTrafficKind.zero;
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
-      child: Row(
+    final double ratio = maxBytes == 0 ? 0 : row.totalBytes / maxBytes;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Container(
-            width: AppSpacing.iconTile,
-            height: AppSpacing.iconTile,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: dimmed ? 0.07 : 0.13),
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Icon(
-              icon,
-              size: 18,
-              color: dimmed ? context.palette.textMuted : color,
-            ),
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  row.title,
-                  style: AppText.of(context)
-                      .bodySmall(
-                        dimmed
-                            ? context.palette.textMuted
-                            : context.palette.textPrimary,
-                      )
-                      .copyWith(fontWeight: FontWeight.w600),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  row.subtitle,
-                  style: AppText.of(context).caption(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          if (row.hasHits)
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: <Widget>[
-                Text(
-                  _bytes(row.totalBytes),
-                  style: AppText.of(context).mono(size: 14),
-                ),
-                Text(
-                  '↓ ${_bytes(row.downlinkBytes)}'
-                  ' ↑ ${_bytes(row.uplinkBytes)}'
-                  ' · ${row.connections} 连接',
-                  style: AppText.of(context).caption(),
-                ),
-              ],
-            )
-          else
-            Text(
-              row.logHitsOff ? '未记录' : '—',
-              style: AppText.of(context).mono(
-                size: 14,
-                color: context.palette.textMuted,
+          Row(
+            children: <Widget>[
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                    color: color, borderRadius: BorderRadius.circular(3)),
               ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text(row.title,
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textPrimary)
+                        .copyWith(fontWeight: FontWeight.w600),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis),
+              ),
+              Text('${_bytes(row.totalBytes)} · ${row.connections} 连接',
+                  style: AppText.of(context).mono(size: 12)),
+            ],
+          ),
+          const SizedBox(height: 5),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: LinearProgressIndicator(
+              value: ratio.clamp(0.02, 1.0),
+              minHeight: 8,
+              backgroundColor: context.palette.surfaceMuted,
+              color: color,
             ),
+          ),
+          const SizedBox(height: 3),
+          Text(row.subtitle,
+              style: AppText.of(context).caption(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis),
         ],
       ),
     );
   }
 
   // ------------------------------------------------------------------
-  // Logs (filtered by the selected range)
+  // Exit distribution (small donut) + activity heat strip.
   // ------------------------------------------------------------------
-  Widget _logsCard(BuildContext context) {
-    final List<EngineLogEntry> logs = _rangeLogs.reversed.toList();
+  Widget _exitHeatCard(BuildContext context) {
+    final List<ExitSliceData> exits = exitSlicesFromHits(engine.outboundHits);
+    final int total = exits.fold(0, (int a, ExitSliceData e) => a + e.bytes);
+    const List<Color> palette = <Color>[
+      AppColors.accentBlue,
+      AppColors.accent,
+      AppColors.accentMint,
+      AppColors.accentViolet,
+      AppColors.warning,
+      AppColors.neutral,
+    ];
+    final List<double> heat = _heatValues();
+    final double heatMax =
+        heat.fold(0.0, (double a, double v) => a > v ? a : v);
     return SectionCard(
-      title: '连接日志',
-      subtitle: logs.isEmpty
-          ? '${_rangeLabels[_range]}暂无日志'
-          : '${_rangeLabels[_range]} · 最近 ${logs.length} 条（新→旧）',
-      trailing: logs.isEmpty
-          ? null
-          : IconButton(
-              tooltip: '复制全部日志',
-              icon: const Icon(Icons.copy_outlined, size: 18),
-              onPressed: () async {
-                await Clipboard.setData(
-                  ClipboardData(text: engine.exportLogs()),
-                );
-                if (context.mounted) {
-                  showSkySnackBar(context, '日志已复制');
-                }
-              },
+      title: '出口分布 · 活跃热力',
+      subtitle: '出口为本次会话命中流量 · 热力随上方时间范围',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (total == 0)
+            _emptyRow(
+              context,
+              icon: Icons.donut_small_outlined,
+              title: '暂无出口命中',
+              detail: engine.connected
+                  ? '等待连接事件上报后，这里会按出口画流量占比。'
+                  : '连接并产生流量后，这里会按出口画流量占比。',
+            )
+          else
+            Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 104,
+                  height: 104,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: <Widget>[
+                      CustomPaint(
+                        size: const Size(104, 104),
+                        painter: _DonutPainter(
+                          slices: <(String, int, Color)>[
+                            for (int i = 0; i < exits.length; i++)
+                              if (exits[i].bytes > 0)
+                                (
+                                  exits[i].label,
+                                  exits[i].bytes,
+                                  palette[i % palette.length]
+                                ),
+                          ],
+                        ),
+                      ),
+                      Text('${exits.length} 个出口',
+                          style: AppText.of(context).caption()),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.lg),
+                Expanded(
+                  child: Column(
+                    children: <Widget>[
+                      for (int i = 0; i < exits.length; i++)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: <Widget>[
+                              Container(
+                                width: 10,
+                                height: 10,
+                                decoration: BoxDecoration(
+                                  color: palette[i % palette.length],
+                                  borderRadius: BorderRadius.circular(3),
+                                ),
+                              ),
+                              const SizedBox(width: AppSpacing.sm),
+                              Expanded(
+                                child: Text(exits[i].label,
+                                    style: AppText.of(context)
+                                        .bodySmall(context.palette.textPrimary),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis),
+                              ),
+                              Text(
+                                '${_bytes(exits[i].bytes)} · '
+                                '${(exits[i].bytes / total * 100).toStringAsFixed(0)}%',
+                                style: AppText.of(context).mono(size: 11),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-      child: logs.isEmpty
-          ? Text(
-              '连接、断开、规则集更新与内核消息会记录在这里。',
-              style: AppText.of(context).bodySmall(),
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            _range == _Range.today
+                ? '今日活跃热力（按小时采样速率）'
+                : '近 ${_range == _Range.week ? 7 : 30} 天活跃热力（按日流量）',
+            style: AppText.of(context).caption(),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          if (heatMax == 0)
+            Text('暂无采样数据，连接产生流量后这里会亮起来。',
+                style: AppText.of(context).bodySmall())
+          else
+            Row(
+              children: <Widget>[
+                for (final double v in heat)
+                  Expanded(
+                    child: Container(
+                      height: 22,
+                      margin: const EdgeInsets.symmetric(horizontal: 1),
+                      decoration: BoxDecoration(
+                        color: AppColors.accent.withValues(
+                            alpha: v == 0 ? 0.08 : 0.15 + 0.85 * v / heatMax),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          const SizedBox(height: 4),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Text(_range == _Range.today ? '0 时' : '最早',
+                  style: AppText.of(context).caption()),
+              Text(_range == _Range.today ? '23 时' : '今天',
+                  style: AppText.of(context).caption()),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Heat values: today = 24 hourly buckets of mean sampled Mbps;
+  /// 7/30 天 = per-day total bytes. Real samples only.
+  List<double> _heatValues() {
+    if (_range != _Range.today) {
+      return engine
+          .dailyTrafficLastDays(_range == _Range.week ? 7 : 30)
+          .map((DailyTraffic d) => d.totalBytes.toDouble())
+          .toList();
+    }
+    final List<double> sums = List<double>.filled(24, 0);
+    final List<int> counts = List<int>.filled(24, 0);
+    for (final TrafficPoint pt in engine.trafficHistory) {
+      if (pt.at.isBefore(_rangeStart)) continue;
+      sums[pt.at.hour] += pt.downloadMbps + pt.uploadMbps;
+      counts[pt.at.hour]++;
+    }
+    return <double>[
+      for (int h = 0; h < 24; h++) counts[h] == 0 ? 0 : sums[h] / counts[h],
+    ];
+  }
+
+  // ------------------------------------------------------------------
+  // Rule ranking (detail segment): hits aggregated by matched rule.
+  // ------------------------------------------------------------------
+  Widget _ruleRankingCard(BuildContext context) {
+    final List<RuleHitData> rules = ruleRankingFromHits(engine.outboundHits);
+    final int maxBytes =
+        rules.fold(0, (int a, RuleHitData r) => a > r.bytes ? a : r.bytes);
+    return SectionCard(
+      title: '命中规则排行',
+      subtitle: rules.isEmpty
+          ? '本次连接会话 · 按命中规则聚合'
+          : '本次连接会话 · 共 ${rules.length} 条规则命中（不随时间范围）',
+      child: rules.isEmpty
+          ? _emptyRow(
+              context,
+              icon: Icons.rule_outlined,
+              title: '暂无规则命中',
+              detail: engine.connected
+                  ? '等待连接事件上报；命中后这里会按规则排行。'
+                  : '连接并产生流量后，这里会按命中规则排行。',
             )
           : Column(
               children: <Widget>[
-                for (final EngineLogEntry entry in logs.take(50))
-                  _logRow(context, entry),
+                for (int i = 0; i < rules.length && i < 12; i++)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            SizedBox(
+                              width: 22,
+                              child: Text('${i + 1}',
+                                  style: AppText.of(context).mono(
+                                      size: 13,
+                                      color: context.palette.textMuted)),
+                            ),
+                            Expanded(
+                              child: Text(rules[i].rule,
+                                  style: AppText.of(context)
+                                      .bodySmall(context.palette.textPrimary)
+                                      .copyWith(fontWeight: FontWeight.w600),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis),
+                            ),
+                            Text(
+                                '${_bytes(rules[i].bytes)} · ${rules[i].connections} 连接',
+                                style: AppText.of(context).mono(size: 12)),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        Padding(
+                          padding: const EdgeInsets.only(left: 22),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                            child: LinearProgressIndicator(
+                              value: maxBytes == 0
+                                  ? 0
+                                  : (rules[i].bytes / maxBytes)
+                                      .clamp(0.02, 1.0),
+                              minHeight: 6,
+                              backgroundColor: context.palette.surfaceMuted,
+                              color: AppColors.accentViolet,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
               ],
             ),
-    );
-  }
-
-  Widget _logRow(BuildContext context, EngineLogEntry entry) {
-    final bool routine = entry.isRoutineConnectionError;
-    final Color color = routine
-        ? context.palette.textMuted
-        : switch (entry.level) {
-            'error' => AppColors.danger,
-            'warn' => AppColors.warning,
-            _ => AppColors.accentMint,
-          };
-    String two(int v) => v.toString().padLeft(2, '0');
-    final DateTime at = entry.latestAt;
-    final String when = _range == _Range.today
-        ? '${two(at.hour)}:${two(at.minute)}:${two(at.second)}'
-        : '${at.month}/${at.day} ${two(at.hour)}:${two(at.minute)}';
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(top: 5),
-            child: StatusDot(color: color, size: 6),
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          Text(
-            when,
-            style: AppText.of(context).mono(
-              size: 11,
-              color: context.palette.textMuted,
-            ),
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          Expanded(
-            child: Text(
-              entry.count > 1
-                  ? '${entry.message}（×${entry.count}）'
-                  : entry.message,
-              style: AppText.of(context).bodySmall(
-                entry.level == 'error' && !routine
-                    ? AppColors.danger
-                    : context.palette.textPrimary,
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -1119,61 +1502,6 @@ class _InsightsPageState extends State<InsightsPage> {
     }
     return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
-}
-
-/// Stacked download/upload bars. Each bar is a (download, upload)
-/// pair in any unit (Mbps samples for today, bytes for daily
-/// totals); scaling is relative to the tallest stack.
-class _BarPainter extends CustomPainter {
-  const _BarPainter({required this.bars, required this.palette});
-
-  final List<(double, double)> bars;
-  final SkyPalette palette;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (bars.isEmpty) return;
-    double maxValue = 0.1;
-    for (final (double down, double up) in bars) {
-      maxValue = math.max(maxValue, down + up);
-    }
-    final Paint grid = Paint()
-      ..color = palette.border
-      ..strokeWidth = 1;
-    for (int i = 0; i <= 2; i++) {
-      final double y = size.height * i / 2;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-
-    final double slot = size.width / bars.length;
-    final double barWidth = math.min(18, slot * 0.58);
-    for (int i = 0; i < bars.length; i++) {
-      final (double down, double up) = bars[i];
-      final double x = slot * i + (slot - barWidth) / 2;
-      final double downH = (down / maxValue) * (size.height - 4);
-      final double upH = (up / maxValue) * (size.height - 4);
-      if (downH > 0) {
-        final RRect downBar = RRect.fromRectAndCorners(
-          Rect.fromLTWH(x, size.height - downH, barWidth, downH),
-          topLeft: const Radius.circular(3),
-          topRight: const Radius.circular(3),
-        );
-        canvas.drawRRect(downBar, Paint()..color = AppColors.accent);
-      }
-      if (upH > 0) {
-        final RRect upBar = RRect.fromRectAndCorners(
-          Rect.fromLTWH(x, size.height - downH - upH, barWidth, upH),
-          topLeft: const Radius.circular(3),
-          topRight: const Radius.circular(3),
-        );
-        canvas.drawRRect(upBar, Paint()..color = AppColors.accentMint);
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _BarPainter oldDelegate) =>
-      oldDelegate.bars != bars || oldDelegate.palette != palette;
 }
 
 /// Donut chart for the decision distribution.
@@ -1621,4 +1949,189 @@ ExitPool? _poolForOutbound(RoutingProfile profile, String outbound) {
   final List<ExitPool> candidates =
       profile.pools.where((ExitPool p) => p.name == match.group(1)).toList();
   return candidates.length == 1 ? candidates.single : null;
+}
+
+/// One exit (outbound) slice for the small donut.
+class ExitSliceData {
+  const ExitSliceData(
+      {required this.label, required this.bytes, required this.connections});
+  final String label;
+  final int bytes;
+  final int connections;
+}
+
+/// Hits aggregated by outbound, busiest first; beyond the top 5 the
+/// rest merge into 其他. Empty outbound reads 未知出口.
+List<ExitSliceData> exitSlicesFromHits(List<OutboundHits> hits) {
+  final Map<String, (int, int)> acc = <String, (int, int)>{};
+  for (final OutboundHits h in hits) {
+    final String label = h.outbound.isEmpty ? '未知出口' : h.outbound;
+    final (int b, int c) = acc[label] ?? (0, 0);
+    acc[label] = (b + h.totalBytes, c + h.connections);
+  }
+  final List<ExitSliceData> sorted = acc.entries
+      .map((MapEntry<String, (int, int)> e) => ExitSliceData(
+          label: e.key, bytes: e.value.$1, connections: e.value.$2))
+      .where((ExitSliceData e) => e.bytes > 0 || e.connections > 0)
+      .toList()
+    ..sort((ExitSliceData a, ExitSliceData b) => b.bytes.compareTo(a.bytes));
+  if (sorted.length <= 5) return sorted;
+  final List<ExitSliceData> rest = sorted.sublist(5);
+  return <ExitSliceData>[
+    ...sorted.take(5),
+    ExitSliceData(
+      label: '其他 ${rest.length} 个',
+      bytes: rest.fold(0, (int a, ExitSliceData e) => a + e.bytes),
+      connections: rest.fold(0, (int a, ExitSliceData e) => a + e.connections),
+    ),
+  ];
+}
+
+/// One matched-rule aggregate.
+class RuleHitData {
+  const RuleHitData(
+      {required this.rule, required this.bytes, required this.connections});
+  final String rule;
+  final int bytes;
+  final int connections;
+}
+
+/// Hits aggregated by matched rule, busiest first. Hits with no rule
+/// reported group under 未标注规则 rather than being dropped.
+List<RuleHitData> ruleRankingFromHits(List<OutboundHits> hits) {
+  final Map<String, (int, int)> acc = <String, (int, int)>{};
+  for (final OutboundHits h in hits) {
+    final String rule = h.rule.trim().isEmpty ? '未标注规则' : h.rule.trim();
+    final (int b, int c) = acc[rule] ?? (0, 0);
+    acc[rule] = (b + h.totalBytes, c + h.connections);
+  }
+  return acc.entries
+      .map((MapEntry<String, (int, int)> e) =>
+          RuleHitData(rule: e.key, bytes: e.value.$1, connections: e.value.$2))
+      .where((RuleHitData r) => r.bytes > 0 || r.connections > 0)
+      .toList()
+    ..sort((RuleHitData a, RuleHitData b) {
+      final int byBytes = b.bytes.compareTo(a.bytes);
+      return byBytes != 0 ? byBytes : b.connections.compareTo(a.connections);
+    });
+}
+
+/// Stacked download/upload area chart with a peak marker. Each point
+/// is a (download, upload) pair in any unit; scaling is relative to
+/// the tallest stack. A single point renders as a flat band.
+class _AreaPainter extends CustomPainter {
+  const _AreaPainter({required this.bars, required this.palette});
+
+  final List<(double, double)> bars;
+  final SkyPalette palette;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (bars.isEmpty) return;
+    double maxValue = 0.1;
+    int peakIndex = 0;
+    for (int i = 0; i < bars.length; i++) {
+      final double total = bars[i].$1 + bars[i].$2;
+      if (total > maxValue) {
+        maxValue = total;
+        peakIndex = i;
+      }
+    }
+    final Paint grid = Paint()
+      ..color = palette.border
+      ..strokeWidth = 1;
+    for (int i = 0; i <= 2; i++) {
+      final double y = size.height * i / 2;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
+    }
+    double xOf(int i) =>
+        bars.length == 1 ? size.width / 2 : size.width * i / (bars.length - 1);
+    double yOf(double v) => size.height - (v / maxValue) * (size.height - 14);
+
+    Path areaPath(double Function(int) valueOf, {double base = 0}) {
+      final Path path = Path();
+      if (bars.length == 1) {
+        path.moveTo(0, yOf(valueOf(0)));
+        path.lineTo(size.width, yOf(valueOf(0)));
+        path.lineTo(size.width, yOf(base));
+        path.lineTo(0, yOf(base));
+      } else {
+        path.moveTo(xOf(0), yOf(valueOf(0)));
+        for (int i = 1; i < bars.length; i++) {
+          path.lineTo(xOf(i), yOf(valueOf(i)));
+        }
+        path.lineTo(xOf(bars.length - 1), yOf(base));
+        path.lineTo(xOf(0), yOf(base));
+      }
+      return path..close();
+    }
+
+    // Download area (bottom), upload stacked on top of it.
+    canvas.drawPath(
+      areaPath((int i) => bars[i].$1),
+      Paint()..color = AppColors.accent.withValues(alpha: 0.55),
+    );
+    canvas.drawPath(
+      areaPath((int i) => bars[i].$1 + bars[i].$2),
+      Paint()..color = AppColors.accentMint.withValues(alpha: 0.35),
+    );
+    // Total outline.
+    final Path line = Path();
+    if (bars.length == 1) {
+      line.moveTo(0, yOf(bars[0].$1 + bars[0].$2));
+      line.lineTo(size.width, yOf(bars[0].$1 + bars[0].$2));
+    } else {
+      line.moveTo(xOf(0), yOf(bars[0].$1 + bars[0].$2));
+      for (int i = 1; i < bars.length; i++) {
+        line.lineTo(xOf(i), yOf(bars[i].$1 + bars[i].$2));
+      }
+    }
+    canvas.drawPath(
+      line,
+      Paint()
+        ..color = AppColors.accent
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+    // Peak marker.
+    final Offset peak =
+        Offset(xOf(peakIndex), yOf(bars[peakIndex].$1 + bars[peakIndex].$2));
+    canvas.drawCircle(peak, 5, Paint()..color = AppColors.warning);
+    canvas.drawCircle(
+      peak,
+      5,
+      Paint()
+        ..color = palette.surface
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _AreaPainter oldDelegate) =>
+      oldDelegate.bars != bars || oldDelegate.palette != palette;
+}
+
+/// Splits a kernel destination (`host:port` or `[ipv6]:port`) into
+/// (host, port); port is '' when absent or not numeric.
+(String, String) splitDestination(String destination) {
+  final String dest = destination.trim();
+  if (dest.isEmpty) return ('', '');
+  if (dest.startsWith('[')) {
+    final int end = dest.indexOf(']');
+    if (end > 0) {
+      final String rest = dest.substring(end + 1);
+      final String port =
+          rest.startsWith(':') && int.tryParse(rest.substring(1)) != null
+              ? rest.substring(1)
+              : '';
+      return (dest.substring(1, end), port);
+    }
+    return (dest, '');
+  }
+  final int colon = dest.lastIndexOf(':');
+  if (colon > 0 && int.tryParse(dest.substring(colon + 1)) != null) {
+    return (dest.substring(0, colon), dest.substring(colon + 1));
+  }
+  return (dest, '');
 }

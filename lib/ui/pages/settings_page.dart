@@ -15,6 +15,7 @@ import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/log_center.dart';
 
 /// 设置抽屉 + 工具页共用的行/卡片/抽屉原语（clean-room 自写文案）。
 ///
@@ -712,6 +713,7 @@ class _SettingsContentState extends State<_SettingsContent> {
         _tunGroup(),
         _leakGroup(),
         _coreGroup(),
+        _logGroup(),
         _tlsGroup(),
         _updateGroup(),
         _aboutGroup(),
@@ -1046,6 +1048,52 @@ class _SettingsContentState extends State<_SettingsContent> {
                 ),
               ),
             ),
+            SkySwitchRow(
+              icon: Icons.travel_explore_outlined,
+              color: SkyTileColors.orange,
+              title: '协议嗅探',
+              subtitle: '识别域名以便匹配规则 · 热重载',
+              value: _settings.sniffEnabled,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.sniffEnabled = v),
+            ),
+            SkySwitchRow(
+              icon: Icons.timer_outlined,
+              color: SkyTileColors.teal,
+              title: 'Unified delay',
+              subtitle: '测速跑两轮经代理 urltest，取第二轮统一口径',
+              value: _settings.unifiedDelayEnabled,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.unifiedDelayEnabled = v),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  // -- 日志 ----------------------------------------------------------------
+  // 日志只此一处：日志中心 + 级别/详细开关都在这里，其他页面
+  // 不再各自放日志列表（首页铃铛只留角标，点击进日志中心）。
+
+  Widget _logGroup() {
+    final int total = _engine.logs.length;
+    final int errors = _engine.importantErrorCount;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('日志'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkyRow(
+              icon: Icons.receipt_long_outlined,
+              color: SkyTileColors.slate,
+              title: '日志中心',
+              subtitle: total == 0
+                  ? '暂无日志 · 内核、引擎与连接事件都在这里'
+                  : '共 $total 条 · 错误 $errors 条 · 可搜索、筛选、导出、清除',
+              onTap: () => showLogCenter(context, engine: _engine),
+            ),
             SkyDropdownRow(
               icon: Icons.terminal_outlined,
               color: SkyTileColors.slate,
@@ -1072,24 +1120,6 @@ class _SettingsContentState extends State<_SettingsContent> {
               value: _settings.verboseCoreLogs,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.verboseCoreLogs = v),
-            ),
-            SkySwitchRow(
-              icon: Icons.travel_explore_outlined,
-              color: SkyTileColors.orange,
-              title: '协议嗅探',
-              subtitle: '识别域名以便匹配规则 · 热重载',
-              value: _settings.sniffEnabled,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.sniffEnabled = v),
-            ),
-            SkySwitchRow(
-              icon: Icons.timer_outlined,
-              color: SkyTileColors.teal,
-              title: 'Unified delay',
-              subtitle: '测速跑两轮经代理 urltest，取第二轮统一口径',
-              value: _settings.unifiedDelayEnabled,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.unifiedDelayEnabled = v),
             ),
           ],
         ),

@@ -186,7 +186,7 @@ class _NetworkPageState extends State<NetworkPage> {
       if (!mounted) return;
       setState(
         () => _mixedResult = '127.0.0.1:$port 未监听'
-            '${_engine.connected ? '（内核运行中却未监听，请查看日志）' : '（内核未连接时属正常）'}',
+            '${_engine.connected ? '（内核运行中却未监听，请到设置 → 日志中心查看）' : '（内核未连接时属正常）'}',
       );
     } finally {
       socket?.destroy();

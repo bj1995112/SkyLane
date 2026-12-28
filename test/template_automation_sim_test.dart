@@ -40,22 +40,24 @@ AutomationRule _rule({
 
 void main() {
   group('scenario templates', () {
-    test('four scenarios exist alongside the generic presets', () {
+    test('six scenarios exist alongside the generic presets', () {
       final List<String> ids =
           presetProfiles().map((RoutingProfile p) => p.id).toList();
       expect(
         ids,
         containsAll(<String>[
           'preset-recommended',
+          'preset-minimal',
           'preset-daily',
           'preset-privacy',
           'preset-streaming',
           'preset-work',
+          'preset-game',
           'preset-global',
           'preset-direct',
         ]),
       );
-      expect(scenarioProfiles().length, 4);
+      expect(scenarioProfiles().length, 6);
     });
 
     test('scenarios differ in real routing, not just names', () {
@@ -121,7 +123,7 @@ void main() {
         includeNodes: true,
       );
       final TemplateImport parsed = parseTemplateExport(text);
-      expect(parsed.profile.id, 'preset-daily');
+      expect(parsed.profile.id, 'preset-minimal');
       expect(parsed.nodes.single.server, 'hk.example.com');
       expect(parsed.nodes.single.uuid, _node().uuid);
     });

@@ -61,7 +61,8 @@ String protocolLabelOf(ProxyProtocol protocol) {
 }
 
 ExitNode exitNodeOf(ProxyNode node,
-    {required String sourceName, int? latencyMs}) {
+    {required String sourceName, NodeLatency? latency}) {
+  final int? latencyMs = latency?.latencyMs;
   final String code =
       (node.region == null || node.region!.isEmpty) ? '--' : node.region!;
   return ExitNode(
@@ -83,6 +84,11 @@ ExitNode exitNodeOf(ProxyNode node,
     sourceName: sourceName,
     tags: node.tags,
     isInfo: node.isInfoNode,
+    latencyLabel: latency == null
+        ? LatencyLabels.untested
+        : latency.ok
+            ? '${latency.latencyMs} ms'
+            : latency.failureLabel!,
   );
 }
 

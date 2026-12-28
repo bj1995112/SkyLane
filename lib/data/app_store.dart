@@ -180,7 +180,7 @@ class AppSettings {
     this.tlsFingerprint = '',
     this.autoCheckUpdate = true,
     this.rulesetAutoUpdate = true,
-    this.rulesetAutoUpdateIntervalHours = 24,
+    this.rulesetAutoUpdateIntervalHours = 168,
     this.lastUpdateCheckAt = '',
     this.lastUpdateCheckResult = '',
     this.language = 'zh-Hans',
@@ -277,6 +277,8 @@ class AppSettings {
   bool rulesetAutoUpdate;
 
   /// Hours between automatic rule-set refreshes (UI in 规则集页).
+  /// Default weekly (168h): rule-sets change slowly and daily
+  /// refreshes mostly burn traffic for identical bytes.
   int rulesetAutoUpdateIntervalHours;
 
   /// ISO time / human result of the last manual update check.
@@ -393,7 +395,7 @@ class AppSettings {
         autoCheckUpdate: json['autoCheckUpdate'] != false,
         rulesetAutoUpdate: json['rulesetAutoUpdate'] != false,
         rulesetAutoUpdateIntervalHours:
-            (json['rulesetAutoUpdateIntervalHours'] as num?)?.toInt() ?? 24,
+            (json['rulesetAutoUpdateIntervalHours'] as num?)?.toInt() ?? 168,
         lastUpdateCheckAt: json['lastUpdateCheckAt']?.toString() ?? '',
         lastUpdateCheckResult: json['lastUpdateCheckResult']?.toString() ?? '',
         language: json['language']?.toString() ?? 'zh-Hans',
@@ -758,6 +760,8 @@ class StoredState {
     Map<String, NodeLatency>? nodeLatencies,
     Map<String, String>? nodeDetours,
     List<SubscriptionTemplate>? subscriptionTemplates,
+    List<RoutingProfile>? userScenarios,
+    this.homeCards,
     this.activeProfile,
     AppSettings? settings,
   })  : subscriptions = subscriptions ?? <Subscription>[],
@@ -771,6 +775,7 @@ class StoredState {
         nodeDetours = nodeDetours ?? <String, String>{},
         subscriptionTemplates =
             subscriptionTemplates ?? <SubscriptionTemplate>[],
+        userScenarios = userScenarios ?? <RoutingProfile>[],
         settings = settings ?? AppSettings();
 
   static const int schemaVersion = 1;
@@ -807,6 +812,14 @@ class StoredState {
   /// first; one per source subscription.
   final List<SubscriptionTemplate> subscriptionTemplates;
 
+  /// User-saved scenes （我的场景）: full routing profiles captured
+  /// from the strategy page, newest first.
+  final List<RoutingProfile> userScenarios;
+
+  /// Home-screen card ids in display order (see HomeCards).
+  /// Null = never customised, resolves to the default layout.
+  List<String>? homeCards;
+
   final AppSettings settings;
 
   List<ProxyNode> get allNodes => <ProxyNode>[
@@ -829,6 +842,8 @@ class StoredState {
         if (activeProfile != null) 'activeProfile': activeProfile!.toJson(),
         'subscriptionTemplates':
             subscriptionTemplates.map((t) => t.toJson()).toList(),
+        'userScenarios': userScenarios.map((p) => p.toJson()).toList(),
+        if (homeCards != null) 'homeCards': homeCards,
         'settings': settings.toJson(),
       };
 
@@ -870,6 +885,15 @@ class StoredState {
           .map(SubscriptionTemplate.fromJson)
           .where((t) => t.id.isNotEmpty)
           .toList(),
+      userScenarios: asMapList(json['userScenarios'])
+          .map(RoutingProfile.fromJson)
+          .where((p) => p.id.isNotEmpty)
+          .toList(),
+      homeCards: json['homeCards'] is List
+          ? (json['homeCards'] as List)
+              .map((Object? v) => v.toString())
+              .toList()
+          : null,
       activeProfile: json['activeProfile'] is Map
           ? RoutingProfile.fromJson(asMap(json['activeProfile']))
           : null,

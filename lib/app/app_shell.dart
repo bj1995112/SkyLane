@@ -175,7 +175,7 @@ class _AppShellState extends State<AppShell> {
       .map((ProxyNode node) => exitNodeOf(
             node,
             sourceName: _sourceNameOf(node),
-            latencyMs: _controller.latencyOf(node.id)?.latencyMs,
+            latency: _controller.latencyOf(node.id),
           ))
       .toList();
 
@@ -228,7 +228,7 @@ class _AppShellState extends State<AppShell> {
           onAskImportScopeChanged: _setAskImportScope,
         );
       case 2:
-        return StrategyPage(engine: _engine);
+        return StrategyPage(engine: _engine, sourceNameOf: _sourceNameOf);
       case 3:
         return InsightsPage(engine: _engine);
       default:
@@ -407,7 +407,7 @@ class _AppShellState extends State<AppShell> {
                     Text(
                       _connected && node != null
                           ? '${node.protocol} · '
-                              '${node.latencyMs > 0 ? '${node.latencyMs} ms' : '未测速'}'
+                              '${node.latencyLabel}'
                           : (node?.protocol ?? '导入订阅后开始'),
                       style: AppText.of(context).mono(
                         size: 11,

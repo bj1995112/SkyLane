@@ -783,6 +783,11 @@ enum SelectorType {
   /// urltest: lowest measured latency wins.
   auto,
 
+  /// urltest probed more often with a wider tolerance: reacts
+  /// faster to a degrading node without flapping between
+  /// near-equal exits （智能）.
+  smart,
+
   /// selector: user-picked node ([FlowPolicy.selectedNodeId]).
   manual,
 
@@ -937,7 +942,7 @@ class RuleSetRef {
     this.url,
     this.path,
     this.format = 'binary',
-    this.updateIntervalHours = 24,
+    this.updateIntervalHours = 168,
     this.downloadDetour,
     this.version,
     this.updatedAt,
@@ -948,6 +953,7 @@ class RuleSetRef {
     this.displayName,
     this.entryCount,
     this.lastError,
+    this.myRecommended = false,
   });
 
   /// Tag referenced from [FlowClass.ruleSetTags].
@@ -1004,6 +1010,11 @@ class RuleSetRef {
   /// the UI until a successful update clears it.
   final String? lastError;
 
+  /// User pinned this set into 「我的推荐」: the one-tap recommended
+  /// enable keeps it on across scenes even when no enabled policy
+  /// in the current scene references it.
+  final bool myRecommended;
+
   String get logicalTag => tag.split('@').first;
 
   bool get isRemote => url != null && url!.isNotEmpty;
@@ -1021,6 +1032,7 @@ class RuleSetRef {
     String? displayName,
     int? entryCount,
     String? lastError,
+    bool? myRecommended,
     bool clearLastError = false,
     bool clearEntryCount = false,
     bool clearCache = false,
@@ -1043,6 +1055,7 @@ class RuleSetRef {
           ? null
           : (entryCount ?? this.entryCount),
       lastError: clearLastError ? null : (lastError ?? this.lastError),
+      myRecommended: myRecommended ?? this.myRecommended,
     );
   }
 
@@ -1062,6 +1075,7 @@ class RuleSetRef {
         if (displayName != null) 'displayName': displayName,
         if (entryCount != null) 'entryCount': entryCount,
         if (lastError != null) 'lastError': lastError,
+        if (myRecommended) 'myRecommended': true,
       };
 
   factory RuleSetRef.fromJson(Map<String, dynamic> json) => RuleSetRef(
@@ -1069,7 +1083,7 @@ class RuleSetRef {
         url: _strOrNull(json['url']),
         path: _strOrNull(json['path']),
         format: _str(json['format'], 'binary'),
-        updateIntervalHours: _int(json['updateIntervalHours'], 24),
+        updateIntervalHours: _int(json['updateIntervalHours'], 168),
         downloadDetour: _strOrNull(json['downloadDetour']),
         version: _strOrNull(json['version']),
         updatedAt: DateTime.tryParse(_str(json['updatedAt'])),
@@ -1082,6 +1096,7 @@ class RuleSetRef {
         entryCount:
             json['entryCount'] == null ? null : _int(json['entryCount']),
         lastError: _strOrNull(json['lastError']),
+        myRecommended: json['myRecommended'] == true,
       );
 }
 
@@ -1165,6 +1180,27 @@ class DnsSettings {
   final String fakeIpInet4Range;
   final String fakeIpInet6Range;
 
+  DnsSettings copyWith({
+    String? remoteServer,
+    String? remotePath,
+    String? directServer,
+    String? directPath,
+    String? strategy,
+    bool? fakeIpEnabled,
+    String? fakeIpInet4Range,
+    String? fakeIpInet6Range,
+  }) =>
+      DnsSettings(
+        remoteServer: remoteServer ?? this.remoteServer,
+        remotePath: remotePath ?? this.remotePath,
+        directServer: directServer ?? this.directServer,
+        directPath: directPath ?? this.directPath,
+        strategy: strategy ?? this.strategy,
+        fakeIpEnabled: fakeIpEnabled ?? this.fakeIpEnabled,
+        fakeIpInet4Range: fakeIpInet4Range ?? this.fakeIpInet4Range,
+        fakeIpInet6Range: fakeIpInet6Range ?? this.fakeIpInet6Range,
+      );
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'remoteServer': remoteServer,
         'remotePath': remotePath,
@@ -1202,6 +1238,7 @@ class RoutingProfile {
     this.dns = const DnsSettings(),
     this.finalPoolId,
     this.finalDirect = false,
+    this.blockQuic = false,
     this.tunEnabled = true,
     this.mixedPort = 7890,
     this.clashApiEnabled = true,
@@ -1236,6 +1273,12 @@ class RoutingProfile {
   /// When true, unmatched traffic goes direct regardless of [finalPoolId].
   final bool finalDirect;
 
+  /// Reject QUIC (UDP/443, sniffed `quic`) after private/custom/ads/CN
+  /// policies have claimed their traffic, forcing browsers onto TCP
+  /// so domain routing stays accurate. Domestic QUIC that matched
+  /// CN-direct earlier is unaffected. Off in the game scene.
+  final bool blockQuic;
+
   final bool tunEnabled;
 
   /// Local mixed (HTTP + SOCKS) inbound port; 0 disables it.
@@ -1267,6 +1310,7 @@ class RoutingProfile {
   }
 
   RoutingProfile copyWith({
+    String? id,
     String? name,
     String? description,
     List<FlowPolicy>? policies,
@@ -1276,6 +1320,7 @@ class RoutingProfile {
     DnsSettings? dns,
     String? finalPoolId,
     bool? finalDirect,
+    bool? blockQuic,
     bool? tunEnabled,
     int? mixedPort,
     bool? clashApiEnabled,
@@ -1286,7 +1331,7 @@ class RoutingProfile {
     String? customRulesetTemplate,
   }) {
     return RoutingProfile(
-      id: id,
+      id: id ?? this.id,
       name: name ?? this.name,
       description: description ?? this.description,
       policies: policies ?? List<FlowPolicy>.of(this.policies),
@@ -1296,6 +1341,7 @@ class RoutingProfile {
       dns: dns ?? this.dns,
       finalPoolId: finalPoolId ?? this.finalPoolId,
       finalDirect: finalDirect ?? this.finalDirect,
+      blockQuic: blockQuic ?? this.blockQuic,
       tunEnabled: tunEnabled ?? this.tunEnabled,
       mixedPort: mixedPort ?? this.mixedPort,
       clashApiEnabled: clashApiEnabled ?? this.clashApiEnabled,
@@ -1323,6 +1369,7 @@ class RoutingProfile {
         'dns': dns.toJson(),
         if (finalPoolId != null) 'finalPoolId': finalPoolId,
         'finalDirect': finalDirect,
+        'blockQuic': blockQuic,
         'tunEnabled': tunEnabled,
         'mixedPort': mixedPort,
         'clashApiEnabled': clashApiEnabled,
@@ -1365,6 +1412,7 @@ class RoutingProfile {
         dns: DnsSettings.fromJson(_map(json['dns'])),
         finalPoolId: _strOrNull(json['finalPoolId']),
         finalDirect: _bool(json['finalDirect']),
+        blockQuic: _bool(json['blockQuic']),
         tunEnabled: _bool(json['tunEnabled'], true),
         mixedPort: _int(json['mixedPort'], 7890),
         clashApiEnabled: _bool(json['clashApiEnabled'], true),

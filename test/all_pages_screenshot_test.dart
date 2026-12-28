@@ -226,12 +226,21 @@ void main() {
     await _shot(tester, 'insights');
     await _tapText(tester, '工具');
     await _shot(tester, 'tools');
+    // Diagnostics panel pushes 设置 below the fold; scroll it in.
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1400));
+    await tester.pump(const Duration(milliseconds: 500));
     await _tapText(tester, '设置', last: false);
     await _shot(tester, 'settings');
     // Settings is a bottom drawer now: tap the barrier to close it.
     await tester.tapAt(const Offset(195, 60));
     await tester.pump(const Duration(milliseconds: 500));
-    await _tapText(tester, '网络检测', last: false);
+    // 网络检测 row now sits below the diagnostics panel; enter via
+    // the 网络诊断 tab instead (same page). Scroll back to the top
+    // first so the tab row is built again.
+    await tester.drag(find.byType(ListView).first, const Offset(0, 1600));
+    await tester.pump(const Duration(milliseconds: 500));
+    await _tapText(tester, '网络诊断', last: false);
+    await _tapText(tester, '打开网络检测', last: false);
     await _shot(tester, 'network');
   });
 

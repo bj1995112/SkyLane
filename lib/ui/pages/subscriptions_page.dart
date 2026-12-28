@@ -17,6 +17,7 @@ import '../../data/subscription_service.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/exit_node_tile.dart';
+import '../widgets/pool_editor_sheet.dart';
 import '../widgets/qr_share.dart';
 import '../widgets/status_dot.dart';
 import 'qr_scan_page.dart';
@@ -162,13 +163,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           exitNodeOf(
             n,
             sourceName: sub.name,
-            latencyMs: c.latencyOf(n.id)?.latencyMs,
+            latency: c.latencyOf(n.id),
           ),
       for (final core.ProxyNode n in c.manualNodes)
         exitNodeOf(
           n,
           sourceName: '手动添加',
-          latencyMs: c.latencyOf(n.id)?.latencyMs,
+          latency: c.latencyOf(n.id),
         ),
     ];
     final core.RoutingProfile? profile =
@@ -370,9 +371,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         .length;
   }
 
-  int get _duplicateCount =>
-      _visibleNodes.where((ExitNode n) => n.tags.contains('疑似重复')).length;
-
   // ------------------------------------------------------------------
   // Import / update flows
   // ------------------------------------------------------------------
@@ -528,7 +526,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         showSkySnackBar(
           context,
           '导入完成：${report.nodeCount} 个节点 · ${report.regionCount} 个地区'
-          '${report.duplicatesDropped > 0 ? ' · 去重 ${report.duplicatesDropped}' : ''}'
+          '${report.duplicatesDropped > 0 ? ' · 去掉 ${report.duplicatesDropped} 个完全重复' : ''}'
+          '${report.skippedCount > 0 ? ' · 跳过 ${report.skippedCount} 个不支持/损坏条目' : ''}'
           '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy, forcedNodesOnly: forceNodesOnly)}',
         );
         _showWarnings(report.warnings);
@@ -568,6 +567,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       showSkySnackBar(
         context,
         '导入完成：${report.nodeCount} 个节点 · ${report.regionCount} 个地区'
+        '${report.duplicatesDropped > 0 ? ' · 去掉 ${report.duplicatesDropped} 个完全重复' : ''}'
         '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy, forcedNodesOnly: forceNodesOnly)}',
       );
       _showWarnings(report.warnings);
@@ -603,7 +603,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       if (!mounted) return;
       showSkySnackBar(
         context,
-        '「${source.name}」已更新：${report.nodeCount} 个节点'
+        '「${source.name}」已更新：${report.previousNodeCount} → '
+        '${report.nodeCount} 个节点（订阅解析 ${report.parsedNodeCount} 个，'
+        '去掉 ${report.duplicatesDropped} 个完全重复'
+        '${report.skippedCount > 0 ? '，跳过 ${report.skippedCount} 个不支持/损坏条目' : ''}）'
         '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy)}',
       );
       _showWarnings(report.warnings);
@@ -657,7 +660,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         for (final core.ProxyNode n in coreNodes)
           if (delays.containsKey(n.id))
             n.id: delays[n.id] == null
-                ? const ProbeResult(error: '经代理未连通')
+                ? const ProbeResult(error: '经代理测速超时')
                 : ProbeResult(latencyMs: delays[n.id]),
       };
       if (mounted) {
@@ -676,11 +679,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         },
       );
     }
-    widget.controller.recordLatencies(
-      <String, int?>{
-        for (final MapEntry<String, ProbeResult> e in results.entries)
-          e.key: e.value.latencyMs,
-      },
+    // Full results, not just ms: the failure reason （超时 vs
+    // 未连通） must reach the shared store, and UDP-unsupported
+    // entries must not overwrite a good urltest value.
+    widget.controller.recordProbeResults(
+      results,
       source: viaUrltest ? 'urltest' : 'tcp',
     );
     if (!mounted) return;
@@ -1273,9 +1276,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         color: context.palette.primarySolid,
                       )
                     : Text(
-                        candidate.latencyMs <= 0
-                            ? '—'
-                            : '${candidate.latencyMs} ms',
+                        candidate.latencyLabel,
                         style: AppText.of(context).mono(
                           size: 12,
                           color: AppColors.latencyColor(candidate.latencyMs),
@@ -1310,15 +1311,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     showSkySnackBar(context, '已选中 ${node.name}（${node.sourceName}）');
   }
 
-  void _mergeDuplicates() {
-    // Import already de-duplicates by endpoint identity; this is a
-    // no-op safeguard for legacy data.
-    showSkySnackBar(
-      context,
-      _duplicateCount == 0 ? '没有重复节点（导入时已自动去重）' : '已合并重复节点',
-    );
-  }
-
   // ------------------------------------------------------------------
   // Group detail / search
   // ------------------------------------------------------------------
@@ -1333,6 +1325,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   static String _modeLabelOf(core.SelectorType type) => switch (type) {
         core.SelectorType.auto => '自动最优',
+        core.SelectorType.smart => '智能选择',
         core.SelectorType.manual => '手动选择',
         core.SelectorType.failover => '故障转移',
         core.SelectorType.loadBalance => '负载均衡',
@@ -1342,7 +1335,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         '手动选择' => core.SelectorType.manual,
         '故障转移' => core.SelectorType.failover,
         '负载均衡' => core.SelectorType.loadBalance,
-        // 自动最优 / 智能选择 both compile to urltest.
+        '智能选择' => core.SelectorType.smart,
         _ => core.SelectorType.auto,
       };
 
@@ -1878,7 +1871,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           icon: Icons.cloud_off_outlined,
           title: '还没有订阅',
           subtitle: '通过链接、扫码、本地文件或粘贴配置添加订阅，'
-              '节点会自动去重并按地区归组。',
+              '仅去掉配置完全相同的重复节点，并按地区归组。',
           actionLabel: '添加订阅',
           onAction: _openAddSheet,
         ),
@@ -2384,7 +2377,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
                 const SizedBox(width: AppSpacing.sm),
                 Text(
-                  selected.latencyMs <= 0 ? '未测速' : '${selected.latencyMs} ms',
+                  selected.latencyLabel,
                   style: AppText.of(context).mono(
                     size: 12,
                     color: selected.latencyMs <= 0
@@ -2490,8 +2483,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Create / edit an exit pool: name, three mode capsules,
-  /// member search + multi-select, gradient save.
+  /// Create / edit an exit pool through the unified editor shared
+  /// with 策略 → 出口池 (same sheet, same [core.ExitPool] model,
+  /// every node individually selectable).
   Future<void> _openPoolEditor({ExitGroup? existing}) async {
     if (widget.engine == null) {
       showSkySnackBar(context, '引擎未就绪，无法编辑出口池');
@@ -2499,118 +2493,48 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     }
     final core.ExitPool? oldPool =
         existing == null ? null : widget.engine!.profile.poolById(existing.id);
-    final TextEditingController nameController = TextEditingController(
-      text: existing?.name ?? '',
+    final PoolEditorResult? result = await showPoolEditorSheet(
+      context,
+      nodes: <PoolEditorNode>[
+        for (final ExitNode n in _usableNodes)
+          PoolEditorNode(
+            id: n.id,
+            name: n.name,
+            regionCode: n.regionCode,
+            protocolLabel: n.protocol,
+            sourceName: n.sourceName,
+            latencyLabel: n.latencyLabel,
+          ),
+      ],
+      existing: oldPool,
+      // A region group that is not a stored pool yet becomes a real
+      // pool seeded with its current members.
+      initialName: oldPool == null ? (existing?.name ?? '') : '',
+      initialPickedIds: oldPool == null
+          ? (existing?.candidateIds.toSet() ?? const <String>{})
+          : const <String>{},
+      initialSelector:
+          existing == null ? core.SelectorType.auto : _selectorOfMode(existing.mode),
+      otherPoolNames: <String>[
+        for (final core.ExitPool pool in widget.engine!.profile.pools)
+          if (pool.id != oldPool?.id) pool.name,
+      ],
     );
-    String mode = switch (existing?.mode) {
-      '手动选择' => '手动',
-      '故障转移' => '故障转移',
-      _ => '自动',
-    };
-    // Members only: excluded candidates start unpicked so saving
-    // does not silently restore them.
-    final Set<String> picked = <String>{
-      ...(existing?.candidateIds ?? const <String>[]),
-    };
-    String query = '';
-    final bool? saved = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      builder: (BuildContext sheetContext) {
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter sheetSetState) {
-            final List<ExitNode> members = _usableNodes.where((ExitNode n) {
-              final String q = query.trim().toLowerCase();
-              return q.isEmpty ||
-                  n.name.toLowerCase().contains(q) ||
-                  n.regionName.contains(q) ||
-                  n.protocol.toLowerCase().contains(q);
-            }).toList();
-            return _SheetScaffold(
-              title: existing == null ? '新建出口池' : '编辑出口池',
-              subtitle: '选择模式与成员，保存后同步策略页与连接配置。',
-              children: <Widget>[
-                _sheetField(
-                  context,
-                  controller: nameController,
-                  label: '名称',
-                  hint: '如 日本池',
-                  icon: Icons.label_outline,
-                ),
-                Text('选择模式', style: AppText.of(context).caption()),
-                const SizedBox(height: AppSpacing.sm),
-                ChoiceChips(
-                  options: const <String>['手动', '自动', '故障转移'],
-                  selected: mode,
-                  onSelected: (String v) => sheetSetState(() => mode = v),
-                ),
-                const SizedBox(height: AppSpacing.md),
-                TextField(
-                  onChanged: (String v) => sheetSetState(() => query = v),
-                  style: AppText.of(context).body(),
-                  decoration: skyInputDecoration(
-                    context,
-                    label: '搜索成员',
-                    hint: '名称、地区或协议',
-                    icon: Icons.search,
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                Text(
-                  '已选 ${picked.length} 个成员',
-                  style: AppText.of(context).caption(),
-                ),
-                const SizedBox(height: AppSpacing.sm),
-                for (final ExitNode node in members)
-                  _pickRow(node, picked.contains(node.id), () {
-                    sheetSetState(
-                      () => picked.contains(node.id)
-                          ? picked.remove(node.id)
-                          : picked.add(node.id),
-                    );
-                  }),
-                const SizedBox(height: AppSpacing.md),
-                _GradientButton(
-                  label: '保存出口池',
-                  onTap: picked.isEmpty
-                      ? null
-                      : () => Navigator.of(sheetContext).pop(true),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-    if (saved != true || !mounted) return;
-    final String name = nameController.text.trim().isEmpty
-        ? (existing?.name ?? '新出口池')
-        : nameController.text.trim();
-    final core.SelectorType selector = switch (mode) {
-      '手动' => core.SelectorType.manual,
-      '故障转移' => core.SelectorType.failover,
-      _ => core.SelectorType.auto,
-    };
-    widget.engine!.upsertPool(
-      core.ExitPool(
-        id: oldPool?.id ?? 'pool-${DateTime.now().millisecondsSinceEpoch}',
-        name: name,
-        nodeIds: picked.toList(),
-        // Preserve region/includeAll definition: editing a region
-        // pool must not freeze it into a static member table.
-        regionFilter: oldPool?.regionFilter ?? const <String>[],
-        includeAll: oldPool?.includeAll ?? false,
-        chainNodeIds: oldPool?.chainNodeIds ?? const <String>[],
-        excludedNodeIds: (existing?.allCandidateIds ?? const <String>[])
-            .where((String id) => !picked.contains(id))
-            .toList(),
-        selectorType: selector,
-        selectedNodeId: picked.contains(oldPool?.selectedNodeId)
-            ? oldPool!.selectedNodeId
-            : picked.first,
-      ),
-    );
-    showSkySnackBar(context, '出口池「$name」已保存（${picked.length} 个成员）');
+    if (result == null || !mounted) return;
+    if (result.deleteRequested) {
+      final bool ok = widget.engine!.deletePool(oldPool!.id);
+      showSkySnackBar(
+        context,
+        ok
+            ? '「${oldPool.name}」已删除'
+            : '删除失败：仍被流策略或全局兜底引用，先到策略页改绑',
+      );
+      return;
+    }
+    final core.ExitPool pool = result.pool!;
+    widget.engine!.upsertPool(pool);
+    final int members = widget.engine!.poolMembers(pool).length;
+    showSkySnackBar(context, '出口池「${pool.name}」已保存（$members 个成员）');
   }
 
   Widget _pickRow(ExitNode node, bool picked, VoidCallback onTap) {
@@ -2867,10 +2791,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   List<Widget> _allNodesTab(BuildContext context) {
     final List<ExitNode> nodes = _filteredNodes;
     return <Widget>[
-      if (_duplicateCount > 0) ...<Widget>[
-        _dedupeHint(context, _duplicateCount),
-        const SizedBox(height: AppSpacing.cardGap),
-      ],
       TextField(
         controller: _queryController,
         onChanged: (String value) => setState(() => _query = value),
@@ -3114,9 +3034,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                 ),
                 child: Text(
-                  node.isInfo
-                      ? '信息'
-                      : (node.latencyMs <= 0 ? '未测速' : '${node.latencyMs} ms'),
+                  node.isInfo ? '信息' : node.latencyLabel,
                   style: AppText.of(context).mono(
                     size: 11.5,
                     color: node.isInfo || node.latencyMs <= 0
@@ -3132,59 +3050,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       ),
     );
     return node.isInfo ? Opacity(opacity: 0.62, child: row) : row;
-  }
-
-  Widget _dedupeHint(BuildContext context, int duplicateCount) {
-    return Container(
-      padding: const EdgeInsets.all(AppSpacing.cardPadding),
-      decoration: BoxDecoration(
-        color: AppColors.warning.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(AppRadius.card),
-        border: Border.all(color: AppColors.warning.withValues(alpha: 0.45)),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          const Icon(
-            Icons.content_copy_outlined,
-            size: 20,
-            color: AppColors.warning,
-          ),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  '发现 $duplicateCount 个疑似重复节点',
-                  style: AppText.of(
-                    context,
-                  ).body().copyWith(fontSize: 15, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  '不同订阅中存在同名且出口 IP 相同的节点，'
-                  '合并后节点列表更干净。',
-                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: AppSpacing.md),
-          OutlinedButton(
-            onPressed: _mergeDuplicates,
-            style: OutlinedButton.styleFrom(
-              foregroundColor: AppColors.warning,
-              side: BorderSide(color: AppColors.warning.withValues(alpha: 0.6)),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-              ),
-            ),
-            child: const Text('一键去重'),
-          ),
-        ],
-      ),
-    );
   }
 }
 
@@ -3357,7 +3222,7 @@ class _AddSheet extends StatelessWidget {
     ];
     return _SheetScaffold(
       title: '添加订阅',
-      subtitle: '支持主流订阅格式，自动去重并按地区归组；'
+      subtitle: '支持主流订阅格式，仅去掉完全相同的重复节点；'
           '带策略的订阅导入前会询问范围。',
       children: <Widget>[
         for (int row = 0; row < 3; row++) ...<Widget>[
@@ -4431,9 +4296,7 @@ class _SearchSheetState extends State<_SearchSheet> {
                                     '${n.sourceName}',
                                   ),
                                   trailing: Text(
-                                    n.latencyMs <= 0
-                                        ? '—'
-                                        : '${n.latencyMs} ms',
+                                    n.latencyLabel,
                                     style: AppText.of(context).mono(
                                       size: 12,
                                       color: AppColors.latencyColor(

@@ -80,6 +80,105 @@ bool _suffixMatches(String domain, String suffix) {
   return domain == s || domain.endsWith('.$s');
 }
 
+/// Parses an IPv4/IPv6 literal to bytes, or null when invalid.
+List<int>? parseIpBytes(String ip) {
+  final String text = ip.trim().toLowerCase();
+  if (text.contains('.') && !text.contains(':')) {
+    final List<String> parts = text.split('.');
+    if (parts.length != 4) return null;
+    final List<int> out = <int>[];
+    for (final String part in parts) {
+      final int? v = int.tryParse(part);
+      if (v == null || v < 0 || v > 255 || part.isEmpty) return null;
+      out.add(v);
+    }
+    return out;
+  }
+  if (!text.contains(':')) return null;
+  // IPv6, with optional :: compression and embedded IPv4 tail.
+  String body = text;
+  List<int> tail = const <int>[];
+  if (body.contains('.')) {
+    final int at = body.lastIndexOf(':');
+    if (at < 0) return null;
+    final List<int>? v4 = parseIpBytes(body.substring(at + 1));
+    if (v4 == null) return null;
+    tail = v4;
+    body = body.substring(0, at + 1);
+    if (body.endsWith(':') && !body.endsWith('::')) {
+      body = body.substring(0, body.length - 1);
+    }
+  }
+  final List<String> halves = body.split('::');
+  if (halves.length > 2) return null;
+  List<int> parseGroups(String part) {
+    if (part.isEmpty) return const <int>[];
+    final List<int> out = <int>[];
+    for (final String g in part.split(':')) {
+      if (g.isEmpty) return const <int>[-1];
+      final int? v = int.tryParse(g, radix: 16);
+      if (v == null || v < 0 || v > 0xffff) return const <int>[-1];
+      out.add(v >> 8);
+      out.add(v & 0xff);
+    }
+    return out;
+  }
+
+  final List<int> head = parseGroups(halves[0]);
+  final List<int> rest =
+      halves.length == 2 ? parseGroups(halves[1]) : const <int>[];
+  if (head.contains(-1) || rest.contains(-1)) return null;
+  final int known = head.length + rest.length + tail.length;
+  if (halves.length == 1 && known != 16) return null;
+  if (known > 16) return null;
+  return <int>[
+    ...head,
+    ...List<int>.filled(16 - known, 0),
+    ...rest,
+    ...tail,
+  ];
+}
+
+/// True when [ip] falls inside [cidr] (`addr/prefix`, bare addr
+/// means host route). Family mismatch is a miss, not an error.
+bool ipInCidr(String ip, String cidr) {
+  final List<String> parts = cidr.trim().split('/');
+  final List<int>? addr = parseIpBytes(ip);
+  final List<int>? base = parseIpBytes(parts.first);
+  if (addr == null || base == null || addr.length != base.length) {
+    return false;
+  }
+  final int bits = addr.length * 8;
+  final int prefix = parts.length > 1 ? (int.tryParse(parts[1]) ?? -1) : bits;
+  if (prefix < 0 || prefix > bits) return false;
+  for (int i = 0; i < prefix; i++) {
+    final int byte = i ~/ 8;
+    final int mask = 0x80 >> (i % 8);
+    if ((addr[byte] & mask) != (base[byte] & mask)) return false;
+  }
+  return true;
+}
+
+/// Private / loopback / link-local / CGNAT / ULA ranges, matching
+/// the kernel's `ip_is_private` notion closely enough for routing
+/// simulation.
+bool isPrivateIp(String ip) {
+  const List<String> ranges = <String>[
+    '10.0.0.0/8',
+    '172.16.0.0/12',
+    '192.168.0.0/16',
+    '127.0.0.0/8',
+    '169.254.0.0/16',
+    '100.64.0.0/10',
+    '192.0.0.0/24',
+    '198.18.0.0/15',
+    '::1/128',
+    'fc00::/7',
+    'fe80::/10',
+  ];
+  return ranges.any((String r) => ipInCidr(ip, r));
+}
+
 List<String> _stringValues(Object? value) {
   if (value is List) {
     return value.map((Object? v) => v.toString()).toList();
@@ -90,7 +189,6 @@ List<String> _stringValues(Object? value) {
 
 /// Fields in a source rule that a bare domain cannot decide.
 const List<String> _nonDomainFields = <String>[
-  'ip_cidr',
   'source_ip_cidr',
   'port',
   'port_range',
@@ -102,7 +200,6 @@ const List<String> _nonDomainFields = <String>[
   'network',
   'protocol',
   'wifi_ssid',
-  'ip_is_private',
   'source_ip_is_private',
 ];
 
@@ -111,8 +208,9 @@ const List<String> _nonDomainFields = <String>[
 /// field/value matched.
 (RulesetVerdict, String?) _evalSourceRule(
   Map<dynamic, dynamic> rule,
-  String domain,
-) {
+  String? domain, {
+  String? ip,
+}) {
   final Object? nested = rule['rules'];
   if (nested is List && nested.isNotEmpty) {
     // Logical rule: mode and/or over child rules.
@@ -121,7 +219,8 @@ const List<String> _nonDomainFields = <String>[
     String? hitDetail;
     for (final Object? child in nested) {
       if (child is! Map) continue;
-      final (RulesetVerdict v, String? d) = _evalSourceRule(child, domain);
+      final (RulesetVerdict v, String? d) =
+          _evalSourceRule(child, domain, ip: ip);
       if (v == RulesetVerdict.hit) hitDetail ??= d;
       combined = isAnd ? combined.and(v) : combined.or(v);
     }
@@ -134,18 +233,21 @@ const List<String> _nonDomainFields = <String>[
   String? hitDetail;
   for (final String v in _stringValues(rule['domain'])) {
     hasDomainField = true;
-    if (domain == v.toLowerCase()) hitDetail ??= '域名 $v';
+    if (domain != null && domain == v.toLowerCase()) hitDetail ??= '域名 $v';
   }
   for (final String v in _stringValues(rule['domain_suffix'])) {
     hasDomainField = true;
-    if (_suffixMatches(domain, v)) hitDetail ??= '后缀 $v';
+    if (domain != null && _suffixMatches(domain, v)) hitDetail ??= '后缀 $v';
   }
   for (final String v in _stringValues(rule['domain_keyword'])) {
     hasDomainField = true;
-    if (domain.contains(v.toLowerCase())) hitDetail ??= '关键词 $v';
+    if (domain != null && domain.contains(v.toLowerCase())) {
+      hitDetail ??= '关键词 $v';
+    }
   }
   for (final String v in _stringValues(rule['domain_regex'])) {
     hasDomainField = true;
+    if (domain == null) continue;
     try {
       if (RegExp(v).hasMatch(domain)) hitDetail ??= '正则 $v';
     } catch (_) {
@@ -158,14 +260,47 @@ const List<String> _nonDomainFields = <String>[
     (String f) => rule[f] != null && _stringValues(rule[f]).isNotEmpty,
   );
   // Within one default rule every present field group must match
-  // (AND across groups, OR inside a group).
-  final RulesetVerdict domainVerdict = !hasDomainField
-      ? RulesetVerdict.unknown
-      : hitDetail != null
-          ? RulesetVerdict.hit
-          : RulesetVerdict.miss;
-  final RulesetVerdict combined =
-      hasNonDomain ? domainVerdict.and(RulesetVerdict.unknown) : domainVerdict;
+  // (AND across groups, OR inside a group). A group whose input
+  // was not supplied (domain fields with a bare IP, IP fields
+  // with a bare domain) is unknown, never a guessed miss.
+  RulesetVerdict combined = RulesetVerdict.hit;
+  bool anyGroup = false;
+  if (hasDomainField) {
+    anyGroup = true;
+    combined = combined.and(
+      domain == null
+          ? RulesetVerdict.unknown
+          : hitDetail != null
+              ? RulesetVerdict.hit
+              : RulesetVerdict.miss,
+    );
+  }
+  final List<String> cidrs = _stringValues(rule['ip_cidr']);
+  if (cidrs.isNotEmpty) {
+    anyGroup = true;
+    if (ip == null) {
+      combined = combined.and(RulesetVerdict.unknown);
+    } else {
+      final String? matched =
+          cidrs.where((String c) => ipInCidr(ip, c)).firstOrNull;
+      if (matched != null) hitDetail ??= 'IP 段 $matched';
+      combined = combined
+          .and(matched != null ? RulesetVerdict.hit : RulesetVerdict.miss);
+    }
+  }
+  if (rule['ip_is_private'] is bool) {
+    anyGroup = true;
+    final bool want = rule['ip_is_private'] as bool;
+    if (ip == null) {
+      combined = combined.and(RulesetVerdict.unknown);
+    } else {
+      final bool ok = isPrivateIp(ip) == want;
+      if (ok) hitDetail ??= '私有 IP=$want';
+      combined = combined.and(ok ? RulesetVerdict.hit : RulesetVerdict.miss);
+    }
+  }
+  if (!anyGroup) combined = RulesetVerdict.unknown;
+  if (hasNonDomain) combined = combined.and(RulesetVerdict.unknown);
   final RulesetVerdict out =
       rule['invert'] == true ? combined.inverted : combined;
   return (out, out == RulesetVerdict.hit ? hitDetail : null);
@@ -175,9 +310,10 @@ const List<String> _nonDomainFields = <String>[
 /// (`{version, rules: [...]}`). Pure; unit-tested directly.
 DomainVerdict matchDomainInSourceRuleset(
   Map<String, dynamic> decoded,
-  String domain,
-  String tag,
-) {
+  String? domain,
+  String tag, {
+  String? ip,
+}) {
   final Object? rules = decoded['rules'];
   if (rules is! List || rules.isEmpty) {
     return DomainVerdict(
@@ -189,7 +325,7 @@ DomainVerdict matchDomainInSourceRuleset(
   String? hitDetail;
   for (final Object? rule in rules) {
     if (rule is! Map) continue;
-    final (RulesetVerdict v, String? d) = _evalSourceRule(rule, domain);
+    final (RulesetVerdict v, String? d) = _evalSourceRule(rule, domain, ip: ip);
     if (v == RulesetVerdict.hit) hitDetail ??= d;
     combined = combined.or(v);
     if (combined == RulesetVerdict.hit) break;
@@ -197,10 +333,10 @@ DomainVerdict matchDomainInSourceRuleset(
   return switch (combined) {
     RulesetVerdict.hit =>
       DomainVerdict(combined, '命中规则集 $tag（${hitDetail ?? '域名规则'}）'),
-    RulesetVerdict.miss => DomainVerdict(combined, '未命中规则集 $tag 的域名规则'),
+    RulesetVerdict.miss => DomainVerdict(combined, '未命中规则集 $tag 的规则'),
     RulesetVerdict.unknown => DomainVerdict(
         combined,
-        '规则集 $tag 含非域名条件，单凭域名无法判定',
+        '规则集 $tag 含当前输入无法判定的条件',
       ),
   };
 }
@@ -212,7 +348,17 @@ DomainVerdict matchDomainInSourceRuleset(
 Future<DomainVerdict> matchDomainInCachedRuleset(
   RuleSetRef ref,
   String domain,
-) async {
+) =>
+    matchTargetInCachedRuleset(ref, domain: domain);
+
+/// Like [matchDomainInCachedRuleset] but for a domain and/or IP
+/// target. Binary `.srs` caches stay unknown, with the reason and
+/// the way out (update to a source-format cache) in the detail.
+Future<DomainVerdict> matchTargetInCachedRuleset(
+  RuleSetRef ref, {
+  String? domain,
+  String? ip,
+}) async {
   final String tag = ref.logicalTag;
   final String? path = ref.path;
   if (path == null || path.isEmpty) {
@@ -250,7 +396,8 @@ Future<DomainVerdict> matchDomainInCachedRuleset(
   if (inspection.format == 'binary') {
     return DomainVerdict(
       RulesetVerdict.unknown,
-      '规则集 $tag 为二进制（.srs）缓存，本地无法解析内容',
+      '规则集 $tag 为二进制（.srs）缓存，本地无法解析内容；'
+      '在规则集页更新为源码格式缓存后可判定',
     );
   }
   try {
@@ -265,6 +412,7 @@ Future<DomainVerdict> matchDomainInCachedRuleset(
       decoded.cast<String, dynamic>(),
       domain,
       tag,
+      ip: ip,
     );
   } catch (_) {
     return DomainVerdict(

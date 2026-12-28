@@ -391,7 +391,7 @@ rules:
         expect(rs['type'], 'remote');
         expect(rs['format'], 'binary');
         expect(rs['url'], endsWith('.srs'));
-        expect(rs['update_interval'], '24h');
+        expect(rs['update_interval'], '168h');
       }
 
       // DNS: typed servers + fakeip + ads reject rule.

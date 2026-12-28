@@ -151,7 +151,11 @@ class CompileOptions {
 /// node id -> tag, using the same claim order as [compileConfig]
 /// (direct reserved, pools first, then nodes). The engine uses this
 /// to map libbox urltest group reports (keyed by tag) back to nodes.
-({Map<String, String> poolTags, Map<String, String> nodeTags}) compileTags(
+({
+  Map<String, String> poolTags,
+  Map<String, String> nodeTags,
+  Map<String, String> tagToNodeId,
+}) compileTags(
   RoutingProfile profile,
   List<ProxyNode> nodes,
 ) {
@@ -171,17 +175,22 @@ class CompileOptions {
   final poolTags = <String, String>{
     for (final pool in profile.pools) pool.id: claim(pool.name, pool.id),
   };
-  final seenIds = <String>{};
   final nodeTags = <String, String>{};
+  final tagToNodeId = <String, String>{};
   for (final node in nodes) {
     if (node.protocol == ProxyProtocol.unknown) continue;
     // Info pseudo-nodes （剩余流量/到期/官网…) are not exits: no tag,
     // so urltest sweeps never wait on them either.
     if (node.isInfoNode) continue;
-    if (!seenIds.add(node.id)) continue;
-    nodeTags[node.id] = claim(node.name, node.id);
+    // No de-duplication: a repeated node id (same node listed by
+    // two subscriptions) still gets its own tag/outbound, mirroring
+    // compileConfig. nodeTags keeps the first tag per id;
+    // tagToNodeId maps every claimed tag back.
+    final String tag = claim(node.name, node.id);
+    nodeTags.putIfAbsent(node.id, () => tag);
+    tagToNodeId[tag] = node.id;
   }
-  return (poolTags: poolTags, nodeTags: nodeTags);
+  return (poolTags: poolTags, nodeTags: nodeTags, tagToNodeId: tagToNodeId);
 }
 
 /// Compiles [profile] against the currently known [nodes].
@@ -212,7 +221,7 @@ class _Compiler {
     List<ProxyNode> nodes,
     this.detourByNodeId,
     this.options,
-  ) : nodes = _dedupeNodes(nodes);
+  ) : nodes = _usableNodes(nodes);
 
   /// Global settings (stack/MTU/TLS/LAN/per-app/...).
   final CompileOptions options;
@@ -223,8 +232,20 @@ class _Compiler {
   final RoutingProfile profile;
   final List<ProxyNode> nodes;
 
-  /// node id -> outbound tag (node name, de-duplicated).
-  final Map<String, String> _nodeTags = <String, String>{};
+  /// Node object -> outbound tag. Keyed by identity, not id, so
+  /// kept duplicate-id nodes each get their own outbound instead
+  /// of being merged away.
+  final Map<ProxyNode, String> _nodeTags = <ProxyNode, String>{};
+
+  /// First tag claimed for [nodeId] (selected-node lookups are
+  /// id-based and inherently pick the first kept copy).
+  String? _tagOfId(String? nodeId) {
+    if (nodeId == null) return null;
+    for (final ProxyNode node in nodes) {
+      if (node.id == nodeId) return _nodeTags[node];
+    }
+    return null;
+  }
 
   /// pool id -> outbound tag (pool name, de-duplicated against nodes).
   final Map<String, String> _poolTags = <String, String>{};
@@ -242,8 +263,10 @@ class _Compiler {
   /// pool id -> cloned outbound tag per hop, parallel to [_chainHops].
   final Map<String, List<String>> _chainTagsCache = <String, List<String>>{};
 
-  static List<ProxyNode> _dedupeNodes(List<ProxyNode> input) {
-    final seen = <String>{};
+  /// Nodes that compile to outbounds. No de-duplication: repeated
+  /// ids / identical endpoints all keep their own outbound (tags
+  /// are claimed per node object, see [_nodeTags]).
+  static List<ProxyNode> _usableNodes(List<ProxyNode> input) {
     final out = <ProxyNode>[];
     for (final n in input) {
       if (n.protocol == ProxyProtocol.unknown) continue;
@@ -251,7 +274,7 @@ class _Compiler {
       // (a manual pool pinned to one falls back to its first real
       // member, since the pinned tag is absent from memberTags).
       if (n.isInfoNode) continue;
-      if (seen.add(n.id)) out.add(n);
+      out.add(n);
     }
     return out;
   }
@@ -326,7 +349,7 @@ class _Compiler {
       _poolTags[pool.id] = _claimTag(pool.name, pool.id);
     }
     for (final node in nodes) {
-      _nodeTags[node.id] = _claimTag(node.name, node.id);
+      _nodeTags[node] = _claimTag(node.name, node.id);
     }
   }
 
@@ -382,7 +405,7 @@ class _Compiler {
       final members = _poolMembers(pool);
       final memberTags = members.isEmpty
           ? <String>[kDirectTag]
-          : members.map((n) => _nodeTags[n.id]!).toList();
+          : members.map((n) => _nodeTags[n]!).toList();
       final selector = pool.selectorType;
       final tag = _poolTags[pool.id]!;
 
@@ -390,8 +413,8 @@ class _Compiler {
         case SelectorType.manual:
           final selected = pool.selectedNodeId;
           final defaultTag =
-              (selected != null && memberTags.contains(_nodeTags[selected]))
-                  ? _nodeTags[selected]!
+              (selected != null && memberTags.contains(_tagOfId(selected)))
+                  ? _tagOfId(selected)!
                   : memberTags.first;
           return <String, dynamic>{
             'type': 'selector',
@@ -402,6 +425,8 @@ class _Compiler {
           };
         case SelectorType.auto:
           return _urltest(tag, memberTags, interval: '3m', tolerance: 50);
+        case SelectorType.smart:
+          return _urltest(tag, memberTags, interval: '1m', tolerance: 100);
         case SelectorType.failover:
           // Approximation: sing-box has no ordered-failover outbound.
           // Frequent probing + zero tolerance keeps traffic on the best
@@ -548,7 +573,7 @@ class _Compiler {
       if (tag == null) continue;
       final ExitPool pool = profile.poolById(policy.poolId)!;
       final List<String> memberTags =
-          _poolMembers(pool).map((n) => _nodeTags[n.id]!).toList();
+          _poolMembers(pool).map((n) => _nodeTags[n]!).toList();
       switch (policy.selectorType) {
         case SelectorType.manual:
           final String? selected = policy.selectedNodeId;
@@ -557,14 +582,17 @@ class _Compiler {
             'tag': tag,
             'outbounds': memberTags,
             'default':
-                (selected != null && memberTags.contains(_nodeTags[selected]))
-                    ? _nodeTags[selected]!
+                (selected != null && memberTags.contains(_tagOfId(selected)))
+                    ? _tagOfId(selected)!
                     : memberTags.first,
             'interrupt_exist_connections': false,
           });
         case SelectorType.auto:
           outbounds
               .add(_urltest(tag, memberTags, interval: '3m', tolerance: 50));
+        case SelectorType.smart:
+          outbounds
+              .add(_urltest(tag, memberTags, interval: '1m', tolerance: 100));
         case SelectorType.failover:
           outbounds
               .add(_urltest(tag, memberTags, interval: '1m', tolerance: 0));
@@ -617,7 +645,7 @@ class _Compiler {
 
   Map<String, dynamic> _nodeOutbound(ProxyNode node) {
     final Map<String, dynamic> base =
-        _buildNodeOutbound(node, _nodeTags[node.id]!);
+        _buildNodeOutbound(node, _nodeTags[node]!);
     final String? detourTag = _detourTagFor(node);
     if (detourTag != null) base['detour'] = detourTag;
     return base;
@@ -711,7 +739,7 @@ class _Compiler {
         if (node.optionBool('tls')) base['tls'] = _tls(node, force: true);
         break;
       case ProxyProtocol.unknown:
-        break; // filtered out in _dedupeNodes
+        break; // filtered out in _usableNodes
     }
     return base;
   }
@@ -734,7 +762,7 @@ class _Compiler {
     if (front == null || front.protocol == ProxyProtocol.wireguard) {
       return null;
     }
-    return _nodeTags[frontId];
+    return _nodeTags[front];
   }
 
   /// WireGuard nodes as sing-box endpoints (1.11+ format), routable
@@ -747,7 +775,7 @@ class _Compiler {
       final reserved = node.options['reserved'];
       return <String, dynamic>{
         'type': 'wireguard',
-        'tag': _nodeTags[node.id],
+        'tag': _nodeTags[node],
         'mtu': node.optionInt('mtu') ?? 1408,
         'address': local is List
             ? local.map((e) => e.toString()).toList()
@@ -1151,7 +1179,32 @@ class _Compiler {
       final int byPriority = b.priority.compareTo(a.priority);
       return byPriority != 0 ? byPriority : indexOf[a]!.compareTo(indexOf[b]!);
     });
+    // QUIC guard placement: after private/custom (already emitted)
+    // and after the ads/private/CN policies, before the first
+    // proxy category / the catch-all. Domestic QUIC claimed by
+    // CN-direct keeps working; foreign QUIC is rejected so the
+    // browser falls back to TCP, where sniffed domains route
+    // accurately instead of leaking around the proxy categories.
+    bool quicEmitted = false;
+    void emitQuicGuard() {
+      if (quicEmitted || !profile.blockQuic) return;
+      quicEmitted = true;
+      rules.add(<String, dynamic>{
+        'network': <String>['udp'],
+        'port': <int>[443],
+        'protocol': <String>['quic'],
+        'action': 'reject',
+        'method': 'default',
+      });
+    }
+
+    const Set<String> preQuicPolicies = <String>{
+      'policy-ads',
+      'policy-private',
+      'policy-cn',
+    };
     for (final policy in ordered) {
+      if (!preQuicPolicies.contains(policy.id)) emitQuicGuard();
       final List<Map<String, dynamic>> policyRules = _policyRules(policy);
       // A class whose only matchers were disabled rule-sets would
       // compile to a match-all rule; drop it instead. A genuinely
@@ -1166,6 +1219,7 @@ class _Compiler {
       if (hadMatchers && !hasMatchers) continue;
       rules.addAll(policyRules);
     }
+    emitQuicGuard();
 
     return <String, dynamic>{
       'rules': rules,

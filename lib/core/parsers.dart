@@ -1252,7 +1252,7 @@ ImportOutcome applyImportMode(
     return ImportOutcome(
       mode: ImportMode.nodesOnly,
       nodes: result.nodes,
-      profile: presetProfile ?? recommendedProfile(),
+      profile: presetProfile ?? defaultProfile(),
       warnings: const <String>[],
     );
   }
