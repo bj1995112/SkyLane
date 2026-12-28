@@ -11,6 +11,7 @@ import '../../data/node_view.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/status_dot.dart';
+import 'settings_page.dart' show skyIosSwitch, skyOutlineInputDecoration;
 
 /// 03 策略 — four-layer routing model with sub-pages:
 /// 总览 / 出口池 / 规则集 / 流分类 / 流行为 / 流策略 / 路由链 /
@@ -39,7 +40,8 @@ class _StrategyPageState extends State<StrategyPage> {
   EngineController get _engine => widget.engine;
   RoutingProfile get _profile => _engine.profile;
 
-  final TextEditingController _simController = TextEditingController();
+  final TextEditingController _simController =
+      TextEditingController(text: 'chat.openai.com');
   final TextEditingController _ruleSetSearch = TextEditingController();
   String _ruleSetQuery = '';
   _SimResult? _simResult;
@@ -103,21 +105,9 @@ class _StrategyPageState extends State<StrategyPage> {
       <(String, String, String, IconData, Color)>[
     ('direct', '直连', '不经过代理出口，直接从本机发出', Icons.arrow_forward, Color(0xFF3E9B4F)),
     ('proxy', '代理', '交给出口池挑选一个代理出口转发', Icons.alt_route, Color(0xFF4F46E5)),
-    ('block', '拦截', '拒绝连接，让应用尽快失败而不是干等', Icons.block, Color(0xFFD64545)),
-    (
-      'failover',
-      '故障转移',
-      '代理出口失效或明显变慢时自动换一个',
-      Icons.swap_horiz,
-      Color(0xFFD97706)
-    ),
-    (
-      'loadBalance',
-      '负载均衡',
-      '在出口池的多个节点之间分摊连接',
-      Icons.balance,
-      Color(0xFF0891B2)
-    ),
+    ('block', '拦截', '拒绝连接，让应用尽快失败', Icons.block, Color(0xFFD64545)),
+    ('failover', '故障转移', '代理出口失效时自动换一个', Icons.swap_horiz, Color(0xFFD97706)),
+    ('loadBalance', '负载均衡', '在出口池节点之间分摊连接', Icons.balance, Color(0xFF0891B2)),
   ];
 
   bool _policyHasBehaviour(FlowPolicy policy, String key) => switch (key) {
@@ -344,14 +334,19 @@ class _StrategyPageState extends State<StrategyPage> {
       case '匹配模拟':
         return <Widget>[_simulatorCard(showHeader: false)];
       default:
+        // Reference order: traffic, 2x2 core tiles, templates,
+        // simulator. The extra entry tiles (pools / chain / hits /
+        // custom rules) sit below so the first screen matches.
         return <Widget>[
           _trafficCard(),
           const SizedBox(height: AppSpacing.cardGap),
-          _overviewTiles(),
+          _overviewTiles(more: false),
           const SizedBox(height: AppSpacing.cardGap),
           _presetsCard(),
           const SizedBox(height: AppSpacing.cardGap),
           _simulatorCard(),
+          const SizedBox(height: AppSpacing.cardGap),
+          _overviewTiles(more: true),
         ];
     }
   }
@@ -642,19 +637,19 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  Widget _overviewTiles() {
+  Widget _overviewTiles({required bool more}) {
     final List<_Tile> main = <_Tile>[
       _Tile('规则集', '${_ruleSets.length}', '预定义的流量规则',
           Icons.format_list_bulleted, AppColors.accent, '规则集'),
       _Tile('流分类', '${_profile.policies.length}', '按特征将流量分类',
           Icons.hub_outlined, AppColors.accent, '流分类'),
-      _Tile('流行为', '${_behaviourDefs.length}', '对流量的操作：代理 / 直连 / 拦截',
-          Icons.refresh, AppColors.accent, '流行为'),
+      _Tile('流行为', '${_behaviourDefs.length}', '代理 · 直连 · 拦截', Icons.refresh,
+          AppColors.accent, '流行为'),
       _Tile('流策略', '${_profile.policies.length}', '流量转发策略', Icons.alt_route,
           AppColors.accent, '流策略'),
     ];
-    final List<_Tile> more = <_Tile>[
-      _Tile('出口池', '${_pools.length}', '候选出口集合 · 可用节点 $_availableExits',
+    final List<_Tile> moreTiles = <_Tile>[
+      _Tile('出口池', '${_pools.length}', '候选出口集合 · $_availableExits 节点',
           Icons.group_work_outlined, AppColors.accent, '出口池'),
       _Tile('路由链', '${_chain.length}', '策略匹配顺序', Icons.account_tree_outlined,
           AppColors.accent, '路由链'),
@@ -681,13 +676,7 @@ class _StrategyPageState extends State<StrategyPage> {
       );
     }
 
-    return Column(
-      children: <Widget>[
-        grid(main),
-        const SizedBox(height: AppSpacing.cardGap),
-        grid(more),
-      ],
-    );
+    return grid(more ? moreTiles : main);
   }
 
   Widget _arrow() => Icon(
@@ -919,11 +908,13 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           const SizedBox(height: 5),
           Text(
-            '${preset.description.isEmpty ? '流分类分流' : preset.description}'
-            ' · $setCount 规则集 / ${preset.policies.length} 策略',
+            '$setCount 规则集 / ${preset.policies.length} 策略 · '
+            '${preset.description.isEmpty ? '流分类分流' : preset.description}',
             style: AppText.of(context).bodySmall(
               context.palette.textSecondary,
             ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 14),
           Row(
@@ -1277,7 +1268,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   ],
                 ),
               ),
-              Switch(
+              skyIosSwitch(
+                context,
                 value: pool.enabled,
                 onChanged: policy == null
                     ? null
@@ -1476,8 +1468,39 @@ class _StrategyPageState extends State<StrategyPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        // Multi-source cards and update actions are SkyLane features
-        // beyond the observation; they stay above the aligned list.
+        TextField(
+          controller: _ruleSetSearch,
+          onChanged: (String v) => setState(() => _ruleSetQuery = v),
+          decoration: skyOutlineInputDecoration(
+            context,
+            hint: '搜索规则集',
+            icon: Icons.search,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.cardGap),
+        if (visible.isEmpty)
+          _plainCard(
+            child: Text(
+              '没有名称包含「$_ruleSetQuery」的规则集。',
+              style: AppText.of(context).bodySmall(),
+            ),
+          )
+        else
+          _rowsCard(<Widget>[
+            for (final _RuleSet ruleSet in visible) _ruleSetRow(ruleSet),
+          ]),
+        const SizedBox(height: 12),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Text(
+            '缺失的本地缓存会在连接前自动下载；点行尾刷新可立即检查更新。'
+            '关闭某个规则集后，引用它的分类将不再按它匹配。',
+            style: AppText.of(context).caption(),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.cardGap),
+        // Multi-source cards are a SkyLane feature beyond the
+        // observation; they sit below the aligned search + list.
         _plainCard(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1535,36 +1558,6 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ],
             ],
-          ),
-        ),
-        const SizedBox(height: AppSpacing.cardGap),
-        TextField(
-          controller: _ruleSetSearch,
-          onChanged: (String v) => setState(() => _ruleSetQuery = v),
-          decoration: skyInputDecoration(
-            context,
-            hint: '搜索规则集',
-          ).copyWith(prefixIcon: const Icon(Icons.search, size: 20)),
-        ),
-        const SizedBox(height: AppSpacing.cardGap),
-        if (visible.isEmpty)
-          _plainCard(
-            child: Text(
-              '没有名称包含「$_ruleSetQuery」的规则集。',
-              style: AppText.of(context).bodySmall(),
-            ),
-          )
-        else
-          _rowsCard(<Widget>[
-            for (final _RuleSet ruleSet in visible) _ruleSetRow(ruleSet),
-          ]),
-        const SizedBox(height: 12),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Text(
-            '缺失的本地缓存会在连接前自动下载；点行尾刷新可立即检查更新。'
-            '关闭某个规则集后，引用它的分类将不再按它匹配。',
-            style: AppText.of(context).caption(),
           ),
         ),
       ],
@@ -1625,8 +1618,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    '${ruleSet.type} · ${ruleSet.count} 个来源变体 · '
-                    '被 ${ruleSet.refCount} 条分类引用',
+                    '${ruleSet.type} · ${ruleSet.count} 变体 · '
+                    '${ruleSet.refCount} 分类引用',
                     style: AppText.of(context).caption(),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -1651,7 +1644,8 @@ class _StrategyPageState extends State<StrategyPage> {
               icon: const Icon(Icons.refresh, size: 18),
               color: context.palette.textSecondary,
             ),
-            Switch(
+            skyIosSwitch(
+              context,
               value: ruleSet.enabled,
               onChanged: (bool v) => _engine.setRuleSetEnabled(ruleSet.id, v),
             ),
@@ -1704,9 +1698,9 @@ class _StrategyPageState extends State<StrategyPage> {
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
-                  '分类先把连接按域名、IP 段、应用或协议归成一类，'
-                  '再由流策略决定这一类怎么走。点任意一行可改它的匹配条件；'
-                  '没有条件的分类是兜底，会接住其余全部流量。',
+                  '先把连接按域名、IP 段、应用或协议归成一类，'
+                  '再由流策略决定去向。点一行可改匹配条件；'
+                  '无条件的分类是兜底，接住其余全部流量。',
                   style: AppText.of(context).bodySmall(
                     context.palette.textSecondary,
                   ),
@@ -1755,7 +1749,9 @@ class _StrategyPageState extends State<StrategyPage> {
                   Text(
                     entries == 0
                         ? '兜底 · 匹配全部流量'
-                        : '$entries 条条件 · ${_classDetail(c)}',
+                        : '$entries 条条件'
+                            '${c.ruleSetTags.isEmpty ? '' : ' · 规则集 ${c.ruleSetTags.length} 个'}'
+                            '${c.domainSuffixes.isEmpty ? '' : ' · 域名后缀 ${c.domainSuffixes.length} 条'}',
                     style: AppText.of(context).caption(),
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -1810,7 +1806,22 @@ class _StrategyPageState extends State<StrategyPage> {
                     ],
                   ),
                 ),
-                TagChip(label: '${_behaviourCount(def.$1)} 条策略'),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: context.palette.primarySolid.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                  child: Text(
+                    '${_behaviourCount(def.$1)} 条策略',
+                    style: TextStyle(
+                      color: context.palette.primarySolid,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
                 const SizedBox(width: 6),
                 Icon(
                   Icons.chevron_right,
@@ -1871,8 +1882,8 @@ class _StrategyPageState extends State<StrategyPage> {
               Expanded(
                 child: Text(
                   '从上往下依次匹配，首个命中的策略决定去向。'
-                  '按住行尾拖拽柄调整顺序，顺序会同步写成优先级并立即生效；'
-                  '兜底策略固定在最后。点一行查看并编辑详情。',
+                  '按住行尾拖拽柄调序并立即生效；兜底固定在最后。'
+                  '点一行编辑详情。',
                   style: AppText.of(context).bodySmall(
                     context.palette.textSecondary,
                   ),
@@ -2054,7 +2065,7 @@ class _StrategyPageState extends State<StrategyPage> {
                     padding:
                         const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     child: Icon(
-                      Icons.drag_handle,
+                      Icons.drag_indicator,
                       size: 22,
                       color: context.palette.textMuted,
                     ),
@@ -2264,9 +2275,11 @@ class _StrategyPageState extends State<StrategyPage> {
                   keyboardType: TextInputType.url,
                   autocorrect: false,
                   onSubmitted: (_) => _runSimulation(),
-                  decoration: skyInputDecoration(
+                  style: AppText.of(context).body(),
+                  decoration: skyOutlineInputDecoration(
                     context,
-                    hint: '例如 chat.openai.com',
+                    hint: '输入域名，如 chat.openai.com',
+                    fill: context.palette.background,
                   ),
                 ),
               ),
@@ -2287,6 +2300,15 @@ class _StrategyPageState extends State<StrategyPage> {
                 .map(
                   (String example) => ActionChip(
                     label: Text(example),
+                    labelStyle: AppText.of(context)
+                        .bodySmall(context.palette.textPrimary)
+                        .copyWith(fontSize: 13),
+                    backgroundColor:
+                        context.palette.surfaceMuted.withValues(alpha: 0.6),
+                    side: BorderSide(color: context.palette.border),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
                     onPressed: () {
                       _simController.text = example;
                       _runSimulation();
@@ -2319,7 +2341,7 @@ class _StrategyPageState extends State<StrategyPage> {
         onTap: onPressed,
         borderRadius: BorderRadius.circular(16),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 14),
           child: Text(
             label,
             style: TextStyle(
@@ -2980,7 +3002,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                   ],
                                 ),
                               ),
-                              Switch(
+                              skyIosSwitch(
+                                context,
                                 value: _policyHasBehaviour(policy, key),
                                 onChanged: (bool on) => setSheetState(
                                   () => apply(policy, on),
@@ -3060,7 +3083,7 @@ class _StrategyPageState extends State<StrategyPage> {
               ],
             ),
           ),
-          Switch(value: value, onChanged: onChanged),
+          skyIosSwitch(context, value: value, onChanged: onChanged),
         ],
       ),
     );
@@ -3831,7 +3854,7 @@ class _StrategyPageState extends State<StrategyPage> {
     final bool enabled = _profile.enabledRulesetSources.contains(source);
     final DateTime? updated = _engine.sourceUpdatedAt(source);
     return Material(
-      color: context.palette.surfaceMuted,
+      color: context.palette.surfaceMuted.withValues(alpha: 0.55),
       borderRadius: BorderRadius.circular(AppRadius.innerCard),
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
@@ -3871,7 +3894,8 @@ class _StrategyPageState extends State<StrategyPage> {
               icon: const Icon(Icons.refresh, size: 18),
               color: context.palette.textSecondary,
             ),
-            Switch(
+            skyIosSwitch(
+              context,
               value: enabled,
               onChanged: _engine.rulesetUpdating
                   ? null
@@ -3966,7 +3990,8 @@ class _StrategyPageState extends State<StrategyPage> {
                       icon: const Icon(Icons.delete_outline, size: 18),
                       color: context.palette.textSecondary,
                     ),
-                    Switch(
+                    skyIosSwitch(
+                      context,
                       value: rules[i].enabled,
                       onChanged: (bool v) =>
                           _engine.setCustomRuleEnabled(rules[i].id, v),

@@ -181,8 +181,8 @@ class SkyRow extends StatelessWidget {
                     subtitle!,
                     style: AppText.of(context)
                         .bodySmall()
-                        .copyWith(fontSize: 13),
-                    maxLines: 1,
+                        .copyWith(fontSize: 13, height: 1.35),
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
@@ -215,6 +215,64 @@ class SkyRow extends StatelessWidget {
   }
 }
 
+/// iOS-style switch: white thumb on both states, indigo track when
+/// on, muted track with a hairline outline when off. (The theme's
+/// default off-thumb is brown-grey, which reads as a dirty knob.)
+Widget skyIosSwitch(
+  BuildContext context, {
+  required bool value,
+  required ValueChanged<bool>? onChanged,
+}) {
+  return Switch(
+    value: value,
+    onChanged: onChanged,
+    activeThumbColor: Colors.white,
+    activeTrackColor: context.palette.primarySolid,
+    inactiveThumbColor: Colors.white,
+    inactiveTrackColor: context.palette.surfaceMuted,
+    trackOutlineColor: WidgetStateProperty.resolveWith<Color>(
+      (Set<WidgetState> states) => states.contains(WidgetState.selected)
+          ? Colors.transparent
+          : context.palette.borderStrong,
+    ),
+  );
+}
+
+/// White/cream outlined input (reference simulator + search fields),
+/// instead of the beige filled default. [fill] defaults to the card
+/// surface; pass the page background tint for fields sitting on a
+/// white card so they stay visible.
+InputDecoration skyOutlineInputDecoration(
+  BuildContext context, {
+  String? hint,
+  IconData? icon,
+  Color? fill,
+  double radius = 16,
+  bool dense = false,
+}) {
+  OutlineInputBorder border(Color color) => OutlineInputBorder(
+        borderRadius: BorderRadius.circular(radius),
+        borderSide: BorderSide(color: color),
+      );
+  return InputDecoration(
+    hintText: hint,
+    prefixIcon: icon == null
+        ? null
+        : Icon(icon, size: 19, color: context.palette.textMuted),
+    filled: true,
+    fillColor: fill ?? context.palette.surface,
+    hintStyle: AppText.of(context).bodySmall(context.palette.textMuted),
+    border: border(context.palette.borderStrong),
+    enabledBorder: border(context.palette.borderStrong),
+    focusedBorder: border(context.palette.primarySolid),
+    isDense: dense,
+    contentPadding: EdgeInsets.symmetric(
+      horizontal: AppSpacing.md,
+      vertical: dense ? 10 : 14,
+    ),
+  );
+}
+
 /// Row with a trailing switch.
 class SkySwitchRow extends StatelessWidget {
   const SkySwitchRow({
@@ -241,7 +299,7 @@ class SkySwitchRow extends StatelessWidget {
       color: color,
       title: title,
       subtitle: subtitle,
-      trailing: Switch(value: value, onChanged: onChanged),
+      trailing: skyIosSwitch(context, value: value, onChanged: onChanged),
     );
   }
 }
@@ -280,10 +338,11 @@ class SkyDropdownRow extends StatelessWidget {
       title: title,
       subtitle: subtitle,
       trailing: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 140),
+        constraints: const BoxConstraints(maxWidth: 118),
         child: DropdownButtonHideUnderline(
           child: DropdownButton<String>(
             value: effective,
+            alignment: Alignment.centerRight,
             isDense: true,
             isExpanded: true,
             borderRadius: BorderRadius.circular(AppRadius.md),
@@ -300,6 +359,7 @@ class SkyDropdownRow extends StatelessWidget {
                 .map(
                   ((String, String) o) => DropdownMenuItem<String>(
                     value: o.$1,
+                    alignment: Alignment.centerRight,
                     child: Text(o.$2, overflow: TextOverflow.ellipsis),
                   ),
                 )
@@ -707,7 +767,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.power_settings_new,
               color: SkyTileColors.green,
               title: '开机自连',
-              subtitle: '设备重启后自动恢复连接 · 待平台支持（尚无开机接收器）',
+              subtitle: '重启后自动恢复连接 · 待支持',
               value: _settings.autoConnectOnBoot,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.autoConnectOnBoot = v),
@@ -716,8 +776,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.shield_outlined,
               color: SkyTileColors.orange,
               title: 'Kill switch',
-              subtitle: '隧道中断时阻断流量防直连泄漏 · TUN 当前固定开启'
-                  '严格路由，关闭待内核支持',
+              subtitle: '隧道中断时阻断流量防泄漏',
               value: _settings.killSwitchEnabled,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.killSwitchEnabled = v),
@@ -726,8 +785,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.lan_outlined,
               color: SkyTileColors.blue,
               title: '允许局域网连接',
-              subtitle: '同网设备经本机端口上网 · 混合入站当前固定监听'
-                  ' 127.0.0.1，局域网监听待内核支持',
+              subtitle: '同网设备经本机端口上网 · 待支持',
               value: lan,
               onChanged: (bool v) => _saveLan(enabled: v),
             ),
@@ -736,7 +794,7 @@ class _SettingsContentState extends State<_SettingsContent> {
                 icon: Icons.settings_ethernet,
                 color: SkyTileColors.blue,
                 title: '局域网端口',
-                subtitle: '保存到本地设置，待内核支持后生效',
+                subtitle: '待内核支持后生效',
                 controller: _lanPortController,
                 onApply: () {
                   _saveLan();
@@ -794,7 +852,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.vpn_lock_outlined,
               color: SkyTileColors.teal,
               title: 'TUN 模式',
-              subtitle: '虚拟网卡接管全部流量 · 写入当前方案，运行中自动热重载',
+              subtitle: '虚拟网卡接管全部流量 · 热重载',
               value: _profile.tunEnabled,
               onChanged: (bool v) =>
                   _applyProfile(_profile.copyWith(tunEnabled: v)),
@@ -803,7 +861,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.layers_outlined,
               color: SkyTileColors.purple,
               title: 'Stack',
-              subtitle: 'TUN 网络栈 · 当前固定 gVisor，待内核支持',
+              subtitle: 'TUN 网络栈',
               options: const <(String, String)>[
                 ('gvisor', 'gVisor'),
                 ('system', 'System'),
@@ -816,7 +874,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.straighten_outlined,
               color: SkyTileColors.slate,
               title: 'MTU',
-              subtitle: '当前内核配置固定 9000 · 待内核支持',
+              subtitle: '固定 9000',
               controller: _mtuController,
               onApply: () {
                 final int? mtu = int.tryParse(_mtuController.text.trim());
@@ -832,7 +890,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.settings_input_component_outlined,
               color: SkyTileColors.blue,
               title: '混合入站端口',
-              subtitle: '本机 HTTP / SOCKS5 端口，0 为关闭 · 写入当前方案',
+              subtitle: 'HTTP/SOCKS5 端口',
               controller: _mixedPortController,
               onApply: () {
                 final int? port =
@@ -865,7 +923,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.dns_outlined,
               color: SkyTileColors.teal,
               title: 'DNS 泄漏防护',
-              subtitle: 'DNS 请求经隧道解析 · 当前固定劫持 DNS，关闭待内核支持',
+              subtitle: 'DNS 经隧道解析 · 关闭待支持',
               value: _settings.dnsLeakProtection,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.dnsLeakProtection = v),
@@ -874,8 +932,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.language_outlined,
               color: SkyTileColors.blue,
               title: 'IPv6 泄漏防护',
-              subtitle: '避免 IPv6 绕过隧道直连 · TUN 已含 IPv6 地址，'
-                  '独立开关待内核支持',
+              subtitle: '避免 IPv6 绕过隧道 · 待支持',
               value: _settings.ipv6LeakProtection,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.ipv6LeakProtection = v),
@@ -884,8 +941,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.videocam_outlined,
               color: SkyTileColors.pink,
               title: 'WebRTC 泄漏防护',
-              subtitle: '减少浏览器暴露本地地址 · 待内核支持'
-                  '（还取决于浏览器自身设置）',
+              subtitle: '减少本地地址暴露 · 待支持',
               value: _settings.webrtcLeakProtection,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.webrtcLeakProtection = v),
@@ -932,7 +988,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.terminal_outlined,
               color: SkyTileColors.slate,
               title: '日志级别',
-              subtitle: '写入当前方案，运行中自动热重载',
+              subtitle: '写入方案 · 热重载',
               options: const <(String, String)>[
                 ('trace', 'Trace'),
                 ('debug', 'Debug'),
@@ -950,7 +1006,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.travel_explore_outlined,
               color: SkyTileColors.orange,
               title: '协议嗅探',
-              subtitle: '识别域名以便规则匹配 · 当前固定开启，关闭待内核支持',
+              subtitle: '识别域名以便匹配 · 关闭待支持',
               value: _settings.sniffEnabled,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.sniffEnabled = v),
@@ -959,7 +1015,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.timer_outlined,
               color: SkyTileColors.teal,
               title: 'Unified delay',
-              subtitle: '统一延迟测量口径再选最优节点 · 待内核支持',
+              subtitle: '统一延迟口径选节点 · 待支持',
               value: _settings.unifiedDelayEnabled,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.unifiedDelayEnabled = v),
@@ -983,7 +1039,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.verified_user_outlined,
               color: SkyTileColors.orange,
               title: '跳过证书验证',
-              subtitle: '全局默认值 · 节点自身的设置优先，全局项待内核支持',
+              subtitle: '全局默认 · 节点设置优先',
               value: _settings.tlsSkipVerify,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.tlsSkipVerify = v),
@@ -992,7 +1048,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.fingerprint,
               color: SkyTileColors.purple,
               title: 'uTLS 指纹',
-              subtitle: '全局默认值 · 待内核支持（节点指纹优先）',
+              subtitle: '全局默认 · 节点指纹优先',
               options: const <(String, String)>[
                 ('', '跟随节点'),
                 ('chrome', 'Chrome'),
@@ -1072,7 +1128,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.autorenew_outlined,
               color: SkyTileColors.slate,
               title: '自动检查更新',
-              subtitle: '手动检查已可用 · 自动调度待平台支持',
+              subtitle: '自动调度待平台支持',
               value: _settings.autoCheckUpdate,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.autoCheckUpdate = v),
@@ -1081,7 +1137,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.update_outlined,
               color: SkyTileColors.teal,
               title: '规则集自动更新',
-              subtitle: '连接时会自动补齐本地缓存 · 定期调度待平台支持',
+              subtitle: '连接时补齐缓存 · 定期待支持',
               value: _settings.rulesetAutoUpdate,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.rulesetAutoUpdate = v),
@@ -1105,7 +1161,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.rss_feed_outlined,
               color: SkyTileColors.purple,
               title: '导入时询问范围',
-              subtitle: '订阅带策略时询问只导入节点还是连同策略一起导入',
+              subtitle: '订阅带策略时询问导入范围',
               value: _settings.askImportScope,
               onChanged: (bool v) => _controller.setAskImportScope(v),
             ),
@@ -1148,20 +1204,26 @@ class _SettingsContentState extends State<_SettingsContent> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           SizedBox(
-            width: 92,
+            width: 84,
             child: TextField(
               controller: controller,
               keyboardType: TextInputType.number,
               textAlign: TextAlign.right,
               style: AppText.of(context).mono(size: 14),
-              decoration: skyInputDecoration(context),
+              decoration: skyOutlineInputDecoration(
+                context,
+                fill: context.palette.background,
+                radius: 12,
+                dense: true,
+              ),
               onSubmitted: (_) => onApply(),
             ),
           ),
           IconButton(
             tooltip: '保存',
             onPressed: onApply,
-            icon: const Icon(Icons.check_circle_outline, size: 20),
+            icon: Icon(Icons.check_circle_outline,
+                size: 20, color: context.palette.primarySolid),
           ),
         ],
       ),
@@ -1184,20 +1246,26 @@ class _SettingsContentState extends State<_SettingsContent> {
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           SizedBox(
-            width: 140,
+            width: 128,
             child: TextField(
               controller: controller,
               obscureText: obscure,
               textAlign: TextAlign.right,
               style: AppText.of(context).body(),
-              decoration: skyInputDecoration(context),
+              decoration: skyOutlineInputDecoration(
+                context,
+                fill: context.palette.background,
+                radius: 12,
+                dense: true,
+              ),
               onSubmitted: (_) => onApply(),
             ),
           ),
           IconButton(
             tooltip: '保存',
             onPressed: onApply,
-            icon: const Icon(Icons.check_circle_outline, size: 20),
+            icon: Icon(Icons.check_circle_outline,
+                size: 20, color: context.palette.primarySolid),
           ),
         ],
       ),

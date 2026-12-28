@@ -87,7 +87,11 @@ class _Compiler {
 
     return <String, dynamic>{
       'log': <String, dynamic>{
-        'level': profile.logLevel,
+        // TEMPORARY diagnostic: force debug until kernel startup is
+        // verified on device (hang after getInterfaces, core logs
+        // now subscribed via CommandClient). Restore profile.logLevel
+        // once startup is confirmed.
+        'level': 'debug',
         'timestamp': true,
       },
       'dns': _dns(),
@@ -923,11 +927,11 @@ class _Compiler {
         // Persist fake-IP mappings and downloaded rule-sets across runs.
         'store_fakeip': profile.dns.fakeIpEnabled,
       },
-      if (profile.clashApiEnabled)
-        'clash_api': <String, dynamic>{
-          'external_controller': '127.0.0.1:${profile.clashApiPort}',
-          'default_mode': 'rule',
-        },
+      // No clash_api: nothing in the app talks to it (control plane
+      // is the libbox CommandClient, like the official client), and
+      // its fixed listen port is one more startup variable / port
+      // conflict surface while kernel startup is being debugged.
+      // profile.clashApiEnabled/Port stay on the model for later.
     };
   }
 }

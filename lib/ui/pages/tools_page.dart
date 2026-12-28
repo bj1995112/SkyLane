@@ -109,7 +109,7 @@ class _ToolsPageState extends State<ToolsPage> {
               icon: Icons.monitor_heart_outlined,
               color: SkyTileColors.teal,
               title: '网络检测',
-              subtitle: '网卡、DNS 解析与连通性 · $_kernelLabel',
+              subtitle: '网卡、DNS 解析与连通性',
               onTap: () => _pushPage(
                 NetworkPage(engine: _engine),
               ),
@@ -154,8 +154,8 @@ class _ToolsPageState extends State<ToolsPage> {
               color: SkyTileColors.blue,
               title: '账号与云备份',
               subtitle: _settings.webdavUrl.isEmpty
-                  ? '本地优先，无需账号 · WebDAV 同步未实现'
-                  : '已填写 WebDAV 地址 · 同步引擎未实现',
+                  ? '本地优先，无需账号 · WebDAV 未实现'
+                  : '已填 WebDAV 地址 · 同步未实现',
               onTap: () => showSkyDrawer(
                 context,
                 title: '账号与云备份',
@@ -168,9 +168,9 @@ class _ToolsPageState extends State<ToolsPage> {
               color: SkyTileColors.purple,
               title: '自动化',
               subtitle: _settings.automationRules.isEmpty
-                  ? '按 Wi-Fi 或时间自动连接 / 断开 · 执行引擎未接'
+                  ? '按 Wi-Fi 或时间自动连接/断开'
                   : '${_settings.automationRules.length} 条规则'
-                      '（启用 $enabledRules）· 执行引擎未接',
+                      '（启用 $enabledRules）',
               onTap: () => _pushPage(
                 _AutomationPage(controller: _controller),
               ),
@@ -198,7 +198,7 @@ class _ToolsPageState extends State<ToolsPage> {
               icon: Icons.memory_outlined,
               color: SkyTileColors.pink,
               title: '系统状态',
-              subtitle: '$_kernelLabel · 进程内存与诊断导出',
+              subtitle: '$_kernelLabel · 内存与诊断导出',
               onTap: () => showSkyDrawer(
                 context,
                 title: '系统状态',
@@ -464,7 +464,8 @@ class _AutomationPageState extends State<_AutomationPage> {
                       },
                       icon: const Icon(Icons.delete_outline, size: 19),
                     ),
-                    Switch(
+                    skyIosSwitch(
+                      context,
                       value: rule.enabled,
                       onChanged: (bool v) {
                         rule.enabled = v;

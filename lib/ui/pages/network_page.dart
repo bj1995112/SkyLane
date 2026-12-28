@@ -230,10 +230,17 @@ class _NetworkPageState extends State<NetworkPage> {
           child: TextButton.icon(
             onPressed: () => Navigator.of(context).maybePop(),
             icon: const Icon(Icons.chevron_left, size: 20),
-            label: const Text('返回'),
+            label: const Text(
+              '返回',
+              style: TextStyle(
+                fontFamily: AppFonts.ui,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
             style: TextButton.styleFrom(
               foregroundColor: AppColors.accentBlue,
-              padding: EdgeInsets.zero,
+              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
             ),
           ),
         ),
@@ -268,8 +275,8 @@ class _NetworkPageState extends State<NetworkPage> {
               title: '当前方案',
               subtitle:
                   '${profile.name} · TUN ${profile.tunEnabled ? '开' : '关'}'
-                  ' · 混合入站 ${profile.mixedPort > 0 ? profile.mixedPort : '关'}'
-                  ' · 节点 ${_engine.nodes.length} 个',
+                  ' · 端口 ${profile.mixedPort > 0 ? profile.mixedPort : '关'}'
+                  ' · ${_engine.nodes.length} 节点',
             ),
             SkyRow(
               icon: Icons.dns_outlined,
@@ -311,11 +318,11 @@ class _NetworkPageState extends State<NetworkPage> {
                 keyboardType: TextInputType.url,
                 autocorrect: false,
                 style: AppText.of(context).mono(size: 14),
-                decoration: skyInputDecoration(
+                decoration: skyOutlineInputDecoration(
                   context,
-                  label: '域名',
-                  hint: 'www.example.com',
+                  hint: '域名，如 www.example.com',
                   icon: Icons.public_outlined,
+                  fill: context.palette.background,
                 ),
               ),
             ),
@@ -323,7 +330,7 @@ class _NetworkPageState extends State<NetworkPage> {
               icon: Icons.travel_explore_outlined,
               color: SkyTileColors.teal,
               title: 'DNS 解析',
-              subtitle: _lookupResult ?? '经系统解析器查询（连接 TUN 时走隧道路径）',
+              subtitle: _lookupResult ?? '经系统解析器查询 · TUN 时走隧道',
               onTap: _probing ? null : _runLookup,
             ),
             SkyRow(
@@ -398,7 +405,7 @@ class _NetworkPageState extends State<NetworkPage> {
                 (InternetAddress a) =>
                     '${a.address}${a.isLoopback ? '（回环）' : ''}',
               )
-              .join('\n');
+              .join('、');
       return SkyRow(
         icon: Icons.lan_outlined,
         color: SkyTileColors.teal,

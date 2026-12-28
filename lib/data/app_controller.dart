@@ -168,8 +168,11 @@ class AppController extends ChangeNotifier {
   }
 
   /// Public wrapper so UI menus can change the remembered scope.
+  /// A per-subscription change (the card menu's 更新方式） must not
+  /// overwrite the global last choice used for future imports.
   void rememberScope(String scope, [String? subscriptionId]) {
-    _rememberScope(scope, subscriptionId);
+    _rememberScope(scope,
+        subscriptionId: subscriptionId, global: subscriptionId == null);
     _persist();
   }
 
@@ -209,10 +212,22 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
-  void _rememberScope(String scope, [String? subscriptionId]) {
-    settings
-      ..lastImportScope = scope
-      ..scopeChosenOnce = true;
+  /// Records a scope choice. [global] also updates the last-choice
+  /// default for future imports; only a real import-time choice
+  /// (strategy actually present, user actually asked / ask-off
+  /// default applied) may do that — updates, menu changes, plain
+  /// node-only payloads and forced nodes-only entries must not
+  /// clobber it.
+  void _rememberScope(
+    String scope, {
+    String? subscriptionId,
+    bool global = true,
+  }) {
+    if (global) {
+      settings
+        ..lastImportScope = scope
+        ..scopeChosenOnce = true;
+    }
     if (subscriptionId != null) {
       _state.scopeBySubscriptionId[subscriptionId] = scope;
     }
@@ -282,7 +297,10 @@ class AppController extends ChangeNotifier {
     return (fetched, parseSubscription(fetched.body));
   }
 
-  /// Commits a previewed URL import.
+  /// Commits a previewed URL import. [rememberChoice] is false for
+  /// forced nodes-only entries （协议地址）: their scope is recorded
+  /// for this subscription's updates but never becomes the global
+  /// last choice.
   ImportReport commitUrlImport({
     required String url,
     required String name,
@@ -291,6 +309,7 @@ class AppController extends ChangeNotifier {
     required ParseResult parsed,
     int updateIntervalHours = 24,
     bool fetchViaProxy = false,
+    bool rememberChoice = true,
   }) {
     final String id =
         'sub-${DateTime.now().millisecondsSinceEpoch}-${stableNodeId(url)}';
@@ -317,7 +336,11 @@ class AppController extends ChangeNotifier {
       containsStrategy: parsed.hasRoutingInfo,
       fetchViaProxy: fetchViaProxy,
     );
-    _rememberScope(scope, id);
+    _rememberScope(
+      scope,
+      subscriptionId: id,
+      global: rememberChoice && parsed.hasRoutingInfo,
+    );
     _persist();
     return ImportReport(
       nodeCount: nodes.length,
@@ -331,7 +354,13 @@ class AppController extends ChangeNotifier {
 
   /// Imports pasted protocol addresses / share links / raw payload.
   /// Returns null when nothing parseable was found (warnings explain).
-  ImportReport? importFromText(String raw, {required String scope}) {
+  /// [rememberChoice] is false for forced nodes-only entries
+  /// （协议地址） so they never overwrite the global last choice.
+  ImportReport? importFromText(
+    String raw, {
+    required String scope,
+    bool rememberChoice = true,
+  }) {
     final ParseResult parsed = parseSubscription(raw);
     if (parsed.nodes.isEmpty) return null;
     final (List<ProxyNode> nodes, List<String> warnings, int dropped) =
@@ -346,7 +375,9 @@ class AppController extends ChangeNotifier {
     _state.manualNodes
       ..clear()
       ..addAll(byId.values);
-    _rememberScope(scope);
+    if (rememberChoice && parsed.hasRoutingInfo) {
+      _rememberScope(scope);
+    }
     _persist();
     return ImportReport(
       nodeCount: nodes.length,
@@ -417,7 +448,9 @@ class AppController extends ChangeNotifier {
         ..formatLabel = formatLabelOf(parsed.format)
         ..containsStrategy = parsed.hasRoutingInfo
         ..lastError = null;
-      _rememberScope(scope, subscription.id);
+      // An update re-applies the remembered choice; it is not a new
+      // choice and must not move the global last-choice default.
+      _rememberScope(scope, subscriptionId: subscription.id, global: false);
       _persist();
       return ImportReport(
         nodeCount: nodes.length,

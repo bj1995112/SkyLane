@@ -343,29 +343,41 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   // Import / update flows
   // ------------------------------------------------------------------
 
-  bool _isTemplate(String raw) =>
-      raw.toLowerCase().contains('template') || raw.contains('模板');
+  /// Template-style subscription hint. Deliberately narrow: a bare
+  /// substring match would flip the sheet's second option to
+  /// 路由模板 for any payload merely mentioning 模板 (e.g. a node
+  /// name) or a URL whose token contains "template".
+  bool _isTemplate(String raw, {required bool isUrl}) {
+    if (isUrl) {
+      return RegExp(r'(^|[^a-z])template([^a-z]|$)', caseSensitive: false)
+          .hasMatch(raw);
+    }
+    return RegExp(
+      r'^\s*(routing[-_ ]?template|route[-_ ]?template|template|路由模板)\s*[:：]',
+      multiLine: true,
+      caseSensitive: false,
+    ).hasMatch(raw);
+  }
 
   /// Asks the import-scope question when [parsed] really carries
-  /// strategy data; otherwise nodes-only without prompting. Honours
-  /// the settings switch and remembered choices.
+  /// strategy data; otherwise nodes-only without prompting. With
+  /// the settings switch off, the remembered last choice (or the
+  /// recommended nodes-only) applies silently. Updates never come
+  /// through here — they reuse the remembered choice.
   Future<ImportScope?> _resolveScopeFor(
     ParseResult parsed, {
-    String? sourceId,
     BuildContext? sheetContext,
-    bool isUpdate = false,
     bool templateHint = false,
   }) async {
     if (!parsed.hasRoutingInfo) return ImportScope.nodesOnly;
-    final String? remembered = widget.controller.rememberedScope(sourceId);
-    if (!widget.askImportScope && remembered != null) {
-      return _scopeFromName(remembered);
+    if (!widget.askImportScope) {
+      final String? remembered = widget.controller.rememberedScope();
+      return remembered == null
+          ? ImportScope.nodesOnly
+          : _scopeFromName(remembered);
     }
-    if (!widget.askImportScope) return ImportScope.nodesOnly;
     return _showScopeSheet(
       sheetContext ?? context,
-      defaultScope: remembered == null ? null : _scopeFromName(remembered),
-      isUpdate: isUpdate,
       isTemplate: templateHint,
     );
   }
@@ -378,40 +390,68 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     };
   }
 
+  /// Toast suffix describing what happened to bundled strategy.
+  /// Empty when the payload carried none (nothing to explain);
+  /// forced nodes-only entries （协议地址） say the groups/rules
+  /// were dropped, since no choice sheet was shown.
+  String _scopeToastSuffix(
+    ImportScope scope, {
+    required bool containsStrategy,
+    bool forcedNodesOnly = false,
+  }) {
+    if (!containsStrategy) return '';
+    if (forcedNodesOnly) return '，已忽略其中的策略组与规则';
+    return '，${_scopeSuffix(scope)}';
+  }
+
+  /// Mapping warnings sheet. Deferred a frame: import sheets pop
+  /// themselves as soon as the import future completes, and a
+  /// warnings sheet pushed synchronously would be the route that
+  /// pop removes instead.
   void _showWarnings(List<String> warnings) {
     if (warnings.isEmpty || !mounted) return;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (BuildContext sheetContext) {
-        return _SheetScaffold(
-          title: '导入提示',
-          subtitle: '以下内容未能完整映射，已保留其余部分：',
-          cancelLabel: '知道了',
-          children: <Widget>[
-            for (final String w in warnings.take(30))
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: Text('· $w', style: AppText.of(context).bodySmall()),
-              ),
-            if (warnings.length > 30)
-              Text('…共 ${warnings.length} 条',
-                  style: AppText.of(context).caption()),
-          ],
-        );
-      },
-    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (BuildContext sheetContext) {
+          return _SheetScaffold(
+            title: '导入提示',
+            subtitle: '以下内容未能完整映射，已保留其余部分：',
+            cancelLabel: '知道了',
+            children: <Widget>[
+              for (final String w in warnings.take(30))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text('· $w', style: AppText.of(context).bodySmall()),
+                ),
+              if (warnings.length > 30)
+                Text('…共 ${warnings.length} 条',
+                    style: AppText.of(context).caption()),
+            ],
+          );
+        },
+      );
+    });
   }
 
   /// Real import: http(s) URL -> fetch + parse + scope prompt +
   /// commit; anything else -> parse as protocol addresses / payload.
-  /// Returns false when cancelled/failed so the sheet stays open.
+  /// Returns false when cancelled/failed so the sheet stays open
+  /// with the input intact and nothing committed.
+  ///
+  /// [forceNodesOnly] is the 协议地址 entry: bundled strategy
+  /// groups/rules are dropped without the choice sheet (toast
+  /// only), and the forced scope never becomes the remembered
+  /// last choice.
   Future<bool> _importFromRaw(
     String raw, {
     String? name,
     BuildContext? sheetContext,
     int updateIntervalHours = 24,
     bool fetchViaProxy = false,
+    bool forceNodesOnly = false,
   }) async {
     final String trimmed = raw.trim();
     try {
@@ -427,11 +467,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           );
           return false;
         }
-        final ImportScope? scope = await _resolveScopeFor(
-          parsed,
-          sheetContext: sheetContext,
-          templateHint: _isTemplate(trimmed),
-        );
+        final ImportScope? scope = forceNodesOnly
+            ? ImportScope.nodesOnly
+            : await _resolveScopeFor(
+                parsed,
+                sheetContext: sheetContext,
+                templateHint: _isTemplate(trimmed, isUrl: true) ||
+                    _isTemplate(fetched.body, isUrl: false),
+              );
         if (scope == null) {
           if (mounted) showSkySnackBar(context, '已取消导入，可修改后重试');
           return false;
@@ -444,13 +487,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           parsed: parsed,
           updateIntervalHours: updateIntervalHours,
           fetchViaProxy: fetchViaProxy,
+          rememberChoice: !forceNodesOnly,
         );
         if (!mounted) return true;
         showSkySnackBar(
           context,
           '导入完成：${report.nodeCount} 个节点 · ${report.regionCount} 个地区'
-          '${report.duplicatesDropped > 0 ? ' · 去重 ${report.duplicatesDropped}' : ''}，'
-          '${_scopeSuffix(scope)}',
+          '${report.duplicatesDropped > 0 ? ' · 去重 ${report.duplicatesDropped}' : ''}'
+          '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy, forcedNodesOnly: forceNodesOnly)}',
         );
         _showWarnings(report.warnings);
         return true;
@@ -465,17 +509,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         }
         return false;
       }
-      final ImportScope? scope = await _resolveScopeFor(
-        parsed,
-        sheetContext: sheetContext,
-        templateHint: _isTemplate(trimmed),
-      );
+      final ImportScope? scope = forceNodesOnly
+          ? ImportScope.nodesOnly
+          : await _resolveScopeFor(
+              parsed,
+              sheetContext: sheetContext,
+              templateHint: _isTemplate(trimmed, isUrl: false),
+            );
       if (scope == null) {
         if (mounted) showSkySnackBar(context, '已取消导入，可修改后重试');
         return false;
       }
-      final ImportReport? report =
-          widget.controller.importFromText(trimmed, scope: scope.name);
+      final ImportReport? report = widget.controller.importFromText(
+        trimmed,
+        scope: scope.name,
+        rememberChoice: !forceNodesOnly,
+      );
       if (!mounted) return true;
       if (report == null) {
         showSkySnackBar(context, '导入失败：未解析到节点');
@@ -483,8 +532,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       }
       showSkySnackBar(
         context,
-        '导入完成：${report.nodeCount} 个节点 · ${report.regionCount} 个地区，'
-        '${_scopeSuffix(scope)}',
+        '导入完成：${report.nodeCount} 个节点 · ${report.regionCount} 个地区'
+        '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy, forcedNodesOnly: forceNodesOnly)}',
       );
       _showWarnings(report.warnings);
       return true;
@@ -506,31 +555,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     }
     setState(() => _updatingIds.add(source.id));
     try {
-      // Scope: remembered choice wins silently on update unless the
-      // settings switch asks every time and strategy is present.
-      ImportScope scope = _scopeFromName(
+      // Updates never re-ask: the choice remembered at import time
+      // (or changed later via the card menu's 更新方式） applies
+      // silently, whatever the ask-on-import switch says.
+      final ImportScope scope = _scopeFromName(
         widget.controller.rememberedScope(source.id) ?? 'nodesOnly',
       );
-      if (widget.askImportScope && source.containsStrategy) {
-        final ImportScope? picked = await _showScopeSheet(
-          context,
-          defaultScope: scope,
-          isUpdate: true,
-          isTemplate: false,
-        );
-        if (picked == null) {
-          if (mounted) showSkySnackBar(context, '已取消更新');
-          return;
-        }
-        scope = picked;
-      }
       final ImportReport report = await widget.controller
           .updateSubscription(subscription, scope: scope.name);
       if (!mounted) return;
       showSkySnackBar(
         context,
-        '「${source.name}」已更新：${report.nodeCount} 个节点，'
-        '${_scopeSuffix(scope)}',
+        '「${source.name}」已更新：${report.nodeCount} 个节点'
+        '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy)}',
       );
       _showWarnings(report.warnings);
     } catch (e) {
@@ -761,6 +798,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   /// 协议地址导入： prefill from the clipboard, then import.
+  /// Nodes only — pasted YAML's strategy groups/rules are dropped
+  /// with a toast, never the choice sheet.
   Future<void> _startProtocolImport() async {
     final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
@@ -770,8 +809,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       builder: (BuildContext sheetContext) {
         return _ProtocolImportSheet(
           initialText: data?.text ?? '',
-          onImport: (String raw) =>
-              _importFromRaw(raw, sheetContext: sheetContext),
+          onImport: (String raw) => _importFromRaw(
+            raw,
+            sheetContext: sheetContext,
+            forceNodesOnly: true,
+          ),
         );
       },
     );
@@ -872,7 +914,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   Future<ImportScope?> _showScopeSheet(
     BuildContext sheetContext, {
-    required ImportScope? defaultScope,
     bool isUpdate = false,
     bool isTemplate = false,
   }) {
@@ -881,7 +922,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       isScrollControlled: true,
       builder: (BuildContext context) {
         return _ImportScopeSheet(
-          defaultScope: defaultScope,
           isUpdate: isUpdate,
           isTemplate: isTemplate,
         );
@@ -969,17 +1009,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           picked == '关闭' ? '已关闭自动更新' : '自动更新：$picked',
         );
       case 'scope':
+        // Explicit choice sheet instead of a blind toggle: cancel
+        // leaves the remembered scope untouched, and a template
+        // subscription keeps its 路由模板 option.
         final ImportScope current =
             _scopeBySourceId[source.id] ?? ImportScope.nodesOnly;
-        final ImportScope next = current == ImportScope.nodesOnly
-            ? ImportScope.nodesAndStrategy
-            : ImportScope.nodesOnly;
-        widget.controller.rememberScope(next.name, source.id);
+        final ImportScope? picked = await _showScopeSheet(
+          context,
+          isUpdate: true,
+          isTemplate: current == ImportScope.nodesAndTemplate,
+        );
+        if (picked == null || !mounted) return;
+        widget.controller.rememberScope(picked.name, source.id);
         showSkySnackBar(
           context,
-          next == ImportScope.nodesOnly
-              ? '更新方式：只更新节点，保留本地策略'
-              : '更新方式：节点和策略一起更新',
+          switch (picked) {
+            ImportScope.nodesOnly => '更新方式：只更新节点，保留本地策略',
+            ImportScope.nodesAndStrategy => '更新方式：节点和策略一起更新',
+            ImportScope.nodesAndTemplate => '更新方式：节点和路由模板一起更新',
+          },
         );
       case 'export':
         core.Subscription? current;
@@ -1650,7 +1698,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : Icon(
-                  Icons.bolt_outlined,
+                  Icons.bolt,
                   size: 21,
                   color: context.palette.textPrimary,
                 ),
@@ -1757,8 +1805,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             width: 72,
             height: 72,
             decoration: BoxDecoration(
-              color: context.palette.surfaceMuted,
+              color: context.palette.surface,
               shape: BoxShape.circle,
+              border: Border.all(color: context.palette.border),
             ),
             child: Icon(
               icon,
@@ -1867,8 +1916,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   ),
                 ],
                 const Spacer(),
+                IconButton(
+                  tooltip: '删除订阅',
+                  visualDensity: VisualDensity.compact,
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
+                  padding: EdgeInsets.zero,
+                  icon: const Icon(Icons.delete_outline,
+                      size: 20, color: AppColors.danger),
+                  onPressed: () => _sourceMenuAction(source, 'delete'),
+                ),
                 PopupMenuButton<String>(
                   tooltip: '更多操作',
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints(minWidth: 36, minHeight: 36),
                   icon: Icon(
                     Icons.more_vert,
                     size: 20,
@@ -1894,9 +1956,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       PopupMenuItem<String>(
                         value: 'scope',
                         child: Text(
-                          scope == ImportScope.nodesOnly
-                              ? '更新方式：只导入节点'
-                              : '更新方式：节点和策略',
+                          switch (scope) {
+                            ImportScope.nodesOnly => '更新方式：只导入节点',
+                            ImportScope.nodesAndStrategy => '更新方式：节点和策略',
+                            ImportScope.nodesAndTemplate => '更新方式：节点和路由模板',
+                          },
                         ),
                       ),
                     const PopupMenuItem<String>(
@@ -2020,26 +2084,20 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     }
     final List<ExitNode> ungrouped = _ungroupedNodes;
     return <Widget>[
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: <Widget>[
-            _capsuleAction(
-                Icons.add_circle_outline, '新建出口池', () => _openPoolEditor()),
-            const SizedBox(width: AppSpacing.sm),
-            _capsuleAction(
-                Icons.alt_route_outlined, '新建代理链', () => _openChainEditor()),
-            const SizedBox(width: AppSpacing.sm),
-            _capsuleAction(
-                Icons.public_outlined, '按地区重新生成', _regenerateRegionPools),
-            const SizedBox(width: AppSpacing.sm),
-            _capsuleAction(
-              Icons.bolt_outlined,
-              _speedTesting ? '测速中 $_speedDone/$_speedTotal' : '全部测速',
-              _speedTesting ? null : _speedTestAll,
-            ),
-          ],
-        ),
+      Row(
+        children: <Widget>[
+          _capsuleAction(
+              Icons.add_circle_outline, '新建出口池', () => _openPoolEditor(),
+              expand: true),
+          const SizedBox(width: AppSpacing.sm),
+          _capsuleAction(
+              Icons.alt_route_outlined, '新建代理链', () => _openChainEditor(),
+              expand: true),
+          const SizedBox(width: AppSpacing.sm),
+          _capsuleAction(
+              Icons.public_outlined, '按地区重新生成', _regenerateRegionPools,
+              expand: true),
+        ],
       ),
       const SizedBox(height: AppSpacing.md),
       if (ungrouped.isNotEmpty) ...<Widget>[
@@ -2053,33 +2111,43 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     ];
   }
 
-  Widget _capsuleAction(IconData icon, String label, VoidCallback? onTap) {
-    return Material(
+  Widget _capsuleAction(IconData icon, String label, VoidCallback? onTap,
+      {bool expand = false}) {
+    final Widget capsule = Material(
       color: context.palette.surface,
       borderRadius: BorderRadius.circular(AppRadius.pill),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          padding:
+              EdgeInsets.symmetric(horizontal: expand ? 6 : 14, vertical: 9),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.pill),
             border: Border.all(color: context.palette.borderStrong),
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(icon, size: 16, color: context.palette.primarySolid),
-              const SizedBox(width: 6),
-              Text(label,
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.textPrimary)
-                      .copyWith(fontWeight: FontWeight.w600)),
-            ],
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Icon(icon, size: 16, color: context.palette.primarySolid),
+                const SizedBox(width: 5),
+                Text(label,
+                    maxLines: 1,
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textPrimary)
+                        .copyWith(
+                            fontSize: expand ? 12.5 : null,
+                            fontWeight: FontWeight.w600)),
+              ],
+            ),
           ),
         ),
       ),
     );
+    return expand ? Expanded(child: capsule) : capsule;
   }
 
   static String _modeBadgeOf(String mode) => switch (mode) {
@@ -2093,7 +2161,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         '手动选择' => AppColors.neutral,
         '故障转移' => AppColors.warning,
         '负载均衡' => AppColors.accentViolet,
-        _ => AppColors.accent,
+        _ => AppColors.accentBlue,
       };
 
   Widget _countCapsule(int count) {
@@ -2404,15 +2472,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
       child: Material(
         color: picked
-            ? AppColors.accent.withValues(alpha: 0.10)
-            : context.palette.surfaceMuted,
+            ? AppColors.accentViolet.withValues(alpha: 0.10)
+            : context.palette.surface,
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(AppRadius.innerCard),
           child: Padding(
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.md, vertical: AppSpacing.md),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             child: Row(
               children: <Widget>[
                 RegionBadge(code: node.regionCode, size: AppSpacing.iconTile),
@@ -2435,7 +2502,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
                 if (picked)
                   const Icon(Icons.check_circle,
-                      size: 20, color: AppColors.accent),
+                      size: 20, color: AppColors.accentBlue),
               ],
             ),
           ),
@@ -2660,37 +2727,53 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 onTap: () => setState(() => _nodeFilter = filter),
               ),
             ),
+          const Spacer(),
+          // Sort stays one compact capsule on the filter row
+          // (speed test lives on the header bolt button).
+          PopupMenuButton<String>(
+            tooltip: '排序方式',
+            initialValue: _sortMode,
+            onSelected: (String value) => setState(() => _sortMode = value),
+            itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+              for (final String mode in const <String>['评分', '延迟', '名称'])
+                PopupMenuItem<String>(
+                  value: mode,
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(child: Text(mode)),
+                      if (mode == _sortMode)
+                        Icon(Icons.check,
+                            size: 17, color: context.palette.primarySolid),
+                    ],
+                  ),
+                ),
+            ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: context.palette.surfaceMuted,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                border: Border.all(color: context.palette.border),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.swap_vert,
+                      size: 15, color: context.palette.textSecondary),
+                  const SizedBox(width: 4),
+                  Text(_sortMode,
+                      style: AppText.of(context)
+                          .bodySmall(context.palette.textSecondary)
+                          .copyWith(fontWeight: FontWeight.w600)),
+                  Icon(Icons.expand_more,
+                      size: 15, color: context.palette.textSecondary),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
       const SizedBox(height: AppSpacing.md),
-      Row(
-        children: <Widget>[
-          ChoiceChips(
-            options: const <String>['评分', '延迟', '名称'],
-            selected: _sortMode,
-            onSelected: (String value) => setState(() => _sortMode = value),
-          ),
-          const Spacer(),
-          TextButton.icon(
-            onPressed: _speedTesting ? null : _speedTestAll,
-            icon: _speedTesting
-                ? const SizedBox(
-                    width: 15,
-                    height: 15,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.bolt_outlined, size: 16),
-            label: Text(_speedTesting ? '测速中…' : '测速'),
-          ),
-        ],
-      ),
-      if (_visibleNodes.isNotEmpty) ...<Widget>[
-        Text(
-          '点按选中节点，星标收藏，长按可设置上游、测速、分享或删除。',
-          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
-        ),
-        const SizedBox(height: AppSpacing.md),
-      ],
       if (_visibleNodes.isEmpty)
         _emptyState(
           icon: Icons.travel_explore_outlined,
@@ -2714,7 +2797,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _emptyState(
           icon: Icons.star_border,
           title: '还没有收藏',
-          subtitle: '点节点右侧的星标即可收藏，方便在这里快速找到常用节点。',
+          subtitle: '长按节点选择「收藏节点」，方便在这里快速找到常用节点。',
           actionLabel: '查看全部节点',
           onAction: () => setState(() => _nodeFilter = '全部'),
         )
@@ -2759,8 +2842,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         child: Container(
           constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
           padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.cardPadding,
-            vertical: AppSpacing.md,
+            horizontal: 14,
+            vertical: 10,
           ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.innerCard),
@@ -2783,13 +2866,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       node.name,
                       overflow: TextOverflow.ellipsis,
                       style: AppText.of(context).body().copyWith(
+                            fontSize: 15,
                             fontWeight: FontWeight.w700,
                           ),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${node.protocol} · ${node.regionName}'
-                      '${node.sourceName.isEmpty ? '' : ' · ${node.sourceName}'}'
+                      '${node.protocol}'
                       '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
                       overflow: TextOverflow.ellipsis,
                       style: AppText.of(context)
@@ -2812,26 +2895,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     size: 11.5,
                     color: node.latencyMs <= 0
                         ? context.palette.textMuted
-                        : AppColors.latencyColor(node.latencyMs),
-                    weight: FontWeight.w700,
+                        : context.palette.textPrimary,
+                    weight: FontWeight.w600,
                   ),
                 ),
               ),
-              IconButton(
-                tooltip: _isFavorite(node.id) ? '取消收藏' : '收藏',
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  _isFavorite(node.id) ? Icons.star : Icons.star_border,
-                  size: 19,
-                  color: _isFavorite(node.id)
-                      ? AppColors.warning
-                      : context.palette.textMuted,
-                ),
-                onPressed: () => widget.controller.toggleFavoriteNode(node.id),
-              ),
-              if (selected)
-                const Icon(Icons.check_circle,
-                    size: 20, color: AppColors.accentViolet),
             ],
           ),
         ),
@@ -2952,7 +3020,7 @@ class _FilterCapsule extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.pill),
             border: Border.all(
@@ -3313,12 +3381,10 @@ class _GradientButton extends StatelessWidget {
   const _GradientButton({
     required this.label,
     required this.onTap,
-    this.isDefault = false,
   });
 
   final String label;
   final VoidCallback? onTap;
-  final bool isDefault;
 
   @override
   Widget build(BuildContext context) {
@@ -3337,7 +3403,7 @@ class _GradientButton extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             child: SizedBox(
               height: 54,
-              child: Center(child: _buttonLabel(label, isDefault)),
+              child: Center(child: _buttonLabel(label)),
             ),
           ),
         ),
@@ -3351,12 +3417,10 @@ class _SolidButton extends StatelessWidget {
   const _SolidButton({
     required this.label,
     required this.onTap,
-    this.isDefault = false,
   });
 
   final String label;
   final VoidCallback onTap;
-  final bool isDefault;
 
   @override
   Widget build(BuildContext context) {
@@ -3368,40 +3432,21 @@ class _SolidButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         child: SizedBox(
           height: 54,
-          child: Center(child: _buttonLabel(label, isDefault)),
+          child: Center(child: _buttonLabel(label)),
         ),
       ),
     );
   }
 }
 
-Widget _buttonLabel(String label, bool isDefault) {
-  return Row(
-    mainAxisSize: MainAxisSize.min,
-    children: <Widget>[
-      Text(
-        label,
-        style: const TextStyle(
-          color: Colors.white,
-          fontSize: 15,
-          fontWeight: FontWeight.w700,
-        ),
-      ),
-      if (isDefault) ...<Widget>[
-        const SizedBox(width: AppSpacing.sm),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.25),
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-          ),
-          child: const Text(
-            '上次选择',
-            style: TextStyle(color: Colors.white, fontSize: 10.5),
-          ),
-        ),
-      ],
-    ],
+Widget _buttonLabel(String label) {
+  return Text(
+    label,
+    style: const TextStyle(
+      color: Colors.white,
+      fontSize: 15,
+      fontWeight: FontWeight.w700,
+    ),
   );
 }
 
@@ -3517,8 +3562,8 @@ class _LinkImportSheetState extends State<_LinkImportSheet> {
   @override
   Widget build(BuildContext context) {
     return _SheetScaffold(
-      title: '链接订阅',
-      subtitle: '粘贴订阅 URL，格式会自动识别',
+      title: '订阅链接',
+      subtitle: '粘贴机场/节点订阅 URL',
       children: <Widget>[
         _sheetField(
           context,
@@ -3582,16 +3627,16 @@ class _LinkImportSheetState extends State<_LinkImportSheet> {
 }
 
 /// Sheet 2: the subscription also carries strategy data — import
-/// nodes only (recommended) or nodes plus strategy/template. The
-/// previously chosen scope is marked as the default.
+/// nodes only (recommended, gradient) or nodes plus
+/// strategy/template (solid), stacked over the import sheet.
+/// Also reused by the card menu to change a subscription's
+/// remembered update scope ([isUpdate]).
 class _ImportScopeSheet extends StatelessWidget {
   const _ImportScopeSheet({
-    required this.defaultScope,
     required this.isUpdate,
     required this.isTemplate,
   });
 
-  final ImportScope? defaultScope;
   final bool isUpdate;
 
   /// Template-style subscription: second option imports the routing
@@ -3612,31 +3657,27 @@ class _ImportScopeSheet extends StatelessWidget {
             const _SheetHandle(),
             const SizedBox(height: AppSpacing.lg),
             Text(
-              '检测到策略信息',
+              isUpdate ? '更新方式' : '检测到策略信息',
               style: AppText.of(context).pageTitle().copyWith(fontSize: 22),
             ),
             const SizedBox(height: AppSpacing.sm),
             Text(
               isUpdate
-                  ? '这份订阅除了节点，还带有策略组和分流规则。'
-                      '更新时请选择要同步的范围，上次的选择已标为默认。'
-                  : '这份订阅除了节点，还带有策略组和分流规则。'
-                      '请选择要导入的范围。',
+                  ? '更新这份订阅时要同步的范围。选择会被记住，'
+                      '之后更新不再询问，可随时在这里改。'
+                  : isTemplate
+                      ? '该订阅除了节点信息外，还包含路由模板等路由信息'
+                      : '该订阅除了节点信息外，还包含策略组、规则等路由信息',
               style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
             ),
             const SizedBox(height: AppSpacing.xl),
             _GradientButton(
               label: '导入节点（推荐）',
-              isDefault: defaultScope == ImportScope.nodesOnly,
               onTap: () => Navigator.of(context).pop(ImportScope.nodesOnly),
             ),
             const SizedBox(height: AppSpacing.md),
             _SolidButton(
               label: isTemplate ? '导入节点和路由模板' : '导入节点和策略',
-              isDefault: defaultScope ==
-                  (isTemplate
-                      ? ImportScope.nodesAndTemplate
-                      : ImportScope.nodesAndStrategy),
               onTap: () => Navigator.of(context).pop(
                 isTemplate
                     ? ImportScope.nodesAndTemplate

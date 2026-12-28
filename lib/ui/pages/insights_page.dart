@@ -115,7 +115,7 @@ class _InsightsPageState extends State<InsightsPage> {
           ),
         ),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
           decoration: BoxDecoration(
             color: context.palette.surface,
             borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -126,14 +126,14 @@ class _InsightsPageState extends State<InsightsPage> {
             children: <Widget>[
               StatusDot(
                 color: engine.connected ? AppColors.success : AppColors.neutral,
-                size: 7,
+                size: 8,
               ),
               const SizedBox(width: 6),
               Text(
                 engine.connected ? '已连接' : '未连接',
-                style: AppText.of(context).caption(
-                  context.palette.textPrimary,
-                ),
+                style: AppText.of(context)
+                    .bodySmall(context.palette.textSecondary)
+                    .copyWith(fontWeight: FontWeight.w600),
               ),
             ],
           ),
@@ -357,13 +357,8 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   Widget _chartEmpty(BuildContext context, String title, String detail) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: context.palette.surfaceMuted.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-      ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
       child: Column(
         children: <Widget>[
           Icon(Icons.bar_chart_outlined,
@@ -526,34 +521,32 @@ class _InsightsPageState extends State<InsightsPage> {
     required String title,
     required String detail,
   }) {
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
-      child: Row(
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+      child: Column(
         children: <Widget>[
           Container(
-            width: AppSpacing.iconTile,
-            height: AppSpacing.iconTile,
+            width: 44,
+            height: 44,
             decoration: BoxDecoration(
-              color: context.palette.surfaceMuted,
-              borderRadius: BorderRadius.circular(11),
+              color: context.palette.primarySolid.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(14),
             ),
-            child: Icon(icon, size: 18, color: context.palette.textMuted),
+            child: Icon(icon, size: 22, color: context.palette.primarySolid),
           ),
-          const SizedBox(width: AppSpacing.sm),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  title,
-                  style: AppText.of(context)
-                      .body(context.palette.textPrimary)
-                      .copyWith(fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 2),
-                Text(detail, style: AppText.of(context).bodySmall()),
-              ],
-            ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            title,
+            style: AppText.of(context)
+                .body(context.palette.textPrimary)
+                .copyWith(fontWeight: FontWeight.w700),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            detail,
+            style: AppText.of(context).bodySmall(),
+            textAlign: TextAlign.center,
           ),
         ],
       ),

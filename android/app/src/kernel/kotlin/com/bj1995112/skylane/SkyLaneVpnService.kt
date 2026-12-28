@@ -27,8 +27,16 @@ import android.system.OsConstants
 import android.util.Log
 import io.nekohasekai.libbox.BridgeOptions
 import io.nekohasekai.libbox.BridgeSession
+import io.nekohasekai.libbox.CommandClient
+import io.nekohasekai.libbox.CommandClientHandler
+import io.nekohasekai.libbox.CommandClientOptions
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.ConnectionEvents
+import io.nekohasekai.libbox.LogIterator
+import io.nekohasekai.libbox.OutboundGroupIterator
+import io.nekohasekai.libbox.OutboundGroupItemIterator
+import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.ExchangeContext
 import io.nekohasekai.libbox.Func
 import io.nekohasekai.libbox.ConnectionOwner
@@ -96,6 +104,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     private var commandServer: CommandServer? = null
+    private var logClient: CommandClient? = null
     @Volatile private var defaultNetwork: Network? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var setupDone = false
@@ -216,6 +225,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 it.start()
                 commandServer = it
             }
+            connectLogClient()
             stageLog("commandServer ready, startOrReloadService")
             server.startOrReloadService(configJson, OverrideOptions())
             startedAtEpochMs = System.currentTimeMillis()
@@ -265,6 +275,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         }
         tunFd = null
         stopNetworkMonitor()
+        disconnectLogClient()
         startedAtEpochMs = 0L
         setState("stopped")
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1070,6 +1081,89 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     override fun createBridge(options: BridgeOptions): BridgeSession {
         error("android: platform bridge not supported")
+    }
+
+    // ---- CommandClient 日志订阅 ----
+    // Core logs do NOT arrive via PlatformInterface (writeLog was
+    // removed in libbox 1.14) nor writeDebugMessage (debug only):
+    // the official client subscribes CommandLog through a
+    // CommandClient. Without this the UI log shows only our stage
+    // lines and the core's own startup progress/errors are invisible
+    // exactly when startOrReloadService hangs.
+    private val logClientHandler = object : CommandClientHandler {
+        override fun connected() {
+            stageLog("logClient connected")
+        }
+
+        override fun disconnected(message: String) {
+            stageLog("logClient disconnected: $message")
+        }
+
+        override fun setDefaultLogLevel(level: Int) {
+        }
+
+        override fun clearLogs() {
+        }
+
+        override fun writeLogs(messageList: LogIterator) {
+            while (messageList.hasNext()) {
+                val entry = messageList.next()
+                val level = when (entry.level) {
+                    0, 1, 2 -> "error"
+                    3 -> "warn"
+                    else -> "info"
+                }
+                KernelEvents.emitLog(level, "[core] ${entry.message}")
+            }
+        }
+
+        override fun writeStatus(message: StatusMessage) {
+        }
+
+        override fun writeGroups(message: OutboundGroupIterator) {
+        }
+
+        override fun writeOutbounds(message: OutboundGroupItemIterator) {
+        }
+
+        override fun initializeClashMode(modeList: StringIterator, currentMode: String) {
+        }
+
+        override fun updateClashMode(newMode: String) {
+        }
+
+        override fun writeConnectionEvents(events: ConnectionEvents) {
+        }
+    }
+
+    private fun connectLogClient() {
+        if (logClient != null) return
+        try {
+            val options = CommandClientOptions().apply {
+                addCommand(Libbox.CommandLog)
+            }
+            val client = Libbox.newCommandClient(logClientHandler, options)
+            logClient = client
+            // Connect off the core thread: it dials the command
+            // server socket and must not delay startOrReloadService.
+            Thread({
+                try {
+                    client.connect()
+                } catch (e: Throwable) {
+                    stageLog("logClient connect failed: ${e.message}")
+                }
+            }, "skylane-log-client").start()
+        } catch (e: Throwable) {
+            stageLog("logClient create failed: ${e.message}")
+        }
+    }
+
+    private fun disconnectLogClient() {
+        try {
+            logClient?.disconnect()
+        } catch (_: Throwable) {
+        }
+        logClient = null
     }
 
     // ---- CommandServerHandler（libbox 回调） ----

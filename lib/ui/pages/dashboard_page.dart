@@ -140,7 +140,7 @@ class _DashboardPageState extends State<DashboardPage>
             const SizedBox(height: AppSpacing.cardGap),
           ],
           _powerSection(context),
-          const SizedBox(height: AppSpacing.lg),
+          const SizedBox(height: AppSpacing.md),
           _modeSegment(context),
           const SizedBox(height: AppSpacing.cardGap),
           LayoutBuilder(
@@ -187,7 +187,12 @@ class _DashboardPageState extends State<DashboardPage>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(AppConfig.appName, style: AppText.of(context).pageTitle()),
+              Text(
+                AppConfig.appName,
+                style: AppText.of(context)
+                    .pageTitle()
+                    .copyWith(fontSize: 32, height: 1.15),
+              ),
               const SizedBox(height: 2),
               Text(
                 '版本 ${AppConfig.versionLabel}'
@@ -326,13 +331,13 @@ class _DashboardPageState extends State<DashboardPage>
               animation: _pulse,
               builder: (BuildContext context, Widget? child) {
                 return SizedBox(
-                  width: 232,
-                  height: 232,
+                  width: 216,
+                  height: 216,
                   child: Stack(
                     alignment: Alignment.center,
                     children: <Widget>[
                       CustomPaint(
-                        size: const Size(232, 232),
+                        size: const Size(216, 216),
                         painter: _RingPainter(
                           palette: context.palette,
                           active: connected,
@@ -341,8 +346,8 @@ class _DashboardPageState extends State<DashboardPage>
                         ),
                       ),
                       Container(
-                        width: 150,
-                        height: 150,
+                        width: 142,
+                        height: 142,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: Color.alphaBlend(
@@ -457,6 +462,8 @@ class _DashboardPageState extends State<DashboardPage>
               child: const Text('取消'),
             ),
             FilledButton(
+              style: _blackCapsuleStyle(dialogContext).copyWith(
+                  minimumSize: const WidgetStatePropertyAll(Size(0, 40))),
               onPressed: () => Navigator.of(dialogContext).pop(true),
               child: const Text('切换'),
             ),
@@ -510,7 +517,7 @@ class _DashboardPageState extends State<DashboardPage>
           ),
           const SizedBox(height: AppSpacing.md),
           SizedBox(
-            height: 92,
+            height: 68,
             width: double.infinity,
             child: history.length < 2
                 ? Center(
@@ -527,17 +534,19 @@ class _DashboardPageState extends State<DashboardPage>
                     ),
                   ),
           ),
-          const SizedBox(height: 4),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: <Widget>[
-              Text(
-                history.isEmpty ? '' : '近 ${history.length} 个采样点',
-                style: AppText.of(context).caption(),
-              ),
-              Text('现在', style: AppText.of(context).caption()),
-            ],
-          ),
+          if (history.length >= 2) ...<Widget>[
+            const SizedBox(height: 4),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: <Widget>[
+                Text(
+                  '近 ${history.length} 个采样点',
+                  style: AppText.of(context).caption(),
+                ),
+                Text('现在', style: AppText.of(context).caption()),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -802,7 +811,7 @@ class _DashboardPageState extends State<DashboardPage>
                                       overflow: TextOverflow.ellipsis,
                                     ),
                                     Text(
-                                      '服务器 ${node.exitIp}'
+                                      '${node.exitIp}'
                                       '${_latencyLabel(node.id)}',
                                       style: AppText.of(context).mono(
                                         size: 11.5,
@@ -1053,8 +1062,8 @@ class _DashboardPageState extends State<DashboardPage>
                 width: 4,
                 height: 48,
                 decoration: BoxDecoration(
-                  color:
-                      AppColors.accentBlue.withValues(alpha: isFinal ? 1 : 0.55),
+                  color: AppColors.accentBlue
+                      .withValues(alpha: isFinal ? 1 : 0.55),
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                 ),
               ),
@@ -1290,7 +1299,7 @@ class _DashboardPageState extends State<DashboardPage>
             : (widget.exits.isEmpty
                 ? '暂无节点'
                 : (_latencyMs.isEmpty
-                    ? '${widget.exits.length} 个节点 · TCP 延迟'
+                    ? '${widget.exits.length} 个节点 · TCP'
                     : '已测 ${_latencyMs.length} 个节点')),
         onTap: () => _showSpeedTest(context),
       ),
@@ -1405,7 +1414,6 @@ class _DashboardPageState extends State<DashboardPage>
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
       builder: (BuildContext sheetContext) {
         return SafeArea(
           child: ConstrainedBox(
@@ -1415,7 +1423,7 @@ class _DashboardPageState extends State<DashboardPage>
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(
                 AppSpacing.page,
-                0,
+                10,
                 AppSpacing.page,
                 AppSpacing.xl,
               ),
@@ -1423,6 +1431,8 @@ class _DashboardPageState extends State<DashboardPage>
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
+                  const _SheetHandle(),
+                  const SizedBox(height: AppSpacing.lg),
                   Text(title,
                       style: AppText.of(sheetContext)
                           .pageTitle()
@@ -1559,7 +1569,6 @@ class _DashboardPageState extends State<DashboardPage>
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
       builder: (BuildContext sheetContext) {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setSheetState) {
@@ -1587,7 +1596,7 @@ class _DashboardPageState extends State<DashboardPage>
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.fromLTRB(
                     AppSpacing.page,
-                    0,
+                    10,
                     AppSpacing.page,
                     AppSpacing.xl,
                   ),
@@ -1595,6 +1604,8 @@ class _DashboardPageState extends State<DashboardPage>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
+                      const _SheetHandle(),
+                      const SizedBox(height: AppSpacing.lg),
                       Row(
                         children: <Widget>[
                           Expanded(
@@ -1720,7 +1731,6 @@ class _DashboardPageState extends State<DashboardPage>
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
       builder: (BuildContext sheetContext) {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter setSheetState) {
@@ -1786,6 +1796,7 @@ class _DashboardPageState extends State<DashboardPage>
         SizedBox(
           width: double.infinity,
           child: FilledButton.icon(
+            style: _blackCapsuleStyle(context),
             onPressed: () async {
               await Clipboard.setData(ClipboardData(text: link));
               if (context.mounted) {
@@ -1822,6 +1833,40 @@ class _DashboardPageState extends State<DashboardPage>
     }
     return '${(bytesPerSecond / 1024 / 1024).toStringAsFixed(2)} MB/s';
   }
+}
+
+/// Drag handle shared by the sheets (same 40x5 pill as the proxy
+/// page sheets, instead of the Material default handle).
+class _SheetHandle extends StatelessWidget {
+  const _SheetHandle();
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Container(
+        width: 40,
+        height: 5,
+        decoration: BoxDecoration(
+          color: context.palette.borderStrong.withValues(alpha: 0.7),
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+        ),
+      ),
+    );
+  }
+}
+
+/// Black capsule primary button (sheet actions), matching the
+/// empty-state black capsule instead of the indigo default.
+ButtonStyle _blackCapsuleStyle(BuildContext context) {
+  return FilledButton.styleFrom(
+    backgroundColor: context.palette.capsuleSelected,
+    foregroundColor: context.palette.capsuleSelectedText,
+    minimumSize: const Size(0, 50),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+    ),
+    textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+  );
 }
 
 class _QuickAction {
@@ -1862,8 +1907,9 @@ class _SheetEmpty extends StatelessWidget {
             width: 56,
             height: 56,
             decoration: BoxDecoration(
-              color: context.palette.surfaceMuted,
+              color: context.palette.surface,
               shape: BoxShape.circle,
+              border: Border.all(color: context.palette.border),
             ),
             child: Icon(icon, size: 26, color: context.palette.textMuted),
           ),
@@ -1973,7 +2019,7 @@ class _IpCheckSheetState extends State<_IpCheckSheet> {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(
           AppSpacing.page,
-          0,
+          10,
           AppSpacing.page,
           AppSpacing.xl,
         ),
@@ -1981,6 +2027,8 @@ class _IpCheckSheetState extends State<_IpCheckSheet> {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
+            const _SheetHandle(),
+            const SizedBox(height: AppSpacing.lg),
             Text(
               'IP 检测',
               style: AppText.of(context).pageTitle().copyWith(fontSize: 21),
@@ -2028,6 +2076,7 @@ class _IpCheckSheetState extends State<_IpCheckSheet> {
             SizedBox(
               width: double.infinity,
               child: FilledButton.icon(
+                style: _blackCapsuleStyle(context),
                 onPressed: _loading ? null : _run,
                 icon: const Icon(Icons.refresh, size: 17),
                 label: const Text('重新检测'),
@@ -2066,22 +2115,22 @@ class _RingPainter extends CustomPainter {
       (
         maxRadius - 2,
         (active ? AppColors.success : palette.borderStrong)
-            .withValues(alpha: active ? 0.25 + 0.35 * breathe : 0.5),
-        2,
+            .withValues(alpha: active ? 0.25 + 0.35 * breathe : 0.22),
+        1.5,
       ),
       (
         maxRadius - 18,
         (active ? palette.primarySolid : palette.borderStrong)
-            .withValues(alpha: active ? 0.45 : 0.7),
-        2.5,
+            .withValues(alpha: active ? 0.45 : 0.32),
+        2,
       ),
       (
         maxRadius - 34,
         (busy
                 ? AppColors.warning
                 : (active ? palette.accentCyan : palette.textMuted))
-            .withValues(alpha: (active || busy) ? 0.8 : 0.45),
-        3,
+            .withValues(alpha: (active || busy) ? 0.8 : 0.3),
+        2,
       ),
     ];
     for (final (double radius, Color color, double width) in rings) {

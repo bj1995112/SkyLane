@@ -392,12 +392,11 @@ rules:
           containsAll(<String>['https', 'fakeip']));
       expect(dns['final'], 'dns-remote');
 
-      // Clash API exposed.
+      // No clash_api: control plane is the libbox CommandClient.
       final experimental = config['experimental'] as Map<String, dynamic>;
-      expect(
-        (experimental['clash_api'] as Map)['external_controller'],
-        '127.0.0.1:9090',
-      );
+      expect(experimental.containsKey('clash_api'), isFalse);
+      // Temporary diagnostic log level (see compiler).
+      expect((config['log'] as Map)['level'], 'debug');
     });
 
     test('manual selector uses selected node as default', () {
