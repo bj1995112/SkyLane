@@ -98,6 +98,8 @@ flutter {
 }
 
 dependencies {
+    // KernelChannel 更新安装用 FileProvider，显式声明不靠传递依赖。
+    implementation("androidx.core:core:1.13.1")
     if (hasLibbox) {
         implementation(files(libboxAar))
         // libbox 1.15+ LocalDNSTransport 为 suspend 函数，绑定依赖协程。

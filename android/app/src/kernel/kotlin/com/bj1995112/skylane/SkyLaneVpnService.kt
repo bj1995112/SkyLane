@@ -67,6 +67,17 @@ import io.nekohasekai.libbox.newCommandClient
 import io.nekohasekai.libbox.newCommandServer
 import io.nekohasekai.libbox.newConnections
 import io.nekohasekai.libbox.setup
+import java.io.File
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface as JavaNetworkInterface
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
+import io.nekohasekai.libbox.Notification as LibboxNotification
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -1359,7 +1370,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                         "tag" to group.tag,
                         "type" to group.type,
                         "selected" to group.selected,
-                        "items" to group.itemList.map { item ->
+                        "items" to group.items.map { item ->
                             mapOf<String, Any?>(
                                 "tag" to item.tag,
                                 "type" to item.type,
