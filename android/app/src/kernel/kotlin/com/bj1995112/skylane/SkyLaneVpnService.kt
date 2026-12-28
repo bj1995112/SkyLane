@@ -47,6 +47,7 @@ import java.net.InetAddress
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.net.InetSocketAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
@@ -72,6 +73,12 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "skylane_vpn"
         private const val CORE_CHANNEL_ID = "skylane_core"
+        // Shared across service instances: a stop/start cycle can
+        // recreate the service while the old core thread is still
+        // hung in startOrReloadService; an instance-level guard
+        // then lets a second start run concurrently.
+        private val startGuard = AtomicBoolean(false)
+        private val startGeneration = AtomicInteger(0)
     }
 
     // Kernel start/stop run here, never on the main thread:
@@ -85,7 +92,6 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     private var commandServer: CommandServer? = null
-    private val startInProgress = AtomicBoolean(false)
     @Volatile private var defaultNetwork: Network? = null
     private var tunFd: ParcelFileDescriptor? = null
     private var setupDone = false
@@ -114,6 +120,10 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                     // Foreground promotion must happen promptly on
                     // the main thread; the blocking core start runs
                     // on coreExecutor.
+                    if (startGuard.get()) {
+                        stageLog("ACTION_START ignored: start already in progress")
+                        return START_STICKY
+                    }
                     setState("starting")
                     if (Build.VERSION.SDK_INT >= 34) {
                         startForeground(
@@ -164,16 +174,24 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
 
     /** Runs on [coreExecutor]; may block while sing-box starts. */
     private fun startCore(configJson: String) {
-        if (!startInProgress.compareAndSet(false, true)) {
+        if (!startGuard.compareAndSet(false, true)) {
             stageLog("startCore ignored: start already in progress")
             return
         }
+        val generation = startGeneration.incrementAndGet()
         // Watchdog: if startOrReloadService never returns, surface
         // an error and interrupt the Go start via closeService()
         // instead of hanging in 启动中 forever.
         val watchdog = Executors.newSingleThreadScheduledExecutor()
         watchdog.schedule({
-            if (startInProgress.get() && state == "starting") {
+            // Log unconditionally: a stop/start cycle may have
+            // moved state on, which previously made the watchdog
+            // silently skip interrupting a hung start.
+            stageLog(
+                "watchdog fired gen=$generation currentGen=${startGeneration.get()} " +
+                    "guard=${startGuard.get()} state=$state",
+            )
+            if (startGuard.get() && generation == startGeneration.get() && state != "running") {
                 stageLog("watchdog: startOrReloadService >25s, interrupting")
                 setState("error", "内核启动超时（25s），已中断")
                 Thread({
@@ -204,8 +222,8 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
         } finally {
-            startInProgress.set(false)
-            watchdog.shutdownNow()
+            startGuard.set(false)
+            watchdog.shutdown()
         }
     }
 
@@ -502,22 +520,30 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         interfaceListener = listener
         val connectivity = getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = reportDefaultInterface(network)
+            override fun onAvailable(network: Network) {
+                stageLog("networkCallback onAvailable $network")
+                reportDefaultInterface(network, "onAvailable")
+            }
             override fun onCapabilitiesChanged(
                 network: Network,
                 capabilities: NetworkCapabilities,
-            ) = reportDefaultInterface(network)
+            ) {
+                stageLog("networkCallback onCapabilitiesChanged $network")
+                reportDefaultInterface(network, "onCapabilitiesChanged")
+            }
 
             override fun onLost(network: Network) {
+                stageLog("networkCallback onLost $network")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     setUnderlyingNetworks(null)
                 }
+                // Default may have fallen back to another network;
+                // make sure the core still gets an interface.
+                reportFallbackInterface("onLost")
             }
         }
         networkCallback = callback
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // Explicit main-looper handler: callbacks must not queue
-            // behind the (now background) core start.
             connectivity.registerDefaultNetworkCallback(
                 callback,
                 android.os.Handler(android.os.Looper.getMainLooper()),
@@ -525,10 +551,21 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         } else {
             connectivity.registerDefaultNetworkCallback(callback)
         }
-        connectivity.activeNetwork?.let { reportDefaultInterface(it) }
+        // registerDefaultNetworkCallback only reports the default
+        // network; if that is a (stale/own) VPN we filter it out
+        // and the core would wait forever for a default interface.
+        // Report proactively, with fallbacks, right away.
+        val active = connectivity.activeNetwork
+        stageLog("startDefaultInterfaceMonitor activeNetwork=$active")
+        if (active != null) {
+            reportDefaultInterface(active, "initial-active")
+        } else {
+            reportFallbackInterface("initial-no-active")
+        }
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        stageLog("closeDefaultInterfaceMonitor")
         val connectivity = getSystemService(ConnectivityManager::class.java)
         networkCallback?.let {
             try {
@@ -540,16 +577,30 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         interfaceListener = null
     }
 
-    private fun reportDefaultInterface(network: Network) {
-        val listener = interfaceListener ?: return
+    private fun reportDefaultInterface(network: Network, source: String) {
+        val listener = interfaceListener ?: run {
+            stageLog("reportDefaultInterface($source,$network) skip: no listener")
+            return
+        }
         val connectivity = getSystemService(ConnectivityManager::class.java)
-        val linkProperties = connectivity.getLinkProperties(network) ?: return
         val capabilities = connectivity.getNetworkCapabilities(network)
-        // The default-network callback also fires for our own VPN
-        // once established; reporting the TUN as the underlying
-        // default interface loops traffic and can kill the core.
-        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return
-        val name = linkProperties.interfaceName ?: return
+        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+            stageLog("reportDefaultInterface($source,$network) skip: VPN transport, fallback")
+            reportFallbackInterface("$source-vpn")
+            return
+        }
+        val linkProperties = connectivity.getLinkProperties(network)
+        if (linkProperties == null) {
+            stageLog("reportDefaultInterface($source,$network) skip: no linkProperties, fallback")
+            reportFallbackInterface("$source-no-linkprops")
+            return
+        }
+        val name = linkProperties.interfaceName
+        if (name == null) {
+            stageLog("reportDefaultInterface($source,$network) skip: no interfaceName, fallback")
+            reportFallbackInterface("$source-no-ifname")
+            return
+        }
         val index = try {
             JavaNetworkInterface.getByName(name)?.index ?: 0
         } catch (_: Exception) {
@@ -559,12 +610,105 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
         ) != true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            // API 29+：告知系统 VPN 的底层网络，计费/切网判定才准确。
             setUnderlyingNetworks(arrayOf(network))
         }
         defaultNetwork = network
-        stageLog("updateDefaultInterface $name index=$index")
-        listener.updateDefaultInterface(name, index, expensive, false)
+        stageLog("updateDefaultInterface $name index=$index source=$source")
+        try {
+            listener.updateDefaultInterface(name, index, expensive, false)
+        } catch (e: Throwable) {
+            stageLog("updateDefaultInterface failed: ${e.message}")
+        }
+    }
+
+    /**
+     * The core blocks start until a default interface is reported.
+     * When the default network is unusable (VPN/stale/no name),
+     * scan all networks for a non-VPN one with an interface name,
+     * else fall back to a raw Java network interface.
+     */
+    private fun reportFallbackInterface(reason: String) {
+        val listener = interfaceListener ?: run {
+            stageLog("reportFallbackInterface($reason) skip: no listener")
+            return
+        }
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val candidates = connectivity.allNetworks.mapNotNull { network ->
+            val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            val name = connectivity.getLinkProperties(network)?.interfaceName
+                ?: return@mapNotNull null
+            val score = (if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) 2 else 0) +
+                (if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 1 else 0)
+            Triple(network, name, score)
+        }.sortedByDescending { it.third }
+        stageLog(
+            "reportFallbackInterface($reason) candidates=" +
+                candidates.joinToString { "${it.second}@${it.first}" },
+        )
+        val best = candidates.firstOrNull()
+        if (best != null) {
+            // Avoid recursion: report directly.
+            val (network, name, _) = best
+            val caps = connectivity.getNetworkCapabilities(network)
+            val index = try {
+                JavaNetworkInterface.getByName(name)?.index ?: 0
+            } catch (_: Exception) {
+                0
+            }
+            val expensive = caps?.hasCapability(
+                NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
+            ) != true
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setUnderlyingNetworks(arrayOf(network))
+            }
+            defaultNetwork = network
+            stageLog("updateDefaultInterface $name index=$index source=fallback-$reason")
+            try {
+                listener.updateDefaultInterface(name, index, expensive, false)
+            } catch (e: Throwable) {
+                stageLog("updateDefaultInterface(fallback) failed: ${e.message}")
+            }
+            return
+        }
+        // Last resort: raw interface enumeration (wlan0/rmnet*/...).
+        val javaInterfaces = try {
+            JavaNetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val raw = javaInterfaces
+            .filter { iface ->
+                try {
+                    iface.isUp && !iface.isLoopback &&
+                        iface.interfaceAddresses.isNotEmpty() &&
+                        !iface.name.startsWith("tun") && !iface.name.startsWith("ppp")
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            .sortedBy { iface ->
+                when {
+                    iface.name.startsWith("wlan") -> 0
+                    iface.name.startsWith("rmnet") || iface.name.startsWith("ccmni") -> 1
+                    iface.name.startsWith("eth") -> 2
+                    else -> 3
+                }
+            }
+            .firstOrNull()
+        if (raw != null) {
+            stageLog(
+                "updateDefaultInterface ${raw.name} index=${raw.index} " +
+                    "source=raw-fallback-$reason",
+            )
+            try {
+                listener.updateDefaultInterface(raw.name, raw.index, false, false)
+            } catch (e: Throwable) {
+                stageLog("updateDefaultInterface(raw) failed: ${e.message}")
+            }
+        } else {
+            stageLog("reportFallbackInterface($reason): no usable interface found")
+        }
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
@@ -625,6 +769,36 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 },
             )
         }
+        if (result.isEmpty()) {
+            // Core may block on an empty interface list; enumerate
+            // raw non-loopback interfaces as a fallback.
+            for (javaInterface in javaInterfaces) {
+                try {
+                    if (!javaInterface.isUp || javaInterface.isLoopback) continue
+                    if (javaInterface.name.startsWith("tun")) continue
+                    val addresses = javaInterface.interfaceAddresses.map {
+                        "${it.address.hostAddress}/${it.networkPrefixLength}"
+                    }
+                    if (addresses.isEmpty()) continue
+                    result.add(
+                        LibboxNetworkInterface().apply {
+                            setIndex(javaInterface.index)
+                            setMTU(try { javaInterface.mtu } catch (_: Exception) { 0 })
+                            setName(javaInterface.name)
+                            setAddresses(ListStringIterator(addresses))
+                            setFlags(OsConstants.IFF_UP or OsConstants.IFF_RUNNING)
+                            setType(Libbox.InterfaceTypeOther)
+                            setDNSServer(ListStringIterator(emptyList()))
+                            setGateway(ListStringIterator(emptyList()))
+                            setMetered(false)
+                        },
+                    )
+                } catch (_: Exception) {
+                }
+            }
+            stageLog("getInterfaces fallback raw count=${result.size}")
+        }
+        stageLog("getInterfaces count=${result.size}")
         return ListNetworkInterfaceIterator(result)
     }
 
