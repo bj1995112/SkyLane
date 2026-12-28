@@ -359,22 +359,106 @@ List<LeakItem> leakVerdicts({
 // ---------------------------------------------------------------------------
 
 class UnlockTarget {
-  const UnlockTarget(this.name, this.url);
+  const UnlockTarget(
+    this.name,
+    this.url, {
+    this.category = '',
+    this.defaultEnabled = true,
+  });
 
   final String name;
   final String url;
+
+  /// Panel grouping (流媒体 / AI / 社交 / 通用); empty for customs.
+  final String category;
+
+  /// The original five probes run by default; later additions are
+  /// opt-in (stored in `AppSettings.extraEnabledUnlockTargets`) so
+  /// expanding the catalogue does not silently change a run.
+  final bool defaultEnabled;
 }
 
 /// Reachability probes. HTTP status only — a 200/3xx means the
 /// service answered through the current exit, not that content is
 /// unlocked for this region; the UI labels it exactly that way.
 const List<UnlockTarget> kUnlockTargets = <UnlockTarget>[
-  UnlockTarget('Netflix', 'https://www.netflix.com/title/80018499'),
-  UnlockTarget('YouTube', 'https://www.youtube.com/'),
-  UnlockTarget('Disney+', 'https://www.disneyplus.com/'),
-  UnlockTarget('ChatGPT', 'https://chatgpt.com/'),
-  UnlockTarget('Spotify', 'https://open.spotify.com/'),
+  // 流媒体 (original defaults first)
+  UnlockTarget('Netflix', 'https://www.netflix.com/title/80018499',
+      category: '流媒体'),
+  UnlockTarget('YouTube', 'https://www.youtube.com/', category: '流媒体'),
+  UnlockTarget('Disney+', 'https://www.disneyplus.com/', category: '流媒体'),
+  UnlockTarget('Spotify', 'https://open.spotify.com/', category: '流媒体'),
+  UnlockTarget('HBO Max', 'https://www.max.com/',
+      category: '流媒体', defaultEnabled: false),
+  UnlockTarget('Prime Video', 'https://www.primevideo.com/',
+      category: '流媒体', defaultEnabled: false),
+  UnlockTarget('Hulu', 'https://www.hulu.com/',
+      category: '流媒体', defaultEnabled: false),
+  // AI
+  UnlockTarget('ChatGPT', 'https://chatgpt.com/', category: 'AI'),
+  UnlockTarget('Gemini', 'https://gemini.google.com/',
+      category: 'AI', defaultEnabled: false),
+  UnlockTarget('Claude', 'https://claude.ai/',
+      category: 'AI', defaultEnabled: false),
+  // 社交
+  UnlockTarget('TikTok', 'https://www.tiktok.com/',
+      category: '社交', defaultEnabled: false),
+  UnlockTarget('Instagram', 'https://www.instagram.com/',
+      category: '社交', defaultEnabled: false),
+  UnlockTarget('X', 'https://x.com/', category: '社交', defaultEnabled: false),
+  UnlockTarget('Telegram', 'https://web.telegram.org/',
+      category: '社交', defaultEnabled: false),
+  UnlockTarget('Discord', 'https://discord.com/',
+      category: '社交', defaultEnabled: false),
+  UnlockTarget('Reddit', 'https://www.reddit.com/',
+      category: '社交', defaultEnabled: false),
+  // 通用
+  UnlockTarget('Google', 'https://www.google.com/',
+      category: '通用', defaultEnabled: false),
+  UnlockTarget('GitHub', 'https://github.com/',
+      category: '通用', defaultEnabled: false),
 ];
+
+/// Candidate domains for 链路追踪 / 网络诊断 chips: common
+/// domestic + foreign sites, shared by both panels. Users can
+/// add their own (persisted in `AppSettings.customProbeDomains`).
+const Map<String, List<String>> kProbeDomainPresets = <String, List<String>>{
+  '国内': <String>[
+    'www.bilibili.com',
+    'www.baidu.com',
+    'www.taobao.com',
+    'www.qq.com',
+    'www.zhihu.com',
+    'music.163.com',
+  ],
+  '国外': <String>[
+    'www.google.com',
+    'www.youtube.com',
+    'chat.openai.com',
+    'github.com',
+    'www.wikipedia.org',
+    'x.com',
+    'www.netflix.com',
+    'web.telegram.org',
+    'www.example.com',
+  ],
+};
+
+/// Normalises a typed probe domain (strips scheme/path/port);
+/// null when it cannot be a domain.
+String? normalizeProbeDomain(String raw) {
+  String value = raw.trim().toLowerCase();
+  value = value
+      .replaceFirst(RegExp(r'^https?://'), '')
+      .split('/')
+      .first
+      .split(':')
+      .first;
+  if (value.isEmpty || !value.contains('.') || value.contains(' ')) {
+    return null;
+  }
+  return value;
+}
 
 String unlockStatusLabel(FetchResult result) {
   if (result.error != null) return '不可达 · ${result.error}';
@@ -439,18 +523,33 @@ String? normalizeUnlockUrl(String raw) {
   return uri.toString();
 }
 
-/// The targets a run should actually probe: built-ins not in
-/// [disabledNames] plus enabled custom targets, de-duplicated by
-/// URL (first wins).
+/// Whether a built-in target's switch is on: default-on targets
+/// are on unless in [disabledNames]; opt-in targets are on only
+/// when named in [extraEnabledNames].
+bool builtinUnlockEnabled(
+  UnlockTarget target, {
+  required List<String> disabledNames,
+  List<String> extraEnabledNames = const <String>[],
+}) =>
+    target.defaultEnabled
+        ? !disabledNames.contains(target.name)
+        : extraEnabledNames.contains(target.name);
+
+/// The targets a run should actually probe: built-ins whose
+/// switch is on (see [builtinUnlockEnabled]) plus enabled custom
+/// targets, de-duplicated by URL (first wins).
 List<UnlockTarget> enabledUnlockTargets({
   required List<String> disabledNames,
   required List<CustomUnlockTarget> custom,
+  List<String> extraEnabledNames = const <String>[],
 }) {
-  final Set<String> disabled = disabledNames.toSet();
   final Set<String> seenUrls = <String>{};
   final List<UnlockTarget> result = <UnlockTarget>[];
   for (final UnlockTarget t in kUnlockTargets) {
-    if (disabled.contains(t.name)) continue;
+    if (!builtinUnlockEnabled(t,
+        disabledNames: disabledNames, extraEnabledNames: extraEnabledNames)) {
+      continue;
+    }
     if (seenUrls.add(t.url)) result.add(t);
   }
   for (final CustomUnlockTarget c in custom) {

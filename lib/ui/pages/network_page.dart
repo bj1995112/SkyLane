@@ -11,6 +11,7 @@ import '../../data/app_controller.dart';
 import '../../data/net_diagnostics.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/diagnostics_panel.dart';
 import '../widgets/log_center.dart';
 import 'settings_page.dart';
 
@@ -430,6 +431,7 @@ class _NetworkPageState extends State<NetworkPage> {
                   TextField(
                     controller: _domainController,
                     keyboardType: TextInputType.url,
+                    onChanged: (_) => setState(() {}),
                     autocorrect: false,
                     style: AppText.of(context).mono(size: 14),
                     decoration: skyOutlineInputDecoration(
@@ -440,22 +442,25 @@ class _NetworkPageState extends State<NetworkPage> {
                     ),
                   ),
                   const SizedBox(height: AppSpacing.sm),
-                  Wrap(
-                    spacing: AppSpacing.sm,
-                    children: <Widget>[
-                      for (final String preset in const <String>[
-                        'www.example.com',
-                        'chat.openai.com',
-                        'www.bilibili.com',
-                      ])
-                        ChoiceChip(
-                          label: Text(preset),
-                          selected: _domain == preset,
-                          onSelected: (_) => setState(
-                            () => _domainController.text = preset,
-                          ),
-                        ),
-                    ],
+                  ProbeDomainChips(
+                    current: _domainController.text,
+                    customs: widget.controller?.settings.customProbeDomains ??
+                        const <String>[],
+                    onPick: (String domain) =>
+                        setState(() => _domainController.text = domain),
+                    onAddCustom: (String domain) {
+                      widget.controller?.updateSettings((settings) {
+                        if (!settings.customProbeDomains.contains(domain)) {
+                          settings.customProbeDomains.add(domain);
+                        }
+                      });
+                      setState(() {});
+                    },
+                    onDeleteCustom: (String domain) {
+                      widget.controller?.updateSettings((settings) =>
+                          settings.customProbeDomains.remove(domain));
+                      setState(() {});
+                    },
                   ),
                   const SizedBox(height: AppSpacing.xs),
                   Text(

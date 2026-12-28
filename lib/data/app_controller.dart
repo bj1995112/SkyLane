@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/models.dart';
 import '../core/parsers.dart';
+import '../core/presets.dart' show defaultProfile;
 import 'app_store.dart';
 import 'home_cards.dart';
 import 'node_probe.dart';
@@ -175,7 +176,15 @@ class AppController extends ChangeNotifier {
   Future<void> load() async {
     _state = await _store.load();
     _loaded = true;
-    notifyListeners();
+    // Self-heal: oversized legacy profiles were aggregated while
+    // loading; persist the healed document once so the huge
+    // original does not return (and re-freeze) next launch.
+    if (_state.healedPolicyCount > 0) {
+      _state.healedPolicyCount = 0;
+      _persist();
+    } else {
+      notifyListeners();
+    }
     startAutoUpdateScheduler();
   }
 
@@ -261,12 +270,20 @@ class AppController extends ChangeNotifier {
     return (ok, failed);
   }
 
-  /// 清空全部订阅与节点 (templates kept, like single delete).
+  /// 清空全部订阅与节点，and the strategies imported from them:
+  /// leaving a 9k-policy imported profile behind after clearing
+  /// its nodes was an unopenable-app trap.
   void clearAllSubscriptionsAndNodes() {
+    final Set<String> removedIds = <String>{
+      for (final ProxyNode n in allNodes) n.id,
+    };
     _state.subscriptions.clear();
     _state.manualNodes.clear();
     _state.metaBySubscriptionId.clear();
     _state.scopeBySubscriptionId.clear();
+    _state.subscriptionTemplates.clear();
+    _state.activeProfile = defaultProfile();
+    _cleanStaleNodeReferences(removedIds);
     _persist();
   }
 
@@ -322,7 +339,7 @@ class AppController extends ChangeNotifier {
     if (customSeed != null) settings.customThemeSeed = customSeed;
     // Keep the legacy field roughly in sync for older builds.
     settings.themeMode = switch (themeId) {
-      'deepSpace' || 'indigoNight' || 'forest' => 'dark',
+      'deepSpace' || 'indigoNight' => 'dark',
       'system' => 'system',
       _ => 'light',
     };
@@ -587,6 +604,48 @@ class AppController extends ChangeNotifier {
       presetProfile: _state.activeProfile,
       profileName: profileName,
     );
+    return _applyScopeOutcome(
+      parsed,
+      scope,
+      profileName,
+      outcome,
+      subscriptionId: subscriptionId,
+    );
+  }
+
+  /// Async twin: large rule lists map in a background isolate
+  /// with progress, so importing a 9k-rule Clash config does not
+  /// freeze the UI.
+  Future<(List<ProxyNode>, List<String>, int, int, bool)> _applyScopeAsync(
+    ParseResult parsed,
+    String scope,
+    String profileName, {
+    String? subscriptionId,
+    ImportProgress? onProgress,
+  }) async {
+    final ImportOutcome outcome = await applyImportModeAsync(
+      parsed,
+      _modeOf(scope),
+      presetProfile: _state.activeProfile,
+      profileName: profileName,
+      onProgress: onProgress,
+    );
+    return _applyScopeOutcome(
+      parsed,
+      scope,
+      profileName,
+      outcome,
+      subscriptionId: subscriptionId,
+    );
+  }
+
+  (List<ProxyNode>, List<String>, int, int, bool) _applyScopeOutcome(
+    ParseResult parsed,
+    String scope,
+    String profileName,
+    ImportOutcome outcome, {
+    String? subscriptionId,
+  }) {
     final List<ProxyNode> kept = keepAllImportedNodes(outcome.nodes);
     // Nodes-only keeps the current profile; strategy/template replace
     // it with the mapped one.
@@ -674,15 +733,18 @@ class AppController extends ChangeNotifier {
     bool viaProxy = false,
     ImportFormatChoice format = ImportFormatChoice.auto,
     CustomImportTemplate? customTemplate,
+    ImportProgress? onProgress,
   }) async {
+    onProgress?.call(0.02, '下载订阅');
     final FetchedSubscription fetched =
         await _fetcher.fetch(url, proxy: _proxyEndpoint(viaProxy));
     return (
       fetched,
-      parseSubscription(
+      await parseSubscriptionAsync(
         fetched.body,
         format: format,
         customTemplate: customTemplate,
+        onProgress: onProgress,
       ),
     );
   }
@@ -701,25 +763,106 @@ class AppController extends ChangeNotifier {
     bool fetchViaProxy = false,
     bool rememberChoice = true,
     String? replaceSubscriptionId,
+  }) =>
+      _commitUrlImportImpl(
+        url: url,
+        name: name,
+        scope: scope,
+        fetched: fetched,
+        parsed: parsed,
+        updateIntervalHours: updateIntervalHours,
+        fetchViaProxy: fetchViaProxy,
+        rememberChoice: rememberChoice,
+        replaceSubscriptionId: replaceSubscriptionId,
+      );
+
+  /// Async twin: strategy mapping runs in a background isolate
+  /// with progress for large rule lists.
+  Future<ImportReport> commitUrlImportAsync({
+    required String url,
+    required String name,
+    required String scope,
+    required FetchedSubscription fetched,
+    required ParseResult parsed,
+    int updateIntervalHours = 24,
+    bool fetchViaProxy = false,
+    bool rememberChoice = true,
+    String? replaceSubscriptionId,
+    ImportProgress? onProgress,
+  }) async {
+    final (String id, String displayName) =
+        _commitIdentity(url, name, fetched, replaceSubscriptionId);
+    final applied = await _applyScopeAsync(
+      parsed,
+      scope,
+      displayName,
+      subscriptionId: id,
+      onProgress: onProgress,
+    );
+    return _commitUrlImportImpl(
+      url: url,
+      name: name,
+      scope: scope,
+      fetched: fetched,
+      parsed: parsed,
+      updateIntervalHours: updateIntervalHours,
+      fetchViaProxy: fetchViaProxy,
+      rememberChoice: rememberChoice,
+      replaceSubscriptionId: replaceSubscriptionId,
+      preApplied: applied,
+      precomputedId: id,
+    );
+  }
+
+  (String, String) _commitIdentity(
+    String url,
+    String name,
+    FetchedSubscription fetched,
+    String? replaceSubscriptionId,
+  ) {
+    final bool replacing = replaceSubscriptionId != null &&
+        _state.subscriptions.any((s) => s.id == replaceSubscriptionId);
+    final String id = replacing
+        ? replaceSubscriptionId
+        : 'sub-${DateTime.now().millisecondsSinceEpoch}-${stableNodeId(url)}';
+    final String displayName = name.trim().isNotEmpty
+        ? name.trim()
+        : (fetched.profileTitle ?? Uri.tryParse(url)?.host ?? '订阅');
+    return (id, displayName);
+  }
+
+  ImportReport _commitUrlImportImpl({
+    required String url,
+    required String name,
+    required String scope,
+    required FetchedSubscription fetched,
+    required ParseResult parsed,
+    int updateIntervalHours = 24,
+    bool fetchViaProxy = false,
+    bool rememberChoice = true,
+    String? replaceSubscriptionId,
+    (List<ProxyNode>, List<String>, int, int, bool)? preApplied,
+    String? precomputedId,
   }) {
     final int replaceIndex = replaceSubscriptionId == null
         ? -1
         : _state.subscriptions.indexWhere((s) => s.id == replaceSubscriptionId);
     final List<ProxyNode> replacedNodes =
         replaceIndex >= 0 ? _state.subscriptions[replaceIndex].nodes : const [];
-    final String id = replaceIndex >= 0
-        ? replaceSubscriptionId!
-        : 'sub-${DateTime.now().millisecondsSinceEpoch}-${stableNodeId(url)}';
-    final String displayName = name.trim().isNotEmpty
-        ? name.trim()
-        : (fetched.profileTitle ?? Uri.tryParse(url)?.host ?? '订阅');
+    final (String id, String displayName) = precomputedId != null
+        ? (
+            precomputedId,
+            _commitIdentity(url, name, fetched, replaceSubscriptionId).$2
+          )
+        : _commitIdentity(url, name, fetched, replaceSubscriptionId);
     final (
       List<ProxyNode> nodes,
       List<String> warnings,
       int parsedCount,
       int skippedCount,
       bool profileReplaced,
-    ) = _applyScope(parsed, scope, displayName, subscriptionId: id);
+    ) = preApplied ??
+        _applyScope(parsed, scope, displayName, subscriptionId: id);
     // Ids must also be unique against nodes already on device
     // (manual / other subscriptions), not just within this batch.
     final (List<ProxyNode> uniqueNodes, Map<String, String> idRemap) =
@@ -796,13 +939,60 @@ class AppController extends ChangeNotifier {
           customTemplate: customTemplate,
         );
     if (parsed.nodes.isEmpty) return null;
+    return _finishTextImport(
+      parsed,
+      scope,
+      _applyScope(parsed, scope, '手动导入'),
+      rememberChoice: rememberChoice,
+    );
+  }
+
+  /// Async twin with background-isolate parse + mapping and
+  /// progress for large pasted payloads.
+  Future<ImportReport?> importFromTextAsync(
+    String raw, {
+    required String scope,
+    bool rememberChoice = true,
+    ImportFormatChoice format = ImportFormatChoice.auto,
+    CustomImportTemplate? customTemplate,
+    ParseResult? preParsed,
+    ImportProgress? onProgress,
+  }) async {
+    final ParseResult parsed = preParsed ??
+        await parseSubscriptionAsync(
+          raw,
+          format: format,
+          customTemplate: customTemplate,
+          onProgress: onProgress,
+        );
+    if (parsed.nodes.isEmpty) return null;
+    final applied = await _applyScopeAsync(
+      parsed,
+      scope,
+      '手动导入',
+      onProgress: onProgress,
+    );
+    return _finishTextImport(
+      parsed,
+      scope,
+      applied,
+      rememberChoice: rememberChoice,
+    );
+  }
+
+  ImportReport? _finishTextImport(
+    ParseResult parsed,
+    String scope,
+    (List<ProxyNode>, List<String>, int, int, bool) applied, {
+    required bool rememberChoice,
+  }) {
     final (
       List<ProxyNode> nodes,
       List<String> warnings,
       int parsedCount,
       int skippedCount,
       bool _,
-    ) = _applyScope(parsed, scope, '手动导入');
+    ) = applied;
     // No de-duplication, against the batch or existing manual
     // nodes: every pasted node is added. Names / ids are only
     // uniquified against existing manual nodes so id-keyed stores
@@ -887,6 +1077,7 @@ class AppController extends ChangeNotifier {
   Future<ImportReport> updateSubscription(
     Subscription subscription, {
     required String scope,
+    ImportProgress? onProgress,
   }) async {
     final SubscriptionMeta meta = metaOf(subscription.id);
     try {
@@ -894,7 +1085,10 @@ class AppController extends ChangeNotifier {
         subscription.url,
         proxy: _proxyEndpoint(meta.fetchViaProxy),
       );
-      final ParseResult parsed = parseSubscription(fetched.body);
+      final ParseResult parsed = await parseSubscriptionAsync(
+        fetched.body,
+        onProgress: onProgress,
+      );
       if (parsed.nodes.isEmpty) {
         throw SubscriptionFetchException(
           '更新失败：未解析到节点'
@@ -907,8 +1101,13 @@ class AppController extends ChangeNotifier {
         int parsedCount,
         int skippedCount,
         bool profileReplaced,
-      ) = _applyScope(parsed, scope, subscription.name,
-          subscriptionId: subscription.id);
+      ) = await _applyScopeAsync(
+        parsed,
+        scope,
+        subscription.name,
+        subscriptionId: subscription.id,
+        onProgress: onProgress,
+      );
       final int index =
           _state.subscriptions.indexWhere((s) => s.id == subscription.id);
       if (index < 0) {
@@ -1220,13 +1419,31 @@ class AppController extends ChangeNotifier {
   }
 
   void deleteSubscription(String subscriptionId) {
-    // The captured template is kept as a standalone record (the
-    // template list marks its source as deleted and offers its
-    // own delete), so removing a subscription never silently
-    // destroys a strategy the user may still be running.
+    // Deleting a subscription also removes the strategy imported
+    // from it (template record + active profile when it is that
+    // import): keeping a huge imported profile whose nodes are
+    // gone left users with a strategy page that froze/crashed
+    // and no way out. The active profile falls back to the
+    // default scene; other subscriptions/scenes are untouched.
+    final List<ProxyNode> removedNodes = <ProxyNode>[
+      for (final Subscription s in _state.subscriptions)
+        if (s.id == subscriptionId) ...s.nodes,
+    ];
     _state.subscriptions.removeWhere((s) => s.id == subscriptionId);
     _state.metaBySubscriptionId.remove(subscriptionId);
     _state.scopeBySubscriptionId.remove(subscriptionId);
+    _state.subscriptionTemplates
+        .removeWhere((t) => t.subscriptionId == subscriptionId);
+    if (_state.activeProfile?.id == 'sub-template-$subscriptionId') {
+      _state.activeProfile = defaultProfile();
+    }
+    final Set<String> survivingIds = <String>{
+      for (final ProxyNode n in allNodes) n.id,
+    };
+    _cleanStaleNodeReferences(<String>{
+      for (final ProxyNode n in removedNodes)
+        if (!survivingIds.contains(n.id)) n.id,
+    });
     _persist();
   }
 

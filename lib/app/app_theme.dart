@@ -238,35 +238,37 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
     shadowColor: Color(0xB3000000),
   );
 
-  /// Forest: deep green canvas, mint primary.
+  /// Forest: pale green light canvas, emerald primary. Light like
+  /// cream/custom so only deepSpace/indigoNight are dark themes
+  /// (the old deep-green version made most themes read as black).
   static const SkyPalette forest = SkyPalette(
-    background: Color(0xFF0A1512),
-    backgroundRaised: Color(0xFF0F1F1A),
-    surface: Color(0x16FFFFFF),
-    surfaceElevated: Color(0x23FFFFFF),
-    surfaceMuted: Color(0xFF0F1F1A),
-    border: Color(0x14FFFFFF),
-    borderStrong: Color(0x24FFFFFF),
-    textPrimary: Color(0xFFE9F5EE),
-    textSecondary: Color(0xFF9DB8A8),
-    textMuted: Color(0xFF81998C),
-    capsuleSelected: Color(0xFFE9F5EE),
-    capsuleSelectedText: Color(0xFF0A1512),
-    capsuleTrack: Color(0x23FFFFFF),
-    sheetBackground: Color(0xFF0F1F1A),
-    primaryGradientStart: Color(0xFF6EE7B7),
-    primaryGradientMid: Color(0xFF10B981),
-    primaryGradientEnd: Color(0xFF22D3EE),
-    primarySolid: Color(0xFF6EE7B7),
-    onPrimary: Color(0xFF0A1512),
-    accentCyan: Color(0xFF2DD4BF),
-    onAccent: Color(0xFF0A1512),
-    glassBackground: Color(0xEB0F1F1A),
-    frost: Color(0x6B1C332A),
-    success: Color(0xFF34D399),
-    warning: Color(0xFFFBBF24),
-    danger: Color(0xFFF87171),
-    shadowColor: Color(0xB3000000),
+    background: Color(0xFFEEF5EC),
+    backgroundRaised: Color(0xFFDFECDA),
+    surface: Color(0xFFFFFFFF),
+    surfaceElevated: Color(0xFFF7FBF5),
+    surfaceMuted: Color(0xFFDFECDA),
+    border: Color(0x14142A1A),
+    borderStrong: Color(0x24142A1A),
+    textPrimary: Color(0xFF14231A),
+    textSecondary: Color(0xFF43584A),
+    textMuted: Color(0xFF3E5245),
+    capsuleSelected: Color(0xFF14231A),
+    capsuleSelectedText: Color(0xFFEEF5EC),
+    capsuleTrack: Color(0xFFDFECDA),
+    sheetBackground: Color(0xFFDFECDA),
+    primaryGradientStart: Color(0xFF059669),
+    primaryGradientMid: Color(0xFF047857),
+    primaryGradientEnd: Color(0xFF0D9488),
+    primarySolid: Color(0xFF047857),
+    onPrimary: Color(0xFFFFFFFF),
+    accentCyan: Color(0xFF0F766E),
+    onAccent: Color(0xFFFFFFFF),
+    glassBackground: Color(0xF0F7FBF5),
+    frost: Color(0x80F7FBF5),
+    success: Color(0xFF15803D),
+    warning: Color(0xFFB45309),
+    danger: Color(0xFFDC2626),
+    shadowColor: Color(0x59142A1A),
   );
 
   /// Generates a full light palette from a custom seed colour
@@ -839,11 +841,11 @@ enum SkyThemeId {
       };
 
   Brightness get brightness => switch (this) {
-        SkyThemeId.cream || SkyThemeId.custom => Brightness.light,
-        SkyThemeId.deepSpace ||
-        SkyThemeId.indigoNight ||
-        SkyThemeId.forest =>
-          Brightness.dark,
+        SkyThemeId.cream ||
+        SkyThemeId.forest ||
+        SkyThemeId.custom =>
+          Brightness.light,
+        SkyThemeId.deepSpace || SkyThemeId.indigoNight => Brightness.dark,
         SkyThemeId.system => Brightness.light,
       };
 

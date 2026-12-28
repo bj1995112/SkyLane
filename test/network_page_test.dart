@@ -10,7 +10,7 @@ void main() {
       (tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
-    tester.view.physicalSize = const Size(780, 2600);
+    tester.view.physicalSize = const Size(780, 4400);
     tester.view.devicePixelRatio = 2.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(

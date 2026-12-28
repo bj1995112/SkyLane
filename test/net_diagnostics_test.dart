@@ -334,6 +334,22 @@ void main() {
       expect(enabled.last.url, 'https://example.com');
     });
 
+    test('probe domain presets cover domestic/foreign, customs persist', () {
+      expect(kProbeDomainPresets['国内'], contains('www.bilibili.com'));
+      expect(kProbeDomainPresets['国外'], contains('chat.openai.com'));
+      final int total = kProbeDomainPresets.values
+          .fold(0, (int a, List<String> g) => a + g.length);
+      expect(total, greaterThanOrEqualTo(14));
+      expect(normalizeProbeDomain('https://Example.com/path'), 'example.com');
+      expect(normalizeProbeDomain('localhost'), isNull);
+      final AppSettings settings =
+          AppSettings(customProbeDomains: <String>['example.org']);
+      expect(AppSettings.fromJson(settings.toJson()).customProbeDomains,
+          <String>['example.org']);
+      expect(AppSettings.fromJson(<String, dynamic>{}).customProbeDomains,
+          isEmpty);
+    });
+
     test('normalizeUnlockUrl validation', () {
       expect(
           normalizeUnlockUrl('example.com/path'), 'https://example.com/path');
@@ -343,18 +359,56 @@ void main() {
       expect(normalizeUnlockUrl(''), isNull);
     });
 
+    test('expanded catalogue is opt-in, grouped, defaults unchanged', () {
+      expect(kUnlockTargets.length, greaterThanOrEqualTo(17));
+      for (final String name in <String>[
+        'HBO Max',
+        'Prime Video',
+        'Hulu',
+        'Gemini',
+        'Claude',
+        'TikTok',
+        'Instagram',
+        'X',
+        'Telegram',
+        'Google',
+      ]) {
+        expect(kUnlockTargets.map((UnlockTarget t) => t.name), contains(name));
+      }
+      // No opt-ins: only the original five run.
+      final List<UnlockTarget> defaults = enabledUnlockTargets(
+        disabledNames: const <String>[],
+        custom: const <CustomUnlockTarget>[],
+      );
+      expect(defaults.map((UnlockTarget t) => t.name),
+          <String>['Netflix', 'YouTube', 'Disney+', 'Spotify', 'ChatGPT']);
+      // Opted-in extras join; categories cover every built-in.
+      final List<UnlockTarget> withExtras = enabledUnlockTargets(
+        disabledNames: const <String>[],
+        extraEnabledNames: const <String>['TikTok', 'Claude'],
+        custom: const <CustomUnlockTarget>[],
+      );
+      expect(withExtras.map((UnlockTarget t) => t.name),
+          containsAll(<String>['TikTok', 'Claude']));
+      expect(kUnlockTargets.every((UnlockTarget t) => t.category.isNotEmpty),
+          isTrue);
+    });
+
     test('settings persist unlock switches and customs, old json loads', () {
       final AppSettings settings = AppSettings(
         disabledUnlockTargets: <String>['Netflix'],
+        extraEnabledUnlockTargets: <String>['TikTok'],
         customUnlockTargets: <CustomUnlockTarget>[
           const CustomUnlockTarget(name: '我的站', url: 'https://example.com'),
         ],
       );
       final AppSettings restored = AppSettings.fromJson(settings.toJson());
       expect(restored.disabledUnlockTargets, <String>['Netflix']);
+      expect(restored.extraEnabledUnlockTargets, <String>['TikTok']);
       expect(restored.customUnlockTargets.single.name, '我的站');
       final AppSettings legacy = AppSettings.fromJson(<String, dynamic>{});
       expect(legacy.disabledUnlockTargets, isEmpty);
+      expect(legacy.extraEnabledUnlockTargets, isEmpty);
       expect(legacy.customUnlockTargets, isEmpty);
     });
   });

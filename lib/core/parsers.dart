@@ -13,11 +13,17 @@
 library;
 
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:yaml/yaml.dart';
 
 import 'models.dart';
 import 'presets.dart';
+
+/// Import progress: fraction 0..1 plus a human stage label.
+/// Reported from the background isolate for large payloads so
+/// the UI can show real progress instead of freezing.
+typedef ImportProgress = void Function(double fraction, String stage);
 
 /// Summary of one policy group found in a subscription, for the UI
 /// import-choice sheet (group name / type / member count).
@@ -149,8 +155,9 @@ ParseResult parseSubscription(
   String content, {
   ImportFormatChoice format = ImportFormatChoice.auto,
   CustomImportTemplate? customTemplate,
+  ImportProgress? onProgress,
 }) {
-  final text = content.trim();
+  final text = content.replaceFirst('\uFEFF', '').trim();
   if (text.isEmpty) {
     return ParseResult(
       nodes: const [],
@@ -158,10 +165,11 @@ ParseResult parseSubscription(
       format: 'unknown',
     );
   }
+  onProgress?.call(0.05, '识别格式');
 
   switch (format) {
     case ImportFormatChoice.clashYaml:
-      return parseClashYaml(text);
+      return parseClashYaml(text, onProgress: onProgress);
     case ImportFormatChoice.singBoxJson:
       return parseSingBoxJson(text);
     case ImportFormatChoice.shareLinks:
@@ -175,11 +183,11 @@ ParseResult parseSubscription(
           format: 'base64-links',
         );
       }
-      final inner = parseSubscription(decoded);
+      final inner = parseSubscription(decoded, onProgress: onProgress);
       return ParseResult(
         nodes: inner.nodes,
         errors: inner.errors,
-        format: 'base64-links',
+        format: inner.format == 'links' ? 'base64-links' : inner.format,
         routingSummary: inner.routingSummary,
         routingData: inner.routingData,
       );
@@ -196,41 +204,216 @@ ParseResult parseSubscription(
       break;
   }
 
-  // JSON (sing-box config or a bare outbound list).
+  // HTML error / login pages are a common subscription failure;
+  // say so instead of "unknown format".
+  final String lowerHead = text.length > 512
+      ? text.substring(0, 512).toLowerCase()
+      : text.toLowerCase();
+  if (lowerHead.startsWith('<!doctype html') || lowerHead.startsWith('<html')) {
+    return ParseResult(
+      nodes: const [],
+      errors: const ['订阅返回的是网页（HTML），不是节点数据：链接可能已失效或需要登录/更换 User-Agent'],
+      format: 'unknown',
+    );
+  }
+
+  // JSON: sing-box config, bare outbound list, or Clash JSON
+  // (proxies/proxy-groups as JSON, some panels serve this).
   if (text.startsWith('{') || text.startsWith('[')) {
+    if (RegExp(r'"proxies"\s*:').hasMatch(text)) {
+      return parseClashYaml(text, onProgress: onProgress);
+    }
     return parseSingBoxJson(text);
   }
 
-  // Clash YAML: a top-level `proxies:` key. Checked before base64 because
-  // YAML is never valid base64 (it contains ':' and newlines with spaces).
-  if (RegExp(r'(^|\n)\s*proxies\s*:').hasMatch(text)) {
-    return parseClashYaml(text);
+  // Clash YAML: proxies / proxy-groups / proxy-providers at top
+  // level. Checked before base64 because YAML is never valid
+  // base64 (it contains ':' and newlines with spaces).
+  if (RegExp(r'(^|\n)\s*(proxies|proxy-groups|proxy-providers)\s*:')
+      .hasMatch(text)) {
+    return parseClashYaml(text, onProgress: onProgress);
   }
+  // sing-box config written as YAML.
+  if (RegExp(r'(^|\n)\s*outbounds\s*:').hasMatch(text)) {
+    try {
+      final Object? doc = loadYaml(text);
+      return parseSingBoxJson(jsonEncode(_deepPlain(doc)));
+    } catch (_) {
+      // Fall through to other detectors.
+    }
+  }
+
+  // Surge / Quantumult X / Loon style lines.
+  final ParseResult? surge = tryParseSurgeLines(text);
+  if (surge != null && surge.nodes.isNotEmpty) return surge;
 
   // Plain share-link list.
   if (text.contains('://')) {
     return parseShareLinks(text);
   }
 
-  // Whole-body base64 (standard airport subscription).
+  // Whole-body base64 (standard airport subscription). The
+  // decoded body may itself be links, Clash YAML or JSON.
   final decoded = tryDecodeBase64Text(text);
-  if (decoded != null && decoded.contains('://')) {
-    final inner = parseShareLinks(decoded);
-    return ParseResult(
-      nodes: inner.nodes,
-      errors: inner.errors,
-      format: 'base64-links',
-    );
-  }
-  if (decoded != null && decoded.trim().startsWith('{')) {
-    return parseSingBoxJson(decoded);
+  if (decoded != null && decoded.trim().isNotEmpty) {
+    final inner = parseSubscription(decoded, onProgress: onProgress);
+    if (inner.nodes.isNotEmpty || inner.hasRoutingInfo) {
+      return ParseResult(
+        nodes: inner.nodes,
+        errors: inner.errors,
+        format: inner.format == 'links' ? 'base64-links' : inner.format,
+        routingSummary: inner.routingSummary,
+        routingData: inner.routingData,
+      );
+    }
   }
 
   return ParseResult(
     nodes: const [],
-    errors: const ['unrecognised subscription format'],
+    errors: const [
+      '无法识别订阅格式：支持 Clash YAML/JSON、sing-box JSON/YAML、'
+          '分享链接、Base64、Surge/Quantumult X 文本；'
+          '也可以在导入时手动指定格式',
+    ],
     format: 'unknown',
   );
+}
+
+/// Background-isolate parse for large payloads: YAML decoding and
+/// rule mapping for a 9k-rule Clash config must not freeze the UI.
+/// Small payloads parse inline (isolate startup would dominate).
+Future<ParseResult> parseSubscriptionAsync(
+  String content, {
+  ImportFormatChoice format = ImportFormatChoice.auto,
+  CustomImportTemplate? customTemplate,
+  ImportProgress? onProgress,
+}) async {
+  if (content.length < 64 * 1024) {
+    return parseSubscription(
+      content,
+      format: format,
+      customTemplate: customTemplate,
+      onProgress: onProgress,
+    );
+  }
+  onProgress?.call(0.02, '后台解析中');
+  final ReceivePort port = ReceivePort();
+  final Isolate isolate = await Isolate.spawn(
+    _parseIsolateEntry,
+    <Object?>[port.sendPort, content, format, customTemplate],
+    errorsAreFatal: false,
+  );
+  try {
+    await for (final Object? message in port) {
+      if (message is List && message.length == 3 && message[0] == 'progress') {
+        onProgress?.call(
+          (message[1] as num).toDouble(),
+          message[2].toString(),
+        );
+      } else if (message is ParseResult) {
+        onProgress?.call(1, '解析完成');
+        return message;
+      } else if (message is List &&
+          message.isNotEmpty &&
+          message[0] == 'error') {
+        return ParseResult(
+          nodes: const [],
+          errors: <String>['后台解析失败：${message[1]}'],
+          format: 'unknown',
+        );
+      }
+    }
+    return ParseResult(
+      nodes: const [],
+      errors: const ['后台解析中断'],
+      format: 'unknown',
+    );
+  } finally {
+    isolate.kill(priority: Isolate.immediate);
+    port.close();
+  }
+}
+
+void _parseIsolateEntry(List<Object?> args) {
+  final SendPort port = args[0] as SendPort;
+  try {
+    final ParseResult result = parseSubscription(
+      args[1] as String,
+      format: args[2] as ImportFormatChoice,
+      customTemplate: args[3] as CustomImportTemplate?,
+      onProgress: (double f, String stage) =>
+          port.send(<Object?>['progress', f, stage]),
+    );
+    port.send(result);
+  } catch (e) {
+    port.send(<Object?>['error', e.toString()]);
+  }
+}
+
+/// Background-isolate [applyImportMode] for large rule lists,
+/// with the same small-payload inline shortcut.
+Future<ImportOutcome> applyImportModeAsync(
+  ParseResult result,
+  ImportMode mode, {
+  RoutingProfile? presetProfile,
+  String profileName = '订阅策略',
+  ImportProgress? onProgress,
+}) async {
+  final int ruleCount = result.routingData.clashRules.length +
+      ((result.routingData.singBoxRoute?['rules'] as List?)?.length ?? 0);
+  if (ruleCount < 500) {
+    return applyImportMode(
+      result,
+      mode,
+      presetProfile: presetProfile,
+      profileName: profileName,
+      onProgress: onProgress,
+    );
+  }
+  onProgress?.call(0.05, '后台映射策略');
+  final ReceivePort port = ReceivePort();
+  final Isolate isolate = await Isolate.spawn(
+    _applyIsolateEntry,
+    <Object?>[port.sendPort, result, mode, presetProfile, profileName],
+    errorsAreFatal: false,
+  );
+  try {
+    await for (final Object? message in port) {
+      if (message is List && message.length == 3 && message[0] == 'progress') {
+        onProgress?.call(
+          (message[1] as num).toDouble(),
+          message[2].toString(),
+        );
+      } else if (message is ImportOutcome) {
+        onProgress?.call(1, '映射完成');
+        return message;
+      } else if (message is List &&
+          message.isNotEmpty &&
+          message[0] == 'error') {
+        throw FormatException('后台映射失败：${message[1]}');
+      }
+    }
+    throw const FormatException('后台映射中断');
+  } finally {
+    isolate.kill(priority: Isolate.immediate);
+    port.close();
+  }
+}
+
+void _applyIsolateEntry(List<Object?> args) {
+  final SendPort port = args[0] as SendPort;
+  try {
+    port.send(applyImportMode(
+      args[1] as ParseResult,
+      args[2] as ImportMode,
+      presetProfile: args[3] as RoutingProfile?,
+      profileName: args[4] as String,
+      onProgress: (double f, String stage) =>
+          port.send(<Object?>['progress', f, stage]),
+    ));
+  } catch (e) {
+    port.send(<Object?>['error', e.toString()]);
+  }
 }
 
 /// Parses a payload through a user-saved field mapping
@@ -431,6 +614,11 @@ ProxyNode parseShareLink(String link) {
       return _parseAnyTls(trimmed);
     case 'hysteria':
       return _parseHysteria(trimmed);
+    case 'socks5':
+    case 'socks':
+    case 'http':
+    case 'https':
+      return _parseSocksOrHttp(trimmed, scheme);
     default:
       throw FormatException('unsupported scheme: $scheme', link);
   }
@@ -808,49 +996,228 @@ void _applyTransportOptions(
   }
 }
 
+ProxyNode _parseSocksOrHttp(String link, String scheme) {
+  final uri = Uri.tryParse(link);
+  if (uri == null || uri.host.isEmpty) {
+    throw FormatException('invalid $scheme link', link);
+  }
+  final String userInfo = _decodeComponent(uri.userInfo);
+  final int colon = userInfo.indexOf(':');
+  final Map<String, dynamic> options = <String, dynamic>{};
+  if (colon > 0) {
+    options['username'] = userInfo.substring(0, colon);
+  } else if (userInfo.isNotEmpty) {
+    options['username'] = userInfo;
+  }
+  if (scheme == 'https') options['tls'] = true;
+  return _node(
+    link: link,
+    name: _decodeComponent(uri.fragment),
+    protocol:
+        scheme.startsWith('socks') ? ProxyProtocol.socks : ProxyProtocol.http,
+    server: uri.host,
+    port: uri.hasPort ? uri.port : (scheme == 'https' ? 443 : 1080),
+    password: colon >= 0 ? userInfo.substring(colon + 1) : null,
+    options: options,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Surge / Quantumult X / Loon text lines
+// ---------------------------------------------------------------------------
+
+/// Parses Surge-style `Name = ss, server, port, encrypt-method=…,
+/// password=…` lines and Quantumult X `shadowsocks=server:port,
+/// method=…, password=…, tag=Name` lines. Returns null when the
+/// payload does not look like either (so auto-detection can move
+/// on); unsupported line types are reported, not fatal.
+ParseResult? tryParseSurgeLines(String content) {
+  final List<ProxyNode> nodes = <ProxyNode>[];
+  final List<String> errors = <String>[];
+  int recognised = 0;
+  for (final String rawLine in content.split(RegExp(r'\r?\n'))) {
+    final String line = rawLine.trim();
+    if (line.isEmpty ||
+        line.startsWith('#') ||
+        line.startsWith('[') ||
+        line.startsWith('//')) {
+      continue;
+    }
+    // Quantumult X: type=server:port, key=value, ..., tag=Name
+    final RegExpMatch? qx = RegExp(
+      r'^(shadowsocks|trojan|vmess|http|socks5)\s*=\s*([^,]+),?(.*)$',
+      caseSensitive: false,
+    ).firstMatch(line);
+    // Surge: Name = type, server, port, key=value, ...
+    final RegExpMatch? surge = RegExp(
+      r'^([^=]+?)\s*=\s*(ss|trojan|vmess|vless|http|socks5|hysteria2|tuic)\s*,\s*([^,]+?)\s*,\s*(\d+)\s*(?:,(.*))?$',
+      caseSensitive: false,
+    ).firstMatch(line);
+    if (qx == null && surge == null) continue;
+    recognised++;
+    try {
+      if (surge != null) {
+        final Map<String, String> kv = _kvPairs(surge.group(5) ?? '');
+        nodes.add(_nodeFromSurgeFields(
+          name: surge.group(1)!.trim(),
+          type: surge.group(2)!.toLowerCase(),
+          server: surge.group(3)!.trim(),
+          port: int.parse(surge.group(4)!),
+          kv: kv,
+          source: line,
+        ));
+      } else {
+        final (String server, int port) = _splitHostPort(qx!.group(2)!.trim());
+        final Map<String, String> kv = _kvPairs(qx.group(3) ?? '');
+        nodes.add(_nodeFromSurgeFields(
+          name: kv['tag'] ?? kv['remark'] ?? '',
+          type: qx.group(1)!.toLowerCase(),
+          server: server,
+          port: port,
+          kv: kv,
+          source: line,
+        ));
+      }
+    } catch (e) {
+      errors.add('跳过 Surge/Quantumult X 行（${_shorten(line)}）：$e');
+    }
+  }
+  if (recognised == 0) return null;
+  return ParseResult(nodes: nodes, errors: errors, format: 'surge-text');
+}
+
+Map<String, String> _kvPairs(String rest) {
+  final Map<String, String> kv = <String, String>{};
+  for (final String part in rest.split(',')) {
+    final int eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    kv[part.substring(0, eq).trim().toLowerCase()] =
+        part.substring(eq + 1).trim();
+  }
+  return kv;
+}
+
+ProxyNode _nodeFromSurgeFields({
+  required String name,
+  required String type,
+  required String server,
+  required int port,
+  required Map<String, String> kv,
+  required String source,
+}) {
+  final ProxyProtocol protocol = switch (type) {
+    'ss' || 'shadowsocks' => ProxyProtocol.shadowsocks,
+    'socks5' => ProxyProtocol.socks,
+    _ => ProxyProtocol.fromWire(type),
+  };
+  if (protocol == ProxyProtocol.unknown) {
+    throw FormatException('unsupported type: $type');
+  }
+  final Map<String, dynamic> options = <String, dynamic>{};
+  final String sni = kv['sni'] ?? kv['peer'] ?? kv['host'] ?? '';
+  if (protocol == ProxyProtocol.trojan ||
+      protocol == ProxyProtocol.hysteria2 ||
+      protocol == ProxyProtocol.tuic ||
+      kv['tls'] == 'true') {
+    options['tls'] = true;
+  }
+  if (sni.isNotEmpty) options['sni'] = sni;
+  if (_truthy(kv['skip-cert-verify']) || _truthy(kv['allow-insecure'])) {
+    options['insecure'] = true;
+  }
+  if ((kv['username'] ?? '').isNotEmpty) options['username'] = kv['username'];
+  final String wsPath = kv['ws-path'] ?? kv['path'] ?? '';
+  if (kv['ws'] == 'true' || wsPath.isNotEmpty) {
+    options['transportType'] = 'ws';
+    options['wsPath'] = wsPath.isEmpty ? '/' : wsPath;
+    if ((kv['ws-headers'] ?? '').contains('Host:')) {
+      options['wsHost'] =
+          kv['ws-headers']!.split('Host:').last.split('|').first.trim();
+    }
+  }
+  return _node(
+    link: 'surge:$source',
+    name: name,
+    protocol: protocol,
+    server: server,
+    port: port,
+    password: kv['password'],
+    uuid: kv['uuid'] ?? kv['id'],
+    method: kv['encrypt-method'] ?? kv['method'] ?? kv['cipher'],
+    options: options,
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Clash / mihomo YAML
 // ---------------------------------------------------------------------------
 
-/// Parses a Clash/mihomo YAML config, converting its `proxies:` list.
-ParseResult parseClashYaml(String content) {
+/// Parses a Clash/mihomo config (YAML, or the same shape as
+/// JSON), converting its `proxies:` list plus groups/rules.
+ParseResult parseClashYaml(String content, {ImportProgress? onProgress}) {
   final Object? doc;
   try {
-    doc = loadYaml(content);
+    doc = content.trimLeft().startsWith('{')
+        ? jsonDecode(content)
+        : loadYaml(content);
   } catch (e) {
     return ParseResult(
       nodes: const [],
-      errors: <String>['invalid YAML: $e'],
+      errors: <String>['invalid Clash config: $e'],
       format: 'clash-yaml',
     );
   }
   if (doc is! Map) {
     return ParseResult(
       nodes: const [],
-      errors: const ['YAML root is not a mapping'],
+      errors: const ['Clash config root is not a mapping'],
       format: 'clash-yaml',
     );
   }
+  onProgress?.call(0.35, '解析节点');
   final proxies = doc['proxies'];
-  if (proxies is! List) {
+  final bool hasProviders = doc['proxy-providers'] is Map &&
+      (doc['proxy-providers'] as Map).isNotEmpty;
+  if (proxies is! List && !hasProviders) {
     return ParseResult(
       nodes: const [],
-      errors: const ['no proxies: list in YAML'],
+      errors: const ['Clash 配置里没有 proxies 节点列表'],
       format: 'clash-yaml',
     );
   }
 
   final nodes = <ProxyNode>[];
   final errors = <String>[];
-  for (final entry in proxies) {
-    try {
-      if (entry is! Map) {
-        throw const FormatException('proxy entry is not a mapping');
+  if (proxies is List) {
+    for (int i = 0; i < proxies.length; i++) {
+      final Object? entry = proxies[i];
+      if (i % 200 == 199) {
+        onProgress?.call(
+          0.35 + 0.25 * (i + 1) / proxies.length,
+          '解析节点 ${i + 1}/${proxies.length}',
+        );
       }
-      nodes.add(_nodeFromClashProxy(_plainMap(entry)));
-    } catch (e) {
-      errors.add('skipped clash proxy: $e');
+      try {
+        if (entry is! Map) {
+          throw const FormatException('proxy entry is not a mapping');
+        }
+        final Map<String, dynamic> map = _plainMap(entry);
+        final String type = (map['type'] ?? '').toString().toLowerCase();
+        // Structural entries some configs list as proxies.
+        if (type == 'direct' || type == 'reject' || type == 'reject-drop') {
+          continue;
+        }
+        nodes.add(_nodeFromClashProxy(map));
+      } catch (e) {
+        errors.add('skipped clash proxy: $e');
+      }
     }
+  }
+  if (nodes.isEmpty && hasProviders) {
+    errors.add(
+      '该 Clash 配置的节点只在 proxy-providers 里（需另行下载），'
+      '本地没有可导入节点；请换用含 proxies 的订阅链接',
+    );
   }
 
   // Routing part: proxy-groups / rules / rule-providers.
@@ -873,6 +1240,7 @@ ParseResult parseClashYaml(String content) {
       }
     }
   }
+  onProgress?.call(0.65, '解析策略组与规则');
 
   return ParseResult(
     nodes: nodes,
@@ -884,8 +1252,7 @@ ParseResult parseClashYaml(String content) {
             (g) => ProxyGroupSummary(
               name: (g['name'] ?? '').toString(),
               type: (g['type'] ?? 'select').toString(),
-              memberCount:
-                  g['proxies'] is List ? (g['proxies'] as List).length : 0,
+              memberCount: _clashGroupMemberCount(g, nodes.length),
             ),
           )
           .toList(),
@@ -899,6 +1266,16 @@ ParseResult parseClashYaml(String content) {
       clashRuleProviders: providers,
     ),
   );
+}
+
+int _clashGroupMemberCount(Map<String, dynamic> group, int nodeCount) {
+  final int listed =
+      group['proxies'] is List ? (group['proxies'] as List).length : 0;
+  final bool includeAll = group['include-all'] == true ||
+      group['include-all-proxies'] == true ||
+      group['include-all-providers'] == true ||
+      (group['use'] is List && (group['use'] as List).isNotEmpty);
+  return includeAll ? nodeCount + listed : listed;
 }
 
 ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
@@ -992,8 +1369,7 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
           // sing-box, not an ss plugin: keep structured options
           // for the compiler instead of plugin/plugin_opts.
           options['shadowTlsHost'] = (opts['host'] ?? '').toString();
-          options['shadowTlsPassword'] =
-              (opts['password'] ?? '').toString();
+          options['shadowTlsPassword'] = (opts['password'] ?? '').toString();
           options['shadowTlsVersion'] =
               int.tryParse((opts['version'] ?? '3').toString()) ?? 3;
         } else {
@@ -1023,8 +1399,7 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
       break;
     case ProxyProtocol.hysteria:
       final upH = int.tryParse(s('up').replaceAll(RegExp(r'[^0-9]'), ''));
-      final downH =
-          int.tryParse(s('down').replaceAll(RegExp(r'[^0-9]'), ''));
+      final downH = int.tryParse(s('down').replaceAll(RegExp(r'[^0-9]'), ''));
       if (upH != null) options['upMbps'] = upH;
       if (downH != null) options['downMbps'] = downH;
       if (s('obfs').isNotEmpty) options['obfsPassword'] = s('obfs');
@@ -1529,6 +1904,7 @@ ImportOutcome applyImportMode(
   ImportMode mode, {
   RoutingProfile? presetProfile,
   String profileName = '订阅策略',
+  ImportProgress? onProgress,
 }) {
   if (mode == ImportMode.nodesOnly || !result.hasRoutingInfo) {
     return ImportOutcome(
@@ -1538,23 +1914,36 @@ ImportOutcome applyImportMode(
       warnings: const <String>[],
     );
   }
-  final mapper = _PolicyMapper(result, profileName);
+  final mapper = _PolicyMapper(result, profileName, onProgress: onProgress);
   if (mode == ImportMode.nodesAndPools) {
     return mapper.mapPoolsOnly(presetProfile ?? defaultProfile());
   }
   return mapper.map();
 }
 
+/// One parsed Clash rule condition (before target resolution).
+class _RuleCondition {
+  _RuleCondition(this.flowClass);
+
+  final FlowClass flowClass;
+}
+
 class _PolicyMapper {
-  _PolicyMapper(this.result, this.profileName);
+  _PolicyMapper(this.result, this.profileName, {this.onProgress});
 
   final ParseResult result;
   final String profileName;
+  final ImportProgress? onProgress;
   final List<String> warnings = <String>[];
+  final Set<String> _warned = <String>{};
   final List<ExitPool> pools = <ExitPool>[];
   final Map<String, String> _poolIdByName = <String, String>{};
   final Map<String, SelectorType> _selectorByPoolId = <String, SelectorType>{};
   final Map<String, RuleSetRef> _ruleSets = <String, RuleSetRef>{};
+
+  void _warn(String message) {
+    if (_warned.add(message)) warnings.add(message);
+  }
 
   Map<String, ProxyNode> get _nodesByName =>
       <String, ProxyNode>{for (final n in result.nodes) n.name: n};
@@ -1600,12 +1989,15 @@ class _PolicyMapper {
           name: name,
           nodeIds: List<String>.of(pool.nodeIds),
           includeAll: pool.includeAll,
-          selectorType: _selectorByPoolId[pool.id] ?? SelectorType.auto,
+          includeDirect: pool.includeDirect,
+          includeReject: pool.includeReject,
+          selectorType: pool.selectorType,
+          selectedNodeId: pool.selectedNodeId,
         ),
       );
     }
     if (pools.isEmpty) {
-      warnings.add('该订阅未检测到策略组，已按仅节点导入');
+      _warn('该订阅未检测到策略组，已按仅节点导入');
     }
     return ImportOutcome(
       mode: ImportMode.nodesAndPools,
@@ -1639,6 +2031,7 @@ class _PolicyMapper {
       pools.add(proxyPool());
       finalPoolId ??= 'pool-proxy';
     }
+    onProgress?.call(1, '映射完成');
 
     return ImportOutcome(
       mode: ImportMode.nodesAndPolicies,
@@ -1670,54 +2063,73 @@ class _PolicyMapper {
       case 'load-balance':
         return SelectorType.loadBalance;
       default:
-        warnings.add('策略组「$groupName」类型 $type 无对应选择器，已按自动测速处理');
+        _warn('策略组「$groupName」类型 $type 无对应选择器，已按自动测速处理');
         return SelectorType.auto;
     }
   }
 
   void _buildClashPools(List<Map<String, dynamic>> groups) {
-    final groupNames = groups
-        .map((g) => (g['name'] ?? '').toString())
-        .where((n) => n.isNotEmpty)
-        .toSet();
+    final Map<String, Map<String, dynamic>> groupByName =
+        <String, Map<String, dynamic>>{
+      for (final g in groups)
+        if ((g['name'] ?? '').toString().isNotEmpty)
+          (g['name'] ?? '').toString(): g,
+    };
 
-    List<String> expandMembers(
+    // Expands members to (nodeIds in listed order, hasDirect,
+    // hasReject, firstMemberId). Nested groups expand inline;
+    // DIRECT/REJECT become special selectable members instead of
+    // being dropped.
+    (List<String>, bool, bool, String?) expandMembers(
       List<dynamic> members,
       Set<String> visiting,
       String owner,
     ) {
       final ids = <String>[];
+      var hasDirect = false;
+      var hasReject = false;
+      String? first;
+      void note(String id) => first ??= id;
       for (final raw in members) {
         final member = raw.toString();
         final upper = member.toUpperCase();
-        if (upper == 'DIRECT' || upper == 'REJECT' || upper == 'REJECT-DROP') {
-          warnings.add('策略组「$owner」包含 $member，已忽略该成员');
+        if (upper == 'DIRECT') {
+          hasDirect = true;
+          note(kDirectMemberId);
+          continue;
+        }
+        if (upper == 'REJECT' || upper == 'REJECT-DROP') {
+          hasReject = true;
+          note(kRejectMemberId);
           continue;
         }
         final node = _nodesByName[member];
         if (node != null) {
           if (!ids.contains(node.id)) ids.add(node.id);
+          note(node.id);
           continue;
         }
-        if (groupNames.contains(member)) {
+        final nested = groupByName[member];
+        if (nested != null) {
           if (!visiting.add(member)) {
-            warnings.add('策略组「$owner」存在循环引用 $member，已跳过');
+            _warn('策略组「$owner」存在循环引用 $member，已跳过');
             continue;
           }
-          final nested = groups.firstWhere(
-            (g) => (g['name'] ?? '').toString() == member,
-          );
           final nestedMembers =
               nested['proxies'] is List ? nested['proxies'] as List : const [];
-          for (final id in expandMembers(nestedMembers, visiting, owner)) {
+          final sub = expandMembers(nestedMembers, visiting, owner);
+          for (final id in sub.$1) {
             if (!ids.contains(id)) ids.add(id);
           }
+          hasDirect = hasDirect || sub.$2;
+          hasReject = hasReject || sub.$3;
+          if (sub.$4 != null) note(sub.$4!);
           visiting.remove(member);
           continue;
         }
-        warnings.add('策略组「$owner」成员「$member」未找到对应节点，已忽略');
+        _warn('策略组「$owner」成员「$member」未找到对应节点，已忽略');
       }
-      return ids;
+      return (ids, hasDirect, hasReject, first);
     }
 
     for (final group in groups) {
@@ -1725,22 +2137,81 @@ class _PolicyMapper {
       if (name.isEmpty) continue;
       final members =
           group['proxies'] is List ? group['proxies'] as List : const [];
-      if (group['use'] is List && (group['use'] as List).isNotEmpty) {
-        warnings.add('策略组「$name」使用了 proxy-provider（use），成员按全部节点处理');
+      final expanded = expandMembers(members, <String>{name}, name);
+      List<String> nodeIds = expanded.$1;
+      String? first = expanded.$4;
+
+      // include-all / use proxy-providers: membership is every
+      // node (provider payloads are not fetched at parse time),
+      // narrowed by filter / exclude-filter regexes when present.
+      final bool includeAll = group['include-all'] == true ||
+          group['include-all-proxies'] == true ||
+          group['include-all-providers'] == true ||
+          (group['use'] is List && (group['use'] as List).isNotEmpty);
+      final String filter = (group['filter'] ?? '').toString();
+      final String excludeFilter = (group['exclude-filter'] ?? '').toString();
+      bool filtered = false;
+      if (includeAll || filter.isNotEmpty) {
+        RegExp? includeRe;
+        RegExp? excludeRe;
+        try {
+          if (filter.isNotEmpty) includeRe = RegExp(filter);
+          if (excludeFilter.isNotEmpty) excludeRe = RegExp(excludeFilter);
+        } catch (_) {
+          _warn('策略组「$name」的 filter 正则无法解析，已忽略过滤');
+        }
+        final List<String> matched = <String>[
+          for (final ProxyNode n in result.nodes)
+            if (!n.isInfoNode &&
+                (includeRe == null || includeRe.hasMatch(n.name)) &&
+                (excludeRe == null || !excludeRe.hasMatch(n.name)))
+              n.id,
+        ];
+        filtered = includeRe != null || excludeRe != null;
+        for (final String id in matched) {
+          if (!nodeIds.contains(id)) nodeIds.add(id);
+        }
+        if (first == null && matched.isNotEmpty) first = matched.first;
       }
-      final nodeIds = expandMembers(members, <String>{name}, name);
+
+      final SelectorType selector =
+          _clashSelector((group['type'] ?? 'select').toString(), name);
+      // Clash select default = first listed member (or an
+      // explicit default-selected when the config carries one).
+      String? selected;
+      if (selector == SelectorType.manual) {
+        final String explicit = (group['default-selected'] ?? '').toString();
+        if (explicit.isNotEmpty) {
+          final upper = explicit.toUpperCase();
+          selected = upper == 'DIRECT'
+              ? kDirectMemberId
+              : (upper == 'REJECT' || upper == 'REJECT-DROP')
+                  ? kRejectMemberId
+                  : _nodesByName[explicit]?.id ?? first;
+        } else {
+          selected = first;
+        }
+      }
       final poolId = 'pool-${stableNodeId(name)}';
       pools.add(
         ExitPool(
           id: poolId,
           name: name,
           nodeIds: nodeIds,
-          includeAll: nodeIds.isEmpty,
+          // Unfiltered include-all stays dynamic so subscription
+          // updates refresh membership; a filtered snapshot is
+          // explicit ids (the filter already ran).
+          includeAll: includeAll && !filtered && nodeIds.isEmpty
+              ? true
+              : (includeAll && !filtered && members.isEmpty),
+          includeDirect: expanded.$2,
+          includeReject: expanded.$3,
+          selectorType: selector,
+          selectedNodeId: selected,
         ),
       );
       _poolIdByName[name] = poolId;
-      _selectorByPoolId[poolId] =
-          _clashSelector((group['type'] ?? 'select').toString(), name);
+      _selectorByPoolId[poolId] = selector;
     }
   }
 
@@ -1751,13 +2222,51 @@ class _PolicyMapper {
       final members =
           group['outbounds'] is List ? group['outbounds'] as List : const [];
       final nodeIds = <String>[];
+      var hasDirect = false;
+      var hasReject = false;
+      String? first;
       for (final raw in members) {
-        final node = _nodesByName[raw.toString()];
+        final String member = raw.toString();
+        final String upper = member.toUpperCase();
+        if (upper == 'DIRECT') {
+          hasDirect = true;
+          first ??= kDirectMemberId;
+          continue;
+        }
+        if (upper == 'REJECT' || upper == 'BLOCK') {
+          hasReject = true;
+          first ??= kRejectMemberId;
+          continue;
+        }
+        final node = _nodesByName[member];
         if (node != null) {
           nodeIds.add(node.id);
+          first ??= node.id;
+        } else if (_poolIdByName.containsKey(member)) {
+          // Nested selector: flatten its members.
+          final ExitPool nested =
+              pools.firstWhere((p) => p.id == _poolIdByName[member]);
+          for (final String id in nested.nodeIds) {
+            if (!nodeIds.contains(id)) nodeIds.add(id);
+          }
+          hasDirect = hasDirect || nested.includeDirect;
+          hasReject = hasReject || nested.includeReject;
+          first ??= nested.selectedNodeId;
         } else {
-          warnings.add('出口组「$name」成员「$raw」未找到对应节点，已忽略');
+          _warn('出口组「$name」成员「$raw」未找到对应节点，已忽略');
         }
+      }
+      final SelectorType selector =
+          (group['type'] ?? '').toString() == 'selector'
+              ? SelectorType.manual
+              : SelectorType.auto;
+      String? selected;
+      if (selector == SelectorType.manual) {
+        final String def = (group['default'] ?? '').toString();
+        selected = def.isEmpty
+            ? first
+            : (_nodesByName[def]?.id ??
+                (def.toUpperCase() == 'DIRECT' ? kDirectMemberId : first));
       }
       final poolId = 'pool-${stableNodeId(name)}';
       pools.add(
@@ -1765,13 +2274,15 @@ class _PolicyMapper {
           id: poolId,
           name: name,
           nodeIds: nodeIds,
-          includeAll: nodeIds.isEmpty,
+          includeAll: nodeIds.isEmpty && !hasDirect && !hasReject,
+          includeDirect: hasDirect,
+          includeReject: hasReject,
+          selectorType: selector,
+          selectedNodeId: selected,
         ),
       );
       _poolIdByName[name] = poolId;
-      _selectorByPoolId[poolId] = (group['type'] ?? '').toString() == 'selector'
-          ? SelectorType.manual
-          : SelectorType.auto;
+      _selectorByPoolId[poolId] = selector;
     }
   }
 
@@ -1790,13 +2301,19 @@ class _PolicyMapper {
       final singleId = 'pool-node-${node.id}';
       if (!_poolIdByName.containsValue(singleId)) {
         pools.add(
-          ExitPool(id: singleId, name: node.name, nodeIds: [node.id]),
+          ExitPool(
+            id: singleId,
+            name: node.name,
+            nodeIds: [node.id],
+            selectorType: SelectorType.manual,
+            selectedNodeId: node.id,
+          ),
         );
         _selectorByPoolId[singleId] = SelectorType.manual;
       }
       return (const FlowAction.route(), singleId);
     }
-    warnings.add('规则目标「$target」未找到对应策略组/节点，已按直连处理');
+    _warn('规则目标「$target」未找到对应策略组/节点，已按直连处理');
     return (const FlowAction.direct(), null);
   }
 
@@ -1837,128 +2354,451 @@ class _PolicyMapper {
 
   // -- Clash rules --------------------------------------------------------------
 
+  /// Splits a Clash rule on top-level commas (logical rules nest
+  /// sub-rules in parentheses, which contain commas).
+  List<String> _splitRule(String raw) {
+    final List<String> parts = <String>[];
+    int depth = 0;
+    int start = 0;
+    for (int i = 0; i < raw.length; i++) {
+      final String ch = raw[i];
+      if (ch == '(') depth++;
+      if (ch == ')') depth--;
+      if (ch == ',' && depth == 0) {
+        parts.add(raw.substring(start, i).trim());
+        start = i + 1;
+      }
+    }
+    parts.add(raw.substring(start).trim());
+    return parts;
+  }
+
+  /// Sub-rules of a logical rule body: `((A,x),(B,y))` -> [A,x ; B,y]
+  /// as raw strings.
+  List<String> _logicalSubRules(String body) {
+    String inner = body.trim();
+    if (inner.startsWith('(') && inner.endsWith(')')) {
+      inner = inner.substring(1, inner.length - 1).trim();
+    }
+    final List<String> subs = <String>[];
+    int depth = 0;
+    int start = -1;
+    for (int i = 0; i < inner.length; i++) {
+      final String ch = inner[i];
+      if (ch == '(') {
+        if (depth == 0) start = i + 1;
+        depth++;
+      } else if (ch == ')') {
+        depth--;
+        if (depth == 0 && start >= 0) {
+          subs.add(inner.substring(start, i).trim());
+          start = -1;
+        }
+      }
+    }
+    return subs;
+  }
+
+  /// Merges condition fragments for AND: fields union, but a
+  /// field appearing twice must intersect (ports/networks) or
+  /// narrow (suffixes); anything unrepresentable returns null.
+  FlowClass? _mergeAnd(List<FlowClass> parts, String id, String name) {
+    FlowClass merged = FlowClass(id: id, name: name, logic: FlowLogic.and);
+    for (final FlowClass part in parts) {
+      if (part.invert) return null;
+      List<String> narrow(List<String> cur, List<String> next) {
+        if (cur.isEmpty) return next;
+        if (next.isEmpty) return cur;
+        // Keep the intersection; empty intersection is handled by
+        // the caller via condition loss check below.
+        return cur.where(next.contains).toList();
+      }
+
+      List<int> narrowInt(List<int> cur, List<int> next) {
+        if (cur.isEmpty) return next;
+        if (next.isEmpty) return cur;
+        return cur.where(next.contains).toList();
+      }
+
+      List<String> suffixes = merged.domainSuffixes;
+      if (part.domainSuffixes.isNotEmpty) {
+        if (suffixes.isEmpty) {
+          suffixes = part.domainSuffixes;
+        } else {
+          // AND of suffixes: keep those nested under the other set.
+          final List<String> kept = <String>[
+            for (final String s in suffixes)
+              for (final String t in part.domainSuffixes)
+                if (s == t || s.endsWith('.$t'))
+                  s
+                else if (t.endsWith('.$s'))
+                  t,
+          ];
+          if (kept.isEmpty) return null; // unsatisfiable
+          suffixes = kept.toSet().toList();
+        }
+      }
+      final List<int> ports = narrowInt(merged.ports, part.ports);
+      if (merged.ports.isNotEmpty && part.ports.isNotEmpty && ports.isEmpty) {
+        return null;
+      }
+      final List<String> networks = narrow(merged.networks, part.networks);
+      if (merged.networks.isNotEmpty &&
+          part.networks.isNotEmpty &&
+          networks.isEmpty) {
+        return null;
+      }
+      merged = FlowClass(
+        id: id,
+        name: name,
+        domains: narrow(merged.domains, part.domains),
+        domainSuffixes: suffixes,
+        domainKeywords: <String>[
+          ...merged.domainKeywords,
+          ...part.domainKeywords,
+        ],
+        domainRegexes: <String>[
+          ...merged.domainRegexes,
+          ...part.domainRegexes,
+        ],
+        ipCidrs: narrow(merged.ipCidrs, part.ipCidrs),
+        ports: ports,
+        portRanges: <String>[...merged.portRanges, ...part.portRanges],
+        processNames: narrow(merged.processNames, part.processNames),
+        processPaths: narrow(merged.processPaths, part.processPaths),
+        packageNames: narrow(merged.packageNames, part.packageNames),
+        protocols: narrow(merged.protocols, part.protocols),
+        networks: networks,
+        ruleSetTags: <String>[...merged.ruleSetTags, ...part.ruleSetTags],
+        wifiSsids: narrow(merged.wifiSsids, part.wifiSsids),
+        sourceIpCidrs: narrow(merged.sourceIpCidrs, part.sourceIpCidrs),
+        sourcePorts: narrowInt(merged.sourcePorts, part.sourcePorts),
+        ipIsPrivate: merged.ipIsPrivate ?? part.ipIsPrivate,
+        logic: FlowLogic.and,
+      );
+    }
+    return merged;
+  }
+
+  /// Parses one Clash rule condition (type,value) into a class.
+  /// Returns null (with a warning) when unmappable.
+  _RuleCondition? _clashCondition(
+    String type,
+    String value,
+    String classId,
+    String rawRule,
+    RoutingData data,
+  ) {
+    FlowClass cls({
+      List<String>? domains,
+      List<String>? domainSuffixes,
+      List<String>? domainKeywords,
+      List<String>? domainRegexes,
+      List<String>? ipCidrs,
+      List<int>? ports,
+      List<String>? portRanges,
+      List<String>? processNames,
+      List<String>? processPaths,
+      List<String>? packageNames,
+      List<String>? protocols,
+      List<String>? networks,
+      List<String>? ruleSetTags,
+      List<String>? sourceIpCidrs,
+      List<int>? sourcePorts,
+      bool? ipIsPrivate,
+    }) =>
+        FlowClass(
+          id: classId,
+          name: rawRule,
+          domains: domains,
+          domainSuffixes: domainSuffixes,
+          domainKeywords: domainKeywords,
+          domainRegexes: domainRegexes,
+          ipCidrs: ipCidrs,
+          ports: ports,
+          portRanges: portRanges,
+          processNames: processNames,
+          processPaths: processPaths,
+          packageNames: packageNames,
+          protocols: protocols,
+          networks: networks,
+          ruleSetTags: ruleSetTags,
+          sourceIpCidrs: sourceIpCidrs,
+          sourcePorts: sourcePorts,
+          ipIsPrivate: ipIsPrivate,
+        );
+
+    (List<int>, List<String>) parsePorts(String raw) {
+      final List<int> ports = <int>[];
+      final List<String> ranges = <String>[];
+      for (final String piece in raw.split('/')) {
+        final String v = piece.trim();
+        if (v.contains('-')) {
+          final List<String> ends = v.split('-');
+          if (ends.length == 2) ranges.add('${ends[0]}:${ends[1]}');
+        } else {
+          final int? port = int.tryParse(v);
+          if (port != null) ports.add(port);
+        }
+      }
+      return (ports, ranges);
+    }
+
+    switch (type) {
+      case 'DOMAIN':
+        return _RuleCondition(cls(domains: [value.toLowerCase()]));
+      case 'DOMAIN-SUFFIX':
+        return _RuleCondition(cls(domainSuffixes: [
+          value.toLowerCase().replaceFirst(RegExp(r'^\.'), '')
+        ]));
+      case 'DOMAIN-KEYWORD':
+        return _RuleCondition(cls(domainKeywords: [value.toLowerCase()]));
+      case 'DOMAIN-REGEX':
+        return _RuleCondition(cls(domainRegexes: [value]));
+      case 'DOMAIN-WILDCARD':
+        final String v = value.toLowerCase();
+        if (v.startsWith('*.')) {
+          return _RuleCondition(cls(domainSuffixes: [v.substring(2)]));
+        }
+        if (!v.contains('*')) return _RuleCondition(cls(domains: [v]));
+        final String regex = '^${RegExp.escape(v).replaceAll(r'\*', '.*')}\$';
+        return _RuleCondition(cls(domainRegexes: [regex]));
+      case 'IP-CIDR':
+      case 'IP-CIDR6':
+        return _RuleCondition(cls(ipCidrs: [value]));
+      case 'SRC-IP-CIDR':
+        return _RuleCondition(cls(sourceIpCidrs: [value]));
+      case 'GEOIP':
+        final code = value.toLowerCase();
+        if (code == 'private' || code == 'lan') {
+          return _RuleCondition(cls(ipIsPrivate: true));
+        }
+        return _RuleCondition(cls(ruleSetTags: [_ensureGeoip(code).tag]));
+      case 'GEOSITE':
+        return _RuleCondition(
+            cls(ruleSetTags: [_ensureGeosite(value.toLowerCase()).tag]));
+      case 'PROCESS-NAME':
+        return _RuleCondition(cls(processNames: [value]));
+      case 'PROCESS-PATH':
+        return _RuleCondition(cls(processPaths: [value]));
+      case 'PROCESS-PATH-REGEX':
+        _warn('规则类型 PROCESS-PATH-REGEX 暂不支持映射，已跳过');
+        return null;
+      case 'DST-PORT':
+        final (ports, ranges) = parsePorts(value);
+        if (ports.isEmpty && ranges.isEmpty) break;
+        return _RuleCondition(cls(ports: ports, portRanges: ranges));
+      case 'SRC-PORT':
+        final (ports, ranges) = parsePorts(value);
+        if (ranges.isNotEmpty) {
+          _warn('SRC-PORT 范围 $value 暂不支持映射，已跳过');
+          return null;
+        }
+        if (ports.isEmpty) break;
+        return _RuleCondition(cls(sourcePorts: ports));
+      case 'NETWORK':
+        return _RuleCondition(cls(networks: [value.toLowerCase()]));
+      case 'RULE-SET':
+        return _ruleSetCondition(value, classId, rawRule, data);
+      default:
+        _warn('规则类型 $type 暂不支持映射（$rawRule），已跳过');
+        return null;
+    }
+    _warn('规则「$rawRule」格式无法识别，已跳过');
+    return null;
+  }
+
+  _RuleCondition? _ruleSetCondition(
+    String name,
+    String classId,
+    String rawRule,
+    RoutingData data,
+  ) {
+    final Map<String, dynamic>? provider = data.clashRuleProviders[name];
+    if (provider == null) {
+      _warn('RULE-SET「$name」在 rule-providers 里找不到，已跳过该规则');
+      return null;
+    }
+    final String behavior =
+        (provider['behavior'] ?? 'classical').toString().toLowerCase();
+    // Inline payload: conditions are right here, fold them into
+    // the class instead of inventing a downloadable set.
+    final Object? payload = provider['payload'];
+    if (payload is List && payload.isNotEmpty) {
+      FlowClass? merged;
+      for (final Object? entry in payload) {
+        final String line = entry.toString().trim();
+        if (line.isEmpty) continue;
+        final _RuleCondition? cond = switch (behavior) {
+          'domain' => _RuleCondition(FlowClass(
+              id: classId,
+              name: rawRule,
+              domains: line.startsWith('+.') ? const [] : [line.toLowerCase()],
+              domainSuffixes: line.startsWith('+.')
+                  ? [line.substring(2).toLowerCase()]
+                  : const [],
+            )),
+          'ipcidr' => _RuleCondition(
+              FlowClass(id: classId, name: rawRule, ipCidrs: [line])),
+          _ => () {
+              final List<String> parts = _splitRule(line);
+              if (parts.length < 2) return null;
+              return _clashCondition(
+                parts[0].toUpperCase(),
+                parts[1],
+                classId,
+                rawRule,
+                data,
+              );
+            }(),
+        };
+        if (cond == null) continue;
+        merged = merged == null
+            ? cond.flowClass
+            : mergeFlowClassesOr(merged, cond.flowClass, name: rawRule);
+      }
+      if (merged != null) return _RuleCondition(merged);
+      _warn('RULE-SET「$name」inline payload 无可映射条目，已跳过');
+      return null;
+    }
+
+    final String url = (provider['url'] ?? '').toString();
+    final String format = (provider['format'] ?? '').toString().toLowerCase();
+    if (url.isEmpty) {
+      _warn('RULE-SET「$name」没有 URL 也没有 inline payload，已跳过');
+      return null;
+    }
+    if (format == 'mrs' || url.toLowerCase().endsWith('.mrs')) {
+      _warn('RULE-SET「$name」是 mihomo .mrs 格式，sing-box 无法使用，已跳过');
+      return null;
+    }
+    // .srs binary, sing-box source JSON, and Clash YAML/text
+    // lists (converted to source JSON by the ruleset updater on
+    // download, like user-added custom sets).
+    final bool binary = format == 'srs' || url.toLowerCase().endsWith('.srs');
+    final String tag = 'provider-$name';
+    _ruleSets.putIfAbsent(
+      tag,
+      () => RuleSetRef(
+        tag: tag,
+        url: url,
+        format: binary ? 'binary' : 'source',
+        sourceId: 'custom-single',
+        displayName: name,
+      ),
+    );
+    return _RuleCondition(
+        FlowClass(id: classId, name: rawRule, ruleSetTags: [tag]));
+  }
+
   (List<FlowPolicy>, String?, bool) _mapClashRules(RoutingData data) {
     final policies = <FlowPolicy>[];
     String? finalPoolId;
     var finalDirect = false;
-    var index = 0;
+    final int total = data.clashRules.length;
+    // Exact duplicate conditions are unreachable after the first
+    // occurrence (first match wins), whatever the later target.
+    final Set<String> seenConditions = <String>{};
 
-    for (final rawRule in data.clashRules) {
-      index++;
-      final parts = rawRule.split(',').map((e) => e.trim()).toList();
+    for (int i = 0; i < total; i++) {
+      if (i % 500 == 499) {
+        onProgress?.call(0.7 + 0.25 * (i + 1) / total, '映射规则 ${i + 1}/$total');
+      }
+      final String rawRule = data.clashRules[i].trim();
+      if (rawRule.isEmpty) continue;
+      final List<String> parts = _splitRule(rawRule);
       if (parts.isEmpty) continue;
-      final type = parts[0].toUpperCase();
+      final String type = parts[0].toUpperCase();
+      final int index = i + 1;
+      final String classId = 'imported-class-$index';
 
       if (type == 'MATCH' || type == 'FINAL') {
         final target = parts.length > 1 ? parts[1] : 'DIRECT';
         final resolved = _resolveTarget(target);
         if (resolved.$1.type == FlowActionType.direct) {
           finalDirect = true;
+        } else if (resolved.$1.type == FlowActionType.reject) {
+          // MATCH,REJECT: reject-all final via a catch-all policy.
+          policies.add(FlowPolicy(
+            id: 'imported-policy-$index',
+            name: rawRule,
+            flowClass: FlowClass(id: classId, name: rawRule),
+            action: const FlowAction.reject(),
+          ));
         } else {
           finalPoolId = resolved.$2;
         }
         continue;
       }
-      if (parts.length < 3) {
-        warnings.add('规则「$rawRule」格式无法识别，已跳过');
+
+      if (type == 'AND' || type == 'OR' || type == 'NOT') {
+        if (parts.length < 3) {
+          _warn('逻辑规则「$rawRule」格式无法识别，已跳过');
+          continue;
+        }
+        final String target = parts.last;
+        final String body = parts.sublist(1, parts.length - 1).join(',');
+        final List<FlowClass> subs = <FlowClass>[];
+        bool ok = true;
+        for (final String sub in _logicalSubRules(body)) {
+          final List<String> subParts = _splitRule(sub);
+          if (subParts.length < 2) {
+            ok = false;
+            break;
+          }
+          final _RuleCondition? cond = _clashCondition(
+            subParts[0].toUpperCase(),
+            subParts[1],
+            classId,
+            rawRule,
+            data,
+          );
+          if (cond == null) {
+            ok = false;
+            break;
+          }
+          subs.add(cond.flowClass);
+        }
+        if (!ok || subs.isEmpty) {
+          _warn('逻辑规则「$rawRule」含不支持的子规则，已跳过');
+          continue;
+        }
+        FlowClass? flowClass;
+        if (type == 'OR') {
+          flowClass = subs.reduce(
+            (a, b) => mergeFlowClassesOr(a, b, name: rawRule),
+          );
+        } else if (type == 'AND') {
+          flowClass = _mergeAnd(subs, classId, rawRule);
+        } else {
+          // NOT: invert one AND-merged class.
+          final FlowClass? merged = _mergeAnd(subs, classId, rawRule);
+          flowClass = merged?.copyWith(invert: true);
+        }
+        if (flowClass == null) {
+          _warn('逻辑规则「$rawRule」条件无法表示，已跳过');
+          continue;
+        }
+        policies.add(_policy(index, rawRule, flowClass, target));
         continue;
       }
-      final value = parts[1];
-      final target = parts[2];
-      final classId = 'imported-class-$index';
 
-      FlowClass? flowClass;
-      switch (type) {
-        case 'DOMAIN':
-          flowClass = FlowClass(id: classId, name: rawRule, domains: [value]);
-          break;
-        case 'DOMAIN-SUFFIX':
-          flowClass =
-              FlowClass(id: classId, name: rawRule, domainSuffixes: [value]);
-          break;
-        case 'DOMAIN-KEYWORD':
-          flowClass =
-              FlowClass(id: classId, name: rawRule, domainKeywords: [value]);
-          break;
-        case 'DOMAIN-REGEX':
-          flowClass =
-              FlowClass(id: classId, name: rawRule, domainRegexes: [value]);
-          break;
-        case 'IP-CIDR':
-        case 'IP-CIDR6':
-          flowClass = FlowClass(id: classId, name: rawRule, ipCidrs: [value]);
-          break;
-        case 'GEOIP':
-          final code = value.toLowerCase();
-          if (code == 'private' || code == 'lan') {
-            flowClass = FlowClass(
-              id: classId,
-              name: rawRule,
-              ruleSetTags: [_ensureGeosite('private').tag],
-            );
-          } else {
-            flowClass = FlowClass(
-              id: classId,
-              name: rawRule,
-              ruleSetTags: [_ensureGeoip(code).tag],
-            );
-          }
-          break;
-        case 'GEOSITE':
-          flowClass = FlowClass(
-            id: classId,
-            name: rawRule,
-            ruleSetTags: [_ensureGeosite(value.toLowerCase()).tag],
-          );
-          break;
-        case 'PROCESS-NAME':
-          flowClass =
-              FlowClass(id: classId, name: rawRule, processNames: [value]);
-          break;
-        case 'PROCESS-PATH':
-          flowClass =
-              FlowClass(id: classId, name: rawRule, processPaths: [value]);
-          break;
-        case 'DST-PORT':
-          final port = int.tryParse(value);
-          if (port != null) {
-            flowClass = FlowClass(id: classId, name: rawRule, ports: [port]);
-          }
-          break;
-        case 'NETWORK':
-          flowClass = FlowClass(
-            id: classId,
-            name: rawRule,
-            networks: [value.toLowerCase()],
-          );
-          break;
-        case 'RULE-SET':
-          final provider = data.clashRuleProviders[value];
-          final url = (provider?['url'] ?? '').toString();
-          if (url.endsWith('.srs')) {
-            final tag = 'provider-$value';
-            _ruleSets.putIfAbsent(
-              tag,
-              () => RuleSetRef(tag: tag, url: url),
-            );
-            flowClass =
-                FlowClass(id: classId, name: rawRule, ruleSetTags: [tag]);
-          } else {
-            warnings.add(
-              'RULE-SET「$value」不是 sing-box .srs 规则集'
-              '（${url.isEmpty ? '无 URL' : url}），已跳过该规则',
-            );
-          }
-          break;
-        default:
-          warnings.add('规则类型 $type 暂不支持映射（$rawRule），已跳过');
-          break;
+      if (parts.length < 3) {
+        _warn('规则「$rawRule」格式无法识别，已跳过');
+        continue;
       }
-      if (flowClass != null) {
-        policies.add(_policy(index, rawRule, flowClass, target));
-      }
+      final String value = parts[1];
+      final String target = parts[2];
+      final String conditionKey = '$type,$value';
+      if (!seenConditions.add(conditionKey)) continue;
+      final _RuleCondition? cond =
+          _clashCondition(type, value, classId, rawRule, data);
+      if (cond == null) continue;
+      policies.add(_policy(index, rawRule, cond.flowClass, target));
     }
-    return (policies, finalPoolId, finalDirect);
+    // Aggregate consecutive same-target runs: 9k grouped rules
+    // become a handful of policies (order-preserving).
+    return (compactConsecutivePolicies(policies), finalPoolId, finalDirect);
   }
 
   // -- sing-box route -----------------------------------------------------------
@@ -1986,10 +2826,76 @@ class _PolicyMapper {
       }
     }
 
-    List<String> strings(Object? v) {
-      if (v is List) return v.map((e) => e.toString()).toList();
-      if (v is String && v.isNotEmpty) return [v];
-      return const [];
+    FlowClass? classOf(Map<String, dynamic> rule, int index) {
+      List<String> strings(Object? v) {
+        if (v is List) return v.map((e) => e.toString()).toList();
+        if (v is String && v.isNotEmpty) return [v];
+        return const [];
+      }
+
+      List<int> ints(Object? v) {
+        if (v is List) {
+          return v
+              .map((e) => e is num ? e.toInt() : int.tryParse('$e') ?? 0)
+              .where((e) => e > 0)
+              .toList();
+        }
+        if (v is num) return [v.toInt()];
+        return const [];
+      }
+
+      if ((rule['type'] ?? '').toString() == 'logical') {
+        final String mode = (rule['mode'] ?? 'and').toString().toLowerCase();
+        final List<FlowClass> subs = <FlowClass>[];
+        final Object? subRules = rule['rules'];
+        if (subRules is List) {
+          for (final Map<dynamic, dynamic> raw in subRules.whereType<Map>()) {
+            final FlowClass? sub = classOf(_plainMap(raw), index);
+            if (sub == null) return null;
+            subs.add(sub);
+          }
+        }
+        if (subs.isEmpty) return null;
+        FlowClass? merged;
+        if (mode == 'or') {
+          merged = subs.reduce(
+            (a, b) => mergeFlowClassesOr(a, b, name: '规则 $index'),
+          );
+        } else {
+          merged = _mergeAnd(subs, 'imported-class-$index', '规则 $index');
+        }
+        if (merged == null) return null;
+        return rule['invert'] == true
+            ? merged.copyWith(invert: true, logic: FlowLogic.and)
+            : merged;
+      }
+
+      return FlowClass(
+        id: 'imported-class-$index',
+        name: '规则 $index',
+        domains: strings(rule['domain']),
+        domainSuffixes: strings(rule['domain_suffix']),
+        domainKeywords: strings(rule['domain_keyword']),
+        domainRegexes: strings(rule['domain_regex']),
+        ipCidrs: strings(rule['ip_cidr']),
+        ports: ints(rule['port']),
+        portRanges: strings(rule['port_range']),
+        processNames: strings(rule['process_name']),
+        processPaths: strings(rule['process_path']),
+        packageNames: strings(rule['package_name']),
+        protocols: strings(rule['protocol']),
+        networks: strings(rule['network']),
+        ruleSetTags: strings(rule['rule_set']),
+        wifiSsids: strings(rule['wifi_ssid']),
+        sourceIpCidrs: strings(rule['source_ip_cidr']),
+        sourcePorts: ints(rule['source_port']),
+        ipIsPrivate: rule['ip_is_private'] is bool
+            ? rule['ip_is_private'] as bool
+            : null,
+        // Multiple matcher fields in one sing-box rule are AND.
+        logic: FlowLogic.and,
+        invert: rule['invert'] == true,
+      );
     }
 
     final rawRules = route['rules'];
@@ -1997,38 +2903,30 @@ class _PolicyMapper {
     if (rawRules is List) {
       for (final raw in rawRules.whereType<Map>()) {
         index++;
-        final rule = _plainMap(raw);
-        if (rule['type'] == 'logical') {
-          warnings.add('sing-box logical 复合规则暂不支持映射，已跳过');
-          continue;
+        if (index % 500 == 0) {
+          onProgress?.call(
+            0.7 + 0.25 * index / rawRules.length,
+            '映射规则 $index/${rawRules.length}',
+          );
         }
+        final rule = _plainMap(raw);
         final actionName = (rule['action'] ?? 'route').toString();
         if (actionName == 'sniff' || actionName == 'resolve') {
           continue; // compiler always emits sniff itself
         }
-        final flowClass = FlowClass(
-          id: 'imported-class-$index',
-          name: '规则 $index',
-          domains: strings(rule['domain']),
-          domainSuffixes: strings(rule['domain_suffix']),
-          domainKeywords: strings(rule['domain_keyword']),
-          domainRegexes: strings(rule['domain_regex']),
-          ipCidrs: strings(rule['ip_cidr']),
-          ports: rule['port'] is List
-              ? (rule['port'] as List)
-                  .map((e) => e is num ? e.toInt() : 0)
-                  .where((e) => e > 0)
-                  .toList()
-              : const [],
-          processNames: strings(rule['process_name']),
-          packageNames: strings(rule['package_name']),
-          protocols: strings(rule['protocol']),
-          networks: strings(rule['network']),
-          ruleSetTags: strings(rule['rule_set']),
-          invert: rule['invert'] == true,
-        );
-        if (flowClass.isCatchAll && actionName == 'route') {
-          warnings.add('sing-box 无条件路由规则已跳过（由 final 兜底）');
+        final FlowClass? flowClass = classOf(rule, index);
+        if (flowClass == null) {
+          _warn('sing-box 规则 $index 条件无法映射，已跳过');
+          continue;
+        }
+        // Single-field AND classes aggregate like OR ones; keep
+        // logic or so consecutive same-target rules can merge.
+        final FlowClass normalized =
+            flowClass.conditionCount <= 1 && !flowClass.invert
+                ? flowClass.copyWith(logic: FlowLogic.or)
+                : flowClass;
+        if (normalized.isCatchAll && actionName == 'route') {
+          _warn('sing-box 无条件路由规则已跳过（由 final 兜底）');
           continue;
         }
         if (actionName == 'reject') {
@@ -2036,7 +2934,7 @@ class _PolicyMapper {
             FlowPolicy(
               id: 'imported-policy-$index',
               name: '规则 $index',
-              flowClass: flowClass,
+              flowClass: normalized,
               action: const FlowAction.reject(),
             ),
           );
@@ -2045,13 +2943,13 @@ class _PolicyMapper {
             FlowPolicy(
               id: 'imported-policy-$index',
               name: '规则 $index',
-              flowClass: flowClass,
+              flowClass: normalized,
               action: const FlowAction.dns(),
             ),
           );
         } else {
           final target = (rule['outbound'] ?? 'direct').toString();
-          policies.add(_policy(index, '规则 $index', flowClass, target));
+          policies.add(_policy(index, '规则 $index', normalized, target));
         }
       }
     }
@@ -2068,8 +2966,8 @@ class _PolicyMapper {
       }
     }
     if (data.singBoxDns != null) {
-      warnings.add('订阅包含自定义 DNS 配置，暂未映射，使用 SkyLane 默认 DNS 设置');
+      _warn('订阅包含自定义 DNS 配置，暂未映射，使用 SkyLane 默认 DNS 设置');
     }
-    return (policies, finalPoolId, finalDirect);
+    return (compactConsecutivePolicies(policies), finalPoolId, finalDirect);
   }
 }

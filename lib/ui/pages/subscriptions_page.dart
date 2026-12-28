@@ -117,6 +117,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   int _speedDone = 0;
   int _speedTotal = 0;
 
+  /// Background import progress (large payloads parse/map in an
+  /// isolate); null when idle.
+  double? _importFraction;
+  String _importStage = '';
+
+  void _onImportProgress(double fraction, String stage) {
+    if (!mounted) return;
+    setState(() {
+      _importFraction = fraction >= 1 ? null : fraction.clamp(0, 1);
+      _importStage = stage;
+    });
+  }
+
   /// Group cards expanded inline (pool id / 'ungrouped').
   final Set<String> _expandedGroups = <String>{};
   final Set<String> _updatingIds = <String>{};
@@ -533,6 +546,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           viaProxy: fetchViaProxy,
           format: format,
           customTemplate: customTemplate,
+          onProgress: _onImportProgress,
         );
         if (!mounted) return false;
         if (parsed.nodes.isEmpty) {
@@ -559,7 +573,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           if (mounted) showSkySnackBar(context, '已取消导入，可修改后重试');
           return false;
         }
-        final ImportReport report = widget.controller.commitUrlImport(
+        final ImportReport report =
+            await widget.controller.commitUrlImportAsync(
           url: trimmed,
           name: name ?? '',
           scope: scope.name,
@@ -569,6 +584,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           fetchViaProxy: fetchViaProxy,
           rememberChoice: !forceNodesOnly,
           replaceSubscriptionId: choice?.replaceId,
+          onProgress: _onImportProgress,
         );
         if (!mounted) return true;
         showSkySnackBar(
@@ -581,10 +597,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _showWarnings(report.warnings);
         return true;
       }
-      final ParseResult parsed = parseSubscription(
+      final ParseResult parsed = await parseSubscriptionAsync(
         trimmed,
         format: format,
         customTemplate: customTemplate,
+        onProgress: _onImportProgress,
       );
       if (parsed.nodes.isEmpty) {
         if (mounted) {
@@ -607,11 +624,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         if (mounted) showSkySnackBar(context, '已取消导入，可修改后重试');
         return false;
       }
-      final ImportReport? report = widget.controller.importFromText(
+      final ImportReport? report = await widget.controller.importFromTextAsync(
         trimmed,
         scope: scope.name,
         rememberChoice: !forceNodesOnly,
         preParsed: parsed,
+        onProgress: _onImportProgress,
       );
       if (!mounted) return true;
       if (report == null) {
@@ -629,6 +647,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     } catch (e) {
       if (mounted) showSkySnackBar(context, e.toString());
       return false;
+    } finally {
+      if (mounted && _importFraction != null) {
+        setState(() => _importFraction = null);
+      }
     }
   }
 
@@ -653,6 +675,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       final ImportReport report = await widget.controller.updateSubscription(
         subscription,
         scope: scope.name,
+        onProgress: _onImportProgress,
       );
       if (!mounted) return;
       showSkySnackBar(
@@ -1754,6 +1777,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       ),
       children: <Widget>[
         _header(context),
+        if (_importFraction != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: LinearProgressIndicator(
+                  value: _importFraction,
+                  minHeight: 6,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Text(
+                _importStage,
+                style: AppText.of(context).caption(),
+              ),
+            ],
+          ),
+        ],
         const SizedBox(height: AppSpacing.s18),
         SegmentedCapsule(
           options: <String>[
@@ -1984,7 +2026,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               context: context,
               builder: (BuildContext c) => AlertDialog(
                 title: const Text('清空全部订阅与节点？'),
-                content: const Text('所有订阅源与手动节点都会删除，策略模板保留。此操作不可恢复。'),
+                content: const Text('所有订阅源、手动节点与导入的策略模板都会删除，策略恢复默认场景。此操作不可恢复。'),
                 actions: <Widget>[
                   TextButton(
                       onPressed: () => Navigator.of(c).pop(false),
@@ -2873,6 +2915,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           regionFilter: <String>[code],
           selectorType: old?.selectorType ?? core.SelectorType.auto,
           selectedNodeId: old?.selectedNodeId,
+          includeDirect: old?.includeDirect ?? false,
+          includeReject: old?.includeReject ?? false,
         ),
       );
     });

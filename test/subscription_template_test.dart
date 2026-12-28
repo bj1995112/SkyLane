@@ -1,7 +1,8 @@
 /// Subscription template capture: importing nodes+strategy (or a
 /// routing template) surfaces a template record in the strategy
-/// template list; updates refresh it, deleting the subscription
-/// keeps it standalone.
+/// template list; updates refresh it. Deleting the subscription
+/// also removes its imported template/profile (self-heal: a huge
+/// imported strategy must not outlive its nodes).
 library;
 
 import 'dart:io';
@@ -104,17 +105,12 @@ void main() {
     c2.renameSubscription(c2.subscriptions.single.id, '机场 B');
     expect(c2.subscriptionTemplates.single.name, '机场 B');
 
-    // Deleting the subscription keeps the template standalone.
+    // Deleting the subscription removes its imported template and
+    // resets the active profile to the default scene.
+    final String templateId = c2.subscriptionTemplates.single.id;
     c2.deleteSubscription(c2.subscriptions.single.id);
-    expect(c2.subscriptionTemplates, hasLength(1));
-    expect(
-      c2.templateSourceDeleted(c2.subscriptionTemplates.single),
-      isTrue,
-    );
-
-    // Explicit template delete removes it.
-    c2.deleteSubscriptionTemplate(c2.subscriptionTemplates.single.id);
     expect(c2.subscriptionTemplates, isEmpty);
+    expect(c2.state.activeProfile!.id, isNot(templateId));
   });
 
   test('nodes-only import captures no template', () async {

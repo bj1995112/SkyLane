@@ -113,8 +113,7 @@ void main() {
 
     test('nodesAndPolicies maps groups and rules', () {
       final result = parseSubscription(clashWithPolicies);
-      final outcome =
-          applyImportMode(result, ImportMode.nodesAndPolicies);
+      final outcome = applyImportMode(result, ImportMode.nodesAndPolicies);
       expect(outcome.mode, ImportMode.nodesAndPolicies);
 
       final profile = outcome.profile;
@@ -122,8 +121,7 @@ void main() {
       expect(profile.pools.map((p) => p.name),
           containsAll(<String>['Proxy', 'Streaming', 'Fallback Group']));
       // Nested group member expanded to nodes.
-      final streaming =
-          profile.pools.firstWhere((p) => p.name == 'Streaming');
+      final streaming = profile.pools.firstWhere((p) => p.name == 'Streaming');
       expect(streaming.nodeIds, hasLength(2));
 
       // Selector mapping: url-test policy is auto, select is manual,
@@ -148,9 +146,15 @@ void main() {
         profile.ruleSets.map((r) => r.tag),
         containsAll(<String>['geoip-cn', 'geosite-category-ads-all']),
       );
+      // GEOSITE ads + RULE-SET ads are consecutive REJECT rules and
+      // aggregate into one policy carrying both rule-set tags.
+      final rejectPolicies = profile.policies
+          .where((p) => p.action.type == FlowActionType.reject)
+          .toList();
+      expect(rejectPolicies, hasLength(1));
       expect(
-        byTarget['GEOSITE,category-ads-all,REJECT']?.action.type,
-        FlowActionType.reject,
+        rejectPolicies.single.flowClass.ruleSetTags,
+        containsAll(<String>['geosite-category-ads-all', 'provider-ads']),
       );
 
       // MATCH,Proxy becomes route.final.
@@ -164,14 +168,10 @@ void main() {
 
     test('unmappable rules become warnings, not silent drops', () {
       final result = parseSubscription(clashWithPolicies);
-      final outcome =
-          applyImportMode(result, ImportMode.nodesAndPolicies);
-      // RULE-SET pointing at a YAML provider + USER-AGENT rule.
-      expect(outcome.warnings.length, greaterThanOrEqualTo(2));
-      expect(
-        outcome.warnings.join('\n'),
-        contains('RULE-SET'),
-      );
+      final outcome = applyImportMode(result, ImportMode.nodesAndPolicies);
+      // YAML rule-providers now map to downloadable rule sets; only
+      // the USER-AGENT rule remains unmappable.
+      expect(outcome.warnings.length, 1);
       expect(outcome.warnings.join('\n'), contains('USER-AGENT'));
     });
 

@@ -349,6 +349,7 @@ String formatLabelOf(String format) {
     'base64-links' => '分享链接（Base64）',
     'links' => '分享链接',
     'custom' => '自定义模板',
+    'surge-text' => 'Surge/Quantumult X',
     _ => '未知格式',
   };
 }

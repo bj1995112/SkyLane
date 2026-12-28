@@ -29,8 +29,9 @@ abstract final class HomeCards {
   /// Today's traffic bucket + last-7-days mini bars.
   static const String todayTraffic = 'todayTraffic';
 
-  /// Scenario chips （极简/日常/… + 我的场景）.
-  static const String scenario = 'scenario';
+  // Note: the old 'scenario' home card was removed — scene/template
+  // switching has a single entry on the strategy page scene card.
+  // Persisted layouts containing 'scenario' are sanitised away.
 
   /// Current-exit latency + fastest measured nodes.
   static const String latency = 'latency';
@@ -44,7 +45,6 @@ abstract final class HomeCards {
     exit,
     traffic,
     todayTraffic,
-    scenario,
     latency,
     connections,
     session,

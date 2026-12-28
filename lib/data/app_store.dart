@@ -190,7 +190,8 @@ class AppSettings {
     this.failoverCheckIntervalSeconds = 120,
     this.trafficRefreshSeconds = 2,
     this.backgroundTrafficStatsSeconds = 60,
-    this.homeAnimation = 'stopAfter',
+    this.homeAnimation = 'always',
+    this.homeAnimationDefaultMigrated = true,
     this.urltestIntervalMinutes = 15,
     this.urltestToleranceMs = 50,
     this.dnsEcsSubnet = '',
@@ -232,10 +233,16 @@ class AppSettings {
     List<AutomationRule>? automationRules,
     List<AutomationHistoryEntry>? automationHistory,
     List<String>? disabledUnlockTargets,
+    List<String>? extraEnabledUnlockTargets,
+    List<String>? customProbeDomains,
+    List<String>? simHistory,
     List<CustomUnlockTarget>? customUnlockTargets,
   })  : automationRules = automationRules ?? <AutomationRule>[],
         automationHistory = automationHistory ?? <AutomationHistoryEntry>[],
         disabledUnlockTargets = disabledUnlockTargets ?? <String>[],
+        extraEnabledUnlockTargets = extraEnabledUnlockTargets ?? <String>[],
+        customProbeDomains = customProbeDomains ?? <String>[],
+        simHistory = simHistory ?? <String>[],
         customUnlockTargets = customUnlockTargets ?? <CustomUnlockTarget>[],
         perAppPackages = perAppPackages ?? <String>[];
 
@@ -395,9 +402,14 @@ class AppSettings {
   /// kernel counters on return). Recommended 60.
   int backgroundTrafficStatsSeconds;
 
-  /// Home ring animation: `stopAfter` (stops a few seconds after
-  /// connecting — recommended) or `always`.
+  /// Home ring animation: `always` (default) or `stopAfter`
+  /// (power-saving: stops a few seconds after connecting).
   String homeAnimation;
+
+  /// One-time migration marker: installs that stored the old
+  /// `stopAfter` default flip to `always` once; a later manual
+  /// switch back to `stopAfter` is then respected.
+  bool homeAnimationDefaultMigrated;
 
   /// Auto/smart urltest re-probe interval in minutes (1..60,
   /// compiled into those groups). Recommended 15.
@@ -433,9 +445,19 @@ class AppSettings {
   int socksInboundPort;
   int httpInboundPort;
 
-  /// Built-in unlock targets the user switched off (by name);
-  /// absent/empty = every built-in is probed.
+  /// Default-on built-in unlock targets the user switched off
+  /// (by name); absent/empty = the default five are probed.
   final List<String> disabledUnlockTargets;
+
+  /// Opt-in built-in unlock targets the user switched on (by
+  /// name); the expanded catalogue stays off until enabled here.
+  final List<String> extraEnabledUnlockTargets;
+
+  /// User-added candidate domains for trace/diagnosis chips.
+  final List<String> customProbeDomains;
+
+  /// Recent match-simulator targets, newest first (capped 20).
+  final List<String> simHistory;
 
   /// User-added unlock targets (name + URL + own switch).
   final List<CustomUnlockTarget> customUnlockTargets;
@@ -482,6 +504,7 @@ class AppSettings {
         'trafficRefreshSeconds': trafficRefreshSeconds,
         'backgroundTrafficStatsSeconds': backgroundTrafficStatsSeconds,
         'homeAnimation': homeAnimation,
+        'homeAnimationDefaultMigrated': homeAnimationDefaultMigrated,
         'urltestIntervalMinutes': urltestIntervalMinutes,
         'urltestToleranceMs': urltestToleranceMs,
         'dnsEcsSubnet': dnsEcsSubnet,
@@ -521,6 +544,9 @@ class AppSettings {
         'webdavLastSyncAt': webdavLastSyncAt,
         'webdavLastSyncResult': webdavLastSyncResult,
         'disabledUnlockTargets': disabledUnlockTargets,
+        'extraEnabledUnlockTargets': extraEnabledUnlockTargets,
+        'customProbeDomains': customProbeDomains,
+        'simHistory': simHistory,
         'customUnlockTargets': customUnlockTargets
             .map((CustomUnlockTarget t) => t.toJson())
             .toList(),
@@ -576,8 +602,10 @@ class AppSettings {
             (json['trafficRefreshSeconds'] as num?)?.toInt() ?? 2,
         backgroundTrafficStatsSeconds:
             (json['backgroundTrafficStatsSeconds'] as num?)?.toInt() ?? 60,
-        homeAnimation:
-            json['homeAnimation'] == 'always' ? 'always' : 'stopAfter',
+        homeAnimation: json['homeAnimationDefaultMigrated'] == true
+            ? (json['homeAnimation'] == 'stopAfter' ? 'stopAfter' : 'always')
+            : 'always',
+        homeAnimationDefaultMigrated: true,
         urltestIntervalMinutes:
             (json['urltestIntervalMinutes'] as num?)?.toInt() ?? 15,
         urltestToleranceMs: (json['urltestToleranceMs'] as num?)?.toInt() ?? 50,
@@ -587,7 +615,8 @@ class AppSettings {
         dnsDisableExpire: json['dnsDisableExpire'] == true,
         dnsReverseMapping: json['dnsReverseMapping'] == true,
         dnsOptimisticCache: json['dnsOptimisticCache'] == true,
-        dnsQueryTimeoutSeconds: (json['dnsQueryTimeoutSeconds'] as num?)?.toInt() ?? 0,
+        dnsQueryTimeoutSeconds:
+            (json['dnsQueryTimeoutSeconds'] as num?)?.toInt() ?? 0,
         cacheFileEnabled: json['cacheFileEnabled'] != false,
         cacheStoreDns: json['cacheStoreDns'] == true,
         clashApiEnabled: json['clashApiEnabled'] == true,
@@ -599,7 +628,8 @@ class AppSettings {
         brutalDownMbps: (json['brutalDownMbps'] as num?)?.toInt() ?? 0,
         tcpFastOpen: json['tcpFastOpen'] == true,
         udpFragment: json['udpFragment'] == true,
-        connectTimeoutSeconds: (json['connectTimeoutSeconds'] as num?)?.toInt() ?? 0,
+        connectTimeoutSeconds:
+            (json['connectTimeoutSeconds'] as num?)?.toInt() ?? 0,
         networkStrategy: json['networkStrategy']?.toString() ?? '',
         sniffTimeoutMs: (json['sniffTimeoutMs'] as num?)?.toInt() ?? 0,
         tlsFragment: json['tlsFragment']?.toString() ?? '',
@@ -629,6 +659,25 @@ class AppSettings {
             ? (json['disabledUnlockTargets'] as List)
                 .map((Object? v) => v.toString())
                 .where((String v) => v.isNotEmpty)
+                .toList()
+            : <String>[],
+        extraEnabledUnlockTargets: json['extraEnabledUnlockTargets'] is List
+            ? (json['extraEnabledUnlockTargets'] as List)
+                .map((Object? v) => v.toString())
+                .where((String v) => v.isNotEmpty)
+                .toList()
+            : <String>[],
+        customProbeDomains: json['customProbeDomains'] is List
+            ? (json['customProbeDomains'] as List)
+                .map((Object? v) => normalizeProbeDomain(v.toString()))
+                .whereType<String>()
+                .toList()
+            : <String>[],
+        simHistory: json['simHistory'] is List
+            ? (json['simHistory'] as List)
+                .map((Object? v) => v.toString())
+                .where((String v) => v.isNotEmpty)
+                .take(20)
                 .toList()
             : <String>[],
         customUnlockTargets: json['customUnlockTargets'] is List
@@ -1097,6 +1146,12 @@ class StoredState {
 
   final AppSettings settings;
 
+  /// Policies removed by load-time self-heal (oversized imported
+  /// profiles aggregated on read). Transient, never serialised;
+  /// the controller persists the healed state once when > 0 so
+  /// the huge legacy document does not come back next launch.
+  int healedPolicyCount = 0;
+
   List<ProxyNode> get allNodes => <ProxyNode>[
         for (final Subscription s in subscriptions) ...s.nodes,
         ...manualNodes,
@@ -1198,6 +1253,74 @@ class AppStore {
     return File('${dir.path}/$fileName');
   }
 
+  int _rawPolicyCount(Map<String, dynamic> json) {
+    int countOf(Object? profile) =>
+        profile is Map && profile['policies'] is List
+            ? (profile['policies'] as List).length
+            : 0;
+    int total = countOf(json['activeProfile']);
+    for (final String key in const <String>[
+      'subscriptionTemplates',
+      'userScenarios',
+    ]) {
+      final Object? list = json[key];
+      if (list is List) {
+        for (final Object? entry in list) {
+          total += entry is Map ? countOf(entry['profile'] ?? entry) : 0;
+        }
+      }
+    }
+    return total;
+  }
+
+  int _statePolicyCount(StoredState state) =>
+      (state.activeProfile?.policies.length ?? 0) +
+      state.subscriptionTemplates
+          .fold<int>(0, (int a, t) => a + t.profile.policies.length) +
+      state.userScenarios.fold<int>(0, (int a, p) => a + p.policies.length);
+
+  /// Corrupt-data fallback by section: a broken profile/template
+  /// section must not take subscriptions and settings down with
+  /// it (that was the unopenable-app failure mode). Sections are
+  /// dropped in order of expendability until the rest parses.
+  StoredState _fromJsonSalvaging(Map<String, dynamic> json) {
+    try {
+      return StoredState.fromJson(json);
+    } catch (_) {
+      // Fall through to section salvage.
+    }
+    const List<List<String>> dropSets = <List<String>>[
+      <String>['activeProfile'],
+      <String>['activeProfile', 'subscriptionTemplates'],
+      <String>['activeProfile', 'subscriptionTemplates', 'userScenarios'],
+      <String>[
+        'activeProfile',
+        'subscriptionTemplates',
+        'userScenarios',
+        'nodeLatencies',
+        'groupSelections',
+        'nodeDetours',
+      ],
+    ];
+    for (final List<String> drop in dropSets) {
+      try {
+        final Map<String, dynamic> copy = Map<String, dynamic>.of(json)
+          ..removeWhere((String k, dynamic v) => drop.contains(k));
+        return StoredState.fromJson(copy);
+      } catch (_) {
+        continue;
+      }
+    }
+    // Last resort: keep only settings if they parse.
+    try {
+      return StoredState.fromJson(<String, dynamic>{
+        'settings': json['settings'],
+      });
+    } catch (_) {
+      return StoredState();
+    }
+  }
+
   /// Returns an empty state on first run or unreadable/corrupt file
   /// (the corrupt file is kept aside as `.bak` for forensics).
   Future<StoredState> load() async {
@@ -1208,9 +1331,13 @@ class AppStore {
       if (text.trim().isEmpty) return StoredState();
       final Object? decoded = jsonDecode(text);
       if (decoded is! Map) return StoredState();
-      return StoredState.fromJson(
-        decoded.map((k, v) => MapEntry<String, dynamic>(k.toString(), v)),
-      );
+      final Map<String, dynamic> json =
+          decoded.map((k, v) => MapEntry<String, dynamic>(k.toString(), v));
+      final StoredState state = _fromJsonSalvaging(json);
+      state.healedPolicyCount =
+          _rawPolicyCount(json) - _statePolicyCount(state);
+      if (state.healedPolicyCount < 0) state.healedPolicyCount = 0;
+      return state;
     } catch (_) {
       try {
         await file.rename('${file.path}.bak');

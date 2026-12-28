@@ -88,6 +88,7 @@ Future<SimOutcome> _sim(
 }
 
 void main() {
+  _realisticTests();
   test('parseSimTarget domain/ip/port', () {
     expect(
         parseSimTarget('https://Api.OpenAI.com/v1')!.domain, 'api.openai.com');
@@ -210,5 +211,75 @@ void main() {
     // the hit (its selector-clone outbound), before route.final.
     expect(out.hit, isNotNull);
     expect(out.hit!.detail, contains('无条件'));
+  });
+}
+
+void _realisticTests() {
+  test('batch parse dedupes and caps', () {
+    final List<SimInput> inputs = parseSimBatch(
+        'api.openai.com\nwww.bilibili.com, api.openai.com；1.2.3.4:443');
+    expect(inputs.map((SimInput i) => i.targetLabel),
+        <String>['api.openai.com', 'www.bilibili.com', '1.2.3.4']);
+    expect(inputs.last.port, 443);
+  });
+
+  test('resolved public IP decides private rule definitely', () async {
+    final SimOutcome out = await _sim(const SimInput(
+      domain: 'special.example.com',
+      resolvedIps: <String>['8.8.8.8'],
+      dnsMs: 12,
+    ));
+    expect(out.certain, isTrue);
+    expect(out.explain().join(), contains('真实 DNS 解析'));
+    expect(out.explain().join(), contains('8.8.8.8'));
+  });
+
+  test('resolved private IP hits private direct first', () async {
+    final SimOutcome out = await _sim(const SimInput(
+      domain: 'special.example.com',
+      resolvedIps: <String>['192.168.1.9'],
+    ));
+    expect(out.hit!.rule['ip_is_private'], isTrue);
+    expect(out.outboundTag, 'direct');
+  });
+
+  test('mixed private/public answers stay candidate', () async {
+    final SimOutcome out = await _sim(const SimInput(
+      domain: 'special.example.com',
+      resolvedIps: <String>['192.168.1.9', '8.8.8.8'],
+    ));
+    expect(out.certain, isFalse);
+    expect(out.unknownBefore.single.detail, contains('混合'));
+  });
+
+  test('resolveSimInput uses injected lookup, failure recorded',
+      () async {
+    final SimInput ok = await resolveSimInput(
+      const SimInput(domain: 'x.example.com'),
+      lookup: (String host) async =>
+          <InternetAddress>[InternetAddress('1.2.3.4')],
+    );
+    expect(ok.resolvedIps, <String>['1.2.3.4']);
+    final SimInput bad = await resolveSimInput(
+      const SimInput(domain: 'x.example.com'),
+      lookup: (String host) async => throw const SocketException('no'),
+    );
+    expect(bad.resolvedIps, isEmpty);
+    expect(bad.dnsError, contains('DNS 解析失败'));
+  });
+
+  test('simulateBatch resolves then judges each', () async {
+    final RoutingProfile profile = _profile();
+    final Map<String, dynamic> config =
+        compileConfig(profile, <ProxyNode>[_node('n1', '节点一')]);
+    final List<SimOutcome> outs = await simulateBatch(
+      config,
+      profile,
+      parseSimBatch('special.example.com\nwww.bilibili.com'),
+      lookup: (String host) async =>
+          <InternetAddress>[InternetAddress('8.8.8.8')],
+    );
+    expect(outs, hasLength(2));
+    expect(outs.every((SimOutcome o) => o.certain), isTrue);
   });
 }

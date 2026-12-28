@@ -778,6 +778,12 @@ class FlowAction {
       );
 }
 
+/// [ExitPool.selectedNodeId] sentinel: the DIRECT member is picked.
+const String kDirectMemberId = '__direct__';
+
+/// [ExitPool.selectedNodeId] sentinel: the REJECT member is picked.
+const String kRejectMemberId = '__reject__';
+
 /// Layer 4 — a set of nodes traffic can leave through.
 ///
 /// Membership is [nodeIds] plus, optionally, every node whose
@@ -798,6 +804,8 @@ class ExitPool {
     List<String>? excludedNodeIds,
     List<String>? chainNodeIds,
     this.includeAll = false,
+    this.includeDirect = false,
+    this.includeReject = false,
     this.selectorType = SelectorType.auto,
     this.selectedNodeId,
   })  : nodeIds = nodeIds ?? <String>[],
@@ -829,6 +837,17 @@ class ExitPool {
   /// Pool contains every known node (the usual "Proxy" pool).
   final bool includeAll;
 
+  /// DIRECT is a selectable member (Clash select groups commonly
+  /// offer it next to nodes, e.g. 漏网之鱼 / 广告拦截）. Compiles to
+  /// the `direct` outbound inside the group; selected via
+  /// [kDirectMemberId] as [selectedNodeId].
+  final bool includeDirect;
+
+  /// REJECT is a selectable member. sing-box has no reject
+  /// outbound, so a manual pool pinned to [kRejectMemberId]
+  /// compiles its policies to the reject route action instead.
+  final bool includeReject;
+
   /// How this pool picks its node. Lives on the pool (not only on
   /// policies) so the final pool of presets like 全局代理 — which no
   /// policy binds — still has an editable selector.
@@ -842,6 +861,8 @@ class ExitPool {
     List<String>? excludedNodeIds,
     List<String>? chainNodeIds,
     bool? includeAll,
+    bool? includeDirect,
+    bool? includeReject,
     SelectorType? selectorType,
     String? selectedNodeId,
     bool clearSelectedNodeId = false,
@@ -854,6 +875,8 @@ class ExitPool {
       excludedNodeIds: excludedNodeIds ?? List<String>.of(this.excludedNodeIds),
       chainNodeIds: chainNodeIds ?? List<String>.of(this.chainNodeIds),
       includeAll: includeAll ?? this.includeAll,
+      includeDirect: includeDirect ?? this.includeDirect,
+      includeReject: includeReject ?? this.includeReject,
       selectorType: selectorType ?? this.selectorType,
       selectedNodeId:
           clearSelectedNodeId ? null : (selectedNodeId ?? this.selectedNodeId),
@@ -871,6 +894,8 @@ class ExitPool {
         // to an empty list for the reverse direction.
         if (chainNodeIds.isNotEmpty) 'chainNodeIds': chainNodeIds,
         'includeAll': includeAll,
+        if (includeDirect) 'includeDirect': true,
+        if (includeReject) 'includeReject': true,
         'selectorType': selectorType.name,
         if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
       };
@@ -883,6 +908,8 @@ class ExitPool {
         excludedNodeIds: _strList(json['excludedNodeIds']),
         chainNodeIds: _strList(json['chainNodeIds']),
         includeAll: _bool(json['includeAll']),
+        includeDirect: _bool(json['includeDirect']),
+        includeReject: _bool(json['includeReject']),
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
       );
@@ -1497,11 +1524,16 @@ class RoutingProfile {
         id: _str(json['id']),
         name: _str(json['name']),
         description: _str(json['description']),
+        // Profiles saved by older builds can carry thousands of
+        // one-rule policies from a full-strategy import; collapse
+        // consecutive same-target runs on load so the strategy
+        // page (and every profile clone) stays responsive. The
+        // merge is order-preserving, see compactConsecutivePolicies.
         policies: (json['policies'] is List)
-            ? (json['policies'] as List)
+            ? healOversizedPolicies((json['policies'] as List)
                 .whereType<Map>()
                 .map((e) => FlowPolicy.fromJson(_map(e)))
-                .toList()
+                .toList())
             : <FlowPolicy>[],
         pools: (json['pools'] is List)
             ? (json['pools'] as List)
@@ -1536,4 +1568,219 @@ class RoutingProfile {
             : _strList(json['enabledRulesetSources']),
         customRulesetTemplate: _strOrNull(json['customRulesetTemplate']),
       );
+}
+
+// ---------------------------------------------------------------------------
+// Policy compaction (large imported rule lists)
+// ---------------------------------------------------------------------------
+
+/// Merges two OR classes into one: every matcher list unions
+/// (de-duplicated, order preserved). Exact domains already covered
+/// by a suffix and suffixes covered by a parent suffix are pruned,
+/// which is semantics-preserving inside one OR class.
+FlowClass mergeFlowClassesOr(FlowClass a, FlowClass b, {String? name}) {
+  List<String> union(List<String> x, List<String> y) {
+    final Set<String> seen = <String>{};
+    return <String>[
+      for (final String v in <String>[...x, ...y])
+        if (seen.add(v)) v,
+    ];
+  }
+
+  List<int> unionInt(List<int> x, List<int> y) {
+    final Set<int> seen = <int>{};
+    return <int>[
+      for (final int v in <int>[...x, ...y])
+        if (seen.add(v)) v,
+    ];
+  }
+
+  List<String> suffixes = union(a.domainSuffixes, b.domainSuffixes)
+      .map((String e) => e.toLowerCase())
+      .toList();
+  final Set<String> suffixSet = suffixes.toSet();
+  bool coveredBySuffix(String domain, {required bool strict}) {
+    final List<String> labels = domain.toLowerCase().split('.');
+    for (int i = strict ? 1 : 0; i < labels.length - 1; i++) {
+      if (suffixSet.contains(labels.sublist(i).join('.'))) return true;
+    }
+    return false;
+  }
+
+  suffixes = <String>[
+    for (final String s in suffixes)
+      if (!coveredBySuffix(s, strict: true)) s,
+  ];
+  final List<String> domains = <String>[
+    for (final String d in union(a.domains, b.domains))
+      if (!coveredBySuffix(d, strict: false)) d,
+  ];
+
+  return FlowClass(
+    id: a.id,
+    name: name ?? a.name,
+    domains: domains,
+    domainSuffixes: suffixes,
+    domainKeywords: union(a.domainKeywords, b.domainKeywords),
+    domainRegexes: union(a.domainRegexes, b.domainRegexes),
+    ipCidrs: union(a.ipCidrs, b.ipCidrs),
+    ports: unionInt(a.ports, b.ports),
+    portRanges: union(a.portRanges, b.portRanges),
+    processNames: union(a.processNames, b.processNames),
+    processPaths: union(a.processPaths, b.processPaths),
+    packageNames: union(a.packageNames, b.packageNames),
+    protocols: union(a.protocols, b.protocols),
+    networks: union(a.networks, b.networks),
+    ruleSetTags: union(a.ruleSetTags, b.ruleSetTags),
+    wifiSsids: union(a.wifiSsids, b.wifiSsids),
+    sourceIpCidrs: union(a.sourceIpCidrs, b.sourceIpCidrs),
+    sourcePorts: unionInt(a.sourcePorts, b.sourcePorts),
+    ipIsPrivate: a.ipIsPrivate ?? b.ipIsPrivate,
+    logic: FlowLogic.or,
+  );
+}
+
+bool _samePolicyTarget(FlowPolicy a, FlowPolicy b) =>
+    a.enabled == b.enabled &&
+    a.priority == b.priority &&
+    a.action.type == b.action.type &&
+    a.action.rejectMethod == b.action.rejectMethod &&
+    a.poolId == b.poolId &&
+    a.selectorType == b.selectorType &&
+    a.selectedNodeId == b.selectedNodeId &&
+    a.chainPoolId == b.chainPoolId &&
+    a.logHits == b.logHits &&
+    a.fallbackPoolId == b.fallbackPoolId &&
+    a.fallbackDirect == b.fallbackDirect &&
+    a.flowClass.logic == FlowLogic.or &&
+    b.flowClass.logic == FlowLogic.or &&
+    !a.flowClass.invert &&
+    !b.flowClass.invert &&
+    // A catch-all must stay its own policy (it pins the tail and
+    // would swallow the merged class into match-everything).
+    !a.flowClass.isCatchAll &&
+    !b.flowClass.isCatchAll &&
+    // ip_is_private true/false in one OR class cannot both hold.
+    (a.flowClass.ipIsPrivate == null ||
+        b.flowClass.ipIsPrivate == null ||
+        a.flowClass.ipIsPrivate == b.flowClass.ipIsPrivate);
+
+/// Collapses consecutive same-target OR policies into one policy
+/// whose class is the union of their conditions.
+///
+/// Only *consecutive* runs merge, so first-match order against
+/// every other target is preserved exactly: a Clash subscription
+/// with 9k rules grouped by target becomes a handful of policies
+/// instead of 9k rows that freeze the strategy page. The first
+/// policy of a run keeps its id; the name gains a rule count when
+/// it looks like a raw imported rule.
+List<FlowPolicy> compactConsecutivePolicies(
+  List<FlowPolicy> policies, {
+  int threshold = 0,
+}) {
+  if (policies.length < 2 || policies.length <= threshold) return policies;
+  final List<FlowPolicy> out = <FlowPolicy>[];
+  final List<int> runCounts = <int>[];
+  for (final FlowPolicy policy in policies) {
+    if (out.isNotEmpty && _samePolicyTarget(out.last, policy)) {
+      final FlowPolicy prev = out.last;
+      out[out.length - 1] = prev.copyWith(
+        flowClass: mergeFlowClassesOr(prev.flowClass, policy.flowClass),
+      );
+      runCounts[runCounts.length - 1]++;
+    } else {
+      out.add(policy);
+      runCounts.add(1);
+    }
+  }
+  if (out.length == policies.length) return policies;
+  return <FlowPolicy>[
+    for (int i = 0; i < out.length; i++)
+      if (runCounts[i] > 1)
+        out[i].copyWith(
+          name: out[i].name.contains('条规则')
+              ? out[i].name
+              : '${_compactPolicyName(out[i])} · ${runCounts[i]} 条规则',
+          flowClass: out[i].flowClass.copyWith(
+                name: '${_compactPolicyName(out[i])} · ${runCounts[i]} 条规则',
+              ),
+        )
+      else
+        out[i],
+  ];
+}
+
+String _compactPolicyName(FlowPolicy policy) {
+  final String raw = policy.name.trim();
+  // Raw imported rule names look like `DOMAIN-SUFFIX,example.com,Proxy`:
+  // the target (last field) is the meaningful label.
+  if (raw.contains(',')) {
+    final String target = raw.split(',').last.trim();
+    if (target.isNotEmpty) return target;
+  }
+  return raw.isEmpty ? '导入规则' : raw;
+}
+
+/// Emergency self-heal for profiles saved by older builds that
+/// turned every imported rule into its own policy (9k+ rows froze
+/// / crashed the strategy page and made the profile unopenable).
+///
+/// Steps, in order:
+/// 1. consecutive same-target compaction (exact semantics);
+/// 2. if still oversized, merge same-target OR policies across
+///    the whole list into their first occurrence (routing order
+///    between different targets can shift for overlapping
+///    conditions, but the profile becomes usable again instead
+///    of crashing — re-importing restores exact grouping);
+/// 3. hard cap as a last resort so no stored profile can ever
+///    take the UI down again.
+List<FlowPolicy> healOversizedPolicies(List<FlowPolicy> policies) {
+  const int softCap = 600;
+  const int hardCap = 2000;
+  if (policies.length <= softCap) {
+    return compactConsecutivePolicies(policies, threshold: 120);
+  }
+  List<FlowPolicy> healed = compactConsecutivePolicies(policies);
+  if (healed.length > softCap) {
+    final List<FlowPolicy> merged = <FlowPolicy>[];
+    final Map<String, int> indexByKey = <String, int>{};
+    for (final FlowPolicy policy in healed) {
+      final bool mergeable = policy.flowClass.logic == FlowLogic.or &&
+          !policy.flowClass.invert &&
+          !policy.flowClass.isCatchAll;
+      if (!mergeable) {
+        merged.add(policy);
+        continue;
+      }
+      final String key = <Object?>[
+        policy.enabled,
+        policy.priority,
+        policy.action.type.name,
+        policy.action.rejectMethod,
+        policy.poolId,
+        policy.selectorType.name,
+        policy.selectedNodeId,
+        policy.chainPoolId,
+        policy.logHits,
+        policy.fallbackPoolId,
+        policy.fallbackDirect,
+        policy.flowClass.ipIsPrivate,
+      ].join('|');
+      final int? at = indexByKey[key];
+      if (at == null) {
+        indexByKey[key] = merged.length;
+        merged.add(policy);
+      } else {
+        final FlowPolicy prev = merged[at];
+        merged[at] = prev.copyWith(
+          flowClass: mergeFlowClassesOr(prev.flowClass, policy.flowClass),
+        );
+      }
+    }
+    healed = merged;
+  }
+  if (healed.length > hardCap) {
+    healed = healed.sublist(0, hardCap);
+  }
+  return healed;
 }

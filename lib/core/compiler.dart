@@ -146,50 +146,73 @@ class CompileOptions {
 
   /// EDNS Client Subnet (dns.client_subnet, since 1.9); empty off.
   final String dnsEcsSubnet;
+
   /// dns.cache_capacity LRU size; <1024 ignored upstream, 0 = default.
   final int dnsCacheCapacity;
+
   /// dns.disable_cache.
   final bool dnsDisableCache;
+
   /// dns.disable_expire.
   final bool dnsDisableExpire;
+
   /// dns.reverse_mapping: IP->domain for routing.
   final bool dnsReverseMapping;
+
   /// dns.optimistic (1.14+); conflicts disable_cache/expire.
   final bool dnsOptimisticCache;
+
   /// dns.timeout seconds; 0 = upstream 10s.
   final int dnsQueryTimeoutSeconds;
+
   /// experimental.cache_file.enabled.
   final bool cacheFileEnabled;
+
   /// cache_file.store_dns (1.14+, replaces store_rdrc).
   final bool cacheStoreDns;
+
   /// experimental.clash_api; needs with_clash_api build tag.
   final bool clashApiEnabled;
+
   /// Clash API loopback port.
   final int clashApiPort;
+
   /// Clash API bearer secret.
   final String clashApiSecret;
+
   /// Multiplex on ss/vmess/vless/trojan outbounds.
   final bool multiplexEnabled;
+
   /// smux/yamux/h2mux (h2mux upstream default).
   final String multiplexProtocol;
+
   /// TCP Brutal declared up bandwidth; 0 off. Not a hard limit.
   final int brutalUpMbps;
+
   /// TCP Brutal declared down bandwidth; 0 off.
   final int brutalDownMbps;
+
   /// Dial tcp_fast_open (not AnyTLS: incompatible upstream).
   final bool tcpFastOpen;
+
   /// Dial udp_fragment.
   final bool udpFragment;
+
   /// Dial connect_timeout; 0 = upstream default.
   final int connectTimeoutSeconds;
+
   /// route.default_network_strategy: default/hybrid/fallback.
   final String networkStrategy;
+
   /// sniff action timeout; 0 = upstream 300ms.
   final int sniffTimeoutMs;
+
   /// tls.fragment method (1.15): segment/disorder/record.
   final String tlsFragment;
+
   /// Extra loopback SOCKS inbound; 0 off.
   final int socksInboundPort;
+
   /// Extra loopback HTTP inbound; 0 off.
   final int httpInboundPort;
 
@@ -454,22 +477,56 @@ class _Compiler {
   // -- pools ----------------------------------------------------------------
 
   List<ProxyNode> _poolMembers(ExitPool pool) {
-    final ids = <String>{...pool.nodeIds};
     final excluded = pool.excludedNodeIds.toSet();
     final members = <ProxyNode>[];
-    for (final node in nodes) {
-      final byId = ids.contains(node.id);
-      final byRegion = node.region != null &&
-          pool.regionFilter
-              .map((r) => r.toUpperCase())
-              .contains(node.region!.toUpperCase());
-      if (!excluded.contains(node.id) &&
-          (pool.includeAll || byId || byRegion)) {
-        members.add(node);
+    final seen = <ProxyNode>{};
+    void add(ProxyNode node) {
+      if (!excluded.contains(node.id) && seen.add(node)) members.add(node);
+    }
+
+    // Explicit members first, in pool order: a Clash select
+    // group's first member is its default, and url-test /
+    // fallback order is meaningful. Dynamic membership
+    // (region / include-all) appends afterwards in node order.
+    final Map<String, List<ProxyNode>> byId = <String, List<ProxyNode>>{};
+    for (final ProxyNode node in nodes) {
+      byId.putIfAbsent(node.id, () => <ProxyNode>[]).add(node);
+    }
+    for (final String id in pool.nodeIds) {
+      for (final ProxyNode node in byId[id] ?? const <ProxyNode>[]) {
+        add(node);
+      }
+    }
+    if (pool.includeAll || pool.regionFilter.isNotEmpty) {
+      final Set<String> regions =
+          pool.regionFilter.map((r) => r.toUpperCase()).toSet();
+      for (final ProxyNode node in nodes) {
+        final bool byRegion =
+            node.region != null && regions.contains(node.region!.toUpperCase());
+        if (pool.includeAll || byRegion) add(node);
       }
     }
     return members;
   }
+
+  /// Member outbound tags of [pool], including the DIRECT member
+  /// when the pool offers one (Clash select groups). REJECT has
+  /// no outbound; it is honoured in [_applyAction] instead.
+  List<String> _memberTags(ExitPool pool) => <String>[
+        for (final ProxyNode n in _poolMembers(pool)) _nodeTags[n]!,
+        if (pool.includeDirect) kDirectTag,
+      ];
+
+  bool _poolUsable(ExitPool pool) =>
+      _poolMembers(pool).isNotEmpty || pool.includeDirect || pool.includeReject;
+
+  /// True when [pool] is a manual group currently pinned to its
+  /// REJECT member: policies routing to it reject instead.
+  bool _poolRejects(ExitPool? pool) =>
+      pool != null &&
+      pool.includeReject &&
+      pool.selectorType == SelectorType.manual &&
+      pool.selectedNodeId == kRejectMemberId;
 
   List<Map<String, dynamic>> _poolOutbounds() {
     // A pool outbound uses the pool's own selector only. Policies
@@ -492,18 +549,18 @@ class _Compiler {
         };
       }
 
-      final members = _poolMembers(pool);
-      final memberTags = members.isEmpty
-          ? <String>[kDirectTag]
-          : members.map((n) => _nodeTags[n]!).toList();
+      final List<String> memberTags =
+          _memberTags(pool).isEmpty ? <String>[kDirectTag] : _memberTags(pool);
       final selector = pool.selectorType;
       final tag = _poolTags[pool.id]!;
 
       switch (selector) {
         case SelectorType.manual:
           final selected = pool.selectedNodeId;
-          final defaultTag =
-              (selected != null && memberTags.contains(_tagOfId(selected)))
+          final defaultTag = selected == kDirectMemberId &&
+                  memberTags.contains(kDirectTag)
+              ? kDirectTag
+              : (selected != null && memberTags.contains(_tagOfId(selected)))
                   ? _tagOfId(selected)!
                   : memberTags.first;
           return <String, dynamic>{
@@ -653,7 +710,7 @@ class _Compiler {
       return null;
     }
     final ExitPool? pool = profile.poolById(policy.poolId);
-    if (pool == null || _poolMembers(pool).isEmpty) return null;
+    if (pool == null || !_poolUsable(pool)) return null;
     final bool sameMode = policy.selectorType == pool.selectorType &&
         (policy.selectorType != SelectorType.manual ||
             policy.selectedNodeId == null ||
@@ -670,7 +727,7 @@ class _Compiler {
       if (tag == null) continue;
       final ExitPool pool = profile.poolById(policy.poolId)!;
       final List<String> memberTags =
-          _poolMembers(pool).map((n) => _nodeTags[n]!).toList();
+          _memberTags(pool).isEmpty ? <String>[kDirectTag] : _memberTags(pool);
       switch (policy.selectorType) {
         case SelectorType.manual:
           final String? selected = policy.selectedNodeId;
@@ -678,8 +735,10 @@ class _Compiler {
             'type': 'selector',
             'tag': tag,
             'outbounds': memberTags,
-            'default':
-                (selected != null && memberTags.contains(_tagOfId(selected)))
+            'default': selected == kDirectMemberId &&
+                    memberTags.contains(kDirectTag)
+                ? kDirectTag
+                : (selected != null && memberTags.contains(_tagOfId(selected)))
                     ? _tagOfId(selected)!
                     : memberTags.first,
             'interrupt_exist_connections': false,
@@ -881,11 +940,10 @@ class _Compiler {
       ProxyProtocol.trojan,
     };
     if (options.multiplexEnabled && muxProtocols.contains(node.protocol)) {
-      final String proto =
-          const <String>{'smux', 'yamux', 'h2mux'}
-                  .contains(options.multiplexProtocol)
-              ? options.multiplexProtocol
-              : 'h2mux';
+      final String proto = const <String>{'smux', 'yamux', 'h2mux'}
+              .contains(options.multiplexProtocol)
+          ? options.multiplexProtocol
+          : 'h2mux';
       base['multiplex'] = <String, dynamic>{
         'enabled': true,
         'protocol': proto,
@@ -939,8 +997,7 @@ class _Compiler {
           'server_name': node.optionString('shadowTlsHost'),
           'utls': <String, dynamic>{
             'enabled': true,
-            'fingerprint':
-                node.optionString('fingerprint') ?? 'chrome',
+            'fingerprint': node.optionString('fingerprint') ?? 'chrome',
           },
         },
       });
@@ -1471,6 +1528,16 @@ class _Compiler {
     }
     emitQuicGuard();
 
+    // route.final cannot reject; a final group pinned to REJECT
+    // becomes a trailing match-all reject rule instead.
+    if (_poolRejects(profile.poolById(profile.finalPoolId)) &&
+        !profile.finalDirect) {
+      rules.add(<String, dynamic>{
+        'action': 'reject',
+        'method': 'default',
+      });
+    }
+
     return <String, dynamic>{
       'rules': rules,
       'rule_set':
@@ -1599,12 +1666,19 @@ class _Compiler {
     switch (policy.action.type) {
       case FlowActionType.route:
         final pool = profile.poolById(policy.poolId);
+        // Manual group pinned to REJECT (or a policy-level REJECT
+        // pick): no reject outbound exists, reject at the rule.
+        if (_poolRejects(pool) || policy.selectedNodeId == kRejectMemberId) {
+          rule['action'] = 'reject';
+          rule['method'] = 'default';
+          break;
+        }
         rule['action'] = 'route';
         // Per-policy fallback: pool missing/empty routes to this
         // policy's own fallback (direct or another pool), else the
         // global final. Never silently the global value dressed as
         // a per-policy field.
-        final bool poolUsable = pool != null && _poolMembers(pool).isNotEmpty;
+        final bool poolUsable = pool != null && _poolUsable(pool);
         rule['outbound'] = _policyChainTag(policy) ??
             _policySelectorTag(policy) ??
             (poolUsable ? _poolTags[pool.id] : _fallbackTagOf(policy));
@@ -1718,8 +1792,8 @@ class _Compiler {
     if (v.isEmpty) return false;
     final String addr = v.split('/').first;
     final bool v4 = RegExp(r'^(\d{1,3}\.){3}\d{1,3}$').hasMatch(addr);
-    final bool v6 = addr.contains(':') &&
-        RegExp(r'^[0-9a-fA-F:]+$').hasMatch(addr);
+    final bool v6 =
+        addr.contains(':') && RegExp(r'^[0-9a-fA-F:]+$').hasMatch(addr);
     if (!v4 && !v6) return false;
     if (v.contains('/')) {
       final int? bits = int.tryParse(v.split('/').last);

@@ -142,6 +142,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
   late final TextEditingController _searchController;
   late SelectorType _selector;
   late bool _includeAll;
+  late bool _includeDirect;
+  late bool _includeReject;
   late final Set<String> _regions;
   late final Set<String> _picked;
   late final Set<String> _excluded;
@@ -161,6 +163,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     final ExitPool? old = widget.existing;
     _selector = old?.selectorType ?? widget.initialSelector;
     _includeAll = old?.includeAll ?? false;
+    _includeDirect = old?.includeDirect ?? false;
+    _includeReject = old?.includeReject ?? false;
     _regions = <String>{
       for (final String r in old?.regionFilter ?? const <String>[])
         r.toUpperCase(),
@@ -230,7 +234,11 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
   int get _memberCount => widget.nodes.where(_isMember).length;
 
   bool get _hasMembershipDefinition =>
-      _includeAll || _regions.isNotEmpty || _picked.isNotEmpty;
+      _includeAll ||
+      _regions.isNotEmpty ||
+      _picked.isNotEmpty ||
+      _includeDirect ||
+      _includeReject;
 
   void _setMember(PoolEditorNode node, bool member) {
     setState(() {
@@ -306,7 +314,10 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     if (!_hasMembershipDefinition) {
       return '至少勾选一个节点，或选择全部 / 地区动态纳入';
     }
-    if (_memberCount == 0 && widget.nodes.isNotEmpty) {
+    if (_memberCount == 0 &&
+        !_includeDirect &&
+        !_includeReject &&
+        widget.nodes.isNotEmpty) {
       return '当前没有可用成员：勾选的节点都被排除了';
     }
     return null;
@@ -322,9 +333,12 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     final List<PoolEditorNode> members = widget.nodes.where(_isMember).toList();
     final String? selected = _isChain
         ? old!.selectedNodeId
-        : members.any((n) => n.id == _manualNodeId)
+        : (_manualNodeId == kDirectMemberId && _includeDirect) ||
+                (_manualNodeId == kRejectMemberId && _includeReject)
             ? _manualNodeId
-            : (members.isEmpty ? null : members.first.id);
+            : members.any((n) => n.id == _manualNodeId)
+                ? _manualNodeId
+                : (members.isEmpty ? null : members.first.id);
     Navigator.of(context).pop(
       PoolEditorResult.save(
         ExitPool(
@@ -342,6 +356,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           chainNodeIds:
               _isChain ? List<String>.of(old!.chainNodeIds) : const <String>[],
           includeAll: _isChain ? old!.includeAll : _includeAll,
+          includeDirect: _isChain ? old!.includeDirect : _includeDirect,
+          includeReject: _isChain ? old!.includeReject : _includeReject,
           selectorType: _isChain ? old!.selectorType : _selector,
           selectedNodeId: selected,
         ),
@@ -509,6 +525,37 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                                       _refreshGeneratedName();
                                     }),
                                   ),
+                              ],
+                            ),
+                            const SizedBox(height: AppSpacing.sm),
+                            Wrap(
+                              spacing: AppSpacing.sm,
+                              runSpacing: AppSpacing.sm,
+                              children: <Widget>[
+                                _dynamicChip(
+                                  label: '直连 DIRECT',
+                                  selected: _includeDirect,
+                                  onTap: () => setState(() {
+                                    _includeDirect = !_includeDirect;
+                                    if (!_includeDirect &&
+                                        _manualNodeId == kDirectMemberId) {
+                                      _manualNodeId = null;
+                                    }
+                                    _error = null;
+                                  }),
+                                ),
+                                _dynamicChip(
+                                  label: '拦截 REJECT',
+                                  selected: _includeReject,
+                                  onTap: () => setState(() {
+                                    _includeReject = !_includeReject;
+                                    if (!_includeReject &&
+                                        _manualNodeId == kRejectMemberId) {
+                                      _manualNodeId = null;
+                                    }
+                                    _error = null;
+                                  }),
+                                ),
                               ],
                             ),
                             const SizedBox(height: AppSpacing.sm),

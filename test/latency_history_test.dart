@@ -266,6 +266,9 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 300));
+    // 节点测速 row sits below the diagnostics panel; scroll it in.
+    await tester.drag(find.byType(ListView).first, const Offset(0, -900));
+    await tester.pump(const Duration(milliseconds: 500));
     await tester.tap(find.text('节点测速').first);
     await tester.pump(const Duration(milliseconds: 500));
 

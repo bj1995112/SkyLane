@@ -27,6 +27,76 @@ import 'common_widgets.dart';
 
 enum _DiagTab { trace, leak, network, unlock }
 
+/// Candidate-domain chips shared by 链路追踪 and 网络诊断:
+/// domestic/foreign presets plus user-saved customs (deletable).
+/// "＋存为候选" saves the current input as a custom candidate.
+class ProbeDomainChips extends StatelessWidget {
+  const ProbeDomainChips({
+    super.key,
+    required this.current,
+    required this.customs,
+    required this.onPick,
+    required this.onAddCustom,
+    required this.onDeleteCustom,
+  });
+
+  final String current;
+  final List<String> customs;
+  final ValueChanged<String> onPick;
+  final ValueChanged<String> onAddCustom;
+  final ValueChanged<String> onDeleteCustom;
+
+  @override
+  Widget build(BuildContext context) {
+    final String? normalized = normalizeProbeDomain(current);
+    final bool alreadyKnown = normalized != null &&
+        (customs.contains(normalized) ||
+            kProbeDomainPresets.values
+                .any((List<String> g) => g.contains(normalized)));
+    Widget group(String label, List<String> domains, {bool deletable = false}) {
+      return Padding(
+        padding: const EdgeInsets.only(top: AppSpacing.sm),
+        child: Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: <Widget>[
+            Text(label,
+                style:
+                    AppText.of(context).caption(context.palette.textSecondary)),
+            for (final String domain in domains)
+              InputChip(
+                label: Text(domain),
+                selected: normalized == domain,
+                onPressed: () => onPick(domain),
+                onDeleted: deletable ? () => onDeleteCustom(domain) : null,
+              ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        for (final MapEntry<String, List<String>> entry
+            in kProbeDomainPresets.entries)
+          group(entry.key, entry.value),
+        if (customs.isNotEmpty) group('自定义', customs, deletable: true),
+        if (normalized != null && !alreadyKnown)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.sm),
+            child: ActionChip(
+              avatar: const Icon(Icons.add, size: 16),
+              label: Text('存为候选：$normalized'),
+              onPressed: () => onAddCustom(normalized),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
 class DiagnosticsPanel extends StatefulWidget {
   const DiagnosticsPanel({
     super.key,
@@ -333,6 +403,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                     vertical: AppSpacing.s14,
                   ),
                 ),
+                onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => _runTrace(),
               ),
             ),
@@ -351,6 +422,25 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               child: Text(_tracing ? '追踪中…' : '追踪'),
             ),
           ],
+        ),
+        ProbeDomainChips(
+          current: _traceController.text,
+          customs: widget.controller.settings.customProbeDomains,
+          onPick: (String domain) =>
+              setState(() => _traceController.text = domain),
+          onAddCustom: (String domain) {
+            widget.controller.updateSettings((settings) {
+              if (!settings.customProbeDomains.contains(domain)) {
+                settings.customProbeDomains.add(domain);
+              }
+            });
+            setState(() {});
+          },
+          onDeleteCustom: (String domain) {
+            widget.controller.updateSettings(
+                (settings) => settings.customProbeDomains.remove(domain));
+            setState(() {});
+          },
         ),
         if (_tracing) _loadingBar('正在解析 DNS、判定规则并测出口握手…'),
         if (!_tracing &&
@@ -540,6 +630,11 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           port: parsed.port ?? 443,
           network: 'tcp',
           protocol: 'tls',
+          // Feed the real DNS answers in so geoip/private-IP
+          // rules decide for real, not as unknown.
+          resolvedIps: lookup.addresses,
+          dnsMs: lookup.ms,
+          dnsError: lookup.error,
         ),
       );
       final String outboundTag = outcome.outboundTag;
@@ -881,6 +976,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     final settings = widget.controller.settings;
     final List<UnlockTarget> enabled = enabledUnlockTargets(
       disabledNames: settings.disabledUnlockTargets,
+      extraEnabledNames: settings.extraEnabledUnlockTargets,
       custom: settings.customUnlockTargets,
     );
     final Map<String, FetchResult> resultByName = _unlockResultByName;
@@ -914,13 +1010,32 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           Text('没有开启的检测项，打开下方任意一项开关后再测。', style: AppText.of(context).caption()),
         ],
         const SizedBox(height: AppSpacing.md),
-        for (final UnlockTarget target in kUnlockTargets)
-          _unlockRow(
-            target,
-            enabled: !settings.disabledUnlockTargets.contains(target.name),
-            result: resultByName[target.name],
-            onChanged: (bool value) => _setBuiltinUnlock(target.name, value),
+        for (final String category in <String>[
+          '流媒体',
+          'AI',
+          '社交',
+          '通用'
+        ]) ...<Widget>[
+          Padding(
+            padding: const EdgeInsets.only(
+                top: AppSpacing.sm, bottom: AppSpacing.xs),
+            child: Text(category,
+                style:
+                    AppText.of(context).caption(context.palette.textSecondary)),
           ),
+          for (final UnlockTarget target in kUnlockTargets
+              .where((UnlockTarget t) => t.category == category))
+            _unlockRow(
+              target,
+              enabled: builtinUnlockEnabled(
+                target,
+                disabledNames: settings.disabledUnlockTargets,
+                extraEnabledNames: settings.extraEnabledUnlockTargets,
+              ),
+              result: resultByName[target.name],
+              onChanged: (bool value) => _setBuiltinUnlock(target, value),
+            ),
+        ],
         for (int i = 0; i < settings.customUnlockTargets.length; i++)
           _unlockRow(
             UnlockTarget(
@@ -1086,10 +1201,15 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     );
   }
 
-  void _setBuiltinUnlock(String name, bool enabled) {
+  void _setBuiltinUnlock(UnlockTarget target, bool enabled) {
     widget.controller.updateSettings((settings) {
-      settings.disabledUnlockTargets.remove(name);
-      if (!enabled) settings.disabledUnlockTargets.add(name);
+      if (target.defaultEnabled) {
+        settings.disabledUnlockTargets.remove(target.name);
+        if (!enabled) settings.disabledUnlockTargets.add(target.name);
+      } else {
+        settings.extraEnabledUnlockTargets.remove(target.name);
+        if (enabled) settings.extraEnabledUnlockTargets.add(target.name);
+      }
     });
     setState(() {});
   }

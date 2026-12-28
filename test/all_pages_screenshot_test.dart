@@ -238,7 +238,6 @@ void main() {
     await tester.drag(find.byType(ListView).first, const Offset(0, 1600));
     await tester.pump(const Duration(milliseconds: 500));
     await _tapText(tester, '网络诊断', last: false);
-    await _tapText(tester, '打开网络诊断', last: false);
     await _shot(tester, 'network');
   });
 

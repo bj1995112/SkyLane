@@ -35,7 +35,7 @@ void main() {
       expect(s.failoverCheckIntervalSeconds, 120);
       expect(s.trafficRefreshSeconds, 2);
       expect(s.backgroundTrafficStatsSeconds, 60);
-      expect(s.homeAnimation, 'stopAfter');
+      expect(s.homeAnimation, 'always');
       expect(s.urltestIntervalMinutes, 15);
       expect(s.urltestToleranceMs, 50);
       expect(s.rulesetAutoUpdateIntervalHours, 168);
@@ -62,6 +62,17 @@ void main() {
       expect(back.urltestIntervalMinutes, 5);
       expect(back.urltestToleranceMs, 0);
 
+      // Stored old default migrates to always once; an explicit
+      // stopAfter after migration is respected.
+      final migrated =
+          AppSettings.fromJson(<String, dynamic>{'homeAnimation': 'stopAfter'});
+      expect(migrated.homeAnimation, 'always');
+      final kept = AppSettings.fromJson(<String, dynamic>{
+        'homeAnimation': 'stopAfter',
+        'homeAnimationDefaultMigrated': true,
+      });
+      expect(kept.homeAnimation, 'stopAfter');
+
       final old = AppSettings.fromJson(<String, dynamic>{});
       expect(old.exitProbeTiming, 'onOpen');
       expect(old.urltestIntervalMinutes, 15);
@@ -71,7 +82,7 @@ void main() {
         'homeAnimation': 'spin',
       });
       expect(bad.exitProbeTiming, 'onOpen');
-      expect(bad.homeAnimation, 'stopAfter');
+      expect(bad.homeAnimation, 'always');
     });
   });
 

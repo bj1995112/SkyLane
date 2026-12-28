@@ -241,3 +241,35 @@ Kotlin 服务层（`SkyLaneVpnService` + `BootState`），无 Dart 也生效：
   提示手动重连，不无限循环。
 - 启动看门狗（25s）中断后按启动失败处理（回滚/退避），
   不再把迟到的返回误报为 running。
+
+## 7. 官方服务层移植（2026-12-29）
+
+服务层按官方 sing-box-for-android `bg/` 核心五件套结构移植
+（官方 HEAD `39bf570`，1.15 线、版本名 1.15.0-beta.7；随包内核
+仍锁定 v1.15.0-beta.6，只用 beta.6 已有 libbox API 子集）。
+GPL-3.0，来源与改动见各文件头与 `NOTICE.md`。MethodChannel 与
+UI 不变。
+
+- `bg/BoxService.kt`：CommandServer 生命周期、setup、Doze
+  idle pause/wake、CommandServerHandler 回调；官方
+  profile/database/binder 依赖以 Host 回调桩替换（配置经现有
+  通道下发，状态/自愈留在 VPN 服务）。
+- `SkyLaneVpnService.kt`（官方 VPNService 对应物）：openTun、
+  protect、系统代理真实状态/切换重载、前台通知停止按钮、
+  状态机/回滚/自愈、CommandClient 事件转发。
+- `bg/PlatformInterfaceWrapper.kt`：PlatformInterface 默认实现
+  （findConnectionOwner、getInterfaces 含 dnsSearchDomain 与
+  IPv6 zone 剥离、readWIFIState）；root/shell/bridge/
+  auto-redirect/neighbor 无 root 客户端，桩为不支持并明示，
+  相关配置项（gateway_mac、平台 shell 等）不可用。
+- `bg/DefaultNetworkMonitor.kt`：默认接口监控（bestMatching/
+  requestNetwork 分级、首报、重试、兜底扫描、listener 关闭锁）。
+- `bg/LocalResolver.kt`：平台本地 DNS（DnsResolver 绑定底层
+  网络，失败回 SERVFAIL 不挂启动）。
+
+升 beta.7 时须核对：`tailscaleHostname()` 已改名
+`deviceHostname()`；`needWIFIState()` 权限门、通知
+subtitle/openURL/typeName、TunOptions 路由地址分级、
+CommandServer goClose/setError 等新增面逐项对绑定生成结果，
+不要假设签名不变。本地无 Android SDK，Kotlin 靠 CI 编译，
+首次出包须真机验连接/切网/Doze/系统代理切换。

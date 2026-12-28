@@ -18,6 +18,7 @@ import '../../platform/installed_apps.dart';
 import '../mock_data.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/diagnostics_panel.dart' show ProbeDomainChips;
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/status_dot.dart';
 import 'settings_page.dart' show skyIosSwitch, skyOutlineInputDecoration;
@@ -79,8 +80,31 @@ class _StrategyPageState extends State<StrategyPage> {
   final Set<String> _addingRecommended = <String>{};
   String _classQuery = '';
   String _policyQuery = '';
+
+  /// Policy/class/chain lists render at most this many rows at
+  /// once (a legacy 9k-policy profile must never build 9k rows);
+  /// "显示更多" raises the cap in pages.
+  static const int _policyPageSize = 60;
+  int _policyVisibleCap = _policyPageSize;
+  int _classVisibleCap = _policyPageSize;
+  int _chainVisibleCap = _policyPageSize;
+
+  Widget _showMoreRow(int shown, int total, VoidCallback onMore) {
+    if (shown >= total) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+      child: Center(
+        child: TextButton(
+          onPressed: onMore,
+          child: Text('显示更多（已显示 $shown / 共 $total）'),
+        ),
+      ),
+    );
+  }
+
   bool _simWhy = false;
-  SimOutcome? _simResult;
+  List<SimOutcome> _simResults = const <SimOutcome>[];
+  int _simSelected = 0;
   String? _simError;
   bool _simRunning = false;
 
@@ -369,15 +393,20 @@ class _StrategyPageState extends State<StrategyPage> {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
-  /// Route chain = enabled policies in compile order.
-  List<RouteChainStep> get _chain => _profile.policies
-      .map((FlowPolicy policy) => RouteChainStep(
-            id: policy.id,
-            title: policy.name,
-            detail: _classDetail(policy.flowClass),
-            action: _actionLabel(policy.action.type),
-          ))
-      .toList();
+  /// Route chain = policies in compile order. Built per visible
+  /// row only: materialising every step (with detail strings) on
+  /// each access was O(n^2) on huge imported profiles.
+  int get _chainLength => _profile.policies.length;
+
+  RouteChainStep _chainStepAt(int index) {
+    final FlowPolicy policy = _profile.policies[index];
+    return RouteChainStep(
+      id: policy.id,
+      title: policy.name,
+      detail: _classDetail(policy.flowClass),
+      action: _actionLabel(policy.action.type),
+    );
+  }
 
   @override
   void initState() {
@@ -425,30 +454,6 @@ class _StrategyPageState extends State<StrategyPage> {
                   style: AppText.of(context)
                       .pageTitle()
                       .copyWith(fontSize: AppType.hero, height: 1.15),
-                ),
-              ),
-              Material(
-                color: AppColors.transparent,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                child: InkWell(
-                  onTap: _showTemplates,
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                      border: Border.all(color: context.palette.primarySolid),
-                    ),
-                    child: Text(
-                      context.tr('模板'),
-                      style: TextStyle(
-                        color: context.palette.primarySolid,
-                        fontSize: AppType.body,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
                 ),
               ),
             ],
@@ -642,7 +647,12 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   void _goTo(String page) {
-    setState(() => _subPage = page);
+    setState(() {
+      _subPage = page;
+      _policyVisibleCap = _policyPageSize;
+      _classVisibleCap = _policyPageSize;
+      _chainVisibleCap = _policyPageSize;
+    });
     // Sub-pages share one ListView; without this the new page
     // inherits the overview scroll offset and its header starts
     // off-screen.
@@ -1164,7 +1174,9 @@ class _StrategyPageState extends State<StrategyPage> {
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 buildDefaultDragHandles: false,
-                itemCount: policies.length,
+                itemCount: policies.length < _policyVisibleCap
+                    ? policies.length
+                    : _policyVisibleCap,
                 onReorderItem: _onPolicyReorder,
                 proxyDecorator:
                     (Widget child, int index, Animation<double> anim) {
@@ -1180,6 +1192,13 @@ class _StrategyPageState extends State<StrategyPage> {
               ),
             ),
           ),
+        _showMoreRow(
+          policies.length < _policyVisibleCap
+              ? policies.length
+              : _policyVisibleCap,
+          policies.length,
+          () => setState(() => _policyVisibleCap += _policyPageSize),
+        ),
       ],
     );
   }
@@ -1394,9 +1413,8 @@ class _StrategyPageState extends State<StrategyPage> {
         borderRadius: BorderRadius.circular(AppRadius.xxl),
         child: Column(
           children: <Widget>[
-            row(Icons.dashboard_customize_outlined, AppColors.catIndigo, '策略模板',
-                '场景模板 · 我的场景 · 导入导出', _showTemplates),
-            Divider(height: 1, indent: 66, color: context.palette.border),
+            // Single template entry lives on the scene card
+            // （切换场景）; no duplicate menu row here.
             row(Icons.travel_explore_outlined, AppColors.catCyan, '匹配模拟',
                 '输入域名，看看它会走哪条策略', () => _goTo('匹配模拟')),
           ],
@@ -3595,13 +3613,28 @@ class _StrategyPageState extends State<StrategyPage> {
             .isEmpty)
           _emptyState(Icons.search_off, '没有匹配的流分类', '换个关键词试试。')
         else
-          _rowsCard(<Widget>[
-            for (int i = 0; i < _profile.policies.length; i++)
-              if (_classQuery.trim().isEmpty ||
-                  _profile.policies[i].flowClass.name
-                      .contains(_classQuery.trim()))
-                _classRow(_profile.policies[i], palette[i % palette.length]),
-          ]),
+          Builder(builder: (BuildContext context) {
+            final List<int> hits = <int>[
+              for (int i = 0; i < _profile.policies.length; i++)
+                if (_classQuery.trim().isEmpty ||
+                    _profile.policies[i].flowClass.name
+                        .contains(_classQuery.trim()))
+                  i,
+            ];
+            final int shown =
+                hits.length < _classVisibleCap ? hits.length : _classVisibleCap;
+            return Column(
+              children: <Widget>[
+                _rowsCard(<Widget>[
+                  for (int j = 0; j < shown; j++)
+                    _classRow(_profile.policies[hits[j]],
+                        palette[hits[j] % palette.length]),
+                ]),
+                _showMoreRow(shown, hits.length,
+                    () => setState(() => _classVisibleCap += _policyPageSize)),
+              ],
+            );
+          }),
       ],
     );
   }
@@ -3802,13 +3835,28 @@ class _StrategyPageState extends State<StrategyPage> {
                 p.flowClass.name.contains(_policyQuery.trim())))
           _emptyState(Icons.search_off, '没有匹配的流策略', '换个关键词试试。')
         else if (_policyQuery.trim().isNotEmpty)
-          _rowsCard(<Widget>[
-            for (int i = 0; i < policies.length; i++)
-              if (policies[i].name.contains(_policyQuery.trim()) ||
-                  policies[i].flowClass.name.contains(_policyQuery.trim()))
-                _policyRow(policies[i], i, policies.length),
-          ])
-        else
+          Builder(builder: (BuildContext context) {
+            final List<int> hits = <int>[
+              for (int i = 0; i < policies.length; i++)
+                if (policies[i].name.contains(_policyQuery.trim()) ||
+                    policies[i].flowClass.name.contains(_policyQuery.trim()))
+                  i,
+            ];
+            final int shown = hits.length < _policyVisibleCap
+                ? hits.length
+                : _policyVisibleCap;
+            return Column(
+              children: <Widget>[
+                _rowsCard(<Widget>[
+                  for (int j = 0; j < shown; j++)
+                    _policyRow(policies[hits[j]], hits[j], policies.length),
+                ]),
+                _showMoreRow(shown, hits.length,
+                    () => setState(() => _policyVisibleCap += _policyPageSize)),
+              ],
+            );
+          })
+        else ...<Widget>[
           Container(
             decoration: BoxDecoration(
               color: context.palette.surface,
@@ -3819,7 +3867,9 @@ class _StrategyPageState extends State<StrategyPage> {
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               buildDefaultDragHandles: false,
-              itemCount: policies.length,
+              itemCount: policies.length < _policyVisibleCap
+                  ? policies.length
+                  : _policyVisibleCap,
               onReorderItem: _onPolicyReorder,
               proxyDecorator:
                   (Widget child, int index, Animation<double> anim) {
@@ -3834,6 +3884,14 @@ class _StrategyPageState extends State<StrategyPage> {
                   _policyRow(policies[i], i, policies.length),
             ),
           ),
+          _showMoreRow(
+            policies.length < _policyVisibleCap
+                ? policies.length
+                : _policyVisibleCap,
+            policies.length,
+            () => setState(() => _policyVisibleCap += _policyPageSize),
+          ),
+        ],
       ],
     );
   }
@@ -3938,9 +3996,7 @@ class _StrategyPageState extends State<StrategyPage> {
   void _moveStep(int index, int delta) {
     final int target = index + delta;
     // The fallback (last step) never moves, and nothing may move past it.
-    if (index == _chain.length - 1 ||
-        target < 0 ||
-        target >= _chain.length - 1) {
+    if (index == _chainLength - 1 || target < 0 || target >= _chainLength - 1) {
       return;
     }
     final List<FlowPolicy> ordered = List<FlowPolicy>.of(_profile.policies);
@@ -3950,12 +4006,14 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   Widget _routeChainCard() {
+    final int total = _chainLength;
+    final int shown = total < _chainVisibleCap ? total : _chainVisibleCap;
     return _plainCard(
       child: Column(
         children: <Widget>[
-          for (int i = 0; i < _chain.length; i++) ...<Widget>[
+          for (int i = 0; i < shown; i++) ...<Widget>[
             _chainRow(i),
-            if (i != _chain.length - 1)
+            if (i != shown - 1)
               Padding(
                 padding: const EdgeInsets.only(left: 27),
                 child: SizedBox(
@@ -3968,14 +4026,16 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ),
           ],
+          _showMoreRow(shown, total,
+              () => setState(() => _chainVisibleCap += _policyPageSize)),
         ],
       ),
     );
   }
 
   Widget _chainRow(int index) {
-    final RouteChainStep step = _chain[index];
-    final bool isFinal = index == _chain.length - 1;
+    final RouteChainStep step = _chainStepAt(index);
+    final bool isFinal = index == _chainLength - 1;
     return Container(
       padding: const EdgeInsets.fromLTRB(
           AppSpacing.lg, AppSpacing.s14, AppSpacing.lg, AppSpacing.s14),
@@ -4073,7 +4133,7 @@ class _StrategyPageState extends State<StrategyPage> {
             IconButton(
               tooltip: '下移（降低优先级）',
               onPressed:
-                  index >= _chain.length - 2 ? null : () => _moveStep(index, 1),
+                  index >= _chainLength - 2 ? null : () => _moveStep(index, 1),
               icon: const Icon(Icons.keyboard_arrow_down, size: 20),
               color: context.palette.textSecondary,
               disabledColor: context.palette.textMuted.withValues(alpha: 0.4),
@@ -4190,13 +4250,14 @@ class _StrategyPageState extends State<StrategyPage> {
               Expanded(
                 child: TextField(
                   controller: _simController,
-                  keyboardType: TextInputType.url,
+                  keyboardType: TextInputType.multiline,
                   autocorrect: false,
-                  onSubmitted: (_) => _runSimulation(),
+                  minLines: 1,
+                  maxLines: 4,
                   style: AppText.of(context).body(),
                   decoration: skyOutlineInputDecoration(
                     context,
-                    hint: '域名或 IP，如 chat.openai.com / 1.2.3.4:443',
+                    hint: '域名或 IP，可多行批量，如 chat.openai.com',
                     fill: context.palette.background,
                   ),
                 ),
@@ -4238,35 +4299,43 @@ class _StrategyPageState extends State<StrategyPage> {
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.sm,
-            children: <String>[
-              'api.openai.com',
-              'www.bilibili.com',
-              'ads.doubleclick.net',
-              'unknown.example.org',
-            ]
-                .map(
-                  (String example) => ActionChip(
-                    label: Text(example),
-                    labelStyle: AppText.of(context)
-                        .bodySmall(context.palette.textPrimary)
-                        .copyWith(fontSize: AppType.bodyCompact),
-                    backgroundColor:
-                        context.palette.surfaceMuted.withValues(alpha: 0.6),
-                    side: BorderSide(color: context.palette.border),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                    ),
+          ProbeDomainChips(
+            current: _simController.text,
+            customs: _engine.customProbeDomains,
+            onPick: (String domain) {
+              _simController.text = domain;
+              _runSimulation();
+            },
+            onAddCustom: (String domain) =>
+                setState(() => _engine.addCustomProbeDomain(domain)),
+            onDeleteCustom: (String domain) =>
+                setState(() => _engine.removeCustomProbeDomain(domain)),
+          ),
+          if (_engine.simHistory.isNotEmpty) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.xs,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                Text('历史',
+                    style: AppText.of(context)
+                        .caption(context.palette.textSecondary)),
+                for (final String target in _engine.simHistory.take(10))
+                  ActionChip(
+                    label: Text(target),
                     onPressed: () {
-                      _simController.text = example;
+                      _simController.text = target;
                       _runSimulation();
                     },
                   ),
-                )
-                .toList(),
-          ),
+                TextButton(
+                  onPressed: () => setState(_engine.clearSimHistory),
+                  child: const Text('清空历史'),
+                ),
+              ],
+            ),
+          ],
           if (_simError != null) ...<Widget>[
             const SizedBox(height: AppSpacing.sm),
             Text(
@@ -4274,9 +4343,51 @@ class _StrategyPageState extends State<StrategyPage> {
               style: AppText.of(context).bodySmall(AppColors.danger),
             ),
           ],
-          if (_simResult != null) ...<Widget>[
+          if (_simResults.isNotEmpty) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
-            _simResultView(_simResult!),
+            if (_simResults.length > 1) ...<Widget>[
+              Text(
+                '批量结果 ${_simResults.length} 个：'
+                '确定 ${_simResults.where((SimOutcome r) => r.certain).length} · '
+                '候选 ${_simResults.where((SimOutcome r) => !r.certain).length}',
+                style: AppText.of(context).bodySmall(),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              for (int i = 0; i < _simResults.length; i++)
+                InkWell(
+                  onTap: () => setState(() => _simSelected = i),
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          i == _simSelected
+                              ? Icons.radio_button_checked
+                              : Icons.radio_button_unchecked,
+                          size: 16,
+                          color: context.palette.primarySolid,
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        Expanded(
+                          child: Text(
+                            '${_simResults[i].input.targetLabel} → '
+                            '${_outboundLabel(_simResults[i].outboundTag)}'
+                            '${_simResults[i].certain ? '' : '（候选）'}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.of(context).bodySmall(
+                                context.palette.textPrimary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              const SizedBox(height: AppSpacing.sm),
+            ],
+            _simResultView(
+                _simResults[_simSelected.clamp(0, _simResults.length - 1)]),
           ],
         ],
       ),
@@ -4391,6 +4502,12 @@ class _StrategyPageState extends State<StrategyPage> {
                 TagChip(label: '端口 ${result.input.port}'),
               if (result.input.packageName != null)
                 TagChip(label: result.input.packageName!, mono: true),
+              if (result.input.resolvedIps.isNotEmpty)
+                TagChip(
+                  label: 'DNS → ${result.input.resolvedIps.join('、')}'
+                      '${result.input.dnsMs != null ? ' · ${result.input.dnsMs}ms' : ''}',
+                  mono: true,
+                ),
               _arrow(),
               TagChip(
                 label: result.certain ? '确定' : '候选（有无法判定项）',
@@ -4402,6 +4519,13 @@ class _StrategyPageState extends State<StrategyPage> {
             headline,
             style: AppText.of(context).body(context.palette.textPrimary),
           ),
+          const SizedBox(height: AppSpacing.xs),
+          for (final String line
+              in result.explain(labelOf: _outboundLabel))
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+              child: Text(line, style: AppText.of(context).bodySmall()),
+            ),
           if (!result.certain) ...<Widget>[
             const SizedBox(height: AppSpacing.xs),
             Text(
@@ -4490,37 +4614,41 @@ class _StrategyPageState extends State<StrategyPage> {
     if (_simRunning) return;
     final int? port = int.tryParse(_simPortController.text.trim());
     final String pkg = _simPackageController.text.trim();
-    final SimInput? input = parseSimTarget(
+    final List<SimInput> inputs = parseSimBatch(
       _simController.text,
       port: (port != null && port >= 1 && port <= 65535) ? port : null,
       packageName: pkg.isEmpty ? null : pkg,
     );
-    if (input == null) {
+    if (inputs.isEmpty) {
       setState(() {
-        _simError = '请输入完整域名或 IP，例如 api.openai.com 或 1.2.3.4:443';
-        _simResult = null;
+        _simError = '请输入完整域名或 IP，例如 api.openai.com 或 1.2.3.4:443（可多行批量）';
+        _simResults = const <SimOutcome>[];
       });
       return;
     }
     setState(() => _simRunning = true);
     try {
-      final SimOutcome outcome = await simulateCompiledConfig(
+      // Real DNS first, then judge IP rules against the answers.
+      final List<SimOutcome> outcomes = await simulateBatch(
         _engine.compiledConfigForSimulation(),
         _profile,
-        input,
+        inputs,
       );
       if (!mounted) return;
+      _engine.recordSimHistory(
+          inputs.map((SimInput i) => i.targetLabel).toList());
       setState(() {
         _simRunning = false;
         _simError = null;
-        _simResult = outcome;
+        _simResults = outcomes;
+        _simSelected = 0;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _simRunning = false;
         _simError = '判定失败：$e';
-        _simResult = null;
+        _simResults = const <SimOutcome>[];
       });
     }
   }
@@ -4674,7 +4802,19 @@ class _StrategyPageState extends State<StrategyPage> {
         TextEditingController(text: old?.name ?? '');
     FlowLogic logic = old?.logic ?? FlowLogic.or;
     bool invert = old?.invert ?? false;
-    final List<(String, TextEditingController)> rows = _classConditions(old)
+    // Aggregated imported classes can hold thousands of conditions;
+    // only the first chunk becomes editable rows, the rest is kept
+    // verbatim and merged back on save (never truncated).
+    final List<(String, String)> allConditions = _classConditions(old);
+    const int editableCap = 100;
+    final List<(String, String)> hiddenConditions =
+        allConditions.length > editableCap
+            ? allConditions.sublist(editableCap)
+            : const <(String, String)>[];
+    final List<(String, TextEditingController)> rows = (allConditions.length >
+                editableCap
+            ? allConditions.sublist(0, editableCap)
+            : allConditions)
         .map(((String, String) r) => (r.$1, TextEditingController(text: r.$2)))
         .toList();
     final List<String> ruleSetTags = <String>{
@@ -4752,6 +4892,13 @@ class _StrategyPageState extends State<StrategyPage> {
                       ),
                       const SizedBox(height: AppSpacing.sm),
                       Text('匹配条件', style: AppText.of(context).caption()),
+                      if (hiddenConditions.isNotEmpty)
+                        Text(
+                          '共 ${allConditions.length} 条条件，此处编辑前 '
+                          '$editableCap 条，其余 ${hiddenConditions.length} '
+                          '条原样保留',
+                          style: AppText.of(context).caption(),
+                        ),
                       const SizedBox(height: AppSpacing.xs),
                       for (int i = 0; i < rows.length; i++) ...<Widget>[
                         Row(
@@ -4996,9 +5143,11 @@ class _StrategyPageState extends State<StrategyPage> {
         );
       },
     );
-    final List<(String, String)> values = rows
-        .map(((String, TextEditingController) r) => (r.$1, r.$2.text))
-        .toList();
+    final List<(String, String)> values = <(String, String)>[
+      ...rows.map(((String, TextEditingController) r) => (r.$1, r.$2.text)),
+      // Hidden tail conditions survive the edit verbatim.
+      ...hiddenConditions,
+    ];
     final String name = nameController.text.trim();
     Future<void>.delayed(AppMotion.feedbackDelay, () {
       nameController.dispose();
@@ -5049,8 +5198,12 @@ class _StrategyPageState extends State<StrategyPage> {
       return 'proxy';
     }
 
+    // Cap the drawer on huge profiles; unshown policies keep their
+    // current behaviour (draft simply has no entry for them).
+    final List<FlowPolicy> drawerPolicies =
+        _profile.policies.take(200).toList();
     final Map<String, String> draft = <String, String>{
-      for (final FlowPolicy policy in _profile.policies)
+      for (final FlowPolicy policy in drawerPolicies)
         policy.id: behaviourOf(policy),
     };
     String? error;
@@ -5124,7 +5277,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         Text('暂无流策略，先到「流策略」新建。',
                             style: AppText.of(context).bodySmall())
                       else
-                        for (final FlowPolicy policy in _profile.policies)
+                        for (final FlowPolicy policy in drawerPolicies)
                           Padding(
                             padding: const EdgeInsets.symmetric(
                                 vertical: AppSpacing.s6),
@@ -5208,7 +5361,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           ),
                           const SizedBox(width: AppSpacing.sm),
                           _primaryButton('保存', () {
-                            for (final FlowPolicy policy in _profile.policies) {
+                            for (final FlowPolicy policy in drawerPolicies) {
                               final String b = draft[policy.id]!;
                               if ((b == 'proxy' ||
                                       b == 'failover' ||
@@ -5237,7 +5390,8 @@ class _StrategyPageState extends State<StrategyPage> {
     final List<FlowPolicy> policies = <FlowPolicy>[
       for (final FlowPolicy policy in _profile.policies)
         () {
-          final String b = draft[policy.id]!;
+          final String? b = draft[policy.id];
+          if (b == null) return policy; // beyond drawer cap: unchanged
           final FlowAction action = switch (b) {
             'direct' => const FlowAction.direct(),
             'block' => const FlowAction.reject(),
@@ -5439,8 +5593,26 @@ class _StrategyPageState extends State<StrategyPage> {
                         _dropdownField<String>(
                           label: '流分类',
                           value: classSourceId ?? policy.id,
+                          // Cap options on huge profiles; the
+                          // current class is always present.
                           options: <(String, String)>[
-                            for (final FlowPolicy p in _profile.policies)
+                            if (!_profile.policies.take(200).any(
+                                (FlowPolicy p) =>
+                                    p.id ==
+                                    (classSourceId ??
+                                        _profile.policies.first.id)))
+                              (
+                                classSourceId ?? _profile.policies.first.id,
+                                _profile.policies
+                                    .firstWhere((FlowPolicy p) =>
+                                        p.id ==
+                                        (classSourceId ??
+                                            _profile.policies.first.id))
+                                    .flowClass
+                                    .name,
+                              ),
+                            for (final FlowPolicy p
+                                in _profile.policies.take(200))
                               (p.id, p.flowClass.name),
                           ],
                           onChanged: (String v) =>
@@ -5474,8 +5646,26 @@ class _StrategyPageState extends State<StrategyPage> {
                         _dropdownField<String>(
                           label: '流分类（复制其匹配条件）',
                           value: classSourceId ?? _profile.policies.first.id,
+                          // Cap options on huge profiles; the
+                          // current class is always present.
                           options: <(String, String)>[
-                            for (final FlowPolicy p in _profile.policies)
+                            if (!_profile.policies.take(200).any(
+                                (FlowPolicy p) =>
+                                    p.id ==
+                                    (classSourceId ??
+                                        _profile.policies.first.id)))
+                              (
+                                classSourceId ?? _profile.policies.first.id,
+                                _profile.policies
+                                    .firstWhere((FlowPolicy p) =>
+                                        p.id ==
+                                        (classSourceId ??
+                                            _profile.policies.first.id))
+                                    .flowClass
+                                    .name,
+                              ),
+                            for (final FlowPolicy p
+                                in _profile.policies.take(200))
                               (p.id, p.flowClass.name),
                           ],
                           onChanged: (String v) =>

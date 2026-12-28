@@ -1,35 +1,22 @@
 package com.bj1995112.skylane
 
+import com.bj1995112.skylane.bg.BoxService
+import com.bj1995112.skylane.bg.DefaultNetworkMonitor
+import com.bj1995112.skylane.bg.LocalResolver
+import com.bj1995112.skylane.bg.PlatformInterfaceWrapper
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.DnsResolver
-import android.os.CancellationSignal
-import android.system.ErrnoException
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.net.NetworkRequest
-import android.os.Handler
-import android.os.HandlerThread
 import android.net.IpPrefix
 import android.net.ProxyInfo
 import android.net.VpnService
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ParcelFileDescriptor
-import android.os.Process
-import android.system.OsConstants
 import android.util.Log
-import io.nekohasekai.libbox.AutoRedirectHandlerRef
-import io.nekohasekai.libbox.AutoRedirectSession
-import io.nekohasekai.libbox.BridgeOptions
-import io.nekohasekai.libbox.BridgeSession
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
@@ -37,65 +24,44 @@ import io.nekohasekai.libbox.CommandConnections
 import io.nekohasekai.libbox.CommandGroup
 import io.nekohasekai.libbox.CommandLog
 import io.nekohasekai.libbox.CommandServer
-import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.CommandStatus
 import io.nekohasekai.libbox.ConnectionEvents
 import io.nekohasekai.libbox.Connections
-import io.nekohasekai.libbox.ConnectionOwner
 import io.nekohasekai.libbox.DNSModeDisabled
-import io.nekohasekai.libbox.InterfaceTypeCellular
-import io.nekohasekai.libbox.InterfaceTypeEthernet
-import io.nekohasekai.libbox.InterfaceTypeOther
-import io.nekohasekai.libbox.InterfaceTypeWIFI
-import io.nekohasekai.libbox.InterfaceUpdateListenerRef
-import io.nekohasekai.libbox.LocalDNSExchangeResult
-import io.nekohasekai.libbox.LocalDNSLookupResult
 import io.nekohasekai.libbox.LocalDNSTransport
 import io.nekohasekai.libbox.LogEntry
-import io.nekohasekai.libbox.NeighborUpdateListenerRef
 import io.nekohasekai.libbox.OutboundGroup
 import io.nekohasekai.libbox.OutboundGroupItem
-import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
-import io.nekohasekai.libbox.PlatformUser
-import io.nekohasekai.libbox.SetupOptions
-import io.nekohasekai.libbox.ShellSession
 import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
-import io.nekohasekai.libbox.WIFIState
 import io.nekohasekai.libbox.newCommandClient
-import io.nekohasekai.libbox.newCommandServer
 import io.nekohasekai.libbox.newConnections
 import io.nekohasekai.libbox.setup
 import java.io.File
 import java.net.InetAddress
-import java.net.InetSocketAddress
-import java.net.NetworkInterface as JavaNetworkInterface
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.Notification as LibboxNotification
 import org.json.JSONObject
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.asExecutor
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
-import kotlin.coroutines.resumeWithException
 
 /**
- * SkyLane 的 VPN 前台服务：持有 libbox CommandServer，并实现
- * PlatformInterface 把 Android 侧能力（TUN 建立、socket protect、
- * 默认接口监控、接口枚举）回调给 sing-box 内核。
+ * SkyLane 的 VPN 前台服务（官方 bg/VPNService 对应物）：TUN 建立、
+ * socket protect、状态机与崩溃自愈、Flutter 事件转发。服务层结构
+ * 按官方 sing-box-for-android bg/ 五件套移植（BoxService /
+ * PlatformInterfaceWrapper / DefaultNetworkMonitor / LocalResolver，
+ * GPL-3.0，来源与改动见各文件头），MethodChannel 不变。
  *
  * libbox API 已按 sing-box v1.15.0-beta.6 的 sing-ffi 生成绑定逐项核对
  * （PlatformInterface 29 方法、切片/List 代替迭代器、顶层函数代替
  * Libbox 类、LocalDNSTransport 为 suspend 函数）；升级内核版本时须
  * 重新核对，见 docs/kernel-integration.md。
  */
-class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler {
+class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Host {
 
     companion object {
         private const val TAG = "SkyLaneVpnService"
@@ -145,14 +111,38 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         Thread(runnable, "skylane-core").apply { isDaemon = true }
     }
 
-    private var commandServer: CommandServer? = null
+    // Official bg/ structure: BoxService owns the CommandServer,
+    // DefaultNetworkMonitor the underlying network, LocalResolver
+    // platform DNS, PlatformInterfaceWrapper the remaining
+    // PlatformInterface defaults. This class keeps TUN building,
+    // state/self-healing and the Flutter event forwarding.
+    override val platformContext: Context get() = this
+    override val networkMonitor: DefaultNetworkMonitor by lazy {
+        DefaultNetworkMonitor(this, ::stageLog) { networks ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                setUnderlyingNetworks(networks)
+            }
+        }
+    }
+    override val localResolver: LocalResolver by lazy {
+        LocalResolver(
+            networkProvider = {
+                networkMonitor.defaultNetwork
+                    ?: networkMonitor.networkMonitor.captureDefaultNetwork()
+            },
+            log = ::stageLog,
+        )
+    }
+    private val boxService: BoxService by lazy {
+        BoxService(this, this, this)
+    }
+    @Volatile private var systemProxyAvailable = false
+    @Volatile private var systemProxyEnabled = true
     private var logClient: CommandClient? = null
     @Volatile private var logClientWanted = false
     @Volatile private var logClientReady = false
     private val logClientGeneration = AtomicInteger(0)
-    @Volatile private var defaultNetwork: Network? = null
     private var tunFd: ParcelFileDescriptor? = null
-    private var setupDone = false
 
     @Volatile
     var state: String = "stopped"
@@ -245,7 +235,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         super.onDestroy()
     }
 
-    private fun stageLog(message: String) {
+    override fun stageLog(message: String) {
         Log.i(TAG, message)
         KernelEvents.emitLog("warn", "[stage] $message")
         try {
@@ -281,7 +271,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 stageLog("watchdog: startOrReloadService >25s, interrupting")
                 watchdogFired.set(true)
                 Thread({
-                    try { commandServer?.closeService() } catch (_: Throwable) {}
+                    try { boxService.closeService() } catch (_: Throwable) {}
                 }, "skylane-watchdog-stop").start()
             }
         }, 25, TimeUnit.SECONDS)
@@ -293,27 +283,15 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         var failure: Throwable? = null
         try {
             stageLog("startCore begin thread=${Thread.currentThread().name} configBytes=${configJson.length} rollback=$isRollback")
-            captureDefaultNetwork()
+            networkMonitor.captureDefaultNetwork()
             // Official client starts its default-network monitor
             // BEFORE startOrReloadService, independent of the core
             // listener, so a default network is already known (and
             // LocalResolver can use it) when the core asks.
-            startNetworkMonitor()
-            ensureLibboxSetup()
-            val server = commandServer ?: checkNotNull(newCommandServer(this, this)).also {
-                it.start()
-                commandServer = it
-            }
+            networkMonitor.start()
             connectLogClient()
             stageLog("commandServer ready, startOrReloadService")
-            server.startOrReloadService(
-                withCoreLogOutput(configJson),
-                OverrideOptions(
-                    autoRedirect = false,
-                    includePackage = emptyList(),
-                    excludePackage = emptyList(),
-                ),
-            )
+            boxService.startOrReload(withCoreLogOutput(configJson))
             if (watchdogFired.get()) {
                 // closeService() interrupted a hung start; a late
                 // return is not a running kernel.
@@ -423,33 +401,18 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         healExecutor.schedule({
             if (userStopRequested.get() || state == "running") return@schedule
             // Clean half-dead core/TUN state before restarting.
-            try { commandServer?.closeService() } catch (_: Throwable) {}
+            try { boxService.closeService() } catch (_: Throwable) {}
             try { tunFd?.close() } catch (_: Exception) {}
             tunFd = null
             startWithConfig(configJson)
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
-    private fun captureDefaultNetwork() {
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val active = connectivity.activeNetwork
-        val caps = active?.let { connectivity.getNetworkCapabilities(it) }
-        defaultNetwork = if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
-            connectivity.allNetworks.firstOrNull { network ->
-                connectivity.getNetworkCapabilities(network)
-                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true
-            }
-        } else {
-            active
-        }
-        stageLog("defaultNetwork=${defaultNetwork}")
-    }
-
     private fun stopCore() {
         if (state == "stopped") return
         setState("stopping")
         try {
-            commandServer?.closeService()
+            boxService.closeService()
         } catch (e: Throwable) {
             Log.w(TAG, "closeService failed", e)
         }
@@ -458,39 +421,12 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         } catch (_: Exception) {
         }
         tunFd = null
-        stopNetworkMonitor()
+        networkMonitor.stop()
         disconnectLogClient()
         startedAtEpochMs = 0L
         setState("stopped")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
-    }
-
-    private fun ensureLibboxSetup() {
-        if (setupDone) return
-        val working = File(filesDir, "libbox").apply { mkdirs() }
-        val temp = File(cacheDir, "libbox").apply { mkdirs() }
-        setup(
-            SetupOptions(
-                basePath = filesDir.absolutePath,
-                workingPath = working.absolutePath,
-                tempPath = temp.absolutePath,
-                fixAndroidStack = true,
-                commandServerListenPort = 0,
-                commandServerSecret = "",
-                logMaxLines = 3000,
-                debug = false,
-                crashReportSource = "SkyLane",
-                appVersion = "",
-                appMarketingVersion = "",
-                oomKillerEnabled = false,
-                oomKillerDisabled = false,
-                oomMemoryLimit = 0L,
-                powerReportEnabled = false,
-                platformMetadata = "",
-            ),
-        )
-        setupDone = true
     }
 
     private fun setState(newState: String, message: String? = null) {
@@ -524,176 +460,27 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val stopIntent = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, SkyLaneVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
         return builder
             .setContentTitle("SkyLane")
             .setContentText(profileName ?: "VPN running")
             .setSmallIcon(android.R.drawable.stat_sys_upload_done)
             .setContentIntent(openIntent)
+            .addAction(
+                android.R.drawable.ic_media_pause,
+                "停止",
+                stopIntent,
+            )
             .setOngoing(true)
             .build()
     }
 
     // ---- PlatformInterface（libbox 回调） ----
-
-    override fun localDNSTransport(): LocalDNSTransport = localResolver
-
-    // Platform local DNS via Android DnsResolver. Returning null
-    // left the Go resolver without /etc/resolv.conf on Android;
-    // resolving outbound/DNS server domains during box start
-    // could then hang before openTun. Official client implements
-    // this; we do the same (clean-room).
-    private val localResolver = object : LocalDNSTransport {
-        override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-
-        override suspend fun exchange(message: ByteArray): LocalDNSExchangeResult {
-            stageLog("localDNS exchange bytes=${message.size}")
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                return LocalDNSExchangeResult(message = ByteArray(0), rcode = 2, errno = 0)
-            }
-            val network = defaultNetwork ?: run {
-                captureDefaultNetwork()
-                defaultNetwork
-            } ?: return LocalDNSExchangeResult(message = ByteArray(0), rcode = 2, errno = 0)
-            return suspendCancellableCoroutine { continuation ->
-                val signal = CancellationSignal()
-                continuation.invokeOnCancellation { signal.cancel() }
-                val callback = object : DnsResolver.Callback<ByteArray> {
-                    override fun onAnswer(answer: ByteArray, rcode: Int) {
-                        if (!continuation.isActive) return
-                        continuation.resume(
-                            LocalDNSExchangeResult(
-                                message = if (rcode == 0) answer else ByteArray(0),
-                                rcode = rcode,
-                                errno = 0,
-                            ),
-                        )
-                    }
-                    override fun onError(error: DnsResolver.DnsException) {
-                        if (!continuation.isActive) return
-                        val cause = error.cause
-                        if (cause is ErrnoException) {
-                            continuation.resume(
-                                LocalDNSExchangeResult(
-                                    message = ByteArray(0), rcode = 0, errno = cause.errno,
-                                ),
-                            )
-                        } else {
-                            continuation.resume(
-                                LocalDNSExchangeResult(
-                                    message = ByteArray(0), rcode = 2, errno = 0,
-                                ),
-                            )
-                        }
-                    }
-                }
-                DnsResolver.getInstance().rawQuery(
-                    network,
-                    message,
-                    DnsResolver.FLAG_NO_RETRY,
-                    Dispatchers.IO.asExecutor(),
-                    signal,
-                    callback,
-                )
-            }
-        }
-
-        override suspend fun lookup(network: String, domain: String): LocalDNSLookupResult {
-            stageLog("localDNS lookup $network $domain")
-            val net = defaultNetwork ?: run {
-                captureDefaultNetwork()
-                defaultNetwork
-            } ?: return LocalDNSLookupResult(addresses = emptyList(), rcode = 2, errno = 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                return suspendCancellableCoroutine { continuation ->
-                    val signal = CancellationSignal()
-                    continuation.invokeOnCancellation { signal.cancel() }
-                    val callback = object : DnsResolver.Callback<Collection<InetAddress>> {
-                        override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
-                            if (!continuation.isActive) return
-                            if (rcode == 0) {
-                                val addresses = answer.mapNotNull { it.hostAddress }
-                                continuation.resume(
-                                    LocalDNSLookupResult(
-                                        addresses = addresses,
-                                        rcode = if (addresses.isEmpty()) 3 else 0,
-                                        errno = 0,
-                                    ),
-                                )
-                            } else {
-                                continuation.resume(
-                                    LocalDNSLookupResult(
-                                        addresses = emptyList(), rcode = rcode, errno = 0,
-                                    ),
-                                )
-                            }
-                        }
-                        override fun onError(error: DnsResolver.DnsException) {
-                            if (!continuation.isActive) return
-                            val cause = error.cause
-                            if (cause is ErrnoException) {
-                                continuation.resume(
-                                    LocalDNSLookupResult(
-                                        addresses = emptyList(), rcode = 0, errno = cause.errno,
-                                    ),
-                                )
-                            } else {
-                                continuation.resume(
-                                    LocalDNSLookupResult(
-                                        addresses = emptyList(), rcode = 2, errno = 0,
-                                    ),
-                                )
-                            }
-                        }
-                    }
-                    when {
-                        network.endsWith("4") -> DnsResolver.getInstance().query(
-                            net, domain, DnsResolver.TYPE_A,
-                            DnsResolver.FLAG_NO_RETRY, Dispatchers.IO.asExecutor(),
-                            signal, callback,
-                        )
-                        network.endsWith("6") -> DnsResolver.getInstance().query(
-                            net, domain, DnsResolver.TYPE_AAAA,
-                            DnsResolver.FLAG_NO_RETRY, Dispatchers.IO.asExecutor(),
-                            signal, callback,
-                        )
-                        else -> DnsResolver.getInstance().query(
-                            net, domain,
-                            DnsResolver.FLAG_NO_RETRY, Dispatchers.IO.asExecutor(),
-                            signal, callback,
-                        )
-                    }
-                }
-            }
-            return suspendCancellableCoroutine { continuation ->
-                Dispatchers.IO.asExecutor().execute {
-                    if (!continuation.isActive) return@execute
-                    try {
-                        val addresses = net.getAllByName(domain).mapNotNull { it.hostAddress }
-                        if (continuation.isActive) {
-                            continuation.resume(
-                                LocalDNSLookupResult(
-                                    addresses = addresses,
-                                    rcode = if (addresses.isEmpty()) 3 else 0,
-                                    errno = 0,
-                                ),
-                            )
-                        }
-                    } catch (e: Exception) {
-                        stageLog("localDNS lookup failed: ${e.message}")
-                        if (continuation.isActive) {
-                            continuation.resume(
-                                LocalDNSLookupResult(
-                                    addresses = emptyList(), rcode = 2, errno = 0,
-                                ),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     override fun autoDetectInterfaceControl(fd: Int) {
         // 出站 socket 绕过 TUN，防止回环。
@@ -813,13 +600,18 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         }
 
         if (options.httpProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setHttpProxy(
-                ProxyInfo.buildDirectProxy(
-                    options.httpProxyServer,
-                    options.httpProxyServerPort,
-                    options.httpProxyBypassDomain,
-                ),
-            )
+            systemProxyAvailable = true
+            if (systemProxyEnabled) {
+                builder.setHttpProxy(
+                    ProxyInfo.buildDirectProxy(
+                        options.httpProxyServer,
+                        options.httpProxyServerPort,
+                        options.httpProxyBypassDomain,
+                    ),
+                )
+            }
+        } else {
+            systemProxyAvailable = false
         }
 
         val fd = builder.establish()
@@ -828,493 +620,6 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         tunFd?.close()
         tunFd = fd
         return fd.fd
-    }
-
-    override fun findConnectionOwner(
-        ipProtocol: Int,
-        sourceAddress: String,
-        sourcePort: Int,
-        destinationAddress: String,
-        destinationPort: Int,
-    ): ConnectionOwner {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            error("android: findConnectionOwner requires Android 10+")
-        }
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val uid = connectivity.getConnectionOwnerUid(
-            ipProtocol,
-            InetSocketAddress(sourceAddress, sourcePort),
-            InetSocketAddress(destinationAddress, destinationPort),
-        )
-        if (uid == Process.INVALID_UID) error("android: connection owner not found")
-        val packages = packagesForUid(uid)
-        return ConnectionOwner(
-            userId = uid,
-            userName = packages.firstOrNull() ?: "",
-            processPath = "",
-            processPaths = emptyList(),
-            androidPackageNames = packages,
-        )
-    }
-
-    // Shared system UIDs own dozens of packages; returning them
-    // all made every core log line list ~70 package names and
-    // cost a PackageManager call per connection. Cache per UID,
-    // prefer non-system packages (the ones per-app rules target),
-    // cap the list.
-    private val uidPackagesCache = mutableMapOf<Int, List<String>>()
-
-    private fun packagesForUid(uid: Int): List<String> {
-        synchronized(uidPackagesCache) {
-            uidPackagesCache[uid]?.let { return it }
-        }
-        val all = packageManager.getPackagesForUid(uid)
-            ?.toList()?.distinct() ?: emptyList()
-        val sorted = all.sortedWith(
-            compareBy<String> { pkg ->
-                try {
-                    val info = packageManager.getApplicationInfo(pkg, 0)
-                    if (info.flags and ApplicationInfo.FLAG_SYSTEM != 0) 1 else 0
-                } catch (_: Exception) {
-                    1
-                }
-            }.thenBy { it },
-        )
-        val capped = sorted.take(8)
-        synchronized(uidPackagesCache) {
-            if (uidPackagesCache.size > 512) uidPackagesCache.clear()
-            uidPackagesCache[uid] = capped
-        }
-        return capped
-    }
-
-    // ---- 默认接口监控 ----
-
-    private var interfaceListener: InterfaceUpdateListenerRef? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
-
-    private var callbackThread: HandlerThread? = null
-    @Volatile private var monitorStarted = false
-    @Volatile private var reportedNetwork: Network? = null
-
-    /**
-     * Official-client pattern: monitor the underlying (non-VPN)
-     * default network independently of the core, started before
-     * startOrReloadService. registerDefaultNetworkCallback returns
-     * the VPN interface itself since Android P, so use
-     * registerBestMatchingNetworkCallback (API 31+) /
-     * requestNetwork (28-30) with INTERNET+NOT_RESTRICTED, which
-     * excludes VPN networks, on a dedicated callback thread
-     * (never the main looper, never the core start thread).
-     */
-    private fun startNetworkMonitor() {
-        if (monitorStarted) return
-        monitorStarted = true
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                stageLog("networkCallback onAvailable $network")
-                defaultNetwork = network
-                reportDefaultInterface(network, "onAvailable")
-            }
-            override fun onCapabilitiesChanged(
-                network: Network,
-                capabilities: NetworkCapabilities,
-            ) {
-                stageLog("networkCallback onCapabilitiesChanged $network")
-                reportDefaultInterface(network, "onCapabilitiesChanged")
-            }
-            override fun onLinkPropertiesChanged(
-                network: Network,
-                linkProperties: android.net.LinkProperties,
-            ) {
-                stageLog("networkCallback onLinkPropertiesChanged $network")
-                reportDefaultInterface(network, "onLinkPropertiesChanged")
-            }
-            override fun onLost(network: Network) {
-                stageLog("networkCallback onLost $network")
-                if (defaultNetwork == network) defaultNetwork = null
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    setUnderlyingNetworks(null)
-                }
-                // Official/AirLane: report empty interface on lost
-                // instead of leaving the core waiting.
-                val listener = interfaceListener
-                if (listener != null && reportedNetwork == network) {
-                    reportedNetwork = null
-                    stageLog("updateDefaultInterface <none> index=-1 source=onLost")
-                    try {
-                        listener.updateDefaultInterface("", -1, false, false)
-                    } catch (e: Throwable) {
-                        stageLog("updateDefaultInterface(onLost) failed: ${e.message}")
-                    }
-                }
-                reportFallbackInterface("onLost")
-            }
-        }
-        networkCallback = callback
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-            .build()
-        try {
-            when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-                    val thread = HandlerThread("skylane-network").apply { start() }
-                    callbackThread = thread
-                    connectivity.registerBestMatchingNetworkCallback(
-                        request, callback, Handler(thread.looper),
-                    )
-                    stageLog("networkMonitor registered bestMatching")
-                }
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
-                    val thread = HandlerThread("skylane-network").apply { start() }
-                    callbackThread = thread
-                    connectivity.requestNetwork(request, callback, Handler(thread.looper))
-                    stageLog("networkMonitor registered requestNetwork")
-                }
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
-                    val thread = HandlerThread("skylane-network").apply { start() }
-                    callbackThread = thread
-                    connectivity.registerDefaultNetworkCallback(
-                        callback, Handler(thread.looper),
-                    )
-                    stageLog("networkMonitor registered default+handler")
-                }
-                else -> {
-                    connectivity.registerDefaultNetworkCallback(callback)
-                    stageLog("networkMonitor registered default")
-                }
-            }
-        } catch (e: Throwable) {
-            // Missing CHANGE_NETWORK_STATE etc.: fall back to the
-            // default callback so the core still gets updates.
-            stageLog("networkMonitor register failed: ${e.message}; fallback default")
-            try {
-                connectivity.registerDefaultNetworkCallback(callback)
-            } catch (e2: Throwable) {
-                stageLog("networkMonitor fallback failed: ${e2.message}")
-            }
-        }
-    }
-
-    private fun stopNetworkMonitor() {
-        if (!monitorStarted) return
-        monitorStarted = false
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        networkCallback?.let {
-            try {
-                connectivity.unregisterNetworkCallback(it)
-            } catch (_: Exception) {
-            }
-        }
-        networkCallback = null
-        callbackThread?.quitSafely()
-        callbackThread = null
-        reportedNetwork = null
-        stageLog("networkMonitor stopped")
-    }
-
-    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
-        stageLog("startDefaultInterfaceMonitor thread=${Thread.currentThread().name}")
-        interfaceListener = listener
-        startNetworkMonitor()
-        // Immediate first report (official setListener does this):
-        // the core blocks start until a default interface arrives.
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val active = defaultNetwork ?: connectivity.activeNetwork
-        stageLog("startDefaultInterfaceMonitor activeNetwork=$active")
-        if (active != null) {
-            reportDefaultInterface(active, "initial-active")
-        } else {
-            reportFallbackInterface("initial-no-active")
-        }
-    }
-
-    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
-        stageLog("closeDefaultInterfaceMonitor")
-        // Keep the underlying monitor running (official keeps it
-        // for LocalResolver); only detach the core listener.
-        interfaceListener = null
-        reportedNetwork = null
-        try { listener?.close() } catch (_: Throwable) {}
-    }
-
-    private fun reportDefaultInterface(network: Network, source: String) {
-        val listener = interfaceListener ?: run {
-            stageLog("reportDefaultInterface($source,$network) skip: no listener")
-            return
-        }
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val capabilities = connectivity.getNetworkCapabilities(network)
-        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
-            stageLog("reportDefaultInterface($source,$network) skip: VPN transport, fallback")
-            reportFallbackInterface("$source-vpn")
-            return
-        }
-        // Official retries: linkProperties/interfaceName can lag
-        // onAvailable by a few hundred ms.
-        var name: String? = null
-        for (attempt in 0 until 10) {
-            name = connectivity.getLinkProperties(network)?.interfaceName
-            if (name != null) break
-            try { Thread.sleep(100) } catch (_: InterruptedException) { break }
-        }
-        if (name == null) {
-            stageLog("reportDefaultInterface($source,$network) skip: no interfaceName after retries, fallback")
-            reportFallbackInterface("$source-no-ifname")
-            return
-        }
-        val index = try {
-            JavaNetworkInterface.getByName(name)?.index ?: 0
-        } catch (_: Exception) {
-            0
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            setUnderlyingNetworks(arrayOf(network))
-        }
-        defaultNetwork = network
-        reportedNetwork = network
-        stageLog("updateDefaultInterface $name index=$index source=$source")
-        try {
-            listener.updateDefaultInterface(name, index, false, false)
-        } catch (e: Throwable) {
-            stageLog("updateDefaultInterface failed: ${e.message}")
-        }
-    }
-
-    /**
-     * The core blocks start until a default interface is reported.
-     * When the default network is unusable (VPN/stale/no name),
-     * scan all networks for a non-VPN one with an interface name,
-     * else fall back to a raw Java network interface.
-     */
-    private fun reportFallbackInterface(reason: String) {
-        val listener = interfaceListener ?: run {
-            stageLog("reportFallbackInterface($reason) skip: no listener")
-            return
-        }
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val candidates = connectivity.allNetworks.mapNotNull { network ->
-            val caps = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
-            val name = connectivity.getLinkProperties(network)?.interfaceName
-                ?: return@mapNotNull null
-            val score = (if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) 2 else 0) +
-                (if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 1 else 0)
-            Triple(network, name, score)
-        }.sortedByDescending { it.third }
-        stageLog(
-            "reportFallbackInterface($reason) candidates=" +
-                candidates.joinToString { "${it.second}@${it.first}" },
-        )
-        val best = candidates.firstOrNull()
-        if (best != null) {
-            // Avoid recursion: report directly.
-            val (network, name, _) = best
-            val caps = connectivity.getNetworkCapabilities(network)
-            val index = try {
-                JavaNetworkInterface.getByName(name)?.index ?: 0
-            } catch (_: Exception) {
-                0
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                setUnderlyingNetworks(arrayOf(network))
-            }
-            defaultNetwork = network
-            reportedNetwork = network
-            stageLog("updateDefaultInterface $name index=$index source=fallback-$reason")
-            try {
-                listener.updateDefaultInterface(name, index, false, false)
-            } catch (e: Throwable) {
-                stageLog("updateDefaultInterface(fallback) failed: ${e.message}")
-            }
-            return
-        }
-        // Last resort: raw interface enumeration (wlan0/rmnet*/...).
-        val javaInterfaces = try {
-            JavaNetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList()
-        } catch (_: Exception) {
-            emptyList()
-        }
-        val raw = javaInterfaces
-            .filter { iface ->
-                try {
-                    iface.isUp && !iface.isLoopback &&
-                        iface.interfaceAddresses.isNotEmpty() &&
-                        !iface.name.startsWith("tun") && !iface.name.startsWith("ppp")
-                } catch (_: Exception) {
-                    false
-                }
-            }
-            .sortedBy { iface ->
-                when {
-                    iface.name.startsWith("wlan") -> 0
-                    iface.name.startsWith("rmnet") || iface.name.startsWith("ccmni") -> 1
-                    iface.name.startsWith("eth") -> 2
-                    else -> 3
-                }
-            }
-            .firstOrNull()
-        if (raw != null) {
-            stageLog(
-                "updateDefaultInterface ${raw.name} index=${raw.index} " +
-                    "source=raw-fallback-$reason",
-            )
-            try {
-                listener.updateDefaultInterface(raw.name, raw.index, false, false)
-            } catch (e: Throwable) {
-                stageLog("updateDefaultInterface(raw) failed: ${e.message}")
-            }
-        } else {
-            stageLog("reportFallbackInterface($reason): no usable interface found")
-        }
-    }
-
-    override fun getInterfaces(): List<LibboxNetworkInterface> {
-        stageLog("getInterfaces thread=${Thread.currentThread().name}")
-        val connectivity = getSystemService(ConnectivityManager::class.java)
-        val javaInterfaces = JavaNetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList()
-        val result = mutableListOf<LibboxNetworkInterface>()
-        for (network in connectivity.allNetworks) {
-            val linkProperties = connectivity.getLinkProperties(network) ?: continue
-            val capabilities = connectivity.getNetworkCapabilities(network) ?: continue
-            val name = linkProperties.interfaceName ?: continue
-            val javaInterface = javaInterfaces.find { it.name == name } ?: continue
-            val type = when {
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
-                    InterfaceTypeWIFI
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
-                    InterfaceTypeCellular
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
-                    InterfaceTypeEthernet
-                else -> InterfaceTypeOther
-            }
-            var flags = 0
-            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
-            }
-            if (javaInterface.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
-            if (javaInterface.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
-            if (javaInterface.supportsMulticast()) flags = flags or OsConstants.IFF_MULTICAST
-            // Strip IPv6 zone ids (%wlan0): core parses addresses
-            // with netip.MustParsePrefix, which panics on zones.
-            // Official client rebuilds Inet6Address from raw bytes.
-            val addresses = javaInterface.interfaceAddresses.map {
-                "${stripZone(it.address)}/${it.networkPrefixLength}"
-            }
-            val dnsServers = linkProperties.dnsServers.map { stripZone(it) }
-            val gateways = linkProperties.routes
-                .filter { it.destination.prefixLength == 0 }
-                .mapNotNull { it.gateway }
-                .filterNot { it.isAnyLocalAddress }
-                .map { stripZone(it) }
-            result.add(
-                LibboxNetworkInterface(
-                    index = javaInterface.index,
-                    mtu = try {
-                        javaInterface.mtu
-                    } catch (_: Exception) {
-                        0
-                    },
-                    name = name,
-                    addresses = addresses,
-                    flags = flags,
-                    type = type,
-                    dnsServer = dnsServers,
-                    dnsSearchDomain = emptyList(),
-                    gateway = gateways,
-                    metered = !capabilities.hasCapability(
-                        NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
-                    ),
-                ),
-            )
-        }
-        if (result.isEmpty()) {
-            // Core may block on an empty interface list; enumerate
-            // raw non-loopback interfaces as a fallback.
-            for (javaInterface in javaInterfaces) {
-                try {
-                    if (!javaInterface.isUp || javaInterface.isLoopback) continue
-                    if (javaInterface.name.startsWith("tun")) continue
-                    val addresses = javaInterface.interfaceAddresses.map {
-                        "${stripZone(it.address)}/${it.networkPrefixLength}"
-                    }
-                    if (addresses.isEmpty()) continue
-                    result.add(
-                        LibboxNetworkInterface(
-                            index = javaInterface.index,
-                            mtu = try { javaInterface.mtu } catch (_: Exception) { 0 },
-                            name = javaInterface.name,
-                            addresses = addresses,
-                            flags = OsConstants.IFF_UP or OsConstants.IFF_RUNNING,
-                            type = InterfaceTypeOther,
-                            dnsServer = emptyList(),
-                            dnsSearchDomain = emptyList(),
-                            gateway = emptyList(),
-                            metered = false,
-                        ),
-                    )
-                } catch (_: Exception) {
-                }
-            }
-            stageLog("getInterfaces fallback raw count=${result.size}")
-        }
-        stageLog("getInterfaces count=${result.size}")
-        return result
-    }
-
-    override fun underNetworkExtension(): Boolean = false
-
-    override fun underAppStore(): Boolean = false
-
-    override fun includeAllNetworks(): Boolean = false
-
-    override fun readWIFIState(): WIFIState {
-        // wifi_ssid route rules need the real SSID. Android 10+
-        // only reveals it with fine-location (or nearby-wifi on
-        // 13+) permission granted and location services on;
-        // otherwise SSID is "<unknown ssid>" and rules simply do
-        // not match. The UI requests the permission when the user
-        // configures a Wi-Fi condition / automation rule.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                val connectivity =
-                    getSystemService(ConnectivityManager::class.java)
-                val network = defaultNetwork ?: connectivity.activeNetwork
-                val caps = network?.let {
-                    connectivity.getNetworkCapabilities(it)
-                }
-                val wifiInfo = caps?.transportInfo as?
-                    android.net.wifi.WifiInfo
-                if (wifiInfo != null) {
-                    var ssid = wifiInfo.ssid ?: ""
-                    if (ssid.startsWith("\"") && ssid.endsWith("\"") &&
-                        ssid.length >= 2
-                    ) {
-                        ssid = ssid.substring(1, ssid.length - 1)
-                    }
-                    if (ssid.isNotEmpty() && ssid != "<unknown ssid>") {
-                        return WIFIState(ssid, wifiInfo.bssid ?: "")
-                    }
-                }
-            } catch (e: Exception) {
-                stageLog("readWIFIState transportInfo failed: ${e.message}")
-            }
-        }
-        val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            ?: return WIFIState("", "")
-        @Suppress("DEPRECATION")
-        val info = wifi.connectionInfo ?: return WIFIState("", "")
-        var ssid = info.ssid ?: ""
-        if (ssid == "<unknown ssid>") return WIFIState("", "")
-        if (ssid.startsWith("\"") && ssid.endsWith("\"") && ssid.length >= 2) {
-            ssid = ssid.substring(1, ssid.length - 1)
-        }
-        return WIFIState(ssid, info.bssid ?: "")
-    }
-
-    override fun clearDNSCache() {
     }
 
     override fun sendNotification(notification: LibboxNotification) {
@@ -1346,68 +651,6 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     override fun cancelNotification(identifier: String, typeID: Int) {
         getSystemService(NotificationManager::class.java).cancel(identifier, typeID)
     }
-
-    override fun startNeighborMonitor(listener: NeighborUpdateListenerRef?) {
-        // No-op instead of error: throwing here can fail router
-        // Initialize if a neighbor rule is ever present.
-        stageLog("startNeighborMonitor: not supported, ignoring")
-    }
-
-    override fun closeNeighborMonitor(listener: NeighborUpdateListenerRef?) {
-        try { listener?.close() } catch (_: Throwable) {}
-    }
-
-    override fun registerMyInterface(name: String) {
-    }
-
-    override fun usePlatformShell(): Boolean = false
-
-    override fun checkPlatformShell() {
-        error("android: platform shell not supported")
-    }
-
-    override fun openShellSession(
-        user: PlatformUser,
-        command: String,
-        environ: List<String>,
-        term: String,
-        rows: Int,
-        cols: Int,
-    ): ShellSession {
-        error("android: platform shell not supported")
-    }
-
-    override fun lookupUser(username: String): PlatformUser {
-        error("android: lookupUser not supported")
-    }
-
-    override fun lookupSFTPServer(): String {
-        error("android: SFTP server not supported")
-    }
-
-    override fun readSystemSSHHostKey(): String {
-        error("android: system SSH host key not supported")
-    }
-
-    override fun tailscaleHostname(): String = Build.MODEL ?: "SkyLane"
-
-    override fun usePlatformBridge(): Boolean = false
-
-    override fun createBridge(options: BridgeOptions): BridgeSession {
-        error("android: platform bridge not supported")
-    }
-
-    override fun usePlatformAutoRedirect(): Boolean = false
-
-    override fun createAutoRedirect(
-        options: ByteArray,
-        handler: AutoRedirectHandlerRef?,
-    ): AutoRedirectSession {
-        error("android: platform auto-redirect not supported")
-    }
-
-    private fun stripZone(address: InetAddress): String =
-        address.hostAddress?.substringBefore('%') ?: ""
 
     /**
      * Force core logs to a file we can tail. CommandLog subscription
@@ -1720,9 +963,9 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         logClient = null
     }
 
-    // ---- CommandServerHandler（libbox 回调） ----
+    // ---- BoxService.Host (core callbacks, official structure) ----
 
-    override fun serviceStop() {
+    override fun onServiceStop() {
         stageLog("serviceStop callback from core state=$state")
         val config = lastRunningConfig ?: BootState.savedConfig(this)
         if (!userStopRequested.get() && state == "running" && config != null) {
@@ -1735,24 +978,36 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         }
     }
 
-    override fun serviceReload() {
-        KernelEvents.emitLog("info", "service reload requested by core")
+    override fun onServiceReload() {
+        // Official reloads the profile and startOrReloadService;
+        // our config source is the last running config.
+        val config = lastRunningConfig ?: BootState.savedConfig(this)
+        stageLog("serviceReload requested by core state=$state")
+        if (config != null && state == "running") {
+            startWithConfig(config)
+        }
     }
 
-    override fun getSystemProxyStatus(): SystemProxyStatus =
-        SystemProxyStatus(available = false, enabled = false)
+    override fun systemProxyStatus(): SystemProxyStatus =
+        SystemProxyStatus(
+            available = systemProxyAvailable,
+            enabled = systemProxyAvailable && systemProxyEnabled,
+        )
 
     override fun setSystemProxyEnabled(enabled: Boolean) {
+        if (systemProxyEnabled == enabled) return
+        systemProxyEnabled = enabled
+        stageLog("systemProxyEnabled=$enabled")
+        // Official reloads the service so openTun re-runs with the
+        // new proxy setting; reuse the running config.
+        val config = lastRunningConfig
+        if (state == "running" && config != null) {
+            startWithConfig(config)
+        }
     }
 
-    override fun triggerNativeCrash() {
-        throw RuntimeException("debug native crash")
-    }
-
-    override fun writeDebugMessage(message: String) {
+    override fun onDebugMessage(message: String) {
         Log.d(TAG, message)
         KernelEvents.emitLog("info", "[core] $message")
     }
-
-    override fun connectSSHAgent(): Int = -1
 }

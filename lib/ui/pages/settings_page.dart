@@ -862,13 +862,13 @@ class _SettingsContentState extends State<_SettingsContent> {
             ),
             _chipRow(
               title: '首页动画',
-              subtitle: '连接后的光环动画；几秒后停止不再持续占用屏幕绘制',
+              subtitle: '连接后的光环动画，默认一直播放；几秒后停止更省电',
               options: const <(String, String)>[
-                ('stopAfter', '几秒后停止'),
                 ('always', '一直播放'),
+                ('stopAfter', '几秒后停止'),
               ],
               value: st.homeAnimation,
-              recommended: 'stopAfter',
+              recommended: 'always',
               onChanged: (String v) =>
                   _save((AppSettings s) => s.homeAnimation = v),
             ),
@@ -1344,7 +1344,6 @@ class _SettingsContentState extends State<_SettingsContent> {
     );
   }
 
-
   // -- 内核高级特性 ------------------------------------------------------
   // sing-box 1.15 官方字段逐项对应（docs/kernel-features.md）；
   // 全部经 CompileOptions 编译消费，连接中修改热重载。
@@ -1362,7 +1361,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: 'DNS 反向映射',
               subtitle: 'IP 反查域名参与路由（reverse_mapping）· 热重载',
               value: _settings.dnsReverseMapping,
-              onChanged: (bool v) => _save((AppSettings s) => s.dnsReverseMapping = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.dnsReverseMapping = v),
             ),
             SkySwitchRow(
               icon: Icons.cached_outlined,
@@ -1370,7 +1370,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: 'DNS 乐观缓存',
               subtitle: '过期先返回旧答案后台刷新（optimistic）· 热重载',
               value: _settings.dnsOptimisticCache,
-              onChanged: (bool v) => _save((AppSettings s) => s.dnsOptimisticCache = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.dnsOptimisticCache = v),
             ),
             SkySwitchRow(
               icon: Icons.block_outlined,
@@ -1378,7 +1379,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: '禁用 DNS 缓存',
               subtitle: '每次查询都走上游（disable_cache）· 热重载',
               value: _settings.dnsDisableCache,
-              onChanged: (bool v) => _save((AppSettings s) => s.dnsDisableCache = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.dnsDisableCache = v),
             ),
             SkySwitchRow(
               icon: Icons.hourglass_disabled_outlined,
@@ -1386,7 +1388,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: 'DNS 缓存不过期',
               subtitle: 'disable_expire · 热重载',
               value: _settings.dnsDisableExpire,
-              onChanged: (bool v) => _save((AppSettings s) => s.dnsDisableExpire = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.dnsDisableExpire = v),
             ),
             SkySwitchRow(
               icon: Icons.save_outlined,
@@ -1394,7 +1397,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: '内核缓存文件',
               subtitle: 'cache_file：持久化 FakeIP/选择/规则集 · 热重载',
               value: _settings.cacheFileEnabled,
-              onChanged: (bool v) => _save((AppSettings s) => s.cacheFileEnabled = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.cacheFileEnabled = v),
             ),
             SkySwitchRow(
               icon: Icons.storage_outlined,
@@ -1402,7 +1406,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: '缓存 DNS 答案',
               subtitle: 'store_dns 跨重启保留 DNS 缓存 · 热重载',
               value: _settings.cacheStoreDns,
-              onChanged: (bool v) => _save((AppSettings s) => s.cacheStoreDns = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.cacheStoreDns = v),
             ),
             SkySwitchRow(
               icon: Icons.api_outlined,
@@ -1410,7 +1415,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: 'Clash API 兼容',
               subtitle: '本机 127.0.0.1 REST 接口供外部面板 · 需内核含 clash_api · 热重载',
               value: _settings.clashApiEnabled,
-              onChanged: (bool v) => _save((AppSettings s) => s.clashApiEnabled = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.clashApiEnabled = v),
             ),
             SkySwitchRow(
               icon: Icons.hub_outlined,
@@ -1418,7 +1424,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: '多路复用 Multiplex',
               subtitle: 'ss/vmess/vless/trojan 复用连接 · 服务端需支持 · 热重载',
               value: _settings.multiplexEnabled,
-              onChanged: (bool v) => _save((AppSettings s) => s.multiplexEnabled = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.multiplexEnabled = v),
             ),
             SkySwitchRow(
               icon: Icons.bolt_outlined,
@@ -1426,7 +1433,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: 'TCP Fast Open',
               subtitle: '拨号 tcp_fast_open（AnyTLS 除外）· 热重载',
               value: _settings.tcpFastOpen,
-              onChanged: (bool v) => _save((AppSettings s) => s.tcpFastOpen = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.tcpFastOpen = v),
             ),
             SkySwitchRow(
               icon: Icons.call_split_outlined,
@@ -1434,7 +1442,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: 'UDP 分片',
               subtitle: '拨号 udp_fragment · 热重载',
               value: _settings.udpFragment,
-              onChanged: (bool v) => _save((AppSettings s) => s.udpFragment = v),
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.udpFragment = v),
             ),
             _chipRow(
               title: '多路复用协议',
@@ -1487,8 +1496,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               ],
               value: '${_settings.dnsCacheCapacity}',
               recommended: '0',
-              onChanged: (String v) => _save(
-                  (AppSettings s) => s.dnsCacheCapacity = int.parse(v)),
+              onChanged: (String v) =>
+                  _save((AppSettings s) => s.dnsCacheCapacity = int.parse(v)),
             ),
             _textRow(
               icon: Icons.travel_explore_outlined,
@@ -1504,9 +1513,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: 'DNS 查询超时（秒）',
               subtitle: 'dns.timeout · 0 为官方默认 10 秒 · 热重载',
               controller: _dnsTimeoutController,
-              onApply: () => _save((AppSettings s) =>
-                  s.dnsQueryTimeoutSeconds =
-                      int.tryParse(_dnsTimeoutController.text.trim()) ?? 0),
+              onApply: () => _save((AppSettings s) => s.dnsQueryTimeoutSeconds =
+                  int.tryParse(_dnsTimeoutController.text.trim()) ?? 0),
             ),
             _numberRow(
               icon: Icons.speed_outlined,
@@ -1532,10 +1540,8 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: '拨号连接超时（秒）',
               subtitle: 'connect_timeout · 0 为官方默认 · 热重载',
               controller: _connectTimeoutController,
-              onApply: () => _save((AppSettings s) =>
-                  s.connectTimeoutSeconds =
-                      int.tryParse(_connectTimeoutController.text.trim()) ??
-                          0),
+              onApply: () => _save((AppSettings s) => s.connectTimeoutSeconds =
+                  int.tryParse(_connectTimeoutController.text.trim()) ?? 0),
             ),
             _numberRow(
               icon: Icons.radar_outlined,

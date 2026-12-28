@@ -9,7 +9,6 @@ import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../core/models.dart';
-import '../../core/presets.dart';
 import '../../data/app_controller.dart';
 import '../../data/daily_traffic.dart';
 import '../../data/home_cards.dart';
@@ -144,9 +143,9 @@ class _DashboardPageState extends State<DashboardPage>
     });
   }
 
-  /// 首页动画 setting: `always` repeats forever; `stopAfter`
-  /// （推荐）plays while connecting and for a few seconds after
-  /// connecting, then rests so the ring costs no frames.
+  /// 首页动画 setting: `always` (default) repeats forever;
+  /// `stopAfter` plays while connecting and for a few seconds
+  /// after connecting, then rests so the ring costs no frames.
   void _syncPulse() {
     final bool always = widget.controller.settings.homeAnimation == 'always';
     if (always || _busy) {
@@ -294,7 +293,6 @@ class _DashboardPageState extends State<DashboardPage>
         HomeCards.exit => _exitStackCard(context),
         HomeCards.quickActions => _quickActions(context),
         HomeCards.todayTraffic => _todayTrafficCard(context),
-        HomeCards.scenario => _scenarioCard(context),
         HomeCards.latency => _latencyCard(context),
         HomeCards.connections => _connectionsCard(context),
         _ => const SizedBox.shrink(),
@@ -314,7 +312,6 @@ class _DashboardPageState extends State<DashboardPage>
       '今日流量',
       '今日上下行与近 7 天用量',
     ),
-    HomeCards.scenario: (Icons.layers_outlined, '场景切换', '极简/日常等场景一键切换'),
     HomeCards.latency: (Icons.speed_outlined, '延迟', '当前出口延迟与最快节点'),
     HomeCards.connections: (
       Icons.swap_horiz,
@@ -603,46 +600,6 @@ class _DashboardPageState extends State<DashboardPage>
           Text('近 7 天（柱高为当日总流量）', style: AppText.of(context).caption()),
         ],
       ),
-    );
-  }
-
-  Widget _scenarioCard(BuildContext context) {
-    final List<RoutingProfile> scenes = scenarioProfiles();
-    final List<RoutingProfile> mine = engine.userScenarios;
-    return SectionCard(
-      title: '场景切换',
-      subtitle: '当前：${engine.profile.name}'
-          '${connected ? ' · 切换后自动热重载' : ''}',
-      child: Wrap(
-        spacing: AppSpacing.sm,
-        runSpacing: AppSpacing.sm,
-        children: <Widget>[
-          for (final RoutingProfile scene in scenes)
-            _scenarioChip(context, scene),
-          for (final RoutingProfile scene in mine)
-            _scenarioChip(context, scene),
-        ],
-      ),
-    );
-  }
-
-  Widget _scenarioChip(BuildContext context, RoutingProfile scene) {
-    final bool active = engine.profile.id == scene.id;
-    return ChoiceChip(
-      label: Text(scene.name),
-      selected: active,
-      onSelected: active
-          ? null
-          : (_) {
-              final bool applied = engine.selectPreset(scene.id);
-              showSkySnackBar(
-                context,
-                applied
-                    ? '已切换到「${scene.name}」场景'
-                        '${connected ? '，配置热重载中' : '，下次连接生效'}'
-                    : '场景切换失败，请重试',
-              );
-            },
     );
   }
 

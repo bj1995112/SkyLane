@@ -544,18 +544,31 @@ class EngineController extends ChangeNotifier {
   /// Members before [ExitPool.excludedNodeIds] is applied; the pool
   /// UI lists these so excluded nodes can be restored.
   List<ProxyNode> poolCandidates(ExitPool pool) {
-    final ids = pool.nodeIds.toSet();
-    return _nodes.where((node) {
-      if (node.protocol == ProxyProtocol.unknown) return false;
-      // Info pseudo-nodes （剩余流量/到期/官网…) are not pool members,
-      // even when explicitly listed / includeAll / region-matched.
-      if (node.isInfoNode) return false;
-      if (pool.includeAll || ids.contains(node.id)) return true;
-      return node.region != null &&
-          pool.regionFilter
-              .map((r) => r.toUpperCase())
-              .contains(node.region!.toUpperCase());
-    }).toList();
+    bool usable(ProxyNode node) =>
+        node.protocol != ProxyProtocol.unknown && !node.isInfoNode;
+    final Map<String, ProxyNode> byId = <String, ProxyNode>{
+      for (final ProxyNode node in _nodes) node.id: node,
+    };
+    final List<ProxyNode> out = <ProxyNode>[];
+    final Set<String> seen = <String>{};
+    // Explicit members first, in pool order (Clash group order is
+    // meaningful), then dynamic members — same as the compiler.
+    for (final String id in pool.nodeIds) {
+      final ProxyNode? node = byId[id];
+      if (node != null && usable(node) && seen.add(id)) out.add(node);
+    }
+    final Set<String> regions =
+        pool.regionFilter.map((r) => r.toUpperCase()).toSet();
+    for (final ProxyNode node in _nodes) {
+      if (!usable(node) || seen.contains(node.id)) continue;
+      if (pool.includeAll ||
+          (node.region != null &&
+              regions.contains(node.region!.toUpperCase()))) {
+        seen.add(node.id);
+        out.add(node);
+      }
+    }
+    return out;
   }
 
   /// Exclude / restore one node in [poolId] without touching the
@@ -2322,6 +2335,38 @@ class EngineController extends ChangeNotifier {
   /// The exact config a connect would hand the kernel right now
   /// (same profile-for-compile, nodes, detours and options), for
   /// the match simulator to evaluate rule by rule.
+  /// Candidate domains + simulator history, persisted in
+  /// settings (strategy page has no direct AppController).
+  List<String> get customProbeDomains =>
+      _app?.settings.customProbeDomains ?? const <String>[];
+  List<String> get simHistory =>
+      _app?.settings.simHistory ?? const <String>[];
+
+  void addCustomProbeDomain(String domain) =>
+      _app?.updateSettings((AppSettings settings) {
+        if (!settings.customProbeDomains.contains(domain)) {
+          settings.customProbeDomains.add(domain);
+        }
+      });
+
+  void removeCustomProbeDomain(String domain) =>
+      _app?.updateSettings((AppSettings settings) =>
+          settings.customProbeDomains.remove(domain));
+
+  void recordSimHistory(List<String> targets) =>
+      _app?.updateSettings((AppSettings settings) {
+        for (final String t in targets.reversed) {
+          settings.simHistory.remove(t);
+          settings.simHistory.insert(0, t);
+        }
+        if (settings.simHistory.length > 20) {
+          settings.simHistory.removeRange(20, settings.simHistory.length);
+        }
+      });
+
+  void clearSimHistory() => _app?.updateSettings(
+      (AppSettings settings) => settings.simHistory.clear());
+
   Map<String, dynamic> compiledConfigForSimulation() => compileConfig(
         _profileForCompile(),
         _nodes,

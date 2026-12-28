@@ -147,6 +147,22 @@ void main() {
       }
     });
 
+    test('only deepSpace/indigoNight are dark; forest/custom light', () {
+      expect(SkyThemeId.cream.brightness, Brightness.light);
+      expect(SkyThemeId.forest.brightness, Brightness.light);
+      expect(SkyThemeId.custom.brightness, Brightness.light);
+      expect(SkyThemeId.deepSpace.brightness, Brightness.dark);
+      expect(SkyThemeId.indigoNight.brightness, Brightness.dark);
+      // Forest canvas/surface are genuinely pale, not near-black.
+      expect(SkyPalette.forest.background.computeLuminance(), greaterThan(0.7));
+      expect(SkyPalette.forest.textPrimary.computeLuminance(), lessThan(0.05));
+      expect(
+          SkyPalette.fromSeed(AppColors.catIndigo)
+              .background
+              .computeLuminance(),
+          greaterThan(0.7));
+    });
+
     test('custom seed generates an AA palette for any hue', () {
       for (final Color seed in <Color>[
         const Color(0xFFFFEB3B), // yellow: hardest on white

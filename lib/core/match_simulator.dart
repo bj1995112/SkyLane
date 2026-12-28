@@ -15,7 +15,9 @@
 /// "确定命中" only when every earlier rule definitely missed.
 library;
 
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'models.dart';
 import 'ruleset_match.dart';
@@ -32,6 +34,9 @@ class SimInput {
     this.protocol,
     this.packageName,
     this.processName,
+    this.resolvedIps = const <String>[],
+    this.dnsMs,
+    this.dnsError,
   });
 
   final String? domain;
@@ -47,7 +52,116 @@ class SimInput {
   final String? packageName;
   final String? processName;
 
+  /// Real DNS answers for [domain] (system resolver, see
+  /// [resolveSimInput]); empty when not resolved / resolution
+  /// failed. IP-based rules (geoip rule-sets, ip_cidr,
+  /// ip_is_private) are judged against these, like the kernel
+  /// judges the address it actually dials.
+  final List<String> resolvedIps;
+
+  /// DNS lookup time / failure reason, for the explanation.
+  final int? dnsMs;
+  final String? dnsError;
+
+  /// Addresses IP rules judge: the literal IP, or every resolved
+  /// address. Mixed outcomes across addresses stay unknown —
+  /// which address a real connection picks is not ours to guess.
+  List<String> get effectiveIps =>
+      ip != null ? <String>[ip!] : resolvedIps;
+
+  SimInput withResolution(List<String> ips, {int? ms, String? error}) =>
+      SimInput(
+        domain: domain,
+        ip: ip,
+        port: port,
+        network: network,
+        protocol: protocol,
+        packageName: packageName,
+        processName: processName,
+        resolvedIps: ips,
+        dnsMs: ms,
+        dnsError: error,
+      );
+
   String get targetLabel => domain ?? ip ?? '(无目标)';
+}
+
+/// Real DNS resolution for a domain input (system resolver — the
+/// same answers the device would dial; while the VPN is up these
+/// come through the tunnel's DNS, which is the realistic case).
+/// IP inputs and already-resolved inputs pass through. Failure
+/// is recorded on the input, never thrown: IP rules then stay
+/// honestly unknown. [lookup] injectable for tests.
+Future<SimInput> resolveSimInput(
+  SimInput input, {
+  Duration timeout = const Duration(seconds: 6),
+  Future<List<InternetAddress>> Function(String host)? lookup,
+}) async {
+  final String? domain = input.domain;
+  if (domain == null || input.resolvedIps.isNotEmpty) return input;
+  final Stopwatch watch = Stopwatch()..start();
+  try {
+    final List<InternetAddress> result =
+        await (lookup ?? InternetAddress.lookup)(domain).timeout(timeout);
+    watch.stop();
+    final List<String> ips = <String>{
+      for (final InternetAddress a in result) a.address,
+    }.toList()
+      ..sort((String a, String b) =>
+          (a.contains(':') ? 1 : 0).compareTo(b.contains(':') ? 1 : 0));
+    if (ips.isEmpty) {
+      return input.withResolution(const <String>[],
+          ms: watch.elapsedMilliseconds, error: '无解析结果');
+    }
+    return input.withResolution(ips, ms: watch.elapsedMilliseconds);
+  } on TimeoutException {
+    return input.withResolution(const <String>[], error: 'DNS 解析超时');
+  } catch (e) {
+    return input.withResolution(const <String>[], error: 'DNS 解析失败：$e');
+  }
+}
+
+/// Splits batch input (one target per line, or comma/semicolon/
+/// space separated) into parsed inputs, de-duplicated, capped.
+List<SimInput> parseSimBatch(
+  String raw, {
+  int? port,
+  String? packageName,
+  int cap = 50,
+}) {
+  final List<SimInput> out = <SimInput>[];
+  final Set<String> seen = <String>{};
+  for (final String token in raw.split(RegExp(r'[\s,;，；、]+'))) {
+    if (token.trim().isEmpty) continue;
+    final SimInput? input =
+        parseSimTarget(token, port: port, packageName: packageName);
+    if (input == null) continue;
+    if (!seen.add(input.targetLabel)) continue;
+    out.add(input);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
+/// Batch simulation: resolves every domain (real DNS, in
+/// parallel) then judges each against the same compiled config.
+Future<List<SimOutcome>> simulateBatch(
+  Map<String, dynamic> config,
+  RoutingProfile profile,
+  List<SimInput> inputs, {
+  bool resolve = true,
+  Future<List<InternetAddress>> Function(String host)? lookup,
+}) async {
+  final List<SimInput> ready = resolve
+      ? await Future.wait(<Future<SimInput>>[
+          for (final SimInput i in inputs)
+            resolveSimInput(i, lookup: lookup),
+        ])
+      : inputs;
+  return <SimOutcome>[
+    for (final SimInput i in ready)
+      await simulateCompiledConfig(config, profile, i),
+  ];
 }
 
 /// Parses free-form simulator input: a domain, an IP, optionally
@@ -146,6 +260,47 @@ class SimOutcome {
   final List<String> binaryRulesets;
 
   bool get certain => unknownBefore.isEmpty;
+
+  /// Plain-language explanation: why this outcome, what is still
+  /// undecided, and what to change to get a different result.
+  List<String> explain({String Function(String tag)? labelOf}) {
+    String label(String tag) => labelOf?.call(tag) ?? tag;
+    final List<String> lines = <String>[];
+    final SimInput i = input;
+    if (i.domain != null) {
+      if (i.resolvedIps.isNotEmpty) {
+        lines.add('真实 DNS 解析 ${i.domain} → ${i.resolvedIps.join('、')}'
+            '${i.dnsMs != null ? '（${i.dnsMs} ms）' : ''}，'
+            'IP 类规则（geoip/私有 IP/IP 段）按这些地址判定。');
+      } else if (i.dnsError != null) {
+        lines.add('${i.dnsError}，IP 类规则无法判定，只能按域名规则给候选结果。');
+      }
+    }
+    final SimRuleStep? h = hit;
+    if (h != null) {
+      lines.add('自上而下首中即停：规则 #${h.index} 命中'
+          '${h.detail.isEmpty ? '' : '（${h.detail}）'}，'
+          '出口为 ${label(outboundTag)}；排在它后面的规则不再判定。');
+      lines.add('想改结果：编辑这条规则对应的流分类/流策略，'
+          '或把目标策略拖到它前面（顺序更靠前者先命中）。');
+    } else {
+      lines.add('没有任何终局规则命中，落到兜底 route.final → '
+          '${label(finalOutbound)}。');
+      lines.add('想改结果：给它加一条流分类（域名后缀/规则集）'
+          '并绑定目标出口，或改兜底出口。');
+    }
+    if (!certain) {
+      lines.add('注意：更靠前的规则 '
+          '${unknownBefore.map((SimRuleStep s) => '#${s.index}').join('、')} '
+          '本地无法判定（${unknownBefore.map((SimRuleStep s) => s.detail).where((String d) => d.isNotEmpty).join('；')}），'
+          '真实连接可能先命中它们，所以这是候选结果不是确定结论。');
+    }
+    if (binaryRulesets.isNotEmpty) {
+      lines.add('规则集 ${binaryRulesets.join('、')} 缓存缺失/不可读，'
+          '去规则集页更新后可确定判定。');
+    }
+    return lines;
+  }
 
   /// Effective outbound tag (hit's outbound, `reject`, `hijack-dns`
   /// or route.final).
@@ -357,34 +512,50 @@ Future<(RulesetVerdict, String)> _evalRule(
   }
 
   // -- IP groups ------------------------------------------------------
+  // Judged against every effective address (literal IP or real
+  // DNS answers): all-hit / all-miss is definite, a mix stays
+  // unknown because a real connection dials one of them.
+  final List<String> ips = input.effectiveIps;
   {
     final List<String> cidrs = _strings(rule['ip_cidr']);
     if (cidrs.isNotEmpty) {
-      if (ip == null) {
+      if (ips.isEmpty) {
         group(RulesetVerdict.unknown, '',
-            'IP 段条件需解析后 IP，域名输入无法判定（FakeIP/嗅探后内核可判）');
+            'IP 段条件需解析后 IP，域名未解析成功无法判定');
       } else {
-        final String? matched =
-            cidrs.where((String c) => ipInCidr(ip, c)).firstOrNull;
-        group(
-          matched != null ? RulesetVerdict.hit : RulesetVerdict.miss,
-          matched != null ? 'IP 段 $matched' : '',
-          '',
-        );
+        final List<bool> perIp = <bool>[
+          for (final String addr in ips)
+            cidrs.any((String c) => ipInCidr(addr, c)),
+        ];
+        if (perIp.every((bool v) => v)) {
+          final String matched =
+              cidrs.where((String c) => ipInCidr(ips.first, c)).first;
+          group(RulesetVerdict.hit, 'IP 段 $matched（${ips.join('、')}）', '');
+        } else if (perIp.every((bool v) => !v)) {
+          group(RulesetVerdict.miss, '', '');
+        } else {
+          group(RulesetVerdict.unknown, '',
+              '解析地址 ${ips.join('、')} 部分命中 IP 段，实际拨哪个地址决定结果');
+        }
       }
     }
   }
   if (rule['ip_is_private'] is bool) {
     final bool want = rule['ip_is_private'] as bool;
-    if (ip == null) {
-      group(RulesetVerdict.unknown, '', '私有 IP 条件需解析后 IP，域名输入无法判定');
+    if (ips.isEmpty) {
+      group(RulesetVerdict.unknown, '', '私有 IP 条件需解析后 IP，域名未解析成功无法判定');
     } else {
-      final bool priv = isPrivateIp(ip);
-      group(
-        priv == want ? RulesetVerdict.hit : RulesetVerdict.miss,
-        priv == want ? '私有 IP=$want' : '',
-        '',
-      );
+      final List<bool> perIp = <bool>[
+        for (final String addr in ips) isPrivateIp(addr) == want,
+      ];
+      if (perIp.every((bool v) => v)) {
+        group(RulesetVerdict.hit, '私有 IP=$want（${ips.join('、')}）', '');
+      } else if (perIp.every((bool v) => !v)) {
+        group(RulesetVerdict.miss, '', '');
+      } else {
+        group(RulesetVerdict.unknown, '',
+            '解析地址 ${ips.join('、')} 私有/公网混合，实际拨哪个地址决定结果');
+      }
     }
   }
 
@@ -476,11 +647,32 @@ Future<(RulesetVerdict, String)> _evalRule(
           binaryRulesets.add(tag);
           continue;
         }
-        final DomainVerdict v = await matchTargetInCachedRuleset(
-          ref,
-          domain: domain,
-          ip: ip,
-        );
+        // Judge domain + each resolved address: all-hit/all-miss
+        // definite, mixed unknown (real dial picks one address).
+        final List<DomainVerdict> perTarget = <DomainVerdict>[
+          if (ips.isEmpty)
+            await matchTargetInCachedRuleset(ref, domain: domain, ip: ip)
+          else
+            for (final String addr in ips)
+              await matchTargetInCachedRuleset(ref,
+                  domain: domain, ip: addr),
+        ];
+        final DomainVerdict v = perTarget.length == 1
+            ? perTarget.single
+            : DomainVerdict(
+                perTarget.every(
+                        (DomainVerdict d) => d.verdict == RulesetVerdict.hit)
+                    ? RulesetVerdict.hit
+                    : perTarget.every((DomainVerdict d) =>
+                            d.verdict == RulesetVerdict.miss)
+                        ? RulesetVerdict.miss
+                        : RulesetVerdict.unknown,
+                perTarget
+                    .map((DomainVerdict d) => d.detail)
+                    .where((String d) => d.isNotEmpty)
+                    .toSet()
+                    .join('；'),
+              );
         // Only cache problems belong on the "go update/convert"
         // list; an honest unknown (e.g. geoip set vs a bare
         // domain, decided by the resolved IP in the kernel) is

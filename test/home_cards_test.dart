@@ -21,6 +21,11 @@ void main() {
       <String>['exit', 'traffic'],
     );
     expect(HomeCards.sanitize(<String>[]), isEmpty);
+    // Legacy 'scenario' card id (removed home card) drops out.
+    expect(
+      HomeCards.sanitize(<String>['scenario', 'exit']),
+      <String>['exit'],
+    );
   });
 
   test('home cards persist through the store and reset to default', () async {
@@ -34,7 +39,7 @@ void main() {
     expect(controller.homeCardsCustomised, isFalse);
 
     controller.setHomeCards(<String>[
-      HomeCards.scenario,
+      HomeCards.latency,
       HomeCards.connection,
       HomeCards.todayTraffic,
     ]);
@@ -44,7 +49,7 @@ void main() {
         AppController(store: AppStore(directory: dir));
     await reloaded.load();
     expect(reloaded.homeCardIds, <String>[
-      HomeCards.scenario,
+      HomeCards.latency,
       HomeCards.connection,
       HomeCards.todayTraffic,
     ]);
@@ -103,7 +108,8 @@ void main() {
       }
     }
 
-    // Enter edit mode, open the library, add 今日流量 + 场景切换.
+    // Enter edit mode, open the library, add 今日流量 + 延迟.
+    // （场景切换卡已移除：模板单一入口在策略页场景卡。）
     await tester.tap(find.byIcon(Icons.dashboard_customize_outlined));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('编辑首页卡片'), findsOneWidget);
@@ -118,9 +124,10 @@ void main() {
     await reveal(find.text('添加卡片'), 300);
     await tester.tap(find.text('添加卡片'));
     await settle();
-    await tester.tap(find.text('场景切换'));
+    expect(find.text('场景切换'), findsNothing);
+    await tester.tap(find.text('延迟'));
     await settle();
-    expect(controller.homeCardIds.last, HomeCards.scenario);
+    expect(controller.homeCardIds.last, HomeCards.latency);
 
     // Drag the first card down: order changes and persists.
     final List<String> beforeDrag = controller.homeCardIds;
@@ -150,11 +157,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await reveal(find.text('今日流量'), 300);
     expect(find.text('今日合计'), findsOneWidget);
-    await reveal(find.text('场景切换'), 300);
-    expect(find.text('极简'), findsOneWidget);
-    // Tapping a scene chip switches the profile for real.
-    await tester.tap(find.text('日常'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(engine.profile.id, 'preset-daily');
+    // No scenario card on home anymore (single entry: strategy
+    // page scene card); the added latency card renders instead.
+    expect(find.text('场景切换'), findsNothing);
+    await reveal(find.text('延迟'), 300);
+    expect(find.text('尚未导入节点'), findsWidgets);
   });
 }
