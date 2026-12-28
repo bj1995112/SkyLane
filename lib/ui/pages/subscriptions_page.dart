@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
+import '../../app/l10n.dart';
 import '../../core/models.dart' as core;
 import '../../core/parsers.dart';
 import '../../data/app_controller.dart';
@@ -26,6 +27,10 @@ import 'qr_scan_page.dart';
 enum ImportScope {
   /// Import nodes only, keep the local strategy (recommended).
   nodesOnly,
+
+  /// Import nodes plus the subscription's groups as exit pools,
+  /// keeping local policies.
+  nodesAndPools,
 
   /// Import nodes plus the subscription's strategy groups and rules.
   nodesAndStrategy,
@@ -92,6 +97,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   static ImportScope _scopeFromName(String name) {
     return switch (name) {
+      'nodesAndPools' => ImportScope.nodesAndPools,
       'nodesAndStrategy' => ImportScope.nodesAndStrategy,
       'nodesAndTemplate' => ImportScope.nodesAndTemplate,
       _ => ImportScope.nodesOnly,
@@ -393,29 +399,59 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     ).hasMatch(raw);
   }
 
-  /// Asks the import-scope question when [parsed] really carries
-  /// strategy data; otherwise nodes-only without prompting. With
-  /// the settings switch off, the remembered last choice (or the
-  /// recommended nodes-only) applies silently. Updates never come
-  /// through here — they reuse the remembered choice.
-  Future<ImportScope?> _resolveScopeFor(
+  /// Import preview: node count / region spread / policy groups,
+  /// three-way scope （只节点 / 节点+出口池 / 节点+完整策略） and
+  /// same-name conflict handling （覆盖 / 新建）. Nothing is
+  /// committed until the user confirms here. With the settings
+  /// switch off, the remembered choice applies silently and a
+  /// conflict defaults to 新建. Updates never come through here.
+  Future<({ImportScope scope, String? replaceId})?> _resolveImportPreview(
     ParseResult parsed, {
     BuildContext? sheetContext,
     bool templateHint = false,
+    String? conflictName,
+    String? conflictUrl,
   }) async {
-    if (!parsed.hasRoutingInfo) return ImportScope.nodesOnly;
-    if (!widget.askImportScope) {
-      final String? remembered = widget.controller.rememberedScope();
-      return remembered == null
-          ? ImportScope.nodesOnly
-          : _scopeFromName(remembered);
+    core.Subscription? conflict;
+    for (final core.Subscription sub in widget.controller.subscriptions) {
+      if ((conflictUrl != null && sub.url == conflictUrl) ||
+          (conflictName != null &&
+              conflictName.trim().isNotEmpty &&
+              sub.name == conflictName.trim())) {
+        conflict = sub;
+        break;
+      }
     }
-    return _showScopeSheet(sheetContext ?? context, isTemplate: templateHint);
+    if (!widget.askImportScope) {
+      if (!parsed.hasRoutingInfo) {
+        return (scope: ImportScope.nodesOnly, replaceId: null);
+      }
+      final String? remembered = widget.controller.rememberedScope();
+      return (
+        scope: remembered == null
+            ? ImportScope.nodesOnly
+            : _scopeFromName(remembered),
+        replaceId: null,
+      );
+    }
+    return showModalBottomSheet<({ImportScope scope, String? replaceId})>(
+      context: sheetContext ?? context,
+      isScrollControlled: true,
+      builder: (BuildContext context) {
+        return _ImportPreviewSheet(
+          parsed: parsed,
+          isTemplate: templateHint,
+          conflictName: conflict?.name,
+          conflictId: conflict?.id,
+        );
+      },
+    );
   }
 
   String _scopeSuffix(ImportScope scope) {
     return switch (scope) {
       ImportScope.nodesOnly => '已保留本地策略',
+      ImportScope.nodesAndPools => '策略组已转为出口池',
       ImportScope.nodesAndStrategy => '策略组与规则已一并合并',
       ImportScope.nodesAndTemplate => '路由模板已应用',
     };
@@ -454,7 +490,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             children: <Widget>[
               for (final String w in warnings.take(30))
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.only(bottom: AppSpacing.sm),
                   child: Text('· $w', style: AppText.of(context).bodySmall()),
                 ),
               if (warnings.length > 30)
@@ -485,13 +521,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     int updateIntervalHours = 24,
     bool fetchViaProxy = false,
     bool forceNodesOnly = false,
+    core.ImportFormatChoice format = core.ImportFormatChoice.auto,
+    core.CustomImportTemplate? customTemplate,
   }) async {
     final String trimmed = raw.trim();
     try {
       if (looksLikeSubscriptionUrl(trimmed)) {
-        final (FetchedSubscription fetched, ParseResult parsed) = await widget
-            .controller
-            .previewUrl(trimmed, viaProxy: fetchViaProxy);
+        final (FetchedSubscription fetched, ParseResult parsed) =
+            await widget.controller.previewUrl(
+          trimmed,
+          viaProxy: fetchViaProxy,
+          format: format,
+          customTemplate: customTemplate,
+        );
         if (!mounted) return false;
         if (parsed.nodes.isEmpty) {
           showSkySnackBar(
@@ -500,14 +542,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           );
           return false;
         }
-        final ImportScope? scope = forceNodesOnly
-            ? ImportScope.nodesOnly
-            : await _resolveScopeFor(
+        final ({ImportScope scope, String? replaceId})? choice = forceNodesOnly
+            ? (scope: ImportScope.nodesOnly, replaceId: null)
+            : await _resolveImportPreview(
                 parsed,
                 sheetContext: sheetContext,
                 templateHint: _isTemplate(trimmed, isUrl: true) ||
                     _isTemplate(fetched.body, isUrl: false),
+                conflictName: (name != null && name.trim().isNotEmpty)
+                    ? name
+                    : fetched.profileTitle,
+                conflictUrl: trimmed,
               );
+        final ImportScope? scope = choice?.scope;
         if (scope == null) {
           if (mounted) showSkySnackBar(context, '已取消导入，可修改后重试');
           return false;
@@ -521,6 +568,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           updateIntervalHours: updateIntervalHours,
           fetchViaProxy: fetchViaProxy,
           rememberChoice: !forceNodesOnly,
+          replaceSubscriptionId: choice?.replaceId,
         );
         if (!mounted) return true;
         showSkySnackBar(
@@ -533,7 +581,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _showWarnings(report.warnings);
         return true;
       }
-      final ParseResult parsed = parseSubscription(trimmed);
+      final ParseResult parsed = parseSubscription(
+        trimmed,
+        format: format,
+        customTemplate: customTemplate,
+      );
       if (parsed.nodes.isEmpty) {
         if (mounted) {
           showSkySnackBar(
@@ -543,13 +595,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         }
         return false;
       }
-      final ImportScope? scope = forceNodesOnly
-          ? ImportScope.nodesOnly
-          : await _resolveScopeFor(
+      final ({ImportScope scope, String? replaceId})? choice = forceNodesOnly
+          ? (scope: ImportScope.nodesOnly, replaceId: null)
+          : await _resolveImportPreview(
               parsed,
               sheetContext: sheetContext,
               templateHint: _isTemplate(trimmed, isUrl: false),
             );
+      final ImportScope? scope = choice?.scope;
       if (scope == null) {
         if (mounted) showSkySnackBar(context, '已取消导入，可修改后重试');
         return false;
@@ -558,6 +611,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         trimmed,
         scope: scope.name,
         rememberChoice: !forceNodesOnly,
+        preParsed: parsed,
       );
       if (!mounted) return true;
       if (report == null) {
@@ -729,6 +783,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
         return _LinkImportSheet(
+          templates: widget.controller.customImportTemplates,
+          onSaveTemplate: widget.controller.saveCustomImportTemplate,
           mixedPort: widget.engine?.profile.mixedPort ??
               widget.controller.state.activeProfile?.mixedPort ??
               7890,
@@ -737,6 +793,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             String raw, {
             required int updateIntervalHours,
             required bool fetchViaProxy,
+            required core.ImportFormatChoice format,
+            core.CustomImportTemplate? customTemplate,
           }) =>
               _importFromRaw(
             raw,
@@ -744,6 +802,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             sheetContext: sheetContext,
             updateIntervalHours: updateIntervalHours,
             fetchViaProxy: fetchViaProxy,
+            format: format,
+            customTemplate: customTemplate,
           ),
         );
       },
@@ -791,8 +851,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
         return _LocalFileImportSheet(
-          onImport: (String raw) =>
-              _importFromRaw(raw, sheetContext: sheetContext),
+          templates: widget.controller.customImportTemplates,
+          onSaveTemplate: widget.controller.saveCustomImportTemplate,
+          onImport: (String raw,
+                  {required core.ImportFormatChoice format,
+                  core.CustomImportTemplate? customTemplate}) =>
+              _importFromRaw(raw,
+                  sheetContext: sheetContext,
+                  format: format,
+                  customTemplate: customTemplate),
         );
       },
     );
@@ -809,8 +876,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       builder: (BuildContext sheetContext) {
         return _PasteConfigSheet(
           initialText: data?.text ?? '',
-          onImport: (String raw) =>
-              _importFromRaw(raw, sheetContext: sheetContext),
+          templates: widget.controller.customImportTemplates,
+          onSaveTemplate: widget.controller.saveCustomImportTemplate,
+          onImport: (String raw,
+                  {required core.ImportFormatChoice format,
+                  core.CustomImportTemplate? customTemplate}) =>
+              _importFromRaw(raw,
+                  sheetContext: sheetContext,
+                  format: format,
+                  customTemplate: customTemplate),
         );
       },
     );
@@ -844,10 +918,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       builder: (BuildContext sheetContext) {
         return _ProtocolImportSheet(
           initialText: data?.text ?? '',
-          onImport: (String raw) => _importFromRaw(
+          templates: widget.controller.customImportTemplates,
+          onSaveTemplate: widget.controller.saveCustomImportTemplate,
+          onImport: (String raw,
+                  {required core.ImportFormatChoice format,
+                  core.CustomImportTemplate? customTemplate}) =>
+              _importFromRaw(
             raw,
             sheetContext: sheetContext,
             forceNodesOnly: true,
+            format: format,
+            customTemplate: customTemplate,
           ),
         );
       },
@@ -1053,6 +1134,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             context,
             switch (picked) {
               ImportScope.nodesOnly => '更新方式：只更新节点，保留本地策略',
+              ImportScope.nodesAndPools => '更新方式：节点和出口池一起更新',
               ImportScope.nodesAndStrategy => '更新方式：节点和策略一起更新',
               ImportScope.nodesAndTemplate => '更新方式：节点和路由模板一起更新',
             });
@@ -1268,7 +1350,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   _wouldCycle(node.id, candidate.id)
                       ? '会形成环路，不可选'
                       : '${candidate.regionName} · ${candidate.protocol}',
-                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
                 ),
                 trailing: _detourByNodeId[node.id] == candidate.id
                     ? Icon(
@@ -1465,7 +1549,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                               '不参与匹配（出口池保留）',
                               style: AppText.of(
                                 context,
-                              ).bodySmall().copyWith(fontSize: 13),
+                              )
+                                  .bodySmall()
+                                  .copyWith(fontSize: AppType.bodyCompact),
                             ),
                           ],
                         ),
@@ -1527,7 +1613,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 const SizedBox(height: AppSpacing.sm),
                 if (members.isEmpty)
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 24),
+                    padding:
+                        const EdgeInsets.symmetric(vertical: AppSpacing.xl),
                     child: Center(
                       child: Text(
                         q.isEmpty ? '组内暂无节点' : '没有匹配的节点',
@@ -1663,11 +1750,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        110,
+        AppSpacing.pageBottom,
       ),
       children: <Widget>[
         _header(context),
-        const SizedBox(height: 18),
+        const SizedBox(height: AppSpacing.s18),
         SegmentedCapsule(
           options: <String>[
             '订阅 · ${_sources.length}',
@@ -1704,10 +1791,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       children: <Widget>[
         Expanded(
           child: Text(
-            '代理',
+            context.tr('代理'),
             style: AppText.of(
               context,
-            ).pageTitle().copyWith(fontSize: 32, height: 1.15),
+            ).pageTitle().copyWith(fontSize: AppType.hero, height: 1.15),
           ),
         ),
         _headerIconButton(
@@ -1772,16 +1859,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       message: tooltip,
       child: Material(
         color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(AppRadius.seg),
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(AppRadius.seg),
           child: Container(
             width: 44,
             height: 44,
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(AppRadius.seg),
               border: Border.all(color: context.palette.border),
             ),
             child: child,
@@ -1839,7 +1926,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             title,
             textAlign: TextAlign.center,
             style: AppText.of(context).sectionTitle().copyWith(
-                  fontSize: 18,
+                  fontSize: AppType.subtitle,
                   fontWeight: FontWeight.w700,
                 ),
           ),
@@ -1851,7 +1938,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               textAlign: TextAlign.center,
               style: AppText.of(
                 context,
-              ).bodySmall().copyWith(fontSize: 13, height: 1.5),
+              )
+                  .bodySmall()
+                  .copyWith(fontSize: AppType.bodyCompact, height: 1.5),
             ),
           ),
           if (actionLabel != null) ...<Widget>[
@@ -1946,7 +2035,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     source.name,
                     overflow: TextOverflow.ellipsis,
                     style: AppText.of(context).sectionTitle().copyWith(
-                          fontSize: 18,
+                          fontSize: AppType.subtitle,
                           fontWeight: FontWeight.w700,
                         ),
                   ),
@@ -1995,6 +2084,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         value: 'scope',
                         child: Text(switch (scope) {
                           ImportScope.nodesOnly => '更新方式：只导入节点',
+                          ImportScope.nodesAndPools => '更新方式：节点和出口池',
                           ImportScope.nodesAndStrategy => '更新方式：节点和策略',
                           ImportScope.nodesAndTemplate => '更新方式：节点和路由模板',
                         }),
@@ -2014,12 +2104,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: AppSpacing.xxs),
             Text(
               '${source.host} · ${source.formatLabel} · '
               '${source.nodeCount} 个节点',
               overflow: TextOverflow.ellipsis,
-              style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+              style: AppText.of(context)
+                  .bodySmall()
+                  .copyWith(fontSize: AppType.bodyCompact),
             ),
             const SizedBox(height: AppSpacing.md),
             if (hasQuota)
@@ -2046,13 +2138,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             else
               Text(
                 '无流量配额信息',
-                style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+                style: AppText.of(context)
+                    .bodySmall()
+                    .copyWith(fontSize: AppType.bodyCompact),
               ),
             const SizedBox(height: AppSpacing.sm),
             Text(
               '上次更新 ${source.updatedLabel}'
               '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
-              style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+              style: AppText.of(context)
+                  .bodySmall()
+                  .copyWith(fontSize: AppType.bodyCompact),
             ),
             const SizedBox(height: AppSpacing.sm),
             Row(
@@ -2071,7 +2167,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
                 Text(
                   source.enabled ? '已启用' : '已停用',
-                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
                 ),
                 const Spacer(),
                 TextButton.icon(
@@ -2168,8 +2266,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
           padding: EdgeInsets.symmetric(
-            horizontal: expand ? 6 : 14,
-            vertical: 9,
+            horizontal: expand ? AppSpacing.s6 : AppSpacing.s14,
+            vertical: AppSpacing.s9,
           ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -2182,7 +2280,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               mainAxisAlignment: MainAxisAlignment.center,
               children: <Widget>[
                 Icon(icon, size: 16, color: context.palette.primarySolid),
-                const SizedBox(width: 5),
+                const SizedBox(width: AppSpacing.s5),
                 Text(
                   label,
                   maxLines: 1,
@@ -2218,7 +2316,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   Widget _countCapsule(int count) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm, vertical: AppSpacing.s3),
       decoration: BoxDecoration(
         color: AppColors.success.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -2251,7 +2350,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   height: AppSpacing.iconTile,
                   decoration: BoxDecoration(
                     color: context.palette.surfaceMuted,
-                    borderRadius: BorderRadius.circular(11),
+                    borderRadius: BorderRadius.circular(AppRadius.iconTile),
                   ),
                   child: Icon(
                     Icons.folder_outlined,
@@ -2267,7 +2366,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       Text(
                         '未分组',
                         style: AppText.of(context).sectionTitle().copyWith(
-                              fontSize: 18,
+                              fontSize: AppType.subtitle,
                               fontWeight: FontWeight.w700,
                             ),
                       ),
@@ -2275,7 +2374,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         '不在任何出口池中的节点',
                         style: AppText.of(
                           context,
-                        ).bodySmall().copyWith(fontSize: 13),
+                        ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
                       ),
                     ],
                   ),
@@ -2343,12 +2442,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                               style: AppText.of(
                                 context,
                               ).sectionTitle().copyWith(
-                                    fontSize: 18,
+                                    fontSize: AppType.subtitle,
                                     fontWeight: FontWeight.w700,
                                   ),
                             ),
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: AppSpacing.s6),
                           TagChip(
                             label: group.isChain
                                 ? 'Chain'
@@ -2357,11 +2456,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                 ? AppColors.accentViolet
                                 : _modeColorOf(group.mode),
                           ),
-                          const SizedBox(width: 6),
+                          const SizedBox(width: AppSpacing.s6),
                           _countCapsule(group.candidateIds.length),
                         ],
                       ),
-                      const SizedBox(height: 2),
+                      const SizedBox(height: AppSpacing.xxs),
                       Text(
                         group.isChain
                             ? '代理链 · ${group.chainIds.map((id) => _nodeById(id).name).join(' → ')}'
@@ -2371,7 +2470,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         overflow: TextOverflow.ellipsis,
                         style: AppText.of(
                           context,
-                        ).bodySmall().copyWith(fontSize: 13),
+                        ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
                       ),
                     ],
                   ),
@@ -2549,7 +2648,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           onTap: onTap,
           borderRadius: BorderRadius.circular(AppRadius.innerCard),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.s14, vertical: AppSpacing.s10),
             child: Row(
               children: <Widget>[
                 RegionBadge(code: node.regionCode, size: AppSpacing.iconTile),
@@ -2569,7 +2669,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         '${node.protocol} · ${node.regionName}',
                         style: AppText.of(
                           context,
-                        ).bodySmall().copyWith(fontSize: 13),
+                        ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
                       ),
                     ],
                   ),
@@ -2850,7 +2950,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
             ],
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md, vertical: AppSpacing.sm),
               decoration: BoxDecoration(
                 color: context.palette.surfaceMuted,
                 borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -2864,7 +2965,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     size: 15,
                     color: context.palette.textSecondary,
                   ),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: AppSpacing.xs),
                   Text(
                     _sortMode,
                     style: AppText.of(context)
@@ -2954,7 +3055,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         child: Container(
           constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.s14, vertical: AppSpacing.s10),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.innerCard),
             border: Border.all(
@@ -2979,17 +3081,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                             node.name,
                             overflow: TextOverflow.ellipsis,
                             style: AppText.of(context).body().copyWith(
-                                  fontSize: 15,
+                                  fontSize: AppType.title,
                                   fontWeight: FontWeight.w700,
                                 ),
                           ),
                         ),
                         if (node.isInfo) ...<Widget>[
-                          const SizedBox(width: 6),
+                          const SizedBox(width: AppSpacing.s6),
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 1,
+                              horizontal: AppSpacing.s6,
+                              vertical: AppSpacing.s1,
                             ),
                             decoration: BoxDecoration(
                               color: AppColors.warning.withValues(alpha: 0.14),
@@ -3004,7 +3106,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                               '信息',
                               style: TextStyle(
                                 color: AppColors.warning,
-                                fontSize: 11,
+                                fontSize: AppType.label,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -3012,7 +3114,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         ],
                       ],
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: AppSpacing.xxs),
                     Text(
                       node.isInfo
                           ? '订阅信息 · 不是可用出口'
@@ -3021,14 +3123,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       overflow: TextOverflow.ellipsis,
                       style: AppText.of(
                         context,
-                      ).bodySmall().copyWith(fontSize: 13),
+                      ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
                     ),
                   ],
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
                 decoration: BoxDecoration(
                   color: context.palette.surfaceMuted,
                   borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -3069,12 +3172,13 @@ class _BlackCapsuleButton extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 13),
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.s28, vertical: AppSpacing.s13),
           child: Text(
             label,
             style: TextStyle(
               color: context.palette.capsuleSelectedText,
-              fontSize: 15,
+              fontSize: AppType.title,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -3107,7 +3211,8 @@ class _FilterCapsule extends StatelessWidget {
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.pill),
             border: Border.all(
@@ -3251,7 +3356,7 @@ class _AddSheet extends StatelessWidget {
 
   Widget _dashedCard(BuildContext context, _AddEntry entry) {
     return Material(
-      color: Colors.transparent,
+      color: AppColors.transparent,
       borderRadius: BorderRadius.circular(AppRadius.gridTile),
       child: InkWell(
         onTap: () => Navigator.of(context).pop(entry.action),
@@ -3269,7 +3374,7 @@ class _AddSheet extends StatelessWidget {
                   height: 40,
                   decoration: BoxDecoration(
                     color: entry.color.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(AppRadius.md),
                   ),
                   child: Icon(entry.icon, size: 21, color: entry.color),
                 ),
@@ -3282,7 +3387,7 @@ class _AddSheet extends StatelessWidget {
                     context,
                   ).body().copyWith(fontWeight: FontWeight.w700),
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: AppSpacing.xxs),
                 Text(
                   entry.subtitle,
                   maxLines: 1,
@@ -3387,7 +3492,7 @@ class _SheetScaffold extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(
                 AppSpacing.cardPadding,
-                10,
+                AppSpacing.s10,
                 AppSpacing.cardPadding,
                 AppSpacing.xl,
               ),
@@ -3401,14 +3506,14 @@ class _SheetScaffold extends StatelessWidget {
                     title,
                     style: AppText.of(
                       context,
-                    ).pageTitle().copyWith(fontSize: 22),
+                    ).pageTitle().copyWith(fontSize: AppType.metricLarge),
                   ),
                   const SizedBox(height: AppSpacing.xs),
                   Text(
                     subtitle,
                     style: AppText.of(
                       context,
-                    ).bodySmall().copyWith(fontSize: 13),
+                    ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
                   ),
                   const SizedBox(height: AppSpacing.lg),
                   ...children,
@@ -3473,16 +3578,16 @@ class _GradientButton extends StatelessWidget {
     return Opacity(
       opacity: onTap == null ? 0.45 : 1,
       child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(16),
+        color: AppColors.transparent,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
         child: Ink(
           decoration: BoxDecoration(
             gradient: context.palette.primaryGradient,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(AppRadius.lg),
           ),
           child: InkWell(
             onTap: onTap,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(AppRadius.lg),
             child: SizedBox(
               height: 54,
               child: Center(child: _buttonLabel(label)),
@@ -3505,10 +3610,10 @@ class _SolidButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Material(
       color: context.palette.primarySolid,
-      borderRadius: BorderRadius.circular(16),
+      borderRadius: BorderRadius.circular(AppRadius.lg),
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(AppRadius.lg),
         child: SizedBox(height: 54, child: Center(child: _buttonLabel(label))),
       ),
     );
@@ -3519,11 +3624,461 @@ Widget _buttonLabel(String label) {
   return Text(
     label,
     style: const TextStyle(
-      color: Colors.white,
-      fontSize: 15,
+      color: AppColors.white,
+      fontSize: AppType.title,
       fontWeight: FontWeight.w700,
     ),
   );
+}
+
+/// Import format picker: 自动识别 (default) or a forced kernel
+/// shape; 自定义模板 reveals the saved-template dropdown plus a
+/// 新建/编辑 entry. Forcing a shape corrects mis-detection.
+class _ImportFormatPicker extends StatelessWidget {
+  const _ImportFormatPicker({
+    required this.format,
+    required this.onFormatChanged,
+    required this.templates,
+    required this.template,
+    required this.onTemplateChanged,
+    required this.onSaveTemplate,
+  });
+
+  final core.ImportFormatChoice format;
+  final ValueChanged<core.ImportFormatChoice> onFormatChanged;
+  final List<core.CustomImportTemplate> templates;
+  final core.CustomImportTemplate? template;
+  final ValueChanged<core.CustomImportTemplate?> onTemplateChanged;
+  final ValueChanged<core.CustomImportTemplate> onSaveTemplate;
+
+  Future<void> _editTemplate(
+    BuildContext context,
+    core.CustomImportTemplate? existing,
+  ) async {
+    final core.CustomImportTemplate? saved =
+        await showModalBottomSheet<core.CustomImportTemplate>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext context) =>
+          _CustomTemplateSheet(existing: existing),
+    );
+    if (saved == null) return;
+    onSaveTemplate(saved);
+    onTemplateChanged(saved);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final List<core.CustomImportTemplate> allTemplates =
+        <core.CustomImportTemplate>[
+      ...templates,
+      if (template != null && !templates.any((t) => t.id == template!.id))
+        template!,
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(bottom: AppSpacing.md),
+          child: DropdownButtonFormField<core.ImportFormatChoice>(
+            initialValue: format,
+            decoration: skyInputDecoration(
+              context,
+              label: '导入格式',
+              hint: '自动识别，识别错误可强制指定',
+              icon: Icons.data_object_outlined,
+            ),
+            items: <DropdownMenuItem<core.ImportFormatChoice>>[
+              for (final core.ImportFormatChoice f
+                  in core.ImportFormatChoice.values)
+                DropdownMenuItem<core.ImportFormatChoice>(
+                  value: f,
+                  child: Text(
+                    f == core.ImportFormatChoice.auto ? '自动识别（推荐）' : f.label,
+                  ),
+                ),
+            ],
+            onChanged: (core.ImportFormatChoice? v) {
+              if (v != null) onFormatChanged(v);
+            },
+          ),
+        ),
+        if (format == core.ImportFormatChoice.custom) ...<Widget>[
+          if (allTemplates.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.md),
+              child: DropdownButtonFormField<String>(
+                initialValue: template?.id,
+                decoration: skyInputDecoration(
+                  context,
+                  label: '自定义模板',
+                  icon: Icons.tune_outlined,
+                ),
+                items: <DropdownMenuItem<String>>[
+                  for (final core.CustomImportTemplate t in allTemplates)
+                    DropdownMenuItem<String>(value: t.id, child: Text(t.name)),
+                ],
+                onChanged: (String? id) {
+                  for (final core.CustomImportTemplate t in allTemplates) {
+                    if (t.id == id) onTemplateChanged(t);
+                  }
+                },
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: AppSpacing.md),
+            child: Row(
+              children: <Widget>[
+                TextButton.icon(
+                  onPressed: () => _editTemplate(context, null),
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('新建模板'),
+                ),
+                if (template != null)
+                  TextButton.icon(
+                    onPressed: () => _editTemplate(context, template),
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: const Text('编辑模板'),
+                  ),
+              ],
+            ),
+          ),
+          if (template == null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.md),
+              child: Text(
+                '先新建一个字段映射模板，保存后可反复复用。',
+                style: AppText.of(context).bodySmall(AppColors.danger),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+/// Custom import template editor: list path + field mapping.
+/// Field names may be dot paths (auth.uuid).
+class _CustomTemplateSheet extends StatefulWidget {
+  const _CustomTemplateSheet({this.existing});
+
+  final core.CustomImportTemplate? existing;
+
+  @override
+  State<_CustomTemplateSheet> createState() => _CustomTemplateSheetState();
+}
+
+class _CustomTemplateSheetState extends State<_CustomTemplateSheet> {
+  late final Map<String, TextEditingController> _fields =
+      <String, TextEditingController>{
+    'name': TextEditingController(text: widget.existing?.name ?? ''),
+    'listPath': TextEditingController(text: widget.existing?.listPath ?? ''),
+    'nameField':
+        TextEditingController(text: widget.existing?.nameField ?? 'name'),
+    'serverField':
+        TextEditingController(text: widget.existing?.serverField ?? 'server'),
+    'portField':
+        TextEditingController(text: widget.existing?.portField ?? 'port'),
+    'protocolField':
+        TextEditingController(text: widget.existing?.protocolField ?? 'type'),
+    'uuidField':
+        TextEditingController(text: widget.existing?.uuidField ?? 'uuid'),
+    'passwordField': TextEditingController(
+        text: widget.existing?.passwordField ?? 'password'),
+    'methodField':
+        TextEditingController(text: widget.existing?.methodField ?? 'cipher'),
+    'usernameField': TextEditingController(
+        text: widget.existing?.usernameField ?? 'username'),
+  };
+  late String _defaultProtocol = widget.existing?.defaultProtocol ?? 'trojan';
+
+  static const List<String> _protocols = <String>[
+    'trojan',
+    'vless',
+    'vmess',
+    'shadowsocks',
+    'hysteria2',
+    'tuic',
+    'socks',
+    'http',
+  ];
+
+  @override
+  void dispose() {
+    for (final TextEditingController c in _fields.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  String _v(String key) => _fields[key]!.text.trim();
+
+  void _submit() {
+    if (_v('name').isEmpty ||
+        _v('serverField').isEmpty ||
+        _v('portField').isEmpty) {
+      showSkySnackBar(context, '模板名称、服务器字段、端口字段不能为空');
+      return;
+    }
+    Navigator.of(context).pop(
+      core.CustomImportTemplate(
+        id: widget.existing?.id ??
+            'custom-template-${DateTime.now().millisecondsSinceEpoch}',
+        name: _v('name'),
+        listPath: _v('listPath'),
+        nameField: _v('nameField').isEmpty ? 'name' : _v('nameField'),
+        serverField: _v('serverField'),
+        portField: _v('portField'),
+        protocolField:
+            _v('protocolField').isEmpty ? 'type' : _v('protocolField'),
+        defaultProtocol: _defaultProtocol,
+        uuidField: _v('uuidField').isEmpty ? 'uuid' : _v('uuidField'),
+        passwordField:
+            _v('passwordField').isEmpty ? 'password' : _v('passwordField'),
+        methodField: _v('methodField').isEmpty ? 'cipher' : _v('methodField'),
+        usernameField:
+            _v('usernameField').isEmpty ? 'username' : _v('usernameField'),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    Widget field(String key, String label, String hint) => _sheetField(
+          context,
+          controller: _fields[key]!,
+          label: label,
+          hint: hint,
+        );
+    return _SheetScaffold(
+      title: widget.existing == null ? '新建自定义模板' : '编辑自定义模板',
+      subtitle: '告诉 SkyLane 节点列表在哪、每条的字段叫什么。'
+          '字段名可写点路径，如 auth.uuid。保存后导入时可直接复用。',
+      children: <Widget>[
+        field('name', '模板名称', '例如：某面板 JSON'),
+        field('listPath', '节点列表路径（可空）', '例如 data.servers，空=自动找'),
+        field('nameField', '名称字段', 'name'),
+        field('serverField', '服务器字段', 'server'),
+        field('portField', '端口字段', 'port'),
+        field('protocolField', '协议字段', 'type'),
+        Padding(
+          padding: const EdgeInsets.only(bottom: AppSpacing.md),
+          child: DropdownButtonFormField<String>(
+            initialValue: _defaultProtocol,
+            decoration: skyInputDecoration(
+              context,
+              label: '默认协议（条目没写协议时）',
+              icon: Icons.swap_horiz_outlined,
+            ),
+            items: <DropdownMenuItem<String>>[
+              for (final String p in _protocols)
+                DropdownMenuItem<String>(value: p, child: Text(p)),
+            ],
+            onChanged: (String? v) =>
+                setState(() => _defaultProtocol = v ?? 'trojan'),
+          ),
+        ),
+        field('uuidField', 'UUID 字段', 'uuid'),
+        field('passwordField', '密码字段', 'password'),
+        field('methodField', '加密方式字段（SS）', 'cipher'),
+        field('usernameField', '用户名段', 'username'),
+        _GradientButton(label: '保存模板', onTap: _submit),
+      ],
+    );
+  }
+}
+
+/// Import preview: what was parsed (format / node count / region
+/// spread / policy groups), three-way scope and same-name
+/// conflict handling. Confirm returns the choice; cancel imports
+/// nothing.
+class _ImportPreviewSheet extends StatefulWidget {
+  const _ImportPreviewSheet({
+    required this.parsed,
+    required this.isTemplate,
+    this.conflictName,
+    this.conflictId,
+  });
+
+  final ParseResult parsed;
+  final bool isTemplate;
+  final String? conflictName;
+  final String? conflictId;
+
+  @override
+  State<_ImportPreviewSheet> createState() => _ImportPreviewSheetState();
+}
+
+class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
+  ImportScope _scope = ImportScope.nodesOnly;
+  bool _overwrite = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final ParseResult parsed = widget.parsed;
+    final Map<String, List<core.ProxyNode>> regions =
+        groupNodesByRegion(parsed.nodes);
+    final bool hasGroups = parsed.routingSummary.groups.isNotEmpty;
+    Widget scopeOption(
+      ImportScope scope,
+      String label,
+      String subtitle, {
+      bool enabled = true,
+    }) {
+      final bool selected = _scope == scope;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+        child: InkWell(
+          onTap: enabled ? () => setState(() => _scope = scope) : null,
+          borderRadius: BorderRadius.circular(AppRadius.seg),
+          child: Container(
+            padding: const EdgeInsets.all(AppSpacing.md),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.seg),
+              border: Border.all(
+                color: selected
+                    ? context.palette.primarySolid
+                    : context.palette.border,
+                width: selected ? 1.6 : 1,
+              ),
+              color: selected
+                  ? context.palette.primarySolid.withValues(alpha: 0.08)
+                  : null,
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  selected
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  size: 20,
+                  color: enabled
+                      ? context.palette.primarySolid
+                      : context.palette.textSecondary,
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        label,
+                        style: AppText.of(context).body().copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: enabled
+                                  ? null
+                                  : context.palette.textSecondary,
+                            ),
+                      ),
+                      Text(
+                        subtitle,
+                        style: AppText.of(context)
+                            .bodySmall()
+                            .copyWith(fontSize: AppType.bodyCompact),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return _SheetScaffold(
+      title: '导入预览',
+      subtitle: '${formatLabelOf(parsed.format)} · '
+          '${parsed.nodes.length} 个节点 · ${regions.length} 个地区'
+          '${parsed.errors.isEmpty ? '' : ' · 跳过 ${parsed.errors.length} 条'}',
+      children: <Widget>[
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final MapEntry<String, List<core.ProxyNode>> e
+                in regions.entries)
+              Chip(
+                label: Text(
+                  '${regionNameOf(e.key)} ${e.value.length}',
+                  style: const TextStyle(fontSize: AppType.labelLarge),
+                ),
+                visualDensity: VisualDensity.compact,
+              ),
+          ],
+        ),
+        if (hasGroups) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            '策略组 ${parsed.routingSummary.groups.length} 个'
+            '${parsed.routingSummary.ruleCount > 0 ? ' · 规则 ${parsed.routingSummary.ruleCount} 条' : ''}',
+            style: AppText.of(context).body().copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          for (final ProxyGroupSummary g
+              in parsed.routingSummary.groups.take(8))
+            Text(
+              '· ${g.name}（${g.type} · ${g.memberCount} 个成员）',
+              style: AppText.of(context)
+                  .bodySmall()
+                  .copyWith(fontSize: AppType.bodyCompact),
+            ),
+          if (parsed.routingSummary.groups.length > 8)
+            Text(
+              '…共 ${parsed.routingSummary.groups.length} 个策略组',
+              style: AppText.of(context).caption(),
+            ),
+        ],
+        const SizedBox(height: AppSpacing.lg),
+        scopeOption(
+          ImportScope.nodesOnly,
+          '只导入节点（推荐）',
+          '保留本地策略与场景',
+        ),
+        scopeOption(
+          ImportScope.nodesAndPools,
+          '节点 + 出口池',
+          hasGroups ? '策略组转为出口池，本地策略不动' : '该订阅没有策略组，不可用',
+          enabled: hasGroups,
+        ),
+        scopeOption(
+          widget.isTemplate
+              ? ImportScope.nodesAndTemplate
+              : ImportScope.nodesAndStrategy,
+          widget.isTemplate ? '节点 + 完整路由模板' : '节点 + 完整策略',
+          parsed.hasRoutingInfo ? '策略组与规则一并映射并应用' : '该订阅没有策略信息，不可用',
+          enabled: parsed.hasRoutingInfo,
+        ),
+        if (widget.conflictId != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            '已存在同名/同链接订阅「${widget.conflictName}」',
+            style: AppText.of(context).body().copyWith(
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          ChoiceChips(
+            options: const <String>['新建一份', '覆盖已有'],
+            selected: _overwrite ? '覆盖已有' : '新建一份',
+            onSelected: (String v) => setState(() => _overwrite = v == '覆盖已有'),
+          ),
+        ],
+        const SizedBox(height: AppSpacing.lg),
+        _GradientButton(
+          label: '确认导入',
+          onTap: () => Navigator.of(context).pop(
+            (
+              scope: _scope,
+              replaceId: _overwrite ? widget.conflictId : null,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// Sheet 1: subscription link form — name, URL, update-interval
@@ -3532,7 +4087,12 @@ Widget _buttonLabel(String label) {
 /// import. Interval/proxy choices are persisted with the new
 /// subscription (see AppController.commitUrlImport).
 class _LinkImportSheet extends StatefulWidget {
-  const _LinkImportSheet({required this.onImport, required this.mixedPort});
+  const _LinkImportSheet({
+    required this.onImport,
+    required this.mixedPort,
+    required this.templates,
+    required this.onSaveTemplate,
+  });
 
   /// Returns true when the import completed.
   final Future<bool> Function(
@@ -3540,7 +4100,11 @@ class _LinkImportSheet extends StatefulWidget {
     String raw, {
     required int updateIntervalHours,
     required bool fetchViaProxy,
+    required core.ImportFormatChoice format,
+    core.CustomImportTemplate? customTemplate,
   }) onImport;
+  final List<core.CustomImportTemplate> templates;
+  final ValueChanged<core.CustomImportTemplate> onSaveTemplate;
 
   /// Local mixed inbound port used when fetching via proxy.
   final int mixedPort;
@@ -3556,6 +4120,8 @@ class _LinkImportSheetState extends State<_LinkImportSheet> {
   bool _autoUpdate = true;
   bool _fetchViaProxy = false;
   int _intervalHours = 24;
+  core.ImportFormatChoice _format = core.ImportFormatChoice.auto;
+  core.CustomImportTemplate? _template;
 
   static const List<(String, int)> _intervals = <(String, int)>[
     ('每小时', 1),
@@ -3588,12 +4154,18 @@ class _LinkImportSheetState extends State<_LinkImportSheet> {
       showSkySnackBar(context, '请先粘贴订阅链接');
       return;
     }
+    if (_format == core.ImportFormatChoice.custom && _template == null) {
+      showSkySnackBar(context, '先新建或选择一个自定义模板');
+      return;
+    }
     setState(() => _busy = true);
     final bool done = await widget.onImport(
       _nameController.text.trim(),
       raw,
       updateIntervalHours: _autoUpdate ? _intervalHours : 0,
       fetchViaProxy: _fetchViaProxy,
+      format: _format,
+      customTemplate: _template,
     );
     if (!mounted) return;
     if (done) {
@@ -3625,7 +4197,9 @@ class _LinkImportSheetState extends State<_LinkImportSheet> {
                 ),
                 Text(
                   subtitle,
-                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
                 ),
               ],
             ),
@@ -3661,6 +4235,16 @@ class _LinkImportSheetState extends State<_LinkImportSheet> {
             icon: const Icon(Icons.content_paste_outlined, size: 18),
             onPressed: _paste,
           ),
+        ),
+        _ImportFormatPicker(
+          format: _format,
+          onFormatChanged: (core.ImportFormatChoice f) =>
+              setState(() => _format = f),
+          templates: widget.templates,
+          template: _template,
+          onTemplateChanged: (core.CustomImportTemplate? t) =>
+              setState(() => _template = t),
+          onSaveTemplate: widget.onSaveTemplate,
         ),
         _switchRow(
           title: '自动更新',
@@ -3724,7 +4308,7 @@ class _ImportScopeSheet extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.fromLTRB(
           AppSpacing.cardPadding,
-          10,
+          AppSpacing.s10,
           AppSpacing.cardPadding,
           AppSpacing.xl,
         ),
@@ -3736,7 +4320,9 @@ class _ImportScopeSheet extends StatelessWidget {
             const SizedBox(height: AppSpacing.lg),
             Text(
               isUpdate ? '更新方式' : '检测到策略信息',
-              style: AppText.of(context).pageTitle().copyWith(fontSize: 22),
+              style: AppText.of(context)
+                  .pageTitle()
+                  .copyWith(fontSize: AppType.metricLarge),
             ),
             const SizedBox(height: AppSpacing.sm),
             Text(
@@ -3746,12 +4332,19 @@ class _ImportScopeSheet extends StatelessWidget {
                   : isTemplate
                       ? '该订阅除了节点信息外，还包含路由模板等路由信息'
                       : '该订阅除了节点信息外，还包含策略组、规则等路由信息',
-              style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+              style: AppText.of(context)
+                  .bodySmall()
+                  .copyWith(fontSize: AppType.bodyCompact),
             ),
             const SizedBox(height: AppSpacing.xl),
             _GradientButton(
               label: '导入节点（推荐）',
               onTap: () => Navigator.of(context).pop(ImportScope.nodesOnly),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            _SolidButton(
+              label: '导入节点和出口池',
+              onTap: () => Navigator.of(context).pop(ImportScope.nodesAndPools),
             ),
             const SizedBox(height: AppSpacing.md),
             _SolidButton(
@@ -3786,10 +4379,18 @@ class _ProtocolImportSheet extends StatefulWidget {
   const _ProtocolImportSheet({
     required this.initialText,
     required this.onImport,
+    required this.templates,
+    required this.onSaveTemplate,
   });
 
   final String initialText;
-  final Future<bool> Function(String raw) onImport;
+  final Future<bool> Function(
+    String raw, {
+    required core.ImportFormatChoice format,
+    core.CustomImportTemplate? customTemplate,
+  }) onImport;
+  final List<core.CustomImportTemplate> templates;
+  final ValueChanged<core.CustomImportTemplate> onSaveTemplate;
 
   @override
   State<_ProtocolImportSheet> createState() => _ProtocolImportSheetState();
@@ -3800,6 +4401,8 @@ class _ProtocolImportSheetState extends State<_ProtocolImportSheet> {
     text: widget.initialText,
   );
   bool _busy = false;
+  core.ImportFormatChoice _format = core.ImportFormatChoice.auto;
+  core.CustomImportTemplate? _template;
 
   @override
   void dispose() {
@@ -3813,8 +4416,16 @@ class _ProtocolImportSheetState extends State<_ProtocolImportSheet> {
       showSkySnackBar(context, '请先粘贴协议地址');
       return;
     }
+    if (_format == core.ImportFormatChoice.custom && _template == null) {
+      showSkySnackBar(context, '先新建或选择一个自定义模板');
+      return;
+    }
     setState(() => _busy = true);
-    final bool done = await widget.onImport(raw);
+    final bool done = await widget.onImport(
+      raw,
+      format: _format,
+      customTemplate: _template,
+    );
     if (!mounted) return;
     if (done) {
       Navigator.of(context).pop();
@@ -3838,6 +4449,16 @@ class _ProtocolImportSheetState extends State<_ProtocolImportSheet> {
           hint: 'ss:// / vmess:// / vless:// ...',
           icon: Icons.content_paste_outlined,
         ),
+        _ImportFormatPicker(
+          format: _format,
+          onFormatChanged: (core.ImportFormatChoice f) =>
+              setState(() => _format = f),
+          templates: widget.templates,
+          template: _template,
+          onTemplateChanged: (core.CustomImportTemplate? t) =>
+              setState(() => _template = t),
+          onSaveTemplate: widget.onSaveTemplate,
+        ),
         _GradientButton(
           label: _busy ? '导入中…' : '导入',
           onTap: _busy ? null : _submit,
@@ -3852,9 +4473,19 @@ class _ProtocolImportSheetState extends State<_ProtocolImportSheet> {
 /// 手填路径在分区存储下读不到共享目录且提示被抽屉遮住，
 /// 表现为点「读取并导入」无反应。
 class _LocalFileImportSheet extends StatefulWidget {
-  const _LocalFileImportSheet({required this.onImport});
+  const _LocalFileImportSheet({
+    required this.onImport,
+    required this.templates,
+    required this.onSaveTemplate,
+  });
 
-  final Future<bool> Function(String raw) onImport;
+  final Future<bool> Function(
+    String raw, {
+    required core.ImportFormatChoice format,
+    core.CustomImportTemplate? customTemplate,
+  }) onImport;
+  final List<core.CustomImportTemplate> templates;
+  final ValueChanged<core.CustomImportTemplate> onSaveTemplate;
 
   @override
   State<_LocalFileImportSheet> createState() => _LocalFileImportSheetState();
@@ -3865,6 +4496,8 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
   bool _busy = false;
   String? _error;
   String? _pickedName;
+  core.ImportFormatChoice _format = core.ImportFormatChoice.auto;
+  core.CustomImportTemplate? _template;
 
   @override
   void dispose() {
@@ -3936,7 +4569,18 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
       });
       return;
     }
-    final bool done = await widget.onImport(content);
+    if (_format == core.ImportFormatChoice.custom && _template == null) {
+      setState(() {
+        _busy = false;
+        _error = '先新建或选择一个自定义模板';
+      });
+      return;
+    }
+    final bool done = await widget.onImport(
+      content,
+      format: _format,
+      customTemplate: _template,
+    );
     if (!mounted) return;
     if (done) {
       Navigator.of(context).pop();
@@ -3953,8 +4597,18 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
   Widget build(BuildContext context) {
     return _SheetScaffold(
       title: '本地文件',
-      subtitle: '选择订阅或配置文件，内容会按订阅格式自动识别导入。',
+      subtitle: '选择订阅或配置文件，格式默认自动识别，识别错误可强制指定。',
       children: <Widget>[
+        _ImportFormatPicker(
+          format: _format,
+          onFormatChanged: (core.ImportFormatChoice f) =>
+              setState(() => _format = f),
+          templates: widget.templates,
+          template: _template,
+          onTemplateChanged: (core.CustomImportTemplate? t) =>
+              setState(() => _template = t),
+          onSaveTemplate: widget.onSaveTemplate,
+        ),
         _GradientButton(
           label: _busy
               ? '导入中…'
@@ -3986,10 +4640,21 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
 /// 粘贴配置： multi-line paste of a full config payload
 /// (YAML / JSON / base64), prefilled from the clipboard.
 class _PasteConfigSheet extends StatefulWidget {
-  const _PasteConfigSheet({required this.initialText, required this.onImport});
+  const _PasteConfigSheet({
+    required this.initialText,
+    required this.onImport,
+    required this.templates,
+    required this.onSaveTemplate,
+  });
 
   final String initialText;
-  final Future<bool> Function(String raw) onImport;
+  final Future<bool> Function(
+    String raw, {
+    required core.ImportFormatChoice format,
+    core.CustomImportTemplate? customTemplate,
+  }) onImport;
+  final List<core.CustomImportTemplate> templates;
+  final ValueChanged<core.CustomImportTemplate> onSaveTemplate;
 
   @override
   State<_PasteConfigSheet> createState() => _PasteConfigSheetState();
@@ -4000,6 +4665,8 @@ class _PasteConfigSheetState extends State<_PasteConfigSheet> {
     text: widget.initialText,
   );
   bool _busy = false;
+  core.ImportFormatChoice _format = core.ImportFormatChoice.auto;
+  core.CustomImportTemplate? _template;
 
   @override
   void dispose() {
@@ -4013,8 +4680,16 @@ class _PasteConfigSheetState extends State<_PasteConfigSheet> {
       showSkySnackBar(context, '请先粘贴配置内容');
       return;
     }
+    if (_format == core.ImportFormatChoice.custom && _template == null) {
+      showSkySnackBar(context, '先新建或选择一个自定义模板');
+      return;
+    }
     setState(() => _busy = true);
-    final bool done = await widget.onImport(raw);
+    final bool done = await widget.onImport(
+      raw,
+      format: _format,
+      customTemplate: _template,
+    );
     if (!mounted) return;
     if (done) {
       Navigator.of(context).pop();
@@ -4045,6 +4720,16 @@ class _PasteConfigSheetState extends State<_PasteConfigSheet> {
               icon: Icons.content_paste_outlined,
             ),
           ),
+        ),
+        _ImportFormatPicker(
+          format: _format,
+          onFormatChanged: (core.ImportFormatChoice f) =>
+              setState(() => _format = f),
+          templates: widget.templates,
+          template: _template,
+          onTemplateChanged: (core.CustomImportTemplate? t) =>
+              setState(() => _template = t),
+          onSaveTemplate: widget.onSaveTemplate,
         ),
         _GradientButton(
           label: _busy ? '导入中…' : '导入',
@@ -4202,7 +4887,7 @@ class _SearchSheetState extends State<_SearchSheet> {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(
               AppSpacing.cardPadding,
-              10,
+              AppSpacing.s10,
               AppSpacing.cardPadding,
               AppSpacing.xl,
             ),
@@ -4336,12 +5021,14 @@ class _SearchSheetState extends State<_SearchSheet> {
 
   Widget _sectionLabel(BuildContext context, String label) {
     return Padding(
-      padding: const EdgeInsets.only(top: AppSpacing.sm, bottom: 2),
+      padding:
+          const EdgeInsets.only(top: AppSpacing.sm, bottom: AppSpacing.xxs),
       child: Text(
         label,
         style: AppText.of(
           context,
-        ).caption().copyWith(fontSize: 13, fontWeight: FontWeight.w700),
+        ).caption().copyWith(
+            fontSize: AppType.bodyCompact, fontWeight: FontWeight.w700),
       ),
     );
   }

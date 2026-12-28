@@ -53,7 +53,7 @@ class SectionCard extends StatelessWidget {
                     Container(
                       width: 3,
                       height: 18,
-                      margin: const EdgeInsets.only(top: 2),
+                      margin: const EdgeInsets.only(top: AppSpacing.xxs),
                       decoration: BoxDecoration(
                         color: accentColor,
                         borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -67,17 +67,17 @@ class SectionCard extends StatelessWidget {
                       children: <Widget>[
                         Text(
                           title!,
-                          style: AppText.of(context)
-                              .sectionTitle()
-                              .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
+                          style: AppText.of(context).sectionTitle().copyWith(
+                              fontSize: AppType.subtitle,
+                              fontWeight: FontWeight.w700),
                         ),
                         if (subtitle != null) ...<Widget>[
-                          const SizedBox(height: 3),
+                          const SizedBox(height: AppSpacing.s3),
                           Text(
                             subtitle!,
                             style: AppText.of(context)
                                 .bodySmall()
-                                .copyWith(fontSize: 13),
+                                .copyWith(fontSize: AppType.bodyCompact),
                           ),
                         ],
                       ],

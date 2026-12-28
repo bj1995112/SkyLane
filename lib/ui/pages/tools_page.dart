@@ -9,6 +9,7 @@ import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
 import '../../app/automation_engine.dart';
 import '../../app/engine_controller.dart';
+import '../../app/l10n.dart';
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
@@ -32,20 +33,16 @@ import 'settings_page.dart';
 /// real; their limits (plain-text password storage, no background
 /// execution) are stated inside their drawers instead of hidden.
 /// Settings live in a bottom drawer, per the observed layout;
-/// language is Chinese-only for now and labelled as such.
+/// language switches between Simplified Chinese and English.
 class ToolsPage extends StatefulWidget {
   const ToolsPage({
     super.key,
     required this.engine,
     required this.controller,
-    required this.themeMode,
-    required this.onThemeModeChanged,
   });
 
   final EngineController engine;
   final AppController controller;
-  final ThemeMode themeMode;
-  final ValueChanged<ThemeMode> onThemeModeChanged;
 
   @override
   State<ToolsPage> createState() => _ToolsPageState();
@@ -111,7 +108,7 @@ class _ToolsPageState extends State<ToolsPage> {
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        110,
+        AppSpacing.pageBottom,
       ),
       children: <Widget>[
         const PageHeader(
@@ -123,23 +120,24 @@ class _ToolsPageState extends State<ToolsPage> {
         DiagnosticsPanel(
           engine: _engine,
           controller: _controller,
-          onOpenNetwork: () => _pushPage(NetworkPage(engine: _engine)),
+          onOpenNetwork: () =>
+              _pushPage(NetworkPage(engine: _engine, controller: _controller)),
         ),
         const SkyGroupTitle('诊断'),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
               icon: Icons.monitor_heart_outlined,
-              color: SkyTileColors.teal,
-              title: '网络检测',
-              subtitle: '网卡、DNS 解析与连通性',
+              color: AppColors.catTeal,
+              title: '网络诊断',
+              subtitle: '一键全面诊断：连接、DNS、出口、延迟、规则与泄漏',
               onTap: () => _pushPage(
-                NetworkPage(engine: _engine),
+                NetworkPage(engine: _engine, controller: _controller),
               ),
             ),
             SkyRow(
               icon: Icons.speed_outlined,
-              color: SkyTileColors.orange,
+              color: AppColors.catOrange,
               title: '节点测速',
               subtitle: _engine.nodes.isEmpty
                   ? '暂无节点，导入订阅后可测速'
@@ -167,7 +165,7 @@ class _ToolsPageState extends State<ToolsPage> {
           children: <Widget>[
             SkyRow(
               icon: Icons.cloud_outlined,
-              color: SkyTileColors.blue,
+              color: AppColors.catBlue,
               title: '账号与云备份',
               subtitle: _settings.webdavUrl.isEmpty
                   ? '本地优先 · WebDAV 备份可选'
@@ -188,7 +186,7 @@ class _ToolsPageState extends State<ToolsPage> {
           children: <Widget>[
             SkyRow(
               icon: Icons.auto_mode_outlined,
-              color: SkyTileColors.purple,
+              color: AppColors.catViolet,
               title: '自动化',
               subtitle: _settings.automationRules.isEmpty
                   ? 'Wi-Fi / 时间 / 充电自动切换'
@@ -205,7 +203,7 @@ class _ToolsPageState extends State<ToolsPage> {
           children: <Widget>[
             SkyRow(
               icon: Icons.dns_outlined,
-              color: SkyTileColors.green,
+              color: AppColors.catGreenStrong,
               title: 'DNS',
               subtitle: '境外 ${profile.dns.remoteServer} · '
                   'FakeIP ${profile.dns.fakeIpEnabled ? '开' : '关'}',
@@ -218,7 +216,7 @@ class _ToolsPageState extends State<ToolsPage> {
             ),
             SkyRow(
               icon: Icons.memory_outlined,
-              color: SkyTileColors.pink,
+              color: AppColors.catPink,
               title: '系统状态',
               subtitle: '$_kernelLabel · 内存与诊断导出',
               onTap: () => showSkyDrawer(
@@ -238,7 +236,7 @@ class _ToolsPageState extends State<ToolsPage> {
           children: <Widget>[
             SkyRow(
               icon: Icons.settings_outlined,
-              color: SkyTileColors.slate,
+              color: AppColors.catSlate,
               title: '设置',
               subtitle: '连接、TUN、防泄漏、TLS 与更新',
               onTap: () => showSettingsDrawer(
@@ -247,42 +245,156 @@ class _ToolsPageState extends State<ToolsPage> {
                 controller: _controller,
               ),
             ),
-            // Language is a dropdown in the observed layout; only
-            // Simplified Chinese exists so far, stated in the
-            // subtitle instead of offering fake options.
             SkyDropdownRow(
               icon: Icons.translate_outlined,
-              color: SkyTileColors.blue,
+              color: AppColors.catBlue,
               title: '语言',
-              subtitle: '其他语言暂未提供',
-              options: const <(String, String)>[
-                ('zh-Hans', '简体中文'),
-              ],
-              value: 'zh-Hans',
-              onChanged: (String _) {},
-            ),
-            SkyDropdownRow(
-              icon: Icons.brightness_6_outlined,
-              color: SkyTileColors.orange,
-              title: '外观',
               subtitle: '切换立即生效',
               options: const <(String, String)>[
-                ('light', '浅色'),
-                ('dark', '深色'),
-                ('system', '跟随系统'),
+                ('zh-Hans', '简体中文'),
+                ('en', 'English'),
               ],
-              value: widget.themeMode.name,
-              onChanged: (String v) {
-                widget.onThemeModeChanged(switch (v) {
-                  'dark' => ThemeMode.dark,
-                  'system' => ThemeMode.system,
-                  _ => ThemeMode.light,
-                });
-              },
+              value: SkyLanguage.normalize(_settings.language),
+              onChanged: (String v) => _controller.setLanguage(v),
             ),
+            SkyDropdownRow(
+              icon: Icons.palette_outlined,
+              color: AppColors.catOrange,
+              title: '外观',
+              subtitle: '切换立即生效',
+              options: <(String, String)>[
+                for (final SkyThemeId id in SkyThemeId.values)
+                  (id.name, id.label),
+              ],
+              value: SkyThemeId.parse(
+                _settings.themeId,
+                legacyMode: _settings.themeMode,
+              ).name,
+              onChanged: (String v) => _controller.setTheme(v),
+            ),
+            if (SkyThemeId.parse(
+                  _settings.themeId,
+                  legacyMode: _settings.themeMode,
+                ) ==
+                SkyThemeId.custom)
+              SkyRow(
+                icon: Icons.color_lens_outlined,
+                color: Color(_settings.customThemeSeed),
+                title: '自定义主色',
+                subtitle: '选一个颜色，整套配色自动生成',
+                onTap: () => _showCustomSeedSheet(context),
+              ),
           ],
         ),
       ],
+    );
+  }
+
+  /// Custom seed colour picker: preset swatches + hue slider.
+  /// Every change persists and re-themes the app immediately.
+  void _showCustomSeedSheet(BuildContext context) {
+    const List<Color> swatches = <Color>[
+      AppColors.catIndigo,
+      AppColors.catBlue,
+      AppColors.catCyan,
+      AppColors.catTeal,
+      AppColors.catGreenStrong,
+      AppColors.catAmber,
+      AppColors.catOrange,
+      AppColors.catRed,
+      AppColors.catPink,
+      AppColors.catViolet,
+      AppColors.catSlate,
+    ];
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (BuildContext sheetContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheetState) {
+            final Color seed = Color(_settings.customThemeSeed);
+            final HSLColor hsl = HSLColor.fromColor(seed);
+            void apply(Color color) {
+              _controller.setTheme(
+                SkyThemeId.custom.name,
+                customSeed: color.toARGB32(),
+              );
+              setSheetState(() {});
+            }
+
+            return SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.page,
+                  AppSpacing.lg,
+                  AppSpacing.page,
+                  AppSpacing.xl,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      '自定义主色',
+                      style: AppText.of(context).sectionTitle(),
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    Text(
+                      '整套配色由主色自动生成，对比度自动校正',
+                      style: AppText.of(context).bodySmall(),
+                    ),
+                    const SizedBox(height: AppSpacing.lg),
+                    Wrap(
+                      spacing: AppSpacing.md,
+                      runSpacing: AppSpacing.md,
+                      children: <Widget>[
+                        for (final Color color in swatches)
+                          GestureDetector(
+                            onTap: () => apply(color),
+                            child: Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: color,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: seed == color
+                                      ? context.palette.textPrimary
+                                      : AppColors.transparent,
+                                  width: 3,
+                                ),
+                              ),
+                              child: seed == color
+                                  ? const Icon(
+                                      Icons.check,
+                                      color: AppColors.white,
+                                      size: 20,
+                                    )
+                                  : null,
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.lg),
+                    Text(
+                      '色相',
+                      style: AppText.of(context).bodySmall(),
+                    ),
+                    Slider(
+                      value: hsl.hue,
+                      min: 0,
+                      max: 360,
+                      activeColor: seed,
+                      onChanged: (double hue) => apply(
+                        HSLColor.fromAHSL(1, hue, 0.65, 0.5).toColor(),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
     );
   }
 }
@@ -375,7 +487,7 @@ class _AutomationPageState extends State<_AutomationPage> {
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        110,
+        AppSpacing.pageBottom,
       ),
       children: <Widget>[
         Align(
@@ -411,13 +523,13 @@ class _AutomationPageState extends State<_AutomationPage> {
         Container(
           padding: const EdgeInsets.symmetric(
             horizontal: AppSpacing.cardPadding,
-            vertical: 14,
+            vertical: AppSpacing.s14,
           ),
           decoration: BoxDecoration(
-            color: SkyTileColors.orange.withValues(alpha: 0.1),
+            color: AppColors.catOrange.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(AppRadius.innerCard),
             border: Border.all(
-              color: SkyTileColors.orange.withValues(alpha: 0.35),
+              color: AppColors.catOrange.withValues(alpha: 0.35),
             ),
           ),
           child: Row(
@@ -426,7 +538,7 @@ class _AutomationPageState extends State<_AutomationPage> {
               const Icon(
                 Icons.info_outline,
                 size: 18,
-                color: SkyTileColors.orange,
+                color: AppColors.catOrange,
               ),
               const SizedBox(width: AppSpacing.sm),
               Expanded(
@@ -436,7 +548,9 @@ class _AutomationPageState extends State<_AutomationPage> {
                   '多条规则同时命中且动作冲突时，断开优先（切换方案会被压住）；'
                   '切换方案可与自动连接组合（先切换再连接），切换前会保留快照可回滚。'
                   '手动切换连接后，引擎不会反复干预，直到条件发生变化。',
-                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
                 ),
               ),
             ],
@@ -447,7 +561,7 @@ class _AutomationPageState extends State<_AutomationPage> {
           children: <Widget>[
             SkyRow(
               icon: Icons.sensors_outlined,
-              color: SkyTileColors.teal,
+              color: AppColors.catTeal,
               title: _deviceSummary,
               subtitle: _engine.automation?.lastActionSummary == null
                   ? '引擎尚未触发过动作'
@@ -482,16 +596,16 @@ class _AutomationPageState extends State<_AutomationPage> {
                     const SizedBox(height: AppSpacing.sm),
                     Text(
                       '还没有自动化规则',
-                      style: AppText.of(context)
-                          .sectionTitle()
-                          .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
+                      style: AppText.of(context).sectionTitle().copyWith(
+                          fontSize: AppType.subtitle,
+                          fontWeight: FontWeight.w700),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: AppSpacing.xxs),
                     Text(
                       '新建一条按 Wi-Fi 名称、时间段或充电状态触发的规则',
                       style: AppText.of(context)
                           .bodySmall()
-                          .copyWith(fontSize: 13),
+                          .copyWith(fontSize: AppType.bodyCompact),
                     ),
                     const SizedBox(height: AppSpacing.md),
                     SkyPrimaryButton(
@@ -514,9 +628,9 @@ class _AutomationPageState extends State<_AutomationPage> {
                   _ => Icons.wifi_outlined,
                 },
                 color: switch (rule.kind) {
-                  'time' => SkyTileColors.orange,
-                  'charging' => SkyTileColors.green,
-                  _ => SkyTileColors.blue,
+                  'time' => AppColors.catOrange,
+                  'charging' => AppColors.catGreenStrong,
+                  _ => AppColors.catBlue,
                 },
                 title: rule.name,
                 subtitle: _ruleSubtitle(rule),
@@ -567,7 +681,7 @@ class _AutomationPageState extends State<_AutomationPage> {
       return <Widget>[
         SkyRow(
           icon: Icons.history_outlined,
-          color: SkyTileColors.slate,
+          color: AppColors.catSlate,
           title: '暂无执行记录',
           subtitle: '规则触发连接、断开或切换方案后会记录在这里（最近 30 条）',
         ),
@@ -578,7 +692,7 @@ class _AutomationPageState extends State<_AutomationPage> {
       final DateTime at = entry.at;
       return SkyRow(
         icon: entry.success ? Icons.check_circle_outline : Icons.error_outline,
-        color: entry.success ? SkyTileColors.green : SkyTileColors.pink,
+        color: entry.success ? AppColors.catGreenStrong : AppColors.catPink,
         title: entry.summary,
         subtitle: '${at.month}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}'
             '${entry.ruleNames.isEmpty ? '' : ' · 规则「${entry.ruleNames.join('、')}」'}',
@@ -775,7 +889,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
     messenger.showSnackBar(
       const SnackBar(
         content: Text('规则已保存，引擎已按新规则检查'),
-        duration: Duration(milliseconds: 2400),
+        duration: AppMotion.toast,
       ),
     );
   }
@@ -833,7 +947,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
               ),
               SkyRow(
                 icon: Icons.my_location_outlined,
-                color: SkyTileColors.teal,
+                color: AppColors.catTeal,
                 title: '填入当前 Wi-Fi',
                 subtitle: '读取 SSID 需要定位权限（仅用于匹配，不采集位置）',
                 onTap: _fillCurrentSsid,
@@ -841,7 +955,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
             ] else if (_kind == 'charging')
               SkyDropdownRow(
                 icon: Icons.battery_charging_full_outlined,
-                color: SkyTileColors.green,
+                color: AppColors.catGreenStrong,
                 title: '充电状态',
                 options: const <(String, String)>[
                   ('charging', '充电时（含已充满）'),
@@ -854,7 +968,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
             else ...<Widget>[
               SkyRow(
                 icon: Icons.schedule_outlined,
-                color: SkyTileColors.orange,
+                color: AppColors.catOrange,
                 title: '开始时间',
                 trailing: Text(
                   _formatTime(_start),
@@ -864,7 +978,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
               ),
               SkyRow(
                 icon: Icons.schedule_outlined,
-                color: SkyTileColors.slate,
+                color: AppColors.catSlate,
                 title: '结束时间',
                 trailing: Text(
                   _formatTime(_end),
@@ -875,7 +989,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
             ],
             SkyDropdownRow(
               icon: Icons.bolt_outlined,
-              color: SkyTileColors.purple,
+              color: AppColors.catViolet,
               title: '触发动作',
               options: const <(String, String)>[
                 ('connect', '自动连接'),
@@ -895,7 +1009,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
             if (_action == 'switchProfile')
               SkyDropdownRow(
                 icon: Icons.swap_horiz_outlined,
-                color: SkyTileColors.blue,
+                color: AppColors.catBlue,
                 title: '目标模板',
                 options: _targetOptions.isEmpty
                     ? const <(String, String)>[('', '暂无可用模板')]
@@ -906,7 +1020,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
               ),
             SkySwitchRow(
               icon: Icons.toggle_on_outlined,
-              color: SkyTileColors.green,
+              color: AppColors.catGreenStrong,
               title: '启用规则',
               subtitle: '关闭后引擎忽略这条规则',
               value: _enabled,
@@ -1045,13 +1159,15 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 Text('暂无可测速的节点',
-                    style: AppText.of(context)
-                        .sectionTitle()
-                        .copyWith(fontSize: 18, fontWeight: FontWeight.w700)),
-                const SizedBox(height: 2),
+                    style: AppText.of(context).sectionTitle().copyWith(
+                        fontSize: AppType.subtitle,
+                        fontWeight: FontWeight.w700)),
+                const SizedBox(height: AppSpacing.xxs),
                 Text(
                   '先在代理页导入订阅或添加节点',
-                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
                 ),
                 const SizedBox(height: AppSpacing.md),
                 SkyPrimaryButton(
@@ -1148,7 +1264,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
           const SizedBox(height: AppSpacing.md),
           SkyProgressBar(
             fraction: _total == 0 ? 0 : _done / _total,
-            color: SkyTileColors.orange,
+            color: AppColors.catOrange,
           ),
         ],
         const SizedBox(height: AppSpacing.md),
@@ -1166,7 +1282,9 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
                   '用于粗筛可用节点，结果已写入共享节点延迟；它不经过代理协议，'
                   'UDP 协议（Hysteria2/TUIC/WireGuard）不支持 TCP 测速。'
                   '连接后测速会改用经代理的 urltest 延迟。',
-          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+          style: AppText.of(context)
+              .bodySmall()
+              .copyWith(fontSize: AppType.bodyCompact),
         ),
       ],
     );
@@ -1226,7 +1344,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
     }
     return SkyRow(
       icon: Icons.dns_outlined,
-      color: SkyTileColors.teal,
+      color: AppColors.catTeal,
       title: node.name,
       subtitle: parts.join(' · '),
       trailing: trailing,
@@ -1417,7 +1535,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
           children: <Widget>[
             const SkyRow(
               icon: Icons.person_outline,
-              color: SkyTileColors.blue,
+              color: AppColors.catBlue,
               title: '本地账号',
               subtitle: '无需注册或登录，订阅与策略只保存在本机',
               trailing: Text('本地优先'),
@@ -1479,7 +1597,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
             ),
             SkyRow(
               icon: Icons.history_outlined,
-              color: SkyTileColors.slate,
+              color: AppColors.catSlate,
               title: '同步状态',
               subtitle: lastSync,
             ),
@@ -1493,7 +1611,9 @@ class _AccountDrawerState extends State<_AccountDrawer> {
           '密码安全：密码以明文保存在 App 私有目录（暂无加密存储），'
           '不会写进备份文件；建议为 SkyLane 单独创建应用专用密码，'
           '不要用主账号密码。',
-          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+          style: AppText.of(context)
+              .bodySmall()
+              .copyWith(fontSize: AppType.bodyCompact),
         ),
         if (isHttp) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
@@ -1502,7 +1622,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
             '强烈建议改用 https。',
             style: AppText.of(context)
                 .bodySmall(AppColors.danger)
-                .copyWith(fontSize: 13),
+                .copyWith(fontSize: AppType.bodyCompact),
           ),
         ],
         if (_status != null) ...<Widget>[
@@ -1511,7 +1631,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
             _status!,
             style: AppText.of(context)
                 .bodySmall(_statusIsError ? AppColors.danger : null)
-                .copyWith(fontSize: 13),
+                .copyWith(fontSize: AppType.bodyCompact),
           ),
         ],
         const SizedBox(height: AppSpacing.lg),
@@ -1693,7 +1813,7 @@ class _DnsDrawerState extends State<_DnsDrawer> {
         content: Text(
           running ? 'DNS 已应用，内核正在热重载' : 'DNS 已应用到当前方案',
         ),
-        duration: const Duration(milliseconds: 2400),
+        duration: AppMotion.toast,
       ),
     );
   }
@@ -1760,7 +1880,9 @@ class _DnsDrawerState extends State<_DnsDrawer> {
             'custom' => '分别填写境外与国内服务器，并选择解析策略',
             _ => '境外域名经代理出口解析用的服务器',
           },
-          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+          style: AppText.of(context)
+              .bodySmall()
+              .copyWith(fontSize: AppType.bodyCompact),
         ),
         const SizedBox(height: AppSpacing.md),
         SkyGroupCard(
@@ -1768,7 +1890,7 @@ class _DnsDrawerState extends State<_DnsDrawer> {
             if (!isCustom)
               SkyDropdownRow(
                 icon: Icons.cloud_outlined,
-                color: SkyTileColors.blue,
+                color: AppColors.catBlue,
                 title: 'DoH 服务',
                 subtitle: '选择预设会填入下方主 DNS',
                 options: presetOptions,
@@ -1793,7 +1915,7 @@ class _DnsDrawerState extends State<_DnsDrawer> {
               ),
               SkyDropdownRow(
                 icon: Icons.swap_horiz_outlined,
-                color: SkyTileColors.purple,
+                color: AppColors.catViolet,
                 title: '解析策略',
                 subtitle: '写入当前方案的 DNS strategy',
                 options: const <(String, String)>[
@@ -1813,7 +1935,7 @@ class _DnsDrawerState extends State<_DnsDrawer> {
               ),
             SkySwitchRow(
               icon: Icons.badge_outlined,
-              color: SkyTileColors.teal,
+              color: AppColors.catTeal,
               title: 'FakeIP',
               subtitle: '虚拟 IP 占位解析结果 · 网段 '
                   '${applied.fakeIpInet4Range} / ${applied.fakeIpInet6Range}',
@@ -1822,7 +1944,7 @@ class _DnsDrawerState extends State<_DnsDrawer> {
             ),
             SkySwitchRow(
               icon: Icons.alt_route_outlined,
-              color: SkyTileColors.orange,
+              color: AppColors.catOrange,
               title: '遵循路由规则',
               subtitle: '国内域名直连解析 · 关闭则全部经代理解析',
               value: _respectRules,
@@ -1836,7 +1958,9 @@ class _DnsDrawerState extends State<_DnsDrawer> {
           '国内 ${applied.directServer} · '
           'FakeIP ${applied.fakeIpEnabled ? '开' : '关'} · '
           '策略 ${applied.strategy}',
-          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+          style: AppText.of(context)
+              .bodySmall()
+              .copyWith(fontSize: AppType.bodyCompact),
         ),
         if (_error != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
@@ -2034,7 +2158,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
     final List<ActiveConnection> connections = _engine.activeConnectionList;
     if (connections.isEmpty) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(52, 0, 0, AppSpacing.md),
+        padding: const EdgeInsets.fromLTRB(AppSpacing.s52, 0, 0, AppSpacing.md),
         child: Text(
           _engine.connected ? '暂无活动连接' : '连接后由内核实时上报',
           style: AppText.of(context).caption(),
@@ -2043,7 +2167,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
     }
     final List<ActiveConnection> shown = connections.take(20).toList();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(52, 0, 0, AppSpacing.md),
+      padding: const EdgeInsets.fromLTRB(AppSpacing.s52, 0, 0, AppSpacing.md),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -2096,7 +2220,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
           children: <Widget>[
             SkyRow(
               icon: Icons.memory_outlined,
-              color: SkyTileColors.purple,
+              color: AppColors.catViolet,
               title: 'sing-box 内核',
               subtitle: _engine.kernelVersion == null
                   ? '当前构建未集成内核（libbox）'
@@ -2113,7 +2237,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
             ),
             SkyRow(
               icon: Icons.developer_board_outlined,
-              color: SkyTileColors.slate,
+              color: AppColors.catSlate,
               title: 'CPU 占用',
               subtitle: '本进程（含内核）占全部核心',
               trailing: Text(
@@ -2126,7 +2250,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
             ),
             SkyRow(
               icon: Icons.storage_outlined,
-              color: SkyTileColors.teal,
+              color: AppColors.catTeal,
               title: '进程内存',
               subtitle: '本机 App 进程 RSS，点按刷新',
               trailing: Text(
@@ -2137,7 +2261,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
             ),
             SkyRow(
               icon: Icons.cable_outlined,
-              color: SkyTileColors.blue,
+              color: AppColors.catBlue,
               title: '活动连接',
               subtitle: !_engine.connected
                   ? '未连接'
@@ -2154,7 +2278,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
             if (_showConnections) _connectionList(context),
             SkyRow(
               icon: Icons.swap_vert_outlined,
-              color: SkyTileColors.green,
+              color: AppColors.catGreenStrong,
               title: '会话流量',
               // Short subtitle + total-only trailing: the old
               // cumulative subtitle and ↓/↑ trailing squeezed
@@ -2170,7 +2294,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
             ),
             SkyRow(
               icon: Icons.history_outlined,
-              color: SkyTileColors.green,
+              color: AppColors.catGreenStrong,
               title: '累计流量',
               subtitle: '历史总计（跨会话）',
               trailing: Text(
@@ -2181,7 +2305,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
             ),
             SkyRow(
               icon: Icons.rule_outlined,
-              color: SkyTileColors.orange,
+              color: AppColors.catOrange,
               title: '规则集缓存',
               subtitle: '本地缓存 $cached/${_engine.profile.ruleSets.length} 个'
                   '${_engine.rulesetStatus == null ? '' : ' · ${_engine.rulesetStatus}'}',
@@ -2189,7 +2313,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
             if (_engine.lastError != null)
               SkyRow(
                 icon: Icons.error_outline,
-                color: SkyTileColors.orange,
+                color: AppColors.catOrange,
                 title: '最近错误',
                 subtitle: _engine.lastError,
               ),

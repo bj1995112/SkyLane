@@ -120,7 +120,20 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         // as the in-flight start returns.
         @Volatile private var pendingConfig: String? = null
         @Volatile private var pendingProfileName: String? = null
+
+        // Explicit user/system stop suppresses crash self-healing;
+        // cleared on every fresh start request. Shared across
+        // service instances like startGuard.
+        private val userStopRequested = AtomicBoolean(false)
     }
+
+    // Delayed auto-restart / stable-run budget reset. Daemon so a
+    // pending restart never keeps the process alive on its own;
+    // the foreground service + START_STICKY do that.
+    private val healExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "skylane-heal").apply { isDaemon = true }
+    }
+    @Volatile private var lastRunningConfig: String? = null
 
     // Kernel start/stop run here, never on the main thread:
     // startOrReloadService blocks until sing-box is up (TUN setup,
@@ -156,6 +169,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
+                userStopRequested.set(false)
                 val config = intent.getStringExtra(EXTRA_CONFIG_JSON)
                 profileName = intent.getStringExtra(EXTRA_PROFILE_NAME)
                 if (config.isNullOrBlank()) {
@@ -171,7 +185,8 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 // config instead of dying with "missing config".
                 val saved = BootState.savedConfig(this)
                 if (saved != null && BootState.wasConnected(this)) {
-                    profileName = BootState.profileName(this)
+                    userStopRequested.set(false)
+                    profileName = BootState.knownGoodProfileName(this)
                     stageLog("always-on restart: resuming saved config")
                     startWithConfig(saved)
                 } else {
@@ -180,6 +195,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 }
             }
             ACTION_STOP -> {
+                userStopRequested.set(true)
                 if (state == "stopped") {
                     stopSelf()
                 } else {
@@ -194,7 +210,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     /** Foreground promotion on main thread; core start on executor. */
-    private fun startWithConfig(config: String) {
+    private fun startWithConfig(config: String, isRollback: Boolean = false) {
         if (startGuard.get()) {
             // Queue instead of dropping: the newest scene wins.
             pendingConfig = config
@@ -212,10 +228,14 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
         } else {
             startForeground(NOTIFICATION_ID, buildNotification())
         }
-        coreExecutor.execute { startCore(config) }
+        coreExecutor.execute { startCore(config, isRollback) }
     }
 
     override fun onRevoke() {
+        // User revoked VPN permission / another VPN took over:
+        // never self-heal against that.
+        userStopRequested.set(true)
+        BootState.markStopped(this)
         Thread({ stopCore() }, "skylane-stop").start()
         super.onRevoke()
     }
@@ -237,12 +257,13 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     }
 
     /** Runs on [coreExecutor]; may block while sing-box starts. */
-    private fun startCore(configJson: String) {
+    private fun startCore(configJson: String, isRollback: Boolean = false) {
         if (!startGuard.compareAndSet(false, true)) {
             stageLog("startCore ignored: start already in progress")
             return
         }
         val generation = startGeneration.incrementAndGet()
+        val watchdogFired = AtomicBoolean(false)
         // Watchdog: if startOrReloadService never returns, surface
         // an error and interrupt the Go start via closeService()
         // instead of hanging in 启动中 forever.
@@ -258,7 +279,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
             emitCoreLogTail("watchdog")
             if (startGuard.get() && generation == startGeneration.get() && state != "running") {
                 stageLog("watchdog: startOrReloadService >25s, interrupting")
-                setState("error", "内核启动超时（25s），已中断")
+                watchdogFired.set(true)
                 Thread({
                     try { commandServer?.closeService() } catch (_: Throwable) {}
                 }, "skylane-watchdog-stop").start()
@@ -269,8 +290,9 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                 emitCoreLogTail("starting-8s")
             }
         }, 8, TimeUnit.SECONDS)
+        var failure: Throwable? = null
         try {
-            stageLog("startCore begin thread=${Thread.currentThread().name} configBytes=${configJson.length}")
+            stageLog("startCore begin thread=${Thread.currentThread().name} configBytes=${configJson.length} rollback=$isRollback")
             captureDefaultNetwork()
             // Official client starts its default-network monitor
             // BEFORE startOrReloadService, independent of the core
@@ -292,35 +314,120 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
                     excludePackage = emptyList(),
                 ),
             )
+            if (watchdogFired.get()) {
+                // closeService() interrupted a hung start; a late
+                // return is not a running kernel.
+                throw IllegalStateException("内核启动超时（25s），已中断")
+            }
             startedAtEpochMs = System.currentTimeMillis()
+            lastRunningConfig = configJson
+            // Proven running: promote to last-known-good for boot
+            // recovery and future start-failure rollback.
+            BootState.promoteToKnownGood(this, configJson, profileName)
             stageLog("startOrReloadService returned")
-            setState("running", "内核已启动")
+            setState(
+                "running",
+                if (isRollback) "新配置启动失败，已回滚到上次可用配置" else "内核已启动",
+            )
+            // Stable for 60s: crash-restart budget resets, so an
+            // isolated crash hours later still self-heals.
+            healExecutor.schedule({
+                if (generation == startGeneration.get() && state == "running") {
+                    BootState.resetRestartAttempts(this)
+                    stageLog("stable run 60s: restart budget reset")
+                }
+            }, 60, TimeUnit.SECONDS)
         } catch (e: Throwable) {
             // Throwable, not just Exception: a linkage/native Error
             // must still reach the UI instead of leaving it in
             // "启动中" with no message.
+            failure = e
             stageLog("startCore failed: ${e.javaClass.simpleName}: ${e.message}")
             emitCoreLogTail("start-failed")
             Log.e(TAG, "start core failed", e)
-            setState("error", e.message ?: e.javaClass.simpleName)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
         } finally {
             startGuard.set(false)
             watchdog.shutdown()
-            // Apply a scene switch queued during this start.
-            val queued = pendingConfig
-            if (queued != null && state == "running") {
-                pendingConfig = null
-                profileName = pendingProfileName
-                pendingProfileName = null
+        }
+        // Post-start bookkeeping runs after the guard is released
+        // so rollback / queued configs can start immediately.
+        val queued = pendingConfig
+        val queuedName = pendingProfileName
+        pendingConfig = null
+        pendingProfileName = null
+        when {
+            userStopRequested.get() -> {
+                if (failure != null) {
+                    setState("error", failure!!.message ?: failure.javaClass.simpleName)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+            queued != null -> {
+                // A scene switch queued during this start is the
+                // newest intent; it wins over rollback.
+                profileName = queuedName
                 stageLog("applying queued config")
                 startWithConfig(queued)
-            } else {
-                pendingConfig = null
-                pendingProfileName = null
             }
+            failure != null -> handleStartFailure(configJson, isRollback, failure!!)
         }
+    }
+
+    /**
+     * Start failure self-healing, in order:
+     * 1. Roll back to the last-known-good config (once) when the
+     *    failing config is not already it.
+     * 2. Otherwise auto-restart the same config with backoff,
+     *    bounded by the persisted restart budget.
+     * 3. Budget exhausted: surface the error and stop for real.
+     */
+    private fun handleStartFailure(
+        configJson: String,
+        isRollback: Boolean,
+        failure: Throwable,
+    ) {
+        val good = BootState.savedConfig(this)
+        if (!isRollback && good != null && good != configJson) {
+            stageLog("start failed; rolling back to last-known-good config")
+            profileName = BootState.knownGoodProfileName(this)
+            setState("starting", "新配置启动失败，正在回滚到上次可用配置…")
+            startWithConfig(good, isRollback = true)
+            return
+        }
+        scheduleAutoRestart(
+            configJson,
+            "内核启动失败（${failure.message ?: failure.javaClass.simpleName}）",
+        )
+    }
+
+    /**
+     * Bounded auto-restart with backoff (2s/5s/15s, max 3 per
+     * 10 min, persisted across process death). Used for start
+     * failures with no rollback target and for the core stopping
+     * unexpectedly while running. Exhaustion surfaces [reason]
+     * as the final error instead of looping forever.
+     */
+    private fun scheduleAutoRestart(configJson: String, reason: String) {
+        if (userStopRequested.get()) return
+        val delayMs = BootState.consumeRestartAttempt(this)
+        if (delayMs == null) {
+            stageLog("auto-restart budget exhausted; giving up: $reason")
+            setState("error", "$reason；自动重启次数已用完，请手动重连")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        stageLog("auto-restart in ${delayMs}ms: $reason")
+        setState("starting", "$reason，${delayMs / 1000} 秒后自动重启…")
+        healExecutor.schedule({
+            if (userStopRequested.get() || state == "running") return@schedule
+            // Clean half-dead core/TUN state before restarting.
+            try { commandServer?.closeService() } catch (_: Throwable) {}
+            try { tunFd?.close() } catch (_: Exception) {}
+            tunFd = null
+            startWithConfig(configJson)
+        }, delayMs, TimeUnit.MILLISECONDS)
     }
 
     private fun captureDefaultNetwork() {
@@ -1616,8 +1723,16 @@ class SkyLaneVpnService : VpnService(), PlatformInterface, CommandServerHandler 
     // ---- CommandServerHandler（libbox 回调） ----
 
     override fun serviceStop() {
-        stageLog("serviceStop callback from core")
-        Thread({ stopCore() }, "skylane-stop").start()
+        stageLog("serviceStop callback from core state=$state")
+        val config = lastRunningConfig ?: BootState.savedConfig(this)
+        if (!userStopRequested.get() && state == "running" && config != null) {
+            // Core stopped on its own while running (crash /
+            // fatal error): self-heal with bounded backoff
+            // instead of silently dropping the tunnel.
+            scheduleAutoRestart(config, "内核异常停止")
+        } else {
+            Thread({ stopCore() }, "skylane-stop").start()
+        }
     }
 
     override fun serviceReload() {

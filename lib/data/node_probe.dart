@@ -35,6 +35,7 @@ class ProbeResult {
 
 bool isTcpProbeable(ProxyProtocol protocol) => switch (protocol) {
       ProxyProtocol.hysteria2 ||
+      ProxyProtocol.hysteria ||
       ProxyProtocol.tuic ||
       ProxyProtocol.wireguard ||
       ProxyProtocol.unknown =>

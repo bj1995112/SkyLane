@@ -18,6 +18,7 @@ import 'subscription_service.dart';
 /// import cycle; values mirror the page enum).
 abstract final class ImportScopeNames {
   static const String nodesOnly = 'nodesOnly';
+  static const String nodesAndPools = 'nodesAndPools';
   static const String nodesAndStrategy = 'nodesAndStrategy';
   static const String nodesAndTemplate = 'nodesAndTemplate';
 }
@@ -118,6 +119,21 @@ class AppController extends ChangeNotifier {
     _state.userScenarios.removeWhere((p) => p.id == scenarioId);
     _persist();
     notifyListeners();
+  }
+
+  /// User-saved custom import templates, newest first.
+  List<CustomImportTemplate> get customImportTemplates =>
+      List<CustomImportTemplate>.unmodifiable(_state.customImportTemplates);
+
+  void saveCustomImportTemplate(CustomImportTemplate template) {
+    _state.customImportTemplates.removeWhere((t) => t.id == template.id);
+    _state.customImportTemplates.insert(0, template);
+    _persist();
+  }
+
+  void deleteCustomImportTemplate(String templateId) {
+    _state.customImportTemplates.removeWhere((t) => t.id == templateId);
+    _persist();
   }
 
   /// Home-screen cards in display order (default layout until the
@@ -296,6 +312,26 @@ class AppController extends ChangeNotifier {
 
   void setThemeMode(String mode) {
     settings.themeMode = mode;
+    _persist();
+  }
+
+  /// Selects an app theme (`SkyThemeId.name`) and optionally a new
+  /// custom seed colour; persisted and notified immediately.
+  void setTheme(String themeId, {int? customSeed}) {
+    settings.themeId = themeId;
+    if (customSeed != null) settings.customThemeSeed = customSeed;
+    // Keep the legacy field roughly in sync for older builds.
+    settings.themeMode = switch (themeId) {
+      'deepSpace' || 'indigoNight' || 'forest' => 'dark',
+      'system' => 'system',
+      _ => 'light',
+    };
+    _persist();
+  }
+
+  /// UI language (`zh-Hans` / `en`); persisted, default Chinese.
+  void setLanguage(String language) {
+    settings.language = language == 'en' ? 'en' : 'zh-Hans';
     _persist();
   }
 
@@ -528,9 +564,11 @@ class AppController extends ChangeNotifier {
   // Import
   // ------------------------------------------------------------------
 
-  ImportMode _modeOf(String scope) => scope == ImportScopeNames.nodesOnly
-      ? ImportMode.nodesOnly
-      : ImportMode.nodesAndPolicies;
+  ImportMode _modeOf(String scope) => switch (scope) {
+        ImportScopeNames.nodesAndPools => ImportMode.nodesAndPools,
+        ImportScopeNames.nodesOnly => ImportMode.nodesOnly,
+        _ => ImportMode.nodesAndPolicies,
+      };
 
   /// Applies parse + scope to produce the nodes/profile actually kept.
   /// Returns (nodes, warnings, parsedCount, skippedCount,
@@ -562,7 +600,7 @@ class AppController extends ChangeNotifier {
             outcome.nodes[i].id: kept[i].id,
         },
       );
-      if (subscriptionId != null) {
+      if (subscriptionId != null && scope != ImportScopeNames.nodesAndPools) {
         // Stamp a stable per-subscription identity so the template
         // list can recognise the applied template, and capture /
         // refresh the subscription template record shown there.
@@ -634,10 +672,19 @@ class AppController extends ChangeNotifier {
   Future<(FetchedSubscription, ParseResult)> previewUrl(
     String url, {
     bool viaProxy = false,
+    ImportFormatChoice format = ImportFormatChoice.auto,
+    CustomImportTemplate? customTemplate,
   }) async {
     final FetchedSubscription fetched =
         await _fetcher.fetch(url, proxy: _proxyEndpoint(viaProxy));
-    return (fetched, parseSubscription(fetched.body));
+    return (
+      fetched,
+      parseSubscription(
+        fetched.body,
+        format: format,
+        customTemplate: customTemplate,
+      ),
+    );
   }
 
   /// Commits a previewed URL import. [rememberChoice] is false for
@@ -653,9 +700,16 @@ class AppController extends ChangeNotifier {
     int updateIntervalHours = 24,
     bool fetchViaProxy = false,
     bool rememberChoice = true,
+    String? replaceSubscriptionId,
   }) {
-    final String id =
-        'sub-${DateTime.now().millisecondsSinceEpoch}-${stableNodeId(url)}';
+    final int replaceIndex = replaceSubscriptionId == null
+        ? -1
+        : _state.subscriptions.indexWhere((s) => s.id == replaceSubscriptionId);
+    final List<ProxyNode> replacedNodes =
+        replaceIndex >= 0 ? _state.subscriptions[replaceIndex].nodes : const [];
+    final String id = replaceIndex >= 0
+        ? replaceSubscriptionId!
+        : 'sub-${DateTime.now().millisecondsSinceEpoch}-${stableNodeId(url)}';
     final String displayName = name.trim().isNotEmpty
         ? name.trim()
         : (fetched.profileTitle ?? Uri.tryParse(url)?.host ?? '订阅');
@@ -671,7 +725,10 @@ class AppController extends ChangeNotifier {
     final (List<ProxyNode> uniqueNodes, Map<String, String> idRemap) =
         _uniquifyNodeIds(
       nodes,
-      <String>{for (final ProxyNode n in allNodes) n.id},
+      <String>{
+        for (final ProxyNode n in allNodes)
+          if (!replacedNodes.contains(n)) n.id,
+      },
     );
     if (profileReplaced) _remapReplacedProfile(id, idRemap);
     final Subscription subscription = Subscription(
@@ -683,7 +740,18 @@ class AppController extends ChangeNotifier {
       lastUpdatedAt: DateTime.now(),
       lastImportMode: _modeOf(scope),
     );
-    _state.subscriptions.insert(0, subscription);
+    if (replaceIndex >= 0) {
+      _state.subscriptions[replaceIndex] = subscription;
+      final Set<String> survivingIds = <String>{
+        for (final ProxyNode n in allNodes) n.id,
+      };
+      _cleanStaleNodeReferences(<String>{
+        for (final ProxyNode n in replacedNodes)
+          if (!survivingIds.contains(n.id)) n.id,
+      });
+    } else {
+      _state.subscriptions.insert(0, subscription);
+    }
     _state.metaBySubscriptionId[id] = SubscriptionMeta(
       usedBytes: fetched.usedBytes,
       totalBytes: fetched.totalBytes,
@@ -717,8 +785,16 @@ class AppController extends ChangeNotifier {
     String raw, {
     required String scope,
     bool rememberChoice = true,
+    ImportFormatChoice format = ImportFormatChoice.auto,
+    CustomImportTemplate? customTemplate,
+    ParseResult? preParsed,
   }) {
-    final ParseResult parsed = parseSubscription(raw);
+    final ParseResult parsed = preParsed ??
+        parseSubscription(
+          raw,
+          format: format,
+          customTemplate: customTemplate,
+        );
     if (parsed.nodes.isEmpty) return null;
     final (
       List<ProxyNode> nodes,

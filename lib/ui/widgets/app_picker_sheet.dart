@@ -22,7 +22,8 @@ Future<List<String>?> showAppPickerSheet(
     isScrollControlled: true,
     backgroundColor: context.palette.sheetBackground,
     shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
+      borderRadius:
+          BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
     ),
     builder: (BuildContext sheetContext) => _AppPickerSheet(
       initiallySelected: initiallySelected,
@@ -115,7 +116,7 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              const SizedBox(height: 10),
+              const SizedBox(height: AppSpacing.s10),
               Center(
                 child: Container(
                   width: 40,
@@ -127,7 +128,8 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
                 ),
               ),
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
+                padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.s18, AppSpacing.s14, AppSpacing.s18, 0),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
@@ -164,7 +166,8 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
               ),
               Flexible(child: _body(context)),
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 8, 18, 16),
+                padding: const EdgeInsets.fromLTRB(AppSpacing.s18,
+                    AppSpacing.sm, AppSpacing.s18, AppSpacing.lg),
                 child: Row(
                   children: <Widget>[
                     const Spacer(),
@@ -178,12 +181,13 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
                           Navigator.of(context).pop(_selected.toList()..sort()),
                       style: FilledButton.styleFrom(
                         backgroundColor: palette.primarySolid,
-                        foregroundColor: Colors.white,
+                        foregroundColor: AppColors.white,
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(AppRadius.pill),
                         ),
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 28, vertical: 12),
+                            horizontal: AppSpacing.s28,
+                            vertical: AppSpacing.md),
                       ),
                       child: Text('确定（${_selected.length}）'),
                     ),
@@ -200,7 +204,8 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
   Widget _body(BuildContext context) {
     if (_error != null) {
       return Padding(
-        padding: const EdgeInsets.fromLTRB(18, 24, 18, 24),
+        padding: const EdgeInsets.fromLTRB(
+            AppSpacing.s18, AppSpacing.xl, AppSpacing.s18, AppSpacing.xl),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -213,14 +218,15 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
     }
     if (_apps == null) {
       return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 40),
+        padding: EdgeInsets.symmetric(vertical: AppSpacing.s40),
         child: Center(child: CircularProgressIndicator()),
       );
     }
     final List<InstalledApp> visible = _visible;
     return ListView.builder(
       shrinkWrap: true,
-      padding: const EdgeInsets.fromLTRB(18, 4, 18, 8),
+      padding: const EdgeInsets.fromLTRB(
+          AppSpacing.s18, AppSpacing.xs, AppSpacing.s18, AppSpacing.sm),
       itemCount: visible.length + (_queryLooksLikePackage ? 1 : 0),
       itemBuilder: (BuildContext context, int index) {
         if (index == visible.length) {
@@ -244,7 +250,7 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
           contentPadding: EdgeInsets.zero,
           leading: app.iconPng != null
               ? ClipRRect(
-                  borderRadius: BorderRadius.circular(9),
+                  borderRadius: BorderRadius.circular(AppRadius.chip),
                   child: Image.memory(app.iconPng!,
                       width: 36, height: 36, fit: BoxFit.cover),
                 )
@@ -276,7 +282,7 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(9),
+        borderRadius: BorderRadius.circular(AppRadius.chip),
         border: Border.all(color: context.palette.border),
       ),
       child: Text(initial,
@@ -292,14 +298,15 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
       height: 24,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: on ? context.palette.primarySolid : Colors.transparent,
+        color: on ? context.palette.primarySolid : AppColors.transparent,
         border: Border.all(
           color:
               on ? context.palette.primarySolid : context.palette.borderStrong,
           width: 1.5,
         ),
       ),
-      child: on ? const Icon(Icons.check, size: 15, color: Colors.white) : null,
+      child:
+          on ? const Icon(Icons.check, size: 15, color: AppColors.white) : null,
     );
   }
 }

@@ -2,23 +2,41 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
+import '../../core/match_simulator.dart';
+import '../../data/app_controller.dart';
+import '../../data/net_diagnostics.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/log_center.dart';
 import 'settings_page.dart';
 
-/// 网络检测 — real local network information and probes.
+/// 网络诊断 — one-tap full diagnosis over real measurements.
 ///
-/// Replaces the old mock exit-grouping page: everything shown here
-/// comes from the OS (`dart:io` interfaces / resolver / sockets) or
-/// from the live engine/profile. Nothing is simulated; a probe that
-/// cannot run says why.
+/// Audit of the previous page: it only offered manual single
+/// probes （网卡列表 / 单次 DNS / 单次 TCP 443 / 混合端口监听） with
+/// no verdict, no exit-IP, no latency/loss, no rule hit and no
+/// leak summary — the user had to interpret raw rows themselves,
+/// while trace/leak lived in separate tool panels.
+///
+/// Redesign: 一键全面诊断 gathers 连接状态 / 节点 / 混合入站 /
+/// DNS / 规则命中（actual compiled rules) / 延迟·抖动·丢包
+/// (repeated TCP handshakes) / 出口 IP / 泄漏汇总 / 重要错误 /
+/// 网卡， turns them into ordered checks with 问题定位 and a
+/// real fix entry per problem （连接 / 日志中心 / 设置 / 代理页
+/// 提示）, and can copy a plain-text report (no credentials).
+/// Everything is measured; a probe that cannot run says why.
 class NetworkPage extends StatefulWidget {
-  const NetworkPage({super.key, required this.engine});
+  const NetworkPage({super.key, required this.engine, this.controller});
 
   final EngineController engine;
+
+  /// Optional: enables the 设置 fix entry and WebRTC leak state.
+  /// Without it those entries degrade to honest hints.
+  final AppController? controller;
 
   @override
   State<NetworkPage> createState() => _NetworkPageState();
@@ -32,12 +50,12 @@ class _NetworkPageState extends State<NetworkPage> {
 
   List<NetworkInterface>? _interfaces;
   String? _interfacesError;
-  bool _loadingInterfaces = false;
 
-  bool _probing = false;
-  String? _lookupResult;
-  String? _tcpResult;
-  String? _mixedResult;
+  bool _running = false;
+  String _stage = '';
+  final List<int?> _liveSamples = <int?>[];
+  List<DiagCheck>? _checks;
+  DateTime? _ranAt;
 
   @override
   void initState() {
@@ -58,8 +76,6 @@ class _NetworkPageState extends State<NetworkPage> {
   }
 
   Future<void> _loadInterfaces() async {
-    if (_loadingInterfaces) return;
-    setState(() => _loadingInterfaces = true);
     try {
       final List<NetworkInterface> list = await NetworkInterface.list(
         includeLoopback: true,
@@ -73,8 +89,6 @@ class _NetworkPageState extends State<NetworkPage> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _interfacesError = '读取网卡失败：$e');
-    } finally {
-      if (mounted) setState(() => _loadingInterfaces = false);
     }
   }
 
@@ -89,108 +103,173 @@ class _NetworkPageState extends State<NetworkPage> {
     return value;
   }
 
-  /// DNS lookup through the system resolver (which the TUN captures
-  /// while connected, so the answer reflects the tunnel path then).
-  Future<void> _runLookup() async {
-    final String domain = _domain;
-    if (domain.isEmpty) {
-      showSkySnackBar(context, '先输入要检测的域名');
-      return;
-    }
-    setState(() {
-      _probing = true;
-      _lookupResult = '解析中…';
-    });
-    final Stopwatch watch = Stopwatch()..start();
-    try {
-      final List<InternetAddress> addresses =
-          await InternetAddress.lookup(domain)
-              .timeout(const Duration(seconds: 8));
-      watch.stop();
-      if (!mounted) return;
-      setState(() {
-        _lookupResult = addresses.isEmpty
-            ? '无解析结果 · ${watch.elapsedMilliseconds} ms'
-            : '${addresses.map((InternetAddress a) => a.address).join('、')}'
-                ' · ${watch.elapsedMilliseconds} ms';
-      });
-    } catch (e) {
-      watch.stop();
-      if (!mounted) return;
-      setState(
-          () => _lookupResult = '解析失败（${watch.elapsedMilliseconds} ms）：$e');
-    } finally {
-      if (mounted) setState(() => _probing = false);
-    }
+  void _setStage(String stage) {
+    if (mounted) setState(() => _stage = stage);
   }
 
-  /// TCP connect timing to `domain:443` — a reachability probe, not
-  /// a through-proxy latency measurement.
-  Future<void> _runTcp() async {
-    final String domain = _domain;
-    if (domain.isEmpty) {
-      showSkySnackBar(context, '先输入要检测的域名');
-      return;
-    }
+  /// Full diagnosis: probes run in parallel where independent,
+  /// each failure is captured as data (never thrown away), then
+  /// [buildDiagnosis] turns measurements into verdicts.
+  Future<void> _runDiagnosis() async {
+    if (_running) return;
+    final String domain = _domain.isEmpty ? 'www.example.com' : _domain;
+    final bool connected = _engine.connected;
+    final int mixedPort = _engine.profile.mixedPort;
     setState(() {
-      _probing = true;
-      _tcpResult = '连接中…';
+      _running = true;
+      _stage = '正在检测连接与混合入站…';
+      _liveSamples.clear();
     });
-    final Stopwatch watch = Stopwatch()..start();
-    Socket? socket;
     try {
-      socket = await Socket.connect(
+      // Mixed inbound listening?
+      bool? mixedListening;
+      if (mixedPort > 0) {
+        Socket? socket;
+        try {
+          socket = await Socket.connect(
+            InternetAddress.loopbackIPv4,
+            mixedPort,
+            timeout: const Duration(seconds: 3),
+          );
+          mixedListening = true;
+        } catch (_) {
+          mixedListening = false;
+        } finally {
+          socket?.destroy();
+        }
+      }
+
+      _setStage('正在解析 DNS 并判定规则命中…');
+      final TimedLookup lookup = await lookupTimed(domain);
+      String? ruleOutbound;
+      bool? ruleCertain;
+      try {
+        final SimOutcome outcome = await simulateCompiledConfig(
+          _engine.compiledConfigForSimulation(),
+          _engine.profile,
+          SimInput(domain: domain, port: 443, network: 'tcp', protocol: 'tls'),
+        );
+        ruleOutbound = outcome.outboundTag;
+        ruleCertain = outcome.certain;
+      } catch (_) {
+        ruleOutbound = null;
+        ruleCertain = null;
+      }
+
+      _setStage('正在测延迟、抖动与丢包（5 次握手）…');
+      final LatencyStats latency = await probeLatency(
         domain,
         443,
-        timeout: const Duration(seconds: 6),
+        onSample: (int? sample) {
+          if (mounted) setState(() => _liveSamples.add(sample));
+        },
       );
-      watch.stop();
+
+      _setStage('正在检测出口 IP 与泄漏…');
+      final List<FetchResult> fetches = await Future.wait(<Future<FetchResult>>[
+        fetchText(kPublicIpUrl),
+        fetchText(kPublicIpUrl, proxyPort: mixedPort),
+        fetchText(kEdnsUrl),
+        fetchText(kEdnsUrl, proxyPort: mixedPort),
+        fetchText(kPublicIp64Url),
+        fetchText(kPublicIp64Url, proxyPort: mixedPort),
+      ]);
+      final String? directIp = parseIpifyIp(fetches[0].body);
+      final String? proxyIp = parseIpifyIp(fetches[1].body);
+      final List<LeakItem> leaks = leakVerdicts(
+        connected: connected,
+        directIp: directIp,
+        proxyIp: proxyIp,
+        directDns: parseEdnsDns(fetches[2].body)?.ip,
+        proxyDns: parseEdnsDns(fetches[3].body)?.ip,
+        directV6: parseIpifyIp(fetches[4].body),
+        proxyV6: parseIpifyIp(fetches[5].body),
+        webrtcProtection:
+            widget.controller?.settings.webrtcLeakProtection ?? false,
+      );
+
+      if (_interfaces == null && _interfacesError == null) {
+        await _loadInterfaces();
+      }
+
       if (!mounted) return;
       setState(() {
-        _tcpResult = 'TCP 443 可达 · 建连 ${watch.elapsedMilliseconds} ms'
-            '（${socket!.remoteAddress.address}）';
+        _running = false;
+        _stage = '';
+        _ranAt = DateTime.now();
+        _checks = buildDiagnosis(
+          DiagnoseInput(
+            connected: connected,
+            kernelAvailable: _engine.kernelAvailable,
+            nodeCount: _engine.nodes.length,
+            mixedListening: mixedListening,
+            mixedPort: mixedPort,
+            activeConnections: _engine.activeConnections,
+            importantErrors: _engine.importantErrorCount,
+            domain: domain,
+            lookup: lookup,
+            latency: latency,
+            ruleOutbound: ruleOutbound,
+            ruleCertain: ruleCertain,
+            directIp: directIp,
+            proxyIp: proxyIp,
+            leakItems: leaks,
+            interfaceCount: _interfaces?.length,
+          ),
+        );
       });
     } catch (e) {
-      watch.stop();
       if (!mounted) return;
-      setState(
-        () => _tcpResult = 'TCP 443 不可达（${watch.elapsedMilliseconds} ms）：$e',
-      );
-    } finally {
-      socket?.destroy();
-      if (mounted) setState(() => _probing = false);
+      setState(() {
+        _running = false;
+        _stage = '';
+      });
+      showSkySnackBar(context, '诊断失败：$e');
     }
   }
 
-  /// Whether the local mixed inbound is actually listening.
-  Future<void> _runMixedCheck() async {
-    final int port = _engine.profile.mixedPort;
-    if (port <= 0) {
-      setState(() => _mixedResult = '混合入站已关闭（端口为 0）');
-      return;
-    }
-    setState(() {
-      _probing = true;
-      _mixedResult = '检测中…';
-    });
-    Socket? socket;
-    try {
-      socket = await Socket.connect(
-        InternetAddress.loopbackIPv4,
-        port,
-        timeout: const Duration(seconds: 3),
-      );
-      if (!mounted) return;
-      setState(() => _mixedResult = '127.0.0.1:$port 正在监听');
-    } catch (_) {
-      if (!mounted) return;
-      setState(
-        () => _mixedResult = '127.0.0.1:$port 未监听'
-            '${_engine.connected ? '（内核运行中却未监听，请到设置 → 日志中心查看）' : '（内核未连接时属正常）'}',
-      );
-    } finally {
-      socket?.destroy();
-      if (mounted) setState(() => _probing = false);
+  Future<void> _copyReport() async {
+    final List<DiagCheck>? checks = _checks;
+    if (checks == null) return;
+    final String time = _ranAt == null
+        ? ''
+        : ' · ${_ranAt!.hour.toString().padLeft(2, '0')}:'
+            '${_ranAt!.minute.toString().padLeft(2, '0')}';
+    await Clipboard.setData(
+      ClipboardData(
+        text: diagnosisReport(
+          checks,
+          header: 'SkyLane 网络诊断$time · 方案 ${_engine.profile.name}'
+              ' · ${_engine.connected ? '已连接' : '未连接'}',
+        ),
+      ),
+    );
+    if (mounted) showSkySnackBar(context, '诊断报告已复制（不含节点凭据）');
+  }
+
+  void _runFix(DiagCheck check) {
+    switch (check.fix) {
+      case DiagFix.connect:
+        unawaited(_engine.toggleConnection());
+      case DiagFix.openLogs:
+        unawaited(showLogCenter(context, engine: _engine));
+      case DiagFix.openSettings:
+        final AppController? controller = widget.controller;
+        if (controller == null) {
+          showSkySnackBar(context, '请到工具页打开设置调整');
+        } else {
+          unawaited(
+            showSettingsDrawer(
+              context,
+              engine: _engine,
+              controller: controller,
+            ),
+          );
+        }
+      case DiagFix.importNodes:
+        showSkySnackBar(context, '请到代理页添加订阅或手动节点');
+      case DiagFix.none:
+        break;
     }
   }
 
@@ -217,12 +296,19 @@ class _NetworkPageState extends State<NetworkPage> {
   Widget build(BuildContext context) {
     final profile = _engine.profile;
     final insights = _engine.insights;
+    final List<DiagCheck>? checks = _checks;
+    final int okCount =
+        checks?.where((DiagCheck c) => c.status == DiagStatus.ok).length ?? 0;
+    final int warnCount =
+        checks?.where((DiagCheck c) => c.status == DiagStatus.warn).length ?? 0;
+    final int failCount =
+        checks?.where((DiagCheck c) => c.status == DiagStatus.fail).length ?? 0;
     return ListView(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        110,
+        AppSpacing.pageBottom,
       ),
       children: <Widget>[
         Align(
@@ -234,28 +320,190 @@ class _NetworkPageState extends State<NetworkPage> {
               '返回',
               style: TextStyle(
                 fontFamily: AppFonts.ui,
-                fontSize: 16,
+                fontSize: AppType.bodyStrong,
                 fontWeight: FontWeight.w600,
               ),
             ),
             style: TextButton.styleFrom(
               foregroundColor: AppColors.accentBlue,
-              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+              padding: const EdgeInsets.symmetric(
+                  vertical: AppSpacing.xs, horizontal: AppSpacing.xxs),
             ),
           ),
         ),
         const PageHeader(
           number: '05',
-          title: '网络检测',
-          subtitle: '本机网卡、解析与连通性，均为真实探测结果',
+          title: '网络诊断',
+          subtitle: '一键全面诊断：连接、DNS、出口、延迟、规则与泄漏',
         ),
+        // Verdict card: run / progress / summary / copy report.
+        Container(
+          padding: const EdgeInsets.all(AppSpacing.cardPadding),
+          decoration: BoxDecoration(
+            color: context.palette.surface,
+            borderRadius: BorderRadius.circular(AppRadius.card),
+            border: Border.all(color: context.palette.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      checks == null
+                          ? '尚未诊断'
+                          : failCount > 0
+                              ? '发现 $failCount 项异常'
+                              : warnCount > 0
+                                  ? '基本正常，$warnCount 项注意'
+                                  : '全部正常',
+                      style: const TextStyle(
+                        fontSize: AppType.bodyLarge,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  if (checks != null)
+                    Text(
+                      '正常 $okCount · 注意 $warnCount · 异常 $failCount',
+                      style: AppText.of(context).caption(),
+                    ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                _running
+                    ? _stage
+                    : checks == null
+                        ? '真实探测连接状态、DNS、出口 IP、延迟抖动丢包、'
+                            '规则命中与泄漏，问题逐项定位并给修复入口。'
+                        : '结果为实测数据；直连握手不代表经代理延迟，'
+                            '未连接时出口为本机基线。',
+                style: AppText.of(context).bodySmall(),
+              ),
+              if (_running) ...<Widget>[
+                const SizedBox(height: AppSpacing.md),
+                LinearProgressIndicator(
+                  minHeight: 3,
+                  value: MediaQuery.of(context).disableAnimations ? null : null,
+                ),
+                if (_liveSamples.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: AppSpacing.md),
+                  _liveLatencyBars(),
+                ],
+              ],
+              const SizedBox(height: AppSpacing.md),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: SkyPrimaryButton(
+                      label: _running
+                          ? '诊断中…'
+                          : checks == null
+                              ? '一键全面诊断'
+                              : '重新诊断',
+                      onPressed: _running ? null : _runDiagnosis,
+                    ),
+                  ),
+                  if (checks != null) ...<Widget>[
+                    const SizedBox(width: AppSpacing.sm),
+                    OutlinedButton.icon(
+                      onPressed: _running ? null : _copyReport,
+                      icon: const Icon(Icons.copy_outlined, size: 18),
+                      label: const Text('复制报告'),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SkyGroupTitle('探测域名'),
+        SkyGroupCard(
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  TextField(
+                    controller: _domainController,
+                    keyboardType: TextInputType.url,
+                    autocorrect: false,
+                    style: AppText.of(context).mono(size: 14),
+                    decoration: skyOutlineInputDecoration(
+                      context,
+                      hint: '域名，如 www.example.com',
+                      icon: Icons.public_outlined,
+                      fill: context.palette.background,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Wrap(
+                    spacing: AppSpacing.sm,
+                    children: <Widget>[
+                      for (final String preset in const <String>[
+                        'www.example.com',
+                        'chat.openai.com',
+                        'www.bilibili.com',
+                      ])
+                        ChoiceChip(
+                          label: Text(preset),
+                          selected: _domain == preset,
+                          onSelected: (_) => setState(
+                            () => _domainController.text = preset,
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    'DNS、规则命中与延迟丢包都针对此域名实测。',
+                    style: AppText.of(context).caption(),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        if (checks != null) ...<Widget>[
+          const SkyGroupTitle('诊断结果'),
+          SkyGroupCard(
+            children: <Widget>[
+              for (int i = 0; i < checks.length; i++)
+                TweenAnimationBuilder<double>(
+                  tween: Tween<double>(begin: 0, end: 1),
+                  duration: MediaQuery.of(context).disableAnimations
+                      ? Duration.zero
+                      : Duration(
+                          milliseconds: AppMotion.medium.inMilliseconds +
+                              i * AppMotion.staggerStepMs),
+                  curve: AppMotion.easeOut,
+                  builder: (BuildContext context, double value, Widget? child) {
+                    final double t = ((value * (300 + i * 90) - i * 90) / 300)
+                        .clamp(0.0, 1.0);
+                    return Opacity(
+                      opacity: t,
+                      child: Transform.translate(
+                        offset: Offset(0, (1 - t) * 10),
+                        child: child,
+                      ),
+                    );
+                  },
+                  child: _checkRow(checks[i]),
+                ),
+            ],
+          ),
+        ],
         const SkyGroupTitle('当前连接'),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
               icon: Icons.vpn_lock_outlined,
-              color:
-                  _engine.connected ? SkyTileColors.green : SkyTileColors.slate,
+              color: _engine.connected
+                  ? AppColors.catGreenStrong
+                  : AppColors.catSlate,
               title: '内核状态',
               subtitle: _engine.kernelVersion == null
                   ? '当前构建未集成内核'
@@ -271,16 +519,17 @@ class _NetworkPageState extends State<NetworkPage> {
             ),
             SkyRow(
               icon: Icons.alt_route_outlined,
-              color: SkyTileColors.teal,
+              color: AppColors.catTeal,
               title: '当前方案',
               subtitle:
                   '${profile.name} · TUN ${profile.tunEnabled ? '开' : '关'}'
                   ' · 端口 ${profile.mixedPort > 0 ? profile.mixedPort : '关'}'
-                  ' · ${_engine.nodes.length} 节点',
+                  ' · ${_engine.nodes.length} 节点'
+                  ' · 活跃连接 ${_engine.activeConnections}',
             ),
             SkyRow(
               icon: Icons.dns_outlined,
-              color: SkyTileColors.blue,
+              color: AppColors.catBlue,
               title: 'DNS 配置',
               subtitle: '境外 ${profile.dns.remoteServer} · '
                   '国内 ${profile.dns.directServer}',
@@ -293,7 +542,7 @@ class _NetworkPageState extends State<NetworkPage> {
             ),
             SkyRow(
               icon: Icons.swap_vert_outlined,
-              color: SkyTileColors.purple,
+              color: AppColors.catViolet,
               title: '本次会话流量',
               subtitle: _engine.connected
                   ? '已连接 ${formatDuration(insights.connectedSeconds)}'
@@ -304,58 +553,15 @@ class _NetworkPageState extends State<NetworkPage> {
                 style: AppText.of(context).mono(size: 12),
               ),
             ),
-            SkyRow(
-              icon: Icons.settings_input_component_outlined,
-              color: SkyTileColors.orange,
-              title: '混合入站监听',
-              subtitle: _mixedResult ?? '点按检测 127.0.0.1 端口是否在监听',
-              onTap: _probing ? null : _runMixedCheck,
-            ),
           ],
         ),
-        const SkyGroupTitle('域名探测'),
-        SkyGroupCard(
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-              child: TextField(
-                controller: _domainController,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                style: AppText.of(context).mono(size: 14),
-                decoration: skyOutlineInputDecoration(
-                  context,
-                  hint: '域名，如 www.example.com',
-                  icon: Icons.public_outlined,
-                  fill: context.palette.background,
-                ),
-              ),
-            ),
-            SkyRow(
-              icon: Icons.travel_explore_outlined,
-              color: SkyTileColors.teal,
-              title: 'DNS 解析',
-              subtitle: _lookupResult ?? '经系统解析器查询 · TUN 时走隧道',
-              onTap: _probing ? null : _runLookup,
-            ),
-            SkyRow(
-              icon: Icons.cable_outlined,
-              color: SkyTileColors.blue,
-              title: 'TCP 443 连通性',
-              subtitle: _tcpResult ?? '直连建连耗时，不代表经代理延迟',
-              onTap: _probing ? null : _runTcp,
-            ),
-          ],
-        ),
-        SkyGroupTitle(
-          _loadingInterfaces ? '本机网卡（读取中…）' : '本机网卡',
-        ),
+        const SkyGroupTitle('本机网卡'),
         SkyGroupCard(children: _interfaceRows()),
         const SizedBox(height: AppSpacing.cardGap),
         Align(
           alignment: Alignment.centerLeft,
           child: OutlinedButton.icon(
-            onPressed: _loadingInterfaces ? null : _loadInterfaces,
+            onPressed: _loadInterfaces,
             icon: const Icon(Icons.refresh, size: 18),
             label: const Text('刷新网卡信息'),
             style: OutlinedButton.styleFrom(
@@ -371,12 +577,112 @@ class _NetworkPageState extends State<NetworkPage> {
     );
   }
 
+  /// Live latency bars while probing: one bar per handshake
+  /// sample, height ∝ ms (capped), failures short red bars.
+  Widget _liveLatencyBars() {
+    final SkyPalette palette = context.palette;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          '延迟采样 ${_liveSamples.length}/5'
+          '${_liveSamples.whereType<int>().isEmpty ? '' : ' · 最新 ${_liveSamples.whereType<int>().last} ms'}',
+          style: AppText.of(context).caption(),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        SizedBox(
+          height: 56,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              for (int i = 0; i < 5; i++) ...<Widget>[
+                if (i > 0) const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: AnimatedContainer(
+                    duration: MediaQuery.of(context).disableAnimations
+                        ? Duration.zero
+                        : AppMotion.pageSwitch,
+                    curve: AppMotion.easeOut,
+                    height: i >= _liveSamples.length
+                        ? 6
+                        : _liveSamples[i] == null
+                            ? 10
+                            : 12 + (_liveSamples[i]!.clamp(0, 500) / 500) * 44,
+                    decoration: BoxDecoration(
+                      color: i >= _liveSamples.length
+                          ? palette.border
+                          : _liveSamples[i] == null
+                              ? palette.danger
+                              : palette.primarySolid,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(AppRadius.xxs),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _checkRow(DiagCheck check) {
+    final SkyPalette palette = context.palette;
+    final (IconData icon, Color color, String label) = switch (check.status) {
+      DiagStatus.ok => (Icons.check_circle_outline, palette.success, '正常'),
+      DiagStatus.warn => (Icons.warning_amber_outlined, palette.warning, '注意'),
+      DiagStatus.fail => (Icons.error_outline, palette.danger, '异常'),
+      DiagStatus.unknown => (Icons.help_outline, palette.textMuted, '未判定'),
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Icon(icon, size: 22, color: color),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '${check.title} · $label',
+                  style: const TextStyle(
+                    fontSize: AppType.title,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.xxs),
+                Text(check.detail, style: AppText.of(context).bodySmall()),
+                if (check.fix != DiagFix.none && check.fixLabel != null) ...[
+                  const SizedBox(height: AppSpacing.sm),
+                  OutlinedButton(
+                    onPressed: () => _runFix(check),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                      ),
+                    ),
+                    child: Text(check.fixLabel!),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   List<Widget> _interfaceRows() {
     if (_interfacesError != null) {
       return <Widget>[
         SkyRow(
           icon: Icons.error_outline,
-          color: SkyTileColors.orange,
+          color: AppColors.catOrange,
           title: '网卡信息不可用',
           subtitle: _interfacesError,
         ),
@@ -387,7 +693,7 @@ class _NetworkPageState extends State<NetworkPage> {
       return const <Widget>[
         SkyRow(
           icon: Icons.hourglass_empty,
-          color: SkyTileColors.slate,
+          color: AppColors.catSlate,
           title: '正在读取…',
         ),
       ];
@@ -396,7 +702,7 @@ class _NetworkPageState extends State<NetworkPage> {
       return const <Widget>[
         SkyRow(
           icon: Icons.lan_outlined,
-          color: SkyTileColors.slate,
+          color: AppColors.catSlate,
           title: '未发现网卡',
           subtitle: '系统未返回任何网络接口',
         ),
@@ -413,7 +719,7 @@ class _NetworkPageState extends State<NetworkPage> {
               .join('、');
       return SkyRow(
         icon: Icons.lan_outlined,
-        color: SkyTileColors.teal,
+        color: AppColors.catTeal,
         title: iface.name,
         subtitle: addresses,
       );

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
+import '../../app/l10n.dart';
 import '../../core/models.dart';
 import '../../data/daily_traffic.dart';
 import '../widgets/common_widgets.dart';
@@ -96,7 +97,7 @@ class _InsightsPageState extends State<InsightsPage> {
             AppSpacing.page,
             AppSpacing.page,
             AppSpacing.page,
-            110,
+            AppSpacing.pageBottom,
           ),
           children: <Widget>[
             _header(context),
@@ -156,17 +157,18 @@ class _InsightsPageState extends State<InsightsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text('洞察', style: AppText.of(context).pageTitle()),
-              const SizedBox(height: 2),
+              Text(context.tr('洞察'), style: AppText.of(context).pageTitle()),
+              const SizedBox(height: AppSpacing.xxs),
               Text(
-                '流量、去向与连接记录',
+                context.tr('流量、去向与连接记录'),
                 style: AppText.of(context).bodySmall(),
               ),
             ],
           ),
         ),
         Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
           decoration: BoxDecoration(
             color: context.palette.surface,
             borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -179,9 +181,9 @@ class _InsightsPageState extends State<InsightsPage> {
                 color: engine.connected ? AppColors.success : AppColors.neutral,
                 size: 8,
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: AppSpacing.s6),
               Text(
-                engine.connected ? '已连接' : '未连接',
+                context.tr(engine.connected ? '已连接' : '未连接'),
                 style: AppText.of(context)
                     .bodySmall(context.palette.textSecondary)
                     .copyWith(fontWeight: FontWeight.w600),
@@ -322,7 +324,7 @@ class _InsightsPageState extends State<InsightsPage> {
           height: 8,
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
-        const SizedBox(width: 6),
+        const SizedBox(width: AppSpacing.s6),
         Text(label, style: AppText.of(context).caption()),
       ],
     );
@@ -338,7 +340,7 @@ class _InsightsPageState extends State<InsightsPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Text(label, style: AppText.of(context).caption()),
-        const SizedBox(height: 2),
+        const SizedBox(height: AppSpacing.xxs),
         Text(
           value,
           style: AppText.of(context).numeric(size: 16),
@@ -410,7 +412,7 @@ class _InsightsPageState extends State<InsightsPage> {
             ),
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: AppSpacing.xs),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
@@ -479,7 +481,7 @@ class _InsightsPageState extends State<InsightsPage> {
             ),
           ),
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: AppSpacing.xs),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
@@ -497,7 +499,8 @@ class _InsightsPageState extends State<InsightsPage> {
 
   Widget _chartEmpty(BuildContext context, String title, String detail) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+      padding: const EdgeInsets.symmetric(
+          vertical: AppSpacing.s10, horizontal: AppSpacing.sm),
       child: Column(
         children: <Widget>[
           Icon(Icons.bar_chart_outlined,
@@ -509,7 +512,7 @@ class _InsightsPageState extends State<InsightsPage> {
                 .body(context.palette.textPrimary)
                 .copyWith(fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: AppSpacing.xs),
           Text(
             detail,
             style: AppText.of(context).bodySmall(),
@@ -648,7 +651,8 @@ class _InsightsPageState extends State<InsightsPage> {
                                 ? 1
                                 : 0.4,
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 5),
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: AppSpacing.s5),
                               child: Row(
                                 children: <Widget>[
                                   Container(
@@ -656,7 +660,8 @@ class _InsightsPageState extends State<InsightsPage> {
                                     height: 10,
                                     decoration: BoxDecoration(
                                       color: colorOf(s.kind),
-                                      borderRadius: BorderRadius.circular(3),
+                                      borderRadius:
+                                          BorderRadius.circular(AppRadius.tiny),
                                     ),
                                   ),
                                   const SizedBox(width: AppSpacing.sm),
@@ -753,9 +758,9 @@ class _InsightsPageState extends State<InsightsPage> {
         top.totalBytes == 0 ? 0 : dest.totalBytes / top.totalBytes;
     return InkWell(
       onTap: () => _showDestinationSheet(context, dest),
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(AppRadius.md),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 7),
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -811,9 +816,9 @@ class _InsightsPageState extends State<InsightsPage> {
                 ),
               ],
             ),
-            const SizedBox(height: 5),
+            const SizedBox(height: AppSpacing.s5),
             Padding(
-              padding: const EdgeInsets.only(left: 22),
+              padding: const EdgeInsets.only(left: AppSpacing.s22),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(AppRadius.pill),
                 child: LinearProgressIndicator(
@@ -884,9 +889,9 @@ class _InsightsPageState extends State<InsightsPage> {
     final String outbound = conn.outbound.isEmpty ? '未知出口' : conn.outbound;
     return InkWell(
       onTap: () => _showConnectionSheet(context, conn),
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(AppRadius.md),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 7),
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
         child: Row(
           children: <Widget>[
             Expanded(
@@ -978,7 +983,7 @@ class _InsightsPageState extends State<InsightsPage> {
       children: <Widget>[
         for (final (String label, String value) in rows)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 7),
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -1060,7 +1065,7 @@ class _InsightsPageState extends State<InsightsPage> {
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(
                 AppSpacing.page,
-                10,
+                AppSpacing.s10,
                 AppSpacing.page,
                 AppSpacing.xl,
               ),
@@ -1083,12 +1088,12 @@ class _InsightsPageState extends State<InsightsPage> {
                     title,
                     style: AppText.of(sheetContext)
                         .pageTitle()
-                        .copyWith(fontSize: 21),
+                        .copyWith(fontSize: AppType.metric),
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                   if (subtitle != null) ...<Widget>[
-                    const SizedBox(height: 2),
+                    const SizedBox(height: AppSpacing.xxs),
                     Text(subtitle, style: AppText.of(sheetContext).bodySmall()),
                   ],
                   const SizedBox(height: AppSpacing.md),
@@ -1109,7 +1114,8 @@ class _InsightsPageState extends State<InsightsPage> {
     required String detail,
   }) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+      padding: const EdgeInsets.symmetric(
+          vertical: AppSpacing.s14, horizontal: AppSpacing.sm),
       child: Column(
         children: <Widget>[
           Container(
@@ -1117,7 +1123,7 @@ class _InsightsPageState extends State<InsightsPage> {
             height: 44,
             decoration: BoxDecoration(
               color: context.palette.primarySolid.withValues(alpha: 0.10),
-              borderRadius: BorderRadius.circular(14),
+              borderRadius: BorderRadius.circular(AppRadius.seg),
             ),
             child: Icon(icon, size: 22, color: context.palette.primarySolid),
           ),
@@ -1129,7 +1135,7 @@ class _InsightsPageState extends State<InsightsPage> {
                 .copyWith(fontWeight: FontWeight.w700),
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: AppSpacing.xs),
           Text(
             detail,
             style: AppText.of(context).bodySmall(),
@@ -1177,7 +1183,8 @@ class _InsightsPageState extends State<InsightsPage> {
                   ),
                 if (rows.any((PolicyTrafficRow r) => !r.hasHits))
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    padding:
+                        const EdgeInsets.symmetric(vertical: AppSpacing.s6),
                     child: Text(
                       '${rows.where((PolicyTrafficRow r) => !r.hasHits).length} 条策略本次会话无命中'
                       '${rows.any((PolicyTrafficRow r) => r.logHitsOff) ? '（含已关闭记录命中）' : ''}',
@@ -1212,7 +1219,7 @@ class _InsightsPageState extends State<InsightsPage> {
     };
     final double ratio = maxBytes == 0 ? 0 : row.totalBytes / maxBytes;
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.s6),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1222,7 +1229,8 @@ class _InsightsPageState extends State<InsightsPage> {
                 width: 10,
                 height: 10,
                 decoration: BoxDecoration(
-                    color: color, borderRadius: BorderRadius.circular(3)),
+                    color: color,
+                    borderRadius: BorderRadius.circular(AppRadius.tiny)),
               ),
               const SizedBox(width: AppSpacing.sm),
               Expanded(
@@ -1237,7 +1245,7 @@ class _InsightsPageState extends State<InsightsPage> {
                   style: AppText.of(context).mono(size: 12)),
             ],
           ),
-          const SizedBox(height: 5),
+          const SizedBox(height: AppSpacing.s5),
           ClipRRect(
             borderRadius: BorderRadius.circular(AppRadius.pill),
             child: LinearProgressIndicator(
@@ -1247,7 +1255,7 @@ class _InsightsPageState extends State<InsightsPage> {
               color: color,
             ),
           ),
-          const SizedBox(height: 3),
+          const SizedBox(height: AppSpacing.s3),
           Text(row.subtitle,
               style: AppText.of(context).caption(),
               maxLines: 1,
@@ -1323,7 +1331,8 @@ class _InsightsPageState extends State<InsightsPage> {
                     children: <Widget>[
                       for (int i = 0; i < exits.length; i++)
                         Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                              vertical: AppSpacing.xs),
                           child: Row(
                             children: <Widget>[
                               Container(
@@ -1331,7 +1340,8 @@ class _InsightsPageState extends State<InsightsPage> {
                                 height: 10,
                                 decoration: BoxDecoration(
                                   color: palette[i % palette.length],
-                                  borderRadius: BorderRadius.circular(3),
+                                  borderRadius:
+                                      BorderRadius.circular(AppRadius.tiny),
                                 ),
                               ),
                               const SizedBox(width: AppSpacing.sm),
@@ -1373,17 +1383,18 @@ class _InsightsPageState extends State<InsightsPage> {
                   Expanded(
                     child: Container(
                       height: 22,
-                      margin: const EdgeInsets.symmetric(horizontal: 1),
+                      margin:
+                          const EdgeInsets.symmetric(horizontal: AppSpacing.s1),
                       decoration: BoxDecoration(
                         color: AppColors.accent.withValues(
                             alpha: v == 0 ? 0.08 : 0.15 + 0.85 * v / heatMax),
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: BorderRadius.circular(AppRadius.xxs),
                       ),
                     ),
                   ),
               ],
             ),
-          const SizedBox(height: 4),
+          const SizedBox(height: AppSpacing.xs),
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: <Widget>[
@@ -1444,7 +1455,8 @@ class _InsightsPageState extends State<InsightsPage> {
               children: <Widget>[
                 for (int i = 0; i < rules.length && i < 12; i++)
                   Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    padding:
+                        const EdgeInsets.symmetric(vertical: AppSpacing.s6),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
@@ -1470,9 +1482,9 @@ class _InsightsPageState extends State<InsightsPage> {
                                 style: AppText.of(context).mono(size: 12)),
                           ],
                         ),
-                        const SizedBox(height: 5),
+                        const SizedBox(height: AppSpacing.s5),
                         Padding(
-                          padding: const EdgeInsets.only(left: 22),
+                          padding: const EdgeInsets.only(left: AppSpacing.s22),
                           child: ClipRRect(
                             borderRadius: BorderRadius.circular(AppRadius.pill),
                             child: LinearProgressIndicator(

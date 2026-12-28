@@ -60,7 +60,8 @@ class StatusLabel extends StatelessWidget {
         const SizedBox(width: AppSpacing.sm),
         Text(
           label,
-          style: AppText.of(context).bodySmall(textColor ?? context.palette.textPrimary)
+          style: AppText.of(context)
+              .bodySmall(textColor ?? context.palette.textPrimary)
               .copyWith(fontWeight: FontWeight.w600),
         ),
       ],

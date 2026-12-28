@@ -139,8 +139,17 @@ class ImportOutcome {
 // Entry point / format detection
 // ---------------------------------------------------------------------------
 
-/// Parses any supported subscription body, auto-detecting the format.
-ParseResult parseSubscription(String content) {
+/// Parses any supported subscription body.
+///
+/// [format] defaults to [ImportFormatChoice.auto] (sniff the
+/// payload); any other value forces that kernel shape so a
+/// mis-detected subscription can be corrected by hand.
+/// [ImportFormatChoice.custom] requires [customTemplate].
+ParseResult parseSubscription(
+  String content, {
+  ImportFormatChoice format = ImportFormatChoice.auto,
+  CustomImportTemplate? customTemplate,
+}) {
   final text = content.trim();
   if (text.isEmpty) {
     return ParseResult(
@@ -148,6 +157,43 @@ ParseResult parseSubscription(String content) {
       errors: const ['empty subscription content'],
       format: 'unknown',
     );
+  }
+
+  switch (format) {
+    case ImportFormatChoice.clashYaml:
+      return parseClashYaml(text);
+    case ImportFormatChoice.singBoxJson:
+      return parseSingBoxJson(text);
+    case ImportFormatChoice.shareLinks:
+      return parseShareLinks(text);
+    case ImportFormatChoice.base64:
+      final decoded = tryDecodeBase64Text(text);
+      if (decoded == null) {
+        return ParseResult(
+          nodes: const [],
+          errors: const ['内容不是有效的 Base64'],
+          format: 'base64-links',
+        );
+      }
+      final inner = parseSubscription(decoded);
+      return ParseResult(
+        nodes: inner.nodes,
+        errors: inner.errors,
+        format: 'base64-links',
+        routingSummary: inner.routingSummary,
+        routingData: inner.routingData,
+      );
+    case ImportFormatChoice.custom:
+      if (customTemplate == null) {
+        return ParseResult(
+          nodes: const [],
+          errors: const ['未选择自定义模板'],
+          format: 'custom',
+        );
+      }
+      return parseCustomTemplate(text, customTemplate);
+    case ImportFormatChoice.auto:
+      break;
   }
 
   // JSON (sing-box config or a bare outbound list).
@@ -185,6 +231,157 @@ ParseResult parseSubscription(String content) {
     errors: const ['unrecognised subscription format'],
     format: 'unknown',
   );
+}
+
+/// Parses a payload through a user-saved field mapping
+/// ([CustomImportTemplate]): JSON or YAML root, node list at
+/// [CustomImportTemplate.listPath] (or a well-known root key),
+/// each entry mapped field-by-field. Entries missing a usable
+/// server/port are skipped with an error, never guessed.
+ParseResult parseCustomTemplate(
+  String content,
+  CustomImportTemplate template,
+) {
+  Object? root;
+  try {
+    root = jsonDecode(content);
+  } catch (_) {
+    try {
+      root = loadYaml(content);
+    } catch (e) {
+      return ParseResult(
+        nodes: const [],
+        errors: <String>['自定义模板：内容不是 JSON/YAML（$e）'],
+        format: 'custom',
+      );
+    }
+  }
+  root = _deepPlain(root);
+
+  Object? atPath(Object? node, String path) {
+    Object? cur = node;
+    for (final String part in path.split('.')) {
+      final String key = part.trim();
+      if (key.isEmpty) continue;
+      if (cur is Map) {
+        cur = cur[key];
+      } else if (cur is List) {
+        final int? i = int.tryParse(key);
+        cur = (i != null && i >= 0 && i < cur.length) ? cur[i] : null;
+      } else {
+        return null;
+      }
+      if (cur == null) return null;
+    }
+    return cur;
+  }
+
+  Object? listRaw =
+      template.listPath.trim().isEmpty ? null : atPath(root, template.listPath);
+  if (listRaw == null && template.listPath.trim().isEmpty) {
+    if (root is List) {
+      listRaw = root;
+    } else if (root is Map) {
+      for (final String key in const <String>[
+        'proxies',
+        'nodes',
+        'servers',
+        'outbounds',
+        'items',
+        'data',
+      ]) {
+        if (root[key] is List) {
+          listRaw = root[key];
+          break;
+        }
+      }
+    }
+  }
+  if (listRaw is! List) {
+    return ParseResult(
+      nodes: const [],
+      errors: <String>[
+        '自定义模板「${template.name}」：在'
+            '${template.listPath.isEmpty ? '根节点' : '路径 ${template.listPath}'}'
+            '未找到节点列表，请检查列表路径',
+      ],
+      format: 'custom',
+    );
+  }
+
+  final List<ProxyNode> nodes = <ProxyNode>[];
+  final List<String> errors = <String>[];
+  String fieldOf(Map<dynamic, dynamic> entry, String field) {
+    final Object? v = atPath(entry, field);
+    return v == null ? '' : v.toString().trim();
+  }
+
+  for (int i = 0; i < listRaw.length; i++) {
+    final Object? raw = listRaw[i];
+    if (raw is! Map) {
+      errors.add('自定义模板第 ${i + 1} 条不是对象，已跳过');
+      continue;
+    }
+    final String server = fieldOf(raw, template.serverField);
+    final int? port = int.tryParse(fieldOf(raw, template.portField));
+    if (server.isEmpty || port == null || port <= 0 || port > 65535) {
+      errors.add(
+        '自定义模板第 ${i + 1} 条缺少可用服务器/端口'
+        '（${template.serverField}=$server, '
+        '${template.portField}=${fieldOf(raw, template.portField)}），已跳过',
+      );
+      continue;
+    }
+    final String protocolRaw = fieldOf(raw, template.protocolField);
+    final ProxyProtocol protocol = ProxyProtocol.fromWire(
+      protocolRaw.isEmpty ? template.defaultProtocol : protocolRaw,
+    );
+    if (protocol == ProxyProtocol.unknown) {
+      errors.add(
+        '自定义模板第 ${i + 1} 条协议「$protocolRaw」不支持，已跳过',
+      );
+      continue;
+    }
+    String name = fieldOf(raw, template.nameField);
+    if (name.isEmpty) name = '$server:$port';
+    final String uuid = fieldOf(raw, template.uuidField);
+    final String password = fieldOf(raw, template.passwordField);
+    final String method = fieldOf(raw, template.methodField);
+    final String username = fieldOf(raw, template.usernameField);
+    nodes.add(
+      ProxyNode(
+        id: stableNodeId(
+          'custom|${template.id}|$name|${protocol.wireName}|$server|$port',
+        ),
+        name: name,
+        protocol: protocol,
+        server: server,
+        port: port,
+        uuid: uuid.isEmpty ? null : uuid,
+        password: password.isEmpty ? null : password,
+        method: method.isEmpty ? null : method,
+        region: guessRegion(name),
+        options: <String, dynamic>{
+          if (username.isNotEmpty) 'username': username,
+          'customTemplate': template.id,
+        },
+      ),
+    );
+  }
+  return ParseResult(nodes: nodes, errors: errors, format: 'custom');
+}
+
+/// Converts yaml package nodes (YamlMap/YamlList) into plain
+/// Dart maps/lists so path walking works uniformly.
+Object? _deepPlain(Object? value) {
+  if (value is Map) {
+    return <String, dynamic>{
+      for (final MapEntry<dynamic, dynamic> e in value.entries)
+        e.key.toString(): _deepPlain(e.value),
+    };
+  }
+  if (value is List) return value.map(_deepPlain).toList();
+  return value;
 }
 
 // ---------------------------------------------------------------------------
@@ -230,6 +427,10 @@ ProxyNode parseShareLink(String link) {
       return _parseHysteria2(trimmed);
     case 'tuic':
       return _parseTuic(trimmed);
+    case 'anytls':
+      return _parseAnyTls(trimmed);
+    case 'hysteria':
+      return _parseHysteria(trimmed);
     default:
       throw FormatException('unsupported scheme: $scheme', link);
   }
@@ -369,7 +570,8 @@ ProxyNode _parseVlessOrTrojan(String link, ProxyProtocol protocol) {
   final options = <String, dynamic>{};
 
   final security = (q['security'] ?? '').toLowerCase();
-  if (protocol == ProxyProtocol.trojan || security == 'tls' ||
+  if (protocol == ProxyProtocol.trojan ||
+      security == 'tls' ||
       security == 'reality') {
     options['tls'] = true;
   }
@@ -383,8 +585,7 @@ ProxyNode _parseVlessOrTrojan(String link, ProxyProtocol protocol) {
   if (sni != null && sni.isNotEmpty) options['sni'] = sni;
   if ((q['fp'] ?? '').isNotEmpty) options['fingerprint'] = q['fp'];
   if ((q['alpn'] ?? '').isNotEmpty) {
-    options['alpn'] =
-        q['alpn']!.split(',').map((e) => e.trim()).toList();
+    options['alpn'] = q['alpn']!.split(',').map((e) => e.trim()).toList();
   }
   if (_truthy(q['allowInsecure']) || _truthy(q['insecure'])) {
     options['insecure'] = true;
@@ -466,8 +667,7 @@ ProxyNode _parseHysteria2(String link) {
   if (up != null) options['upMbps'] = up;
   if (down != null) options['downMbps'] = down;
   if ((query['alpn'] ?? '').isNotEmpty) {
-    options['alpn'] =
-        query['alpn']!.split(',').map((e) => e.trim()).toList();
+    options['alpn'] = query['alpn']!.split(',').map((e) => e.trim()).toList();
   }
 
   return _node(
@@ -477,6 +677,56 @@ ProxyNode _parseHysteria2(String link) {
     server: server,
     port: port,
     password: password,
+    options: options,
+  );
+}
+
+ProxyNode _parseAnyTls(String link) {
+  // anytls://password@host:port?sni=&insecure=1#name
+  final uri = Uri.tryParse(link);
+  if (uri == null || uri.host.isEmpty) {
+    throw FormatException('invalid anytls link', link);
+  }
+  final q = uri.queryParameters;
+  final options = <String, dynamic>{'tls': true};
+  if ((q['sni'] ?? '').isNotEmpty) options['sni'] = q['sni'];
+  if (_truthy(q['insecure']) || _truthy(q['allowInsecure'])) {
+    options['insecure'] = true;
+  }
+  return _node(
+    link: link,
+    name: _decodeComponent(uri.fragment),
+    protocol: ProxyProtocol.anytls,
+    server: uri.host,
+    port: uri.hasPort ? uri.port : 443,
+    password: _decodeComponent(uri.userInfo),
+    options: options,
+  );
+}
+
+ProxyNode _parseHysteria(String link) {
+  // hysteria://host:port?auth=&peer=&insecure=1&upmbps=&downmbps=&obfs=#name
+  final uri = Uri.tryParse(link);
+  if (uri == null || uri.host.isEmpty) {
+    throw FormatException('invalid hysteria link', link);
+  }
+  final q = uri.queryParameters;
+  final options = <String, dynamic>{'tls': true};
+  final String peer = q['peer'] ?? q['sni'] ?? '';
+  if (peer.isNotEmpty) options['sni'] = peer;
+  if (_truthy(q['insecure'])) options['insecure'] = true;
+  final up = int.tryParse(q['upmbps'] ?? '');
+  final down = int.tryParse(q['downmbps'] ?? '');
+  if (up != null) options['upMbps'] = up;
+  if (down != null) options['downMbps'] = down;
+  if ((q['obfs'] ?? '').isNotEmpty) options['obfsPassword'] = q['obfs'];
+  return _node(
+    link: link,
+    name: _decodeComponent(uri.fragment),
+    protocol: ProxyProtocol.hysteria,
+    server: uri.host,
+    port: uri.hasPort ? uri.port : 443,
+    password: q['auth'] ?? q['auth_str'] ?? '',
     options: options,
   );
 }
@@ -502,8 +752,7 @@ ProxyNode _parseTuic(String link) {
     options['insecure'] = true;
   }
   if ((q['alpn'] ?? '').isNotEmpty) {
-    options['alpn'] =
-        q['alpn']!.split(',').map((e) => e.trim()).toList();
+    options['alpn'] = q['alpn']!.split(',').map((e) => e.trim()).toList();
   }
 
   return _node(
@@ -536,8 +785,7 @@ void _applyTransportOptions(
       break;
     case 'grpc':
       options['transportType'] = 'grpc';
-      options['grpcServiceName'] =
-          serviceName.isNotEmpty ? serviceName : path;
+      options['grpcServiceName'] = serviceName.isNotEmpty ? serviceName : path;
       break;
     case 'http':
     case 'h2':
@@ -674,6 +922,8 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
   if (b('tls') ||
       protocol == ProxyProtocol.trojan ||
       protocol == ProxyProtocol.hysteria2 ||
+      protocol == ProxyProtocol.hysteria ||
+      protocol == ProxyProtocol.anytls ||
       protocol == ProxyProtocol.tuic) {
     options['tls'] = true;
   }
@@ -684,8 +934,7 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
     options['fingerprint'] = s('client-fingerprint');
   }
   if (m['alpn'] is List) {
-    options['alpn'] =
-        (m['alpn'] as List).map((e) => e.toString()).toList();
+    options['alpn'] = (m['alpn'] as List).map((e) => e.toString()).toList();
   }
   if (s('flow').isNotEmpty) options['flow'] = s('flow');
 
@@ -728,21 +977,31 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
   // Protocol extras.
   switch (protocol) {
     case ProxyProtocol.vmess:
-      options['security'] =
-          s('cipher').isEmpty ? 'auto' : s('cipher');
+      options['security'] = s('cipher').isEmpty ? 'auto' : s('cipher');
       options['alterId'] = m['alterId'] is num
           ? (m['alterId'] as num).toInt()
           : int.tryParse(s('alterId')) ?? 0;
       break;
     case ProxyProtocol.shadowsocks:
       if (s('plugin').isNotEmpty) {
-        options['plugin'] = s('plugin');
         final pluginOpts = m['plugin-opts'];
-        if (pluginOpts is Map) {
-          options['pluginOpts'] = _plainMap(pluginOpts)
-              .entries
-              .map((e) => '${e.key}=${e.value}')
-              .join(';');
+        final Map<String, dynamic> opts =
+            pluginOpts is Map ? _plainMap(pluginOpts) : <String, dynamic>{};
+        if (s('plugin') == 'shadow-tls') {
+          // ShadowTLS is a detour layer under the ss outbound in
+          // sing-box, not an ss plugin: keep structured options
+          // for the compiler instead of plugin/plugin_opts.
+          options['shadowTlsHost'] = (opts['host'] ?? '').toString();
+          options['shadowTlsPassword'] =
+              (opts['password'] ?? '').toString();
+          options['shadowTlsVersion'] =
+              int.tryParse((opts['version'] ?? '3').toString()) ?? 3;
+        } else {
+          options['plugin'] = s('plugin');
+          if (opts.isNotEmpty) {
+            options['pluginOpts'] =
+                opts.entries.map((e) => '${e.key}=${e.value}').join(';');
+          }
         }
       }
       break;
@@ -752,8 +1011,7 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
         options['obfsPassword'] = s('obfs-password');
       }
       final up = int.tryParse(s('up').replaceAll(RegExp(r'[^0-9]'), ''));
-      final down =
-          int.tryParse(s('down').replaceAll(RegExp(r'[^0-9]'), ''));
+      final down = int.tryParse(s('down').replaceAll(RegExp(r'[^0-9]'), ''));
       if (up != null) options['upMbps'] = up;
       if (down != null) options['downMbps'] = down;
       if (s('ports').isNotEmpty) {
@@ -763,11 +1021,20 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
             .toList();
       }
       break;
+    case ProxyProtocol.hysteria:
+      final upH = int.tryParse(s('up').replaceAll(RegExp(r'[^0-9]'), ''));
+      final downH =
+          int.tryParse(s('down').replaceAll(RegExp(r'[^0-9]'), ''));
+      if (upH != null) options['upMbps'] = upH;
+      if (downH != null) options['downMbps'] = downH;
+      if (s('obfs').isNotEmpty) options['obfsPassword'] = s('obfs');
+      break;
+    case ProxyProtocol.anytls:
+      break; // password + tls handled generically
     case ProxyProtocol.tuic:
-      options['congestionControl'] =
-          s('congestion-controller').isEmpty
-              ? 'bbr'
-              : s('congestion-controller');
+      options['congestionControl'] = s('congestion-controller').isEmpty
+          ? 'bbr'
+          : s('congestion-controller');
       options['udpRelayMode'] =
           s('udp-relay-mode').isEmpty ? 'native' : s('udp-relay-mode');
       break;
@@ -890,9 +1157,8 @@ ParseResult parseSingBoxJson(String content) {
             (g) => ProxyGroupSummary(
               name: (g['tag'] ?? '').toString(),
               type: (g['type'] ?? '').toString(),
-              memberCount: g['outbounds'] is List
-                  ? (g['outbounds'] as List).length
-                  : 0,
+              memberCount:
+                  g['outbounds'] is List ? (g['outbounds'] as List).length : 0,
             ),
           )
           .toList(),
@@ -932,21 +1198,17 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
     }
     if (t['insecure'] == true) options['insecure'] = true;
     if (t['alpn'] is List) {
-      options['alpn'] =
-          (t['alpn'] as List).map((e) => e.toString()).toList();
+      options['alpn'] = (t['alpn'] as List).map((e) => e.toString()).toList();
     }
     final utls = t['utls'];
-    if (utls is Map &&
-        (utls['fingerprint'] ?? '').toString().isNotEmpty) {
+    if (utls is Map && (utls['fingerprint'] ?? '').toString().isNotEmpty) {
       options['fingerprint'] = utls['fingerprint'].toString();
     }
     final reality = t['reality'];
-    if (reality is Map &&
-        (reality['public_key'] ?? '').toString().isNotEmpty) {
+    if (reality is Map && (reality['public_key'] ?? '').toString().isNotEmpty) {
       options['tls'] = true;
       options['realityPublicKey'] = reality['public_key'].toString();
-      options['realityShortId'] =
-          (reality['short_id'] ?? '').toString();
+      options['realityShortId'] = (reality['short_id'] ?? '').toString();
     }
   }
 
@@ -964,8 +1226,7 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
         break;
       case 'grpc':
         options['transportType'] = 'grpc';
-        options['grpcServiceName'] =
-            (t['service_name'] ?? '').toString();
+        options['grpcServiceName'] = (t['service_name'] ?? '').toString();
         break;
       case 'http':
         options['transportType'] = 'http';
@@ -992,11 +1253,9 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
 
   switch (protocol) {
     case ProxyProtocol.vmess:
-      options['security'] =
-          s('security').isEmpty ? 'auto' : s('security');
-      options['alterId'] = m['alter_id'] is num
-          ? (m['alter_id'] as num).toInt()
-          : 0;
+      options['security'] = s('security').isEmpty ? 'auto' : s('security');
+      options['alterId'] =
+          m['alter_id'] is num ? (m['alter_id'] as num).toInt() : 0;
       break;
     case ProxyProtocol.vless:
       if (s('flow').isNotEmpty) options['flow'] = s('flow');
@@ -1023,10 +1282,20 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
         options['obfsPassword'] = (obfs['password'] ?? '').toString();
       }
       if (m['server_ports'] is List) {
-        options['serverPorts'] = (m['server_ports'] as List)
-            .map((e) => e.toString())
-            .toList();
+        options['serverPorts'] =
+            (m['server_ports'] as List).map((e) => e.toString()).toList();
       }
+      break;
+    case ProxyProtocol.hysteria:
+      if (m['up_mbps'] is num) {
+        options['upMbps'] = (m['up_mbps'] as num).toInt();
+      }
+      if (m['down_mbps'] is num) {
+        options['downMbps'] = (m['down_mbps'] as num).toInt();
+      }
+      if (s('obfs').isNotEmpty) options['obfsPassword'] = s('obfs');
+      break;
+    case ProxyProtocol.anytls:
       break;
     case ProxyProtocol.tuic:
       options['congestionControl'] =
@@ -1043,8 +1312,7 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
       // Endpoint form uses `address`; legacy outbound `local_address`.
       final local = m['local_address'] ?? m['address'];
       if (local is List) {
-        options['localAddress'] =
-            local.map((e) => e.toString()).toList();
+        options['localAddress'] = local.map((e) => e.toString()).toList();
       }
       if (m['reserved'] is List) {
         options['reserved'] = (m['reserved'] as List)
@@ -1083,7 +1351,9 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
     protocol: protocol,
     server: server,
     port: port,
-    password: s('password').isEmpty ? null : s('password'),
+    password: s('password').isNotEmpty
+        ? s('password')
+        : (s('auth_str').isEmpty ? null : s('auth_str')),
     uuid: s('uuid').isEmpty ? null : s('uuid'),
     method: s('method').isEmpty ? null : s('method'),
     options: options,
@@ -1210,9 +1480,21 @@ String? guessRegion(String name) {
     'SG': ['🇸🇬', '新加坡', '狮城', 'singapore', ' sg'],
     'KR': ['🇰🇷', '韩国', '韓國', '首尔', '首爾', 'korea', 'seoul', ' kr'],
     'US': [
-      '🇺🇸', '美国', '美國', '洛杉矶', '硅谷', '西雅图', '纽约',
-      'united states', 'america', 'los angeles', 'san jose', 'seattle',
-      'new york', ' us', 'usa',
+      '🇺🇸',
+      '美国',
+      '美國',
+      '洛杉矶',
+      '硅谷',
+      '西雅图',
+      '纽约',
+      'united states',
+      'america',
+      'los angeles',
+      'san jose',
+      'seattle',
+      'new york',
+      ' us',
+      'usa',
     ],
     'GB': ['🇬🇧', '英国', '英國', '伦敦', '倫敦', 'london', ' uk', ' gb'],
     'DE': ['🇩🇪', '德国', '德國', '法兰克福', 'germany', 'frankfurt', ' de'],
@@ -1257,6 +1539,9 @@ ImportOutcome applyImportMode(
     );
   }
   final mapper = _PolicyMapper(result, profileName);
+  if (mode == ImportMode.nodesAndPools) {
+    return mapper.mapPoolsOnly(presetProfile ?? defaultProfile());
+  }
   return mapper.map();
 }
 
@@ -1268,12 +1553,67 @@ class _PolicyMapper {
   final List<String> warnings = <String>[];
   final List<ExitPool> pools = <ExitPool>[];
   final Map<String, String> _poolIdByName = <String, String>{};
-  final Map<String, SelectorType> _selectorByPoolId =
-      <String, SelectorType>{};
+  final Map<String, SelectorType> _selectorByPoolId = <String, SelectorType>{};
   final Map<String, RuleSetRef> _ruleSets = <String, RuleSetRef>{};
 
   Map<String, ProxyNode> get _nodesByName =>
       <String, ProxyNode>{for (final n in result.nodes) n.name: n};
+
+  /// 节点+出口池： subscription groups become exit pools appended
+  /// to the local profile; local policies / rules / final stay
+  /// exactly as they were. Same-name pools get a suffix instead of
+  /// overwriting a local pool a policy may bind.
+  ImportOutcome mapPoolsOnly(RoutingProfile base) {
+    final data = result.routingData;
+    if (data.clashGroups.isNotEmpty) {
+      _buildClashPools(data.clashGroups);
+    } else {
+      _buildSingBoxPools(data.singBoxGroups);
+    }
+    final RoutingProfile profile = base.clone();
+    final Set<String> usedIds = <String>{
+      for (final ExitPool p in profile.pools) p.id,
+    };
+    final Set<String> usedNames = <String>{
+      for (final ExitPool p in profile.pools) p.name,
+    };
+    for (final ExitPool pool in pools) {
+      String id = pool.id;
+      if (!usedIds.add(id)) {
+        int suffix = 2;
+        while (!usedIds.add('$id-$suffix')) {
+          suffix++;
+        }
+        id = '$id-$suffix';
+      }
+      String name = pool.name;
+      if (!usedNames.add(name)) {
+        int suffix = 2;
+        while (!usedNames.add('$name $suffix')) {
+          suffix++;
+        }
+        name = '$name $suffix';
+      }
+      profile.pools.add(
+        ExitPool(
+          id: id,
+          name: name,
+          nodeIds: List<String>.of(pool.nodeIds),
+          includeAll: pool.includeAll,
+          selectorType: _selectorByPoolId[pool.id] ?? SelectorType.auto,
+        ),
+      );
+    }
+    if (pools.isEmpty) {
+      warnings.add('该订阅未检测到策略组，已按仅节点导入');
+    }
+    return ImportOutcome(
+      mode: ImportMode.nodesAndPools,
+      nodes: result.nodes,
+      profile: profile,
+      warnings: warnings,
+    );
+  }
 
   ImportOutcome map() {
     final data = result.routingData;
@@ -1429,10 +1769,9 @@ class _PolicyMapper {
         ),
       );
       _poolIdByName[name] = poolId;
-      _selectorByPoolId[poolId] =
-          (group['type'] ?? '').toString() == 'selector'
-              ? SelectorType.manual
-              : SelectorType.auto;
+      _selectorByPoolId[poolId] = (group['type'] ?? '').toString() == 'selector'
+          ? SelectorType.manual
+          : SelectorType.auto;
     }
   }
 
@@ -1531,25 +1870,23 @@ class _PolicyMapper {
       FlowClass? flowClass;
       switch (type) {
         case 'DOMAIN':
-          flowClass = FlowClass(
-              id: classId, name: rawRule, domains: [value]);
+          flowClass = FlowClass(id: classId, name: rawRule, domains: [value]);
           break;
         case 'DOMAIN-SUFFIX':
-          flowClass = FlowClass(
-              id: classId, name: rawRule, domainSuffixes: [value]);
+          flowClass =
+              FlowClass(id: classId, name: rawRule, domainSuffixes: [value]);
           break;
         case 'DOMAIN-KEYWORD':
-          flowClass = FlowClass(
-              id: classId, name: rawRule, domainKeywords: [value]);
+          flowClass =
+              FlowClass(id: classId, name: rawRule, domainKeywords: [value]);
           break;
         case 'DOMAIN-REGEX':
-          flowClass = FlowClass(
-              id: classId, name: rawRule, domainRegexes: [value]);
+          flowClass =
+              FlowClass(id: classId, name: rawRule, domainRegexes: [value]);
           break;
         case 'IP-CIDR':
         case 'IP-CIDR6':
-          flowClass =
-              FlowClass(id: classId, name: rawRule, ipCidrs: [value]);
+          flowClass = FlowClass(id: classId, name: rawRule, ipCidrs: [value]);
           break;
         case 'GEOIP':
           final code = value.toLowerCase();
@@ -1575,18 +1912,17 @@ class _PolicyMapper {
           );
           break;
         case 'PROCESS-NAME':
-          flowClass = FlowClass(
-              id: classId, name: rawRule, processNames: [value]);
+          flowClass =
+              FlowClass(id: classId, name: rawRule, processNames: [value]);
           break;
         case 'PROCESS-PATH':
-          flowClass = FlowClass(
-              id: classId, name: rawRule, processPaths: [value]);
+          flowClass =
+              FlowClass(id: classId, name: rawRule, processPaths: [value]);
           break;
         case 'DST-PORT':
           final port = int.tryParse(value);
           if (port != null) {
-            flowClass =
-                FlowClass(id: classId, name: rawRule, ports: [port]);
+            flowClass = FlowClass(id: classId, name: rawRule, ports: [port]);
           }
           break;
         case 'NETWORK':
@@ -1605,8 +1941,8 @@ class _PolicyMapper {
               tag,
               () => RuleSetRef(tag: tag, url: url),
             );
-            flowClass = FlowClass(
-                id: classId, name: rawRule, ruleSetTags: [tag]);
+            flowClass =
+                FlowClass(id: classId, name: rawRule, ruleSetTags: [tag]);
           } else {
             warnings.add(
               'RULE-SET「$value」不是 sing-box .srs 规则集'

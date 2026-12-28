@@ -23,24 +23,27 @@ class TrafficChart extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final TrafficSample last =
-        samples.isEmpty ? const TrafficSample(
+    final TrafficSample last = samples.isEmpty
+        ? const TrafficSample(
             label: '-',
             downloadMbps: 0,
             uploadMbps: 0,
-          ) : samples.last;
+          )
+        : samples.last;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Row(
           children: <Widget>[
-            _legendItem(context,
+            _legendItem(
+              context,
               AppColors.accent,
               '下载',
               dimmed ? '0.0' : last.downloadMbps.toStringAsFixed(1),
             ),
             const SizedBox(width: AppSpacing.lg),
-            _legendItem(context,
+            _legendItem(
+              context,
               AppColors.accentMint,
               '上传',
               dimmed ? '0.0' : last.uploadMbps.toStringAsFixed(1),
@@ -54,7 +57,8 @@ class TrafficChart extends StatelessWidget {
           height: height,
           width: double.infinity,
           child: CustomPaint(
-            painter: _TrafficPainter(samples: samples, dimmed: dimmed, palette: context.palette),
+            painter: _TrafficPainter(
+                samples: samples, dimmed: dimmed, palette: context.palette),
           ),
         ),
         const SizedBox(height: AppSpacing.sm),
@@ -63,11 +67,13 @@ class TrafficChart extends StatelessWidget {
           children: <Widget>[
             Text(
               samples.isEmpty ? '' : samples.first.label,
-              style: AppText.of(context).mono(size: 10.5, color: context.palette.textMuted),
+              style: AppText.of(context)
+                  .mono(size: 10.5, color: context.palette.textMuted),
             ),
             Text(
               'now',
-              style: AppText.of(context).mono(size: 10.5, color: context.palette.textMuted),
+              style: AppText.of(context)
+                  .mono(size: 10.5, color: context.palette.textMuted),
             ),
           ],
         ),
@@ -75,7 +81,8 @@ class TrafficChart extends StatelessWidget {
     );
   }
 
-  Widget _legendItem(BuildContext context, Color color, String label, String value) {
+  Widget _legendItem(
+      BuildContext context, Color color, String label, String value) {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
@@ -92,7 +99,8 @@ class TrafficChart extends StatelessWidget {
         const SizedBox(width: AppSpacing.sm),
         Text(
           value,
-          style: AppText.of(context).mono(size: 14, color: color, weight: FontWeight.w700),
+          style: AppText.of(context)
+              .mono(size: 14, color: color, weight: FontWeight.w700),
         ),
       ],
     );
@@ -100,7 +108,8 @@ class TrafficChart extends StatelessWidget {
 }
 
 class _TrafficPainter extends CustomPainter {
-  const _TrafficPainter({required this.samples, required this.dimmed, required this.palette});
+  const _TrafficPainter(
+      {required this.samples, required this.dimmed, required this.palette});
 
   final List<TrafficSample> samples;
   final bool dimmed;
@@ -158,8 +167,7 @@ class _TrafficPainter extends CustomPainter {
     final double alphaScale = dimmed ? 0.35 : 1.0;
 
     // Download area fill.
-    final Path downloadLine =
-        linePath((TrafficSample s) => s.downloadMbps);
+    final Path downloadLine = linePath((TrafficSample s) => s.downloadMbps);
     final Path downloadArea = Path.from(downloadLine)
       ..lineTo(size.width, size.height)
       ..lineTo(0, size.height)
@@ -185,8 +193,7 @@ class _TrafficPainter extends CustomPainter {
           ..strokeCap = StrokeCap.round
           ..strokeJoin = StrokeJoin.round,
       );
-      final Offset lastPoint =
-          pointFor(samples.length - 1, pick(samples.last));
+      final Offset lastPoint = pointFor(samples.length - 1, pick(samples.last));
       canvas.drawCircle(
         lastPoint,
         3.5,

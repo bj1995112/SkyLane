@@ -41,6 +41,33 @@ class CompileOptions {
     this.perAppMode = 'off',
     this.perAppPackages = const <String>[],
     this.verboseCoreLogs = false,
+    this.urltestIntervalMinutes = 15,
+    this.urltestToleranceMs = 50,
+    this.failoverCheckIntervalSeconds = 120,
+    this.dnsEcsSubnet = '',
+    this.dnsCacheCapacity = 0,
+    this.dnsDisableCache = false,
+    this.dnsDisableExpire = false,
+    this.dnsReverseMapping = false,
+    this.dnsOptimisticCache = false,
+    this.dnsQueryTimeoutSeconds = 0,
+    this.cacheFileEnabled = true,
+    this.cacheStoreDns = false,
+    this.clashApiEnabled = false,
+    this.clashApiPort = 9090,
+    this.clashApiSecret = '',
+    this.multiplexEnabled = false,
+    this.multiplexProtocol = 'h2mux',
+    this.brutalUpMbps = 0,
+    this.brutalDownMbps = 0,
+    this.tcpFastOpen = false,
+    this.udpFragment = false,
+    this.connectTimeoutSeconds = 0,
+    this.networkStrategy = '',
+    this.sniffTimeoutMs = 0,
+    this.tlsFragment = '',
+    this.socksInboundPort = 0,
+    this.httpInboundPort = 0,
   });
 
   /// TUN stack preference (`gvisor` / `system` / `mixed`).
@@ -108,6 +135,68 @@ class CompileOptions {
   /// the UI log / notifications forever. The settings switch
   /// re-enables verbose levels explicitly.
   final bool verboseCoreLogs;
+
+  /// Auto/smart urltest interval (minutes, clamped 1..60) and
+  /// switch tolerance (ms). Failover/load-balance groups use
+  /// [failoverCheckIntervalSeconds] instead (frequent checks keep
+  /// traffic off a dead node); failover tolerance stays 0.
+  final int urltestIntervalMinutes;
+  final int urltestToleranceMs;
+  final int failoverCheckIntervalSeconds;
+
+  /// EDNS Client Subnet (dns.client_subnet, since 1.9); empty off.
+  final String dnsEcsSubnet;
+  /// dns.cache_capacity LRU size; <1024 ignored upstream, 0 = default.
+  final int dnsCacheCapacity;
+  /// dns.disable_cache.
+  final bool dnsDisableCache;
+  /// dns.disable_expire.
+  final bool dnsDisableExpire;
+  /// dns.reverse_mapping: IP->domain for routing.
+  final bool dnsReverseMapping;
+  /// dns.optimistic (1.14+); conflicts disable_cache/expire.
+  final bool dnsOptimisticCache;
+  /// dns.timeout seconds; 0 = upstream 10s.
+  final int dnsQueryTimeoutSeconds;
+  /// experimental.cache_file.enabled.
+  final bool cacheFileEnabled;
+  /// cache_file.store_dns (1.14+, replaces store_rdrc).
+  final bool cacheStoreDns;
+  /// experimental.clash_api; needs with_clash_api build tag.
+  final bool clashApiEnabled;
+  /// Clash API loopback port.
+  final int clashApiPort;
+  /// Clash API bearer secret.
+  final String clashApiSecret;
+  /// Multiplex on ss/vmess/vless/trojan outbounds.
+  final bool multiplexEnabled;
+  /// smux/yamux/h2mux (h2mux upstream default).
+  final String multiplexProtocol;
+  /// TCP Brutal declared up bandwidth; 0 off. Not a hard limit.
+  final int brutalUpMbps;
+  /// TCP Brutal declared down bandwidth; 0 off.
+  final int brutalDownMbps;
+  /// Dial tcp_fast_open (not AnyTLS: incompatible upstream).
+  final bool tcpFastOpen;
+  /// Dial udp_fragment.
+  final bool udpFragment;
+  /// Dial connect_timeout; 0 = upstream default.
+  final int connectTimeoutSeconds;
+  /// route.default_network_strategy: default/hybrid/fallback.
+  final String networkStrategy;
+  /// sniff action timeout; 0 = upstream 300ms.
+  final int sniffTimeoutMs;
+  /// tls.fragment method (1.15): segment/disorder/record.
+  final String tlsFragment;
+  /// Extra loopback SOCKS inbound; 0 off.
+  final int socksInboundPort;
+  /// Extra loopback HTTP inbound; 0 off.
+  final int httpInboundPort;
+
+  String get _urltestInterval => '${urltestIntervalMinutes.clamp(1, 60)}m';
+  int get _urltestTolerance => urltestToleranceMs.clamp(0, 1000).toInt();
+  String get _failoverInterval =>
+      '${failoverCheckIntervalSeconds.clamp(10, 3600)}s';
 
   /// Effective sing-box log level for [profileLevel].
   String effectiveLogLevel(String profileLevel) {
@@ -289,6 +378,7 @@ class _Compiler {
       ...nodes
           .where((n) => n.protocol != ProxyProtocol.wireguard)
           .map(_nodeOutbound),
+      ..._shadowTlsOutbounds(),
       <String, dynamic>{
         'type': 'direct',
         'tag': kDirectTag,
@@ -424,19 +514,26 @@ class _Compiler {
             'interrupt_exist_connections': false,
           };
         case SelectorType.auto:
-          return _urltest(tag, memberTags, interval: '3m', tolerance: 50);
+          return _urltest(tag, memberTags,
+              interval: options._urltestInterval,
+              tolerance: options._urltestTolerance);
         case SelectorType.smart:
-          return _urltest(tag, memberTags, interval: '1m', tolerance: 100);
+          return _urltest(tag, memberTags,
+              interval: options._urltestInterval,
+              tolerance: options._urltestTolerance);
         case SelectorType.failover:
           // Approximation: sing-box has no ordered-failover outbound.
           // Frequent probing + zero tolerance keeps traffic on the best
           // node and moves it quickly when that node dies.
-          return _urltest(tag, memberTags, interval: '1m', tolerance: 0);
+          return _urltest(tag, memberTags,
+              interval: options._failoverInterval, tolerance: 0);
         case SelectorType.loadBalance:
           // Approximation: sing-box has no load-balancing outbound;
           // urltest is the closest native behaviour. Revisit if the
           // bundled core gains a balancer.
-          return _urltest(tag, memberTags, interval: '3m', tolerance: 50);
+          return _urltest(tag, memberTags,
+              interval: options._failoverInterval,
+              tolerance: options._urltestTolerance);
       }
     }).toList();
   }
@@ -588,17 +685,20 @@ class _Compiler {
             'interrupt_exist_connections': false,
           });
         case SelectorType.auto:
-          outbounds
-              .add(_urltest(tag, memberTags, interval: '3m', tolerance: 50));
+          outbounds.add(_urltest(tag, memberTags,
+              interval: options._urltestInterval,
+              tolerance: options._urltestTolerance));
         case SelectorType.smart:
-          outbounds
-              .add(_urltest(tag, memberTags, interval: '1m', tolerance: 100));
+          outbounds.add(_urltest(tag, memberTags,
+              interval: options._urltestInterval,
+              tolerance: options._urltestTolerance));
         case SelectorType.failover:
-          outbounds
-              .add(_urltest(tag, memberTags, interval: '1m', tolerance: 0));
+          outbounds.add(_urltest(tag, memberTags,
+              interval: options._failoverInterval, tolerance: 0));
         case SelectorType.loadBalance:
-          outbounds
-              .add(_urltest(tag, memberTags, interval: '3m', tolerance: 50));
+          outbounds.add(_urltest(tag, memberTags,
+              interval: options._failoverInterval,
+              tolerance: options._urltestTolerance));
       }
     }
     return outbounds;
@@ -738,10 +838,114 @@ class _Compiler {
         if (node.password != null) base['password'] = node.password;
         if (node.optionBool('tls')) base['tls'] = _tls(node, force: true);
         break;
+      case ProxyProtocol.hysteria:
+        // Hysteria v1: up/down bandwidth are Required upstream;
+        // default 100 Mbps when the subscription omits them.
+        base['up_mbps'] = node.optionInt('upMbps') ?? 100;
+        base['down_mbps'] = node.optionInt('downMbps') ?? 100;
+        if (node.password != null && node.password!.isNotEmpty) {
+          base['auth_str'] = node.password;
+        }
+        final obfs = node.optionString('obfsPassword');
+        if (obfs != null) base['obfs'] = obfs;
+        base['tls'] = _tls(node, force: true);
+        break;
+      case ProxyProtocol.anytls:
+        base['password'] = node.password ?? '';
+        // TLS is required upstream (ErrTLSRequired otherwise).
+        base['tls'] = _tls(node, force: true);
+        break;
       case ProxyProtocol.unknown:
         break; // filtered out in _usableNodes
     }
+    _applyDialFields(base, node);
     return base;
+  }
+
+  /// Shared dial fields + multiplex, per official Dial Fields /
+  /// Multiplex docs. AnyTLS is explicitly incompatible with TCP
+  /// Fast Open upstream, so it never gets tcp_fast_open.
+  void _applyDialFields(Map<String, dynamic> base, ProxyNode node) {
+    if (options.tcpFastOpen && node.protocol != ProxyProtocol.anytls) {
+      base['tcp_fast_open'] = true;
+    }
+    if (options.udpFragment) base['udp_fragment'] = true;
+    if (options.connectTimeoutSeconds > 0) {
+      base['connect_timeout'] =
+          '${options.connectTimeoutSeconds.clamp(1, 120)}s';
+    }
+    const muxProtocols = <ProxyProtocol>{
+      ProxyProtocol.shadowsocks,
+      ProxyProtocol.vmess,
+      ProxyProtocol.vless,
+      ProxyProtocol.trojan,
+    };
+    if (options.multiplexEnabled && muxProtocols.contains(node.protocol)) {
+      final String proto =
+          const <String>{'smux', 'yamux', 'h2mux'}
+                  .contains(options.multiplexProtocol)
+              ? options.multiplexProtocol
+              : 'h2mux';
+      base['multiplex'] = <String, dynamic>{
+        'enabled': true,
+        'protocol': proto,
+        if (options.brutalUpMbps > 0 || options.brutalDownMbps > 0)
+          'brutal': <String, dynamic>{
+            'enabled': true,
+            'up_mbps': options.brutalUpMbps > 0
+                ? options.brutalUpMbps
+                : options.brutalDownMbps,
+            'down_mbps': options.brutalDownMbps > 0
+                ? options.brutalDownMbps
+                : options.brutalUpMbps,
+          },
+      };
+    }
+    // ShadowTLS is a detour layer under an inner outbound (Clash
+    // ss plugin shadow-tls), never a standalone exit: route this
+    // outbound through its shadowtls companion (see
+    // _shadowTlsOutbounds). An explicit chain detour set by the
+    // caller afterwards wins.
+    final String? stTag = _shadowTlsTag(node);
+    if (stTag != null) base['detour'] = stTag;
+  }
+
+  String? _shadowTlsTag(ProxyNode node) {
+    final String? host = node.optionString('shadowTlsHost');
+    if (host == null || host.isEmpty) return null;
+    return 'shadowtls-${node.id}';
+  }
+
+  /// One shadowtls outbound per node carrying shadow-tls plugin
+  /// options. Outbound form per official docs: server/port of the
+  /// ShadowTLS server, version, password, tls.server_name = the
+  /// handshake (masquerade) host.
+  List<Map<String, dynamic>> _shadowTlsOutbounds() {
+    final seen = <String>{};
+    final out = <Map<String, dynamic>>[];
+    for (final node in nodes) {
+      final String? tag = _shadowTlsTag(node);
+      if (tag == null || !seen.add(tag)) continue;
+      out.add(<String, dynamic>{
+        'type': 'shadowtls',
+        'tag': tag,
+        'server': node.server,
+        'server_port': node.port,
+        'version': node.optionInt('shadowTlsVersion') ?? 3,
+        if ((node.optionString('shadowTlsPassword') ?? '').isNotEmpty)
+          'password': node.optionString('shadowTlsPassword'),
+        'tls': <String, dynamic>{
+          'enabled': true,
+          'server_name': node.optionString('shadowTlsHost'),
+          'utls': <String, dynamic>{
+            'enabled': true,
+            'fingerprint':
+                node.optionString('fingerprint') ?? 'chrome',
+          },
+        },
+      });
+    }
+    return out;
   }
 
   /// Front-node tag for a chained node, or null when unset, the
@@ -847,6 +1051,14 @@ class _Compiler {
       };
     }
 
+    // 1.15 form: fragment is a method string
+    // (segment/disorder/record); boolean + record_fragment are
+    // deprecated. REALITY handshakes are not fragmented.
+    if (realityKey == null &&
+        const <String>{'segment', 'disorder', 'record'}
+            .contains(options.tlsFragment)) {
+      tls['fragment'] = options.tlsFragment;
+    }
     if (realityKey != null) {
       tls['reality'] = <String, dynamic>{
         'enabled': true,
@@ -1050,6 +1262,21 @@ class _Compiler {
       'rules': rules,
       'final': 'dns-remote',
       'strategy': dns.strategy,
+      if (options.dnsDisableCache) 'disable_cache': true,
+      if (options.dnsDisableExpire) 'disable_expire': true,
+      if (options.dnsCacheCapacity >= 1024)
+        'cache_capacity': options.dnsCacheCapacity,
+      // optimistic conflicts with disable_cache/disable_expire
+      // upstream; the disable switches win.
+      if (options.dnsOptimisticCache &&
+          !options.dnsDisableCache &&
+          !options.dnsDisableExpire)
+        'optimistic': true,
+      if (options.dnsQueryTimeoutSeconds > 0)
+        'timeout': '${options.dnsQueryTimeoutSeconds.clamp(1, 60)}s',
+      if (options.dnsReverseMapping) 'reverse_mapping': true,
+      if (_validEcs(options.dnsEcsSubnet))
+        'client_subnet': options.dnsEcsSubnet.trim(),
       // independent_cache was removed in sing-box 1.14 (always on);
       // do not emit it.
     };
@@ -1115,6 +1342,25 @@ class _Compiler {
           'listen_port': profile.mixedPort,
           if (lanSharesMixed && lanUsers.isNotEmpty) 'users': lanUsers,
         },
+      if (options.socksInboundPort > 0 &&
+          options.socksInboundPort <= 65535 &&
+          options.socksInboundPort != profile.mixedPort)
+        <String, dynamic>{
+          'type': 'socks',
+          'tag': 'socks-in',
+          'listen': '127.0.0.1',
+          'listen_port': options.socksInboundPort,
+        },
+      if (options.httpInboundPort > 0 &&
+          options.httpInboundPort <= 65535 &&
+          options.httpInboundPort != profile.mixedPort &&
+          options.httpInboundPort != options.socksInboundPort)
+        <String, dynamic>{
+          'type': 'http',
+          'tag': 'http-in',
+          'listen': '127.0.0.1',
+          'listen_port': options.httpInboundPort,
+        },
       if (lan && !lanSharesMixed)
         <String, dynamic>{
           'type': 'mixed',
@@ -1134,7 +1380,11 @@ class _Compiler {
       // traffic. WebRTC guard needs STUN detection, so it forces
       // sniffing on even when the sniff switch is off.
       if (options.sniffEnabled || options.webrtcLeakProtection)
-        <String, dynamic>{'action': 'sniff'},
+        <String, dynamic>{
+          'action': 'sniff',
+          if (options.sniffTimeoutMs > 0)
+            'timeout': '${options.sniffTimeoutMs.clamp(50, 5000)}ms',
+        },
       if (options.webrtcLeakProtection)
         <String, dynamic>{
           'protocol': <String>['stun'],
@@ -1227,6 +1477,9 @@ class _Compiler {
           profile.ruleSets.where((r) => r.enabled).map(_ruleSet).toList(),
       'final': _finalTag,
       'auto_detect_interface': true,
+      if (const <String>{'default', 'hybrid', 'fallback'}
+          .contains(options.networkStrategy))
+        'default_network_strategy': options.networkStrategy,
       // Resolve outbound server domains via platform local DNS:
       // direct DoH needs a working default interface first, which
       // is exactly what startup is still establishing.
@@ -1435,15 +1688,45 @@ class _Compiler {
   Map<String, dynamic> _experimental() {
     return <String, dynamic>{
       'cache_file': <String, dynamic>{
-        'enabled': true,
-        // Persist fake-IP mappings and downloaded rule-sets across runs.
+        'enabled': options.cacheFileEnabled,
+        // Persist fake-IP mappings across runs.
         'store_fakeip': profile.dns.fakeIpEnabled,
+        // 1.14+: store_dns replaces deprecated store_rdrc.
+        if (options.cacheStoreDns) 'store_dns': true,
       },
-      // No clash_api: nothing in the app talks to it (control plane
-      // is the libbox CommandClient, like the official client), and
-      // its fixed listen port is one more startup variable / port
-      // conflict surface while kernel startup is being debugged.
-      // profile.clashApiEnabled/Port stay on the model for later.
+      // Clash API is opt-in (default off): control plane stays the
+      // libbox CommandClient; enabling exposes a loopback REST API
+      // for external dashboards. Requires the core built with
+      // with_clash_api (official docs: not included by default);
+      // if the build lacks it the kernel refuses to start, which
+      // the crash-recovery rollback surfaces instead of hiding.
+      if (options.clashApiEnabled)
+        'clash_api': <String, dynamic>{
+          'external_controller':
+              '127.0.0.1:${options.clashApiPort.clamp(1, 65535)}',
+          if (options.clashApiSecret.isNotEmpty)
+            'secret': options.clashApiSecret,
+          'default_mode': 'rule',
+        },
     };
+  }
+
+  /// ECS value must be an IP or prefix; anything else is dropped
+  /// rather than emitted (upstream would reject the config).
+  bool _validEcs(String raw) {
+    final String v = raw.trim();
+    if (v.isEmpty) return false;
+    final String addr = v.split('/').first;
+    final bool v4 = RegExp(r'^(\d{1,3}\.){3}\d{1,3}$').hasMatch(addr);
+    final bool v6 = addr.contains(':') &&
+        RegExp(r'^[0-9a-fA-F:]+$').hasMatch(addr);
+    if (!v4 && !v6) return false;
+    if (v.contains('/')) {
+      final int? bits = int.tryParse(v.split('/').last);
+      if (bits == null || bits < 0 || bits > (v4 ? 32 : 128)) {
+        return false;
+      }
+    }
+    return true;
   }
 }

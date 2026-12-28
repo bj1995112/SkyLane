@@ -74,16 +74,23 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
 
   // -- leak state ------------------------------------------------------------
   bool _leakRunning = false;
+  int _leakDone = 0;
   List<LeakItem>? _leakItems;
   String? _leakNote;
 
   // -- unlock state ----------------------------------------------------------
   bool _unlockRunning = false;
-  List<(UnlockTarget, FetchResult)>? _unlockResults;
+  final Map<String, FetchResult> _unlockResultByName = <String, FetchResult>{};
+  final Set<String> _unlockRunningNames = <String>{};
+  final TextEditingController _customNameController = TextEditingController();
+  final TextEditingController _customUrlController = TextEditingController();
+  String? _customError;
 
   @override
   void dispose() {
     _traceController.dispose();
+    _customNameController.dispose();
+    _customUrlController.dispose();
     super.dispose();
   }
 
@@ -105,19 +112,46 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           ],
         ),
         const SizedBox(height: AppSpacing.md),
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.cardPadding),
-          decoration: BoxDecoration(
-            color: context.palette.surface,
-            borderRadius: BorderRadius.circular(AppRadius.card),
-            border: Border.all(color: context.palette.border),
-          ),
-          child: switch (_tab) {
-            _DiagTab.trace => _tracePanel(context),
-            _DiagTab.leak => _leakPanel(context),
-            _DiagTab.network => _networkPanel(context),
-            _DiagTab.unlock => _unlockPanel(context),
+        AnimatedSwitcher(
+          duration: MediaQuery.of(context).disableAnimations
+              ? Duration.zero
+              : AppMotion.emphasized,
+          switchInCurve: AppMotion.easeOut,
+          switchOutCurve: AppMotion.easeIn,
+          transitionBuilder: (Widget child, Animation<double> animation) {
+            return FadeTransition(
+              opacity: animation,
+              child: SlideTransition(
+                position: Tween<Offset>(
+                  begin: const Offset(0, 0.04),
+                  end: Offset.zero,
+                ).animate(animation),
+                child: child,
+              ),
+            );
           },
+          child: Container(
+            key: ValueKey<_DiagTab>(_tab),
+            padding: const EdgeInsets.all(AppSpacing.cardPadding),
+            decoration: BoxDecoration(
+              color: context.palette.surface,
+              borderRadius: BorderRadius.circular(AppRadius.card),
+              border: Border.all(color: context.palette.border),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: context.palette.textPrimary.withValues(alpha: 0.04),
+                  blurRadius: 16,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: switch (_tab) {
+              _DiagTab.trace => _tracePanel(context),
+              _DiagTab.leak => _leakPanel(context),
+              _DiagTab.network => _networkPanel(context),
+              _DiagTab.unlock => _unlockPanel(context),
+            },
+          ),
         ),
       ],
     );
@@ -126,40 +160,110 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
   Widget _tabButton(_DiagTab tab, IconData icon, String label) {
     final bool selected = _tab == tab;
     final SkyPalette palette = context.palette;
-    return InkWell(
-      onTap: () => setState(() => _tab = tab),
-      borderRadius: BorderRadius.circular(AppRadius.lg),
-      child: Column(
-        children: <Widget>[
-          Container(
-            width: 62,
-            height: 62,
-            decoration: BoxDecoration(
-              color: selected
-                  ? palette.primarySolid.withValues(alpha: 0.14)
-                  : palette.surface,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                color: selected ? palette.primarySolid : palette.border,
-                width: selected ? 1.4 : 1,
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        onTap: () => setState(() => _tab = tab),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        child: Column(
+          children: <Widget>[
+            AnimatedScale(
+              scale: selected ? 1.06 : 1.0,
+              duration: MediaQuery.of(context).disableAnimations
+                  ? Duration.zero
+                  : AppMotion.micro,
+              curve: AppMotion.easeOut,
+              child: AnimatedContainer(
+                duration: MediaQuery.of(context).disableAnimations
+                    ? Duration.zero
+                    : AppMotion.micro,
+                width: 62,
+                height: 62,
+                decoration: BoxDecoration(
+                  color: selected
+                      ? palette.primarySolid.withValues(alpha: 0.14)
+                      : palette.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.innerCard),
+                  border: Border.all(
+                    color: selected ? palette.primarySolid : palette.border,
+                    width: selected ? 1.4 : 1,
+                  ),
+                ),
+                child: Icon(
+                  icon,
+                  size: 28,
+                  color: selected ? palette.primarySolid : palette.textMuted,
+                ),
               ),
             ),
-            child: Icon(
-              icon,
-              size: 28,
-              color: selected ? palette.primarySolid : palette.textMuted,
+            const SizedBox(height: AppSpacing.s6),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: AppType.bodyCompact,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                color: selected ? palette.textPrimary : palette.textSecondary,
+              ),
             ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? palette.textPrimary : palette.textSecondary,
-            ),
-          ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Unified empty state for the four panels before first run.
+  Widget _emptyHint(IconData icon, String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.lg,
+      ),
+      decoration: BoxDecoration(
+        color: context.palette.background,
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Row(
+        children: <Widget>[
+          Icon(icon, size: 22, color: context.palette.textMuted),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(child: Text(text, style: AppText.of(context).bodySmall())),
         ],
+      ),
+    );
+  }
+
+  /// Unified loading bar shown while any panel probe runs.
+  Widget _loadingBar(String label) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SizedBox(height: AppSpacing.md),
+        const LinearProgressIndicator(minHeight: 3),
+        const SizedBox(height: AppSpacing.sm),
+        Text(label, style: AppText.of(context).caption()),
+      ],
+    );
+  }
+
+  /// Unified status pill (正常/注意/异常/未判定）.
+  Widget _statusPill(String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm, vertical: AppSpacing.xxs),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          fontSize: AppType.labelLarge,
+          fontWeight: FontWeight.w700,
+          color: color,
+        ),
       ),
     );
   }
@@ -170,13 +274,14 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         Expanded(
           child: Text(
             title,
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+            style: const TextStyle(
+                fontSize: AppType.bodyLarge, fontWeight: FontWeight.w700),
           ),
         ),
         Text(
           tag,
           style: TextStyle(
-            fontSize: 12,
+            fontSize: AppType.labelLarge,
             letterSpacing: 1.2,
             color: context.palette.textMuted,
           ),
@@ -202,10 +307,31 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                 controller: _traceController,
                 keyboardType: TextInputType.url,
                 autocorrect: false,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   hintText: '输入域名，例如 openai.com',
-                  isDense: true,
-                  border: OutlineInputBorder(),
+                  prefixIcon: Icon(
+                    Icons.public_outlined,
+                    size: 19,
+                    color: context.palette.textMuted,
+                  ),
+                  filled: true,
+                  fillColor: context.palette.background,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    borderSide: BorderSide(color: context.palette.borderStrong),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    borderSide: BorderSide(color: context.palette.borderStrong),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    borderSide: BorderSide(color: context.palette.primarySolid),
+                  ),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.s14,
+                  ),
                 ),
                 onSubmitted: (_) => _runTrace(),
               ),
@@ -216,8 +342,8 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               style: FilledButton.styleFrom(
                 backgroundColor: context.palette.capsuleSelected,
                 foregroundColor: context.palette.capsuleSelectedText,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s22, vertical: AppSpacing.s14),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(AppRadius.md),
                 ),
@@ -226,17 +352,25 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
             ),
           ],
         ),
+        if (_tracing) _loadingBar('正在解析 DNS、判定规则并测出口握手…'),
+        if (!_tracing &&
+            _traceSteps == null &&
+            _traceError == null) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          _emptyHint(Icons.route_outlined, '输入域名后点「追踪」，逐跳看 DNS、流分类、流策略与出口。'),
+        ],
         if (_traceError != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
           Text(
             _traceError!,
-            style: TextStyle(color: context.palette.danger, fontSize: 13),
+            style: TextStyle(
+                color: context.palette.danger, fontSize: AppType.bodyCompact),
           ),
         ],
         if (_traceSteps != null) ...<Widget>[
           const SizedBox(height: AppSpacing.lg),
           for (int i = 0; i < _traceSteps!.length; i++)
-            _timelineRow(_traceSteps![i], last: i == _traceSteps!.length - 1),
+            _staggeredStep(i, _traceSteps!.length),
           const SizedBox(height: AppSpacing.sm),
           Text(
             '判定按 TCP 443 / TLS、连接时实际编译的 route.rules 逐条进行；'
@@ -249,7 +383,64 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     );
   }
 
-  Widget _timelineRow(_TraceStep step, {required bool last}) {
+  /// Steps light up one by one (fade + rise + dot scale) so the
+  /// chain reads in order; instant when animations are disabled.
+  Widget _staggeredStep(int index, int total) {
+    final bool reduce = MediaQuery.of(context).disableAnimations;
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: reduce
+          ? Duration.zero
+          : Duration(milliseconds: 320 + index * AppMotion.staggerStepLongMs),
+      curve: AppMotion.easeOut,
+      builder: (BuildContext context, double value, Widget? child) {
+        final double totalMs = 320 + index * 260;
+        final double t =
+            ((value * totalMs - index * 260) / 320).clamp(0.0, 1.0);
+        return Opacity(
+          opacity: t,
+          child: Transform.translate(
+            offset: Offset(0, (1 - t) * 12),
+            child: child,
+          ),
+        );
+      },
+      child: _timelineRow(
+        _traceSteps![index],
+        last: index == total - 1,
+        stepIndex: index,
+      ),
+    );
+  }
+
+  /// Trailing label with count-up for the ms figure it carries.
+  Widget _countUpTrailing(String trailing, Color color, int stepIndex) {
+    final RegExpMatch? match = RegExp(r'(\d+)\s*ms').firstMatch(trailing);
+    final TextStyle style = TextStyle(
+      fontSize: AppType.bodyCompact,
+      fontWeight: FontWeight.w600,
+      color: color,
+    );
+    if (match == null || MediaQuery.of(context).disableAnimations) {
+      return Text(trailing, style: style);
+    }
+    final int target = int.parse(match.group(1)!);
+    return TweenAnimationBuilder<int>(
+      tween: IntTween(begin: 0, end: target),
+      duration:
+          Duration(milliseconds: 500 + stepIndex * AppMotion.staggerStepLongMs),
+      curve: AppMotion.easeOut,
+      builder: (BuildContext context, int value, Widget? child) {
+        return Text(
+          trailing.replaceFirst(match.group(0)!, '$value ms'),
+          style: style,
+        );
+      },
+    );
+  }
+
+  Widget _timelineRow(_TraceStep step,
+      {required bool last, int stepIndex = 0}) {
     final SkyPalette palette = context.palette;
     final Color dot = step.ok ? palette.success : palette.warning;
     return IntrinsicHeight(
@@ -261,7 +452,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               Container(
                 width: 13,
                 height: 13,
-                margin: const EdgeInsets.only(top: 3),
+                margin: const EdgeInsets.only(top: AppSpacing.s3),
                 decoration: BoxDecoration(
                   color: dot,
                   shape: BoxShape.circle,
@@ -293,24 +484,17 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                         child: Text(
                           step.title,
                           style: const TextStyle(
-                            fontSize: 15,
+                            fontSize: AppType.title,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
                       if (step.trailing.isNotEmpty)
-                        Text(
-                          step.trailing,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: dot,
-                          ),
-                        ),
+                        _countUpTrailing(step.trailing, dot, stepIndex),
                     ],
                   ),
                   if (step.detail.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 2),
+                    const SizedBox(height: AppSpacing.xxs),
                     Text(
                       step.detail,
                       style: AppText.of(context).bodySmall(),
@@ -524,6 +708,45 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           label: _leakRunning ? '检测中…' : '开始检测',
           onPressed: _leakRunning ? null : _runLeak,
         ),
+        if (_leakRunning) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          Row(
+            children: <Widget>[
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: <Widget>[
+                    CircularProgressIndicator(
+                      value: _leakDone / 6,
+                      strokeWidth: 4,
+                    ),
+                    Text(
+                      '$_leakDone/6',
+                      style: const TextStyle(
+                        fontSize: AppType.labelLarge,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Text(
+                  '正在对比两条路径的出口 IP、DNS 与 IPv6…',
+                  style: AppText.of(context).bodySmall(),
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (!_leakRunning && _leakItems == null) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          _emptyHint(Icons.water_drop_outlined,
+              '尚未检测。点「开始检测」对比真实 IP、DNS、IPv6 与 WebRTC。'),
+        ],
         if (_leakNote != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
           Text(_leakNote!, style: AppText.of(context).caption()),
@@ -554,14 +777,21 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  '${item.title} · $label',
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                  ),
+                Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        item.title,
+                        style: const TextStyle(
+                          fontSize: AppType.body,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    _statusPill(label, color),
+                  ],
                 ),
-                const SizedBox(height: 2),
+                const SizedBox(height: AppSpacing.xxs),
                 Text(item.detail, style: AppText.of(context).bodySmall()),
               ],
             ),
@@ -577,16 +807,23 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     final bool connected = _engine.connected;
     setState(() {
       _leakRunning = true;
+      _leakDone = 0;
       _leakNote = connected ? null : '当前未连接，以下为本机真实出口基线；连接后再测才能判定泄漏。';
     });
     try {
+      Future<FetchResult> tracked(Future<FetchResult> future) {
+        return future.whenComplete(() {
+          if (mounted) setState(() => _leakDone++);
+        });
+      }
+
       final List<FetchResult> results = await Future.wait(<Future<FetchResult>>[
-        fetchText(kPublicIpUrl),
-        fetchText(kPublicIpUrl, proxyPort: mixedPort),
-        fetchText(kEdnsUrl),
-        fetchText(kEdnsUrl, proxyPort: mixedPort),
-        fetchText(kPublicIp64Url),
-        fetchText(kPublicIp64Url, proxyPort: mixedPort),
+        tracked(fetchText(kPublicIpUrl)),
+        tracked(fetchText(kPublicIpUrl, proxyPort: mixedPort)),
+        tracked(fetchText(kEdnsUrl)),
+        tracked(fetchText(kEdnsUrl, proxyPort: mixedPort)),
+        tracked(fetchText(kPublicIp64Url)),
+        tracked(fetchText(kPublicIp64Url, proxyPort: mixedPort)),
       ]);
       final ({String ip, String geo})? directDns =
           parseEdnsDns(results[2].body);
@@ -625,17 +862,28 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         _panelHeader('网络诊断', 'DIAGNOSE'),
         const SizedBox(height: AppSpacing.sm),
         Text(
-          '网卡接口、DNS 解析与连通性检测，沿用现有网络检测页的真实数据。',
+          '一键全面诊断：连接、DNS、出口 IP、延迟丢包、规则命中与泄漏，问题定位带修复入口。',
           style: AppText.of(context).bodySmall(),
         ),
         const SizedBox(height: AppSpacing.md),
-        SkyPrimaryButton(label: '打开网络检测', onPressed: widget.onOpenNetwork),
+        _emptyHint(
+          Icons.monitor_heart_outlined,
+          '连接、DNS、出口 IP、延迟抖动丢包、规则命中、泄漏汇总，问题逐项定位并给修复入口，可复制诊断报告。',
+        ),
+        const SizedBox(height: AppSpacing.md),
+        SkyPrimaryButton(label: '打开网络诊断', onPressed: widget.onOpenNetwork),
       ],
     );
   }
 
   Widget _unlockPanel(BuildContext context) {
     final int mixedPort = _engine.profile.mixedPort;
+    final settings = widget.controller.settings;
+    final List<UnlockTarget> enabled = enabledUnlockTargets(
+      disabledNames: settings.disabledUnlockTargets,
+      custom: settings.customUnlockTargets,
+    );
+    final Map<String, FetchResult> resultByName = _unlockResultByName;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
@@ -643,76 +891,288 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         const SizedBox(height: AppSpacing.sm),
         Text(
           _engine.connected
-              ? '经本地混合端口（当前出口）请求各服务，只测 HTTP 可达性：'
+              ? '经本地混合端口（当前出口）请求已开启的服务，只测 HTTP 可达性：'
                   '可达不等于内容解锁，地区判定以服务实际播放为准。'
-              : '当前未连接，将以本机直连出口检测；连接后可测代理出口的可达性。'
-                  '可达不等于内容解锁。',
+              : '当前未连接，将以本机直连出口检测已开启的服务；'
+                  '连接后可测代理出口的可达性。可达不等于内容解锁。',
           style: AppText.of(context).bodySmall(),
         ),
         const SizedBox(height: AppSpacing.md),
         SkyPrimaryButton(
-          label: _unlockRunning ? '检测中…' : '开始检测',
-          onPressed: _unlockRunning
+          label: _unlockRunning ? '检测中…' : '开始检测（已开启 ${enabled.length} 项）',
+          onPressed: _unlockRunning || enabled.isEmpty
               ? null
-              : () => _runUnlock(_engine.connected ? mixedPort : 0),
+              : () => _runUnlock(_engine.connected ? mixedPort : 0, enabled),
         ),
-        if (_unlockResults != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
-          for (final (UnlockTarget target, FetchResult result)
-              in _unlockResults!)
-            Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      target.name,
-                      style: const TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+        if (_unlockRunning)
+          _loadingBar(
+            '正在逐项检测… 已完成 ${enabled.length - _unlockRunningNames.length}'
+            '/${enabled.length}',
+          ),
+        if (enabled.isEmpty) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          Text('没有开启的检测项，打开下方任意一项开关后再测。', style: AppText.of(context).caption()),
+        ],
+        const SizedBox(height: AppSpacing.md),
+        for (final UnlockTarget target in kUnlockTargets)
+          _unlockRow(
+            target,
+            enabled: !settings.disabledUnlockTargets.contains(target.name),
+            result: resultByName[target.name],
+            onChanged: (bool value) => _setBuiltinUnlock(target.name, value),
+          ),
+        for (int i = 0; i < settings.customUnlockTargets.length; i++)
+          _unlockRow(
+            UnlockTarget(
+              settings.customUnlockTargets[i].name,
+              settings.customUnlockTargets[i].url,
+            ),
+            enabled: settings.customUnlockTargets[i].enabled,
+            result: resultByName[settings.customUnlockTargets[i].name],
+            onChanged: (bool value) => _setCustomUnlock(i, value),
+            onDelete: () => _deleteCustomUnlock(i),
+          ),
+        const SizedBox(height: AppSpacing.md),
+        Text('添加自定义检测', style: AppText.of(context).bodySmall()),
+        const SizedBox(height: AppSpacing.sm),
+        Row(
+          children: <Widget>[
+            Expanded(
+              flex: 2,
+              child: TextField(
+                controller: _customNameController,
+                decoration: InputDecoration(
+                  hintText: '名称',
+                  isDense: true,
+                  filled: true,
+                  fillColor: context.palette.background,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    borderSide: BorderSide(color: context.palette.borderStrong),
                   ),
-                  Text(
-                    '${unlockStatusLabel(result)}'
-                    '${result.ms != null ? ' · ${result.ms} ms' : ''}',
-                    style: AppText.of(context).bodySmall(
-                      result.ok &&
-                              (result.statusCode ?? 0) >= 200 &&
-                              (result.statusCode ?? 0) < 400
-                          ? context.palette.success
-                          : context.palette.warning,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              flex: 3,
+              child: TextField(
+                controller: _customUrlController,
+                keyboardType: TextInputType.url,
+                autocorrect: false,
+                decoration: InputDecoration(
+                  hintText: '网址，如 example.com',
+                  isDense: true,
+                  filled: true,
+                  fillColor: context.palette.background,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.md),
+                    borderSide: BorderSide(color: context.palette.borderStrong),
+                  ),
+                ),
+                onSubmitted: (_) => _addCustomUnlock(),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            FilledButton(
+              onPressed: _addCustomUnlock,
+              child: const Text('添加'),
+            ),
+          ],
+        ),
+        if (_customError != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            _customError!,
+            style: TextStyle(
+                color: context.palette.danger, fontSize: AppType.bodyCompact),
+          ),
         ],
       ],
     );
   }
 
-  Future<void> _runUnlock(int proxyPort) async {
-    if (_unlockRunning) return;
-    setState(() => _unlockRunning = true);
+  Widget _unlockRow(
+    UnlockTarget target, {
+    required bool enabled,
+    required ValueChanged<bool> onChanged,
+    FetchResult? result,
+    VoidCallback? onDelete,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  target.name,
+                  style: TextStyle(
+                    fontSize: AppType.body,
+                    fontWeight: FontWeight.w600,
+                    color: enabled
+                        ? context.palette.textPrimary
+                        : context.palette.textMuted,
+                  ),
+                ),
+                AnimatedSwitcher(
+                  duration: MediaQuery.of(context).disableAnimations
+                      ? Duration.zero
+                      : AppMotion.medium,
+                  child: _unlockRunningNames.contains(target.name)
+                      ? Row(
+                          key: const ValueKey<String>('running'),
+                          children: <Widget>[
+                            const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                            const SizedBox(width: AppSpacing.sm),
+                            Text('检测中…',
+                                style: AppText.of(context).bodySmall()),
+                          ],
+                        )
+                      : result == null
+                          ? const SizedBox.shrink(key: ValueKey<String>('idle'))
+                          : Row(
+                              key: ValueKey<String>(
+                                  'done-${result.statusCode}-${result.ms}'),
+                              children: <Widget>[
+                                Icon(
+                                  result.ok &&
+                                          (result.statusCode ?? 0) >= 200 &&
+                                          (result.statusCode ?? 0) < 400
+                                      ? Icons.check_circle_outline
+                                      : Icons.warning_amber_outlined,
+                                  size: 16,
+                                  color: result.ok &&
+                                          (result.statusCode ?? 0) >= 200 &&
+                                          (result.statusCode ?? 0) < 400
+                                      ? context.palette.success
+                                      : context.palette.warning,
+                                ),
+                                const SizedBox(width: AppSpacing.xs),
+                                Expanded(
+                                  child: Text(
+                                    '${unlockStatusLabel(result)}'
+                                    '${result.ms != null ? ' · ${result.ms} ms' : ''}',
+                                    style: AppText.of(context).bodySmall(
+                                      result.ok &&
+                                              (result.statusCode ?? 0) >= 200 &&
+                                              (result.statusCode ?? 0) < 400
+                                          ? context.palette.success
+                                          : context.palette.warning,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                ),
+              ],
+            ),
+          ),
+          if (onDelete != null)
+            IconButton(
+              icon: const Icon(Icons.delete_outline, size: 20),
+              tooltip: '删除自定义检测',
+              onPressed: onDelete,
+            ),
+          Switch(value: enabled, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+
+  void _setBuiltinUnlock(String name, bool enabled) {
+    widget.controller.updateSettings((settings) {
+      settings.disabledUnlockTargets.remove(name);
+      if (!enabled) settings.disabledUnlockTargets.add(name);
+    });
+    setState(() {});
+  }
+
+  void _setCustomUnlock(int index, bool enabled) {
+    widget.controller.updateSettings((settings) {
+      if (index < settings.customUnlockTargets.length) {
+        settings.customUnlockTargets[index] =
+            settings.customUnlockTargets[index].copyWith(enabled: enabled);
+      }
+    });
+    setState(() {});
+  }
+
+  void _deleteCustomUnlock(int index) {
+    widget.controller.updateSettings((settings) {
+      if (index < settings.customUnlockTargets.length) {
+        settings.customUnlockTargets.removeAt(index);
+      }
+    });
+    setState(() {});
+  }
+
+  void _addCustomUnlock() {
+    final String name = _customNameController.text.trim();
+    final String? url = normalizeUnlockUrl(_customUrlController.text);
+    final settings = widget.controller.settings;
+    final bool duplicate = kUnlockTargets.any(
+          (UnlockTarget t) => t.name == name || t.url == url,
+        ) ||
+        settings.customUnlockTargets.any(
+          (CustomUnlockTarget t) =>
+              t.name == name || normalizeUnlockUrl(t.url) == url,
+        );
+    if (name.isEmpty || url == null) {
+      setState(() => _customError = '名称不能为空，网址需为有效域名或 http(s) 地址');
+      return;
+    }
+    if (duplicate) {
+      setState(() => _customError = '已有同名或同网址的检测项');
+      return;
+    }
+    widget.controller.updateSettings((settings) {
+      settings.customUnlockTargets
+          .add(CustomUnlockTarget(name: name, url: url));
+    });
+    _customNameController.clear();
+    _customUrlController.clear();
+    setState(() => _customError = null);
+  }
+
+  Future<void> _runUnlock(int proxyPort, List<UnlockTarget> targets) async {
+    if (_unlockRunning || targets.isEmpty) return;
+    setState(() {
+      _unlockRunning = true;
+      _unlockResultByName.clear();
+      _unlockRunningNames
+        ..clear()
+        ..addAll(targets.map((UnlockTarget t) => t.name));
+    });
     try {
-      final List<FetchResult> results = await Future.wait(
-        kUnlockTargets.map(
-          (UnlockTarget t) => fetchText(t.url, proxyPort: proxyPort),
-        ),
+      // Each target lands independently so rows flip from 检测中
+      // to their verdict as soon as their own response arrives.
+      await Future.wait(
+        targets.map((UnlockTarget t) async {
+          final FetchResult result =
+              await fetchText(t.url, proxyPort: proxyPort);
+          if (!mounted) return;
+          setState(() {
+            _unlockResultByName[t.name] = result;
+            _unlockRunningNames.remove(t.name);
+          });
+        }),
       );
-      if (!mounted) return;
-      setState(() {
-        _unlockRunning = false;
-        _unlockResults = <(UnlockTarget, FetchResult)>[
-          for (int i = 0; i < kUnlockTargets.length; i++)
-            (kUnlockTargets[i], results[i]),
-        ];
-      });
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _unlockRunning = false);
-      showSkySnackBar(context, '解锁检测失败：$e');
+      if (mounted) showSkySnackBar(context, '解锁检测失败：$e');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _unlockRunning = false;
+          _unlockRunningNames.clear();
+        });
+      }
     }
   }
 }

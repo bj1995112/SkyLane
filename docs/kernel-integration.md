@@ -209,3 +209,35 @@ sing-box check -c /tmp/config.json   # 版本须与随包内核一致
 预置策略（含 block→reject）与远程规则集引用的代表性 config；
 `sing-box check` 不下载规则集。2026-12-28 已用 v1.15.0-beta.6 官方
 linux-amd64 二进制验证通过（代表性 config check + run 启动）。
+
+## 5. 内核自动跟随上游（2026-12-29）
+
+单内核 sing-box，不热替换、不多内核共存；更新走整包覆盖。
+`.github/workflows/kernel-upstream.yml` 每日 03:30 CST 检查
+SagerNet/sing-box releases，判定逻辑在 `tool/singbox_upstream.py`
+（单测 `tool/test_singbox_upstream.py`）：
+
+- 同线小版本（同 major.minor，如 1.15.0-beta.7 / 1.15.0 / 1.15.1）：
+  先以目标版本试构建整包（build-apk.yml 的 `sing_box_version`
+  输入覆盖锁定版），成功才 bump 锁定版并派发正式构建出包；
+  试构建失败只开 Issue 通知，锁定版不动、不发坏包。
+- 新线大版本（如 1.16）：只开 Issue 通知，人工核对 libbox API
+  与 config 弃用项后手动 bump。
+- 锁定版是预发布时跟随同线预发布/正式版；锁定版转正后只跟
+  正式版，同线 beta 不会自动进入。
+
+## 6. 崩溃自愈与配置回滚（2026-12-29）
+
+Kotlin 服务层（`SkyLaneVpnService` + `BootState`），无 Dart 也生效：
+
+- 候选 / 上次可用分离：新配置先存候选，`startOrReloadService`
+  真跑起来才晋升 last-known-good。开机自连与 Always-on 只恢复
+  上次可用配置，坏配置不会覆盖它、不会开机死循环。
+- 启动失败先回滚上次可用配置（一次）；无可回滚或回滚也失败，
+  按 2s/5s/15s 退避自动重启，10 分钟内最多 3 次，次数持久化
+  （原生崩溃杀进程后 sticky 重启也计数），稳定运行 60s 后重置。
+- 运行中内核自行停止（serviceStop 回调）走同一退避重启；
+  用户手动断开、撤销 VPN 授权不自愈。预算耗尽才报 error 停服，
+  提示手动重连，不无限循环。
+- 启动看门狗（25s）中断后按启动失败处理（回滚/退避），
+  不再把迟到的返回误报为 running。

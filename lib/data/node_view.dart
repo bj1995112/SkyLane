@@ -52,6 +52,8 @@ String protocolLabelOf(ProxyProtocol protocol) {
     ProxyProtocol.vless => 'VLESS',
     ProxyProtocol.trojan => 'Trojan',
     ProxyProtocol.hysteria2 => 'Hysteria2',
+    ProxyProtocol.hysteria => 'Hysteria',
+    ProxyProtocol.anytls => 'AnyTLS',
     ProxyProtocol.tuic => 'TUIC',
     ProxyProtocol.wireguard => 'WireGuard',
     ProxyProtocol.socks => 'SOCKS',

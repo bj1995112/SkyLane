@@ -24,10 +24,13 @@ abstract final class RulesetSource {
   static const String loyalsoldier = 'loyalsoldier';
   static const String custom = 'custom';
 
+  /// Iteration order is the recommendation ranking shown in the
+  /// source picker: SagerNet first, DustinWin second, then
+  /// MetaCubeX, Loyalsoldier, custom template last.
   static const Map<String, String> labels = <String, String>{
     sagernet: 'SagerNet 官方',
-    metacubex: 'MetaCubeX',
     dustinwin: 'DustinWin',
+    metacubex: 'MetaCubeX',
     loyalsoldier: 'Loyalsoldier GeoIP',
     custom: '自定义模板',
   };

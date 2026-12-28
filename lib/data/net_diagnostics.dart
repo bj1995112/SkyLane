@@ -384,3 +384,532 @@ String unlockStatusLabel(FetchResult result) {
   if (code == 451) return '地区受限 · HTTP 451';
   return '异常 · HTTP $code';
 }
+
+// ---------------------------------------------------------------------------
+// Unlock target selection (customisable, persisted in AppSettings)
+// ---------------------------------------------------------------------------
+
+/// A user-added unlock/reachability target. Built-in targets live
+/// in [kUnlockTargets]; disabling one stores its name in
+/// `AppSettings.disabledUnlockTargets`, custom ones persist whole.
+class CustomUnlockTarget {
+  const CustomUnlockTarget({
+    required this.name,
+    required this.url,
+    this.enabled = true,
+  });
+
+  final String name;
+  final String url;
+  final bool enabled;
+
+  CustomUnlockTarget copyWith({bool? enabled}) => CustomUnlockTarget(
+        name: name,
+        url: url,
+        enabled: enabled ?? this.enabled,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'name': name,
+        'url': url,
+        'enabled': enabled,
+      };
+
+  factory CustomUnlockTarget.fromJson(Map<String, dynamic> json) =>
+      CustomUnlockTarget(
+        name: json['name']?.toString() ?? '',
+        url: json['url']?.toString() ?? '',
+        enabled: json['enabled'] != false,
+      );
+}
+
+/// Normalises a user-typed unlock URL: bare domains get https://.
+/// Returns null when it cannot be a fetchable http(s) URL.
+String? normalizeUnlockUrl(String raw) {
+  String value = raw.trim();
+  if (value.isEmpty) return null;
+  if (!value.contains('://')) value = 'https://$value';
+  final Uri? uri = Uri.tryParse(value);
+  if (uri == null ||
+      (uri.scheme != 'http' && uri.scheme != 'https') ||
+      uri.host.isEmpty ||
+      !uri.host.contains('.')) {
+    return null;
+  }
+  return uri.toString();
+}
+
+/// The targets a run should actually probe: built-ins not in
+/// [disabledNames] plus enabled custom targets, de-duplicated by
+/// URL (first wins).
+List<UnlockTarget> enabledUnlockTargets({
+  required List<String> disabledNames,
+  required List<CustomUnlockTarget> custom,
+}) {
+  final Set<String> disabled = disabledNames.toSet();
+  final Set<String> seenUrls = <String>{};
+  final List<UnlockTarget> result = <UnlockTarget>[];
+  for (final UnlockTarget t in kUnlockTargets) {
+    if (disabled.contains(t.name)) continue;
+    if (seenUrls.add(t.url)) result.add(t);
+  }
+  for (final CustomUnlockTarget c in custom) {
+    if (!c.enabled || c.name.isEmpty) continue;
+    final String? url = normalizeUnlockUrl(c.url);
+    if (url == null) continue;
+    if (seenUrls.add(url)) result.add(UnlockTarget(c.name, url));
+  }
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Full diagnosis (网络诊断页): verdict logic over real measurements
+// ---------------------------------------------------------------------------
+
+enum DiagStatus { ok, warn, fail, unknown }
+
+/// What the UI can offer as a one-tap fix for a check. The page
+/// maps these to real actions (connect, log center, settings…);
+/// [none] means advice text only.
+enum DiagFix { none, connect, openLogs, openSettings, importNodes }
+
+class DiagCheck {
+  const DiagCheck({
+    required this.id,
+    required this.title,
+    required this.status,
+    required this.detail,
+    this.fix = DiagFix.none,
+    this.fixLabel,
+  });
+
+  final String id;
+  final String title;
+  final DiagStatus status;
+  final String detail;
+  final DiagFix fix;
+  final String? fixLabel;
+}
+
+/// Latency / jitter / loss over repeated TCP handshake samples.
+/// A null sample is a failed attempt (counts toward loss).
+class LatencyStats {
+  const LatencyStats({
+    required this.samples,
+    required this.failures,
+    this.avgMs,
+    this.minMs,
+    this.maxMs,
+    this.jitterMs,
+  });
+
+  final int samples;
+  final int failures;
+  final int? avgMs;
+  final int? minMs;
+  final int? maxMs;
+
+  /// Mean absolute difference between consecutive successful
+  /// samples; null with fewer than two successes.
+  final int? jitterMs;
+
+  double get lossPercent => samples == 0 ? 0 : failures * 100.0 / samples;
+
+  String get label {
+    if (samples == 0) return '未测';
+    if (avgMs == null) return '全部失败（$samples 次）';
+    final String jitter = jitterMs == null ? '' : ' · 抖动 $jitterMs ms';
+    final String loss =
+        failures == 0 ? '' : ' · 丢包 ${lossPercent.toStringAsFixed(0)}%';
+    return '平均 $avgMs ms（$minMs–$maxMs）$jitter$loss';
+  }
+}
+
+LatencyStats computeLatencyStats(List<int?> samplesMs) {
+  final List<int> ok = samplesMs.whereType<int>().toList();
+  if (ok.isEmpty) {
+    return LatencyStats(samples: samplesMs.length, failures: samplesMs.length);
+  }
+  int jitterSum = 0;
+  int jitterPairs = 0;
+  int? previous;
+  for (final int? sample in samplesMs) {
+    if (sample == null) {
+      previous = null;
+      continue;
+    }
+    if (previous != null) {
+      jitterSum += (sample - previous).abs();
+      jitterPairs++;
+    }
+    previous = sample;
+  }
+  final int sum = ok.fold<int>(0, (int a, int b) => a + b);
+  return LatencyStats(
+    samples: samplesMs.length,
+    failures: samplesMs.length - ok.length,
+    avgMs: (sum / ok.length).round(),
+    minMs: ok.reduce((int a, int b) => a < b ? a : b),
+    maxMs: ok.reduce((int a, int b) => a > b ? a : b),
+    jitterMs: jitterPairs == 0 ? null : (jitterSum / jitterPairs).round(),
+  );
+}
+
+/// Repeated direct TCP handshakes to [host]:[port] for latency /
+/// jitter / loss. Labelled 直连握手 by callers — never presented
+/// as through-proxy latency. [connector] injectable for tests.
+Future<LatencyStats> probeLatency(
+  String host,
+  int port, {
+  int count = 5,
+  Duration timeout = const Duration(seconds: 4),
+  Future<Socket> Function(String host, int port, {Duration? timeout})?
+      connector,
+
+  /// Called after each sample lands (null = failed) so the UI can
+  /// draw live latency bars while probing.
+  void Function(int? sampleMs)? onSample,
+}) async {
+  final List<int?> samples = <int?>[];
+  for (int i = 0; i < count; i++) {
+    final HandshakeResult result = await tcpHandshakeTimed(
+      host,
+      port,
+      timeout: timeout,
+      connector: connector,
+    );
+    final int? sample = result.ok ? result.ms : null;
+    samples.add(sample);
+    onSample?.call(sample);
+  }
+  return computeLatencyStats(samples);
+}
+
+/// Everything the full diagnosis measured, fed to [buildDiagnosis]
+/// so verdicts stay pure and unit-testable. Null fields mean the
+/// probe did not run / could not run — verdicts say so honestly.
+class DiagnoseInput {
+  const DiagnoseInput({
+    required this.connected,
+    required this.kernelAvailable,
+    required this.nodeCount,
+    this.mixedListening,
+    this.mixedPort = 0,
+    this.activeConnections = 0,
+    this.importantErrors = 0,
+    this.domain = '',
+    this.lookup,
+    this.latency,
+    this.ruleOutbound,
+    this.ruleCertain,
+    this.directIp,
+    this.proxyIp,
+    this.leakItems,
+    this.interfaceCount,
+  });
+
+  final bool connected;
+  final bool kernelAvailable;
+  final int nodeCount;
+
+  /// Null = not probed; false while connected is a real problem.
+  final bool? mixedListening;
+  final int mixedPort;
+  final int activeConnections;
+  final int importantErrors;
+  final String domain;
+  final TimedLookup? lookup;
+  final LatencyStats? latency;
+
+  /// Compiled-rule verdict for [domain]: outbound tag + certainty.
+  final String? ruleOutbound;
+  final bool? ruleCertain;
+  final String? directIp;
+  final String? proxyIp;
+  final List<LeakItem>? leakItems;
+  final int? interfaceCount;
+}
+
+/// Turns measurements into ordered checks with problem定位 and a
+/// fix entry wherever the app can actually act on it.
+List<DiagCheck> buildDiagnosis(DiagnoseInput input) {
+  final List<DiagCheck> checks = <DiagCheck>[];
+
+  // Connection / kernel.
+  if (!input.kernelAvailable && !input.connected) {
+    checks.add(const DiagCheck(
+      id: 'kernel',
+      title: '连接状态',
+      status: DiagStatus.fail,
+      detail: '内核未集成或无响应，无法建立连接',
+      fix: DiagFix.openLogs,
+      fixLabel: '查看日志',
+    ));
+  } else if (input.connected) {
+    checks.add(DiagCheck(
+      id: 'kernel',
+      title: '连接状态',
+      status: DiagStatus.ok,
+      detail: '已连接 · 活跃连接 ${input.activeConnections} 条',
+    ));
+  } else {
+    checks.add(const DiagCheck(
+      id: 'kernel',
+      title: '连接状态',
+      status: DiagStatus.warn,
+      detail: '当前未连接，以下出口/泄漏结果为本机基线',
+      fix: DiagFix.connect,
+      fixLabel: '立即连接',
+    ));
+  }
+
+  // Nodes.
+  checks.add(input.nodeCount == 0
+      ? const DiagCheck(
+          id: 'nodes',
+          title: '可用节点',
+          status: DiagStatus.fail,
+          detail: '暂无节点，代理出口无从选择',
+          fix: DiagFix.importNodes,
+          fixLabel: '去代理页导入',
+        )
+      : DiagCheck(
+          id: 'nodes',
+          title: '可用节点',
+          status: DiagStatus.ok,
+          detail: '共 ${input.nodeCount} 个节点',
+        ));
+
+  // Mixed inbound.
+  if (input.mixedPort <= 0) {
+    checks.add(const DiagCheck(
+      id: 'mixed',
+      title: '混合入站',
+      status: DiagStatus.warn,
+      detail: '混合端口已关闭，出口/泄漏对比与局域网共享不可用',
+      fix: DiagFix.openSettings,
+      fixLabel: '打开设置',
+    ));
+  } else if (input.mixedListening == null) {
+    checks.add(DiagCheck(
+      id: 'mixed',
+      title: '混合入站',
+      status: DiagStatus.unknown,
+      detail: '端口 ${input.mixedPort} 未检测',
+    ));
+  } else if (input.mixedListening!) {
+    checks.add(DiagCheck(
+      id: 'mixed',
+      title: '混合入站',
+      status: DiagStatus.ok,
+      detail: '127.0.0.1:${input.mixedPort} 正在监听',
+    ));
+  } else {
+    checks.add(DiagCheck(
+      id: 'mixed',
+      title: '混合入站',
+      status: input.connected ? DiagStatus.fail : DiagStatus.unknown,
+      detail: input.connected
+          ? '内核运行中但 127.0.0.1:${input.mixedPort} 未监听，内核可能异常'
+          : '127.0.0.1:${input.mixedPort} 未监听（未连接时属正常）',
+      fix: input.connected ? DiagFix.openLogs : DiagFix.none,
+      fixLabel: input.connected ? '查看日志' : null,
+    ));
+  }
+
+  // DNS.
+  final TimedLookup? lookup = input.lookup;
+  if (lookup == null) {
+    checks.add(const DiagCheck(
+      id: 'dns',
+      title: 'DNS 解析',
+      status: DiagStatus.unknown,
+      detail: '未检测',
+    ));
+  } else if (lookup.ok) {
+    checks.add(DiagCheck(
+      id: 'dns',
+      title: 'DNS 解析',
+      status: (lookup.ms ?? 0) > 1000 ? DiagStatus.warn : DiagStatus.ok,
+      detail: '${input.domain} → ${lookup.addresses.take(3).join('、')}'
+          ' · ${lookup.ms} ms${input.connected ? '（经 TUN）' : ''}',
+      fix: (lookup.ms ?? 0) > 1000 ? DiagFix.openSettings : DiagFix.none,
+      fixLabel: (lookup.ms ?? 0) > 1000 ? '检查 DNS 设置' : null,
+    ));
+  } else {
+    checks.add(DiagCheck(
+      id: 'dns',
+      title: 'DNS 解析',
+      status: DiagStatus.fail,
+      detail: '${input.domain} 解析失败：${lookup.error ?? '未知错误'}',
+      fix: DiagFix.openSettings,
+      fixLabel: '检查 DNS 设置',
+    ));
+  }
+
+  // Rule hit for the probe domain.
+  if (input.ruleOutbound == null) {
+    checks.add(const DiagCheck(
+      id: 'rule',
+      title: '规则命中',
+      status: DiagStatus.unknown,
+      detail: '未判定',
+    ));
+  } else {
+    final String where = switch (input.ruleOutbound) {
+      'direct' => '直连',
+      'reject' => '拦截',
+      'hijack-dns' => 'DNS 劫持',
+      _ => '代理出口 ${input.ruleOutbound}',
+    };
+    checks.add(DiagCheck(
+      id: 'rule',
+      title: '规则命中',
+      status: input.ruleCertain == true ? DiagStatus.ok : DiagStatus.warn,
+      detail: '${input.domain} 按实际编译规则 → $where'
+          '${input.ruleCertain == true ? '' : '（有无法判定规则，为候选结果）'}',
+    ));
+  }
+
+  // Latency / jitter / loss.
+  final LatencyStats? latency = input.latency;
+  if (latency == null || latency.samples == 0) {
+    checks.add(const DiagCheck(
+      id: 'latency',
+      title: '延迟与丢包',
+      status: DiagStatus.unknown,
+      detail: '未检测',
+    ));
+  } else if (latency.avgMs == null) {
+    checks.add(DiagCheck(
+      id: 'latency',
+      title: '延迟与丢包',
+      status: DiagStatus.fail,
+      detail: '${input.domain}:443 直连握手 ${latency.label}，目标不可达',
+    ));
+  } else {
+    final bool bad = latency.lossPercent >= 40 ||
+        latency.avgMs! > 800 ||
+        (latency.jitterMs ?? 0) > 200;
+    final bool meh = latency.lossPercent > 0 ||
+        latency.avgMs! > 300 ||
+        (latency.jitterMs ?? 0) > 80;
+    checks.add(DiagCheck(
+      id: 'latency',
+      title: '延迟与丢包',
+      status: bad
+          ? DiagStatus.fail
+          : meh
+              ? DiagStatus.warn
+              : DiagStatus.ok,
+      detail: '${input.domain}:443 直连握手 ${latency.label}'
+          '（不代表经代理延迟）',
+    ));
+  }
+
+  // Exit IP.
+  if (input.directIp == null && input.proxyIp == null) {
+    checks.add(const DiagCheck(
+      id: 'exit',
+      title: '出口 IP',
+      status: DiagStatus.unknown,
+      detail: '出口检测失败或未检测（网络不可达/超时）',
+    ));
+  } else if (input.connected &&
+      input.directIp != null &&
+      input.proxyIp != null &&
+      input.directIp != input.proxyIp) {
+    checks.add(DiagCheck(
+      id: 'exit',
+      title: '出口 IP',
+      status: DiagStatus.warn,
+      detail: '经混合端口 ${input.proxyIp}，不经 ${input.directIp}，'
+          '两条路径出口不同，请核对分流或 TUN 接管',
+      fix: DiagFix.openSettings,
+      fixLabel: '检查防泄漏设置',
+    ));
+  } else {
+    checks.add(DiagCheck(
+      id: 'exit',
+      title: '出口 IP',
+      status: DiagStatus.ok,
+      detail: '当前出口 ${input.proxyIp ?? input.directIp}'
+          '${input.connected ? '' : '（未连接基线）'}',
+    ));
+  }
+
+  // Leak summary (detail lives in 泄漏检测 panel; here one line).
+  final List<LeakItem>? leaks = input.leakItems;
+  if (leaks == null) {
+    checks.add(const DiagCheck(
+      id: 'leak',
+      title: '泄漏检测',
+      status: DiagStatus.unknown,
+      detail: '未检测',
+    ));
+  } else {
+    final List<LeakItem> warns =
+        leaks.where((LeakItem i) => i.verdict == LeakVerdict.warn).toList();
+    final bool anyOk = leaks.any((LeakItem i) => i.verdict == LeakVerdict.ok);
+    checks.add(DiagCheck(
+      id: 'leak',
+      title: '泄漏检测',
+      status: warns.isNotEmpty
+          ? DiagStatus.warn
+          : anyOk
+              ? DiagStatus.ok
+              : DiagStatus.unknown,
+      detail: warns.isNotEmpty
+          ? '注意项：${warns.map((LeakItem i) => i.title).join('、')}'
+          : anyOk
+              ? 'DNS/IPv6/WebRTC 未见泄漏迹象'
+              : '无法判定（见出口 IP）',
+      fix: warns.isNotEmpty ? DiagFix.openSettings : DiagFix.none,
+      fixLabel: warns.isNotEmpty ? '检查防泄漏设置' : null,
+    ));
+  }
+
+  // Important errors + interfaces.
+  checks.add(input.importantErrors > 0
+      ? DiagCheck(
+          id: 'errors',
+          title: '重要错误',
+          status: DiagStatus.warn,
+          detail: '日志中有 ${input.importantErrors} 类重要错误',
+          fix: DiagFix.openLogs,
+          fixLabel: '查看日志',
+        )
+      : const DiagCheck(
+          id: 'errors',
+          title: '重要错误',
+          status: DiagStatus.ok,
+          detail: '无重要错误',
+        ));
+  if (input.interfaceCount != null) {
+    checks.add(DiagCheck(
+      id: 'interfaces',
+      title: '本机网卡',
+      status: input.interfaceCount == 0 ? DiagStatus.fail : DiagStatus.ok,
+      detail: input.interfaceCount == 0
+          ? '系统未返回任何网络接口'
+          : '发现 ${input.interfaceCount} 个网络接口',
+    ));
+  }
+  return checks;
+}
+
+/// Plain-text report for copy/share: verdicts only, no node
+/// credentials or subscription data ever enters it.
+String diagnosisReport(List<DiagCheck> checks, {required String header}) {
+  final StringBuffer buffer = StringBuffer(header);
+  for (final DiagCheck check in checks) {
+    final String mark = switch (check.status) {
+      DiagStatus.ok => '正常',
+      DiagStatus.warn => '注意',
+      DiagStatus.fail => '异常',
+      DiagStatus.unknown => '未判定',
+    };
+    buffer.write('\n[$mark] ${check.title}：${check.detail}');
+  }
+  return buffer.toString();
+}

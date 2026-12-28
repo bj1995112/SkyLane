@@ -18,6 +18,7 @@ import '../ui/widgets/exit_node_tile.dart';
 import '../ui/widgets/numbered_nav_item.dart';
 import '../ui/widgets/status_dot.dart';
 import 'app_config.dart';
+import 'l10n.dart';
 import 'engine_controller.dart';
 import 'app_theme.dart';
 
@@ -40,15 +41,10 @@ class AppShell extends StatefulWidget {
     super.key,
     required this.appController,
     required this.engine,
-    required this.themeMode,
-    required this.onThemeModeChanged,
   });
 
   final AppController appController;
   final EngineController engine;
-
-  final ThemeMode themeMode;
-  final ValueChanged<ThemeMode> onThemeModeChanged;
 
   /// Width at/above which the left rail layout is used.
   static const double wideBreakpoint = 840;
@@ -73,7 +69,7 @@ const List<_Module> _modules = <_Module>[
   _Module('05', '工具', Icons.build_outlined),
 ];
 
-class _AppShellState extends State<AppShell> {
+class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   AppController get _controller => widget.appController;
   EngineController get _engine => widget.engine;
   int _selectedIndex = 0;
@@ -108,11 +104,18 @@ class _AppShellState extends State<AppShell> {
       _maybeAutoCheckUpdate();
     });
     _engine.addListener(_onEngineChanged);
+    WidgetsBinding.instance.addObserver(this);
     _controller.addListener(_onEngineChanged);
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _engine.setAppForeground(state == AppLifecycleState.resumed);
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _engine.removeListener(_onEngineChanged);
     _controller.removeListener(_onEngineChanged);
     super.dispose();
@@ -186,12 +189,38 @@ class _AppShellState extends State<AppShell> {
     return '手动添加';
   }
 
+  /// Pool the home current-exit card governs (final pool, else
+  /// the shared proxy pool, else the first pool) — kept in sync
+  /// with DashboardPage._primaryPool.
+  ExitPool? get _primaryPool {
+    final List<ExitPool> pools = _engine.profile.pools;
+    if (pools.isEmpty) return null;
+    if (!_engine.profile.finalDirect) {
+      for (final ExitPool pool in pools) {
+        if (pool.id == _engine.profile.finalPoolId) return pool;
+      }
+    }
+    for (final ExitPool pool in pools) {
+      if (pool.id == 'pool-proxy') return pool;
+    }
+    return pools.first;
+  }
+
   ExitNode? get _selectedExit {
     final List<ExitNode> exits = _exits;
     if (exits.isEmpty) return null;
-    final String? id = _controller.settings.selectedNodeId;
-    for (final ExitNode exit in exits) {
-      if (exit.id == id) return exit;
+    // A manual pin on the primary pool is the current exit;
+    // otherwise the persisted pick, else the first node.
+    final ExitPool? pool = _primaryPool;
+    final String? pinned =
+        pool?.selectorType == SelectorType.manual ? pool?.selectedNodeId : null;
+    for (final String? id in <String?>[
+      pinned,
+      _controller.settings.selectedNodeId,
+    ]) {
+      for (final ExitNode exit in exits) {
+        if (exit.id == id) return exit;
+      }
     }
     return exits.first;
   }
@@ -199,9 +228,12 @@ class _AppShellState extends State<AppShell> {
   void _selectExit(ExitNode node) {
     if (node.isInfo) return;
     _controller.setSelectedNodeId(node.id);
-    // Manual exit choice also pins the default pool to that node.
+    // Manual exit choice also pins the primary pool to that node
+    // (engine persists + hot-reloads while connected).
+    final ExitPool? pool = _primaryPool;
+    if (pool == null) return;
     _engine.setPoolSelector(
-      'pool-proxy',
+      pool.id,
       selectorType: SelectorType.manual,
       selectedNodeId: node.id,
     );
@@ -236,8 +268,6 @@ class _AppShellState extends State<AppShell> {
         // directly (settings + automation persistence) instead of
         // individual callbacks; network grouping entry was removed.
         return ToolsPage(
-          themeMode: widget.themeMode,
-          onThemeModeChanged: widget.onThemeModeChanged,
           engine: _engine,
           controller: _controller,
         );
@@ -354,7 +384,7 @@ class _AppShellState extends State<AppShell> {
                   for (int i = 0; i < _modules.length; i++)
                     NumberedNavItem(
                       number: _modules[i].number,
-                      label: _modules[i].label,
+                      label: context.tr(_modules[i].label),
                       icon: _modules[i].icon,
                       selected: i == _selectedIndex,
                       onTap: () => _selectTab(i),
@@ -444,7 +474,8 @@ class _AppShellState extends State<AppShell> {
     return SafeArea(
       top: false,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+        padding: const EdgeInsets.fromLTRB(
+            AppSpacing.md, 0, AppSpacing.md, AppSpacing.s10),
         child: Container(
           height: 70,
           decoration: BoxDecoration(
@@ -499,16 +530,16 @@ class _AppShellState extends State<AppShell> {
               decoration: BoxDecoration(
                 color: selected
                     ? primary.withValues(alpha: 0.16)
-                    : Colors.transparent,
+                    : AppColors.transparent,
                 borderRadius: BorderRadius.circular(AppRadius.pill),
               ),
               child: Icon(module.icon, size: 22, color: color),
             ),
-            const SizedBox(height: 2),
+            const SizedBox(height: AppSpacing.xxs),
             Text(
-              module.label,
+              context.tr(module.label),
               style: TextStyle(
-                fontSize: 11,
+                fontSize: AppType.label,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
                 color: selected
                     ? context.palette.textPrimary
@@ -531,7 +562,7 @@ class _AppShellState extends State<AppShell> {
         gradient: const LinearGradient(
           begin: Alignment.bottomLeft,
           end: Alignment.topRight,
-          colors: <Color>[Color(0xFF0E3A4A), Color(0xFF123E33)],
+          colors: <Color>[AppColors.navGradientStart, AppColors.navGradientEnd],
         ),
         borderRadius: BorderRadius.circular(AppRadius.sm + 2),
         border: Border.all(color: AppColors.accent.withValues(alpha: 0.5)),

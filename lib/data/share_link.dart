@@ -94,6 +94,22 @@ String shareLinkOf(ProxyNode node) {
       final String scheme =
           node.protocol == ProxyProtocol.socks ? 'socks5' : 'http';
       return '$scheme://$auth$authority#$name';
+    case ProxyProtocol.anytls:
+      return 'anytls://${Uri.encodeComponent(node.password ?? '')}@$authority'
+          '${query(<String, String>{
+            'sni': opt('sni'),
+            'insecure': node.optionBool('insecure') ? '1' : '',
+          })}#$name';
+    case ProxyProtocol.hysteria:
+      return 'hysteria://$authority'
+          '${query(<String, String>{
+            'auth': node.password ?? '',
+            'peer': opt('sni'),
+            'insecure': node.optionBool('insecure') ? '1' : '',
+            'upmbps': '${node.optionInt('upMbps') ?? ''}',
+            'downmbps': '${node.optionInt('downMbps') ?? ''}',
+            'obfs': opt('obfsPassword'),
+          })}#$name';
     case ProxyProtocol.wireguard:
     case ProxyProtocol.unknown:
       // No widely used single-link format; share the endpoint facts.

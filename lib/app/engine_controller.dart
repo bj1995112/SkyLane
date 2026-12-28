@@ -36,6 +36,7 @@ import '../core/ruleset_updater.dart';
 import '../data/app_controller.dart';
 import '../data/app_store.dart';
 import '../data/daily_traffic.dart';
+import '../data/node_probe.dart';
 import '../platform/device_state.dart';
 import '../platform/kernel_channel.dart';
 import 'automation_engine.dart';
@@ -413,6 +414,9 @@ class EngineController extends ChangeNotifier {
       s.perAppPackages,
       s.autoConnectOnBoot,
       s.verboseCoreLogs,
+      s.urltestIntervalMinutes,
+      s.urltestToleranceMs,
+      s.failoverCheckIntervalSeconds,
     ]);
   }
 
@@ -439,6 +443,33 @@ class EngineController extends ChangeNotifier {
       perAppMode: s.perAppMode,
       perAppPackages: List<String>.of(s.perAppPackages),
       verboseCoreLogs: s.verboseCoreLogs,
+      urltestIntervalMinutes: s.urltestIntervalMinutes,
+      urltestToleranceMs: s.urltestToleranceMs,
+      failoverCheckIntervalSeconds: s.failoverCheckIntervalSeconds,
+      dnsEcsSubnet: s.dnsEcsSubnet,
+      dnsCacheCapacity: s.dnsCacheCapacity,
+      dnsDisableCache: s.dnsDisableCache,
+      dnsDisableExpire: s.dnsDisableExpire,
+      dnsReverseMapping: s.dnsReverseMapping,
+      dnsOptimisticCache: s.dnsOptimisticCache,
+      dnsQueryTimeoutSeconds: s.dnsQueryTimeoutSeconds,
+      cacheFileEnabled: s.cacheFileEnabled,
+      cacheStoreDns: s.cacheStoreDns,
+      clashApiEnabled: s.clashApiEnabled,
+      clashApiPort: s.clashApiPort,
+      clashApiSecret: s.clashApiSecret,
+      multiplexEnabled: s.multiplexEnabled,
+      multiplexProtocol: s.multiplexProtocol,
+      brutalUpMbps: s.brutalUpMbps,
+      brutalDownMbps: s.brutalDownMbps,
+      tcpFastOpen: s.tcpFastOpen,
+      udpFragment: s.udpFragment,
+      connectTimeoutSeconds: s.connectTimeoutSeconds,
+      networkStrategy: s.networkStrategy,
+      sniffTimeoutMs: s.sniffTimeoutMs,
+      tlsFragment: s.tlsFragment,
+      socksInboundPort: s.socksInboundPort,
+      httpInboundPort: s.httpInboundPort,
     );
   }
 
@@ -455,6 +486,7 @@ class EngineController extends ChangeNotifier {
     if (_writingToApp || _app == null) return;
     _nodes = List<ProxyNode>.of(_app.visibleNodes);
     _syncAutomationRules();
+    _restartProbeTimers();
     final String fingerprint = _computeSettingsFingerprint();
     if (fingerprint != _settingsFingerprint) {
       final bool first = _settingsFingerprint.isEmpty;
@@ -1336,18 +1368,36 @@ class EngineController extends ChangeNotifier {
     return '来源已关闭，下属规则已同步取消';
   }
 
-  /// Back-compat single-source switch = enable only that source.
+  /// Single-source switch (the source picker's model): exactly
+  /// one source stays enabled — [source] — and its subordinate
+  /// rule-sets are all checked, other sources' variants are
+  /// sync-cancelled by the rebuild. Atomic: disabling the old
+  /// source first would trip the at-least-one guard and leave
+  /// two sources enabled.
   Future<String> switchRulesetSource(
     String source, {
     String? customTemplate,
   }) async {
-    for (final other in List<String>.of(_profile.enabledRulesetSources)) {
-      if (other != source) {
-        await setRulesetSourceEnabled(other, false);
-      }
-    }
-    return setRulesetSourceEnabled(source, true,
-        customTemplate: customTemplate);
+    final template = customTemplate ?? _profile.customRulesetTemplate;
+    _profile = _profile.copyWith(
+      enabledRulesetSources: <String>[source],
+      rulesetSource: source,
+      customRulesetTemplate: template,
+      ruleSets: _rebuildVariants(
+        _profile.ruleSets,
+        <String>[source],
+        customTemplate: template,
+        selectAllSource: source,
+      ),
+    );
+    _persist();
+    notifyListeners();
+    final selection = sourceSelection(source);
+    _log(
+        'info',
+        '规则集来源已切换为 ${RulesetSource.labels[source] ?? source}，'
+            '下属规则已全部勾选（${selection.selected}/${selection.total}）');
+    return updateRuleSets(force: false, sourceId: source);
   }
 
   void setPolicyEnabled(String policyId, bool enabled) {
@@ -1784,6 +1834,9 @@ class EngineController extends ChangeNotifier {
           _lastError = null;
           _connectStage = null;
           _cancelWatchdog();
+          if (_app?.settings.exitProbeTiming == 'onOpen') {
+            unawaited(_probeCurrentExit());
+          }
         }
         if (state == KernelState.stopped || state == KernelState.error) {
           _connectStage = null;
@@ -1809,6 +1862,10 @@ class EngineController extends ChangeNotifier {
         if (automation != null) unawaited(automation.check());
       case KernelTrafficEvent(:final stats):
         _onTraffic(stats);
+        // Traffic UI refresh throttle （省电：流量刷新）: totals
+        // accumulate on every event inside _onTraffic, listeners
+        // only rebuild at the configured cadence.
+        if (!_trafficNotifyDue()) return;
       case KernelConnectionsEvent(:final events):
         _onConnectionEvents(events);
       case KernelGroupsEvent(:final groups):
@@ -2128,6 +2185,122 @@ class EngineController extends ChangeNotifier {
     }());
   }
 
+  // -- 参数设置：省电测速 / 流量刷新 ------------------------------------------
+
+  Timer? _exitProbeTimer;
+  Timer? _allNodesProbeTimer;
+  String _probeTimerSignature = '';
+  bool _probingCurrentExit = false;
+  bool _probingAllNodes = false;
+  bool _appForeground = true;
+  DateTime? _lastTrafficNotifyAt;
+  DateTime? _lastTrafficSampleAt;
+
+  /// App lifecycle feed (app shell): returning to the app probes
+  /// the current exit when timing is 打开时； backgrounding switches
+  /// traffic sampling to the background cadence.
+  void setAppForeground(bool foreground) {
+    final bool was = _appForeground;
+    _appForeground = foreground;
+    if (foreground && !was) {
+      _lastTrafficNotifyAt = null;
+      if (connected && _app?.settings.exitProbeTiming == 'onOpen') {
+        unawaited(_probeCurrentExit());
+      }
+      notifyListeners();
+    }
+  }
+
+  bool _trafficNotifyDue() {
+    final int seconds =
+        (_app?.settings.trafficRefreshSeconds ?? 2).clamp(1, 60).toInt();
+    final DateTime now = _clock();
+    if (_lastTrafficNotifyAt == null ||
+        now.difference(_lastTrafficNotifyAt!) >= Duration(seconds: seconds)) {
+      _lastTrafficNotifyAt = now;
+      return true;
+    }
+    return false;
+  }
+
+  bool _trafficSampleDue() {
+    final AppSettings? s = _app?.settings;
+    final int seconds = _appForeground
+        ? (s?.trafficRefreshSeconds ?? 2).clamp(1, 60).toInt()
+        : (s?.backgroundTrafficStatsSeconds ?? 60).clamp(0, 3600).toInt();
+    if (seconds == 0) return false; // 后台停止采样， totals 回前台追平
+    final DateTime now = _clock();
+    if (_lastTrafficSampleAt == null ||
+        now.difference(_lastTrafficSampleAt!) >= Duration(seconds: seconds)) {
+      _lastTrafficSampleAt = now;
+      return true;
+    }
+    return false;
+  }
+
+  void _restartProbeTimers() {
+    final AppSettings? s = _app?.settings;
+    final String signature =
+        '${s?.exitProbeTiming}|${s?.allNodesProbeIntervalMinutes}';
+    if (signature == _probeTimerSignature) return;
+    _probeTimerSignature = signature;
+    _exitProbeTimer?.cancel();
+    _allNodesProbeTimer?.cancel();
+    final int? exitSeconds = int.tryParse(s?.exitProbeTiming ?? '');
+    if (exitSeconds != null && exitSeconds > 0) {
+      _exitProbeTimer = Timer.periodic(
+        Duration(seconds: exitSeconds),
+        (_) => unawaited(_probeCurrentExit()),
+      );
+    }
+    final int allMinutes = s?.allNodesProbeIntervalMinutes ?? 0;
+    if (allMinutes > 0) {
+      _allNodesProbeTimer = Timer.periodic(
+        Duration(minutes: allMinutes),
+        (_) => unawaited(_probeAllNodesScheduled()),
+      );
+    }
+  }
+
+  /// Probes the current exit group only (final pool, else first
+  /// pool) through the kernel urltest; no-op when disconnected.
+  Future<void> _probeCurrentExit() async {
+    if (!connected || _probingCurrentExit || _profile.pools.isEmpty) return;
+    _probingCurrentExit = true;
+    try {
+      final tags = compileTags(_profile, _nodes);
+      final String? tag = tags.poolTags[_profile.finalPoolId] ??
+          (tags.poolTags.isEmpty ? null : tags.poolTags.values.first);
+      if (tag != null) {
+        await KernelChannel.urlTestGroup(tag).catchError((Object _) => false);
+      }
+    } finally {
+      _probingCurrentExit = false;
+    }
+  }
+
+  /// Scheduled all-nodes sweep: through-proxy urltest while
+  /// connected, direct TCP probes otherwise; results land in the
+  /// shared latency store either way.
+  Future<void> _probeAllNodesScheduled() async {
+    if (_probingAllNodes || _nodes.isEmpty) return;
+    _probingAllNodes = true;
+    try {
+      if (connected) {
+        await urlTestAll();
+      } else {
+        final List<ProxyNode> targets =
+            _nodes.where((n) => !n.isInfoNode).toList();
+        final Map<String, ProbeResult> results = await probeNodes(targets);
+        _app?.recordProbeResults(results);
+      }
+    } catch (_) {
+      // Scheduled probing must never surface as an app error.
+    } finally {
+      _probingAllNodes = false;
+    }
+  }
+
   // -- urltest delay reporting -------------------------------------------------
 
   /// Latest through-proxy delays by node id, from libbox group
@@ -2172,9 +2345,12 @@ class EngineController extends ChangeNotifier {
     final Map<String, String> nodeIdByTag = tags.tagToNodeId;
     final Map<String, ({int? ms, String? error})> changed =
         <String, ({int? ms, String? error})>{};
+    bool selectionChanged = false;
     for (final KernelGroup group in groups) {
-      if (group.selected.isNotEmpty) {
+      if (group.selected.isNotEmpty &&
+          _groupSelections[group.tag] != group.selected) {
         _groupSelections[group.tag] = group.selected;
+        selectionChanged = true;
       }
       for (final KernelGroupItem item in group.items) {
         final String? nodeId = nodeIdByTag[item.tag];
@@ -2203,6 +2379,13 @@ class EngineController extends ChangeNotifier {
     for (final void Function() waiter
         in List<void Function()>.of(_groupsWaiters)) {
       waiter();
+    }
+    // 打开时测速：出口切换后测一次当前出口 (selection change only,
+    // so the probe's own group report cannot loop).
+    if (selectionChanged &&
+        connected &&
+        _app?.settings.exitProbeTiming == 'onOpen') {
+      unawaited(_probeCurrentExit());
     }
   }
 
@@ -2388,6 +2571,7 @@ class EngineController extends ChangeNotifier {
     }
     _lastTraffic = stats;
     if (stats.cpuPercent != null) _cpuPercent = stats.cpuPercent;
+    if (!_trafficSampleDue()) return;
     _trafficHistory.add(TrafficPoint(
       at: _clock(),
       downloadMbps: stats.downlinkBps * 8 / 1000000,
@@ -2669,6 +2853,23 @@ class EngineController extends ChangeNotifier {
   (int, int, String)? _rulesetProgress;
   (int, int, String)? get rulesetProgress => _rulesetProgress;
 
+  DateTime _lastRulesetNotify = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Progress notifications are throttled: every notify rebuilds
+  /// the whole strategy page (rows + cards), so per-chunk/per-set
+  /// notifies were the update jank. State fields always update;
+  /// only the rebuild signal is coalesced to ~7/s.
+  void _notifyRulesetProgress({bool force = false}) {
+    final DateTime now = DateTime.now();
+    if (!force &&
+        now.difference(_lastRulesetNotify) <
+            const Duration(milliseconds: 150)) {
+      return;
+    }
+    _lastRulesetNotify = now;
+    notifyListeners();
+  }
+
   DateTime? get rulesetsUpdatedAt {
     DateTime? latest;
     for (final ref in _profile.ruleSets) {
@@ -2715,7 +2916,7 @@ class EngineController extends ChangeNotifier {
           onProgress: (done, total, tag) {
             _rulesetProgress = (done, targets.length, tag);
             _rulesetStatus = '正在更新规则集 $done/${targets.length}（$tag）';
-            notifyListeners();
+            _notifyRulesetProgress();
           },
           onDownloadProgress: (tag, received, total) {
             // Byte progress, throttled to 16 KB buckets so a fast
@@ -2727,7 +2928,7 @@ class EngineController extends ChangeNotifier {
                 ? _formatByteSize(received)
                 : '${_formatByteSize(received)} / ${_formatByteSize(total)}';
             _rulesetStatus = '正在下载规则集 $tag（$size）';
-            notifyListeners();
+            _notifyRulesetProgress();
           },
         );
         for (final r in regularResults) {
@@ -2748,7 +2949,7 @@ class EngineController extends ChangeNotifier {
         _rulesetProgress = (regular.length + i, targets.length, ref.tag);
         _rulesetStatus =
             '正在更新规则集 ${regular.length + i}/${targets.length}（${ref.displayName ?? ref.tag}）';
-        notifyListeners();
+        _notifyRulesetProgress();
         final outcome = await _refreshCustomRef(ref, force: force);
         results.add(RulesetUpdateResult(
           ref: outcome.ref,
@@ -2756,7 +2957,7 @@ class EngineController extends ChangeNotifier {
           error: outcome.error,
         ));
         _rulesetProgress = (regular.length + i + 1, targets.length, ref.tag);
-        notifyListeners();
+        _notifyRulesetProgress();
       }
       final byTag = <String, RuleSetRef>{
         for (final r in results) r.ref.tag: r.ref,
@@ -3192,7 +3393,7 @@ class EngineController extends ChangeNotifier {
   }) async {
     final downloaded = await _downloadRulesetBytes(url);
     final RulesetInspection inspection =
-        inspectRulesetBytes(downloaded.bytes, urlHint: url);
+        await inspectRulesetBytesAsync(downloaded.bytes, urlHint: url);
     final List<int> stored = inspection.storedBytes;
     final File target = File('${_store.rulesetDirectory}/$tag.srs');
     await target.parent.create(recursive: true);
@@ -3290,7 +3491,9 @@ class EngineController extends ChangeNotifier {
         url,
         proxyPort: _rulesetProxyPort,
         timeout: const Duration(seconds: 20),
-        validate: (bytes) => inspectRulesetBytes(bytes, urlHint: url),
+        validate: (bytes) async {
+          await inspectRulesetBytesAsync(bytes, urlHint: url);
+        },
       );
       return (bytes: result.bytes, host: result.host);
     } on StateError catch (e) {
@@ -3514,6 +3717,8 @@ class EngineController extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _maintenanceTimer?.cancel();
+    _exitProbeTimer?.cancel();
+    _allNodesProbeTimer?.cancel();
     _logNotifyTimer?.cancel();
     _logPersistTimer?.cancel();
     _automation?.stop();

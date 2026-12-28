@@ -13,6 +13,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/models.dart';
+import 'net_diagnostics.dart';
 
 /// One persisted automation rule (Wi-Fi SSID, time-of-day window or
 /// charging-state trigger).
@@ -157,6 +158,8 @@ class AutomationHistoryEntry {
 class AppSettings {
   AppSettings({
     this.themeMode = 'light',
+    this.themeId = '',
+    this.customThemeSeed = 0xFF4F46E5,
     this.askImportScope = true,
     this.lastImportScope = 'nodesOnly',
     this.scopeChosenOnce = false,
@@ -182,6 +185,38 @@ class AppSettings {
     this.rulesetAutoUpdate = true,
     this.rulesetAutoUpdateIntervalHours = 168,
     this.rulesetDownloadViaProxy = true,
+    this.exitProbeTiming = 'onOpen',
+    this.allNodesProbeIntervalMinutes = 0,
+    this.failoverCheckIntervalSeconds = 120,
+    this.trafficRefreshSeconds = 2,
+    this.backgroundTrafficStatsSeconds = 60,
+    this.homeAnimation = 'stopAfter',
+    this.urltestIntervalMinutes = 15,
+    this.urltestToleranceMs = 50,
+    this.dnsEcsSubnet = '',
+    this.dnsCacheCapacity = 0,
+    this.dnsDisableCache = false,
+    this.dnsDisableExpire = false,
+    this.dnsReverseMapping = false,
+    this.dnsOptimisticCache = false,
+    this.dnsQueryTimeoutSeconds = 0,
+    this.cacheFileEnabled = true,
+    this.cacheStoreDns = false,
+    this.clashApiEnabled = false,
+    this.clashApiPort = 9090,
+    this.clashApiSecret = '',
+    this.multiplexEnabled = false,
+    this.multiplexProtocol = 'h2mux',
+    this.brutalUpMbps = 0,
+    this.brutalDownMbps = 0,
+    this.tcpFastOpen = false,
+    this.udpFragment = false,
+    this.connectTimeoutSeconds = 0,
+    this.networkStrategy = '',
+    this.sniffTimeoutMs = 0,
+    this.tlsFragment = '',
+    this.socksInboundPort = 0,
+    this.httpInboundPort = 0,
     this.lastUpdateCheckAt = '',
     this.lastUpdateCheckResult = '',
     this.language = 'zh-Hans',
@@ -196,12 +231,24 @@ class AppSettings {
     List<String>? perAppPackages,
     List<AutomationRule>? automationRules,
     List<AutomationHistoryEntry>? automationHistory,
+    List<String>? disabledUnlockTargets,
+    List<CustomUnlockTarget>? customUnlockTargets,
   })  : automationRules = automationRules ?? <AutomationRule>[],
         automationHistory = automationHistory ?? <AutomationHistoryEntry>[],
+        disabledUnlockTargets = disabledUnlockTargets ?? <String>[],
+        customUnlockTargets = customUnlockTargets ?? <CustomUnlockTarget>[],
         perAppPackages = perAppPackages ?? <String>[];
 
-  /// `light` / `dark` / `system` (ThemeMode.name).
+  /// Legacy `light` / `dark` / `system`; migrated to [themeId] on
+  /// first read (kept in JSON so older builds still load).
   String themeMode;
+
+  /// Selected theme (`SkyThemeId.name`); empty means derive from
+  /// the legacy [themeMode].
+  String themeId;
+
+  /// Seed colour (ARGB) for the custom theme palette.
+  int customThemeSeed;
 
   /// Prompt for import scope when a subscription carries strategy.
   bool askImportScope;
@@ -292,7 +339,7 @@ class AppSettings {
   String lastUpdateCheckAt;
   String lastUpdateCheckResult;
 
-  /// UI language; only `zh-Hans` exists today.
+  /// UI language: `zh-Hans` (default) or `en`.
   String language;
 
   /// Last DNS drawer segment: `remote` / `direct` / `custom`.
@@ -322,6 +369,77 @@ class AppSettings {
   String webdavLastSyncAt;
   String webdavLastSyncResult;
 
+  // -- 参数设置 (power / kernel tuning, JSON-optional) ---------------
+
+  /// Current-exit probe timing: `onOpen` (after connect, exit
+  /// switch and returning to the app — recommended) or a periodic
+  /// interval in seconds as a string (`30` / `60` / `300`).
+  String exitProbeTiming;
+
+  /// All-nodes probe interval in minutes; 0 = manual only
+  /// (recommended). Connected sweeps run through-proxy urltest,
+  /// disconnected sweeps run direct TCP probes.
+  int allNodesProbeIntervalMinutes;
+
+  /// Failover / load-balance urltest check interval in seconds
+  /// (compiled into those groups). Recommended 120.
+  int failoverCheckIntervalSeconds;
+
+  /// Foreground traffic UI refresh throttle in seconds (1/2/5/10).
+  /// Totals always accumulate; only history sampling + listener
+  /// notification are throttled. Recommended 2.
+  int trafficRefreshSeconds;
+
+  /// Background traffic sampling/persist interval in seconds;
+  /// 0 = pause sampling while backgrounded (totals catch up from
+  /// kernel counters on return). Recommended 60.
+  int backgroundTrafficStatsSeconds;
+
+  /// Home ring animation: `stopAfter` (stops a few seconds after
+  /// connecting — recommended) or `always`.
+  String homeAnimation;
+
+  /// Auto/smart urltest re-probe interval in minutes (1..60,
+  /// compiled into those groups). Recommended 15.
+  int urltestIntervalMinutes;
+
+  /// Auto urltest switch tolerance in ms (0 = sensitive).
+  /// Recommended 50.
+  int urltestToleranceMs;
+
+  // -- 内核高级特性 (sing-box 1.15, JSON-optional) ------------------
+  String dnsEcsSubnet;
+  int dnsCacheCapacity;
+  bool dnsDisableCache;
+  bool dnsDisableExpire;
+  bool dnsReverseMapping;
+  bool dnsOptimisticCache;
+  int dnsQueryTimeoutSeconds;
+  bool cacheFileEnabled;
+  bool cacheStoreDns;
+  bool clashApiEnabled;
+  int clashApiPort;
+  String clashApiSecret;
+  bool multiplexEnabled;
+  String multiplexProtocol;
+  int brutalUpMbps;
+  int brutalDownMbps;
+  bool tcpFastOpen;
+  bool udpFragment;
+  int connectTimeoutSeconds;
+  String networkStrategy;
+  int sniffTimeoutMs;
+  String tlsFragment;
+  int socksInboundPort;
+  int httpInboundPort;
+
+  /// Built-in unlock targets the user switched off (by name);
+  /// absent/empty = every built-in is probed.
+  final List<String> disabledUnlockTargets;
+
+  /// User-added unlock targets (name + URL + own switch).
+  final List<CustomUnlockTarget> customUnlockTargets;
+
   /// Automation rules, executed in-app by the automation engine.
   final List<AutomationRule> automationRules;
 
@@ -331,6 +449,8 @@ class AppSettings {
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'themeMode': themeMode,
+        'themeId': themeId,
+        'customThemeSeed': customThemeSeed,
         'askImportScope': askImportScope,
         'lastImportScope': lastImportScope,
         'scopeChosenOnce': scopeChosenOnce,
@@ -356,6 +476,38 @@ class AppSettings {
         'rulesetAutoUpdate': rulesetAutoUpdate,
         'rulesetAutoUpdateIntervalHours': rulesetAutoUpdateIntervalHours,
         'rulesetDownloadViaProxy': rulesetDownloadViaProxy,
+        'exitProbeTiming': exitProbeTiming,
+        'allNodesProbeIntervalMinutes': allNodesProbeIntervalMinutes,
+        'failoverCheckIntervalSeconds': failoverCheckIntervalSeconds,
+        'trafficRefreshSeconds': trafficRefreshSeconds,
+        'backgroundTrafficStatsSeconds': backgroundTrafficStatsSeconds,
+        'homeAnimation': homeAnimation,
+        'urltestIntervalMinutes': urltestIntervalMinutes,
+        'urltestToleranceMs': urltestToleranceMs,
+        'dnsEcsSubnet': dnsEcsSubnet,
+        'dnsCacheCapacity': dnsCacheCapacity,
+        'dnsDisableCache': dnsDisableCache,
+        'dnsDisableExpire': dnsDisableExpire,
+        'dnsReverseMapping': dnsReverseMapping,
+        'dnsOptimisticCache': dnsOptimisticCache,
+        'dnsQueryTimeoutSeconds': dnsQueryTimeoutSeconds,
+        'cacheFileEnabled': cacheFileEnabled,
+        'cacheStoreDns': cacheStoreDns,
+        'clashApiEnabled': clashApiEnabled,
+        'clashApiPort': clashApiPort,
+        'clashApiSecret': clashApiSecret,
+        'multiplexEnabled': multiplexEnabled,
+        'multiplexProtocol': multiplexProtocol,
+        'brutalUpMbps': brutalUpMbps,
+        'brutalDownMbps': brutalDownMbps,
+        'tcpFastOpen': tcpFastOpen,
+        'udpFragment': udpFragment,
+        'connectTimeoutSeconds': connectTimeoutSeconds,
+        'networkStrategy': networkStrategy,
+        'sniffTimeoutMs': sniffTimeoutMs,
+        'tlsFragment': tlsFragment,
+        'socksInboundPort': socksInboundPort,
+        'httpInboundPort': httpInboundPort,
         'lastUpdateCheckAt': lastUpdateCheckAt,
         'lastUpdateCheckResult': lastUpdateCheckResult,
         'language': language,
@@ -368,6 +520,10 @@ class AppSettings {
         'webdavPassword': webdavPassword,
         'webdavLastSyncAt': webdavLastSyncAt,
         'webdavLastSyncResult': webdavLastSyncResult,
+        'disabledUnlockTargets': disabledUnlockTargets,
+        'customUnlockTargets': customUnlockTargets
+            .map((CustomUnlockTarget t) => t.toJson())
+            .toList(),
         'automationRules':
             automationRules.map((AutomationRule r) => r.toJson()).toList(),
         'automationHistory': automationHistory
@@ -377,6 +533,9 @@ class AppSettings {
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
         themeMode: json['themeMode']?.toString() ?? 'light',
+        themeId: json['themeId']?.toString() ?? '',
+        customThemeSeed:
+            (json['customThemeSeed'] as num?)?.toInt() ?? 0xFF4F46E5,
         askImportScope: json['askImportScope'] != false,
         lastImportScope: json['lastImportScope']?.toString() ?? 'nodesOnly',
         scopeChosenOnce: json['scopeChosenOnce'] == true,
@@ -405,9 +564,50 @@ class AppSettings {
         rulesetAutoUpdateIntervalHours:
             (json['rulesetAutoUpdateIntervalHours'] as num?)?.toInt() ?? 168,
         rulesetDownloadViaProxy: json['rulesetDownloadViaProxy'] != false,
+        exitProbeTiming: const <String>{'onOpen', '30', '60', '300'}
+                .contains(json['exitProbeTiming'])
+            ? json['exitProbeTiming'].toString()
+            : 'onOpen',
+        allNodesProbeIntervalMinutes:
+            (json['allNodesProbeIntervalMinutes'] as num?)?.toInt() ?? 0,
+        failoverCheckIntervalSeconds:
+            (json['failoverCheckIntervalSeconds'] as num?)?.toInt() ?? 120,
+        trafficRefreshSeconds:
+            (json['trafficRefreshSeconds'] as num?)?.toInt() ?? 2,
+        backgroundTrafficStatsSeconds:
+            (json['backgroundTrafficStatsSeconds'] as num?)?.toInt() ?? 60,
+        homeAnimation:
+            json['homeAnimation'] == 'always' ? 'always' : 'stopAfter',
+        urltestIntervalMinutes:
+            (json['urltestIntervalMinutes'] as num?)?.toInt() ?? 15,
+        urltestToleranceMs: (json['urltestToleranceMs'] as num?)?.toInt() ?? 50,
+        dnsEcsSubnet: json['dnsEcsSubnet']?.toString() ?? '',
+        dnsCacheCapacity: (json['dnsCacheCapacity'] as num?)?.toInt() ?? 0,
+        dnsDisableCache: json['dnsDisableCache'] == true,
+        dnsDisableExpire: json['dnsDisableExpire'] == true,
+        dnsReverseMapping: json['dnsReverseMapping'] == true,
+        dnsOptimisticCache: json['dnsOptimisticCache'] == true,
+        dnsQueryTimeoutSeconds: (json['dnsQueryTimeoutSeconds'] as num?)?.toInt() ?? 0,
+        cacheFileEnabled: json['cacheFileEnabled'] != false,
+        cacheStoreDns: json['cacheStoreDns'] == true,
+        clashApiEnabled: json['clashApiEnabled'] == true,
+        clashApiPort: (json['clashApiPort'] as num?)?.toInt() ?? 9090,
+        clashApiSecret: json['clashApiSecret']?.toString() ?? '',
+        multiplexEnabled: json['multiplexEnabled'] == true,
+        multiplexProtocol: json['multiplexProtocol']?.toString() ?? 'h2mux',
+        brutalUpMbps: (json['brutalUpMbps'] as num?)?.toInt() ?? 0,
+        brutalDownMbps: (json['brutalDownMbps'] as num?)?.toInt() ?? 0,
+        tcpFastOpen: json['tcpFastOpen'] == true,
+        udpFragment: json['udpFragment'] == true,
+        connectTimeoutSeconds: (json['connectTimeoutSeconds'] as num?)?.toInt() ?? 0,
+        networkStrategy: json['networkStrategy']?.toString() ?? '',
+        sniffTimeoutMs: (json['sniffTimeoutMs'] as num?)?.toInt() ?? 0,
+        tlsFragment: json['tlsFragment']?.toString() ?? '',
+        socksInboundPort: (json['socksInboundPort'] as num?)?.toInt() ?? 0,
+        httpInboundPort: (json['httpInboundPort'] as num?)?.toInt() ?? 0,
         lastUpdateCheckAt: json['lastUpdateCheckAt']?.toString() ?? '',
         lastUpdateCheckResult: json['lastUpdateCheckResult']?.toString() ?? '',
-        language: json['language']?.toString() ?? 'zh-Hans',
+        language: json['language'] == 'en' ? 'en' : 'zh-Hans',
         dnsSegment: json['dnsSegment']?.toString() ?? 'remote',
         dnsRespectRules: json['dnsRespectRules'] != false,
         webdavUrl: json['webdavUrl']?.toString() ?? '',
@@ -425,6 +625,27 @@ class AppSettings {
         webdavPassword: json['webdavPassword']?.toString() ?? '',
         webdavLastSyncAt: json['webdavLastSyncAt']?.toString() ?? '',
         webdavLastSyncResult: json['webdavLastSyncResult']?.toString() ?? '',
+        disabledUnlockTargets: json['disabledUnlockTargets'] is List
+            ? (json['disabledUnlockTargets'] as List)
+                .map((Object? v) => v.toString())
+                .where((String v) => v.isNotEmpty)
+                .toList()
+            : <String>[],
+        customUnlockTargets: json['customUnlockTargets'] is List
+            ? (json['customUnlockTargets'] as List)
+                .whereType<Map>()
+                .map(
+                  (Map<dynamic, dynamic> e) => CustomUnlockTarget.fromJson(
+                    e.map(
+                      (dynamic k, dynamic v) =>
+                          MapEntry<String, dynamic>(k.toString(), v),
+                    ),
+                  ),
+                )
+                .where((CustomUnlockTarget t) =>
+                    t.name.isNotEmpty && normalizeUnlockUrl(t.url) != null)
+                .toList()
+            : <CustomUnlockTarget>[],
         automationRules: json['automationRules'] is List
             ? (json['automationRules'] as List)
                 .whereType<Map>()
@@ -646,6 +867,45 @@ class NodeLatency {
     return (total / (ms.length - 1)).round();
   }
 
+  /// Samples from the same [source] as the latest measurement
+  /// (successes and failures); the basis for [failureRate] and
+  /// [smartScore] so TCP and urltest data never mix.
+  List<NodeLatencySample> get _sameSourceSamples => <NodeLatencySample>[
+        for (final NodeLatencySample s in history)
+          if (s.source == source) s,
+      ];
+
+  /// Failed share of same-source history, 0..1; null when there
+  /// is no history at all (never measured).
+  double? get failureRate {
+    final List<NodeLatencySample> samples = _sameSourceSamples;
+    if (samples.isEmpty) return null;
+    final int failed =
+        samples.where((NodeLatencySample s) => s.latencyMs == null).length;
+    return failed / samples.length;
+  }
+
+  /// 智能评分 0–100 from measured history: mean latency is the
+  /// base, failure rate scales it down hard (a fast-but-flaky
+  /// node must not win), jitter shaves a little more. Null when
+  /// never measured; a node whose every probe failed scores 0.
+  /// Display / ordering aid for the 智能 mode — the kernel still
+  /// picks via urltest, this never invents a current node.
+  int? get smartScore {
+    final double? rate = failureRate;
+    if (rate == null) return null;
+    final int? avg = averageMs;
+    if (avg == null) return 0;
+    // 50ms→~94, 150ms→~81, 300ms→~63, 600ms→~25, ≥800ms→5.
+    final double latencyPart = (100 - avg / 8).clamp(5, 99).toDouble();
+    final double jitterPenalty = ((jitterMs ?? 0) / 12).clamp(0, 12).toDouble();
+    final double score = latencyPart * (1 - rate * 0.75) - jitterPenalty;
+    // Latest probe failed: cap the score so a currently-dead
+    // node never looks healthy on old successes alone.
+    final double capped = ok ? score : (score > 35 ? 35 : score);
+    return capped.round().clamp(0, 100).toInt();
+  }
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         if (latencyMs != null) 'latencyMs': latencyMs,
         if (checkedAt != null) 'checkedAt': checkedAt!.toIso8601String(),
@@ -770,6 +1030,7 @@ class StoredState {
     Map<String, String>? nodeDetours,
     List<SubscriptionTemplate>? subscriptionTemplates,
     List<RoutingProfile>? userScenarios,
+    List<CustomImportTemplate>? customImportTemplates,
     this.homeCards,
     this.activeProfile,
     AppSettings? settings,
@@ -785,6 +1046,8 @@ class StoredState {
         subscriptionTemplates =
             subscriptionTemplates ?? <SubscriptionTemplate>[],
         userScenarios = userScenarios ?? <RoutingProfile>[],
+        customImportTemplates =
+            customImportTemplates ?? <CustomImportTemplate>[],
         settings = settings ?? AppSettings();
 
   static const int schemaVersion = 1;
@@ -829,6 +1092,9 @@ class StoredState {
   /// Null = never customised, resolves to the default layout.
   List<String>? homeCards;
 
+  /// User-saved custom import field-mapping templates, newest first.
+  final List<CustomImportTemplate> customImportTemplates;
+
   final AppSettings settings;
 
   List<ProxyNode> get allNodes => <ProxyNode>[
@@ -853,6 +1119,8 @@ class StoredState {
             subscriptionTemplates.map((t) => t.toJson()).toList(),
         'userScenarios': userScenarios.map((p) => p.toJson()).toList(),
         if (homeCards != null) 'homeCards': homeCards,
+        'customImportTemplates':
+            customImportTemplates.map((t) => t.toJson()).toList(),
         'settings': settings.toJson(),
       };
 
@@ -897,6 +1165,10 @@ class StoredState {
       userScenarios: asMapList(json['userScenarios'])
           .map(RoutingProfile.fromJson)
           .where((p) => p.id.isNotEmpty)
+          .toList(),
+      customImportTemplates: asMapList(json['customImportTemplates'])
+          .map(CustomImportTemplate.fromJson)
+          .where((t) => t.id.isNotEmpty)
           .toList(),
       homeCards: json['homeCards'] is List
           ? (json['homeCards'] as List)

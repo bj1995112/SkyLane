@@ -92,7 +92,7 @@ class _QrScanPageState extends State<QrScanPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: Colors.black,
+      backgroundColor: AppColors.black,
       body: Stack(
         fit: StackFit.expand,
         children: <Widget>[
@@ -101,14 +101,15 @@ class _QrScanPageState extends State<QrScanPage> {
             onDetect: _onDetect,
             placeholderBuilder: (BuildContext context) {
               return const ColoredBox(
-                color: Colors.black,
+                color: AppColors.black,
                 child: Center(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      CircularProgressIndicator(color: Colors.white),
+                      CircularProgressIndicator(color: AppColors.white),
                       SizedBox(height: AppSpacing.md),
-                      Text('正在启动相机…', style: TextStyle(color: Colors.white70)),
+                      Text('正在启动相机…',
+                          style: TextStyle(color: AppColors.white70)),
                     ],
                   ),
                 ),
@@ -134,19 +135,21 @@ class _QrScanPageState extends State<QrScanPage> {
                     width: 260,
                     height: 260,
                     decoration: BoxDecoration(
-                      border: Border.all(color: Colors.white, width: 2),
-                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(color: AppColors.white, width: 2),
+                      borderRadius: BorderRadius.circular(AppRadius.xxl),
                     ),
                   ),
                   const SizedBox(height: AppSpacing.lg),
                   const Text(
                     '将订阅或节点二维码放入框内',
-                    style: TextStyle(color: Colors.white, fontSize: 15),
+                    style: TextStyle(
+                        color: AppColors.white, fontSize: AppType.title),
                   ),
                   const SizedBox(height: AppSpacing.xs),
                   const Text(
                     '支持订阅链接与 ss / vmess / vless / trojan 等节点二维码',
-                    style: TextStyle(color: Colors.white70, fontSize: 12),
+                    style: TextStyle(
+                        color: AppColors.white70, fontSize: AppType.labelLarge),
                   ),
                 ],
               ),
@@ -172,8 +175,8 @@ class _QrScanPageState extends State<QrScanPage> {
                         '扫码导入',
                         textAlign: TextAlign.center,
                         style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 17,
+                          color: AppColors.white,
+                          fontSize: AppType.bodyLarge,
                           fontWeight: FontWeight.w700,
                         ),
                       ),
@@ -221,14 +224,14 @@ class _QrScanPageState extends State<QrScanPage> {
                   width: double.infinity,
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(
-                      backgroundColor: Colors.white,
-                      foregroundColor: Colors.black,
+                      backgroundColor: AppColors.white,
+                      foregroundColor: AppColors.black,
                       minimumSize: const Size(0, 50),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(AppRadius.pill),
                       ),
                       textStyle: const TextStyle(
-                        fontSize: 15,
+                        fontSize: AppType.title,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
@@ -253,11 +256,11 @@ class _QrScanPageState extends State<QrScanPage> {
     return Opacity(
       opacity: onTap == null ? 0.4 : 1,
       child: Material(
-        color: Colors.black.withValues(alpha: 0.45),
+        color: AppColors.black.withValues(alpha: 0.45),
         shape: const CircleBorder(),
         child: IconButton(
           tooltip: tooltip,
-          icon: Icon(icon, color: Colors.white, size: 20),
+          icon: Icon(icon, color: AppColors.white, size: 20),
           onPressed: onTap,
         ),
       ),
@@ -298,7 +301,7 @@ class _ScanError extends StatelessWidget {
         ),
     };
     return ColoredBox(
-      color: Colors.black,
+      color: AppColors.black,
       child: Center(
         child: Padding(
           padding: const EdgeInsets.all(AppSpacing.xl),
@@ -308,14 +311,14 @@ class _ScanError extends StatelessWidget {
               const Icon(
                 Icons.no_photography_outlined,
                 size: 48,
-                color: Colors.white70,
+                color: AppColors.white70,
               ),
               const SizedBox(height: AppSpacing.lg),
               Text(
                 title,
                 style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
+                  color: AppColors.white,
+                  fontSize: AppType.subtitle,
                   fontWeight: FontWeight.w700,
                 ),
               ),
@@ -323,21 +326,21 @@ class _ScanError extends StatelessWidget {
               Text(
                 detail,
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70, height: 1.5),
+                style: const TextStyle(color: AppColors.white70, height: 1.5),
               ),
               const SizedBox(height: AppSpacing.xl),
               SizedBox(
                 width: double.infinity,
                 child: FilledButton(
                   style: FilledButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: Colors.black,
+                    backgroundColor: AppColors.white,
+                    foregroundColor: AppColors.black,
                     minimumSize: const Size(0, 50),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(AppRadius.pill),
                     ),
                     textStyle: const TextStyle(
-                      fontSize: 15,
+                      fontSize: AppType.title,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -350,7 +353,7 @@ class _ScanError extends StatelessWidget {
                 onPressed: onClose,
                 child: const Text(
                   '关闭',
-                  style: TextStyle(color: Colors.white70),
+                  style: TextStyle(color: AppColors.white70),
                 ),
               ),
             ],

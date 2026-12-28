@@ -72,14 +72,14 @@ Future<void> showLogCenter(
                       '日志中心',
                       style: AppText.of(sheetContext)
                           .pageTitle()
-                          .copyWith(fontSize: 22),
+                          .copyWith(fontSize: AppType.metricLarge),
                     ),
-                    const SizedBox(height: 2),
+                    const SizedBox(height: AppSpacing.xxs),
                     Text(
                       '内核、引擎与连接事件的全部记录，只此一处',
                       style: AppText.of(sheetContext)
                           .bodySmall()
-                          .copyWith(fontSize: 13),
+                          .copyWith(fontSize: AppType.bodyCompact),
                     ),
                   ],
                 ),
@@ -298,16 +298,16 @@ class _LogCenterBodyState extends State<LogCenterBody> {
 
   Widget _summaryChip(String label, int count, Color color) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.s10, vertical: AppSpacing.s5),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
       child: Text(
         '$label $count',
-        style: AppText.of(context)
-            .bodySmall(color)
-            .copyWith(fontSize: 12, fontWeight: FontWeight.w700),
+        style: AppText.of(context).bodySmall(color).copyWith(
+            fontSize: AppType.labelLarge, fontWeight: FontWeight.w700),
       ),
     );
   }
@@ -326,17 +326,18 @@ class _LogCenterBodyState extends State<LogCenterBody> {
           const SizedBox(height: AppSpacing.sm),
           Text(
             filteredEmpty ? '没有匹配的日志' : '暂无日志',
-            style: AppText.of(context)
-                .sectionTitle()
-                .copyWith(fontSize: 18, fontWeight: FontWeight.w700),
+            style: AppText.of(context).sectionTitle().copyWith(
+                fontSize: AppType.subtitle, fontWeight: FontWeight.w700),
           ),
-          const SizedBox(height: 2),
+          const SizedBox(height: AppSpacing.xxs),
           Text(
             filteredEmpty
                 ? '换个关键词，或清除分类 / 级别 / 时间筛选再看'
                 : '连接内核、更新规则集后，内核与引擎记录会出现在这里',
             textAlign: TextAlign.center,
-            style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+            style: AppText.of(context)
+                .bodySmall()
+                .copyWith(fontSize: AppType.bodyCompact),
           ),
           if (filteredEmpty) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
@@ -429,7 +430,9 @@ class _LogCenterBodyState extends State<LogCenterBody> {
           '显示 ${displayed.length} 条 · 筛选出 ${shown.length} 条 · '
           '共 ${all.length} 条（新→旧，点任意一条复制）'
           '${shown.length > displayCap ? '，超出部分请缩小筛选或导出' : ''}',
-          style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+          style: AppText.of(context)
+              .bodySmall()
+              .copyWith(fontSize: AppType.bodyCompact),
         ),
         const SizedBox(height: AppSpacing.sm),
         Container(
@@ -458,7 +461,8 @@ class _LogCenterBodyState extends State<LogCenterBody> {
                           }
                         },
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          padding: const EdgeInsets.symmetric(
+                              vertical: AppSpacing.xs),
                           child: Align(
                             alignment: Alignment.centerLeft,
                             child: Text(

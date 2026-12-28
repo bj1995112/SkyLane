@@ -348,6 +348,7 @@ String formatLabelOf(String format) {
     'singbox-json' => 'sing-box JSON',
     'base64-links' => '分享链接（Base64）',
     'links' => '分享链接',
+    'custom' => '自定义模板',
     _ => '未知格式',
   };
 }

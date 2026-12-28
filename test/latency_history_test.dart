@@ -261,8 +261,6 @@ void main() {
           body: ToolsPage(
             engine: engine,
             controller: app,
-            themeMode: ThemeMode.light,
-            onThemeModeChanged: (_) {},
           ),
         ),
       ),

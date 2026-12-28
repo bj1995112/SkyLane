@@ -55,8 +55,6 @@ Widget _app(ThemeMode mode) {
     home: AppShell(
       appController: _appController,
       engine: _engine,
-      themeMode: mode,
-      onThemeModeChanged: (_) {},
     ),
   );
 }
@@ -66,8 +64,7 @@ void main() {
     await _loadFonts();
     // No native kernel in tests: answer method calls with null and
     // keep the event stream silent instead of throwing.
-    const MethodChannel methods =
-        MethodChannel('com.bj1995112.skylane/kernel');
+    const MethodChannel methods = MethodChannel('com.bj1995112.skylane/kernel');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(methods, (MethodCall call) async => null);
     const MethodChannel events =

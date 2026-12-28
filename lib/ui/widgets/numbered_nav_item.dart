@@ -39,12 +39,12 @@ class NumberedNavItem extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.md,
-        vertical: 2,
+        vertical: AppSpacing.xxs,
       ),
       child: Material(
         color: selected
             ? AppColors.accent.withValues(alpha: 0.12)
-            : Colors.transparent,
+            : AppColors.transparent,
         borderRadius: BorderRadius.circular(AppRadius.md),
         child: InkWell(
           onTap: onTap,
@@ -52,14 +52,14 @@ class NumberedNavItem extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.md,
-              vertical: 11,
+              vertical: AppSpacing.s11,
             ),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(AppRadius.md),
               border: Border.all(
                 color: selected
                     ? AppColors.accent.withValues(alpha: 0.45)
-                    : Colors.transparent,
+                    : AppColors.transparent,
               ),
             ),
             child: Row(
@@ -68,7 +68,8 @@ class NumberedNavItem extends StatelessWidget {
                   number,
                   style: AppText.of(context).mono(
                     size: 12,
-                    color: selected ? AppColors.accent : context.palette.textMuted,
+                    color:
+                        selected ? AppColors.accent : context.palette.textMuted,
                     weight: FontWeight.w700,
                   ),
                 ),
@@ -76,16 +77,17 @@ class NumberedNavItem extends StatelessWidget {
                 Icon(
                   icon,
                   size: 19,
-                  color: selected ? AppColors.accent : context.palette.textMuted,
+                  color:
+                      selected ? AppColors.accent : context.palette.textMuted,
                 ),
                 const SizedBox(width: AppSpacing.md),
                 Expanded(
                   child: Text(
                     label,
                     style: AppText.of(context).body(foreground).copyWith(
-                      fontWeight:
-                          selected ? FontWeight.w600 : FontWeight.w400,
-                    ),
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w400,
+                        ),
                   ),
                 ),
                 if (selected)
@@ -112,28 +114,28 @@ class NumberedNavItem extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 7),
+          padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Container(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 3,
+                  horizontal: AppSpacing.s14,
+                  vertical: AppSpacing.s3,
                 ),
                 decoration: BoxDecoration(
                   color: selected
                       ? AppColors.accent.withValues(alpha: 0.14)
-                      : Colors.transparent,
+                      : AppColors.transparent,
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                 ),
                 child: Icon(icon, size: 20, color: foreground),
               ),
-              const SizedBox(height: 2),
+              const SizedBox(height: AppSpacing.xxs),
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 10.5,
+                  fontSize: AppType.labelSmall,
                   fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                   color: selected
                       ? context.palette.textPrimary

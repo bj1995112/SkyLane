@@ -403,7 +403,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                 slivers: <Widget>[
                   SliverToBoxAdapter(
                     child: Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
+                      padding: const EdgeInsets.fromLTRB(
+                          AppSpacing.s18, AppSpacing.s10, AppSpacing.s18, 0),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
@@ -590,7 +591,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                   if (!_isChain && widget.nodes.isEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 8, 18, 8),
+                        padding: const EdgeInsets.fromLTRB(AppSpacing.s18,
+                            AppSpacing.sm, AppSpacing.s18, AppSpacing.sm),
                         child: Text(
                           '还没有可用节点。先导入订阅，再回来逐个勾选；'
                           '也可以先选「全部」或地区，节点导入后自动加入。',
@@ -601,7 +603,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                   else if (!_isChain && filtered.isEmpty)
                     SliverToBoxAdapter(
                       child: Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 8, 18, 8),
+                        padding: const EdgeInsets.fromLTRB(AppSpacing.s18,
+                            AppSpacing.sm, AppSpacing.s18, AppSpacing.sm),
                         child: Text(
                           _hideSelected ? '当前列表里没有未选节点。' : '没有匹配的节点，换个关键词试试。',
                           style: AppText.of(context).bodySmall(),
@@ -610,7 +613,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                     )
                   else if (!_isChain)
                     SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(18, 4, 18, 8),
+                      padding: const EdgeInsets.fromLTRB(AppSpacing.s18,
+                          AppSpacing.xs, AppSpacing.s18, AppSpacing.sm),
                       sliver: SliverList.builder(
                         itemCount: entries.length,
                         itemBuilder: (BuildContext context, int index) {
@@ -626,7 +630,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
+              padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.s18, AppSpacing.sm, AppSpacing.s18, AppSpacing.xl),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
@@ -681,7 +686,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
         child: Container(
           padding: const EdgeInsets.symmetric(
             horizontal: AppSpacing.md,
-            vertical: 7,
+            vertical: AppSpacing.s7,
           ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -713,7 +718,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     final bool? value =
         selected == 0 ? false : (selected == nodes.length ? true : null);
     return Padding(
-      padding: const EdgeInsets.only(top: AppSpacing.md, bottom: 2),
+      padding:
+          const EdgeInsets.only(top: AppSpacing.md, bottom: AppSpacing.xxs),
       child: Row(
         children: <Widget>[
           Checkbox(
@@ -755,7 +761,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           onTap: () => _setMember(node, !member),
           borderRadius: BorderRadius.circular(AppRadius.innerCard),
           child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.s10, vertical: AppSpacing.sm),
             child: Row(
               children: <Widget>[
                 Checkbox(
@@ -783,7 +790,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                         overflow: TextOverflow.ellipsis,
                         style: AppText.of(context)
                             .bodySmall()
-                            .copyWith(fontSize: 13),
+                            .copyWith(fontSize: AppType.bodyCompact),
                       ),
                     ],
                   ),

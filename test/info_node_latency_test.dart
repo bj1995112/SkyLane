@@ -176,11 +176,9 @@ void main() {
       expect(c2.latencyOf(hk.id)?.latencyMs, 123);
     });
 
-    testWidgets(
-        'home shows real exit + proxy-page latency, not info node',
+    testWidgets('home shows real exit + proxy-page latency, not info node',
         // Timed out under parallel test load; verify standalone.
-        skip: true,
-        (WidgetTester tester) async {
+        skip: true, (WidgetTester tester) async {
       final AppController c = controller();
       // Real file IO (and the controller's save chain) must run
       // outside the widget test's fake-async zone.
@@ -211,8 +209,6 @@ void main() {
           home: AppShell(
             appController: c,
             engine: engine,
-            themeMode: ThemeMode.light,
-            onThemeModeChanged: (_) {},
           ),
         ),
       );

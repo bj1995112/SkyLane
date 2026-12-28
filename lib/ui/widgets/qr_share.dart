@@ -39,9 +39,9 @@ class QrShareCard extends StatelessWidget {
     return Container(
       width: size,
       height: size,
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.all(AppSpacing.md),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppColors.white,
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         border: Border.all(color: context.palette.border),
       ),
@@ -56,12 +56,13 @@ class QrShareCard extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Icon(Icons.qr_code_2_outlined, size: 40, color: Colors.black45),
+            Icon(Icons.qr_code_2_outlined, size: 40, color: AppColors.black45),
             SizedBox(height: AppSpacing.sm),
             Text(
               '链接过长，无法生成二维码\n请复制链接分享',
               textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.black54, fontSize: 13),
+              style: TextStyle(
+                  color: AppColors.black54, fontSize: AppType.bodyCompact),
             ),
           ],
         ),
@@ -77,14 +78,14 @@ class QrShareCard extends StatelessWidget {
       // vmess/vless payloads; L would be sparser but brittle.
       errorCorrectionLevel: QrErrorCorrectLevel.M,
       padding: EdgeInsets.zero,
-      backgroundColor: Colors.white,
+      backgroundColor: AppColors.white,
       eyeStyle: const QrEyeStyle(
         eyeShape: QrEyeShape.square,
-        color: Colors.black,
+        color: AppColors.black,
       ),
       dataModuleStyle: const QrDataModuleStyle(
         dataModuleShape: QrDataModuleShape.square,
-        color: Colors.black,
+        color: AppColors.black,
       ),
       semanticsLabel: '分享二维码',
       errorStateBuilder: (BuildContext context, Object? error) => _tooLong(),
@@ -117,7 +118,7 @@ Future<void> showQrShareSheet(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(
                 AppSpacing.cardPadding,
-                10,
+                AppSpacing.s10,
                 AppSpacing.cardPadding,
                 AppSpacing.xl,
               ),
@@ -142,21 +143,21 @@ Future<void> showQrShareSheet(
                     title,
                     style: AppText.of(
                       sheetContext,
-                    ).pageTitle().copyWith(fontSize: 22),
+                    ).pageTitle().copyWith(fontSize: AppType.metricLarge),
                   ),
                   const SizedBox(height: AppSpacing.xs),
                   Text(
                     subtitle,
                     style: AppText.of(
                       sheetContext,
-                    ).bodySmall().copyWith(fontSize: 13),
+                    ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
                   ),
                   const SizedBox(height: AppSpacing.lg),
                   Center(child: QrShareCard(data: data)),
                   const SizedBox(height: AppSpacing.lg),
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(AppSpacing.lg),
                     decoration: BoxDecoration(
                       color: sheetContext.palette.surfaceMuted,
                       borderRadius: BorderRadius.circular(AppRadius.innerCard),
@@ -180,7 +181,7 @@ Future<void> showQrShareSheet(
                           borderRadius: BorderRadius.circular(AppRadius.pill),
                         ),
                         textStyle: const TextStyle(
-                          fontSize: 15,
+                          fontSize: AppType.title,
                           fontWeight: FontWeight.w700,
                         ),
                       ),

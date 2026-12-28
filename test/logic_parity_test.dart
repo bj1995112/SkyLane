@@ -121,7 +121,7 @@ void main() {
         .whereType<Map>()
         .firstWhere((o) => o['tag'] == outboundOf('a.example'));
     expect(clone['type'], 'urltest');
-    expect(clone['interval'], '1m'); // failover probing
+    expect(clone['interval'], '120s'); // failover check interval (recommended)
     expect(profile.pools.first.selectorType, SelectorType.auto);
   });
 }

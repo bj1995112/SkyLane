@@ -69,6 +69,8 @@ enum ProxyProtocol {
   vless,
   trojan,
   hysteria2,
+  hysteria,
+  anytls,
   tuic,
   wireguard,
   socks,
@@ -91,8 +93,11 @@ enum ProxyProtocol {
         return ProxyProtocol.trojan;
       case 'hysteria2':
       case 'hy2':
-      case 'hysteria':
         return ProxyProtocol.hysteria2;
+      case 'hysteria':
+        return ProxyProtocol.hysteria;
+      case 'anytls':
+        return ProxyProtocol.anytls;
       case 'tuic':
         return ProxyProtocol.tuic;
       case 'wireguard':
@@ -282,6 +287,10 @@ enum ImportMode {
   /// Import nodes only; keep SkyLane's preset routing profile.
   nodesOnly,
 
+  /// Import nodes and turn the subscription's policy groups into
+  /// exit pools, keeping the local policies / rules untouched.
+  nodesAndPools,
+
   /// Import nodes and map the subscription's policy groups / rules into
   /// the four-layer routing model.
   nodesAndPolicies;
@@ -291,6 +300,109 @@ enum ImportMode {
       if (v.name == raw) return v;
     }
     return ImportMode.nodesOnly;
+  }
+}
+
+/// Which kernel payload shape an import should be parsed as.
+///
+/// [auto] (the default) sniffs the payload; the rest force one
+/// shape so a mis-detected subscription can be corrected by hand
+/// instead of failing. [custom] parses through a user-saved
+/// [CustomImportTemplate] field mapping.
+enum ImportFormatChoice {
+  auto('自动识别'),
+  clashYaml('Clash YAML'),
+  singBoxJson('sing-box JSON'),
+  shareLinks('分享链接'),
+  base64('Base64'),
+  custom('自定义模板');
+
+  const ImportFormatChoice(this.label);
+  final String label;
+
+  static ImportFormatChoice fromWire(String? raw) {
+    for (final v in ImportFormatChoice.values) {
+      if (v.name == raw) return v;
+    }
+    return ImportFormatChoice.auto;
+  }
+}
+
+/// User-defined field mapping for payloads none of the built-in
+/// kernel shapes match: where the node list lives and which field
+/// of each entry carries name / server / port / protocol /
+/// credentials. Field names may be dot paths (`auth.uuid`).
+/// Saved templates are reusable across imports.
+class CustomImportTemplate {
+  const CustomImportTemplate({
+    required this.id,
+    required this.name,
+    this.listPath = '',
+    this.nameField = 'name',
+    this.serverField = 'server',
+    this.portField = 'port',
+    this.protocolField = 'type',
+    this.defaultProtocol = 'trojan',
+    this.uuidField = 'uuid',
+    this.passwordField = 'password',
+    this.methodField = 'cipher',
+    this.usernameField = 'username',
+  });
+
+  final String id;
+  final String name;
+
+  /// Dot path to the node list inside the payload root; empty =
+  /// root list, or the first of proxies/nodes/servers/outbounds/
+  /// items/data found at the root.
+  final String listPath;
+  final String nameField;
+  final String serverField;
+  final String portField;
+  final String protocolField;
+
+  /// Protocol used when [protocolField] is absent on an entry.
+  final String defaultProtocol;
+  final String uuidField;
+  final String passwordField;
+  final String methodField;
+  final String usernameField;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'listPath': listPath,
+        'nameField': nameField,
+        'serverField': serverField,
+        'portField': portField,
+        'protocolField': protocolField,
+        'defaultProtocol': defaultProtocol,
+        'uuidField': uuidField,
+        'passwordField': passwordField,
+        'methodField': methodField,
+        'usernameField': usernameField,
+      };
+
+  factory CustomImportTemplate.fromJson(Map<String, dynamic> json) {
+    String s(String key, String fallback) {
+      final String v = (json[key] ?? '').toString().trim();
+      return v.isEmpty ? fallback : v;
+    }
+
+    return CustomImportTemplate(
+      id: (json['id'] ?? '').toString(),
+      name: s('name', '自定义模板'),
+      listPath: (json['listPath'] ?? '').toString().trim(),
+      nameField: s('nameField', 'name'),
+      serverField: s('serverField', 'server'),
+      portField: s('portField', 'port'),
+      protocolField: s('protocolField', 'type'),
+      defaultProtocol: s('defaultProtocol', 'trojan'),
+      uuidField: s('uuidField', 'uuid'),
+      passwordField: s('passwordField', 'password'),
+      methodField: s('methodField', 'cipher'),
+      usernameField: s('usernameField', 'username'),
+    );
   }
 }
 

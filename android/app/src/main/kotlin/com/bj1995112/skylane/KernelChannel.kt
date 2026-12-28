@@ -243,9 +243,10 @@ object KernelChannel {
                                     SkyLaneVpnService.EXTRA_PROFILE_NAME,
                                     call.argument<String>("profileName"),
                                 )
-                            // 开机自连：保存最后配置，BootReceiver /
-                            // Always-on VPN 可无 Dart 侧重启同一隧道。
-                            BootState.saveRunningConfig(
+                            // 保存为候选配置：内核真跑起来后才晋升
+                            // last-known-good（开机自连/回滚用），
+                            // 启动失败不覆盖上次可用配置。
+                            BootState.saveCandidateConfig(
                                 activity,
                                 config,
                                 call.argument<String>("profileName"),

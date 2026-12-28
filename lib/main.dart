@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app/app_config.dart';
 import 'app/app_shell.dart';
 import 'app/app_theme.dart';
 import 'app/engine_controller.dart';
+import 'app/l10n.dart';
 import 'data/app_controller.dart';
 
 /// SkyLane entry point. Light theme by default (warm cream); the
@@ -44,31 +46,55 @@ class SkyLaneApp extends StatefulWidget {
 }
 
 class _SkyLaneAppState extends State<SkyLaneApp> {
-  late ThemeMode _themeMode = _modeOf(widget.appController.settings.themeMode);
-
-  static ThemeMode _modeOf(String name) => switch (name) {
-        'dark' => ThemeMode.dark,
-        'system' => ThemeMode.system,
-        _ => ThemeMode.light,
-      };
-
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: AppConfig.appName,
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.light(),
-      darkTheme: AppTheme.dark(),
-      themeMode: _themeMode,
-      home: AppShell(
-        appController: widget.appController,
-        engine: widget.engine,
-        themeMode: _themeMode,
-        onThemeModeChanged: (ThemeMode mode) {
-          setState(() => _themeMode = mode);
-          widget.appController.setThemeMode(mode.name);
-        },
-      ),
+    // Rebuild on settings changes so a language switch applies
+    // immediately (and persists via AppController.setLanguage).
+    return ListenableBuilder(
+      listenable: widget.appController,
+      builder: (BuildContext context, Widget? _) {
+        final String language =
+            SkyLanguage.normalize(widget.appController.settings.language);
+        // Theme selection applies immediately: AppController
+        // notifies on setTheme, and this builder re-reads settings.
+        final SkyThemeId themeId = SkyThemeId.parse(
+          widget.appController.settings.themeId,
+          legacyMode: widget.appController.settings.themeMode,
+        );
+        final Color customSeed =
+            Color(widget.appController.settings.customThemeSeed);
+        final bool followSystem = themeId == SkyThemeId.system;
+        return MaterialApp(
+          title: AppConfig.appName,
+          debugShowCheckedModeBanner: false,
+          theme: followSystem
+              ? AppTheme.light()
+              : AppTheme.of(themeId, customSeed: customSeed),
+          darkTheme: followSystem
+              ? AppTheme.dark()
+              : AppTheme.of(themeId, customSeed: customSeed),
+          themeMode: followSystem
+              ? ThemeMode.system
+              : (themeId.brightness == Brightness.dark
+                  ? ThemeMode.dark
+                  : ThemeMode.light),
+          locale: SkyLanguage.localeOf(language),
+          supportedLocales: SkyLanguage.supportedLocales,
+          localizationsDelegates: const <LocalizationsDelegate<dynamic>>[
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          builder: (BuildContext context, Widget? child) => SkyL10n(
+            language: language,
+            child: child ?? const SizedBox.shrink(),
+          ),
+          home: AppShell(
+            appController: widget.appController,
+            engine: widget.engine,
+          ),
+        );
+      },
     );
   }
 }

@@ -260,6 +260,34 @@ void main() {
           <String>[RulesetSource.sagernet]);
     });
 
+    test('switchRulesetSource is atomic single-select', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final engine = EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      engine.setProfile(recommendedProfile().copyWith(
+        enabledRulesetSources: <String>[RulesetSource.sagernet],
+        ruleSets: const <RuleSetRef>[
+          RuleSetRef(tag: 'geosite-cn', url: 'https://x/cn.srs'),
+          RuleSetRef(tag: 'geoip-cn', url: 'https://x/geoip-cn.srs'),
+        ],
+      ));
+      await engine.switchRulesetSource(
+        RulesetSource.custom,
+        customTemplate: 'http://127.0.0.1:1/{tag}.srs',
+      );
+      // Exactly one source remains (old sequential disable hit the
+      // at-least-one guard and left two enabled).
+      expect(engine.profile.enabledRulesetSources,
+          <String>[RulesetSource.custom]);
+      expect(engine.sourceSelection(RulesetSource.custom),
+          (selected: 2, total: 2));
+      expect(
+        engine.profile.ruleSets
+            .where((r) => r.sourceId == RulesetSource.sagernet && r.enabled),
+        isEmpty,
+      );
+    });
+
     test('profile json round-trips source and custom rules', () {
       final profile = recommendedProfile().copyWith(
         rulesetSource: RulesetSource.dustinwin,

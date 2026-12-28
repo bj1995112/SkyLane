@@ -13,6 +13,8 @@
 library;
 
 import 'dart:convert';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:yaml/yaml.dart';
 
@@ -277,6 +279,25 @@ RulesetInspection inspectRulesetBytes(List<int> bytes, {String? urlHint}) {
     return _inspectSourceJson(bytes, trimmed);
   }
   return _inspectListText(body, urlHint: urlHint);
+}
+
+/// Async wrapper: large text/JSON payloads are parsed+converted in
+/// a background isolate so batch updates do not jank the UI.
+/// Small payloads and .srs binaries (magic check only) stay sync.
+Future<RulesetInspection> inspectRulesetBytesAsync(List<int> bytes,
+    {String? urlHint}) {
+  final bool isSrs = bytes.length >= 4 &&
+      bytes[0] == 0x53 &&
+      bytes[1] == 0x52 &&
+      bytes[2] == 0x53 &&
+      bytes[3] < 0x20;
+  if (isSrs || bytes.length < 256 * 1024) {
+    return Future<RulesetInspection>.value(
+        inspectRulesetBytes(bytes, urlHint: urlHint));
+  }
+  final Uint8List copy = Uint8List.fromList(bytes);
+  return Isolate.run(
+      () => inspectRulesetBytes(copy, urlHint: urlHint));
 }
 
 const List<String> _countableFields = <String>[
@@ -792,5 +813,76 @@ const List<RecommendedRuleset> recommendedRulesets = <RecommendedRuleset>[
     description: 'Steam、Epic 等游戏平台域名',
     group: '游戏',
     suggestedAction: 'proxy',
+  ),
+];
+
+// ---------------------------------------------------------------------------
+// Add templates (custom add sheet)
+// ---------------------------------------------------------------------------
+
+/// One-tap template for the custom-add sheet: fills an example
+/// link and pre-selects the matching disposition. Real entries
+/// reuse verified catalog URLs; format templates use an
+/// `example.com` placeholder the user replaces with their link.
+class RulesetAddTemplate {
+  const RulesetAddTemplate({
+    required this.label,
+    required this.exampleUrl,
+    required this.actionLabel,
+    required this.hint,
+    this.isPlaceholder = false,
+  });
+
+  final String label;
+  final String exampleUrl;
+
+  /// 代理 / 直连 / 拦截 — pre-selected disposition in the sheet.
+  final String actionLabel;
+  final String hint;
+  final bool isPlaceholder;
+}
+
+const List<RulesetAddTemplate> rulesetAddTemplates = <RulesetAddTemplate>[
+  RulesetAddTemplate(
+    label: '广告拦截 · .srs',
+    exampleUrl: 'https://raw.githubusercontent.com/DustinWin/'
+        'ruleset_geodata/sing-box-ruleset/ads.srs',
+    actionLabel: '拦截',
+    hint: '已填入广告集示例，处置预选「拦截」，可直接添加或换成你的链接',
+  ),
+  RulesetAddTemplate(
+    label: '国内直连 · .srs',
+    exampleUrl: 'https://raw.githubusercontent.com/DustinWin/'
+        'ruleset_geodata/sing-box-ruleset/cn.srs',
+    actionLabel: '直连',
+    hint: '已填入国内域名集示例，处置预选「直连」',
+  ),
+  RulesetAddTemplate(
+    label: 'AI 代理 · .srs',
+    exampleUrl: 'https://raw.githubusercontent.com/DustinWin/'
+        'ruleset_geodata/sing-box-ruleset/ai.srs',
+    actionLabel: '代理',
+    hint: '已填入 AI 服务集示例，处置预选「代理」',
+  ),
+  RulesetAddTemplate(
+    label: 'sing-box JSON 模板',
+    exampleUrl: 'https://example.com/rules.json',
+    actionLabel: '代理',
+    hint: '把 example.com 换成你的源码 JSON 直链（{version, rules:[…]}）',
+    isPlaceholder: true,
+  ),
+  RulesetAddTemplate(
+    label: 'Clash YAML 模板',
+    exampleUrl: 'https://example.com/rules.yaml',
+    actionLabel: '代理',
+    hint: '把 example.com 换成你的 Clash rule-provider YAML 直链（payload 列表）',
+    isPlaceholder: true,
+  ),
+  RulesetAddTemplate(
+    label: '文本列表模板',
+    exampleUrl: 'https://example.com/rules.txt',
+    actionLabel: '代理',
+    hint: '把 example.com 换成你的文本列表直链（DOMAIN-SUFFIX,example.com 每行一条）',
+    isPlaceholder: true,
   ),
 ];

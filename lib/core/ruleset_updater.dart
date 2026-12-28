@@ -13,8 +13,10 @@ library;
 
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
-import 'custom_ruleset.dart' show inspectRulesetBytes;
+import 'custom_ruleset.dart'
+    show inspectRulesetBytesAsync;
 import 'models.dart';
 import 'ruleset_sources.dart' show mirrorCandidatesFor;
 
@@ -124,7 +126,7 @@ class LocalRulesetUpdater extends RulesetUpdater {
   @override
   Future<bool> verify(RuleSetRef ref, List<int> bytes) async {
     try {
-      inspectRulesetBytes(bytes, urlHint: ref.url);
+      await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
       return true;
     } on FormatException {
       return false;
@@ -142,7 +144,8 @@ class LocalRulesetUpdater extends RulesetUpdater {
     // text lists are stored as source JSON, and the inspected
     // format decides the cache extension. A FormatException here
     // leaves the previous copy untouched.
-    final inspection = inspectRulesetBytes(bytes, urlHint: ref.url);
+    final inspection =
+        await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
     final storedRef = ref.copyWith(format: inspection.format);
     final target = File(localPathFor(storedRef));
     await target.parent.create(recursive: true);
@@ -277,7 +280,7 @@ Future<({List<int> bytes, String host, bool viaProxy})> downloadBytesRacing(
   int maxBytes = 64 * 1024 * 1024,
   String userAgent = 'SkyLane/0.1 (sing-box client)',
   List<String> Function(String url)? candidatesFor,
-  void Function(List<int> bytes)? validate,
+  FutureOr<void> Function(List<int> bytes)? validate,
   void Function(int receivedBytes, int? totalBytes)? onProgress,
   Future<void> Function(Duration)? sleeper,
   HttpClient Function()? clientFactory,
@@ -342,7 +345,7 @@ Future<({List<int> bytes, String host})> _downloadOnce(
   required Duration timeout,
   required int maxBytes,
   required String userAgent,
-  void Function(List<int> bytes)? validate,
+  FutureOr<void> Function(List<int> bytes)? validate,
   void Function(int receivedBytes, int? totalBytes)? onProgress,
   HttpClient Function()? clientFactory,
 }) async {
@@ -366,22 +369,23 @@ Future<({List<int> bytes, String host})> _downloadOnce(
       );
     }
     final total = response.contentLength > 0 ? response.contentLength : null;
-    final bytes = <int>[];
+    final builder = BytesBuilder(copy: false);
     await for (final chunk in response.timeout(timeout)) {
-      bytes.addAll(chunk);
-      if (bytes.length > maxBytes) {
+      builder.add(chunk);
+      if (builder.length > maxBytes) {
         throw _AttemptFailure(
           '规则集文件过大（超过 ${maxBytes ~/ (1024 * 1024)} MB），已中止下载',
           retryable: false,
         );
       }
-      onProgress?.call(bytes.length, total);
+      onProgress?.call(builder.length, total);
     }
+    final bytes = builder.takeBytes();
     if (bytes.isEmpty) {
       throw _AttemptFailure('${uri.host} 返回了空文件', retryable: true);
     }
     try {
-      validate?.call(bytes);
+      await validate?.call(bytes);
     } on FormatException catch (e) {
       throw _AttemptFailure('下载到的内容不是规则集：${e.message}', retryable: true);
     }
@@ -594,7 +598,9 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
         maxBytes: maxBytes,
         userAgent: userAgent,
         candidatesFor: _candidatesFor,
-        validate: (bytes) => inspectRulesetBytes(bytes, urlHint: ref.url),
+        validate: (bytes) async {
+          await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
+        },
         onProgress: onProgress,
         sleeper: _sleeper,
         clientFactory: _clientFactory,

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/l10n.dart';
 
 /// Page heading: mono module number, title, subtitle, trailing slot.
 class PageHeader extends StatelessWidget {
@@ -26,9 +27,10 @@ class PageHeader extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Text(title, style: AppText.of(context).pageTitle()),
+              Text(context.tr(title), style: AppText.of(context).pageTitle()),
               const SizedBox(height: AppSpacing.xs),
-              Text(subtitle, style: AppText.of(context).bodySmall()),
+              Text(context.tr(subtitle),
+                  style: AppText.of(context).bodySmall()),
             ],
           ),
         ),
@@ -99,10 +101,12 @@ class InfoRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.s5),
       child: Row(
         children: <Widget>[
-          Expanded(child: Text(label, style: AppText.of(context).bodySmall())),
+          Expanded(
+              child: Text(context.tr(label),
+                  style: AppText.of(context).bodySmall())),
           const SizedBox(width: AppSpacing.md),
           Flexible(
             child: Text(
@@ -154,9 +158,10 @@ class SwitchRow extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(title, style: AppText.of(context).body()),
+                Text(context.tr(title), style: AppText.of(context).body()),
                 if (subtitle != null)
-                  Text(subtitle!, style: AppText.of(context).caption()),
+                  Text(context.tr(subtitle!),
+                      style: AppText.of(context).caption()),
               ],
             ),
           ),
@@ -198,7 +203,7 @@ class ChoiceChips extends StatelessWidget {
             child: Container(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.md,
-                vertical: 7,
+                vertical: AppSpacing.s7,
               ),
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -209,7 +214,7 @@ class ChoiceChips extends StatelessWidget {
                 ),
               ),
               child: Text(
-                option,
+                context.tr(option),
                 style: AppText.of(context)
                     .bodySmall(
                       isSelected
@@ -280,7 +285,8 @@ class TagChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm, vertical: AppSpacing.s3),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.13),
         borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -359,7 +365,7 @@ void showSkySnackBar(BuildContext context, String message) {
   messenger.showSnackBar(
     SnackBar(
       content: Text(message),
-      duration: const Duration(milliseconds: 2400),
+      duration: AppMotion.toast,
       behavior: SnackBarBehavior.floating,
       margin: EdgeInsets.fromLTRB(
         AppSpacing.lg,
@@ -368,7 +374,7 @@ void showSkySnackBar(BuildContext context, String message) {
         bottomMargin,
       ),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(AppRadius.seg),
       ),
     ),
   );
@@ -399,7 +405,7 @@ class SkyPrimaryButton extends StatelessWidget {
     final SkyPalette palette = context.palette;
     final bool enabled = onPressed != null;
     final BorderRadius radius = BorderRadius.circular(AppRadius.button);
-    final Color foreground = enabled ? Colors.white : palette.textMuted;
+    final Color foreground = enabled ? AppColors.white : palette.textMuted;
     return SizedBox(
       width: expand ? double.infinity : null,
       height: height,
@@ -420,13 +426,13 @@ class SkyPrimaryButton extends StatelessWidget {
               : null,
         ),
         child: Material(
-          color: Colors.transparent,
+          color: AppColors.transparent,
           borderRadius: radius,
           child: InkWell(
             onTap: onPressed,
             borderRadius: radius,
-            splashColor: Colors.white.withValues(alpha: 0.18),
-            highlightColor: Colors.white.withValues(alpha: 0.08),
+            splashColor: AppColors.white.withValues(alpha: 0.18),
+            highlightColor: AppColors.white.withValues(alpha: 0.08),
             child: Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.xl,
@@ -447,7 +453,7 @@ class SkyPrimaryButton extends StatelessWidget {
                       style: TextStyle(
                         fontFamily: AppFonts.ui,
                         fontFamilyFallback: AppFonts.uiFallback,
-                        fontSize: 15,
+                        fontSize: AppType.title,
                         fontWeight: FontWeight.w700,
                         color: foreground,
                       ),
@@ -510,7 +516,7 @@ class SkyEmptyState extends StatelessWidget {
             title,
             textAlign: TextAlign.center,
             style: AppText.of(context).sectionTitle().copyWith(
-                  fontSize: 18,
+                  fontSize: AppType.subtitle,
                   fontWeight: FontWeight.w700,
                 ),
           ),
@@ -522,7 +528,7 @@ class SkyEmptyState extends StatelessWidget {
               textAlign: TextAlign.center,
               style: AppText.of(context)
                   .bodySmall()
-                  .copyWith(fontSize: 13, height: 1.5),
+                  .copyWith(fontSize: AppType.bodyCompact, height: 1.5),
             ),
           ),
           if (actionLabel != null) ...<Widget>[
@@ -585,7 +591,7 @@ class SegmentedCapsule extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.all(4),
+      padding: const EdgeInsets.all(AppSpacing.xs),
       decoration: BoxDecoration(
         color: context.palette.capsuleTrack,
         borderRadius: BorderRadius.circular(AppRadius.seg),
@@ -597,13 +603,13 @@ class SegmentedCapsule extends StatelessWidget {
             child: Material(
               color: isSelected
                   ? context.palette.capsuleSelected
-                  : Colors.transparent,
+                  : AppColors.transparent,
               borderRadius: BorderRadius.circular(AppRadius.segButton),
               child: InkWell(
                 onTap: () => onSelected(option),
                 borderRadius: BorderRadius.circular(AppRadius.segButton),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.s10),
                   child: Text(
                     option,
                     textAlign: TextAlign.center,
@@ -614,7 +620,7 @@ class SegmentedCapsule extends StatelessWidget {
                           : context.palette.textSecondary,
                     )
                         .copyWith(
-                      fontSize: 13,
+                      fontSize: AppType.bodyCompact,
                       fontWeight: FontWeight.w600,
                       // Segment counts stay tabular so they do not
                       // shift width when the numbers change.

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/net_diagnostics.dart';
 import 'package:skylane/ui/widgets/diagnostics_panel.dart';
 
@@ -185,7 +186,7 @@ void main() {
     await tester.tap(find.text('泄漏检测').first);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('LEAK'), findsOneWidget);
-    expect(find.textContaining('WebRTC'), findsNothing);
+    expect(find.textContaining('尚未检测'), findsOneWidget);
 
     await tester.tap(find.text('解锁检测').first);
     await tester.pump(const Duration(milliseconds: 300));
@@ -195,8 +196,224 @@ void main() {
     await tester.tap(find.text('网络诊断').first);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('DIAGNOSE'), findsOneWidget);
-    await tester.tap(find.text('打开网络检测'));
+    await tester.tap(find.text('打开网络诊断'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(networkOpened, isTrue);
+  });
+
+  group('latency stats', () {
+    test('avg/min/max/jitter/loss', () {
+      final LatencyStats stats =
+          computeLatencyStats(<int?>[100, 120, null, 90]);
+      expect(stats.avgMs, 103);
+      expect(stats.minMs, 90);
+      expect(stats.maxMs, 120);
+      expect(stats.jitterMs, 20);
+      expect(stats.lossPercent, 25);
+      expect(stats.label, contains('丢包 25%'));
+    });
+
+    test('all failures and empty stay honest', () {
+      expect(computeLatencyStats(<int?>[null, null]).avgMs, isNull);
+      expect(computeLatencyStats(const <int?>[]).label, '未测');
+    });
+
+    test('probeLatency counts failures via injected connector', () async {
+      int calls = 0;
+      final LatencyStats stats = await probeLatency(
+        'example.com',
+        443,
+        count: 3,
+        connector: (String host, int port, {Duration? timeout}) async {
+          calls++;
+          if (calls == 2) throw const SocketException('Connection refused');
+          // Real loopback socket as a stand-in connected socket.
+          final ServerSocket server =
+              await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+          final Socket socket =
+              await Socket.connect(InternetAddress.loopbackIPv4, server.port);
+          await server.close();
+          return socket;
+        },
+      );
+      expect(stats.samples, 3);
+      expect(stats.failures, 1);
+    });
+  });
+
+  group('buildDiagnosis', () {
+    test('problems get定位 and fix entries', () {
+      final List<DiagCheck> checks = buildDiagnosis(
+        const DiagnoseInput(
+          connected: false,
+          kernelAvailable: true,
+          nodeCount: 0,
+          mixedListening: false,
+          mixedPort: 7890,
+          domain: 'chat.openai.com',
+          lookup: TimedLookup(error: '解析超时'),
+          latency: LatencyStats(samples: 5, failures: 5),
+          ruleOutbound: 'direct',
+          ruleCertain: false,
+          importantErrors: 2,
+          interfaceCount: 3,
+        ),
+      );
+      DiagCheck byId(String id) =>
+          checks.firstWhere((DiagCheck c) => c.id == id);
+      expect(byId('kernel').fix, DiagFix.connect);
+      expect(byId('nodes').status, DiagStatus.fail);
+      expect(byId('nodes').fix, DiagFix.importNodes);
+      expect(byId('dns').status, DiagStatus.fail);
+      expect(byId('rule').status, DiagStatus.warn);
+      expect(byId('latency').status, DiagStatus.fail);
+      expect(byId('errors').fix, DiagFix.openLogs);
+      expect(byId('interfaces').status, DiagStatus.ok);
+      final String report = diagnosisReport(checks, header: '报告');
+      expect(report, contains('[异常] 可用节点'));
+    });
+
+    test('healthy connected diagnosis is ok', () {
+      final List<DiagCheck> checks = buildDiagnosis(
+        DiagnoseInput(
+          connected: true,
+          kernelAvailable: true,
+          nodeCount: 10,
+          mixedListening: true,
+          mixedPort: 7890,
+          activeConnections: 4,
+          domain: 'www.bilibili.com',
+          lookup: const TimedLookup(
+            addresses: <String>['203.0.113.7'],
+            ms: 30,
+          ),
+          latency: computeLatencyStats(<int?>[40, 45, 42]),
+          ruleOutbound: 'direct',
+          ruleCertain: true,
+          directIp: '203.0.113.9',
+          proxyIp: '203.0.113.9',
+          leakItems: leakVerdicts(
+            connected: true,
+            directIp: '203.0.113.9',
+            proxyIp: '203.0.113.9',
+            directDns: '198.51.100.9',
+            proxyDns: '198.51.100.9',
+            directV6: '203.0.113.9',
+            proxyV6: '203.0.113.9',
+            webrtcProtection: true,
+          ),
+          interfaceCount: 2,
+        ),
+      );
+      expect(
+        checks.where((DiagCheck c) => c.status == DiagStatus.fail),
+        isEmpty,
+      );
+      expect(
+        checks.firstWhere((DiagCheck c) => c.id == 'exit').status,
+        DiagStatus.ok,
+      );
+    });
+  });
+
+  group('unlock target selection', () {
+    test('only enabled built-ins and customs run, deduped by url', () {
+      final List<UnlockTarget> enabled = enabledUnlockTargets(
+        disabledNames: const <String>['Netflix', 'Spotify'],
+        custom: const <CustomUnlockTarget>[
+          CustomUnlockTarget(name: '我的站', url: 'example.com'),
+          CustomUnlockTarget(name: '关掉的', url: 'example.org', enabled: false),
+          CustomUnlockTarget(name: '重复', url: 'https://www.youtube.com/'),
+          CustomUnlockTarget(name: '坏地址', url: 'not a url'),
+        ],
+      );
+      expect(
+        enabled.map((UnlockTarget t) => t.name),
+        <String>['YouTube', 'Disney+', 'ChatGPT', '我的站'],
+      );
+      expect(enabled.last.url, 'https://example.com');
+    });
+
+    test('normalizeUnlockUrl validation', () {
+      expect(
+          normalizeUnlockUrl('example.com/path'), 'https://example.com/path');
+      expect(normalizeUnlockUrl('http://example.com'), 'http://example.com');
+      expect(normalizeUnlockUrl('localhost'), isNull);
+      expect(normalizeUnlockUrl('ftp://example.com'), isNull);
+      expect(normalizeUnlockUrl(''), isNull);
+    });
+
+    test('settings persist unlock switches and customs, old json loads', () {
+      final AppSettings settings = AppSettings(
+        disabledUnlockTargets: <String>['Netflix'],
+        customUnlockTargets: <CustomUnlockTarget>[
+          const CustomUnlockTarget(name: '我的站', url: 'https://example.com'),
+        ],
+      );
+      final AppSettings restored = AppSettings.fromJson(settings.toJson());
+      expect(restored.disabledUnlockTargets, <String>['Netflix']);
+      expect(restored.customUnlockTargets.single.name, '我的站');
+      final AppSettings legacy = AppSettings.fromJson(<String, dynamic>{});
+      expect(legacy.disabledUnlockTargets, isEmpty);
+      expect(legacy.customUnlockTargets, isEmpty);
+    });
+  });
+
+  testWidgets('unlock panel: switches persist and custom targets add/delete',
+      (tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    tester.view.physicalSize = const Size(780, 3200);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: ListView(
+            children: <Widget>[
+              DiagnosticsPanel(
+                engine: engine,
+                controller: controller,
+                onOpenNetwork: () {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('解锁检测').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Netflix'), findsOneWidget);
+    expect(find.textContaining('已开启 5 项'), findsOneWidget);
+
+    // Switch Netflix off: persisted as disabled, count drops.
+    await tester.tap(find.byType(Switch).first);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.settings.disabledUnlockTargets, contains('Netflix'));
+    expect(find.textContaining('已开启 4 项'), findsOneWidget);
+
+    // Add a custom target.
+    await tester.enterText(
+      find.widgetWithText(TextField, '名称'),
+      '我的站',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, '网址，如 example.com'),
+      'example.com',
+    );
+    await tester.tap(find.text('添加'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.settings.customUnlockTargets.single.name, '我的站');
+    expect(find.textContaining('已开启 5 项'), findsOneWidget);
+
+    // Delete it again.
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.settings.customUnlockTargets, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    engine.dispose();
+    controller.dispose();
   });
 }

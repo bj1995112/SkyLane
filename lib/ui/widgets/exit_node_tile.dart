@@ -40,7 +40,7 @@ class RegionBadge extends StatelessWidget {
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: context.palette.surfaceElevated,
-        borderRadius: BorderRadius.circular(11),
+        borderRadius: BorderRadius.circular(AppRadius.iconTile),
         border: Border.all(color: context.palette.borderStrong),
       ),
       child: flag != null
@@ -126,18 +126,18 @@ class ExitNodeTile extends StatelessWidget {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 2),
+                        const SizedBox(height: AppSpacing.xxs),
                         Text(
                           node.city.isEmpty
                               ? '${node.regionName} · ${node.sourceName}'
                               : '${node.regionName} · ${node.city} · ${node.sourceName}',
                           style: AppText.of(context)
                               .bodySmall()
-                              .copyWith(fontSize: 13),
+                              .copyWith(fontSize: AppType.bodyCompact),
                           overflow: TextOverflow.ellipsis,
                         ),
                         if (node.isInfo || node.tags.isNotEmpty) ...<Widget>[
-                          const SizedBox(height: 5),
+                          const SizedBox(height: AppSpacing.s5),
                           Wrap(
                             spacing: 5,
                             runSpacing: 4,
@@ -219,7 +219,7 @@ class ExitNodeTile extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.end,
         children: <Widget>[
           Text(label, style: AppText.of(context).caption()),
-          const SizedBox(height: 1),
+          const SizedBox(height: AppSpacing.s1),
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -233,7 +233,7 @@ class ExitNodeTile extends StatelessWidget {
                   weight: FontWeight.w700,
                 ),
               ),
-              const SizedBox(width: 2),
+              const SizedBox(width: AppSpacing.xxs),
               Text(unit, style: AppText.of(context).caption()),
             ],
           ),
@@ -246,7 +246,7 @@ class ExitNodeTile extends StatelessWidget {
     final Color color = AppColors.scoreColor(node.score);
     return Container(
       width: 46,
-      padding: const EdgeInsets.symmetric(vertical: 5),
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.s5),
       alignment: Alignment.center,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.13),

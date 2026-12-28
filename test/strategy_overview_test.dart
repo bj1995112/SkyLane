@@ -1,6 +1,7 @@
-// Widget test: strategy overview v2 — gradient scene card, layer
-// icon grid opening sub-pages, grouped policy list whose switch
-// toggles a policy in place, templates/simulator entry rows.
+// Widget test: strategy overview — gradient scene card,
+// traffic-flow chain opening sub-pages, grouped policy list whose
+// switch toggles a policy in place, and scene apply refreshing
+// the overview immediately.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -23,13 +24,14 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
 
-    // Gradient scene card (no how-it-works long card, no chain).
+    // Gradient scene card + traffic-flow chain.
     expect(find.text('当前场景'), findsOneWidget);
     expect(find.text('切换场景'), findsOneWidget);
     expect(find.text('工作原理'), findsNothing);
-    expect(find.text('流量链'), findsNothing);
+    expect(find.text('流量走向'), findsOneWidget);
+    expect(find.text('流量入口'), findsOneWidget);
 
-    // Layer icon grid: all eight entries preserved.
+    // Flow stages + secondary pills: all entries preserved.
     for (final String label in <String>[
       '流分类',
       '流行为',
@@ -73,5 +75,47 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
     }
     expect(find.text('当前场景'), findsOneWidget);
+  });
+
+  testWidgets('applying a scene closes sheets and refreshes overview',
+      (WidgetTester tester) async {
+    final EngineController engine = EngineController(app: AppController());
+    tester.view.physicalSize = const Size(780, 2400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(body: StrategyPage(engine: engine)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    final String beforeId = engine.profile.id;
+    final String beforeName = engine.profile.name;
+
+    // Open templates, pick a different scene, apply from preview.
+    await tester.tap(find.text('切换场景'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    expect(find.text('场景模板'), findsOneWidget);
+    // Tap 应用 on the first scenario card that is not current:
+    // cards are horizontal; scroll until an 应用 button is visible.
+    final Finder applyButtons = find.text('应用');
+    expect(applyButtons, findsWidgets);
+    await tester.ensureVisible(applyButtons.first);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(applyButtons.first);
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    // Preview sheet with sticky apply bar.
+    final Finder confirm = find.textContaining('应用「');
+    expect(confirm, findsOneWidget);
+    await tester.tap(confirm);
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+
+    // Both sheets closed, overview shows the new scene at once.
+    expect(find.text('场景模板'), findsNothing);
+    expect(find.text('当前场景'), findsOneWidget);
+    expect(engine.profile.id, isNot(beforeId));
+    expect(find.text(engine.profile.name), findsWidgets);
+    expect(find.text(beforeName), findsNothing);
   });
 }

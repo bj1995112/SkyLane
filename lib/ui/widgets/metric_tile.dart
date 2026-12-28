@@ -49,7 +49,9 @@ class MetricTile extends StatelessWidget {
               Expanded(
                 child: Text(
                   label,
-                  style: AppText.of(context).bodySmall().copyWith(fontSize: 13),
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -69,13 +71,13 @@ class MetricTile extends StatelessWidget {
                 ),
               ),
               if (unit != null) ...<Widget>[
-                const SizedBox(width: 3),
+                const SizedBox(width: AppSpacing.s3),
                 Text(unit!, style: AppText.of(context).caption()),
               ],
             ],
           ),
           if (detail != null) ...<Widget>[
-            const SizedBox(height: 2),
+            const SizedBox(height: AppSpacing.xxs),
             Text(
               detail!,
               style: AppText.of(context).caption(),
