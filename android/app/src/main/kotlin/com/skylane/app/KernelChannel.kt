@@ -290,6 +290,7 @@ object KernelChannel {
                     "getTrafficStats" -> result.success(trafficStats())
                     "listInstalledApps" -> listInstalledApps(activity, result)
                     "pickTextFile" -> pickTextFile(activity, result)
+                    "saveTextFile" -> saveTextFile(activity, call, result)
                     "getDeviceState" -> result.success(deviceState(activity))
                     "requestLocationPermission" ->
                         requestLocationPermission(activity, result)
@@ -533,8 +534,10 @@ object KernelChannel {
                 val bytes = activity.contentResolver.openInputStream(uri)
                     ?.use { it.readBytes() }
                     ?: throw IllegalStateException("无法打开所选文件")
-                if (bytes.size > 5 * 1024 * 1024) {
-                    throw IllegalStateException("文件过大（超过 5 MB）")
+                // 与 Dart 侧 parseBackupJson / localBackupMaxBytes
+                // 一致：本机导出的备份文件必须能再导回来。
+                if (bytes.size > 64 * 1024 * 1024) {
+                    throw IllegalStateException("文件过大（超过 64 MB）")
                 }
                 val content = String(bytes, Charsets.UTF_8)
                 mainHandler.post {
@@ -546,6 +549,85 @@ object KernelChannel {
                 mainHandler.post {
                     pending.forEach {
                         it.error("read_file_failed", e.message, null)
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- SAF 本地文件保存（本地备份导出） ----
+    // ACTION_CREATE_DOCUMENT 让用户选位置/文件名，写入经
+    // contentResolver 完成；写应用私有目录用户在文件管理器里
+    // 拿不到，不算真导出。取消返回 null，失败 result.error。
+    private data class PendingSave(
+        val result: MethodChannel.Result,
+        val content: String,
+    )
+
+    private val pendingSaveResults = mutableListOf<PendingSave>()
+    const val SAVE_FILE_REQUEST_CODE = 1004
+
+    private fun saveTextFile(
+        activity: Activity,
+        call: io.flutter.plugin.common.MethodCall,
+        result: MethodChannel.Result,
+    ) {
+        val name = call.argument<String>("name")?.takeIf { it.isNotBlank() }
+            ?: "skylane-backup.json"
+        val content = call.argument<String>("content") ?: ""
+        val mimeType = call.argument<String>("mimeType")
+            ?.takeIf { it.isNotBlank() } ?: "application/json"
+        if (pendingSaveResults.isNotEmpty()) {
+            pendingSaveResults.add(PendingSave(result, content))
+            return
+        }
+        pendingSaveResults.add(PendingSave(result, content))
+        try {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = mimeType
+                putExtra(Intent.EXTRA_TITLE, name)
+            }
+            activity.startActivityForResult(intent, SAVE_FILE_REQUEST_CODE)
+        } catch (e: Exception) {
+            pendingSaveResults.clear()
+            result.error("save_file_failed", e.message, null)
+        }
+    }
+
+    /** MainActivity.onActivityResult 转发到这里。 */
+    fun onSaveFileResult(
+        activity: Activity,
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?,
+    ) {
+        if (requestCode != SAVE_FILE_REQUEST_CODE) return
+        val pending = pendingSaveResults.toList()
+        pendingSaveResults.clear()
+        val uri = if (resultCode == Activity.RESULT_OK) data?.data else null
+        if (uri == null) {
+            pending.forEach { it.result.success(null) }
+            return
+        }
+        appListExecutor.execute {
+            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+            try {
+                val name = queryDisplayName(activity, uri)
+                // 每个挂起调用写各自的内容（正常只有一个）。
+                for (save in pending) {
+                    val out = activity.contentResolver
+                        .openOutputStream(uri, "wt")
+                        ?: throw IllegalStateException("无法打开所选文件")
+                    out.use { it.write(save.content.toByteArray(Charsets.UTF_8)) }
+                }
+                mainHandler.post {
+                    pending.forEach { it.result.success(name) }
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    pending.forEach {
+                        it.result.error("write_file_failed", e.message, null)
                     }
                 }
             }

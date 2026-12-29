@@ -290,6 +290,86 @@ void main() {
       }
     });
 
+    test('PTR: private reverse local, public refused before DoH rules',
+        () {
+      final rules = _dnsRules(
+          compileConfig(recommendedProfile(), <ProxyNode>[_node()]));
+      // Private reverse zones resolve locally, right after the
+      // private-suffix rule.
+      final reverse = rules[1];
+      expect(reverse['server'], 'dns-local');
+      final suffixes = (reverse['domain_suffix'] as List).cast<String>();
+      expect(
+          suffixes,
+          containsAll(<String>[
+            '10.in-addr.arpa',
+            '16.172.in-addr.arpa',
+            '31.172.in-addr.arpa',
+            '168.192.in-addr.arpa',
+            '254.169.in-addr.arpa',
+            '127.in-addr.arpa',
+            '8.e.f.ip6.arpa',
+            'b.e.f.ip6.arpa',
+          ]));
+      // Not private: 172.32, FakeIP 198.18/15, ULA/FakeIP-v6
+      // fc00::/7, CGNAT — none may reach the system resolver.
+      for (final s in <String>[
+        '32.172.in-addr.arpa',
+        '18.198.in-addr.arpa',
+        '19.198.in-addr.arpa',
+        'c.f.ip6.arpa',
+        'd.f.ip6.arpa',
+        '64.100.in-addr.arpa',
+      ]) {
+        expect(suffixes, isNot(contains(s)), reason: s);
+      }
+      // Public PTR is refused before ads / respect-rules /
+      // fallback / FakeIP can claim it, so it never rides the
+      // exit pool to the foreign DoH (the per-address 400
+      // flood) nor leaks to the domestic DoH.
+      final ptrIdx = rules.indexWhere((r) =>
+          r['action'] == 'reject' &&
+          (r['query_type'] as List?)?.contains('PTR') == true);
+      expect(ptrIdx, 2);
+      expect(rules[ptrIdx]['no_drop'], isTrue);
+      for (final server in <String>['dns-direct', 'dns-fake']) {
+        final idx = rules.indexWhere((r) => r['server'] == server);
+        if (idx >= 0) expect(ptrIdx, lessThan(idx), reason: server);
+      }
+      final evalIdx = rules.indexWhere((r) => r['action'] == 'evaluate');
+      if (evalIdx >= 0) expect(ptrIdx, lessThan(evalIdx));
+
+      // Independent of respect-rules and FakeIP: both off still
+      // refuses PTR instead of falling through to dns-remote.
+      final bare = _dnsRules(compileConfig(
+        recommendedProfile().copyWith(
+          dns: const DnsSettings(fakeIpEnabled: false),
+        ),
+        <ProxyNode>[_node()],
+        options: const CompileOptions(
+          dnsRespectRules: false,
+          dnsFallbackFilter: false,
+        ),
+      ));
+      expect(
+          bare.any((r) =>
+              r['action'] == 'reject' &&
+              (r['query_type'] as List?)?.contains('PTR') == true),
+          isTrue);
+
+      // Direct-final mode keeps normal PTR resolution (no PTR
+      // reject), while private reverse still resolves locally.
+      final direct = _dnsRules(compileConfig(
+        recommendedProfile().copyWith(finalDirect: true),
+        <ProxyNode>[_node()],
+      ));
+      expect(
+          direct.any((r) =>
+              (r['query_type'] as List?)?.contains('PTR') == true),
+          isFalse);
+      expect(direct[1]['server'], 'dns-local');
+    });
+
     test('fallback probe timeout capped at 2s, lower user timeout wins', () {
       Map<String, dynamic> evaluateOf(CompileOptions options) =>
           _dnsRules(compileConfig(recommendedProfile(), <ProxyNode>[_node()],

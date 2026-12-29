@@ -202,24 +202,38 @@ class _NetworkPageState extends State<NetworkPage> {
       );
 
       _setStage('正在检测出口 IP 与泄漏…');
+      // Same口径 as the tools-page leak panel: the mixed-port
+      // path only exists while connected with the port open
+      // (otherwise it would repeat the direct path and read as
+      // a match), and each EDNS fetch mints a fresh random
+      // subdomain so the two resolutions cannot share a cache.
+      final bool mixedAvailable = connected && mixedPort > 0;
       final List<FetchResult> fetches = await Future.wait(<Future<FetchResult>>[
         fetchText(kPublicIpUrl),
-        fetchText(kPublicIpUrl, proxyPort: mixedPort),
+        if (mixedAvailable) fetchText(kPublicIpUrl, proxyPort: mixedPort),
         fetchText(kEdnsUrl),
-        fetchText(kEdnsUrl, proxyPort: mixedPort),
+        if (mixedAvailable) fetchText(kEdnsUrl, proxyPort: mixedPort),
         fetchText(kPublicIp64Url),
-        fetchText(kPublicIp64Url, proxyPort: mixedPort),
+        if (mixedAvailable) fetchText(kPublicIp64Url, proxyPort: mixedPort),
       ]);
       final String? directIp = parseIpifyIp(fetches[0].body);
-      final String? proxyIp = parseIpifyIp(fetches[1].body);
+      final String? proxyIp =
+          mixedAvailable ? parseIpifyIp(fetches[1].body) : null;
+      final ({String ip, String geo})? directDns =
+          parseEdnsDns(fetches[mixedAvailable ? 2 : 1].body);
+      final ({String ip, String geo})? proxyDns =
+          mixedAvailable ? parseEdnsDns(fetches[3].body) : null;
       final List<LeakItem> leaks = leakVerdicts(
         connected: connected,
+        mixedAvailable: mixedAvailable,
         directIp: directIp,
         proxyIp: proxyIp,
-        directDns: parseEdnsDns(fetches[2].body)?.ip,
-        proxyDns: parseEdnsDns(fetches[3].body)?.ip,
-        directV6: parseIpifyIp(fetches[4].body),
-        proxyV6: parseIpifyIp(fetches[5].body),
+        directDns: directDns?.ip,
+        proxyDns: proxyDns?.ip,
+        directDnsGeo: directDns?.geo,
+        proxyDnsGeo: proxyDns?.geo,
+        directV6: parseIpifyIp(fetches[mixedAvailable ? 4 : 2].body),
+        proxyV6: mixedAvailable ? parseIpifyIp(fetches[5].body) : null,
         webrtcProtection:
             widget.controller?.settings.webrtcLeakProtection ?? false,
       );

@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import '../core/local_proxy_client.dart';
 import '../core/models.dart';
 import '../core/parsers.dart';
 
@@ -182,7 +183,19 @@ class SubscriptionFetcher {
       ..connectionTimeout = timeout
       ..userAgent = effectiveUserAgent;
     if (proxy != null && proxy.isNotEmpty) {
-      client.findProxy = (Uri _) => 'PROXY $proxy';
+      // The local mixed inbound requires auth since it carries
+      // reserved probe users; present the ordinary local user so
+      // subscription fetch keeps normal policy routing. Only for
+      // the loopback endpoint — never send the reserved
+      // credentials to some other proxy host.
+      final int? proxyPort = proxy.startsWith('127.0.0.1:')
+          ? int.tryParse(proxy.substring('127.0.0.1:'.length))
+          : null;
+      if (proxyPort != null && proxyPort > 0) {
+        applyLocalProxy(client, port: proxyPort);
+      } else {
+        client.findProxy = (Uri _) => 'PROXY $proxy';
+      }
     }
     final Stopwatch clock = Stopwatch()..start();
     Duration remaining() {

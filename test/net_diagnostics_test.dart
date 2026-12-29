@@ -63,9 +63,88 @@ void main() {
         webrtcProtection: false,
       );
       expect(byTitle(items, '真实 IP').verdict, LeakVerdict.warn);
-      expect(byTitle(items, 'DNS 泄漏').verdict, LeakVerdict.warn);
+      // Different resolver IPs without geo cannot be told apart
+      // from a public resolver fleet rotating egress machines.
+      expect(byTitle(items, 'DNS 泄漏').verdict, LeakVerdict.unknown);
       expect(byTitle(items, 'IPv6 泄漏').verdict, LeakVerdict.warn);
       expect(byTitle(items, 'WebRTC').verdict, LeakVerdict.warn);
+    });
+
+    test('dns egress: geo decides warn vs fleet variance', () {
+      List<LeakItem> run(String directGeo, String proxyGeo) => leakVerdicts(
+            connected: true,
+            directIp: '203.0.113.7',
+            proxyIp: '203.0.113.7',
+            directDns: '192.0.2.53',
+            proxyDns: '198.51.100.9',
+            directDnsGeo: directGeo,
+            proxyDnsGeo: proxyGeo,
+            directV6: '203.0.113.7',
+            proxyV6: '203.0.113.7',
+            webrtcProtection: true,
+          );
+      // Same country, different egress IP: Google/AliDNS fleet
+      // variance, not a leak verdict either way.
+      final sameCountry =
+          byTitle(run('Shanghai, China', 'Beijing, China'), 'DNS 泄漏');
+      expect(sameCountry.verdict, LeakVerdict.unknown);
+      expect(sameCountry.detail, contains('地区一致'));
+      expect(sameCountry.detail, contains('192.0.2.53'));
+      // Different countries: a real bypass trace.
+      final diffCountry =
+          byTitle(run('Shanghai, China', 'Tokyo, Japan'), 'DNS 泄漏');
+      expect(diffCountry.verdict, LeakVerdict.warn);
+      expect(diffCountry.detail, contains('Tokyo, Japan'));
+    });
+
+    test('mixed port unavailable never reads as a match', () {
+      final items = leakVerdicts(
+        connected: true,
+        mixedAvailable: false,
+        directIp: '203.0.113.7',
+        proxyIp: null,
+        directDns: '198.51.100.9',
+        proxyDns: null,
+        directV6: '203.0.113.7',
+        proxyV6: null,
+        webrtcProtection: true,
+      );
+      for (final String title in <String>['真实 IP', 'DNS 泄漏', 'IPv6 泄漏']) {
+        expect(byTitle(items, title).verdict, LeakVerdict.unknown,
+            reason: title);
+        expect(byTitle(items, title).detail, contains('混合端口'));
+      }
+    });
+
+    test('ipv6 one failed path is unknown, not ok', () {
+      final items = leakVerdicts(
+        connected: true,
+        directIp: '203.0.113.7',
+        proxyIp: '203.0.113.7',
+        directDns: '198.51.100.9',
+        proxyDns: '198.51.100.9',
+        directV6: null,
+        proxyV6: '203.0.113.7',
+        webrtcProtection: true,
+      );
+      expect(byTitle(items, 'IPv6 泄漏').verdict, LeakVerdict.unknown);
+    });
+
+    test('edns probe urls are fresh random subdomains', () {
+      final RegExp shape =
+          RegExp(r'^https://[a-z0-9]{32}\.edns\.ip-api\.com/json$');
+      final String a = ednsProbeUrl();
+      final String b = ednsProbeUrl();
+      expect(a, matches(shape));
+      expect(b, matches(shape));
+      expect(a, isNot(b));
+      // The getter mints a new host per read, so the two paths
+      // can never share one cached resolution.
+      expect(kEdnsUrl, matches(shape));
+      expect(kEdnsUrl, isNot(kEdnsUrl));
+      expect(ednsGeoCountry('Frankfurt, Germany'), 'Germany');
+      expect(ednsGeoCountry(''), isNull);
+      expect(ednsGeoCountry(null), isNull);
     });
 
     test('disconnected is a baseline, never a leak claim', () {
@@ -189,6 +268,13 @@ void main() {
     await tester.tap(find.text('泄漏检测').first);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('尚未检测'), findsOneWidget);
+    // Two-path diagram is shown before the first run, with the
+    // proxy path honestly marked unmeasured while disconnected.
+    expect(find.text('本机两条路径实测'), findsOneWidget);
+    expect(find.text('不经混合端口'), findsOneWidget);
+    expect(find.text('经本地混合端口'), findsOneWidget);
+    expect(find.textContaining('DNS 解析器 未测'), findsWidgets);
+    expect(find.text('未连接，未测'), findsOneWidget);
 
     await tester.tap(find.text('解锁检测').first);
     await tester.pump(const Duration(milliseconds: 300));
@@ -312,6 +398,31 @@ void main() {
         checks.firstWhere((DiagCheck c) => c.id == 'exit').status,
         DiagStatus.ok,
       );
+    });
+
+    test('leak summary ignores webrtc setting and unknowns', () {
+      final List<DiagCheck> checks = buildDiagnosis(
+        DiagnoseInput(
+          connected: true,
+          kernelAvailable: true,
+          nodeCount: 10,
+          mixedListening: false,
+          mixedPort: 0,
+          domain: 'www.example.com',
+          directIp: '203.0.113.9',
+          leakItems: leakVerdicts(
+            connected: true,
+            mixedAvailable: false,
+            directIp: '203.0.113.9',
+            directDns: '198.51.100.9',
+            directV6: '203.0.113.9',
+            webrtcProtection: true,
+          ),
+        ),
+      );
+      final DiagCheck leak = checks.firstWhere((DiagCheck c) => c.id == 'leak');
+      expect(leak.status, DiagStatus.unknown);
+      expect(leak.detail, contains('无法判定'));
     });
   });
 

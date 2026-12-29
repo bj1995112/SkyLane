@@ -65,6 +65,40 @@ void main() {
     expect(engine.clearLogs(), 0);
   });
 
+  test('dns exchange failures aggregate across names, split by error',
+      () {
+    final engine = EngineController(store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    // Per-address PTR failures against a broken DoH used to
+    // land as one entry each (count 1), flooding log + badge.
+    for (int i = 1; i <= 3; i++) {
+      engine.debugIngestKernelEvent(KernelLogEvent(
+          'error',
+          '[core] ERROR[000$i] dns exchange failed for '
+              '$i.0.0.203.in-addr.arpa IN PTR: unexpected HTTP '
+              'response status 400',
+          0));
+    }
+    // Same qtype, different error: separate entry. Different
+    // qtype, same error: separate entry.
+    engine.debugIngestKernelEvent(const KernelLogEvent(
+        'error',
+        '[core] ERROR[0010] dns exchange failed for '
+            '9.0.0.203.in-addr.arpa IN PTR: context deadline exceeded',
+        0));
+    engine.debugIngestKernelEvent(const KernelLogEvent(
+        'error',
+        '[core] ERROR[0011] dns exchange failed for example.com '
+            'IN A: unexpected HTTP response status 400',
+        0));
+    expect(engine.logs, hasLength(3));
+    final ptr400 = engine.logs
+        .firstWhere((e) => e.message.contains('IN PTR') && e.count == 3);
+    // First name kept as the visible example.
+    expect(ptr400.message, contains('1.0.0.203.in-addr.arpa'));
+    expect(engine.importantErrorCount, 3);
+  });
+
   testWidgets('log center filters by category/level and search',
       (tester) async {
     final engine = seeded();

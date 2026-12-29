@@ -967,10 +967,11 @@ class EngineController extends ChangeNotifier {
 
   /// Switch the whole four-layer wiring to a preset. User assets
   /// that are not part of the scene template — self-made / region /
-  /// imported pools, customized purpose pools, user-created
-  /// policies and their pool bindings — merge into the target
-  /// built-in scene instead of being dropped; see
-  /// [_applySceneProfile].
+  /// imported pools, user-created policies and their pool
+  /// bindings — merge into the target built-in scene instead of
+  /// being dropped, while built-in purpose pools the target scene
+  /// does not preset are removed (customized definitions stashed
+  /// for their return); see [_applySceneProfile].
   RoutingProfile? _snapshot;
   DateTime? _snapshotAt;
   bool get hasSnapshot => _snapshot != null;
@@ -1049,24 +1050,32 @@ class EngineController extends ChangeNotifier {
   ///
   /// With [mergeUserAssets] (built-in scene templates), assets the
   /// template does not own merge into the target instead of being
-  /// dropped:
+  /// dropped, and built-in purpose pools follow the scene:
   ///  - every non-built-in pool (self-made / region / chain /
-  ///    subscription-imported), plus customized purpose pools the
-  ///    target scene does not preset (minimal / global / direct)
-  ///    and any pool a preserved binding still references;
-  ///    pristine purpose pools are dropped and recreated fresh by
-  ///    the next multi-pool scene, so passing through 极简 does not
-  ///    accumulate unbound urltest groups;
+  ///    subscription-imported) stays in the live pool list;
+  ///  - a built-in purpose pool the target scene does not preset
+  ///    （极简's AI池， 工作's 流媒体/游戏池） leaves the live
+  ///    list — pristine ones drop and recreate fresh later,
+  ///    customized ones move to
+  ///    [RoutingProfile.preservedBuiltinPools] and are restored
+  ///    when a scene that presets them returns, so passing
+  ///    through 极简 neither accumulates unbound urltest groups
+  ///    nor loses the user's pool edits. The one exception is a
+  ///    pool live wiring still references (an enabled preserved
+  ///    custom policy, or an enabled target policy's chain /
+  ///    fallback): removing it would break that policy, so it
+  ///    stays until the reference goes away;
   ///  - built-in pools present in both wirings keep the user's
   ///    full definition (membership, exclusions, selector, pick),
   ///    and a legacy single-pool wiring splits its `pool-proxy`
   ///    membership into the new purpose pools;
   ///  - a scene policy the user had bound to their own pool (or
   ///    given a chain / fallback pool) keeps that binding, a
-  ///    user-pool final exit stays final in non-direct scenes, and
-  ///    user-created policies (`pol-*`, incl. custom rule-set
-  ///    policies) carry over with their bindings and rule-sets,
-  ///    ahead of the scene categories.
+  ///    user-pool (or built-in purpose-pool) final exit stays
+  ///    final in scenes that can use it and is stashed in scenes
+  ///    that cannot, and user-created policies (`pol-*`, incl.
+  ///    custom rule-set policies) carry over with their bindings
+  ///    and rule-sets, ahead of the scene categories.
   ///
   /// Without it (user scenes), the saved wiring applies exactly;
   /// only the historical selector-pick carry-over by pool id and
@@ -1094,30 +1103,34 @@ class EngineController extends ChangeNotifier {
                 !nextPolicyIds.contains(policy.id))
             .toList()
         : <FlowPolicy>[];
-    // Pools a preserved binding still references must survive even
-    // when pristine built-ins: a custom policy's pool, and the
-    // chain / fallback / final pools the user attached to scene
-    // policies (the template itself never sets those).
-    final Set<String> referencedPoolIds = <String>{
-      for (final FlowPolicy policy in preservedPolicies)
-        ...<String?>[policy.poolId, policy.chainPoolId, policy.fallbackPoolId]
-            .whereType<String>(),
+    // Built-in pools live wiring in the target scene still
+    // references must stay even when the scene does not preset
+    // them: an enabled preserved custom policy's pool / chain /
+    // fallback, and the chain / fallback the user attached to a
+    // scene policy the target keeps enabled (the template itself
+    // never sets those, and a missing chain pool rejects the
+    // policy's traffic). References from disabled or absent
+    // policies do not keep a pool alive: the binding is stashed
+    // (or stays on the disabled policy) and the pool definition
+    // is stashed with it, both restored when they are live again.
+    final Set<String> nextEnabledPolicyIds = <String>{
+      for (final FlowPolicy policy in next.policies)
+        if (policy.enabled) policy.id,
+    };
+    final Set<String> liveReferencedPoolIds = <String>{
+      if (mergeUserAssets)
+        for (final FlowPolicy policy in preservedPolicies)
+          if (policy.enabled)
+            ...<String?>[
+              policy.poolId,
+              policy.chainPoolId,
+              policy.fallbackPoolId
+            ].whereType<String>(),
       if (mergeUserAssets)
         for (final FlowPolicy policy in old.policies)
-          ...<String?>[policy.chainPoolId, policy.fallbackPoolId]
-              .whereType<String>(),
-      if (mergeUserAssets && !old.finalDirect && old.finalPoolId != null)
-        old.finalPoolId!,
-      if (mergeUserAssets)
-        for (final PolicyPoolBinding binding
-            in old.preservedPolicyBindings.values)
-          ...<String?>[
-            binding.poolId,
-            binding.chainPoolId,
-            binding.fallbackPoolId
-          ].whereType<String>(),
-      if (mergeUserAssets && old.preservedFinalPoolId != null)
-        old.preservedFinalPoolId!,
+          if (nextEnabledPolicyIds.contains(policy.id))
+            ...<String?>[policy.chainPoolId, policy.fallbackPoolId]
+                .whereType<String>(),
     };
     final bool oldHasPurposePool = old.pools.any((ExitPool pool) =>
         isBuiltinPoolId(pool.id) && pool.id != kFallbackPoolId);
@@ -1136,6 +1149,11 @@ class EngineController extends ChangeNotifier {
           clearSelectedNodeId: oldPool.selectedNodeId == null,
         ));
       } else if (mergeUserAssets &&
+          old.preservedBuiltinPools[pool.id] != null) {
+        // The scene presets this pool again: restore the user's
+        // stashed definition instead of the fresh template one.
+        pools.add(old.preservedBuiltinPools[pool.id]!);
+      } else if (mergeUserAssets &&
           isBuiltinPoolId(pool.id) &&
           pool.id != kFallbackPoolId &&
           !oldHasPurposePool &&
@@ -1149,17 +1167,43 @@ class EngineController extends ChangeNotifier {
         pools.add(pool);
       }
     }
+    // Customized purpose pools the target scene does not preset
+    // move here instead of staying in the live list.
+    final Map<String, ExitPool> stashPools = <String, ExitPool>{};
     if (mergeUserAssets) {
       for (final ExitPool oldPool in old.pools) {
         if (nextPoolIds.contains(oldPool.id)) continue;
         if (!isBuiltinPoolId(oldPool.id) ||
-            isCustomizedBuiltinPool(oldPool) ||
-            referencedPoolIds.contains(oldPool.id)) {
+            liveReferencedPoolIds.contains(oldPool.id)) {
           pools.add(oldPool);
+        } else if (isCustomizedBuiltinPool(oldPool)) {
+          stashPools[oldPool.id] = oldPool;
         }
+        // Pristine purpose pools drop; the next scene that
+        // presets them recreates them fresh.
+      }
+      // A live-referenced built-in pool that was stashed (or
+      // dropped pristine) by an intermediate scene heals back:
+      // the enabled policy that references it needs it live.
+      final Set<String> liveIds = pools.map((ExitPool pool) => pool.id).toSet();
+      for (final String id in liveReferencedPoolIds) {
+        if (liveIds.contains(id) || !isBuiltinPoolId(id)) continue;
+        final ExitPool? healed =
+            old.preservedBuiltinPools[id] ?? builtinPoolById(id);
+        if (healed != null) pools.add(healed);
       }
     }
     final Set<String> poolIds = pools.map((ExitPool pool) => pool.id).toSet();
+    if (mergeUserAssets) {
+      // Carry earlier stash entries forward while their pool is
+      // still not live in this scene.
+      for (final MapEntry<String, ExitPool> entry
+          in old.preservedBuiltinPools.entries) {
+        if (!poolIds.contains(entry.key)) {
+          stashPools.putIfAbsent(entry.key, () => entry.value);
+        }
+      }
+    }
 
     final Map<String, FlowPolicy> carry = <String, FlowPolicy>{};
     final Map<String, FlowPolicy> oldPoliciesById = <String, FlowPolicy>{};
@@ -1196,16 +1240,25 @@ class EngineController extends ChangeNotifier {
           if (binding.poolId != null && poolIds.contains(binding.poolId)) {
             out = out.copyWith(poolId: binding.poolId);
           }
-          if (binding.chainPoolId != null &&
-              poolIds.contains(binding.chainPoolId)) {
+          // A chain / fallback pointing at a built-in purpose
+          // pool this scene does not preset stays on the policy:
+          // the pool is stashed (or recreates fresh) and heals
+          // back when live wiring needs it, while dropping the
+          // reference here would forget the user's wiring. (An
+          // enabled policy's chain / fallback pool is kept live
+          // above, so a dangling reference only rides on a
+          // disabled policy, which does not compile.)
+          bool refSurvives(String? poolId) =>
+              poolId != null &&
+              (poolIds.contains(poolId) || isBuiltinPoolId(poolId));
+          if (refSurvives(binding.chainPoolId)) {
             out = out.copyWith(chainPoolId: binding.chainPoolId);
           }
           if (binding.fallbackDirect) {
             out = out
                 .copyWith(clearFallback: true)
                 .copyWith(fallbackDirect: true);
-          } else if (binding.fallbackPoolId != null &&
-              poolIds.contains(binding.fallbackPoolId)) {
+          } else if (refSurvives(binding.fallbackPoolId)) {
             out = out.copyWith(
               fallbackPoolId: binding.fallbackPoolId,
               fallbackDirect: false,
@@ -1257,8 +1310,13 @@ class EngineController extends ChangeNotifier {
         if (!binding.isEmpty) stash[policy.id] = binding;
       }
       for (final String key in stash.keys.toList()) {
-        final PolicyPoolBinding sanitized =
-            _sanitizeBinding(stash[key]!, poolIds);
+        // Built-in pool references survive sanitizing even when
+        // the pool is not live in this scene: its definition is
+        // stashed (or pristine and recreated fresh), so the
+        // binding can be honoured when the policy returns. A
+        // deleted user pool's reference is still dropped.
+        final PolicyPoolBinding sanitized = _sanitizeBinding(
+            stash[key]!, <String>{...poolIds, ...builtinPoolIds});
         if (sanitized.isEmpty) {
           stash.remove(key);
         } else {
@@ -1267,20 +1325,24 @@ class EngineController extends ChangeNotifier {
       }
     }
 
-    // A user-pool final exit stays final unless the target scene
-    // is final-direct by design （流媒体 / 工作 / 全部直连）; then it
-    // is stashed and restored by the next non-direct scene. The
-    // pool itself is preserved either way.
+    // A user-chosen final exit (user pool or built-in purpose
+    // pool) stays final in scenes that can use it. In a
+    // final-direct scene （流媒体 / 工作 / 全部直连） or a scene that
+    // does not preset the purpose pool it points at （极简 with an
+    // AI池 final), it is stashed and restored by the next scene
+    // that can — the pool itself follows the stash rules above
+    // instead of lingering in the live list.
     String? finalPoolId = next.finalPoolId;
     String? preservedFinalPoolId;
     if (mergeUserAssets) {
       final String? candidate = (!old.finalDirect &&
               old.finalPoolId != null &&
-              !isBuiltinPoolId(old.finalPoolId!))
+              old.finalPoolId != kFallbackPoolId)
           ? old.finalPoolId
           : old.preservedFinalPoolId;
-      if (candidate != null && poolIds.contains(candidate)) {
-        if (next.finalDirect) {
+      if (candidate != null &&
+          (poolIds.contains(candidate) || isBuiltinPoolId(candidate))) {
+        if (next.finalDirect || !poolIds.contains(candidate)) {
           preservedFinalPoolId = candidate;
         } else {
           finalPoolId = candidate;
@@ -1353,6 +1415,8 @@ class EngineController extends ChangeNotifier {
       preservedFinalPoolId: preservedFinalPoolId,
       clearPreservedFinalPoolId:
           mergeUserAssets && preservedFinalPoolId == null,
+      preservedBuiltinPools:
+          mergeUserAssets ? stashPools : next.preservedBuiltinPools,
       customRules: old.customRules,
       rulesetSource: old.rulesetSource,
       enabledRulesetSources: old.enabledRulesetSources,
@@ -1623,6 +1687,45 @@ class EngineController extends ChangeNotifier {
     );
   }
 
+  /// Heals built-in purpose pools an enabled policy references
+  /// but the live pool list lacks — the pool was stashed (or
+  /// dropped pristine) while a scene that does not preset it was
+  /// active, and enabling its policy （隐私里开游戏， 工作里开流媒体）
+  /// must bring the pool back with it, stashed definition first.
+  /// Disabled policies do not heal their pool: it stays out of
+  /// the list until the policy is actually on.
+  RoutingProfile _withBuiltinPoolsHealed(RoutingProfile profile) {
+    final Set<String> liveIds =
+        profile.pools.map((ExitPool pool) => pool.id).toSet();
+    final List<ExitPool> healed = <ExitPool>[];
+    for (final FlowPolicy policy in profile.policies) {
+      if (!policy.enabled) continue;
+      for (final String? poolId in <String?>[
+        policy.poolId,
+        policy.chainPoolId,
+        policy.fallbackPoolId,
+      ]) {
+        if (poolId == null ||
+            liveIds.contains(poolId) ||
+            !isBuiltinPoolId(poolId)) {
+          continue;
+        }
+        final ExitPool? pool =
+            profile.preservedBuiltinPools[poolId] ?? builtinPoolById(poolId);
+        if (pool != null && liveIds.add(poolId)) healed.add(pool);
+      }
+    }
+    if (healed.isEmpty) return profile;
+    return profile.copyWith(
+      pools: <ExitPool>[...profile.pools, ...healed],
+      preservedBuiltinPools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in profile.preservedBuiltinPools.entries)
+          if (!liveIds.contains(e.key)) e.key: e.value,
+      },
+    );
+  }
+
   void applyProfile(RoutingProfile profile) {
     // Policies that just became enabled (or gained rule-set tags)
     // pull their sets on with them; a set the user deliberately
@@ -1641,7 +1744,7 @@ class EngineController extends ChangeNotifier {
             .where((String t) => !old.flowClass.ruleSetTags.contains(t)));
       }
     }
-    _profile = _withRuleSetsEnabled(profile, pullOn);
+    _profile = _withBuiltinPoolsHealed(_withRuleSetsEnabled(profile, pullOn));
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -1676,6 +1779,7 @@ class EngineController extends ChangeNotifier {
     if (ruleSetTags != null) {
       _profile = _withRuleSetsEnabled(_profile, ruleSetTags.toSet());
     }
+    _profile = _withBuiltinPoolsHealed(_profile);
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -1780,7 +1884,15 @@ class EngineController extends ChangeNotifier {
     } else {
       pools.add(pool);
     }
-    _profile = _profile.copyWith(pools: pools);
+    _profile = _profile.copyWith(
+      pools: pools,
+      // A live definition supersedes any stashed one.
+      preservedBuiltinPools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in _profile.preservedBuiltinPools.entries)
+          if (e.key != pool.id) e.key: e.value,
+      },
+    );
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -1797,25 +1909,30 @@ class EngineController extends ChangeNotifier {
     if (!_profile.finalDirect && _profile.finalPoolId == poolId) {
       return false;
     }
+    final Set<String> survivingIds = <String>{
+      for (final ExitPool pool in _profile.pools)
+        if (pool.id != poolId) pool.id,
+      // Stashed / pristine built-in pools still exist as binding
+      // targets; only the deleted pool's references go.
+      for (final String id in _profile.preservedBuiltinPools.keys)
+        if (id != poolId) id,
+      for (final String id in builtinPoolIds)
+        if (id != poolId) id,
+    };
     _profile = _profile.copyWith(
       pools: _profile.pools.where((p) => p.id != poolId).toList(),
-      // Stashed bindings to the deleted pool go with it.
+      // Stashed bindings to the deleted pool go with it, and a
+      // deleted built-in pool is not resurrected from the stash.
       preservedPolicyBindings: <String, PolicyPoolBinding>{
         for (final MapEntry<String, PolicyPoolBinding> e
             in _profile.preservedPolicyBindings.entries)
-          if (!_sanitizeBinding(
-                  e.value,
-                  _profile.pools
-                      .map((ExitPool pool) => pool.id)
-                      .where((String id) => id != poolId)
-                      .toSet())
-              .isEmpty)
-            e.key: _sanitizeBinding(
-                e.value,
-                _profile.pools
-                    .map((ExitPool pool) => pool.id)
-                    .where((String id) => id != poolId)
-                    .toSet()),
+          if (!_sanitizeBinding(e.value, survivingIds).isEmpty)
+            e.key: _sanitizeBinding(e.value, survivingIds),
+      },
+      preservedBuiltinPools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in _profile.preservedBuiltinPools.entries)
+          if (e.key != poolId) e.key: e.value,
       },
       clearPreservedFinalPoolId: _profile.preservedFinalPoolId == poolId,
     );
@@ -2129,12 +2246,14 @@ class EngineController extends ChangeNotifier {
 
   void setPolicyEnabled(String policyId, bool enabled) {
     // Enabling a policy also enables the rule-sets it references
-    // (optional preset categories ship disabled together).
+    // (optional preset categories ship disabled together) and
+    // heals its built-in purpose pool back if the scene had it
+    // stashed away （隐私里开游戏 -> 游戏池回来）.
     final tags = <String>{
       for (final p in _profile.policies)
         if (p.id == policyId) ...p.flowClass.ruleSetTags,
     };
-    _profile = _profile.copyWith(
+    _profile = _withBuiltinPoolsHealed(_profile.copyWith(
       policies: _profile.policies
           .map((p) => p.id == policyId ? p.copyWith(enabled: enabled) : p)
           .toList(),
@@ -2145,7 +2264,7 @@ class EngineController extends ChangeNotifier {
                   : r)
               .toList()
           : _profile.ruleSets,
-    );
+    ));
     notifyListeners();
     _persist();
     _reloadIfRunning();
@@ -2564,12 +2683,14 @@ class EngineController extends ChangeNotifier {
         preset.ruleSets.where((r) => !haveTags.contains(r.tag)).toList();
     final newPolicies =
         preset.policies.where((p) => !havePolicies.contains(p.id)).toList();
-    // New policies bind purpose pools; heal any such pool the
-    // persisted profile lacks so the binding never dangles.
+    // New policies bind purpose pools; heal any such pool an
+    // enabled policy needs but the persisted profile lacks, so
+    // the binding never dangles. A disabled policy's pool stays
+    // out of the list until the policy is enabled.
     final havePools = profile.pools.map((pool) => pool.id).toSet();
     final referencedPools = <String>{
       for (final policy in <FlowPolicy>[...profile.policies, ...newPolicies])
-        if (policy.poolId != null) policy.poolId!,
+        if (policy.enabled && policy.poolId != null) policy.poolId!,
     };
     final newPools = preset.pools
         .where((pool) =>
@@ -4057,12 +4178,21 @@ class EngineController extends ChangeNotifier {
       );
 
   String? kernelSelectedNodeId(ExitPool pool) {
+    final String? selectedTag = kernelSelectedTag(pool);
+    if (selectedTag == null) return null;
+    return compileTags(_profile, _nodes).tagToNodeId[selectedTag];
+  }
+
+  /// Raw outbound tag the kernel currently selects for [pool],
+  /// including non-node members [kernelSelectedNodeId] cannot
+  /// represent (`direct` for a DIRECT member, `<pool>链路N` for
+  /// a chain pool's last hop). Null before any kernel report.
+  String? kernelSelectedTag(ExitPool pool) {
     final tags = compileTags(_profile, _nodes);
     final String? poolTag = tags.poolTags[pool.id];
     if (poolTag == null) return null;
     final String? selectedTag = _groupSelections[poolTag];
-    if (selectedTag == null || selectedTag.isEmpty) return null;
-    return tags.tagToNodeId[selectedTag];
+    return (selectedTag == null || selectedTag.isEmpty) ? null : selectedTag;
   }
 
   final List<void Function()> _groupsWaiters = <void Function()>[];
@@ -4337,8 +4467,25 @@ class EngineController extends ChangeNotifier {
   /// same error merge into one counted entry.
   static String _logKey(String level, String message) {
     final String normalized = message
-        .replaceAll(RegExp(r'(ERROR|WARN|INFO|DEBUG|TRACE)\[\d+\]'), r'$1')
+        // replaceAllMapped, not a '$1' replacement string:
+        // Dart does not expand group references in the latter,
+        // it inserts them literally (which happened to still
+        // aggregate, but would erase the qtype below).
+        .replaceAllMapped(
+          RegExp(r'(ERROR|WARN|INFO|DEBUG|TRACE)\[\d+\]'),
+          (Match m) => m[1]!,
+        )
         .replaceAll(RegExp(r'\[\d+ [\d.]+(ms|s|m)\]'), '')
+        // A DNS exchange failure is systemic (resolver/node
+        // down), not per-name: apps reverse-resolving many
+        // addresses produced one entry per PTR name, each
+        // count 1, flooding the log and the error badge. Key
+        // on qtype + error only; the first name stays visible
+        // as the example in the merged entry's message.
+        .replaceAllMapped(
+          RegExp(r'(dns exchange failed for) \S+ (IN \w+:)'),
+          (Match m) => '${m[1]} * ${m[2]}',
+        )
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     return '$level|$normalized';

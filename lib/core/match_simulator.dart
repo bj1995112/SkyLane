@@ -20,6 +20,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'models.dart';
+import 'probe_auth.dart';
 import 'ruleset_match.dart';
 
 /// One simulated connection. [domain] and [ip] are mutually
@@ -665,6 +666,20 @@ Future<(RulesetVerdict, String)> _evalRule(
   bool present(String field) {
     final Object? v = rule[field];
     return v != null && !(v is List && v.isEmpty) && v != '';
+  }
+
+  // Per-pool measurement rules (auth_user probe-<poolId> on the
+  // mixed inbound) sit at the top of every compiled config.
+  // Simulated traffic is ordinary app traffic: it is never
+  // authenticated as a probe user, so these rules are a
+  // definite miss, not an unknown that would poison every
+  // simulation's certainty. A rule mixing probe and non-probe
+  // users keeps the honest unknown below.
+  final List<String> authUsers = _strings(rule['auth_user']);
+  final bool probeOnlyRule =
+      authUsers.isNotEmpty && authUsers.every(isProbeUsername);
+  if (probeOnlyRule) {
+    group(RulesetVerdict.miss, '', '');
   }
 
   for (final (String field, String label) in const <(String, String)>[

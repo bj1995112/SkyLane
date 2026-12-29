@@ -22,6 +22,8 @@ class MainActivity : FlutterActivity() {
         KernelChannel.onVpnPermissionResult(this, requestCode, resultCode)
         // SAF 文件选择结果：读取内容回复挂起的 pickTextFile。
         KernelChannel.onPickFileResult(this, requestCode, resultCode, data)
+        // SAF 保存结果：把本地备份内容写入所选文件并回复 saveTextFile。
+        KernelChannel.onSaveFileResult(this, requestCode, resultCode, data)
     }
 
     override fun onRequestPermissionsResult(

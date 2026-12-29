@@ -8,6 +8,7 @@ import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
 import '../../core/compiler.dart' show policyOutboundTagLabel;
 import '../../core/models.dart';
+import '../../core/presets.dart' show poolDisplayName;
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
 import '../../data/daily_traffic.dart';
@@ -3020,9 +3021,8 @@ List<PolicyTrafficRow> policyTrafficRows(
 
   byPolicy.forEach((String policyId, _HitGroup g) {
     final FlowPolicy policy = policyById[policyId]!;
-    final ExitPool? pool = profile.poolById(policy.poolId);
     final String target = switch (policy.action.type) {
-      FlowActionType.route => pool?.name ?? '未绑定出口池',
+      FlowActionType.route => poolDisplayName(profile, policy.poolId),
       FlowActionType.direct => '直连',
       FlowActionType.reject || FlowActionType.block => '拦截',
       FlowActionType.dns => 'DNS',
@@ -3051,9 +3051,8 @@ List<PolicyTrafficRow> policyTrafficRows(
   // order, after the real-traffic rows.
   for (final FlowPolicy policy in profile.policies) {
     if (coveredPolicyIds.contains(policy.id)) continue;
-    final ExitPool? pool = profile.poolById(policy.poolId);
     final String target = switch (policy.action.type) {
-      FlowActionType.route => pool?.name ?? '未绑定出口池',
+      FlowActionType.route => poolDisplayName(profile, policy.poolId),
       FlowActionType.direct => '直连',
       FlowActionType.reject || FlowActionType.block => '拦截',
       FlowActionType.dns => 'DNS',

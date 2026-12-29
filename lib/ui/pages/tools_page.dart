@@ -13,6 +13,7 @@ import '../../app/l10n.dart';
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
+import '../../data/local_backup.dart';
 import '../../data/node_probe.dart';
 import '../../data/webdav_sync.dart';
 import '../../platform/device_state.dart';
@@ -295,7 +296,7 @@ class _ToolsPageState extends State<ToolsPage> {
               color: AppColors.catBlue,
               title: '账号与云备份',
               subtitle: _settings.webdavUrl.isEmpty
-                  ? '本地优先 · WebDAV 备份可选'
+                  ? '本地优先 · 本地备份文件 / WebDAV 可选'
                   : _settings.webdavLastSyncAt.isEmpty
                       ? 'WebDAV 已配置 · 尚未备份'
                       : 'WebDAV · 上次同步 ${_shortSyncTime(_settings.webdavLastSyncAt)}',
@@ -1531,8 +1532,11 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
 }
 
 // ---------------------------------------------------------------------------
-// 账号与云抽屉：WebDAV 备份/恢复真实执行（PUT/GET 配置 JSON，Basic Auth）。
-// 密码明文存于应用私有目录（无加密存储组件），界面明确提示。
+// 账号与云抽屉：没有账号系统，「本地优先」靠本地备份文件真导出/导入
+// （SAF 选位置写文件 / 选文件读回，见 lib/data/local_backup.dart），
+// WebDAV 备份/恢复真实执行（PUT/GET 配置 JSON，Basic Auth），两者
+// 共用同一备份信封、文件可互通。密码明文存于应用私有目录（无加密
+// 存储组件），界面明确提示。
 // ---------------------------------------------------------------------------
 
 class _AccountDrawer extends StatefulWidget {
@@ -1625,13 +1629,149 @@ class _AccountDrawerState extends State<_AccountDrawer> {
     } catch (e) {
       if (mounted) {
         setState(() {
-          _status = e is WebDavException ? e.message : '操作失败：$e';
+          _status = switch (e) {
+            WebDavException() => e.message,
+            PlatformException() => '操作失败：${e.message ?? e.code}',
+            _ => '操作失败：$e',
+          };
           _statusIsError = true;
         });
       }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// 覆盖恢复的统一确认（云端 / 本地文件共用）：说清备份里有什么、
+  /// 会覆盖什么、WebDAV 目标保留本机。
+  Future<bool> _confirmOverwrite(
+    StoredState restored, {
+    required String title,
+    required String sourceDesc,
+  }) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(title),
+        content: Text(
+          '$sourceDesc包含 ${backupSummary(restored)}。\n\n'
+          '恢复会覆盖本机现有的订阅、节点、策略与设置'
+          '（WebDAV 地址与密码保留本机的）。此操作不可撤销。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('覆盖恢复'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  /// 本地备份导出：同一备份信封经 SAF 写到用户选的位置。文件含
+  /// 订阅链接与节点凭据（WebDAV 密码等本地密钥已剔除），导出前
+  /// 先明示。无 SAF 通道的平台兜底写应用文档目录并复制路径。
+  Future<void> _exportLocalBackup() async {
+    if (_busy) return;
+    final String summary = backupSummary(widget.controller.state);
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('导出本地备份？'),
+        content: Text(
+          '备份包含 $summary，以及策略、自动化规则与设置。\n\n'
+          '文件里有订阅链接与节点凭据（WebDAV 密码不会写进去），'
+          '请存到可信位置，不要随手转发。',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('选择保存位置'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    await _run(() async {
+      final String json = buildBackupJson(widget.controller.state);
+      final String name = localBackupFileName(DateTime.now());
+      try {
+        final String? saved =
+            await KernelChannel.saveTextFile(name: name, content: json);
+        if (saved == null) return '已取消导出';
+        return '本地备份已导出：$saved（$summary）';
+      } on MissingPluginException {
+        final Directory dir = await getApplicationDocumentsDirectory();
+        final File file = File('${dir.path}/$name');
+        await file.writeAsString(json, flush: true);
+        await Clipboard.setData(ClipboardData(text: file.path));
+        return '本地备份已导出到应用目录，文件路径已复制：${file.path}';
+      }
+    });
+  }
+
+  /// 本地备份导入：SAF 选文件 → 解析同一备份信封（WebDAV 备份
+  /// 文件也可导）→ 确认覆盖 → replaceState。不写云同步状态，
+  /// 免得把本地导入冒充成云端同步。
+  Future<void> _importLocalBackup() async {
+    if (_busy) return;
+    final ({String name, String content})? picked;
+    final StoredState restored;
+    setState(() {
+      _busy = true;
+      _status = null;
+      _statusIsError = false;
+    });
+    try {
+      picked = await KernelChannel.pickTextFile();
+      if (picked == null) {
+        if (mounted) setState(() => _busy = false);
+        return;
+      }
+      if (picked.content.length > localBackupMaxBytes) {
+        throw WebDavException('备份文件过大（超过 64 MB），无法恢复');
+      }
+      restored = parseBackupJson(picked.content);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = switch (e) {
+            WebDavException() => e.message,
+            PlatformException() => '读取文件失败：${e.message ?? e.code}',
+            MissingPluginException() => '当前平台不支持文件选择，无法导入本地备份',
+            _ => '导入失败：$e',
+          };
+          _statusIsError = true;
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    final bool confirmed = await _confirmOverwrite(
+      restored,
+      title: '从本地文件恢复？',
+      sourceDesc: '文件「${picked.name}」',
+    );
+    if (!mounted) return;
+    if (!confirmed) {
+      setState(() => _busy = false);
+      return;
+    }
+    widget.controller.replaceState(restored);
+    setState(() {
+      _busy = false;
+      _status = '恢复成功：${backupSummary(restored)} 已应用到本机';
+    });
   }
 
   Future<void> _testConnection() => _run(() async {
@@ -1674,29 +1814,13 @@ class _AccountDrawerState extends State<_AccountDrawer> {
       return;
     }
     if (!mounted) return;
-    final bool? confirmed = await showDialog<bool>(
-      context: context,
-      builder: (BuildContext dialogContext) => AlertDialog(
-        title: const Text('从云端恢复？'),
-        content: Text(
-          '云端备份包含 ${backupSummary(restored)}。\n\n'
-          '恢复会覆盖本机现有的订阅、节点、策略与设置'
-          '（WebDAV 地址与密码保留本机的）。此操作不可撤销。',
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: const Text('覆盖恢复'),
-          ),
-        ],
-      ),
+    final bool confirmed = await _confirmOverwrite(
+      restored,
+      title: '从云端恢复？',
+      sourceDesc: '云端备份',
     );
     if (!mounted) return;
-    if (confirmed != true) {
+    if (!confirmed) {
       setState(() => _busy = false);
       return;
     }
@@ -1725,8 +1849,49 @@ class _AccountDrawerState extends State<_AccountDrawer> {
               icon: Icons.person_outline,
               color: AppColors.catBlue,
               title: '本地账号',
-              subtitle: '无需注册或登录，订阅与策略只保存在本机',
+              subtitle: '无需注册或登录，订阅与策略只保存在本机；'
+                  '换机/防丢靠下方本地备份文件',
               trailing: Text('本地优先'),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _busy ? null : _exportLocalBackup,
+                      icon: const Icon(Icons.file_download_outlined, size: 18),
+                      label: Text(context.tr('导出本地备份')),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: AppSpacing.sm,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _busy ? null : _importLocalBackup,
+                      icon: const Icon(Icons.file_upload_outlined, size: 18),
+                      label: Text(context.tr('导入本地备份')),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 44),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: AppSpacing.sm,
+                        ),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
@@ -1814,9 +1979,11 @@ class _AccountDrawerState extends State<_AccountDrawer> {
         ],
         const SizedBox(height: AppSpacing.md),
         Text(
-          '备份内容：订阅、节点、策略、自动化规则与设置（JSON，'
-          '存到地址下的 skylane-backup.json；地址直接指向 .json 文件时用该文件）。'
-          '备份包含订阅链接与节点凭据，请确保 WebDAV 服务器可信。\n'
+          '备份内容：订阅、节点、策略、自动化规则与设置（JSON）。'
+          '本地备份导出为 skylane-backup-日期时间.json 文件，导入选该文件即可；'
+          'WebDAV 则存到地址下的 skylane-backup.json（地址直接指向 .json 文件时用该文件），'
+          '两种备份文件格式相同、可互通。'
+          '备份包含订阅链接与节点凭据，请存到可信位置、确保 WebDAV 服务器可信。\n'
           '密码安全：密码以明文保存在 App 私有目录（暂无加密存储），'
           '不会写进备份文件；建议为 SkyLane 单独创建应用专用密码，'
           '不要用主账号密码。',

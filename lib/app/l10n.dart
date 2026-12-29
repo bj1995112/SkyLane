@@ -327,6 +327,8 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '立即备份': 'Back up now',
   '保存目标': 'Save target',
   '从云端恢复': 'Restore from cloud',
+  '导出本地备份': 'Export local backup',
+  '导入本地备份': 'Import local backup',
   '处理中…': 'Working…',
   '重启内核': 'Restart core',
   '启动内核': 'Start core',

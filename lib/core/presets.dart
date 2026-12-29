@@ -71,9 +71,28 @@ const Set<String> builtinPoolIds = <String>{
 
 bool isBuiltinPoolId(String id) => builtinPoolIds.contains(id);
 
-/// Purpose pools preset by the multi-pool scenes (recommended and
-/// the scenes derived from it), in display order with the catch-all
-/// first so `pools.first` keeps meaning the primary exit.
+/// Display name for a policy's pool binding: the live pool, else
+/// the stashed / fresh built-in definition for a purpose pool
+/// the active scene does not preset (a disabled 游戏 policy in
+/// 隐私 still reads 游戏池， not 未绑定出口池）, else [fallback].
+String poolDisplayName(RoutingProfile profile, String? poolId,
+        {String fallback = '未绑定出口池'}) =>
+    profile.poolById(poolId)?.name ??
+    profile.preservedBuiltinPools[poolId]?.name ??
+    (poolId == null ? null : builtinPoolById(poolId)?.name) ??
+    fallback;
+
+/// Every built-in purpose pool, in display order with the
+/// catch-all first so `pools.first` keeps meaning the primary
+/// exit. A scene presets only the subset its enabled policies
+/// bind (see [scenePurposePools]): 工作 disables the streaming /
+/// entertainment / games policies, so it presets no 流媒体池 /
+/// 游戏池 (社交池 stays for the communication policy), and 极简
+/// presets the catch-all alone. Purpose pools a
+/// scene does not preset are removed on switch (customized
+/// definitions are stashed on the profile and restored when a
+/// scene that presets them returns), never left behind in the
+/// pool list.
 ///
 /// Every pool defaults to [ExitPool.includeAll] — all nodes,
 /// auto-selected — so a fresh scene routes exactly like the old
@@ -89,6 +108,25 @@ List<ExitPool> purposePools() => <ExitPool>[
       ExitPool(id: kDevPoolId, name: '开发池', includeAll: true),
     ];
 
+/// The purpose pools a scene with [policies] presets: the
+/// catch-all plus every built-in pool an enabled route policy
+/// binds, in [purposePools] display order. A disabled policy's
+/// pool is not preset — enabling the policy later heals the pool
+/// back (stashed definition first, fresh otherwise).
+List<ExitPool> scenePurposePools(List<FlowPolicy> policies) {
+  final Set<String> bound = <String>{
+    kFallbackPoolId,
+    for (final FlowPolicy policy in policies)
+      if (policy.enabled &&
+          policy.action.type == FlowActionType.route &&
+          policy.poolId != null)
+        policy.poolId!,
+  };
+  return purposePools()
+      .where((ExitPool pool) => bound.contains(pool.id))
+      .toList();
+}
+
 /// The fresh built-in pool for [id], or null for a user pool id.
 ExitPool? builtinPoolById(String id) {
   for (final ExitPool pool in purposePools()) {
@@ -99,10 +137,12 @@ ExitPool? builtinPoolById(String id) {
 
 /// Whether a built-in pool carries user edits (renamed, membership
 /// narrowed, selector pinned, …) versus the pristine preset
-/// definition. Scene switches drop pristine purpose pools a target
-/// scene does not preset (minimal / global / direct) and recreate
-/// them fresh later, but always carry customized ones over so an
-/// edit is never lost by passing through a single-pool scene.
+/// definition. Scene switches remove purpose pools a target scene
+/// does not preset: pristine ones are dropped and recreated fresh
+/// later, customized ones are stashed in
+/// [RoutingProfile.preservedBuiltinPools] so an edit is never lost
+/// by passing through a scene without that pool — but neither kind
+/// stays in the live pool list.
 bool isCustomizedBuiltinPool(ExitPool pool) {
   final ExitPool? fresh = builtinPoolById(pool.id);
   if (fresh == null) return false;
@@ -512,10 +552,10 @@ RoutingProfile recommendedProfile() {
   return RoutingProfile(
     id: 'preset-recommended',
     name: '推荐方案',
-    description: 'AI/流媒体/游戏/社交/开发分别走专属出口池，国内与局域网直连，'
-        '拦截广告，其余走兜底代理。各池默认含全部节点，可分别改成员。',
+    description: 'AI/流媒体/社交/开发分别走专属出口池（游戏启用后走游戏池），'
+        '国内与局域网直连，拦截广告，其余走兜底代理。各池默认含全部节点，可分别改成员。',
     policies: policies,
-    pools: purposePools(),
+    pools: scenePurposePools(policies),
     ruleSets: ruleSets,
     finalPoolId: kFallbackPoolId,
   );
@@ -532,9 +572,11 @@ RoutingProfile recommendedProfile() {
 /// Minimal / global / direct preset only the catch-all pool: they
 /// have no purpose policies to bind, and extra include-all pools
 /// would each run their own urltest sweep. Switching into one of
-/// them still preserves user pools and customized purpose pools
-/// (see EngineController._applySceneProfile), so nothing is lost
-/// by passing through.
+/// them removes the purpose pools from the live list (customized
+/// definitions are stashed, user pools stay; see
+/// EngineController._applySceneProfile), so nothing is lost by
+/// passing through and no pool the scene does not own is left
+/// behind.
 RoutingProfile minimalProfile() {
   return RoutingProfile(
     id: 'preset-minimal',
@@ -729,7 +771,10 @@ RoutingProfile _deriveScenario({
     name: name,
     description: description,
     policies: policies,
-    pools: base.pools,
+    // Only the pools this scene's enabled policies bind: 工作
+    // must not keep 流媒体/游戏 pools whose policies it disables,
+    // 隐私 no 游戏池 while games ship off.
+    pools: scenePurposePools(policies),
     ruleSets: ruleSets,
     dns: dns ?? base.dns,
     finalPoolId: base.finalPoolId,
@@ -895,17 +940,41 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
     lines.add('策略匹配顺序变化');
   }
   // Exit pools: purpose pools the target presets that the current
-  // wiring lacks, and per-policy binding changes. User pools are
-  // merged across a switch, so their absence from the target
-  // template is never reported as a removal.
+  // wiring lacks, purpose pools it removes, and per-policy
+  // binding changes. User pools are merged across a switch, so
+  // their absence from the target template is never reported as
+  // a removal; a purpose pool a live custom policy (or an enabled
+  // target policy's chain / fallback) still references stays too.
   final Set<String> curPoolIds =
       current.pools.map((ExitPool p) => p.id).toSet();
+  final Set<String> tgtPoolIds = target.pools.map((ExitPool p) => p.id).toSet();
   final List<String> addedPools = <String>[
     for (final ExitPool p in target.pools)
       if (isBuiltinPoolId(p.id) && !curPoolIds.contains(p.id)) p.name,
   ];
   if (addedPools.isNotEmpty) {
     lines.add('新增出口池：${addedPools.join('、')}（默认含全部节点）');
+  }
+  final Set<String> keptPoolIds = <String>{
+    for (final FlowPolicy policy in current.policies)
+      if (policy.enabled && policy.id.startsWith('pol-'))
+        ...<String?>[policy.poolId, policy.chainPoolId, policy.fallbackPoolId]
+            .whereType<String>(),
+    for (final FlowPolicy policy in current.policies)
+      if (tgtById[policy.id]?.enabled == true)
+        ...<String?>[policy.chainPoolId, policy.fallbackPoolId]
+            .whereType<String>(),
+  };
+  final List<String> removedPools = <String>[
+    for (final ExitPool pool in current.pools)
+      if (isBuiltinPoolId(pool.id) &&
+          !tgtPoolIds.contains(pool.id) &&
+          !keptPoolIds.contains(pool.id))
+        pool.name,
+  ];
+  if (removedPools.isNotEmpty) {
+    lines.add('移除出口池：${removedPools.join('、')}'
+        '（该场景不预置，自定义设置会保留、切回时恢复）');
   }
   String poolName(RoutingProfile profile, String? poolId) =>
       profile.poolById(poolId)?.name ?? poolId ?? '无';
@@ -986,8 +1055,16 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
 /// the user edits a pool. A policy the user had bound to their
 /// own pool keeps that binding, and a profile that already has
 /// any purpose pool is treated as new-format (a deliberately
-/// deleted purpose pool is not resurrected; only a pool some
-/// policy still references is healed back).
+/// deleted purpose pool is not resurrected; only a pool an
+/// enabled policy still references is healed back).
+///
+/// Residue cleanup: a known scene profile carrying built-in
+/// purpose pools the scene does not preset (left behind by older
+/// scene switches that carried customized pools into every
+/// scene) has them removed from the live list — customized
+/// definitions move to [RoutingProfile.preservedBuiltinPools],
+/// pristine ones drop. Pools an enabled policy or the final
+/// exit still references, and every user pool, stay.
 RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
   RoutingProfile? fresh;
   for (final RoutingProfile preset in presetProfiles()) {
@@ -997,15 +1074,22 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
     if (profile.id.startsWith('preset-')) {
       final RoutingProfile minimal = minimalProfile();
       return minimal.copyWith(
-        // User pools (and customized purpose pools) survive even
-        // this fallback; the old scene wiring does not.
+        // User pools survive even this fallback; the old scene
+        // wiring does not. Customized purpose pools are stashed,
+        // not left in the minimal pool list.
         pools: <ExitPool>[
           ...minimal.pools,
           for (final ExitPool pool in profile.pools)
-            if (pool.id != kFallbackPoolId &&
-                (!isBuiltinPoolId(pool.id) || isCustomizedBuiltinPool(pool)))
-              pool,
+            if (pool.id != kFallbackPoolId && !isBuiltinPoolId(pool.id)) pool,
         ],
+        preservedBuiltinPools: <String, ExitPool>{
+          ...profile.preservedBuiltinPools,
+          for (final ExitPool pool in profile.pools)
+            if (isBuiltinPoolId(pool.id) &&
+                pool.id != kFallbackPoolId &&
+                isCustomizedBuiltinPool(pool))
+              pool.id: pool,
+        },
         customRules: profile.customRules,
         dns: profile.dns,
         rulesetSource: profile.rulesetSource,
@@ -1031,35 +1115,76 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
   // -- purpose pools -----------------------------------------------------
   final List<ExitPool> freshPurposePools =
       fresh.pools.where((ExitPool pool) => pool.id != kFallbackPoolId).toList();
+  final Set<String> freshPoolIds =
+      fresh.pools.map((ExitPool pool) => pool.id).toSet();
   final Set<String> havePools =
       profile.pools.map((ExitPool pool) => pool.id).toSet();
   final bool legacySinglePool = freshPurposePools.isNotEmpty &&
       !freshPurposePools.any((ExitPool pool) => havePools.contains(pool.id));
   final ExitPool? oldFallback = profile.poolById(kFallbackPoolId);
+  // Pools live wiring still needs even when the scene template
+  // does not preset them: an enabled policy's pool / chain /
+  // fallback (incl. a custom policy the user enabled in this
+  // scene) and the final exit.
+  final Set<String> liveReferenced = <String>{
+    for (final FlowPolicy policy in profile.policies)
+      if (policy.enabled)
+        ...<String?>[policy.poolId, policy.chainPoolId, policy.fallbackPoolId]
+            .whereType<String>(),
+    if (!profile.finalDirect && profile.finalPoolId != null)
+      profile.finalPoolId!,
+  };
   final List<ExitPool> addedPools = <ExitPool>[];
   if (legacySinglePool) {
     for (final ExitPool pool in freshPurposePools) {
-      addedPools.add(oldFallback == null
-          ? pool
-          : inheritPoolMembership(oldFallback, id: pool.id, name: pool.name));
+      addedPools.add(profile.preservedBuiltinPools[pool.id] ??
+          (oldFallback == null
+              ? pool
+              : inheritPoolMembership(oldFallback,
+                  id: pool.id, name: pool.name)));
     }
   } else {
-    // Heal only pools a policy (existing or newly added) still
-    // references; an unreferenced missing purpose pool was
-    // deleted on purpose.
-    final Set<String> referenced = <String>{
-      for (final FlowPolicy policy in <FlowPolicy>[
-        ...profile.policies,
-        ...addedPolicies,
-      ])
-        if (policy.poolId != null) policy.poolId!,
-    };
+    // Heal only pools an enabled policy still references (a
+    // disabled policy's pool heals when the policy is enabled),
+    // plus any stashed definition for a pool this scene presets;
+    // an unreferenced missing purpose pool was deleted on purpose.
     for (final ExitPool pool in freshPurposePools) {
-      if (!havePools.contains(pool.id) && referenced.contains(pool.id)) {
+      if (havePools.contains(pool.id)) continue;
+      final ExitPool? stashed = profile.preservedBuiltinPools[pool.id];
+      if (stashed != null) {
+        addedPools.add(stashed);
+      } else if (liveReferenced.contains(pool.id)) {
         addedPools.add(pool);
       }
     }
   }
+  // Prune residue: built-in pools this scene does not preset and
+  // no live wiring references leave the pool list; customized
+  // definitions are stashed for the next scene that presets them.
+  final List<ExitPool> keptPools = <ExitPool>[];
+  final Map<String, ExitPool> stash = <String, ExitPool>{
+    ...profile.preservedBuiltinPools,
+  };
+  var pruned = false;
+  for (final ExitPool pool in profile.pools) {
+    if (isBuiltinPoolId(pool.id) &&
+        !freshPoolIds.contains(pool.id) &&
+        !liveReferenced.contains(pool.id)) {
+      pruned = true;
+      if (isCustomizedBuiltinPool(pool)) stash[pool.id] = pool;
+      continue;
+    }
+    keptPools.add(pool);
+  }
+  final Set<String> livePoolIds = <String>{
+    for (final ExitPool pool in <ExitPool>[...keptPools, ...addedPools])
+      pool.id,
+  };
+  stash.removeWhere((String id, ExitPool pool) => livePoolIds.contains(id));
+  final bool stashChanged =
+      stash.length != profile.preservedBuiltinPools.length ||
+          stash.entries.any((MapEntry<String, ExitPool> e) =>
+              !identical(e.value, profile.preservedBuiltinPools[e.key]));
   var rebound = false;
   final List<FlowPolicy> policies = <FlowPolicy>[];
   for (final FlowPolicy policy in profile.policies) {
@@ -1076,13 +1201,16 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
   if (addedPolicies.isEmpty &&
       addedSets.isEmpty &&
       addedPools.isEmpty &&
-      !rebound) {
+      !rebound &&
+      !pruned &&
+      !stashChanged) {
     return profile;
   }
   return profile.copyWith(
     policies: <FlowPolicy>[...policies, ...addedPolicies],
-    pools: <ExitPool>[...profile.pools, ...addedPools],
+    pools: <ExitPool>[...keptPools, ...addedPools],
     ruleSets: <RuleSetRef>[...profile.ruleSets, ...addedSets],
+    preservedBuiltinPools: stash,
   );
 }
 
@@ -1390,6 +1518,7 @@ ImportedProfileMerge mergeImportedProfile({
     // User wiring stashes are local state, never provider data.
     preservedPolicyBindings: current.preservedPolicyBindings,
     preservedFinalPoolId: current.preservedFinalPoolId,
+    preservedBuiltinPools: current.preservedBuiltinPools,
   );
   return (profile: merged, notes: notes);
 }

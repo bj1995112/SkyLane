@@ -16,6 +16,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'custom_ruleset.dart' show inspectRulesetBytesAsync;
+import 'local_proxy_client.dart';
 import 'models.dart';
 import 'ruleset_sources.dart'
     show isPathInsideDirectory, mirrorCandidatesFor, sanitizeRulesetTagForFile;
@@ -539,7 +540,9 @@ Future<({List<int> bytes, String host})> _downloadOnce(
   final client = (clientFactory ?? HttpClient.new)();
   register(client);
   if (viaProxy) {
-    client.findProxy = (Uri _) => 'PROXY 127.0.0.1:$proxyPort';
+    // Mixed inbound requires auth (reserved probe users);
+    // ordinary local user = normal policy routing.
+    applyLocalProxy(client, port: proxyPort);
   }
   try {
     final request = await client.openUrl('GET', uri).timeout(timeout);
@@ -717,7 +720,7 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
             final client = _clientFactory();
             register(client);
             if (viaProxy) {
-              client.findProxy = (Uri _) => 'PROXY 127.0.0.1:$proxyPort';
+              applyLocalProxy(client, port: proxyPort);
             }
             try {
               final request =

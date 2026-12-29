@@ -1890,19 +1890,26 @@ class AppController extends ChangeNotifier {
       ];
     }
 
+    ExitPool remapPool(ExitPool pool) => pool.copyWith(
+          nodeIds: mapIds(pool.nodeIds),
+          excludedNodeIds: mapIds(pool.excludedNodeIds),
+          chainNodeIds: mapIds(pool.chainNodeIds),
+          selectedNodeId:
+              pool.selectedNodeId == null ? null : mapId(pool.selectedNodeId!),
+          clearSelectedNodeId: pool.selectedNodeId == null,
+        );
     return profile.copyWith(
       pools: <ExitPool>[
-        for (final ExitPool pool in profile.pools)
-          pool.copyWith(
-            nodeIds: mapIds(pool.nodeIds),
-            excludedNodeIds: mapIds(pool.excludedNodeIds),
-            chainNodeIds: mapIds(pool.chainNodeIds),
-            selectedNodeId: pool.selectedNodeId == null
-                ? null
-                : mapId(pool.selectedNodeId!),
-            clearSelectedNodeId: pool.selectedNodeId == null,
-          ),
+        for (final ExitPool pool in profile.pools) remapPool(pool),
       ],
+      // Stashed purpose pools are pool definitions too: their
+      // members must follow the node-id remap or they restore
+      // pointing at nodes that no longer exist.
+      preservedBuiltinPools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in profile.preservedBuiltinPools.entries)
+          e.key: remapPool(e.value),
+      },
       policies: <FlowPolicy>[
         for (final FlowPolicy policy in profile.policies)
           policy.copyWith(
@@ -1927,8 +1934,7 @@ class AppController extends ChangeNotifier {
     int cleaned = 0;
 
     RoutingProfile cleanProfile(RoutingProfile profile) {
-      final List<ExitPool> pools = <ExitPool>[];
-      for (final ExitPool pool in profile.pools) {
+      ExitPool cleanPool(ExitPool pool) {
         List<String> keep(List<String> ids, {bool count = true}) {
           final List<String> kept = <String>[
             for (final String id in ids)
@@ -1941,15 +1947,16 @@ class AppController extends ChangeNotifier {
         final bool selectedGone = pool.selectedNodeId != null &&
             removedIds.contains(pool.selectedNodeId);
         if (selectedGone) cleaned++;
-        pools.add(pool.copyWith(
+        return pool.copyWith(
           // Chain pools mirror chainNodeIds into nodeIds; count a
           // removed hop once (via chainNodeIds), not twice.
           nodeIds: keep(pool.nodeIds, count: pool.chainNodeIds.isEmpty),
           excludedNodeIds: keep(pool.excludedNodeIds),
           chainNodeIds: keep(pool.chainNodeIds),
           clearSelectedNodeId: selectedGone,
-        ));
+        );
       }
+
       final List<FlowPolicy> policies = <FlowPolicy>[];
       for (final FlowPolicy policy in profile.policies) {
         final bool selectedGone = policy.selectedNodeId != null &&
@@ -1957,7 +1964,19 @@ class AppController extends ChangeNotifier {
         if (selectedGone) cleaned++;
         policies.add(policy.copyWith(clearSelectedNodeId: selectedGone));
       }
-      return profile.copyWith(pools: pools, policies: policies);
+      return profile.copyWith(
+        pools: <ExitPool>[
+          for (final ExitPool pool in profile.pools) cleanPool(pool),
+        ],
+        // Stashed purpose pools clean up the same way, so a
+        // restored pool never points at removed nodes.
+        preservedBuiltinPools: <String, ExitPool>{
+          for (final MapEntry<String, ExitPool> e
+              in profile.preservedBuiltinPools.entries)
+            e.key: cleanPool(e.value),
+        },
+        policies: policies,
+      );
     }
 
     final RoutingProfile? active = _state.activeProfile;

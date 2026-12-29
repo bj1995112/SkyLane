@@ -1,11 +1,13 @@
-/// Scene switching keeps user pools + purpose pools:
-/// built-in scenes preset AI / streaming / game / social / dev
-/// pools (include-all by default, members editable) next to the
-/// catch-all Proxy pool, policies bind per purpose, and switching
-/// scenes merges self-made / region / imported pools, customized
-/// purpose pools, custom policies and their bindings instead of
-/// dropping them. Legacy single-pool profiles split without
-/// changing routing.
+/// Scene switching keeps user pools, purpose pools follow the
+/// scene: built-in scenes preset the AI / streaming / game /
+/// social / dev pools their enabled policies bind (include-all
+/// by default, members editable) next to the catch-all Proxy
+/// pool, policies bind per purpose, and switching scenes merges
+/// self-made / region / imported pools, custom policies and
+/// their bindings instead of dropping them, while purpose pools
+/// the target scene does not preset leave the live list
+/// (customized definitions stashed for their return). Legacy
+/// single-pool profiles split without changing routing.
 library;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -75,6 +77,55 @@ void main() {
   group('purpose pools preset', () {
     test('multi-pool scenes preset purpose pools, policies bind per purpose',
         () {
+      const Map<String, List<String>> expectedPools = <String, List<String>>{
+        'preset-daily': <String>[
+          kFallbackPoolId,
+          kAiPoolId,
+          kStreamingPoolId,
+          kGamePoolId,
+          kSocialPoolId,
+          kDevPoolId,
+        ],
+        'preset-streaming': <String>[
+          kFallbackPoolId,
+          kAiPoolId,
+          kStreamingPoolId,
+          kGamePoolId,
+          kSocialPoolId,
+          kDevPoolId,
+        ],
+        'preset-game': <String>[
+          kFallbackPoolId,
+          kAiPoolId,
+          kStreamingPoolId,
+          kGamePoolId,
+          kSocialPoolId,
+          kDevPoolId,
+        ],
+        // Games ship disabled: no 游戏池 until the policy is on.
+        'preset-recommended': <String>[
+          kFallbackPoolId,
+          kAiPoolId,
+          kStreamingPoolId,
+          kSocialPoolId,
+          kDevPoolId,
+        ],
+        'preset-privacy': <String>[
+          kFallbackPoolId,
+          kAiPoolId,
+          kStreamingPoolId,
+          kSocialPoolId,
+          kDevPoolId,
+        ],
+        // Streaming / entertainment / games off; 社交池 stays for
+        // the communication policy.
+        'preset-work': <String>[
+          kFallbackPoolId,
+          kAiPoolId,
+          kSocialPoolId,
+          kDevPoolId,
+        ],
+      };
       for (final RoutingProfile scene in <RoutingProfile>[
         recommendedProfile(),
         ...scenarioProfiles()
@@ -82,14 +133,7 @@ void main() {
       ]) {
         expect(
           scene.pools.map((ExitPool p) => p.id).toList(),
-          <String>[
-            kFallbackPoolId,
-            kAiPoolId,
-            kStreamingPoolId,
-            kGamePoolId,
-            kSocialPoolId,
-            kDevPoolId,
-          ],
+          expectedPools[scene.id],
           reason: scene.id,
         );
         // Default membership is every node; members stay editable.
@@ -247,11 +291,12 @@ void main() {
         'chain-1700000000000',
         kAiPoolId,
         kStreamingPoolId,
-        kGamePoolId,
         kFallbackPoolId,
       ]) {
         expect(engine.profile.poolById(id), isNotNull, reason: id);
       }
+      // 隐私 ships the games policy disabled: no 游戏池.
+      expect(engine.profile.poolById(kGamePoolId), isNull);
       expect(engine.profile.poolById('chain-1700000000000')!.chainNodeIds,
           <String>['hk1', 'us1']);
       expect(_policy(engine.profile, 'policy-ai').poolId, 'region-pool-HK');
@@ -301,7 +346,7 @@ void main() {
       expect(engine.profile.finalPoolId, 'pool-importedhash');
     });
 
-    test('customized purpose pool survives single-pool scenes', () {
+    test('customized purpose pool is stashed in single-pool scenes', () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
       engine.selectPreset('preset-recommended');
@@ -313,16 +358,21 @@ void main() {
         selectedNodeId: 'us1',
       ));
       engine.selectPreset('preset-global');
-      final ExitPool ai = engine.profile.poolById(kAiPoolId)!;
-      expect(ai.nodeIds, <String>['us1']);
-      expect(ai.includeAll, isFalse);
-      expect(ai.selectedNodeId, 'us1');
-      // Pristine purpose pools do not ride along.
+      // No purpose pool rides along in the live list; the
+      // customized definition is stashed, not lost.
+      expect(engine.profile.poolById(kAiPoolId), isNull);
       expect(engine.profile.poolById(kSocialPoolId), isNull);
+      final ExitPool stashed = engine.profile.preservedBuiltinPools[kAiPoolId]!;
+      expect(stashed.nodeIds, <String>['us1']);
+      expect(stashed.includeAll, isFalse);
+      expect(stashed.selectedNodeId, 'us1');
 
       engine.selectPreset('preset-work');
       expect(engine.profile.poolById(kAiPoolId)!.nodeIds, <String>['us1']);
+      expect(engine.profile.poolById(kAiPoolId)!.selectedNodeId, 'us1');
       expect(engine.profile.poolById(kSocialPoolId)!.includeAll, isTrue);
+      expect(
+          engine.profile.preservedBuiltinPools.containsKey(kAiPoolId), isFalse);
     });
 
     test('custom rule-set policy and its set survive a scene switch', () {
@@ -382,10 +432,12 @@ void main() {
     test('migration splits the shared pool without changing routing', () {
       final RoutingProfile migrated =
           migrateLegacyProfile(_legacyRecommended());
+      // 推荐 ships games disabled, so the split gains no 游戏池；
+      // enabling the games policy heals it back.
+      expect(migrated.poolById(kGamePoolId), isNull);
       for (final String id in <String>[
         kAiPoolId,
         kStreamingPoolId,
-        kGamePoolId,
         kSocialPoolId,
         kDevPoolId,
       ]) {
@@ -452,7 +504,7 @@ void main() {
       final RoutingProfile restored = RoutingProfile.fromJson(json);
       expect(restored.pools, hasLength(2));
       final RoutingProfile migrated = migrateLegacyProfile(restored);
-      expect(migrated.poolById(kGamePoolId), isNotNull);
+      expect(migrated.poolById(kGamePoolId), isNull);
       expect(_policy(migrated, 'policy-games').poolId, kGamePoolId);
     });
   });

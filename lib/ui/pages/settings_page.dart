@@ -2399,7 +2399,7 @@ class _SettingsContentState extends State<_SettingsContent>
               icon: Icons.settings_input_component_outlined,
               color: AppColors.catBlue,
               title: '混合入站端口',
-              subtitle: 'HTTP/SOCKS5 端口',
+              subtitle: 'HTTP/SOCKS5 端口 · 需认证 skylane-local / skylane-local-probe',
               controller: _mixedPortController,
               savedValue: '${_profile.mixedPort}',
               onApply: () {
@@ -3949,7 +3949,8 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               '「遵循路由规则」关闭、未启用 geoip-cn、直连场景或默认出口无可用节点时回退过滤不生效，行内会标注。'
               '探测最多等 2 秒，超时按境外域名走代理，不会卡住解析。'
               '保存口径：服务器 / 解析策略 / FakeIP 存在当前方案里，切换内置场景时保留不覆盖，应用「我的场景」/导入模板时按其保存值；遵循路由规则、回退过滤、泄漏防护与高级是全局开关，不随场景切换。'
-              '.local / .lan / .home.arpa 始终走本地解析，不进 FakeIP 与代理 DNS。',
+              '.local / .lan / .home.arpa 与私网反向区（PTR）始终走本地解析，不进 FakeIP 与代理 DNS；'
+              '公网 PTR 反查在代理模式下直接拒绝，不经代理 DoH 也不暴露给本地/国内 DNS，直连场景则正常解析。',
             ),
           ],
         ),

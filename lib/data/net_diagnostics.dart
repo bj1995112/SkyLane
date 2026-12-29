@@ -21,6 +21,9 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+
+import '../core/local_proxy_client.dart';
 
 class TimedLookup {
   const TimedLookup({this.addresses = const <String>[], this.ms, this.error});
@@ -123,15 +126,16 @@ class FetchResult {
 /// GET [url]; when [proxyPort] > 0 the request goes through the
 /// local mixed inbound so kernel routing picks the exit, otherwise
 /// no HTTP proxy is used (a running TUN may still capture it).
+/// The mixed inbound requires auth (probe_auth.dart); diagnostics
+/// present the ordinary local user, so they keep following
+/// normal policy routing exactly as before.
 Future<FetchResult> fetchText(
   String url, {
   int proxyPort = 0,
   Duration timeout = const Duration(seconds: 10),
 }) async {
-  final HttpClient client = HttpClient()
-    ..connectionTimeout = timeout
-    ..findProxy =
-        (Uri _) => proxyPort > 0 ? 'PROXY 127.0.0.1:$proxyPort' : 'DIRECT';
+  final HttpClient client = HttpClient()..connectionTimeout = timeout;
+  applyLocalProxy(client, port: proxyPort);
   final Stopwatch watch = Stopwatch()..start();
   try {
     final HttpClientRequest request =
@@ -170,7 +174,33 @@ String _shortError(Object e) {
 /// way to observe DNS egress from inside an app.
 const String kPublicIpUrl = 'https://api.ipify.org?format=json';
 const String kPublicIp64Url = 'https://api64.ipify.org?format=json';
-const String kEdnsUrl = 'https://edns.ip-api.com/json';
+
+/// One EDNS probe URL. Per ip-api's DNS-JSON documentation the
+/// probe must use a fresh `[32 random alphanumeric].edns.ip-api.com`
+/// host: the name has never existed, so no cache (system, kernel
+/// DNS cache / FakeIP store, or the service's own 60-second result
+/// cache) can answer it and the authoritative server really sees
+/// which recursive resolver asked. The bare `edns.ip-api.com/json`
+/// host instead relies on a redirect to a generated host, and two
+/// paths probing the same fixed name can share one cached
+/// resolution — both make a direct-vs-proxy comparison read as
+/// "same resolver" even when one path leaked. Every call here
+/// therefore mints a new host; never reuse a returned URL for a
+/// second path. [random] is injectable for tests.
+String ednsProbeUrl({Random? random}) {
+  final Random rng = random ?? Random.secure();
+  const String alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  final String label = String.fromCharCodes(<int>[
+    for (int i = 0; i < 32; i++)
+      alphabet.codeUnitAt(rng.nextInt(alphabet.length)),
+  ]);
+  return 'https://$label.edns.ip-api.com/json';
+}
+
+/// A fresh [ednsProbeUrl] on every read, so existing call sites
+/// that fetch `kEdnsUrl` per path each get an independent probe
+/// name instead of sharing one fixed (cacheable) host.
+String get kEdnsUrl => ednsProbeUrl();
 
 String? parseIpifyIp(String body) {
   try {
@@ -216,20 +246,47 @@ class LeakItem {
   final String detail;
 }
 
+/// Country part of an EDNS geo label ("Frankfurt, Germany" ->
+/// "Germany"); null when the label carries no usable country.
+String? ednsGeoCountry(String? geo) {
+  final String g = geo?.trim() ?? '';
+  if (g.isEmpty) return null;
+  final String last = g.split(',').last.trim();
+  return last.isEmpty ? null : last;
+}
+
 /// Pure verdict logic over the six fetched values. [connected] is
 /// whether the kernel/TUN is running; without it nothing can
 /// "leak" and every item is reported as a baseline instead.
+/// [mixedAvailable] is false when the local mixed inbound is
+/// closed/unavailable: the "proxy" fetches then never happened
+/// (or would just repeat the direct path), so no comparison is
+/// possible and connected items are unknown, never ok.
+/// [directDnsGeo]/[proxyDnsGeo] are the EDNS geo labels for the
+/// two resolver egresses; they matter because a large public
+/// resolver (Google / AliDNS, this app's defaults) answers from
+/// a fleet of egress machines, so the two paths legitimately
+/// showing different resolver IPs in the same country is not
+/// evidence of a leak — exact-IP equality was a false alarm.
 List<LeakItem> leakVerdicts({
   required bool connected,
+  bool mixedAvailable = true,
   String? directIp,
   String? proxyIp,
   String? directDns,
   String? proxyDns,
+  String? directDnsGeo,
+  String? proxyDnsGeo,
   String? directV6,
   String? proxyV6,
   required bool webrtcProtection,
 }) {
   final List<LeakItem> items = <LeakItem>[];
+  const String noMixed = '本地混合端口关闭或不可用，无法对比两条路径，'
+      '请在设置中开启混合端口后重测';
+
+  String dnsLabel(String? ip, String? geo) =>
+      geo == null || geo.trim().isEmpty ? '$ip' : '$ip（$geo）';
 
   // Real-IP egress.
   if (proxyIp == null && directIp == null) {
@@ -244,20 +301,26 @@ List<LeakItem> leakVerdicts({
       verdict: LeakVerdict.unknown,
       detail: '未连接，当前出口 ${directIp ?? proxyIp} 为本机真实出口（基线）',
     ));
+  } else if (!mixedAvailable) {
+    items.add(LeakItem(
+      title: '真实 IP',
+      verdict: LeakVerdict.unknown,
+      detail: '不经混合端口出口 $directIp；$noMixed',
+    ));
   } else if (proxyIp != null && directIp != null && proxyIp == directIp) {
     items.add(LeakItem(
       title: '真实 IP',
       verdict: LeakVerdict.ok,
       detail: '经混合端口与不经混合端口出口一致（$proxyIp），'
-          'TUN 已接管，未见直连泄漏',
+          '未见直连泄漏迹象',
     ));
   } else if (proxyIp != null && directIp != null) {
     items.add(LeakItem(
       title: '真实 IP',
       verdict: LeakVerdict.warn,
       detail: '两条路径出口不同：经混合端口 $proxyIp，'
-          '不经混合端口 $directIp。可能是分流规则让检测域名直连，'
-          '也可能 TUN 未完全接管，请结合策略核对',
+          '不经混合端口 $directIp。可能是分流规则让检测域名直连、'
+          '出口池切换了节点，也可能 TUN 未完全接管，请结合策略核对',
     ));
   } else {
     items.add(LeakItem(
@@ -278,30 +341,66 @@ List<LeakItem> leakVerdicts({
     items.add(LeakItem(
       title: 'DNS 泄漏',
       verdict: LeakVerdict.unknown,
-      detail: '未连接，当前解析器出口 ${directDns ?? proxyDns}（基线）',
+      detail: '未连接，当前解析器出口 '
+          '${dnsLabel(directDns ?? proxyDns, directDnsGeo ?? proxyDnsGeo)}（基线）',
+    ));
+  } else if (!mixedAvailable) {
+    items.add(LeakItem(
+      title: 'DNS 泄漏',
+      verdict: LeakVerdict.unknown,
+      detail: '不经混合端口解析器出口 ${dnsLabel(directDns, directDnsGeo)}；'
+          '$noMixed',
     ));
   } else if (proxyDns != null && directDns != null && proxyDns == directDns) {
     items.add(LeakItem(
       title: 'DNS 泄漏',
       verdict: LeakVerdict.ok,
-      detail: '两条路径解析器出口一致（$proxyDns），DNS 已被接管',
+      detail: '两条路径解析器出口一致'
+          '（${dnsLabel(proxyDns, proxyDnsGeo ?? directDnsGeo)}），'
+          '未见 DNS 绕过迹象',
     ));
   } else if (proxyDns != null && directDns != null) {
-    items.add(LeakItem(
-      title: 'DNS 泄漏',
-      verdict: LeakVerdict.warn,
-      detail: '解析器出口不一致：经混合端口 $proxyDns，'
-          '不经混合端口 $directDns，可能有 DNS 绕过 TUN',
-    ));
+    final String? directCountry = ednsGeoCountry(directDnsGeo);
+    final String? proxyCountry = ednsGeoCountry(proxyDnsGeo);
+    if (directCountry != null &&
+        proxyCountry != null &&
+        directCountry.toLowerCase() != proxyCountry.toLowerCase()) {
+      items.add(LeakItem(
+        title: 'DNS 泄漏',
+        verdict: LeakVerdict.warn,
+        detail: '解析器出口地区不一致：经混合端口 '
+            '${dnsLabel(proxyDns, proxyDnsGeo)}，不经混合端口 '
+            '${dnsLabel(directDns, directDnsGeo)}，'
+            '可能有 DNS 绕过 TUN，请核对防泄漏与 DNS 设置',
+      ));
+    } else {
+      // Different egress IPs, same (or unknown) country: a
+      // public resolver fleet (Google/AliDNS) rotates egress
+      // machines per query, so this alone proves neither a
+      // leak nor its absence.
+      items.add(LeakItem(
+        title: 'DNS 泄漏',
+        verdict: LeakVerdict.unknown,
+        detail: '两条路径解析器出口 IP 不同（经混合端口 '
+            '${dnsLabel(proxyDns, proxyDnsGeo)} / 不经混合端口 '
+            '${dnsLabel(directDns, directDnsGeo)}）'
+            '${directCountry != null && proxyCountry != null ? '但地区一致' : '且地区信息不足'}：'
+            '大型公共解析器有多台出口机器，单次 IP 不同不能判定泄漏，'
+            '请结合上方图示的地区与多次检测核对',
+      ));
+    }
   } else {
     items.add(LeakItem(
       title: 'DNS 泄漏',
       verdict: LeakVerdict.unknown,
-      detail: '仅一条路径检测成功（解析器 ${proxyDns ?? directDns}），无法对比判定',
+      detail: '仅一条路径检测成功（解析器 '
+          '${dnsLabel(proxyDns ?? directDns, proxyDnsGeo ?? directDnsGeo)}），'
+          '无法对比判定',
     ));
   }
 
-  // IPv6 egress.
+  // IPv6 egress. A failed fetch on one path is unknown, not ok:
+  // "no v6 seen" only counts when that path actually answered.
   final bool proxyIsV6 = proxyV6?.contains(':') ?? false;
   final bool directIsV6 = directV6?.contains(':') ?? false;
   if (proxyV6 == null && directV6 == null) {
@@ -317,25 +416,40 @@ List<LeakItem> leakVerdicts({
       detail:
           directIsV6 ? '未连接，本机有 IPv6 出口 $directV6（基线）' : '未连接，未检测到 IPv6 出口（基线）',
     ));
-  } else if (directIsV6 && !proxyIsV6) {
+  } else if (!mixedAvailable) {
+    items.add(LeakItem(
+      title: 'IPv6 泄漏',
+      verdict: LeakVerdict.unknown,
+      detail: '不经混合端口出口 ${directV6 ?? '未测到'}；$noMixed',
+    ));
+  } else if (directIsV6 && proxyV6 != null && !proxyIsV6) {
     items.add(LeakItem(
       title: 'IPv6 泄漏',
       verdict: LeakVerdict.warn,
       detail: '不经混合端口能拿到 IPv6 出口 $directV6，'
-          '经代理路径没有，IPv6 可能绕过代理直连',
+          '经混合端口只有 IPv4 出口 $proxyV6，IPv6 可能绕过代理直连',
     ));
   } else if (directIsV6 && proxyIsV6 && directV6 != proxyV6) {
     items.add(LeakItem(
       title: 'IPv6 泄漏',
       verdict: LeakVerdict.warn,
-      detail: '两条路径 IPv6 出口不同（代理 $proxyV6 / 直连 $directV6），'
-          '请核对 IPv6 防泄漏与分流设置',
+      detail: '两条路径 IPv6 出口不同（经混合端口 $proxyV6 / '
+          '不经混合端口 $directV6），请核对 IPv6 防泄漏与分流设置',
+    ));
+  } else if (directV6 == null || proxyV6 == null) {
+    items.add(LeakItem(
+      title: 'IPv6 泄漏',
+      verdict: LeakVerdict.unknown,
+      detail: '仅一条路径检测成功（${proxyV6 ?? directV6}），'
+          '另一条路径未测到，无法判定 IPv6 是否绕过',
     ));
   } else {
     items.add(LeakItem(
       title: 'IPv6 泄漏',
       verdict: LeakVerdict.ok,
-      detail: proxyIsV6 ? 'IPv6 出口经代理路径一致（$proxyV6）' : '未检测到绕过代理的 IPv6 出口',
+      detail: proxyIsV6
+          ? '两条路径 IPv6 出口一致（$proxyV6），未见绕过迹象'
+          : '两条路径均未检测到 IPv6 出口，未见绕过迹象',
     ));
   }
 
@@ -1180,20 +1294,29 @@ List<DiagCheck> buildDiagnosis(DiagnoseInput input) {
   } else {
     final List<LeakItem> warns =
         leaks.where((LeakItem i) => i.verdict == LeakVerdict.warn).toList();
-    final bool anyOk = leaks.any((LeakItem i) => i.verdict == LeakVerdict.ok);
+    // WebRTC here is only a setting state, not a measurement, so
+    // it must not turn an otherwise-unmeasured run into "ok"; and
+    // any unmeasured item keeps the summary at unknown instead
+    // of claiming no leak was seen.
+    final List<LeakItem> measured =
+        leaks.where((LeakItem i) => i.title != 'WebRTC').toList();
+    final List<LeakItem> unknowns = measured
+        .where((LeakItem i) => i.verdict == LeakVerdict.unknown)
+        .toList();
     checks.add(DiagCheck(
       id: 'leak',
       title: '泄漏检测',
       status: warns.isNotEmpty
           ? DiagStatus.warn
-          : anyOk
-              ? DiagStatus.ok
-              : DiagStatus.unknown,
+          : unknowns.isNotEmpty
+              ? DiagStatus.unknown
+              : DiagStatus.ok,
       detail: warns.isNotEmpty
           ? '注意项：${warns.map((LeakItem i) => i.title).join('、')}'
-          : anyOk
-              ? 'DNS/IPv6/WebRTC 未见泄漏迹象'
-              : '无法判定（见出口 IP）',
+          : unknowns.isNotEmpty
+              ? '已测项未见泄漏迹象，无法判定：'
+                  '${unknowns.map((LeakItem i) => i.title).join('、')}'
+              : '真实 IP/DNS/IPv6 未见泄漏迹象（WebRTC 为开关状态）',
       fix: warns.isNotEmpty ? DiagFix.openSettings : DiagFix.none,
       fixLabel: warns.isNotEmpty ? '检查防泄漏设置' : null,
     ));

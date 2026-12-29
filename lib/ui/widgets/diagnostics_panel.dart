@@ -353,6 +353,17 @@ class _UnlockRowData {
   final VoidCallback? onDelete;
 }
 
+/// One measured path in the leak diagram （出口 IP / DNS 解析器
+/// 出口+地区 / IPv6 出口）; null fields are failed fetches.
+class _LeakPathValues {
+  const _LeakPathValues({this.ip, this.dns, this.dnsGeo, this.v6});
+
+  final String? ip;
+  final String? dns;
+  final String? dnsGeo;
+  final String? v6;
+}
+
 class DiagnosticsPanel extends StatefulWidget {
   const DiagnosticsPanel({
     super.key,
@@ -396,8 +407,18 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
   // -- leak state ------------------------------------------------------------
   bool _leakRunning = false;
   int _leakDone = 0;
+  int _leakTotal = 6;
   List<LeakItem>? _leakItems;
   String? _leakNote;
+
+  /// Raw per-path measurements behind the diagram; null before
+  /// the first run, individual fields null when that fetch
+  /// failed. [_leakProxyNote] says why the mixed-port path was
+  /// not measured (disconnected / mixed port closed) instead of
+  /// silently showing a second direct fetch as the proxy path.
+  _LeakPathValues? _leakDirect;
+  _LeakPathValues? _leakProxy;
+  String? _leakProxyNote;
 
   // -- unlock state ----------------------------------------------------------
   bool _unlockRunning = false;
@@ -1080,11 +1101,11 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                   alignment: Alignment.center,
                   children: <Widget>[
                     CircularProgressIndicator(
-                      value: _leakDone / 6,
+                      value: _leakTotal == 0 ? null : _leakDone / _leakTotal,
                       strokeWidth: 4,
                     ),
                     Text(
-                      '$_leakDone/6',
+                      '$_leakDone/$_leakTotal',
                       style: const TextStyle(
                         fontSize: AppType.labelLarge,
                         fontWeight: FontWeight.w700,
@@ -1103,6 +1124,8 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
             ],
           ),
         ],
+        const SizedBox(height: AppSpacing.md),
+        _leakDiagram(context),
         if (!_leakRunning && _leakItems == null) ...<Widget>[
           const SizedBox(height: AppSpacing.md),
           _emptyHint(Icons.water_drop_outlined,
@@ -1163,14 +1186,183 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     );
   }
 
+  /// Two-path diagram: 本机 -> 不经混合端口 / 经混合端口 ->
+  /// 出口 IP、DNS 解析器、IPv6 实测值. Shown before the first
+  /// run with 未测 placeholders so the comparison being made is
+  /// visible, and filled with the actual values (DNS geo
+  /// included) afterwards; an unmeasured proxy path says why
+  /// instead of mirroring the direct values.
+  Widget _leakDiagram(BuildContext context) {
+    final SkyPalette palette = context.palette;
+    final bool measured = _leakItems != null;
+    final String? proxyNote = _leakProxyNote ??
+        (!_engine.connected
+            ? '未连接，未测'
+            : _engine.profile.mixedPort <= 0
+                ? '混合端口关闭，未测'
+                : null);
+
+    Widget chip(String label, String? value) {
+      return Container(
+        constraints: const BoxConstraints(maxWidth: 280),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm,
+          vertical: AppSpacing.xxs,
+        ),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          border: Border.all(color: palette.border),
+        ),
+        child: Text(
+          '$label ${value ?? (measured ? '未测到' : '未测')}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: AppType.labelLarge,
+            fontWeight: FontWeight.w600,
+            color: value == null ? palette.textMuted : palette.textPrimary,
+          ),
+        ),
+      );
+    }
+
+    Widget pathRow({
+      required IconData icon,
+      required String title,
+      required String subtitle,
+      required _LeakPathValues? values,
+      String? note,
+    }) {
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Column(
+            children: <Widget>[
+              Icon(icon, size: 20, color: palette.primarySolid),
+              Container(
+                width: 2,
+                height: 28,
+                margin: const EdgeInsets.only(top: AppSpacing.xxs),
+                color: palette.border,
+              ),
+            ],
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.xs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: AppType.bodyCompact,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    if (note != null) _statusPill(note, palette.textMuted),
+                  ],
+                ),
+                Text(subtitle, style: AppText.of(context).caption()),
+                const SizedBox(height: AppSpacing.xs),
+                Wrap(
+                  spacing: AppSpacing.xs,
+                  runSpacing: AppSpacing.xs,
+                  children: <Widget>[
+                    chip('出口 IP', values?.ip),
+                    chip(
+                      'DNS 解析器',
+                      values?.dns == null
+                          ? null
+                          : values!.dnsGeo == null ||
+                                  values.dnsGeo!.trim().isEmpty
+                              ? values.dns
+                              : '${values.dns}（${values.dnsGeo}）',
+                    ),
+                    chip('IPv6 出口', values?.v6),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: palette.background,
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        border: Border.all(color: palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.phone_android_outlined,
+                  size: 18, color: palette.textSecondary),
+              const SizedBox(width: AppSpacing.xs),
+              Text(
+                '本机两条路径实测',
+                style: TextStyle(
+                  fontSize: AppType.bodyCompact,
+                  fontWeight: FontWeight.w700,
+                  color: palette.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          pathRow(
+            icon: Icons.alt_route_outlined,
+            title: '不经混合端口',
+            subtitle: _engine.connected ? '已连接时仍可能被 TUN 接管，经内核分流' : '本机直连（基线）',
+            values: _leakDirect,
+          ),
+          const SizedBox(height: AppSpacing.md),
+          pathRow(
+            icon: Icons.hub_outlined,
+            title: '经本地混合端口',
+            subtitle: '内核路由决定出口，与上方对比判定泄漏',
+            values: _leakProxy,
+            note: measured || _leakRunning ? _leakProxyNote : proxyNote,
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _runLeak() async {
     if (_leakRunning) return;
     final int mixedPort = _engine.profile.mixedPort;
     final bool connected = _engine.connected;
+    // The mixed-port path only exists while connected with the
+    // port open; fetching it otherwise would either fail against
+    // a dead port or (port 0) silently repeat the direct path
+    // and read as a perfect match.
+    final bool mixedAvailable = connected && mixedPort > 0;
     setState(() {
       _leakRunning = true;
       _leakDone = 0;
-      _leakNote = connected ? null : '当前未连接，以下为本机真实出口基线；连接后再测才能判定泄漏。';
+      _leakTotal = mixedAvailable ? 6 : 3;
+      _leakProxyNote = mixedAvailable
+          ? null
+          : connected
+              ? '混合端口关闭，未测'
+              : '未连接，未测';
+      _leakNote = !connected
+          ? '当前未连接，以下为本机真实出口基线；连接后再测才能判定泄漏。'
+          : mixedAvailable
+              ? null
+              : '本地混合端口已关闭，只能测不经混合端口一条路径，'
+                  '无法对比判定；请在设置中开启混合端口后重测。';
     });
     try {
       Future<FetchResult> tracked(Future<FetchResult> future) {
@@ -1179,28 +1371,58 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         });
       }
 
+      // Each EDNS fetch reads kEdnsUrl afresh, minting a unique
+      // random subdomain per path so neither resolution can be
+      // answered from the other path's cache.
       final List<FetchResult> results = await Future.wait(<Future<FetchResult>>[
         tracked(fetchText(kPublicIpUrl)),
-        tracked(fetchText(kPublicIpUrl, proxyPort: mixedPort)),
+        if (mixedAvailable)
+          tracked(fetchText(kPublicIpUrl, proxyPort: mixedPort)),
         tracked(fetchText(kEdnsUrl)),
-        tracked(fetchText(kEdnsUrl, proxyPort: mixedPort)),
+        if (mixedAvailable) tracked(fetchText(kEdnsUrl, proxyPort: mixedPort)),
         tracked(fetchText(kPublicIp64Url)),
-        tracked(fetchText(kPublicIp64Url, proxyPort: mixedPort)),
+        if (mixedAvailable)
+          tracked(fetchText(kPublicIp64Url, proxyPort: mixedPort)),
       ]);
+      final FetchResult directIpResult = results[0];
+      final FetchResult? proxyIpResult = mixedAvailable ? results[1] : null;
+      final int dnsIndex = mixedAvailable ? 2 : 1;
       final ({String ip, String geo})? directDns =
-          parseEdnsDns(results[2].body);
-      final ({String ip, String geo})? proxyDns = parseEdnsDns(results[3].body);
+          parseEdnsDns(results[dnsIndex].body);
+      final ({String ip, String geo})? proxyDns =
+          mixedAvailable ? parseEdnsDns(results[3].body) : null;
+      final String? directV6 =
+          parseIpifyIp(results[mixedAvailable ? 4 : 2].body);
+      final String? proxyV6 =
+          mixedAvailable ? parseIpifyIp(results[5].body) : null;
       if (!mounted) return;
       setState(() {
         _leakRunning = false;
+        _leakDirect = _LeakPathValues(
+          ip: parseIpifyIp(directIpResult.body),
+          dns: directDns?.ip,
+          dnsGeo: directDns?.geo,
+          v6: directV6,
+        );
+        _leakProxy = mixedAvailable
+            ? _LeakPathValues(
+                ip: parseIpifyIp(proxyIpResult!.body),
+                dns: proxyDns?.ip,
+                dnsGeo: proxyDns?.geo,
+                v6: proxyV6,
+              )
+            : null;
         _leakItems = leakVerdicts(
           connected: connected,
-          directIp: parseIpifyIp(results[0].body),
-          proxyIp: parseIpifyIp(results[1].body),
+          mixedAvailable: mixedAvailable,
+          directIp: _leakDirect!.ip,
+          proxyIp: _leakProxy?.ip,
           directDns: directDns?.ip,
           proxyDns: proxyDns?.ip,
-          directV6: parseIpifyIp(results[4].body),
-          proxyV6: parseIpifyIp(results[5].body),
+          directDnsGeo: directDns?.geo,
+          proxyDnsGeo: proxyDns?.geo,
+          directV6: directV6,
+          proxyV6: proxyV6,
           webrtcProtection: widget.controller.settings.webrtcLeakProtection,
         );
       });

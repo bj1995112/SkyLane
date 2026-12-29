@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:io';
 
 import '../core/models.dart';
+import '../core/probe_auth.dart';
 import 'app_store.dart';
 
 class ProbeResult {
@@ -132,11 +133,20 @@ Future<Map<String, ProbeResult>> probeNodes(
 }
 
 /// Data-plane health probe for the local mixed inbound: TCP
-/// connect + SOCKS5 greeting (VER=5, one method: no-auth). A
-/// listening-but-wedged kernel that accepts TCP yet never answers
-/// the greeting is exactly the failure this catches, which a bare
-/// connect check would call healthy. Returns true only on a
-/// well-formed greeting reply (VER=5). Never throws.
+/// connect + SOCKS5 greeting offering no-auth and
+/// username/password. A listening-but-wedged kernel that accepts
+/// TCP yet never answers the greeting is exactly the failure
+/// this catches, which a bare connect check would call healthy.
+///
+/// The mixed inbound requires auth (reserved probe users), so
+/// the kernel picks username/password and the probe answers
+/// with the ordinary local user — a no-auth-only greeting would
+/// be refused (0xFF) by a perfectly healthy kernel. Any
+/// well-formed SOCKS reply counts as alive, including an auth
+/// rejection (e.g. LAN sharing widened the port and only LAN
+/// credentials are valid): that is a configuration fact a
+/// kernel restart cannot fix, not a wedged data plane. Never
+/// throws.
 Future<bool> probeMixedPort(
   int port, {
   String host = '127.0.0.1',
@@ -148,15 +158,69 @@ Future<bool> probeMixedPort(
 }) async {
   if (port <= 0 || port > 65535) return false;
   Socket? socket;
+  StreamSubscription<List<int>>? sub;
   try {
     socket = await (connector ?? Socket.connect)(host, port, timeout: timeout);
-    socket.add(const <int>[0x05, 0x01, 0x00]);
+    final List<int> buffer = <int>[];
+    bool closed = false;
+    Completer<void> changed = Completer<void>();
+    void wake() {
+      if (!changed.isCompleted) changed.complete();
+      changed = Completer<void>();
+    }
+
+    sub = socket.listen(
+      (List<int> data) {
+        buffer.addAll(data);
+        wake();
+      },
+      onError: (_) {
+        closed = true;
+        wake();
+      },
+      onDone: () {
+        closed = true;
+        wake();
+      },
+    );
+    Future<bool> waitFor(int bytes) async {
+      final Stopwatch watch = Stopwatch()..start();
+      while (buffer.length < bytes && !closed) {
+        final Duration left = timeout - watch.elapsed;
+        if (left <= Duration.zero) return false;
+        final Future<void> next = changed.future;
+        if (buffer.length >= bytes || closed) break;
+        try {
+          await next.timeout(left);
+        } on TimeoutException {
+          return false;
+        }
+      }
+      return buffer.length >= bytes;
+    }
+
+    // VER=5, two methods: no-auth (0x00), username/password (0x02).
+    socket.add(const <int>[0x05, 0x02, 0x00, 0x02]);
     await socket.flush().timeout(timeout);
-    final List<int> reply = await socket.first.timeout(timeout);
-    return reply.length >= 2 && reply[0] == 0x05;
+    if (!await waitFor(2)) return false;
+    if (buffer[0] != 0x05) return false;
+    if (buffer[1] != 0x02) {
+      // No-auth accepted, or 0xFF no acceptable method: either
+      // way the kernel answered coherently.
+      return true;
+    }
+    final List<int> user = kLocalProxyUsername.codeUnits;
+    final List<int> pass = kLocalProxyPassword.codeUnits;
+    socket.add(<int>[0x01, user.length, ...user, pass.length, ...pass]);
+    await socket.flush().timeout(timeout);
+    if (!await waitFor(4)) return false;
+    // Auth sub-negotiation reply: VER=1, STATUS (0 = success).
+    // A rejection still proves the data plane is answering.
+    return buffer[2] == 0x01;
   } catch (_) {
     return false;
   } finally {
+    await sub?.cancel();
     socket?.destroy();
   }
 }

@@ -58,7 +58,7 @@ void main() {
         home: Scaffold(
           body: NetworkCard(
             connected: true,
-            fetcher: () async => const NetworkSnapshot(
+            fetcher: (_) async => const NetworkSnapshot(
               exit: ExitIpDetail(
                 ip: '1.2.3.4',
                 country: 'Japan',
@@ -109,7 +109,7 @@ void main() {
               connected: true,
               proxyPort: 7890,
               refreshKey: key,
-              fetcher: fetcher,
+              fetcher: (_) => fetcher(),
             ),
           ),
         );
@@ -135,9 +135,9 @@ void main() {
   });
 
   // Per-pool exits are listed once, on the 当前出口 card's route
-  // list; the network card must not repeat them (user feedback:
-  // two 6-pool lists on one screen). It shows the measured IP
-  // only, labelled as the probe route's exit.
+  // list; the network card must not repeat that list (user
+  // feedback: two 6-pool lists on one screen). It shows the
+  // measured IP for the selected pool (selector chips only).
   testWidgets('measured IP only, no per-pool exit list', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -147,7 +147,7 @@ void main() {
             child: NetworkCard(
               connected: true,
               proxyPort: 7890,
-              fetcher: () async => NetworkSnapshot(
+              fetcher: (_) async => NetworkSnapshot(
                 exit: const ExitIpDetail(ip: '2001:db8::9', source: 'test'),
                 fetchedAt: DateTime(2026, 12, 29, 14, 41, 5),
               ),
@@ -161,7 +161,7 @@ void main() {
     expect(find.text('2001:db8::9'), findsOneWidget);
     expect(find.text('IPv6'), findsOneWidget);
     expect(find.textContaining('更新于 14:41:05'), findsOneWidget);
-    expect(find.textContaining('检测请求实际走的出口'), findsOneWidget);
+    expect(find.textContaining('按所选出口池实测'), findsOneWidget);
     expect(find.text('各池当前出口'), findsNothing);
     expect(find.textContaining('在用出口'), findsNothing);
     expect(find.textContaining('展开全部'), findsNothing);

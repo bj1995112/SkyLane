@@ -1794,10 +1794,9 @@ class _StrategyPageState extends State<StrategyPage> {
 
   Widget _policyCard(FlowPolicy policy, int index, int total) {
     final bool catchAll = _isCatchAll(policy);
-    final ExitPool? pool = _profile.poolById(policy.poolId);
     final String behaviour = _behaviourLabelOf(policy);
     final String exitLabel = switch (policy.action.type) {
-      FlowActionType.route => pool?.name ?? '未绑定出口池',
+      FlowActionType.route => poolDisplayName(_profile, policy.poolId),
       FlowActionType.direct => '本机直连',
       FlowActionType.block || FlowActionType.reject => '拒绝连接',
       FlowActionType.dns => 'DNS',
@@ -4459,7 +4458,6 @@ class _StrategyPageState extends State<StrategyPage> {
   Widget _policyRow(FlowPolicy policy, int index, int total,
       {bool draggable = true}) {
     final bool catchAll = _isCatchAll(policy);
-    final ExitPool? pool = _profile.poolById(policy.poolId);
     final String behaviour = _behaviourLabelOf(policy);
     return Container(
       key: ValueKey<String>(policy.id),
@@ -4509,7 +4507,7 @@ class _StrategyPageState extends State<StrategyPage> {
                       <String>[
                         policy.name,
                         if (policy.action.type == FlowActionType.route)
-                          '出口池 ${pool?.name ?? '未绑定'}',
+                          '出口池 ${poolDisplayName(_profile, policy.poolId, fallback: '未绑定')}',
                         if (policy.chainPoolId != null) '链式二跳',
                         if (catchAll) '兜底 · 固定末尾',
                         if (!policy.enabled) '已停用',
@@ -4819,8 +4817,7 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
         };
     String targetOf(FlowPolicy policy) => switch (policy.action.type) {
-          FlowActionType.route =>
-            _profile.poolById(policy.poolId)?.name ?? '未绑定出口池',
+          FlowActionType.route => poolDisplayName(_profile, policy.poolId),
           FlowActionType.direct => '直连',
           FlowActionType.reject || FlowActionType.block => '拦截',
           FlowActionType.dns => 'DNS',

@@ -10,6 +10,7 @@ library;
 import 'dart:convert' show base64;
 
 import 'models.dart';
+import 'probe_auth.dart';
 import 'ruleset_sources.dart'
     show isPathInsideDirectory, isSafeRulesetTag, mirrorUrlFor;
 
@@ -2530,6 +2531,60 @@ class _Compiler {
       'action': 'route',
       'server': 'dns-local',
     });
+    // Reverse zones for private / loopback / link-local
+    // addresses get the same local treatment: a router's DHCP
+    // PTR for a LAN lease is only answerable by the platform
+    // resolver, and sending LAN addresses to the domestic or
+    // proxied DoH would leak the LAN layout for a name nobody
+    // there can resolve. IPv6 unique-local (fc00::/7) is
+    // deliberately absent: the default FakeIP v6 range lives
+    // inside it, and a synthetic address must not be handed to
+    // the system resolver either — ULA PTR falls to the reject
+    // below. CGNAT (100.64/10) likewise: carrier/Tailscale
+    // reverse names are not the LAN resolver's to answer.
+    rules.add(<String, dynamic>{
+      'domain_suffix': <String>[
+        '10.in-addr.arpa',
+        for (int i = 16; i <= 31; i++) '$i.172.in-addr.arpa',
+        '168.192.in-addr.arpa',
+        '254.169.in-addr.arpa',
+        '127.in-addr.arpa',
+        // fe80::/10 link-local, nibble-reversed.
+        '8.e.f.ip6.arpa',
+        '9.e.f.ip6.arpa',
+        'a.e.f.ip6.arpa',
+        'b.e.f.ip6.arpa',
+      ],
+      'action': 'route',
+      'server': 'dns-local',
+    });
+    // Every other PTR query is refused in proxy mode. Apps and
+    // the system reverse-resolve addresses they already hold
+    // (connection peers, scanned hosts) mostly for display;
+    // before this rule those queries claimed no FakeIP /
+    // fallback slot (both A/AAAA-only) and fell through to
+    // dns-remote, so each one rode the exit pool to the foreign
+    // DoH — a broken node/DoH then produced a per-address
+    // "dns exchange failed for *.in-addr.arpa IN PTR: ...
+    // status 400" error flood, and even healthy it spent proxy
+    // round-trips on cosmetic names. Routing them to dns-local
+    // or dns-direct instead would leak the queried addresses
+    // to the ISP / domestic resolver, so refuse: REFUSED is an
+    // instant, cacheable "no name" and callers fall back to the
+    // address literal. Placed before ads / respect-rules /
+    // fallback / FakeIP so no later rule can claim a PTR.
+    // no_drop: PTR arrives in bursts, and the default reject
+    // turns into silent drop after 50 triggers/30s, which
+    // would stall callers on resolver timeouts instead of the
+    // fast REFUSED. Direct-final mode keeps normal PTR
+    // resolution (nothing is being proxied or hidden there).
+    if (!profile.finalDirect) {
+      rules.add(<String, dynamic>{
+        'query_type': <String>['PTR'],
+        'action': 'reject',
+        'no_drop': true,
+      });
+    }
     final directTags = <String>[
       if (declaredTags.contains('geosite-cn')) 'geosite-cn',
       if (declaredTags.contains('geosite-private')) 'geosite-private',
@@ -2709,22 +2764,101 @@ class _Compiler {
 
   // -- inbounds ---------------------------------------------------------------
 
+  /// Fail closed: LAN auth on but credentials incomplete must
+  /// never degrade into an open LAN proxy — the LAN inbound is
+  /// not emitted at all until username+password are both set.
+  bool get _lanAuthIncomplete =>
+      options.lanAuthEnabled &&
+      (options.lanUsername.trim().isEmpty || options.lanPassword.isEmpty);
+
+  bool get _lanEnabled =>
+      options.lanShareEnabled &&
+      !_lanAuthIncomplete &&
+      options.lanPort >= 1 &&
+      options.lanPort <= 65535;
+
+  /// LAN sharing on the same port as the local mixed inbound
+  /// widens that listener to 0.0.0.0; a different port gets its
+  /// own inbound so loopback clients keep working without LAN
+  /// auth.
+  bool get _lanSharesMixed =>
+      _lanEnabled && options.lanPort == profile.mixedPort;
+
+  /// Whether the reserved local/probe users (probe_auth.dart)
+  /// are emitted on the mixed inbound. Only on the loopback
+  /// listener: when LAN sharing widens the same port, the known
+  /// probe password would let any LAN device bypass LAN auth
+  /// and pick an exit pool, so probe users and their rules are
+  /// omitted there and per-pool measurement is unavailable in
+  /// that configuration (the network card says so).
+  bool get _probeAuthEnabled => profile.mixedPort > 0 && !_lanSharesMixed;
+
+  /// Users of the loopback mixed inbound: ordinary local traffic
+  /// plus one measurement user per pool and the direct probe.
+  /// A non-empty `users` list makes sing-box require auth from
+  /// every client of the inbound, so internal clients present
+  /// [kLocalProxyUsername] (normal routing, no rule matches it)
+  /// and unauthenticated third-party local proxy use now needs
+  /// those credentials too — the price of `auth_user` routing.
+  List<Map<String, dynamic>> _mixedUsers() {
+    final Set<String> seen = <String>{};
+    Map<String, dynamic> user(String username) => <String, dynamic>{
+          'username': username,
+          'password': kLocalProxyPassword,
+        };
+    return <Map<String, dynamic>>[
+      if (seen.add(kLocalProxyUsername)) user(kLocalProxyUsername),
+      if (seen.add(kProbeDirectUsername)) user(kProbeDirectUsername),
+      for (final ExitPool pool in profile.pools)
+        if (seen.add(probeUsernameForPool(pool.id)))
+          user(probeUsernameForPool(pool.id)),
+    ];
+  }
+
+  /// Top route rules pinning each probe user to its pool's
+  /// outbound, so a measurement request exits via the selected
+  /// pool regardless of policy routing for the probe domain.
+  /// An empty or REJECT-pinned pool rejects: measuring it must
+  /// fail honestly, never fall through to another exit and
+  /// report that exit as this pool's. Emitted only together
+  /// with the probe users (see [_probeAuthEnabled]).
+  List<Map<String, dynamic>> _probeRules() {
+    if (!_probeAuthEnabled) return const <Map<String, dynamic>>[];
+    final Set<String> seen = <String>{};
+    return <Map<String, dynamic>>[
+      <String, dynamic>{
+        'inbound': <String>[kMixedInTag],
+        'auth_user': <String>[kProbeDirectUsername],
+        'action': 'route',
+        'outbound': kDirectTag,
+      },
+      for (final ExitPool pool in profile.pools)
+        // A pool literally id'd `__direct__` would collide with
+        // the direct probe username; the direct rule above wins
+        // and no second rule for the same auth_user is emitted.
+        if (seen.add(pool.id) &&
+            probeUsernameForPool(pool.id) != kProbeDirectUsername)
+          if (_poolUsable(pool) && !_poolRejects(pool))
+            <String, dynamic>{
+              'inbound': <String>[kMixedInTag],
+              'auth_user': <String>[probeUsernameForPool(pool.id)],
+              'action': 'route',
+              'outbound': _poolTags[pool.id]!,
+            }
+          else
+            <String, dynamic>{
+              'inbound': <String>[kMixedInTag],
+              'auth_user': <String>[probeUsernameForPool(pool.id)],
+              'action': 'reject',
+              'method': 'default',
+            },
+    ];
+  }
+
   List<Map<String, dynamic>> _inbounds() {
     final List<String> perApp = options.effectivePerAppPackages;
-    // Fail closed: auth on but credentials incomplete must never
-    // degrade into an open LAN proxy — the LAN inbound is not
-    // emitted at all until username+password are both set.
-    final bool lanAuthIncomplete = options.lanAuthEnabled &&
-        (options.lanUsername.trim().isEmpty || options.lanPassword.isEmpty);
-    final bool lan = options.lanShareEnabled &&
-        !lanAuthIncomplete &&
-        options.lanPort >= 1 &&
-        options.lanPort <= 65535;
-    // LAN sharing on the same port as the local mixed inbound
-    // widens that listener; a different port gets its own inbound
-    // so loopback clients (subscription fetch via proxy, urltest
-    // tooling) keep working without LAN auth.
-    final bool lanSharesMixed = lan && options.lanPort == profile.mixedPort;
+    final bool lan = _lanEnabled;
+    final bool lanSharesMixed = _lanSharesMixed;
     final List<Map<String, dynamic>> lanUsers = options.lanAuthEnabled &&
             options.lanUsername.trim().isNotEmpty &&
             options.lanPassword.isNotEmpty
@@ -2735,6 +2869,8 @@ class _Compiler {
             },
           ]
         : const <Map<String, dynamic>>[];
+    final List<Map<String, dynamic>> mixedUsers =
+        lanSharesMixed ? lanUsers : _mixedUsers();
     return <Map<String, dynamic>>[
       if (profile.tunEnabled)
         <String, dynamic>{
@@ -2769,7 +2905,10 @@ class _Compiler {
           'tag': kMixedInTag,
           'listen': lanSharesMixed ? '0.0.0.0' : '127.0.0.1',
           'listen_port': profile.mixedPort,
-          if (lanSharesMixed && lanUsers.isNotEmpty) 'users': lanUsers,
+          // Loopback: reserved local/probe users (auth_user
+          // measurement). LAN-widened: only the user's LAN
+          // credentials, never the known probe password.
+          if (mixedUsers.isNotEmpty) 'users': mixedUsers,
         },
       if (options.socksInboundPort > 0 &&
           options.socksInboundPort <= 65535 &&
@@ -2825,6 +2964,13 @@ class _Compiler {
           if (options.sniffTimeoutMs > 0)
             'timeout': '${options.sniffTimeoutMs.clamp(50, 5000)}ms',
         },
+      // Per-pool exit measurement (auth_user probe users) pins
+      // above every policy/custom/private rule: the probe domain
+      // would otherwise be claimed by whatever category it falls
+      // in and the card would report that route's exit as the
+      // selected pool's. Only authenticated probe clients on the
+      // mixed inbound can match; TUN traffic has no auth_user.
+      ..._probeRules(),
       if (options.webrtcLeakProtection)
         <String, dynamic>{
           'protocol': <String>['stun'],

@@ -354,21 +354,30 @@ rules:
       expect((tls['reality'] as Map)['public_key'], 'test-public-key');
       expect((tls['utls'] as Map)['fingerprint'], 'chrome');
 
-      // Route: sniff, hijack-dns, private-direct, then policies in
-      // order (ads reject before CN direct), final = Proxy pool.
+      // Route: sniff, per-pool probe (auth_user) pins, hijack-dns,
+      // private-direct, then policies in order (ads reject before
+      // CN direct), final = Proxy pool.
       final route = config['route'] as Map<String, dynamic>;
       expect(route['final'], 'Proxy');
       final rules =
           (route['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
       expect(rules[0]['action'], 'sniff');
-      expect(rules[1]['action'], 'hijack-dns');
+      final int hijackIndex =
+          rules.indexWhere((r) => r['action'] == 'hijack-dns');
+      expect(hijackIndex, greaterThan(1));
+      expect(
+        rules
+            .sublist(1, hijackIndex)
+            .every((r) => r.containsKey('auth_user')),
+        isTrue,
+      );
       // Hard-coded-resolver apps: hijack by port too.
-      expect(rules[2]['action'], 'hijack-dns');
-      expect(rules[2]['port'], <int>[53]);
+      expect(rules[hijackIndex + 1]['action'], 'hijack-dns');
+      expect(rules[hijackIndex + 1]['port'], <int>[53]);
       // Private DNS (DoT) cannot be hijacked: rejected.
-      expect(rules[3]['action'], 'reject');
-      expect(rules[3]['port'], <int>[853]);
-      expect(rules[4]['ip_is_private'], isTrue);
+      expect(rules[hijackIndex + 2]['action'], 'reject');
+      expect(rules[hijackIndex + 2]['port'], <int>[853]);
+      expect(rules[hijackIndex + 3]['ip_is_private'], isTrue);
 
       int indexOfRuleSet(String tag) => rules.indexWhere(
             (r) =>

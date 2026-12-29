@@ -711,30 +711,144 @@ class _DashboardPageState extends State<DashboardPage>
           ),
         HomeCards.trafficSession => _trafficSessionCard(context),
         HomeCards.exit => _exitStackCard(context),
-        HomeCards.network => NetworkCard(
-            connected: connected,
-            proxyPort: connected ? engine.profile.mixedPort : 0,
-            // Kernel selections included: an auto pool switching
-            // nodes inside the kernel must re-measure instead of
-            // leaving the previous exit IP on screen. Policy
-            // bindings included: re-routing a category to another
-            // pool changes which exit the probe route takes.
-            refreshKey: <String>[
-              widget.selectedExit?.id ?? '',
-              engine.profile.finalPoolId ?? '',
-              '${engine.profile.finalDirect}',
-              for (final ExitPool pool in engine.profile.pools)
-                '${pool.id}:${pool.selectorType.name}:'
-                    '${pool.selectedNodeId ?? ''}:'
-                    '${engine.kernelSelectedNodeId(pool) ?? ''}',
-              for (final FlowPolicy policy in engine.profile.policies)
-                if (policy.enabled)
-                  '${policy.id}:${policy.action.type.name}:'
-                      '${policy.poolId ?? ''}:${policy.chainPoolId ?? ''}',
-            ].join('|'),
-          ),
+        HomeCards.network => _networkCard(context),
         _ => const SizedBox.shrink(),
       };
+
+  /// Network card with per-pool exit measurement. The selector
+  /// defaults to the default exit （兜底池， or direct in a
+  /// final-direct scene); every other pool is selectable and
+  /// measured through its `probe-<poolId>` mixed-inbound user.
+  Widget _networkCard(BuildContext context) {
+    final settings = widget.controller.settings;
+    // Mirror the compiler: probe users are omitted when LAN
+    // sharing widens the mixed port (known password must not
+    // bypass LAN auth), so pool selection is unavailable there
+    // and measurement uses the LAN credentials on the actual
+    // route instead.
+    final bool lanAuthIncomplete = settings.lanAuthEnabled &&
+        (settings.lanUsername.trim().isEmpty || settings.lanPassword.isEmpty);
+    final bool lanSharesMixed = settings.lanShareEnabled &&
+        !lanAuthIncomplete &&
+        settings.lanPort >= 1 &&
+        settings.lanPort <= 65535 &&
+        settings.lanPort == engine.profile.mixedPort &&
+        engine.profile.mixedPort > 0;
+    return NetworkCard(
+      connected: connected,
+      proxyPort: connected ? engine.profile.mixedPort : 0,
+      pools: _networkProbeOptions(),
+      probeAvailable: !lanSharesMixed,
+      probeUnavailableReason: lanSharesMixed
+          ? context.pick(
+              '局域网共享占用混合端口时不可选池检测，显示实际路线出口',
+              'Pool selection unavailable while LAN sharing uses the mixed port',
+            )
+          : null,
+      fallbackUsername: lanSharesMixed && settings.lanAuthEnabled
+          ? settings.lanUsername.trim()
+          : null,
+      fallbackPassword: lanSharesMixed && settings.lanAuthEnabled
+          ? settings.lanPassword
+          : null,
+      ipv6Mode: settings.ipv6Mode,
+      // Kernel selections included: an auto pool switching
+      // nodes inside the kernel must re-measure instead of
+      // leaving the previous exit IP on screen. Policy
+      // bindings included: re-routing a category to another
+      // pool changes which exit the probe route takes.
+      refreshKey: <String>[
+        widget.selectedExit?.id ?? '',
+        engine.profile.finalPoolId ?? '',
+        '${engine.profile.finalDirect}',
+        '${settings.lanShareEnabled}:${settings.lanPort}:'
+            '${settings.lanAuthEnabled}:${settings.ipv6Mode}',
+        for (final ExitPool pool in engine.profile.pools)
+          '${pool.id}:${pool.selectorType.name}:'
+              '${pool.selectedNodeId ?? ''}:'
+              '${engine.kernelSelectedNodeId(pool) ?? ''}',
+        for (final FlowPolicy policy in engine.profile.policies)
+          if (policy.enabled)
+            '${policy.id}:${policy.action.type.name}:'
+                '${policy.poolId ?? ''}:${policy.chainPoolId ?? ''}',
+      ].join('|'),
+    );
+  }
+
+  /// Selector options: default exit first (the final pool is
+  /// not repeated), then every other pool.
+  List<NetworkProbeOption> _networkProbeOptions() {
+    final profile = engine.profile;
+    if (profile.pools.isEmpty && !profile.finalDirect) {
+      return const <NetworkProbeOption>[];
+    }
+    final ExitPool? finalPool = profile.finalDirect
+        ? null
+        : (profile.poolById(profile.finalPoolId) ??
+            (profile.pools.isEmpty ? null : profile.pools.first));
+    return <NetworkProbeOption>[
+      if (profile.finalDirect)
+        const NetworkProbeOption(
+          name: '默认出口 · 直连',
+          nodeLabel: '直连',
+          isDefault: true,
+          expectsDirect: true,
+        )
+      else if (finalPool != null)
+        _probeOptionOf(finalPool,
+            name: '默认出口 · ${finalPool.name}', isDefault: true),
+      for (final ExitPool pool in profile.pools)
+        if (pool.id != finalPool?.id) _probeOptionOf(pool, name: pool.name),
+    ];
+  }
+
+  NetworkProbeOption _probeOptionOf(
+    ExitPool pool, {
+    required String name,
+    bool isDefault = false,
+  }) {
+    NetworkProbeOption option(String node, String basis,
+            {bool expectsDirect = false}) =>
+        NetworkProbeOption(
+          name: name,
+          poolId: pool.id,
+          nodeLabel: node,
+          basisLabel: basis,
+          isDefault: isDefault,
+          expectsDirect: expectsDirect,
+        );
+    if (pool.isChain) {
+      // Traffic exits from the last usable hop.
+      final Map<String, ProxyNode> byId = <String, ProxyNode>{
+        for (final ProxyNode node in engine.nodes) node.id: node,
+      };
+      for (final String id in pool.chainNodeIds.reversed) {
+        final ProxyNode? hop = byId[id];
+        if (hop != null) return option(hop.name, '代理链末跳');
+      }
+      return option('暂无可用跳板', '');
+    }
+    if (pool.selectorType == SelectorType.manual &&
+        pool.selectedNodeId == kDirectMemberId &&
+        pool.includeDirect) {
+      return option('直连', '手动固定', expectsDirect: true);
+    }
+    if (pool.selectorType == SelectorType.manual &&
+        pool.selectedNodeId == kRejectMemberId &&
+        pool.includeReject) {
+      return option('拦截（REJECT）', '手动固定');
+    }
+    if (engine.kernelSelectedTag(pool) == 'direct') {
+      return option('直连', '内核当前选择', expectsDirect: true);
+    }
+    final List<ProxyNode> members = engine.poolMembers(pool);
+    if (members.isEmpty && !pool.includeDirect) {
+      return option('暂无可用节点', '');
+    }
+    final ({ProxyNode? node, String basis}) current =
+        _currentExitOf(pool, members);
+    return option(current.node?.name ?? '由内核自动选择', current.basis);
+  }
 
   static const Map<String, (IconData, String, String)> _cardMeta =
       <String, (IconData, String, String)>{

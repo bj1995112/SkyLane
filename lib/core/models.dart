@@ -1612,13 +1612,15 @@ class RoutingProfile {
     this.customRulesetTemplate,
     Map<String, PolicyPoolBinding>? preservedPolicyBindings,
     this.preservedFinalPoolId,
+    Map<String, ExitPool>? preservedBuiltinPools,
   })  : policies = policies ?? <FlowPolicy>[],
         pools = pools ?? <ExitPool>[],
         ruleSets = ruleSets ?? <RuleSetRef>[],
         customRules = customRules ?? <CustomRule>[],
         enabledRulesetSources = enabledRulesetSources ?? <String>['sagernet'],
         preservedPolicyBindings =
-            preservedPolicyBindings ?? <String, PolicyPoolBinding>{};
+            preservedPolicyBindings ?? <String, PolicyPoolBinding>{},
+        preservedBuiltinPools = preservedBuiltinPools ?? <String, ExitPool>{};
 
   final String id;
   final String name;
@@ -1673,10 +1675,21 @@ class RoutingProfile {
   /// Empty in profiles saved before purpose pools existed.
   final Map<String, PolicyPoolBinding> preservedPolicyBindings;
 
-  /// Stashed user-pool final exit while a final-direct scene
-  /// （流媒体 / 工作 / 全部直连） is active; restored by the next
-  /// non-direct scene switch.
+  /// Stashed final exit while a scene that cannot use it is
+  /// active (a final-direct scene, or one that does not preset
+  /// the built-in pool it points at); restored by the next scene
+  /// switch that can.
   final String? preservedFinalPoolId;
+
+  /// Customized built-in purpose pools (AI / 流媒体 / …) stashed
+  /// while the active scene does not preset them, keyed by pool
+  /// id. Scene switches remove purpose pools the target scene
+  /// does not own instead of leaving them in the pool list, but
+  /// the user's edits (members, selector, pick) are kept here
+  /// and restored when a scene that presets the pool returns.
+  /// Pristine pools are not stashed — they recreate fresh.
+  /// Empty in profiles saved before scene pool pruning existed.
+  final Map<String, ExitPool> preservedBuiltinPools;
 
   ExitPool? poolById(String? id) {
     if (id == null) return null;
@@ -1709,6 +1722,7 @@ class RoutingProfile {
     Map<String, PolicyPoolBinding>? preservedPolicyBindings,
     String? preservedFinalPoolId,
     bool clearPreservedFinalPoolId = false,
+    Map<String, ExitPool>? preservedBuiltinPools,
   }) {
     return RoutingProfile(
       id: id ?? this.id,
@@ -1737,6 +1751,8 @@ class RoutingProfile {
       preservedFinalPoolId: clearPreservedFinalPoolId
           ? null
           : (preservedFinalPoolId ?? this.preservedFinalPoolId),
+      preservedBuiltinPools: preservedBuiltinPools ??
+          Map<String, ExitPool>.of(this.preservedBuiltinPools),
     );
   }
 
@@ -1772,6 +1788,12 @@ class RoutingProfile {
           },
         if (preservedFinalPoolId != null)
           'preservedFinalPoolId': preservedFinalPoolId,
+        if (preservedBuiltinPools.isNotEmpty)
+          'preservedBuiltinPools': <String, dynamic>{
+            for (final MapEntry<String, ExitPool> e
+                in preservedBuiltinPools.entries)
+              e.key: e.value.toJson(),
+          },
       };
 
   factory RoutingProfile.fromJson(Map<String, dynamic> json) => RoutingProfile(
@@ -1830,6 +1852,14 @@ class RoutingProfile {
               }
             : <String, PolicyPoolBinding>{},
         preservedFinalPoolId: _strOrNull(json['preservedFinalPoolId']),
+        preservedBuiltinPools: json['preservedBuiltinPools'] is Map
+            ? <String, ExitPool>{
+                for (final MapEntry<dynamic, dynamic> e
+                    in (json['preservedBuiltinPools'] as Map).entries)
+                  if (e.value is Map)
+                    e.key.toString(): ExitPool.fromJson(_map(e.value)),
+              }
+            : <String, ExitPool>{},
       );
 }
 

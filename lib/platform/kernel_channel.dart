@@ -342,6 +342,27 @@ class KernelChannel {
     );
   }
 
+  /// SAF 保存文件：系统文件选择器让用户选位置/文件名
+  /// (ACTION_CREATE_DOCUMENT)，[content] 以 UTF-8 写入所选文件。
+  /// 返回实际保存的文件名，用户取消返回 null。写入失败抛
+  /// PlatformException，调用方必须给用户提示；无此通道的平台抛
+  /// MissingPluginException，调用方决定是否走本地目录兜底。
+  static Future<String?> saveTextFile({
+    required String name,
+    required String content,
+    String mimeType = 'application/json',
+  }) async {
+    final String? saved = await _methods.invokeMethod<String>(
+      'saveTextFile',
+      <String, Object?>{
+        'name': name,
+        'content': content,
+        'mimeType': mimeType,
+      },
+    );
+    return saved;
+  }
+
   static List<KernelGroup> _parseGroups(Map<String, Object?> map) {
     final List<KernelGroup> groups = <KernelGroup>[];
     for (final Object? rawGroup in (map['groups'] as List?) ?? const []) {
