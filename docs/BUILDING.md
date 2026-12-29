@@ -43,7 +43,7 @@ flutter build apk --release --target-platform android-arm64 \
 
 ## 规则集锁文件
 
-`tool/rulesets.lock.json` 固定每个内置规则集的 tag、URL、大小与 SHA-256。CI 下载后逐个校验，漂移即失败；锁文件存在时 CI 还会缓存规则集（key 含锁文件与目标定义源码），命中时只做 `--verify-only` 校验、不联网。
+`tool/rulesets.lock.json` 固定每个内置规则集的 tag、URL、大小与 SHA-256。CI 下载后逐个校验，漂移即失败；CI 缓存规则集：有锁文件时 key 含锁文件哈希长期缓存；无锁文件时按 ISO 周滚动缓存、跨周自动重新下载；tag 发布不走缓存永远现下载。命中时只做 `--verify-only` 校验、不联网。
 
 上游规则集更新频繁，锁文件漂移失败是预期信号：确认是正常上游更新后刷新并同批提交：
 
@@ -95,6 +95,8 @@ keystore 本体同样切勿提交到仓库（`.gitignore` 已排除 `*.keystore`
 1. **test（硬门禁）**：钉版 Flutter、`pub get --enforce-lockfile`、版本号单一来源校验、`flutter analyze --no-fatal-infos`（error/warning 挡出包，info 只报告）、`tool/` 的 Python 单测、`flutter test`（排除硬编码本地字体/路径的截图与 golden 测试）。不过不出包。
 2. **build**：JDK 17、钉版 Flutter、校验 Gradle wrapper 版本、按 内核版本+NDK+Go+构建脚本哈希 缓存或自构建 libbox、打包内置规则集（锁校验/缓存）、按签名策略构建 arm64 APK，然后用 `apksigner verify` 与 `aapt dump badging/xmltree` 校验签名、包名、版本、arm64 原生库与 `allowBackup=false`，生成 APK 构成报告（`tool/apk_report.py`，进 Step Summary）。
 3. **release**（仅 tag）：单独持有 `contents: write`，下载 build 的 artifact、复核 SHA-256 后发布 GitHub Release。
+
+构建速度约定：Gradle 开 `org.gradle.caching`+`parallel`（`android/gradle.properties`），CI 把依赖缓存（按构建脚本哈希）与 build cache（滚动 key，每次保存新一份）拆开缓存；libbox AAR、Flutter SDK、pub 包、规则集（见上）各自缓存；测试门禁 `--concurrency=4`；APK artifact 免压缩上传。改缓存 key 时注意 actions/cache 不可变：内容随源码变的缓存必须滚动 key，否则永远恢复旧货。
 
 产物：
 
