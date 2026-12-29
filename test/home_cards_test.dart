@@ -133,8 +133,8 @@ void main() {
     await tester.tap(find.byIcon(Icons.dashboard_customize_outlined));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('编辑首页卡片'), findsOneWidget);
-    await reveal(find.byTooltip('移除网络卡片'), 300);
-    await tester.tap(find.byTooltip('移除网络卡片'));
+    await reveal(find.byTooltip('移除网络出口卡片'), 300);
+    await tester.tap(find.byTooltip('移除网络出口卡片'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(controller.homeCardIds, isNot(contains(HomeCards.network)));
     await reveal(find.text('添加卡片'), 300);
@@ -143,7 +143,7 @@ void main() {
     expect(find.text('卡片库'), findsOneWidget);
     expect(find.text('今日流量'), findsNothing);
     expect(find.text('延迟'), findsNothing);
-    await tester.tap(find.text('网络'));
+    await tester.tap(find.text('网络出口'));
     await settle();
     expect(controller.homeCardIds.last, HomeCards.network);
 

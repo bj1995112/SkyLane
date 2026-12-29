@@ -34,67 +34,89 @@ void main() {
     LeakItem byTitle(List<LeakItem> items, String title) =>
         items.firstWhere((LeakItem i) => i.title == title);
 
-    test('connected and consistent paths are ok', () {
-      final items = leakVerdicts(
-        connected: true,
-        directIp: '203.0.113.7',
-        proxyIp: '203.0.113.7',
-        directDns: '198.51.100.9',
-        proxyDns: '198.51.100.9',
-        directV6: '203.0.113.7',
-        proxyV6: '203.0.113.7',
-        webrtcProtection: true,
-      );
-      expect(byTitle(items, '真实 IP').verdict, LeakVerdict.ok);
-      expect(byTitle(items, 'DNS 泄漏').verdict, LeakVerdict.ok);
-      expect(byTitle(items, 'IPv6 泄漏').verdict, LeakVerdict.ok);
-      expect(byTitle(items, 'WebRTC').verdict, LeakVerdict.ok);
-    });
-
-    test('divergent egress warns', () {
-      final items = leakVerdicts(
+    test('shared direction: different from direct is ok, same warns', () {
+      // Same口径 as the home badge: 经混合端口出口与直连不同 =
+      // 正常，一致 = 疑似泄漏. (This used to be reversed here.)
+      final List<LeakItem> healthy = leakVerdicts(
         connected: true,
         directIp: '192.0.2.1',
         proxyIp: '203.0.113.7',
         directDns: '192.0.2.53',
         proxyDns: '198.51.100.9',
+        directDnsGeo: 'Shanghai, China',
+        proxyDnsGeo: 'Tokyo, Japan',
         directV6: '2001:db8::5',
-        proxyV6: '203.0.113.7',
+        proxyV6: '2001:db8::99',
+        webrtcProtection: true,
+      );
+      expect(byTitle(healthy, '真实 IP').verdict, LeakVerdict.ok);
+      expect(byTitle(healthy, '真实 IP').detail, contains('TCP 出口'));
+      expect(byTitle(healthy, 'IPv6 泄漏').verdict, LeakVerdict.ok);
+      expect(byTitle(healthy, 'WebRTC').verdict, LeakVerdict.ok);
+      // EDNS is node-resolver information only: different
+      // resolver / region is never a DNS-leak verdict.
+      final LeakItem dns = byTitle(healthy, '节点解析器（EDNS）');
+      expect(dns.verdict, LeakVerdict.info);
+      expect(dns.detail, contains('不是内核 DNS 出口'));
+      expect(dns.detail, contains('未据此判定 DNS 泄漏'));
+      expect(
+        healthy.where((LeakItem i) => i.title.contains('DNS 泄漏')),
+        isEmpty,
+      );
+
+      final List<LeakItem> same = leakVerdicts(
+        connected: true,
+        directIp: '203.0.113.7',
+        proxyIp: '203.0.113.7',
+        directDns: '198.51.100.9',
+        proxyDns: '198.51.100.9',
+        directV6: '2001:db8::5',
+        proxyV6: '2001:db8::5',
         webrtcProtection: false,
       );
-      expect(byTitle(items, '真实 IP').verdict, LeakVerdict.warn);
-      // Different resolver IPs without geo cannot be told apart
-      // from a public resolver fleet rotating egress machines.
-      expect(byTitle(items, 'DNS 泄漏').verdict, LeakVerdict.unknown);
-      expect(byTitle(items, 'IPv6 泄漏').verdict, LeakVerdict.warn);
-      expect(byTitle(items, 'WebRTC').verdict, LeakVerdict.warn);
+      expect(byTitle(same, '真实 IP').verdict, LeakVerdict.warn);
+      expect(byTitle(same, '真实 IP').detail, contains('疑似未走代理出口'));
+      expect(byTitle(same, 'IPv6 泄漏').verdict, LeakVerdict.warn);
+      // Even an identical resolver is only information.
+      expect(byTitle(same, '节点解析器（EDNS）').verdict, LeakVerdict.info);
+      expect(byTitle(same, 'WebRTC').verdict, LeakVerdict.warn);
     });
 
-    test('dns egress: geo decides warn vs fleet variance', () {
-      List<LeakItem> run(String directGeo, String proxyGeo) => leakVerdicts(
-            connected: true,
-            directIp: '203.0.113.7',
-            proxyIp: '203.0.113.7',
-            directDns: '192.0.2.53',
-            proxyDns: '198.51.100.9',
-            directDnsGeo: directGeo,
-            proxyDnsGeo: proxyGeo,
-            directV6: '203.0.113.7',
-            proxyV6: '203.0.113.7',
-            webrtcProtection: true,
-          );
-      // Same country, different egress IP: Google/AliDNS fleet
-      // variance, not a leak verdict either way.
-      final sameCountry =
-          byTitle(run('Shanghai, China', 'Beijing, China'), 'DNS 泄漏');
-      expect(sameCountry.verdict, LeakVerdict.unknown);
-      expect(sameCountry.detail, contains('地区一致'));
-      expect(sameCountry.detail, contains('192.0.2.53'));
-      // Different countries: a real bypass trace.
-      final diffCountry =
-          byTitle(run('Shanghai, China', 'Tokyo, Japan'), 'DNS 泄漏');
-      expect(diffCountry.verdict, LeakVerdict.warn);
-      expect(diffCountry.detail, contains('Tokyo, Japan'));
+    test('expected direct / block are not leaks', () {
+      final List<LeakItem> direct = leakVerdicts(
+        connected: true,
+        expectsDirect: true,
+        directIp: '203.0.113.7',
+        proxyIp: '203.0.113.7',
+        directV6: '2001:db8::5',
+        proxyV6: '2001:db8::5',
+        webrtcProtection: true,
+      );
+      expect(byTitle(direct, '真实 IP').verdict, LeakVerdict.ok);
+      expect(byTitle(direct, '真实 IP').detail, contains('预计直连 · 非泄漏'));
+      expect(byTitle(direct, 'IPv6 泄漏').verdict, LeakVerdict.ok);
+
+      final List<LeakItem> blocked = leakVerdicts(
+        connected: true,
+        expectsBlock: true,
+        directIp: '192.0.2.1',
+        proxyIp: null,
+        directV6: '2001:db8::5',
+        proxyV6: null,
+        webrtcProtection: true,
+      );
+      expect(byTitle(blocked, '真实 IP').verdict, LeakVerdict.ok);
+      expect(byTitle(blocked, '真实 IP').detail, contains('预计拦截 · 非泄漏'));
+      expect(byTitle(blocked, 'IPv6 泄漏').verdict, LeakVerdict.ok);
+
+      final List<LeakItem> blockFailed = leakVerdicts(
+        connected: true,
+        expectsBlock: true,
+        directIp: '192.0.2.1',
+        proxyIp: '203.0.113.7',
+        webrtcProtection: true,
+      );
+      expect(byTitle(blockFailed, '真实 IP').verdict, LeakVerdict.warn);
     });
 
     test('mixed port unavailable never reads as a match', () {
@@ -105,29 +127,64 @@ void main() {
         proxyIp: null,
         directDns: '198.51.100.9',
         proxyDns: null,
-        directV6: '203.0.113.7',
+        directV6: '2001:db8::5',
         proxyV6: null,
         webrtcProtection: true,
       );
-      for (final String title in <String>['真实 IP', 'DNS 泄漏', 'IPv6 泄漏']) {
+      for (final String title in <String>['真实 IP', 'IPv6 泄漏']) {
         expect(byTitle(items, title).verdict, LeakVerdict.unknown,
             reason: title);
         expect(byTitle(items, title).detail, contains('混合端口'));
       }
+      expect(byTitle(items, '节点解析器（EDNS）').verdict, LeakVerdict.info);
     });
 
-    test('ipv6 one failed path is unknown, not ok', () {
-      final items = leakVerdicts(
+    test('missing items are 部分未测到, never ok or warn', () {
+      // IPv6 one failed path: unknown, not ok, not warn — a
+      // pool without v6 egress is not a leak.
+      final List<LeakItem> v6Missing = leakVerdicts(
         connected: true,
-        directIp: '203.0.113.7',
+        directIp: '192.0.2.1',
         proxyIp: '203.0.113.7',
-        directDns: '198.51.100.9',
-        proxyDns: '198.51.100.9',
-        directV6: null,
-        proxyV6: '203.0.113.7',
+        directV6: '2001:db8::5',
+        proxyV6: null,
         webrtcProtection: true,
       );
-      expect(byTitle(items, 'IPv6 泄漏').verdict, LeakVerdict.unknown);
+      expect(byTitle(v6Missing, 'IPv6 泄漏').verdict, LeakVerdict.unknown);
+      expect(byTitle(v6Missing, 'IPv6 泄漏').detail, contains('部分未测到'));
+
+      final List<LeakItem> baselineMissing = leakVerdicts(
+        connected: true,
+        directIp: null,
+        proxyIp: '203.0.113.7',
+        webrtcProtection: true,
+      );
+      expect(byTitle(baselineMissing, '真实 IP').verdict, LeakVerdict.unknown);
+      expect(byTitle(baselineMissing, '真实 IP').detail, contains('部分未测到'));
+    });
+
+    test('ipv6 direct/block modes are expected states', () {
+      final List<LeakItem> directMode = leakVerdicts(
+        connected: true,
+        ipv6Mode: 'direct',
+        directIp: '192.0.2.1',
+        proxyIp: '203.0.113.7',
+        directV6: '2001:db8::5',
+        proxyV6: '2001:db8::5',
+        webrtcProtection: true,
+      );
+      expect(byTitle(directMode, 'IPv6 泄漏').verdict, LeakVerdict.ok);
+
+      final List<LeakItem> blockMode = leakVerdicts(
+        connected: true,
+        ipv6Mode: 'block',
+        directIp: '192.0.2.1',
+        proxyIp: '203.0.113.7',
+        directV6: '2001:db8::5',
+        proxyV6: null,
+        webrtcProtection: true,
+      );
+      expect(byTitle(blockMode, 'IPv6 泄漏').verdict, LeakVerdict.ok);
     });
 
     test('edns probe urls are fresh random subdomains', () {
@@ -160,7 +217,7 @@ void main() {
       );
       expect(byTitle(items, '真实 IP').verdict, LeakVerdict.unknown);
       expect(byTitle(items, '真实 IP').detail, contains('基线'));
-      expect(byTitle(items, 'DNS 泄漏').verdict, LeakVerdict.unknown);
+      expect(byTitle(items, '节点解析器（EDNS）').verdict, LeakVerdict.info);
       expect(byTitle(items, 'IPv6 泄漏').verdict, LeakVerdict.unknown);
     });
 
@@ -176,7 +233,8 @@ void main() {
         webrtcProtection: true,
       );
       expect(byTitle(items, '真实 IP').verdict, LeakVerdict.unknown);
-      expect(byTitle(items, 'DNS 泄漏').verdict, LeakVerdict.unknown);
+      expect(byTitle(items, '节点解析器（EDNS）').verdict, LeakVerdict.info);
+      expect(byTitle(items, '节点解析器（EDNS）').detail, contains('未测到'));
       expect(byTitle(items, 'IPv6 泄漏').verdict, LeakVerdict.unknown);
     });
   });
@@ -275,7 +333,7 @@ void main() {
     expect(find.text('经本地混合端口'), findsOneWidget);
     // Info rows, not chips: label and value are separate texts
     // (one row per path), so long measured values can wrap.
-    expect(find.text('DNS 解析器'), findsNWidgets(2));
+    expect(find.text('节点解析器'), findsNWidgets(2));
     expect(find.text('出口 IP'), findsNWidgets(2));
     expect(find.text('IPv6 出口'), findsNWidgets(2));
     expect(find.text('未测'), findsNWidgets(6));
@@ -326,7 +384,7 @@ void main() {
 
     expect(tester.takeException(), isNull);
     expect(find.text('本机两条路径实测'), findsOneWidget);
-    expect(find.text('DNS 解析器'), findsNWidgets(2));
+    expect(find.text('节点解析器'), findsNWidgets(2));
     // No text in the leak panel truncates with an ellipsis.
     final Iterable<Text> texts = tester.widgetList<Text>(find.byType(Text));
     expect(
@@ -424,16 +482,16 @@ void main() {
           latency: computeLatencyStats(<int?>[40, 45, 42]),
           ruleOutbound: 'direct',
           ruleCertain: true,
-          directIp: '203.0.113.9',
+          directIp: '192.0.2.1',
           proxyIp: '203.0.113.9',
           leakItems: leakVerdicts(
             connected: true,
-            directIp: '203.0.113.9',
+            directIp: '192.0.2.1',
             proxyIp: '203.0.113.9',
-            directDns: '198.51.100.9',
+            directDns: '192.0.2.53',
             proxyDns: '198.51.100.9',
-            directV6: '203.0.113.9',
-            proxyV6: '203.0.113.9',
+            directV6: '2001:db8::5',
+            proxyV6: '2001:db8::99',
             webrtcProtection: true,
           ),
           interfaceCount: 2,
@@ -447,6 +505,30 @@ void main() {
         checks.firstWhere((DiagCheck c) => c.id == 'exit').status,
         DiagStatus.ok,
       );
+      final DiagCheck leak = checks.firstWhere((DiagCheck c) => c.id == 'leak');
+      expect(leak.status, DiagStatus.ok);
+      expect(leak.detail, contains('判定范围：TCP 出口'));
+      expect(leak.detail, contains('未判定 DNS 泄漏'));
+    });
+
+    test('exit equal to direct warns; missing side is unknown', () {
+      DiagnoseInput input(String? direct, String? proxy) => DiagnoseInput(
+            connected: true,
+            kernelAvailable: true,
+            nodeCount: 10,
+            mixedListening: true,
+            mixedPort: 7890,
+            domain: 'www.example.com',
+            directIp: direct,
+            proxyIp: proxy,
+          );
+      DiagCheck exitOf(DiagnoseInput i) =>
+          buildDiagnosis(i).firstWhere((DiagCheck c) => c.id == 'exit');
+      expect(
+          exitOf(input('203.0.113.9', '203.0.113.9')).status, DiagStatus.warn);
+      expect(exitOf(input('192.0.2.1', '203.0.113.9')).status, DiagStatus.ok);
+      expect(exitOf(input(null, '203.0.113.9')).status, DiagStatus.unknown);
+      expect(exitOf(input('192.0.2.1', null)).detail, contains('部分未测到'));
     });
 
     test('leak summary ignores webrtc setting and unknowns', () {
@@ -471,7 +553,7 @@ void main() {
       );
       final DiagCheck leak = checks.firstWhere((DiagCheck c) => c.id == 'leak');
       expect(leak.status, DiagStatus.unknown);
-      expect(leak.detail, contains('无法判定'));
+      expect(leak.detail, contains('部分未测到'));
     });
   });
 

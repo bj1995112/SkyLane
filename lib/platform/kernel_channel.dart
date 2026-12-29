@@ -360,6 +360,47 @@ class KernelChannel {
     }
   }
 
+  /// Both reserved local-proxy passwords (copyable local +
+  /// internal probe, probe_auth.dart) embedded in the
+  /// last-known-good config, plus the mixed port and, when LAN
+  /// sharing widened that port, the LAN credential present on
+  /// it. The engine adopts all of it when taking over a kernel
+  /// started without Flutter, so internal clients (including
+  /// pool measurement) authenticate against the running config
+  /// and resolve the right mode. Fields are null when absent
+  /// (no saved config / no such user); the whole record is
+  /// null on non-Android builds or an older native side, in
+  /// which case callers fall back to [savedLocalProxyPassword].
+  static Future<
+      ({
+        String? localPassword,
+        String? probePassword,
+        int? mixedPort,
+        String? lanUsername,
+        String? lanPassword,
+      })?> savedLocalProxyCredentials() async {
+    try {
+      final Map<String, Object?>? map = await _methods
+          .invokeMapMethod<String, Object?>('savedLocalProxyCredentials');
+      if (map == null) return null;
+      String? str(String key) {
+        final Object? v = map[key];
+        return v is String && v.isNotEmpty ? v : null;
+      }
+
+      final Object? port = map['mixedPort'];
+      return (
+        localPassword: str('localPassword'),
+        probePassword: str('probePassword'),
+        mixedPort: port is num && port > 0 ? port.toInt() : null,
+        lanUsername: str('lanUsername'),
+        lanPassword: str('lanPassword'),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<KernelStatus> getStatus() async {
     final map = await _methods.invokeMapMethod<String, Object?>('getStatus');
     return KernelStatus(

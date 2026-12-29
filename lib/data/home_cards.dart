@@ -28,7 +28,7 @@ abstract final class HomeCards {
   // 'scenario' deleted, 'todayTraffic' merged into
   // [trafficSession], 'latency' merged into [exit].
 
-  /// Network detail: exit IP / region / ISP / ASN + local link.
+  /// Network exit: selected pool + IPv4 / IPv6 exit & region.
   static const String network = 'network';
 
   /// Every card in the library, in library display order.

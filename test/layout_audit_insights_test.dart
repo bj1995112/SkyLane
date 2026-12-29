@@ -18,6 +18,7 @@ import 'package:skylane/ui/pages/subscriptions_page.dart';
 import 'package:skylane/ui/widgets/common_widgets.dart';
 import 'package:skylane/ui/widgets/exit_node_tile.dart';
 import 'package:skylane/ui/widgets/metric_tile.dart';
+import 'package:skylane/ui/widgets/section_card.dart';
 import 'package:skylane/ui/widgets/traffic_chart.dart';
 
 Widget _probe(Widget child, {double bottomInset = 0}) {
@@ -390,5 +391,32 @@ void main() {
     await tester.tap(find.textContaining('Groups').first);
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SectionCard trailing pins to right edge, not mid-card',
+      (WidgetTester tester) async {
+    _setView(tester);
+    await tester.pumpWidget(_probe(
+      const SectionCard(
+        title: 'Now',
+        subtitle: 'This session',
+        trailing: IconButton(
+          key: Key('info-trailing'),
+          constraints: BoxConstraints(minWidth: 44, minHeight: 44),
+          icon: Icon(Icons.info_outline, size: 19),
+          onPressed: null,
+        ),
+        child: Text('body'),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final Rect card = tester.getRect(find.byType(SectionCard));
+    final Rect icon = tester.getRect(find.byKey(const Key('info-trailing')));
+    // Card padding is 18: trailing right edge sits on the padding
+    // edge, well past the card midpoint (the old flex-slot bug
+    // parked it at the slot start, around the middle).
+    expect(icon.right, closeTo(card.right - 19, 0.5)); // 18 padding + 1 border
+    expect(icon.left, greaterThan(card.center.dx));
   });
 }

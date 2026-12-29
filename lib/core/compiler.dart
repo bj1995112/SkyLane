@@ -3167,28 +3167,36 @@ class _Compiler {
 
   /// Users of the loopback proxy inbounds (mixed, plus the
   /// extra SOCKS/HTTP listeners): ordinary local traffic plus
-  /// one measurement user per pool and the direct probe, all
-  /// sharing the random per-start [localProxyPassword]. A
+  /// one measurement user per pool and the direct probe. The
+  /// passwords are split (probe_auth.dart): [kLocalProxyUsername]
+  /// carries the copyable random per-start [localProxyPassword],
+  /// every probe user the internal-only [probePassword].
+  /// sing-box validates the username+password pair, so an
+  /// external app given the copyable credential cannot re-badge
+  /// itself as a probe user to force a pool/direct exit. A
   /// non-empty `users` list makes sing-box require auth from
   /// every client of the inbound, so internal clients present
   /// [kLocalProxyUsername] (normal routing, no rule matches it)
   /// and no other app on the device can use a loopback proxy
-  /// port — or pick an exit pool — without the credential.
+  /// port — or pick an exit pool — without a credential.
   /// Probe route rules additionally pin the inbound to the
   /// mixed listener, so a probe user on SOCKS/HTTP gains no
   /// pool selection.
   List<Map<String, dynamic>> _mixedUsers() {
     final Set<String> seen = <String>{};
-    Map<String, dynamic> user(String username) => <String, dynamic>{
+    Map<String, dynamic> user(String username, String password) =>
+        <String, dynamic>{
           'username': username,
-          'password': localProxyPassword,
+          'password': password,
         };
     return <Map<String, dynamic>>[
-      if (seen.add(kLocalProxyUsername)) user(kLocalProxyUsername),
-      if (seen.add(kProbeDirectUsername)) user(kProbeDirectUsername),
+      if (seen.add(kLocalProxyUsername))
+        user(kLocalProxyUsername, localProxyPassword),
+      if (seen.add(kProbeDirectUsername))
+        user(kProbeDirectUsername, probePassword),
       for (final ExitPool pool in profile.pools)
         if (seen.add(probeUsernameForPool(pool.id)))
-          user(probeUsernameForPool(pool.id)),
+          user(probeUsernameForPool(pool.id), probePassword),
     ];
   }
 

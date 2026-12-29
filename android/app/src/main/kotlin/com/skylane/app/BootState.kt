@@ -286,39 +286,79 @@ object BootState {
     fun savedConfig(context: Context): String? = readConfig(context, CONFIG_FILE)
 
     /**
-     * Password of the reserved local-proxy user (`skylane-local`,
-     * see probe_auth.dart) embedded in the last-known-good
-     * config, or null when there is no saved config or it
-     * carries no such user (LAN sharing widened the mixed port,
-     * so only LAN credentials are present). Flutter adopts this
-     * when it opens onto a kernel that boot/tile/shortcut
-     * resumed from the saved config, so its internal proxy
-     * clients authenticate against the running inbounds instead
-     * of this process's fresh random credential. The value
-     * never leaves the app: it is read from the app-private
-     * config file and handed only to our own Dart isolate.
+     * Reserved local-proxy credentials embedded in the
+     * last-known-good config (see probe_auth.dart): the copyable
+     * `skylane-local` password, the internal-only `probe-*`
+     * password, the mixed port, and — when LAN sharing widened
+     * that port so only the LAN user is present on it — that
+     * LAN username/password. Flutter adopts these when it opens
+     * onto a kernel that boot/tile/shortcut resumed from the
+     * saved config, so its internal proxy clients authenticate
+     * against the running inbounds instead of this process's
+     * fresh random credentials. Local/probe passwords are read
+     * from any inbound (the loopback SOCKS/HTTP listeners carry
+     * them even when the mixed port is LAN-widened); the LAN
+     * credential only from the mixed inbound itself. A
+     * pre-split saved config has one shared password and no
+     * distinct probe value distinct from it — Dart migrates
+     * that case. Values never leave the app: read from the
+     * app-private config file, handed only to our Dart isolate.
      */
-    fun savedLocalProxyPassword(context: Context): String? {
+    fun savedLocalProxyCredentials(context: Context): Map<String, Any?>? {
         val config = savedConfig(context) ?: return null
         return try {
             val inbounds = org.json.JSONObject(config)
                 .optJSONArray("inbounds") ?: return null
+            var localPassword: String? = null
+            var probePassword: String? = null
+            var mixedPort: Int? = null
+            var lanUsername: String? = null
+            var lanPassword: String? = null
             for (i in 0 until inbounds.length()) {
-                val users = inbounds.optJSONObject(i)
-                    ?.optJSONArray("users") ?: continue
+                val inbound = inbounds.optJSONObject(i) ?: continue
+                val isMixed = inbound.optString("tag") == "mixed-in"
+                if (isMixed) {
+                    mixedPort = inbound.optInt("listen_port", 0)
+                        .takeIf { it > 0 }
+                }
+                val users = inbound.optJSONArray("users") ?: continue
                 for (j in 0 until users.length()) {
                     val user = users.optJSONObject(j) ?: continue
-                    if (user.optString("username") == "skylane-local") {
-                        return user.optString("password")
-                            .takeIf { it.isNotEmpty() }
+                    val username = user.optString("username")
+                    val password = user.optString("password")
+                        .takeIf { it.isNotEmpty() } ?: continue
+                    when {
+                        username == "skylane-local" ->
+                            if (localPassword == null) {
+                                localPassword = password
+                            }
+                        username.startsWith("probe-") ->
+                            if (probePassword == null) {
+                                probePassword = password
+                            }
+                        isMixed && lanUsername == null -> {
+                            lanUsername = username
+                            lanPassword = password
+                        }
                     }
                 }
             }
-            null
+            mapOf(
+                "localPassword" to localPassword,
+                "probePassword" to probePassword,
+                "mixedPort" to mixedPort,
+                "lanUsername" to lanUsername,
+                "lanPassword" to lanPassword,
+            )
         } catch (e: Exception) {
             null
         }
     }
+
+    /** Legacy single-password readback; see above. */
+    fun savedLocalProxyPassword(context: Context): String? =
+        savedLocalProxyCredentials(context)
+            ?.get("localPassword") as? String
 
     /** Whether boot recovery should attempt a restart right now. */
     fun shouldAutoConnect(context: Context): Boolean =

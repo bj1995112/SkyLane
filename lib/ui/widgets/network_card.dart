@@ -1,17 +1,26 @@
-/// 首页「网络」卡片：按所选出口池实测出口 IP + 本地网络。
+/// 首页「网络出口」卡片：借鉴 Bettbox 模块化首页 Widget 的
+/// 紧凑形态，只常驻用户每天要看的三件事——所选出口池、
+/// IPv4 / IPv6 出口与地区。泄漏判定细节、来源状态、本地
+/// 网络等诊断信息不再堆在首页，统一留在工具页泄漏检测 /
+/// 网络诊断（同一套判定，见 data/network_info.dart 的
+/// assessExitLeak 与 data/net_diagnostics.dart）；首页只在
+/// 疑似泄漏 / 预计拦截 / 无法判定等需要行动时用一行状态
+/// 提醒，不冒充证明。
 ///
 /// 检测请求经本地混合入站发出并带 `probe-<poolId>` 凭据，
-/// 编译器把该用户置顶路由到对应出口池（见 core/probe_auth.dart），
-/// 所以测到的就是所选池的出口，而不是检测域名被分流规则
-/// 命中的那条路线。选择器默认「默认出口」（兜底池 / 直连），
-/// 可切换到任意出口池；卡片标注池名与当前节点（节点依据
-/// 如实标注：内核当前选择 / 手动固定 / 预计）。
+/// 编译器把该用户置顶路由到对应出口池（见
+/// core/probe_auth.dart），所以测到的就是所选池的出口，
+/// 而不是检测域名被分流规则命中的那条路线。选择器默认
+/// 「默认出口」（兜底池 / 直连），点开底部抽屉可切换到
+/// 任意出口池，抽屉内标注当前节点与判定依据（内核当前
+/// 选择 / 手动固定 / 预计），预计不冒充真实当前节点。
 ///
-/// 泄漏徽章把实测出口与同轮直连基线对比（出口=直连、DNS
-/// 解析器=直连、DNS 地区不一致、IPv6 裸奔），判定措辞只用
-/// 疑似 / 预计 / 未见迹象，不冒充证明。数据全部实测（见
-/// data/network_info.dart）：自身包被排除出 TUN，未连接显示
-/// 直连基线并明示。右上角可手动刷新；点出口 IP 复制。
+/// 数据全部实测（见 data/network_info.dart）：自身包被
+/// 排除出 TUN，未连接显示直连基线并明示；混合端口关闭
+/// 时不可选池、明示直连实测且不作泄漏判定。跨池 /
+/// 断开 / 探针不可用时旧快照清空，不把旧池出口挂到新
+/// 池名下；同池刷新失败保留上次结果并标注。点 IP 行
+/// 复制，右上角手动刷新。
 library;
 
 import 'dart:async';
@@ -35,6 +44,7 @@ class NetworkProbeOption {
     this.basisLabel = '',
     this.isDefault = false,
     this.expectsDirect = false,
+    this.expectsBlock = false,
   });
 
   /// Display name, e.g. `默认出口 · Proxy` or the pool name.
@@ -47,8 +57,9 @@ class NetworkProbeOption {
   final String nodeLabel;
 
   /// How [nodeLabel] was determined （内核当前选择 / 手动固定 /
-  /// 预计 · 延迟最低 / 代理链末跳 …), shown verbatim so a
-  /// prediction never dresses up as the real current node.
+  /// 预计 · 延迟最低 / 代理链末跳 …), shown verbatim in the
+  /// selector sheet so a prediction never dresses up as the
+  /// real current node.
   final String basisLabel;
 
   final bool isDefault;
@@ -56,6 +67,16 @@ class NetworkProbeOption {
   /// The selected exit is meant to be direct, so matching the
   /// direct baseline is expected rather than a leak.
   final bool expectsDirect;
+
+  /// The selected exit is meant to block (REJECT member), so
+  /// measuring no exit is 预计拦截 · 非泄漏， not a failure.
+  final bool expectsBlock;
+
+  /// Block expectation, also recognised from the node label
+  /// the dashboard currently emits for a manual REJECT pick
+  /// (`拦截（REJECT）`) until it passes [expectsBlock] itself.
+  bool get effectiveExpectsBlock =>
+      expectsBlock || nodeLabel.contains('REJECT');
 
   String get key => isDefault ? '__default__' : (poolId ?? name);
 
@@ -115,10 +136,21 @@ class NetworkCard extends StatefulWidget {
 
 class _NetworkCardState extends State<NetworkCard> {
   NetworkSnapshot? _snap;
+
+  /// Measurement context [_snap] was taken under (connection /
+  /// mixed port / probe availability / selected pool +
+  /// expectation). A snapshot is only ever shown under the
+  /// context that produced it: switching pool, disconnecting
+  /// or losing probe availability clears it instead of hanging
+  /// the old pool's exit under the new pool's name (and
+  /// re-judging old data with the new pool's parameters).
+  /// Only a same-context refresh failure may keep it, labelled
+  /// 上次结果.
+  String? _snapContext;
   bool _loading = true;
-  bool _expanded = false;
   int _generation = 0;
   String? _selectedKey;
+  Timer? _retestTimer;
 
   NetworkProbeOption? get _selected {
     for (final NetworkProbeOption option in widget.pools) {
@@ -136,8 +168,6 @@ class _NetworkCardState extends State<NetworkCard> {
     _refresh();
   }
 
-  Timer? _retestTimer;
-
   @override
   void dispose() {
     _retestTimer?.cancel();
@@ -149,8 +179,22 @@ class _NetworkCardState extends State<NetworkCard> {
   // probe endpoints. Kernel selection changes already arrive
   // via refreshKey.
   String get _poolsSignature => widget.pools
-      .map((NetworkProbeOption o) => '${o.key}:${o.name}:${o.expectsDirect}')
+      .map((NetworkProbeOption o) =>
+          '${o.key}:${o.name}:${o.expectsDirect}:${o.effectiveExpectsBlock}')
       .join('|');
+
+  /// Mixed port closed while connected: per-pool probing is
+  /// impossible and the snapshot is a direct measurement, so
+  /// the selector is disabled and no pool verdict is drawn
+  /// (same treatment as LAN sharing occupying the port).
+  bool get _mixedClosed => widget.connected && widget.proxyPort <= 0;
+
+  bool get _probeUsable => widget.probeAvailable && !_mixedClosed;
+
+  String _contextOf(NetworkProbeOption? selected) =>
+      '${widget.connected}:${widget.proxyPort}:$_probeUsable:'
+      '${selected?.key}:${selected?.expectsDirect}:'
+      '${selected?.effectiveExpectsBlock}';
 
   @override
   void didUpdateWidget(NetworkCard oldWidget) {
@@ -182,30 +226,47 @@ class _NetworkCardState extends State<NetworkCard> {
   }
 
   String _poolsSignatureOf(NetworkCard card) => card.pools
-      .map((NetworkProbeOption o) => '${o.key}:${o.name}:${o.expectsDirect}')
+      .map((NetworkProbeOption o) =>
+          '${o.key}:${o.name}:${o.expectsDirect}:${o.effectiveExpectsBlock}')
       .join('|');
 
   Future<void> _refresh() async {
     final int gen = ++_generation;
-    setState(() => _loading = true);
     final NetworkProbeOption? selected = _selected;
+    final String context = _contextOf(selected);
+    setState(() {
+      _loading = true;
+      // Cross-pool / disconnect / probe-availability change:
+      // the old snapshot belongs to another measurement and
+      // must not stay on screen under the new pool's name
+      // while (or after) the new round fails — an empty,
+      // blocking or unreachable pool shows its own failure,
+      // not the previous pool's exit.
+      if (_snapContext != context) {
+        _snap = null;
+        _snapContext = null;
+      }
+    });
     final NetworkSnapshot snap = await (widget.fetcher?.call(selected) ??
         fetchNetworkSnapshot(
           proxyPort: widget.proxyPort,
-          username: widget.probeAvailable
+          username: _probeUsable
               ? (selected?.probeUsername ?? kLocalProxyUsername)
               : (widget.fallbackUsername ?? kLocalProxyUsername),
-          password: widget.probeAvailable
+          password: _probeUsable
               ? localProxyPassword
               : (widget.fallbackPassword ?? localProxyPassword),
         ));
     if (!mounted || gen != _generation) return;
     setState(() {
+      _snapContext = context;
       // A failed refresh keeps the last good snapshot on screen
-      // (labelled by its 更新时间） instead of blanking the card;
-      // only a first-load failure shows the error state. The
-      // new round's per-source failure reasons still attach so
-      // the expanded detail explains why it failed.
+      // (labelled 上次结果 / by its 更新时间） instead of blanking
+      // the card — but only within the same measurement
+      // context: the clear above already dropped any snapshot
+      // from another pool / connection state, so what remains
+      // here is same-pool. Only a first-load failure shows the
+      // error state.
       final ExitIpDetail? oldExit = _snap?.exit;
       if (snap.exit == null && oldExit != null) {
         _snap = _snap!.copyWith(
@@ -241,54 +302,29 @@ class _NetworkCardState extends State<NetworkCard> {
     );
   }
 
-  String _subtitle(BuildContext context) {
-    if (!widget.connected) {
-      return context.pick(
-        '未连接，显示直连出口（基线）',
-        'Disconnected: direct exit (baseline)',
-      );
-    }
-    if (!widget.probeAvailable) {
-      return context.pick(
-        '已连接，显示检测请求实际走的出口（当前配置不可选池）',
-        'Connected: exit the probe request actually took (pool selection unavailable)',
-      );
-    }
-    return context.pick(
-      '已连接，按所选出口池实测',
-      'Connected: measured via the selected exit pool',
-    );
-  }
-
-  String? _freshnessLabel(BuildContext context, NetworkSnapshot? snap) {
-    final DateTime? at = snap?.fetchedAt;
-    if (_loading && snap?.exit != null) {
-      return context.pick('刷新中，显示上次结果', 'Refreshing, showing last result');
-    }
-    if (at == null) return null;
-    String two(int v) => v.toString().padLeft(2, '0');
-    final String time = '${two(at.hour)}:${two(at.minute)}:${two(at.second)}';
-    return context.pick('更新于 $time', 'Updated $time');
-  }
-
   @override
   Widget build(BuildContext context) {
     final NetworkSnapshot? snap = _snap;
     final ExitIpDetail? exit = snap?.exit;
-    final String? freshness = _freshnessLabel(context, snap);
     final NetworkProbeOption? selected = _selected;
     final LeakAssessment? leak = snap == null
         ? null
         : assessExitLeak(
             connected: widget.connected,
-            expectsDirect:
-                widget.probeAvailable && (selected?.expectsDirect ?? false),
+            expectsDirect: _probeUsable && (selected?.expectsDirect ?? false),
+            expectsBlock:
+                _probeUsable && (selected?.effectiveExpectsBlock ?? false),
+            measuredViaPool: !_mixedClosed,
+            poolSelected: widget.probeAvailable,
             snapshot: snap,
             ipv6Mode: widget.ipv6Mode,
           );
+    final ({String ip, String detail, bool failed}) v4 =
+        _familyState(context, exit, snap, selected, ipv6: false);
+    final ({String ip, String detail, bool failed}) v6 =
+        _familyState(context, exit, snap, selected, ipv6: true);
     return SectionCard(
-      title: context.tr('网络'),
-      subtitle: _subtitle(context),
+      title: context.pick('网络出口', 'Network exit'),
       accentColor: context.palette.primarySolid,
       trailing: IconButton(
         tooltip: context.tr('刷新网络信息'),
@@ -306,234 +342,279 @@ class _NetworkCardState extends State<NetworkCard> {
         children: <Widget>[
           if (widget.connected && widget.pools.isNotEmpty) ...<Widget>[
             _poolSelector(context, selected),
-            const SizedBox(height: AppSpacing.sm),
+            const SizedBox(height: AppSpacing.md),
           ],
-          // 实测出口 IP：所选池的实测出口（或直连基线）。
-          // Label and freshness both wrap: ellipsising the label
-          // (or letting the non-flex freshness overflow) lost
-          // text at narrow widths / large text scales, e.g. the
-          // English 'Refreshing, showing last result'.
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  context.pick('实测出口 IP', 'Measured exit IP'),
-                  style: AppText.of(context).caption(
-                    context.palette.textSecondary,
-                  ),
-                ),
-              ),
-              if (freshness != null) ...<Widget>[
-                const SizedBox(width: AppSpacing.sm),
-                Flexible(
-                  child: Text(
-                    freshness,
-                    textAlign: TextAlign.right,
-                    style: AppText.of(context).caption(),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Row(
-            children: <Widget>[
-              Icon(
-                Icons.public_outlined,
-                size: 20,
-                color: context.palette.primarySolid,
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              // No maxLines/ellipsis: a full IPv6 exit does not
-              // fit one line next to the version chip + copy
-              // button, and truncating the headline value hid
-              // part of the address (copy alone is not a read
-              // path). It wraps instead.
-              Expanded(
-                child: Text(
-                  exit?.ip ?? (_loading ? '检测中…' : '未检测到出口 IP'),
-                  style: AppText.of(context).body().copyWith(
-                        fontSize: AppType.subtitle,
-                        fontWeight: FontWeight.w700,
-                        fontFamily: AppFonts.mono,
-                      ),
-                ),
-              ),
-              if (exit?.ipVersion != null) ...<Widget>[
-                _chip(context, exit!.ipVersion!),
-                const SizedBox(width: AppSpacing.xs),
-              ],
-              if (exit != null)
-                IconButton(
-                  tooltip: context.tr('复制出口 IP'),
-                  onPressed: () => _copy(exit.ip, '出口 IP'),
-                  icon: const Icon(Icons.copy_outlined, size: 18),
-                ),
-            ],
-          ),
-          if (widget.connected && selected != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.xxs),
-            Text(
-              _exitLabel(context, selected),
-              style: AppText.of(context).caption(
-                context.palette.textSecondary,
-              ),
-            ),
-          ],
-          if (leak != null && widget.connected) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            _leakBadge(context, leak),
-          ],
-          if (snap?.error != null && !_loading) ...<Widget>[
-            const SizedBox(height: AppSpacing.xs),
-            Text(snap!.error!, style: AppText.of(context).bodySmall()),
-          ],
+          _exitRow(context, 'IPv4', v4),
           const SizedBox(height: AppSpacing.sm),
-          _regionRow(context, exit),
-          _row(context, '运营商', exit?.isp),
-          _row(context, 'ASN', exit?.asn),
-          if (_expanded) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            if (leak != null && leak.findings.isNotEmpty) ...<Widget>[
-              for (final LeakFinding finding in leak.findings)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Icon(
-                        finding.suspect
-                            ? Icons.warning_amber_outlined
-                            : Icons.check_circle_outline,
-                        size: 16,
-                        color: finding.suspect
-                            ? context.palette.warning
-                            : context.palette.success,
-                      ),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                        child: Text(
-                          finding.detail,
-                          style: AppText.of(context).bodySmall(),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              const SizedBox(height: AppSpacing.sm),
-            ],
-            _row(context, '直连基线', snap?.baseline?.ip),
-            if (snap?.baseline?.error != null)
-              _row(context, '基线失败原因', snap!.baseline!.error),
-            if (snap != null && snap.geoSourceStatuses.isNotEmpty)
-              _row(
-                context,
-                '地区来源状态',
-                snap.geoSourceStatuses
-                    .map((GeoSourceStatus s) => s.displayLine)
-                    .join('\n'),
-              ),
-            if (snap?.baseline != null &&
-                snap!.baseline!.sourceStatuses.isNotEmpty)
-              _row(
-                context,
-                '基线来源状态',
-                snap.baseline!.sourceStatuses
-                    .map((GeoSourceStatus s) => s.displayLine)
-                    .join('\n'),
-              ),
-            _row(context, '时区', exit?.timezone),
-            _row(
-              context,
-              'IPv6 出口',
-              snap?.ipv6Exit == null ? '未检测到' : '${snap!.ipv6Exit}（IPv6）',
-            ),
-            _row(
-              context,
-              'DNS 解析器出口',
-              snap?.dnsResolver == null
-                  ? null
-                  : '${snap!.dnsResolver}'
-                      '${snap.dnsGeo == null ? '' : '（${snap.dnsGeo}）'}',
-            ),
-            _row(
-              context,
-              '本地网络',
-              snap?.primaryInterface == null
-                  ? null
-                  : '${snap!.primaryInterface!.typeLabel} · '
-                      '${snap.primaryInterface!.name}',
-            ),
-            _row(
-              context,
-              '本地 IP',
-              snap?.primaryInterface?.addresses.join('、'),
-            ),
-            _row(
-              context,
-              '检测耗时',
-              snap?.elapsedMs == null
-                  ? null
-                  : '${snap!.elapsedMs} ms'
-                      '${exit == null || exit.source.isEmpty ? '' : ' · 来源 ${exit.source}'}',
-            ),
-          ],
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              onPressed: () => setState(() => _expanded = !_expanded),
-              icon: Icon(
-                _expanded ? Icons.expand_less : Icons.expand_more,
-                size: 18,
-              ),
-              label: Text(_expanded ? '收起详情' : '展开详情'),
-            ),
-          ),
+          _exitRow(context, 'IPv6', v6),
+          const SizedBox(height: AppSpacing.md),
+          _footer(context, snap, leak),
         ],
       ),
     );
   }
 
-  String _exitLabel(BuildContext context, NetworkProbeOption selected) {
-    final String pool = context.pick('检测出口', 'Measured exit');
-    final String node = selected.nodeLabel.isEmpty
-        ? ''
-        : ' · ${context.pick('当前节点', 'Current node')} ${selected.nodeLabel}'
-            '${selected.basisLabel.isEmpty ? '' : '（${selected.basisLabel}）'}';
-    return '$pool：${selected.name}$node';
+  /// One family's resident state: the measured IP (or an honest
+  /// absence) plus its region line. Region is shown only as far
+  /// as it was actually measured — a non-main IPv6 exit has no
+  /// geo query behind it and says 地区未查询 instead of
+  /// borrowing the IPv4 region. IPv6 absence stays three-way:
+  /// 无出口 / 探针失败 / 未测， never one blanket 未检测到.
+  ({String ip, String detail, bool failed}) _familyState(
+    BuildContext context,
+    ExitIpDetail? exit,
+    NetworkSnapshot? snap,
+    NetworkProbeOption? selected, {
+    required bool ipv6,
+  }) {
+    final bool expectsBlock =
+        _probeUsable && (selected?.effectiveExpectsBlock ?? false);
+    final bool exitIsV6 = exit?.ip.contains(':') ?? false;
+    final String family = ipv6 ? 'IPv6' : 'IPv4';
+
+    String regionOf(ExitIpDetail detail) {
+      if (!detail.hasGeo) {
+        return context.pick('地区查询失败', 'Region lookup failed');
+      }
+      final List<String> parts = <String>[
+        detail.locationLabel,
+        if (detail.isp != null && detail.isp!.isNotEmpty) detail.isp!,
+        if (detail.asn != null && detail.asn!.isNotEmpty) detail.asn!,
+      ];
+      return parts.join(' · ');
+    }
+
+    // This family is the measured main exit.
+    if (exit != null && exitIsV6 == ipv6) {
+      return (ip: exit.ip, detail: regionOf(exit), failed: !exit.hasGeo);
+    }
+    // The other family is the main exit; this one was still
+    // probed on its own (IPv6-only endpoint) when IPv6.
+    if (ipv6 && snap?.ipv6Exit != null) {
+      return (
+        ip: snap!.ipv6Exit!,
+        detail: context.pick('地区未查询', 'Region not queried'),
+        failed: false,
+      );
+    }
+    if (exit != null && ipv6) {
+      // Exit probe succeeded but the IPv6-only probe returned
+      // nothing: no IPv6 egress on this path this round.
+      return (
+        ip: context.pick('无 IPv6 出口', 'No IPv6 exit'),
+        detail: !widget.connected
+            ? context.pick('直连基线未测到', 'Not seen on direct baseline')
+            : _mixedClosed
+                ? context.pick(
+                    '直连未测到，未按所选池测',
+                    'Not seen direct; pool not measured',
+                  )
+                : context.pick('本轮探针未返回', 'Probe returned nothing'),
+        failed: false,
+      );
+    }
+    if (exit != null) {
+      return (
+        ip: context.pick('未测到', 'Not measured'),
+        detail: context.pick(
+          '主出口为 IPv6',
+          'Main exit is IPv6',
+        ),
+        failed: false,
+      );
+    }
+    if (_loading) {
+      return (
+        ip: context.pick('检测中…', 'Checking…'),
+        detail: context.pick('正在查询出口与地区', 'Querying exit and region'),
+        failed: false,
+      );
+    }
+    if (expectsBlock) {
+      return (
+        ip: context.pick('预计拦截', 'Expected block'),
+        detail: context.pick(
+          '无 $family 出口 · 非泄漏',
+          'No $family exit · not a leak',
+        ),
+        failed: false,
+      );
+    }
+    if (snap == null) {
+      return (
+        ip: context.pick('未测', 'Not measured'),
+        detail: context.pick('尚未检测', 'Not checked yet'),
+        failed: false,
+      );
+    }
+    // The whole probe round failed: absence says nothing about
+    // egress, so this is a probe failure, not "no exit".
+    return (
+      ip: context.pick('未检测到', 'Not detected'),
+      detail: context.pick('探针失败，可刷新重试', 'Probe failed, refresh to retry'),
+      failed: true,
+    );
   }
 
+  /// Bettbox-style inset row: family badge, IP + region, copy.
+  /// The whole row copies when an IP is present; long IPv6
+  /// addresses wrap in full instead of ellipsising (copy alone
+  /// is not a read path).
+  Widget _exitRow(
+    BuildContext context,
+    String family,
+    ({String ip, String detail, bool failed}) state,
+  ) {
+    final bool hasIp = state.ip.contains('.') || state.ip.contains(':');
+    final Widget row = Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.sm,
+              vertical: AppSpacing.xs,
+            ),
+            decoration: BoxDecoration(
+              color: context.palette.primarySolid.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+            ),
+            child: Text(
+              family,
+              style: TextStyle(
+                color: context.palette.primarySolid,
+                fontSize: AppType.label,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  state.ip,
+                  style: AppText.of(context).body().copyWith(
+                        fontSize: AppType.bodyStrong,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: hasIp ? AppFonts.mono : null,
+                        color: state.failed
+                            ? context.palette.warning
+                            : context.palette.textPrimary,
+                      ),
+                ),
+                const SizedBox(height: AppSpacing.xxs),
+                Text(
+                  state.detail,
+                  style: AppText.of(context).bodySmall().copyWith(
+                        color: state.failed
+                            ? context.palette.warning
+                            : context.palette.textSecondary,
+                      ),
+                ),
+              ],
+            ),
+          ),
+          if (hasIp)
+            Icon(
+              Icons.copy_outlined,
+              size: 18,
+              color: context.palette.textSecondary,
+            ),
+        ],
+      ),
+    );
+    if (!hasIp) return row;
+    return Semantics(
+      button: true,
+      label: context.pick('复制 $family 出口 IP', 'Copy $family exit IP'),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        onTap: () => _copy(state.ip, '$family 出口 IP'),
+        child: row,
+      ),
+    );
+  }
+
+  /// Compact pool selector: one pill row naming the measured
+  /// pool; the full list (with current node + basis) lives in
+  /// a bottom sheet instead of a resident chip strip.
   Widget _poolSelector(BuildContext context, NetworkProbeOption? selected) {
+    final bool enabled = _probeUsable;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: <Widget>[
-              for (final NetworkProbeOption option in widget.pools) ...<Widget>[
-                ChoiceChip(
-                  label: Text(option.name),
-                  selected: option.key == selected?.key,
-                  onSelected: widget.probeAvailable
-                      ? (bool chosen) {
-                          if (!chosen || option.key == selected?.key) return;
-                          setState(() => _selectedKey = option.key);
-                          _refresh();
-                        }
-                      : null,
-                ),
-                const SizedBox(width: AppSpacing.sm),
-              ],
-            ],
+        Semantics(
+          button: true,
+          enabled: enabled,
+          label: context.pick('选择检测出口池', 'Choose measurement pool'),
+          child: InkWell(
+            key: const ValueKey<String>('network-pool-selector'),
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            onTap: enabled ? () => _showPoolSheet(context, selected) : null,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.md,
+                vertical: AppSpacing.sm,
+              ),
+              decoration: BoxDecoration(
+                color: context.palette.surfaceMuted,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                border: Border.all(color: context.palette.border),
+              ),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.route_outlined,
+                    size: 18,
+                    color: enabled
+                        ? context.palette.primarySolid
+                        : context.palette.textMuted,
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Text(
+                      selected?.name ?? context.pick('默认出口', 'Default exit'),
+                      style: AppText.of(context).body().copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: enabled
+                                ? context.palette.textPrimary
+                                : context.palette.textMuted,
+                          ),
+                    ),
+                  ),
+                  Icon(
+                    Icons.expand_more,
+                    size: 20,
+                    color: context.palette.textSecondary,
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
-        if (!widget.probeAvailable &&
-            widget.probeUnavailableReason != null) ...<Widget>[
+        if (!enabled &&
+            (_mixedClosed ||
+                widget.probeUnavailableReason != null)) ...<Widget>[
           const SizedBox(height: AppSpacing.xs),
           Text(
-            widget.probeUnavailableReason!,
+            _mixedClosed
+                ? context.pick(
+                    '混合端口已关闭，不可选池检测；显示直连出口（未按所选池实测）',
+                    'Mixed port closed: showing direct exit (pool not measured)',
+                  )
+                : widget.probeUnavailableReason!,
             style: AppText.of(context).caption(context.palette.warning),
           ),
         ],
@@ -541,168 +622,206 @@ class _NetworkCardState extends State<NetworkCard> {
     );
   }
 
-  Widget _leakBadge(BuildContext context, LeakAssessment leak) {
-    final (Color color, IconData icon) = switch (leak.level) {
-      LeakBadgeLevel.ok => (context.palette.success, Icons.verified_outlined),
-      LeakBadgeLevel.suspect => (
-          context.palette.warning,
-          Icons.warning_amber_outlined
-        ),
-      LeakBadgeLevel.unknown => (
-          context.palette.textSecondary,
-          Icons.help_outline
-        ),
-      LeakBadgeLevel.expectedDirect => (
-          context.palette.primarySolid,
-          Icons.arrow_forward_outlined
-        ),
-    };
-    return Row(
-      children: <Widget>[
-        Flexible(
-          child: Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.sm,
-              vertical: AppSpacing.xs,
-            ),
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-              border: Border.all(color: color.withValues(alpha: 0.45)),
-            ),
-            child: Row(
+  Future<void> _showPoolSheet(
+    BuildContext context,
+    NetworkProbeOption? selected,
+  ) async {
+    final NetworkProbeOption? chosen =
+        await showModalBottomSheet<NetworkProbeOption>(
+      context: context,
+      showDragHandle: true,
+      builder: (BuildContext sheetContext) {
+        return SafeArea(
+          child: SingleChildScrollView(
+            child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Icon(icon, size: 16, color: color),
-                const SizedBox(width: AppSpacing.xs),
-                Flexible(
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppSpacing.page,
+                    AppSpacing.xs,
+                    AppSpacing.page,
+                    AppSpacing.sm,
+                  ),
                   child: Text(
-                    leak.headline,
-                    style: TextStyle(
-                      color: color,
-                      fontSize: AppType.label,
-                      fontWeight: FontWeight.w700,
-                    ),
+                    sheetContext.pick('检测出口池', 'Measurement pool'),
+                    style: AppText.of(sheetContext).sectionTitle(),
                   ),
                 ),
+                for (final NetworkProbeOption option in widget.pools)
+                  ListTile(
+                    minTileHeight: 52,
+                    leading: Icon(
+                      option.key == selected?.key
+                          ? Icons.check_circle
+                          : Icons.circle_outlined,
+                      color: option.key == selected?.key
+                          ? sheetContext.palette.primarySolid
+                          : sheetContext.palette.textMuted,
+                    ),
+                    title: Text(option.name),
+                    subtitle: option.nodeLabel.isEmpty
+                        ? null
+                        : Text(
+                            '${sheetContext.pick('当前节点', 'Current node')} '
+                            '${option.nodeLabel}'
+                            '${option.basisLabel.isEmpty ? '' : '（${option.basisLabel}）'}',
+                          ),
+                    onTap: () => Navigator.of(sheetContext).pop(option),
+                  ),
+                const SizedBox(height: AppSpacing.sm),
               ],
             ),
           ),
+        );
+      },
+    );
+    if (!mounted || chosen == null || chosen.key == _selected?.key) return;
+    setState(() => _selectedKey = chosen.key);
+    _refresh();
+  }
+
+  /// One-line footer: measurement scope / actionable status on
+  /// the left, freshness on the right. Routine "all clear"
+  /// verdicts stay quiet (the scope line says how it was
+  /// measured); suspect / unknown / expected states surface.
+  Widget _footer(
+    BuildContext context,
+    NetworkSnapshot? snap,
+    LeakAssessment? leak,
+  ) {
+    final (String status, Color color, IconData icon) =
+        _statusLine(context, leak);
+    final String? freshness = _freshnessLabel(context, snap);
+    final bool showRetry = !_loading &&
+        (snap?.error != null ||
+            leak?.level == LeakBadgeLevel.unknown ||
+            (snap?.exit != null && !snap!.exit!.hasGeo));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: AppSpacing.xs),
+            Expanded(
+              child: Text(
+                status,
+                style: AppText.of(context).caption(color),
+              ),
+            ),
+            if (freshness != null) ...<Widget>[
+              const SizedBox(width: AppSpacing.sm),
+              Text(
+                freshness,
+                textAlign: TextAlign.right,
+                style: AppText.of(context).caption(),
+              ),
+            ],
+            if (showRetry)
+              TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(44, 44),
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                ),
+                onPressed: _refresh,
+                child: Text(context.pick('重试', 'Retry')),
+              ),
+          ],
         ),
-        // 无法判定 is usually a failed baseline / exit probe;
-        // offer the retry right where the reason is shown
-        // (展开详情 lists the per-source causes).
-        if (leak.level == LeakBadgeLevel.unknown)
-          TextButton(
-            onPressed: _loading ? null : _refresh,
-            child: const Text('重试'),
+        if (snap?.error != null && !_loading) ...<Widget>[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            snap!.error!,
+            style: AppText.of(context)
+                .bodySmall()
+                .copyWith(color: context.palette.warning),
           ),
+        ],
       ],
     );
   }
 
-  /// 出口地区 row: measured geo labelled with when it was
-  /// queried (cache hits say so), a failed geo lookup says
-  /// 查询失败 with a retry instead of a bare 未知地区.
-  Widget _regionRow(BuildContext context, ExitIpDetail? exit) {
-    String value;
-    bool failed = false;
-    if (exit == null) {
-      value = _loading ? '检测中…' : '查询失败，可重试';
-      failed = !_loading;
-    } else if (exit.hasGeo) {
-      value = exit.locationLabel;
-      final DateTime? at = exit.geoFetchedAt;
-      if (at != null) {
-        String two(int v) => v.toString().padLeft(2, '0');
-        final DateTime today = DateTime.now();
-        final bool sameDay = at.year == today.year &&
-            at.month == today.month &&
-            at.day == today.day;
-        final String time =
-            '${sameDay ? '' : '${at.month}/${at.day} '}${two(at.hour)}:${two(at.minute)}';
-        value += exit.geoFromCache ? '（缓存地区，查询于 $time）' : '（地区查询于 $time）';
-      }
-    } else {
-      value = '地区查询失败，可重试';
-      failed = true;
+  (String, Color, IconData) _statusLine(
+    BuildContext context,
+    LeakAssessment? leak,
+  ) {
+    final SkyPalette palette = context.palette;
+    if (!widget.connected) {
+      return (
+        context.pick('未连接 · 直连出口（基线）', 'Disconnected · direct exit'),
+        palette.textSecondary,
+        Icons.link_off_outlined,
+      );
     }
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          SizedBox(
-            width: 104,
-            child: Text(
-              context.tr('出口地区'),
-              style: AppText.of(context).bodySmall(),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              value,
-              style: AppText.of(context).body().copyWith(
-                    fontSize: AppType.bodyCompact,
-                    color: failed ? context.palette.warning : null,
-                  ),
-            ),
-          ),
-          if (failed)
-            TextButton(
-              onPressed: _loading ? null : _refresh,
-              child: const Text('重试'),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _chip(BuildContext context, String label) {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.s6,
-        vertical: AppSpacing.s1,
-      ),
-      decoration: BoxDecoration(
-        color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        border: Border.all(color: context.palette.border),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: context.palette.textSecondary,
-          fontSize: AppType.label,
-          fontWeight: FontWeight.w700,
+    if (_mixedClosed) {
+      return (
+        context.pick(
+          '混合端口关闭 · 直连实测，未作泄漏判定',
+          'Mixed port closed · direct, no leak verdict',
         ),
-      ),
+        palette.warning,
+        Icons.info_outline,
+      );
+    }
+    if (leak?.level == LeakBadgeLevel.suspect) {
+      return (
+        context.pick(
+          '疑似泄漏 · 详情见工具页泄漏检测',
+          'Possible leak · see Tools leak check',
+        ),
+        palette.warning,
+        Icons.warning_amber_outlined,
+      );
+    }
+    if (leak?.level == LeakBadgeLevel.expectedBlock) {
+      return (
+        context.pick('预计拦截 · 非泄漏', 'Expected block · not a leak'),
+        palette.primarySolid,
+        Icons.block_outlined,
+      );
+    }
+    if (leak?.level == LeakBadgeLevel.expectedDirect) {
+      return (
+        context.pick('预计直连', 'Expected direct'),
+        palette.primarySolid,
+        Icons.arrow_forward_outlined,
+      );
+    }
+    if (leak?.level == LeakBadgeLevel.unknown && !_loading) {
+      return (
+        context.pick('无法判定 · 基线或出口未测到', 'Cannot tell · probe missing'),
+        palette.textSecondary,
+        Icons.help_outline,
+      );
+    }
+    if (!widget.probeAvailable) {
+      return (
+        context.pick(
+          '实际路线实测 · 当前配置不可选池',
+          'Actual route measured · pool selection unavailable',
+        ),
+        palette.textSecondary,
+        Icons.route_outlined,
+      );
+    }
+    return (
+      context.pick('所选池实测', 'Measured via selected pool'),
+      palette.success,
+      Icons.verified_outlined,
     );
   }
 
-  Widget _row(BuildContext context, String label, String? value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          SizedBox(
-            width: 104,
-            child: Text(
-              context.tr(label),
-              style: AppText.of(context).bodySmall(),
-            ),
-          ),
-          Expanded(
-            child: Text(
-              (value == null || value.isEmpty) ? '未知' : value,
-              style: AppText.of(context).body().copyWith(
-                    fontSize: AppType.bodyCompact,
-                  ),
-            ),
-          ),
-        ],
-      ),
-    );
+  String? _freshnessLabel(BuildContext context, NetworkSnapshot? snap) {
+    final DateTime? at = snap?.fetchedAt;
+    if (_loading && snap?.exit != null) {
+      return context.pick('刷新中，显示上次结果', 'Refreshing, showing last result');
+    }
+    if (at == null) return null;
+    String two(int v) => v.toString().padLeft(2, '0');
+    final String time = '${two(at.hour)}:${two(at.minute)}:${two(at.second)}';
+    return context.pick('更新于 $time', 'Updated $time');
   }
 }

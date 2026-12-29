@@ -87,7 +87,17 @@ class SectionCard extends StatelessWidget {
                   // PageHeader) so a wide action can never push
                   // the title column into overflow; title and
                   // subtitle wrap in full, never ellipsize.
-                  if (trailing != null) Flexible(child: trailing!),
+                  // Align pins a narrow action (info / refresh /
+                  // expand toggle) to the card's right edge
+                  // instead of the flex slot's start (mid-card).
+                  if (trailing != null)
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.topRight,
+                        heightFactor: 1,
+                        child: trailing!,
+                      ),
+                    ),
                 ],
               ),
               const SizedBox(height: AppSpacing.md),

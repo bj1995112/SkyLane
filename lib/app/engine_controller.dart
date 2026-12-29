@@ -33,10 +33,14 @@ import '../core/models.dart';
 import '../core/presets.dart';
 import '../core/probe_auth.dart'
     show
+        adoptLocalProxyCredentials,
         adoptLocalProxyPassword,
+        clearRunningMixedAuth,
         isProbeUsername,
         kLocalProxyUsername,
-        rotateLocalProxyPassword;
+        registerMixedAuthFromSettings,
+        registerRunningMixedAuth,
+        rotateLocalProxyCredentials;
 import '../core/ruleset_recommendation.dart';
 import '../core/ruleset_sources.dart';
 import '../core/ruleset_updater.dart';
@@ -1084,6 +1088,24 @@ class EngineController extends ChangeNotifier {
       rulesetCacheDirectory: _store.rulesetDirectory,
       nodeDomainResolverDirectDoh: s.nodeDomainResolverDirectDoh,
       interruptExistConnections: s.interruptExistConnections,
+    );
+  }
+
+  /// Publish the mixed-inbound auth mode of the config just
+  /// handed to the kernel (accepted start / hot reload) to the
+  /// unified internal credential resolver (probe_auth.dart):
+  /// loopback reserved users, or the LAN credential when LAN
+  /// sharing occupies the mixed port. Registered only on
+  /// acceptance, so a rejected start/reload keeps resolving
+  /// against the config still running.
+  void _registerRunningMixedAuth() {
+    final CompileOptions o = compileOptions;
+    registerMixedAuthFromSettings(
+      mixedPort: _profile.mixedPort,
+      lanShareEnabled: o.lanShareEnabled,
+      lanPort: o.lanPort,
+      lanUsername: o.lanUsername,
+      lanPassword: o.lanPassword,
     );
   }
 
@@ -4110,6 +4132,9 @@ class EngineController extends ChangeNotifier {
     _stableTimer?.cancel();
     _runningArmedGeneration = -1;
     _stopHealthProbe();
+    // No running config to resolve credentials against; do not
+    // keep presenting its LAN credential to the port.
+    clearRunningMixedAuth();
     if (_reloadReceipt.isPending) {
       _setReloadReceipt(
           ReloadReceiptState.rolledBack, message ?? '内核在热重载后退出，已回滚到上一配置');
@@ -4410,12 +4435,14 @@ class EngineController extends ChangeNotifier {
       }
       await _ensureRuleSetsCached();
       if (cancelled()) return false;
-      // Fresh random local-proxy credential for this kernel
-      // start: the config compiled below embeds it and every
-      // internal client reads the same process-wide value, so
-      // they stay in sync. Rotating only here (not on hot
-      // reload) keeps a running session's credential stable.
-      rotateLocalProxyPassword();
+      // Fresh random local-proxy credentials for this kernel
+      // start (copyable local + internal probe, rotated
+      // together): the config compiled below embeds them and
+      // every internal client reads the same process-wide
+      // values, so they stay in sync. Rotating only here (not
+      // on hot reload) keeps a running session's credentials
+      // stable.
+      rotateLocalProxyCredentials();
       _setStage('编译配置');
       await _sanitizeRulesetPaths();
       if (cancelled()) return false;
@@ -4456,6 +4483,7 @@ class EngineController extends ChangeNotifier {
         return false;
       }
       _wantConnected = true;
+      _registerRunningMixedAuth();
       if (_selfHealState == SelfHealState.recovering) {
         _selfHealState = SelfHealState.idle;
       }
@@ -4576,14 +4604,39 @@ class EngineController extends ChangeNotifier {
         // recovery): treat as wanted so a crash self-heals.
         _wantConnected = true;
         // That kernel resumed the saved config, whose loopback
-        // inbounds carry the credential from the session that
-        // compiled it — not this process's fresh random one.
-        // Adopt the saved value so internal proxy clients
-        // (exit probe, subscription/rule-set fetch) authenticate
-        // against the running kernel instead of failing until
-        // the next reconnect. Null (no saved local user, e.g.
-        // LAN-widened mixed port) keeps the current value.
-        adoptLocalProxyPassword(await KernelChannel.savedLocalProxyPassword());
+        // inbounds carry the credentials from the session that
+        // compiled it — not this process's fresh random ones.
+        // Adopt both saved passwords (copyable local + internal
+        // probe) so internal proxy clients (exit probe,
+        // subscription/rule-set fetch) authenticate against the
+        // running kernel instead of failing until the next
+        // reconnect, and register the saved config's
+        // mixed-inbound mode (LAN credential when LAN sharing
+        // widened the port) with the unified resolver. A
+        // pre-split saved config migrates inside the adopt
+        // (probe takes the shared password until next rotation).
+        final saved = await KernelChannel.savedLocalProxyCredentials();
+        if (saved != null) {
+          adoptLocalProxyCredentials(
+            localPassword: saved.localPassword,
+            probePassword: saved.probePassword,
+          );
+          if (saved.mixedPort != null) {
+            registerRunningMixedAuth(
+              mixedPort: saved.mixedPort!,
+              lanUsername: saved.lanUsername,
+              lanPassword: saved.lanPassword,
+            );
+          } else {
+            _registerRunningMixedAuth();
+          }
+        } else {
+          // Older native side: single-password readback only.
+          adoptLocalProxyPassword(
+            await KernelChannel.savedLocalProxyPassword(),
+          );
+          _registerRunningMixedAuth();
+        }
         _onKernelRunning();
       }
     } on MissingPluginException catch (e) {
@@ -4968,6 +5021,15 @@ class EngineController extends ChangeNotifier {
           // state back into a pending one nobody resolves.
           final bool markerResolved = _reloadReceipt.generation == generation &&
               !_reloadReceipt.isPending;
+          // The accepted config is the running one now (unless
+          // it already rolled back): internal clients must
+          // resolve credentials against its mixed-inbound mode,
+          // e.g. LAN sharing newly occupying the port.
+          if (accepted &&
+              !(markerResolved &&
+                  _reloadReceipt.state == ReloadReceiptState.rolledBack)) {
+            _registerRunningMixedAuth();
+          }
           if (markerResolved) {
             // Terminal receipt already recorded by the marker.
           } else if (accepted) {

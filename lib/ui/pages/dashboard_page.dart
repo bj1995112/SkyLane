@@ -878,8 +878,8 @@ class _DashboardPageState extends State<DashboardPage>
     HomeCards.trafficSession: (Icons.show_chart, '流量与会话', '实时速率、会话与今日流量'),
     HomeCards.network: (
       Icons.public_outlined,
-      '网络',
-      '出口 IP / 地区 / 运营商 / ASN 与本地网络',
+      '网络出口',
+      '所选出口池的 IPv4 / IPv6 出口与地区',
     ),
   };
 

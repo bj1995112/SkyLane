@@ -184,10 +184,13 @@ class SubscriptionFetcher {
       ..userAgent = effectiveUserAgent;
     if (proxy != null && proxy.isNotEmpty) {
       // The local mixed inbound requires auth since it carries
-      // reserved probe users; present the ordinary local user so
-      // subscription fetch keeps normal policy routing. Only for
-      // the loopback endpoint — never send the reserved
-      // credentials to some other proxy host.
+      // reserved probe users; applyLocalProxy resolves the
+      // unified internal credential for the running mode
+      // (ordinary local user, or the LAN credential when LAN
+      // sharing occupies the port), so subscription fetch keeps
+      // normal policy routing either way. Only for the loopback
+      // endpoint — never send the reserved credentials to some
+      // other proxy host.
       final int? proxyPort = proxy.startsWith('127.0.0.1:')
           ? int.tryParse(proxy.substring('127.0.0.1:'.length))
           : null;

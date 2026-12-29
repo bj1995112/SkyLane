@@ -575,7 +575,10 @@ Future<({List<int> bytes, String host, String? stamp})> _downloadOnce(
   register(client);
   if (viaProxy) {
     // Mixed inbound requires auth (reserved probe users);
-    // ordinary local user = normal policy routing.
+    // applyLocalProxy resolves the unified internal credential
+    // for the running mode (ordinary local user, or LAN
+    // credential when LAN sharing occupies the port) = normal
+    // policy routing either way.
     applyLocalProxy(client, port: proxyPort);
   }
   try {

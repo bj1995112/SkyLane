@@ -7,6 +7,7 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import '../core/models.dart';
@@ -140,13 +141,14 @@ Future<Map<String, ProbeResult>> probeNodes(
 ///
 /// The mixed inbound requires auth (reserved probe users), so
 /// the kernel picks username/password and the probe answers
-/// with the ordinary local user — a no-auth-only greeting would
-/// be refused (0xFF) by a perfectly healthy kernel. Any
-/// well-formed SOCKS reply counts as alive, including an auth
-/// rejection (e.g. LAN sharing widened the port and only LAN
-/// credentials are valid): that is a configuration fact a
-/// kernel restart cannot fix, not a wedged data plane. Never
-/// throws.
+/// with the unified internal credential
+/// ([resolveInternalProxyCredential]: ordinary local user on
+/// loopback, LAN credential when LAN sharing occupies the
+/// port) — a no-auth-only greeting would be refused (0xFF) by
+/// a perfectly healthy kernel. Any well-formed SOCKS reply
+/// counts as alive, including an auth rejection: that is a
+/// configuration fact a kernel restart cannot fix, not a
+/// wedged data plane. Never throws.
 Future<bool> probeMixedPort(
   int port, {
   String host = '127.0.0.1',
@@ -209,8 +211,18 @@ Future<bool> probeMixedPort(
       // way the kernel answered coherently.
       return true;
     }
-    final List<int> user = kLocalProxyUsername.codeUnits;
-    final List<int> pass = localProxyPassword.codeUnits;
+    final InternalProxyCredential credential =
+        resolveInternalProxyCredential(port: port)!;
+    // SOCKS5 credential fields are length-prefixed bytes (max
+    // 255); a longer LAN credential truncates and is rejected,
+    // which still proves the data plane answers (see doc).
+    List<int> field(String value) {
+      final List<int> bytes = utf8.encode(value);
+      return bytes.length <= 255 ? bytes : bytes.sublist(0, 255);
+    }
+
+    final List<int> user = field(credential.username);
+    final List<int> pass = field(credential.password);
     socket.add(<int>[0x01, user.length, ...user, pass.length, ...pass]);
     await socket.flush().timeout(timeout);
     if (!await waitFor(4)) return false;

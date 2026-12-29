@@ -213,8 +213,8 @@ class _NetworkPageState extends State<NetworkPage> {
         if (mixedAvailable) fetchText(kPublicIpUrl, proxyPort: mixedPort),
         fetchText(kEdnsUrl),
         if (mixedAvailable) fetchText(kEdnsUrl, proxyPort: mixedPort),
-        fetchText(kPublicIp64Url),
-        if (mixedAvailable) fetchText(kPublicIp64Url, proxyPort: mixedPort),
+        fetchText(kPublicIp6Url),
+        if (mixedAvailable) fetchText(kPublicIp6Url, proxyPort: mixedPort),
       ]);
       final String? directIp = parseIpifyIp(fetches[0].body);
       final String? proxyIp =
@@ -234,6 +234,7 @@ class _NetworkPageState extends State<NetworkPage> {
         proxyDnsGeo: proxyDns?.geo,
         directV6: parseIpifyIp(fetches[mixedAvailable ? 4 : 2].body),
         proxyV6: mixedAvailable ? parseIpifyIp(fetches[5].body) : null,
+        ipv6Mode: widget.controller?.settings.ipv6Mode ?? 'tunnel',
         webrtcProtection:
             widget.controller?.settings.webrtcLeakProtection ?? false,
       );

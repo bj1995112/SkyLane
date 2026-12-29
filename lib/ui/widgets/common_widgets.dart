@@ -40,7 +40,15 @@ class PageHeader extends StatelessWidget {
           // Loose flex bounds the trailing slot so a long status
           // capsule can never push the row into overflow at
           // 320px / large text; the title keeps priority.
-          Flexible(child: trailing!),
+          // Align pins a narrow trailing to the right edge
+          // instead of the flex slot's start.
+          Flexible(
+            child: Align(
+              alignment: Alignment.topRight,
+              heightFactor: 1,
+              child: trailing!,
+            ),
+          ),
         ],
       ],
     );

@@ -14,28 +14,83 @@
 /// 未检测到 instead of inventing a value.
 ///
 /// Exit geo resolution ([resolveExitDetail]): ipify first learns
-/// the exit IP so a 24h in-memory geo cache keyed by that IP can
-/// answer without re-hitting the quota-limited geo providers
-/// (shared exit nodes burn their free quota fast and answer
-/// 429). On a cache miss ipwho.is starts immediately and
-/// FreeIPAPI joins after an 800ms hedge, first geo success wins,
-/// ipinfo.io is the last fallback; if ipify itself has not
+/// the exit IP so a geo cache keyed by that IP (persisted to
+/// disk, see [ExitGeoCache]) can answer without re-hitting the
+/// quota-limited geo providers (shared exit nodes burn their
+/// free quota fast and answer 429). Cache TTL is quality-graded:
+/// a complete result (city, or ASN + ISP) is kept 7 days, while
+/// a country-level provisional result is kept only 3 hours so a
+/// later refresh retries for a fuller answer instead of showing
+/// 未知城市/运营商 for a week. On a cache miss the geo sources
+/// race in a fixed order — geojs.io → ipquery.io →
+/// freeipapi.com → country.is → ipwho.is → cloudflare.com —
+/// GeoJS first (no key, no published rate limit,
+/// country/city/ASN/timezone in one answer), then the other
+/// minute-rate-limited sources (country.is sits behind
+/// freeipapi: it shares GeoJS's MaxMind data, so it is not an
+/// independent redundancy), the daily-quota ipwho.is behind
+/// them, and a country-only Cloudflare trace last. (ipinfo.io
+/// was removed: it overlaps ipwho.is, burns a shared daily
+/// quota, and misreports country codes.) Only the minute-tier
+/// sources hedge (800ms stagger / immediate auto-switch on
+/// failure); the daily-quota source and the trace start only
+/// once every earlier source has actually failed, so a merely
+/// slow minute-tier source never burns daily quota. The first
+/// geo success wins: no new source starts after that, and a
+/// late loser's result is discarded whole (no cache write, no
+/// cooldown) instead of taxing quota for nothing. Concurrent
+/// resolutions for the same requester are single-flight merged
+/// into one round. A source that answered 429 is cooled down
+/// per requester bucket (exit IP, exit self-query, and the
+/// direct baseline are separate buckets, so they cannot cool
+/// each other) for a per-source duration — ~20 minutes for
+/// minute-tier sources, 18 hours for the daily-quota source,
+/// honouring a capped `Retry-After` when sent — and skipped
+/// (status `cooldown`) meanwhile. If ipify itself has not
 /// answered within the hedge, the geo race starts anyway as a
 /// self-query so a slow ipify cannot stall the card. Every
 /// source attempt records a [GeoSourceStatus] (HTTP code /
-/// timeout / network / parse) instead of failing silently, and
-/// a degraded IP-only result never overwrites cached geo for
-/// the same IP.
+/// timeout / network / parse / cooldown / mismatch) instead of
+/// failing silently, and a degraded IP-only (or provisional)
+/// result never overwrites a known complete geo for the same IP.
+///
+/// The direct baseline ([resolveDirectBaseline]) is IP-only by
+/// design: ipify → GeoJS IP-only → Cloudflare trace, serially,
+/// so the real address is exposed to as few providers as
+/// possible and no baseline geo is fetched or cached (nothing
+/// in the leak badge needs a baseline country — it compares
+/// IPs, DNS resolver and IPv6). A successful baseline is cached
+/// in memory for 5 minutes.
+///
+/// Privacy: exit-IP queries are NEVER made over a direct
+/// connection (that would leak the exit IP to the provider
+/// from the real address and measure the wrong egress); every
+/// exit lookup goes through the injected `get`, which
+/// production binds to the selected pool. Only the direct
+/// baseline self-queries directly, by design. Cloudflare's
+/// trace is self-query only, so its country is adopted only
+/// when its reported IP matches the known exit IP (or the exit
+/// IP is still unknown); a mismatch is rejected, never
+/// attributed to the current exit.
 library;
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:path_provider/path_provider.dart';
+
 import '../core/local_proxy_client.dart';
 import '../core/probe_auth.dart';
 import 'net_diagnostics.dart'
-    show kEdnsUrl, kPublicIp64Url, kPublicIpUrl, parseEdnsDns, parseIpifyIp;
+    show
+        ExitVsDirect,
+        compareExitVsDirect,
+        kEdnsUrl,
+        kPublicIp6Urls,
+        kPublicIpUrl,
+        parseEdnsDns,
+        parseIpifyIp;
 
 /// Outcome of one geo / baseline source attempt, surfaced in
 /// the card's expanded detail so a 429 / timeout is visible
@@ -56,7 +111,9 @@ class GeoSourceStatus {
   final int? statusCode;
 
   /// `timeout` / `network` / `tls` / `parse` / `noGeo` /
-  /// `http` (with [statusCode]) when [ok] is false.
+  /// `cooldown` (429 冷却中，已跳过） / `mismatch` (self-query
+  /// answered for a different IP) / `http` (with [statusCode])
+  /// when [ok] is false.
   final String? errorKind;
 
   /// Extra honest qualifier, e.g. a cache hit.
@@ -70,6 +127,8 @@ class GeoSourceStatus {
       'tls' => 'TLS 错误',
       'parse' => '响应无法解析',
       'noGeo' => '未返回地区',
+      'cooldown' => '429 冷却中，已跳过',
+      'mismatch' => '出口 IP 不一致，已拒绝采用',
       'http' when statusCode == 429 => 'HTTP 429 请求过于频繁（免费额度可能已用尽）',
       'http' => 'HTTP ${statusCode ?? '?'}',
       _ => '查询失败',
@@ -118,6 +177,15 @@ class ExitIpDetail {
       (country?.isNotEmpty ?? false) ||
       (region?.isNotEmpty ?? false) ||
       (city?.isNotEmpty ?? false);
+
+  /// Complete geo (city known, or ASN + ISP both known) earns
+  /// the 7-day cache TTL; anything less (typically country-only
+  /// from GeoJS / country.is / Cloudflare trace) is provisional
+  /// and only cached for 3 hours so a fuller source gets retried
+  /// instead of 未知城市/运营商 sticking for a week.
+  bool get isCompleteGeo =>
+      (city?.isNotEmpty ?? false) ||
+      ((asn?.isNotEmpty ?? false) && (isp?.isNotEmpty ?? false));
 
   ExitIpDetail copyWith({
     String? country,
@@ -308,6 +376,14 @@ String? _s(Object? v) {
   return t.isEmpty ? null : t;
 }
 
+/// Normalise an ASN from any provider shape (2516, "2516",
+/// "AS2516") to the `AS2516` label; null when absent.
+String? _asnLabel(Object? v) {
+  final String? t = _s(v);
+  if (t == null) return null;
+  return t.toUpperCase().startsWith('AS') ? 'AS${t.substring(2)}' : 'AS$t';
+}
+
 /// ipwho.is response: {success, ip, country, region, city,
 /// connection:{asn, org, isp}, timezone:{id}}.
 ExitIpDetail? parseIpWho(String body) {
@@ -327,7 +403,7 @@ ExitIpDetail? parseIpWho(String body) {
       region: _s(decoded['region']),
       city: _s(decoded['city']),
       isp: _s(conn['isp']) ?? _s(conn['org']),
-      asn: asnRaw == null ? null : 'AS$asnRaw',
+      asn: _asnLabel(asnRaw),
       timezone: _s(tz['id']),
       source: 'ipwho.is',
     );
@@ -337,7 +413,10 @@ ExitIpDetail? parseIpWho(String body) {
 }
 
 /// ipinfo.io response: {ip, city, region, country,
-/// org: "AS15169 Google LLC", timezone}.
+/// org: "AS15169 Google LLC", timezone}. No longer queried by
+/// the geo race (overlaps ipwho.is, shared daily quota burns
+/// fast, country codes misreported); the parser is retained
+/// only for API compatibility with existing callers/tests.
 ExitIpDetail? parseIpInfo(String body) {
   try {
     final Object? decoded = jsonDecode(body);
@@ -398,9 +477,7 @@ ExitIpDetail? parseFreeIpApi(String body) {
       region: _s(decoded['regionName']),
       city: _s(decoded['cityName']),
       isp: _s(decoded['asnOrganization']),
-      asn: asnRaw == null
-          ? null
-          : (asnRaw.toUpperCase().startsWith('AS') ? asnRaw : 'AS$asnRaw'),
+      asn: _asnLabel(asnRaw),
       timezone: zones is List && zones.isNotEmpty ? _s(zones.first) : null,
       source: 'freeipapi.com',
     );
@@ -409,26 +486,305 @@ ExitIpDetail? parseFreeIpApi(String body) {
   }
 }
 
-/// In-memory geo cache keyed by exit IP, 24h TTL. Memory only
-/// on purpose: geo for an IP is stable, but persisting exit
-/// IPs to disk is not worth it — a process restart simply
-/// re-queries once. Only details that actually carry geo are
-/// stored, so a degraded round can never evict a good entry.
-class ExitGeoCache {
-  ExitGeoCache({this.ttl = const Duration(hours: 24), this.capacity = 64});
+/// GeoJS lookup URL. Omitting [ip] self-queries the
+/// requester (through the mixed inbound that is the pool
+/// exit) on the IPv4-only host, so a dual-stack exit cannot
+/// answer with its IPv6 address for this IPv4 card; with
+/// [ip] it looks that address up — still sent through the
+/// pool, never direct (see library doc).
+String geoJsUrl([String? ip]) => ip == null
+    ? 'https://ipv4.geojs.io/v1/ip/geo.json'
+    : 'https://get.geojs.io/v1/ip/geo/$ip.json';
 
+/// GeoJS IP-only self-query (no geo fields requested): the
+/// direct baseline's second source, so the real address is
+/// never sent to a geo provider just to learn the baseline IP.
+const String geoJsIpOnlyUrl = 'https://ipv4.geojs.io/v1/ip.json';
+
+/// GeoJS response: {ip, country, country_code, region, city,
+/// timezone, asn: 15169, organization_name,
+/// organization: "AS15169 Google LLC"}. Documented unknown
+/// sentinels — asn 64512 and organization_name "Unknown" —
+/// are dropped instead of being shown as real values. An
+/// array-wrapped object (the ?ip= query form) is tolerated
+/// even though [geoJsUrl] uses the path form.
+ExitIpDetail? parseGeoJs(String body) {
+  try {
+    Object? decoded = jsonDecode(body);
+    if (decoded is List && decoded.isNotEmpty) decoded = decoded.first;
+    if (decoded is! Map) return null;
+    final String? ip = _s(decoded['ip']);
+    if (ip == null) return null;
+    final String? countryCode = _s(decoded['country_code']);
+    String? isp = _s(decoded['organization_name']);
+    if (isp == 'Unknown') isp = null;
+    final Object? asnRaw = decoded['asn'];
+    String? asn =
+        (asnRaw == 64512 || asnRaw == '64512') ? null : _asnLabel(asnRaw);
+    if (isp == null || asn == null) {
+      final String? org = _s(decoded['organization']);
+      final RegExpMatch? m =
+          org == null ? null : RegExp(r'^(AS\d+)\s+(.*)$').firstMatch(org);
+      if (m != null) {
+        asn ??= m.group(1) == 'AS64512' ? null : m.group(1);
+        isp ??= m.group(2) == 'Unknown' ? null : m.group(2);
+      } else {
+        isp ??= org == 'Unknown' ? null : org;
+      }
+    }
+    return ExitIpDetail(
+      ip: ip,
+      country: _s(decoded['country']) ??
+          (countryCode == null
+              ? null
+              : _countryNameOf(countryCode) ?? countryCode),
+      region: _s(decoded['region']),
+      city: _s(decoded['city']),
+      isp: isp,
+      asn: asn,
+      timezone: _s(decoded['timezone']),
+      source: 'geojs.io',
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+/// ipquery.io lookup URL. Omitting [ip] self-queries the
+/// requester (through the mixed inbound that is the pool
+/// exit); with [ip] it looks that address up — still sent
+/// through the pool, never direct (see library doc).
+String ipQueryUrl([String? ip]) =>
+    'https://api.ipquery.io/${ip ?? ''}?format=json';
+
+/// ipquery.io response: {ip, isp:{asn:"AS15169", org, isp},
+/// location:{country, country_code, state, city, timezone}}.
+/// Flat field variants are tolerated so a provider-side shape
+/// tweak degrades to fewer fields instead of a parse failure.
+ExitIpDetail? parseIpQuery(String body) {
+  try {
+    final Object? decoded = jsonDecode(body);
+    if (decoded is! Map) return null;
+    final String? ip = _s(decoded['ip']);
+    if (ip == null) return null;
+    final Map<dynamic, dynamic> ispMap =
+        decoded['isp'] is Map ? decoded['isp'] as Map : const {};
+    final Map<dynamic, dynamic> loc =
+        decoded['location'] is Map ? decoded['location'] as Map : const {};
+    final String? countryCode =
+        _s(loc['country_code']) ?? _s(decoded['country_code']);
+    return ExitIpDetail(
+      ip: ip,
+      country: _s(loc['country']) ??
+          _s(decoded['country']) ??
+          (countryCode == null
+              ? null
+              : _countryNameOf(countryCode) ?? countryCode),
+      region: _s(loc['state']) ??
+          _s(decoded['state']) ??
+          _s(loc['region']) ??
+          _s(decoded['region']),
+      city: _s(loc['city']) ?? _s(decoded['city']),
+      isp: _s(ispMap['isp']) ??
+          _s(ispMap['org']) ??
+          _s(decoded['isp']) ??
+          _s(decoded['org']),
+      asn: _asnLabel(ispMap['asn'] ?? decoded['asn']),
+      timezone: _s(loc['timezone']) ?? _s(decoded['timezone']),
+      source: 'ipquery.io',
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+/// country.is lookup URL (extra fields requested explicitly;
+/// the bare response is country-only). Omitting [ip]
+/// self-queries; with [ip] it still goes through the pool.
+String countryIsUrl([String? ip]) => 'https://api.country.is/${ip ?? ''}'
+    '?fields=city,subdivision,asn,location';
+
+/// country.is response: {ip, country:"HK", city,
+/// subdivision, asn:{number, organization},
+/// location:{time_zone}}. `country` is an ISO code, mapped to
+/// the English name via [_countryNames] (unknown codes stay as
+/// the code rather than guessing). `subdivision` is tolerated
+/// as a plain string or a {name/code} object.
+ExitIpDetail? parseCountryIs(String body) {
+  try {
+    final Object? decoded = jsonDecode(body);
+    if (decoded is! Map) return null;
+    final String? ip = _s(decoded['ip']);
+    if (ip == null) return null;
+    final String? countryRaw = _s(decoded['country']);
+    final Object? subdivision = decoded['subdivision'];
+    final String? region = subdivision is Map
+        ? _s(subdivision['name']) ?? _s(subdivision['code'])
+        : _s(subdivision);
+    final Map<dynamic, dynamic> asnMap =
+        decoded['asn'] is Map ? decoded['asn'] as Map : const {};
+    final Map<dynamic, dynamic> loc =
+        decoded['location'] is Map ? decoded['location'] as Map : const {};
+    return ExitIpDetail(
+      ip: ip,
+      country:
+          countryRaw == null ? null : _countryNameOf(countryRaw) ?? countryRaw,
+      region: region,
+      city: _s(decoded['city']),
+      isp: _s(asnMap['organization']) ?? _s(decoded['organization']),
+      asn: _asnLabel(asnMap['number'] ?? decoded['asn']),
+      timezone: _s(loc['time_zone']) ??
+          _s(loc['timezone']) ??
+          _s(decoded['timezone']),
+      source: 'country.is',
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Cloudflare trace endpoint: self-query only (no by-IP form),
+/// plain-text `key=value` lines including `ip=` and `loc=HK`.
+/// Country-level last resort when every geo provider failed.
+const String cloudflareTraceUrl = 'https://www.cloudflare.com/cdn-cgi/trace';
+
+/// Parse a Cloudflare trace body. `loc=XX` (unknown) and
+/// `loc=T1` (Tor) carry no country and yield an IP-only
+/// detail. The resolver rejects the result when its IP does
+/// not match the known exit IP (see library doc).
+ExitIpDetail? parseCloudflareTrace(String body) {
+  String? ip;
+  String? loc;
+  for (final String line in body.split('\n')) {
+    final int eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    final String key = line.substring(0, eq).trim();
+    final String value = line.substring(eq + 1).trim();
+    if (key == 'ip') ip = value;
+    if (key == 'loc') loc = value;
+  }
+  if (ip == null || ip.isEmpty) return null;
+  final String? code =
+      (loc == null || loc.isEmpty || loc == 'XX' || loc == 'T1') ? null : loc;
+  return ExitIpDetail(
+    ip: ip,
+    country: code == null ? null : _countryNameOf(code) ?? code,
+    source: 'cloudflare.com',
+  );
+}
+
+/// Geo cache keyed by exit IP, optionally persisted to a JSON
+/// [file] (atomic tmp+rename writes, serialised; failures are
+/// silent and degrade to memory-only). TTL is quality-graded:
+/// complete geo ([ExitIpDetail.isCompleteGeo]) lives [ttl]
+/// (7 days); a country-level provisional result lives only
+/// [provisionalTtl] (3 hours) so a fuller source is retried
+/// soon instead of 未知城市/运营商 sticking for a week. The 429
+/// cooldown table lives here too so it persists alongside the
+/// entries, bucketed by requester (exit IP / `exit:self` /
+/// `baseline:direct`) with per-source durations
+/// ([cooldownDurationFor]). Only details that actually carry
+/// geo are stored, and a provisional result never overwrites a
+/// still-valid complete entry, so a degraded round can never
+/// evict a good entry.
+class ExitGeoCache {
+  ExitGeoCache({
+    this.ttl = const Duration(days: 7),
+    this.provisionalTtl = const Duration(hours: 3),
+    this.capacity = 128,
+    this.rateLimitCooldown = const Duration(minutes: 20),
+    this.file,
+  });
+
+  /// TTL for complete geo.
   final Duration ttl;
+
+  /// TTL for country-level provisional geo. 3 hours: long
+  /// enough not to re-burn quota on every card refresh, short
+  /// enough that city/ISP get retried the same day.
+  final Duration provisionalTtl;
   final int capacity;
+
+  /// Fallback 429 cooldown for sources without a per-source
+  /// duration in [cooldownDurationFor].
+  final Duration rateLimitCooldown;
+
+  /// Per-source 429 cooldown. Minute-tier sources (geojs.io /
+  /// ipquery.io / freeipapi.com / country.is, plus the
+  /// ipify / Cloudflare IP probes) recover within minutes, so
+  /// 20 minutes avoids re-hitting a hot limit without sidelining
+  /// the source for hours. ipwho.is is a daily-quota source:
+  /// 18 hours keeps us from re-burning a dead quota the same
+  /// day while still recovering before the next day's refresh
+  /// cycle is a day old. A server `Retry-After` overrides these
+  /// (clamped, see [recordRateLimit]).
+  static Duration cooldownDurationFor(String source) =>
+      _knownCooldownFor(source) ?? const Duration(minutes: 20);
+
+  static Duration? _knownCooldownFor(String source) => switch (source) {
+        'ipwho.is' => const Duration(hours: 18),
+        'geojs.io' ||
+        'ipquery.io' ||
+        'freeipapi.com' ||
+        'country.is' ||
+        'api.ipify.org' ||
+        'cloudflare.com' =>
+          const Duration(minutes: 20),
+        _ => null,
+      };
+
+  /// Cap for a server-provided `Retry-After`: a daily-quota
+  /// source may legitimately ask for most of a day (cap 24h);
+  /// a minute-tier source asking for longer is not honoured
+  /// past 2 hours, or one bad header sidelines it for days.
+  static Duration retryAfterCapFor(String source) => source == 'ipwho.is'
+      ? const Duration(hours: 24)
+      : const Duration(hours: 2);
+
+  /// Optional JSON backing file; null keeps the cache purely
+  /// in memory (tests, or when the support directory could not
+  /// be resolved).
+  final File? file;
+
   final Map<String, ExitIpDetail> _byIp = <String, ExitIpDetail>{};
 
-  /// Cached geo for [ip] if fetched within [ttl] of [now],
-  /// marked as cache-sourced; expired entries are dropped.
+  /// `source|ip` (ip = `self` for self-queries) -> cooldown end.
+  final Map<String, DateTime> _cooldownUntil = <String, DateTime>{};
+
+  Future<void> _writeChain = Future<void>.value();
+
+  Duration _ttlFor(ExitIpDetail detail) =>
+      detail.isCompleteGeo ? ttl : provisionalTtl;
+
+  bool _isExpired(ExitIpDetail detail, DateTime now) {
+    final DateTime? at = detail.geoFetchedAt;
+    return at == null || now.difference(at) > _ttlFor(detail);
+  }
+
+  /// Cached geo for [ip] if still within its quality-graded
+  /// TTL at [now], marked as cache-sourced. An expired
+  /// complete entry is dropped; an expired provisional entry
+  /// is kept (but not returned) so a failed retry round can
+  /// still fall back to the known country instead of blanking
+  /// to 未知地区 — it just no longer short-circuits the race.
   ExitIpDetail? lookup(String ip, DateTime now) {
     final ExitIpDetail? hit = _byIp[ip];
     if (hit == null) return null;
-    final DateTime? at = hit.geoFetchedAt;
-    if (at == null || now.difference(at) > ttl) {
-      _byIp.remove(ip);
+    if (_isExpired(hit, now)) {
+      if (hit.isCompleteGeo) {
+        _byIp.remove(ip);
+        _schedulePersist();
+      }
+      return null;
+    }
+    return hit.copyWith(geoFromCache: true);
+  }
+
+  /// Expired provisional geo for [ip], for degraded-round
+  /// fallback only (never a race short-circuit).
+  ExitIpDetail? _staleProvisional(String ip, DateTime now) {
+    final ExitIpDetail? hit = _byIp[ip];
+    if (hit == null || hit.isCompleteGeo || !_isExpired(hit, now)) {
       return null;
     }
     return hit.copyWith(geoFromCache: true);
@@ -436,37 +792,322 @@ class ExitGeoCache {
 
   void store(ExitIpDetail detail, DateTime now) {
     if (!detail.hasGeo) return;
-    _byIp.removeWhere((String _, ExitIpDetail v) =>
-        v.geoFetchedAt == null || now.difference(v.geoFetchedAt!) > ttl);
+    final ExitIpDetail? existing = _byIp[detail.ip];
+    if (existing != null &&
+        existing.isCompleteGeo &&
+        !detail.isCompleteGeo &&
+        !_isExpired(existing, now)) {
+      // Downgrade guard: a country-level provisional win must
+      // not evict known complete geo for the same IP.
+      return;
+    }
+    _byIp.removeWhere((String _, ExitIpDetail v) => _isExpired(v, now));
     _byIp[detail.ip] = detail.copyWith(
       geoFetchedAt: detail.geoFetchedAt ?? now,
       geoFromCache: false,
       sourceStatuses: const <GeoSourceStatus>[],
     );
+    _trimToCapacity();
+    _schedulePersist();
+  }
+
+  void _trimToCapacity() {
     while (_byIp.length > capacity) {
-      _byIp.remove(_byIp.keys.first);
+      // Evict the oldest geo first (insertion order is not
+      // fetch order after a disk load).
+      String? oldestKey;
+      DateTime? oldestAt;
+      for (final MapEntry<String, ExitIpDetail> e in _byIp.entries) {
+        final DateTime? at = e.value.geoFetchedAt;
+        if (oldestAt == null || (at != null && at.isBefore(oldestAt))) {
+          oldestKey = e.key;
+          oldestAt = at;
+        }
+      }
+      if (oldestKey == null) break;
+      _byIp.remove(oldestKey);
     }
   }
 
-  void clear() => _byIp.clear();
+  /// Cooldowns are bucketed by requester: the exit IP when
+  /// known, `exit:self` for an exit self-query whose IP is not
+  /// known yet, and `baseline:direct` for the direct baseline —
+  /// so a baseline 429 never cools the exit pool's sources and
+  /// vice versa (the old shared `self` bucket did exactly
+  /// that). A null bucket keeps the legacy `self` key.
+  static String _cooldownKey(String source, String? bucket) =>
+      '$source|${bucket ?? 'self'}';
+
+  /// True while [source] is in 429 cooldown for requester
+  /// [bucket] at [now]; expired cooldowns are pruned.
+  bool isCoolingDown(String source, String? bucket, DateTime now) {
+    final String key = _cooldownKey(source, bucket);
+    final DateTime? until = _cooldownUntil[key];
+    if (until == null) return false;
+    if (!now.isBefore(until)) {
+      _cooldownUntil.remove(key);
+      _schedulePersist();
+      return false;
+    }
+    return true;
+  }
+
+  /// Record a 429 from [source] for requester [bucket]: the
+  /// source is skipped for [cooldownDurationFor], or for the
+  /// server's [retryAfter] when provided — clamped to
+  /// [1 minute, retryAfterCapFor] so a `Retry-After: 0` cannot
+  /// cause an immediate re-hit and an absurd value cannot
+  /// sideline the source for days.
+  void recordRateLimit(String source, String? bucket, DateTime now,
+      {Duration? retryAfter}) {
+    Duration duration = _knownCooldownFor(source) ?? rateLimitCooldown;
+    if (retryAfter != null) {
+      final Duration cap = retryAfterCapFor(source);
+      duration = retryAfter < const Duration(minutes: 1)
+          ? const Duration(minutes: 1)
+          : (retryAfter > cap ? cap : retryAfter);
+    }
+    _cooldownUntil[_cooldownKey(source, bucket)] = now.add(duration);
+    _schedulePersist();
+  }
+
+  void clear() {
+    _byIp.clear();
+    _cooldownUntil.clear();
+    _schedulePersist();
+  }
+
+  /// Clear every cached geo entry and cooldown, in memory and
+  /// on disk: the backing file (and any tmp sibling) is
+  /// deleted, queued behind pending persist writes so a queued
+  /// write cannot resurrect cleared data. Completes when the
+  /// deletion has run. Backs the UI's 清除地区缓存 entry.
+  Future<void> clearAll() {
+    _byIp.clear();
+    _cooldownUntil.clear();
+    final File? f = file;
+    if (f == null) return Future<void>.value();
+    _writeChain = _writeChain.then((_) async {
+      for (final File target in <File>[f, File('${f.path}.tmp')]) {
+        try {
+          if (await target.exists()) await target.delete();
+        } catch (_) {
+          // Already gone / IO error: memory is cleared either way.
+        }
+      }
+    });
+    return _writeChain;
+  }
 
   int get length => _byIp.length;
+
+  /// Load persisted entries + cooldowns from [file]. Missing,
+  /// corrupt or shape-mismatched content is ignored (never
+  /// throws); expired entries/cooldowns are dropped and the
+  /// rest merge over whatever is already in memory, keeping
+  /// the fresher geo per IP.
+  Future<void> load([DateTime? now]) async {
+    final File? f = file;
+    if (f == null) return;
+    final DateTime clock = now ?? DateTime.now();
+    try {
+      if (!await f.exists()) return;
+      final Object? decoded = jsonDecode(await f.readAsString());
+      if (decoded is! Map) return;
+      final Object? entries = decoded['entries'];
+      if (entries is List) {
+        for (final Object? raw in entries) {
+          final ExitIpDetail? detail = _decodeEntry(raw);
+          if (detail == null) continue;
+          final DateTime at = detail.geoFetchedAt!;
+          if (_isExpired(detail, clock)) continue;
+          final ExitIpDetail? existing = _byIp[detail.ip];
+          if (existing != null &&
+              existing.isCompleteGeo &&
+              !detail.isCompleteGeo &&
+              !_isExpired(existing, clock)) {
+            continue;
+          }
+          if (existing?.geoFetchedAt != null &&
+              !existing!.geoFetchedAt!.isBefore(at)) {
+            continue;
+          }
+          _byIp[detail.ip] = detail;
+        }
+        _trimToCapacity();
+      }
+      final Object? cooldowns = decoded['cooldowns'];
+      if (cooldowns is List) {
+        for (final Object? raw in cooldowns) {
+          if (raw is! Map) continue;
+          final String? source = _s(raw['source']);
+          final String? ip = _s(raw['ip']);
+          final DateTime? until = DateTime.tryParse(_s(raw['until']) ?? '');
+          if (source == null || ip == null || until == null) continue;
+          if (!clock.isBefore(until)) continue;
+          _cooldownUntil[_cooldownKey(source, ip == 'self' ? null : ip)] =
+              until;
+        }
+      }
+    } catch (_) {
+      // Corrupt file / IO error: memory-only from here.
+    }
+  }
+
+  static ExitIpDetail? _decodeEntry(Object? raw) {
+    if (raw is! Map) return null;
+    final String? ip = _s(raw['ip']);
+    final DateTime? at = DateTime.tryParse(_s(raw['geoFetchedAt']) ?? '');
+    if (ip == null || at == null) return null;
+    final ExitIpDetail detail = ExitIpDetail(
+      ip: ip,
+      country: _s(raw['country']),
+      region: _s(raw['region']),
+      city: _s(raw['city']),
+      isp: _s(raw['isp']),
+      asn: _s(raw['asn']),
+      timezone: _s(raw['timezone']),
+      source: _s(raw['source']) ?? '',
+      geoFetchedAt: at,
+    );
+    return detail.hasGeo ? detail : null;
+  }
+
+  Map<String, Object?> _encode() => <String, Object?>{
+        'version': 1,
+        'entries': <Map<String, Object?>>[
+          for (final ExitIpDetail d in _byIp.values)
+            <String, Object?>{
+              'ip': d.ip,
+              'country': d.country,
+              'region': d.region,
+              'city': d.city,
+              'isp': d.isp,
+              'asn': d.asn,
+              'timezone': d.timezone,
+              'source': d.source,
+              'geoFetchedAt': d.geoFetchedAt?.toIso8601String(),
+            },
+        ],
+        'cooldowns': <Map<String, Object?>>[
+          for (final MapEntry<String, DateTime> e in _cooldownUntil.entries)
+            <String, Object?>{
+              'source': e.key.split('|').first,
+              'ip': e.key.split('|').skip(1).join('|'),
+              'until': e.value.toIso8601String(),
+            },
+        ],
+      };
+
+  /// Queue an atomic (tmp + rename) write behind any pending
+  /// one; the snapshot is encoded when the write actually runs
+  /// so bursts coalesce into the latest state. Failures are
+  /// silent: persistence is an optimisation, not a requirement.
+  void _schedulePersist() {
+    final File? f = file;
+    if (f == null) return;
+    _writeChain = _writeChain.then((_) async {
+      try {
+        final File tmp = File('${f.path}.tmp');
+        await tmp.writeAsString(jsonEncode(_encode()), flush: true);
+        await tmp.rename(f.path);
+      } catch (_) {
+        // Disk full / vanished directory: stay memory-only.
+      }
+    });
+  }
+
+  /// Completes when every queued persist write has finished
+  /// (tests and shutdown; production never waits on it).
+  Future<void> flush() => _writeChain;
 }
 
 /// Process-wide cache shared by exit and baseline resolution
-/// (same IP = same geo, whichever path measured it).
-final ExitGeoCache exitGeoCache = ExitGeoCache();
+/// (same IP = same geo, whichever path measured it). Starts
+/// memory-only and is swapped for the disk-backed instance by
+/// [_ensureExitGeoCacheLoaded] before the first snapshot.
+ExitGeoCache _exitGeoCache = ExitGeoCache();
+ExitGeoCache get exitGeoCache => _exitGeoCache;
+
+Future<void>? _exitGeoCacheLoad;
+
+/// Lazily attach the on-disk backing file (application support
+/// directory) and load it once. Any failure — including the
+/// missing-plugin error in widget tests — leaves the
+/// memory-only cache in place instead of crashing the card.
+Future<void> _ensureExitGeoCacheLoaded() {
+  return _exitGeoCacheLoad ??= () async {
+    try {
+      final Directory dir = await getApplicationSupportDirectory();
+      final ExitGeoCache disk = ExitGeoCache(
+        file: File('${dir.path}/exit_geo_cache.json'),
+      );
+      await disk.load();
+      // Keep anything measured before the load finished,
+      // without letting a provisional memory entry evict a
+      // complete disk entry for the same IP.
+      for (final MapEntry<String, ExitIpDetail> e
+          in _exitGeoCache._byIp.entries) {
+        final ExitIpDetail? onDisk = disk._byIp[e.key];
+        if (onDisk != null && onDisk.isCompleteGeo && !e.value.isCompleteGeo) {
+          continue;
+        }
+        disk._byIp[e.key] = e.value;
+      }
+      disk._cooldownUntil.addAll(_exitGeoCache._cooldownUntil);
+      _exitGeoCache = disk;
+    } catch (_) {
+      // Memory-only fallback.
+    }
+  }();
+}
+
+/// Clear the process-wide exit geo cache and every 429
+/// cooldown, including the on-disk file, plus the in-memory
+/// direct-baseline cache — the data-layer backing for a
+/// 清除地区缓存 UI entry. The disk cache is loaded first so a
+/// not-yet-loaded file cannot resurrect cleared entries on the
+/// next snapshot. The next resolution re-queries from scratch.
+Future<void> clearExitGeoCache() async {
+  await _ensureExitGeoCacheLoaded();
+  _baselineCache.clear();
+  await _exitGeoCache.clearAll();
+}
+
+/// Parse an HTTP `Retry-After` header value (delta-seconds or
+/// HTTP-date) into a duration from [now]; null when absent or
+/// unparseable. Negative/past values clamp to zero here; the
+/// cooldown recorder applies its own floor and cap.
+Duration? parseRetryAfterHeader(String? value, DateTime now) {
+  final String v = value?.trim() ?? '';
+  if (v.isEmpty) return null;
+  final int? seconds = int.tryParse(v);
+  if (seconds != null) {
+    return seconds <= 0 ? Duration.zero : Duration(seconds: seconds);
+  }
+  try {
+    final DateTime at = HttpDate.parse(v);
+    final Duration d = at.difference(now);
+    return d.isNegative ? Duration.zero : d;
+  } catch (_) {
+    return null;
+  }
+}
 
 /// Raw HTTP outcome for one probe request. [errorKind] is a
 /// coarse classification (`timeout` / `network` / `tls`) —
 /// exception messages and bodies are deliberately not carried
 /// into UI-facing state.
 class NetworkHttpResult {
-  const NetworkHttpResult({this.statusCode, this.body, this.errorKind});
+  const NetworkHttpResult(
+      {this.statusCode, this.body, this.errorKind, this.retryAfter});
 
   final int? statusCode;
   final String? body;
   final String? errorKind;
+
+  /// Server-provided `Retry-After` on a 429, when sent.
+  final Duration? retryAfter;
 
   bool get isOk => statusCode == 200 && body != null;
 }
@@ -496,7 +1137,14 @@ Future<NetworkHttpResult> _httpGet(
     final HttpClientResponse resp = await req.close().timeout(timeout);
     final String body =
         await resp.transform(utf8.decoder).join().timeout(timeout);
-    return NetworkHttpResult(statusCode: resp.statusCode, body: body);
+    return NetworkHttpResult(
+      statusCode: resp.statusCode,
+      body: body,
+      retryAfter: resp.statusCode == 429
+          ? parseRetryAfterHeader(
+              resp.headers.value(HttpHeaders.retryAfterHeader), DateTime.now())
+          : null,
+    );
   } on TimeoutException {
     return const NetworkHttpResult(errorKind: 'timeout');
   } on HandshakeException {
@@ -530,11 +1178,14 @@ Future<String?> _get(
 }
 
 class _Attempt {
-  const _Attempt(this.status, {this.detail, this.ip});
+  const _Attempt(this.status, {this.detail, this.ip, this.retryAfter});
 
   final GeoSourceStatus status;
   final ExitIpDetail? detail;
   final String? ip;
+
+  /// `Retry-After` from a 429 response, for cooldown recording.
+  final Duration? retryAfter;
 
   bool get geoOk => detail != null && detail!.hasGeo;
 }
@@ -542,13 +1193,16 @@ class _Attempt {
 /// One source attempt: never throws, always records why it
 /// failed. [parse] returning null on a 200 is a parse failure;
 /// a parsed detail without geo fields is 未返回地区 (its IP is
-/// still kept as a candidate for the degraded result).
+/// still kept as a candidate for the degraded result). When
+/// [expectedIp] is set (self-query-only sources), a detail for
+/// a different IP is rejected as `mismatch`.
 Future<_Attempt> _attempt(
   NetworkHttpGet get,
   String source,
   String url,
   ExitIpDetail? Function(String body) parse, {
   required Duration timeout,
+  String? expectedIp,
 }) async {
   NetworkHttpResult r;
   try {
@@ -559,17 +1213,32 @@ Future<_Attempt> _attempt(
     r = const NetworkHttpResult(errorKind: 'network');
   }
   if (!r.isOk) {
-    return _Attempt(GeoSourceStatus(
-      source: source,
-      ok: false,
-      statusCode: r.statusCode,
-      errorKind: r.errorKind ?? 'http',
-    ));
+    return _Attempt(
+      GeoSourceStatus(
+        source: source,
+        ok: false,
+        statusCode: r.statusCode,
+        errorKind: r.errorKind ?? 'http',
+      ),
+      retryAfter: r.retryAfter,
+    );
   }
   final ExitIpDetail? detail = parse(r.body!);
   if (detail == null) {
     return _Attempt(
         GeoSourceStatus(source: source, ok: false, errorKind: 'parse'));
+  }
+  if (expectedIp != null && detail.ip != expectedIp) {
+    // Self-query-only source (Cloudflare trace) answered for a
+    // different egress than the known exit: its country must
+    // not be attributed to this exit, and its IP must not
+    // become the degraded candidate either.
+    return _Attempt(GeoSourceStatus(
+      source: source,
+      ok: false,
+      errorKind: 'mismatch',
+      note: 'trace 返回 IP 与已知出口不一致',
+    ));
   }
   if (!detail.hasGeo) {
     return _Attempt(
@@ -581,42 +1250,58 @@ Future<_Attempt> _attempt(
   return _Attempt(GeoSourceStatus(source: source, ok: true), detail: detail);
 }
 
-Future<_Attempt> _attemptIpify(
-  NetworkHttpGet get, {
+/// IP-only source attempt (ipify / GeoJS ip.json / Cloudflare
+/// trace for the baseline): [parseIp] extracts just the address
+/// and any geo in the body is deliberately ignored.
+Future<_Attempt> _attemptIpOnly(
+  NetworkHttpGet get,
+  String source,
+  String url,
+  String? Function(String body) parseIp, {
   required Duration timeout,
 }) async {
   NetworkHttpResult r;
   try {
-    r = await get(kPublicIpUrl, timeout: timeout).timeout(timeout);
+    r = await get(url, timeout: timeout).timeout(timeout);
   } on TimeoutException {
     r = const NetworkHttpResult(errorKind: 'timeout');
   } catch (_) {
     r = const NetworkHttpResult(errorKind: 'network');
   }
   if (!r.isOk) {
-    return _Attempt(GeoSourceStatus(
-      source: 'api.ipify.org',
-      ok: false,
-      statusCode: r.statusCode,
-      errorKind: r.errorKind ?? 'http',
-    ));
+    return _Attempt(
+      GeoSourceStatus(
+        source: source,
+        ok: false,
+        statusCode: r.statusCode,
+        errorKind: r.errorKind ?? 'http',
+      ),
+      retryAfter: r.retryAfter,
+    );
   }
-  final String? ip = parseIpifyIp(r.body!);
+  final String? ip = parseIp(r.body!);
   if (ip == null) {
-    return const _Attempt(GeoSourceStatus(
-        source: 'api.ipify.org', ok: false, errorKind: 'parse'));
+    return _Attempt(
+        GeoSourceStatus(source: source, ok: false, errorKind: 'parse'));
   }
-  return _Attempt(
-    const GeoSourceStatus(source: 'api.ipify.org', ok: true),
-    ip: ip,
-  );
+  return _Attempt(GeoSourceStatus(source: source, ok: true), ip: ip);
 }
+
+Future<_Attempt> _attemptIpify(
+  NetworkHttpGet get, {
+  required Duration timeout,
+}) =>
+    _attemptIpOnly(get, 'api.ipify.org', kPublicIpUrl, parseIpifyIp,
+        timeout: timeout);
 
 const List<String> _sourceOrder = <String>[
   'api.ipify.org',
-  'ipwho.is',
+  'geojs.io',
+  'ipquery.io',
   'freeipapi.com',
-  'ipinfo.io',
+  'country.is',
+  'ipwho.is',
+  'cloudflare.com',
   '本地缓存',
 ];
 
@@ -630,18 +1315,107 @@ List<GeoSourceStatus> _sortedStatuses(List<GeoSourceStatus> statuses) {
   return out;
 }
 
-/// ipwho.is immediately, FreeIPAPI after [raceDelay] if ipwho
-/// has not produced geo yet (or immediately if ipwho already
-/// failed); first geo success wins. Both failing returns a
-/// null detail plus both statuses and any IP either source
-/// still revealed.
+/// One geo source in the race: where to ask (by-IP when the
+/// exit IP is known, self-query otherwise — always through
+/// the injected pool-bound `get`), how to parse, and its own
+/// timeout.
+class _GeoSourceSpec {
+  const _GeoSourceSpec(this.source, this.url, this.parse, this.timeout,
+      {this.requireIpMatch = false, this.hedgeable = true});
+
+  final String source;
+  final String url;
+  final ExitIpDetail? Function(String body) parse;
+  final Duration timeout;
+
+  /// Self-query-only sources (Cloudflare trace): reject the
+  /// answer when it reports a different IP than the known exit.
+  final bool requireIpMatch;
+
+  /// Minute-tier sources may join on the hedge timer while an
+  /// earlier source is still in flight. Non-hedgeable sources
+  /// (daily-quota ipwho.is, country-only Cloudflare trace)
+  /// start only once every earlier source has actually failed,
+  /// so a merely slow minute-tier source never burns daily
+  /// quota or wins a provisional country over a fuller answer
+  /// still in flight.
+  final bool hedgeable;
+}
+
+/// Fixed source order: geojs.io → ipquery.io → freeipapi.com →
+/// country.is → ipwho.is → cloudflare.com. country.is sits
+/// behind freeipapi because it shares GeoJS's MaxMind data
+/// (not an independent redundancy); ipinfo.io was removed
+/// (overlaps ipwho.is, shared daily quota, country-code
+/// misreports). freeipapi gets a full 5s timeout — the old
+/// 3.5s cap cut off its slower free tier.
+List<_GeoSourceSpec> _geoSourceSpecs(String? ip, Duration sourceTimeout) {
+  final Duration freeTimeout = sourceTimeout > const Duration(seconds: 5)
+      ? const Duration(seconds: 5)
+      : sourceTimeout;
+  return <_GeoSourceSpec>[
+    _GeoSourceSpec('geojs.io', geoJsUrl(ip), parseGeoJs, sourceTimeout),
+    _GeoSourceSpec('ipquery.io', ipQueryUrl(ip), parseIpQuery, sourceTimeout),
+    _GeoSourceSpec(
+        'freeipapi.com', freeIpApiUrl(ip), parseFreeIpApi, freeTimeout),
+    _GeoSourceSpec(
+        'country.is', countryIsUrl(ip), parseCountryIs, sourceTimeout),
+    _GeoSourceSpec(
+      'ipwho.is',
+      ip == null ? 'https://ipwho.is/' : 'https://ipwho.is/$ip',
+      parseIpWho,
+      sourceTimeout,
+      hedgeable: false,
+    ),
+    _GeoSourceSpec('cloudflare.com', cloudflareTraceUrl, parseCloudflareTrace,
+        sourceTimeout,
+        requireIpMatch: true, hedgeable: false),
+  ];
+}
+
+/// External abandonment handle for a race whose caller settled
+/// another way (e.g. a late ipify cache hit): cancelling stops
+/// new source starts and discards in-flight results whole.
+/// The injectable [NetworkHttpGet] cannot abort an in-flight
+/// HTTP request without breaking its signature for every
+/// caller, so abandonment is the floor: no new starts, and a
+/// loser's late result writes no cache and records no cooldown.
+class _RaceCancel {
+  bool cancelled = false;
+  void Function()? _onCancel;
+
+  void cancel() {
+    if (cancelled) return;
+    cancelled = true;
+    _onCancel?.call();
+  }
+}
+
+/// Ordered staggered race over [_geoSourceSpecs]: the first
+/// source starts immediately; each next minute-tier source
+/// joins after [raceDelay] or immediately when an attempt
+/// fails (429 / timeout / … auto-switches); non-hedgeable
+/// sources (ipwho.is / cloudflare.com) join only when every
+/// earlier source has failed. The first geo success wins: the
+/// hedge timer is cancelled, no new source starts, and late
+/// losers are discarded whole (no status, no cache, no
+/// cooldown). Sources in 429 cooldown for this requester
+/// [bucket] are skipped with a `cooldown` status instead of
+/// being re-hit; sources never started record no status. All
+/// sources failing returns a null detail plus every started
+/// source's status and any IP a source still revealed.
 Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses, String? ip})>
     _raceGeoSources(
   NetworkHttpGet get, {
   String? ip,
+  required String bucket,
+  required ExitGeoCache cache,
+  required DateTime Function() now,
   required Duration raceDelay,
   required Duration sourceTimeout,
+  _RaceCancel? cancel,
 }) {
+  final List<_GeoSourceSpec> specs = _geoSourceSpecs(ip, sourceTimeout);
   final Completer<
           ({ExitIpDetail? detail, List<GeoSourceStatus> statuses, String? ip})>
       done = Completer<
@@ -652,14 +1426,18 @@ Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses, String? ip})>
           })>();
   final List<GeoSourceStatus> statuses = <GeoSourceStatus>[];
   String? candidateIp = ip;
-  bool whoDone = false;
-  bool freeStarted = false;
-  bool freeDone = false;
+  int nextIndex = 0;
+  int started = 0;
+  int completed = 0;
   Timer? hedge;
+  late final void Function() startNext;
+
+  bool settled() => done.isCompleted || (cancel?.cancelled ?? false);
 
   void finish(ExitIpDetail? detail) {
     if (done.isCompleted) return;
     hedge?.cancel();
+    hedge = null;
     done.complete((
       detail: detail,
       statuses: _sortedStatuses(statuses),
@@ -667,77 +1445,170 @@ Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses, String? ip})>
     ));
   }
 
-  void maybeFinish() {
-    if (whoDone && freeStarted && freeDone) finish(null);
-  }
+  cancel?._onCancel = () => finish(null);
 
-  void startFree() {
-    if (freeStarted || done.isCompleted) return;
-    freeStarted = true;
+  void armHedge() {
     hedge?.cancel();
-    _attempt(get, 'freeipapi.com', freeIpApiUrl(ip), parseFreeIpApi,
-            timeout: sourceTimeout)
-        .then((_Attempt r) {
-      freeDone = true;
-      statuses.add(r.status);
-      candidateIp ??= r.ip ?? r.detail?.ip;
-      if (r.geoOk) {
-        finish(r.detail);
-      } else {
-        maybeFinish();
-      }
-    });
+    hedge = null;
+    if (settled() || nextIndex >= specs.length) return;
+    // Only minute-tier sources join on the hedge; a daily-quota
+    // or trace source waits for actual failures.
+    if (!specs[nextIndex].hedgeable) return;
+    hedge = Timer(raceDelay, startNext);
   }
 
-  hedge = Timer(raceDelay, startFree);
-  _attempt(
-    get,
-    'ipwho.is',
-    ip == null ? 'https://ipwho.is/' : 'https://ipwho.is/$ip',
-    parseIpWho,
-    timeout: sourceTimeout,
-  ).then((_Attempt r) {
-    whoDone = true;
+  void onAttemptDone(_Attempt r) {
+    if (settled()) return; // Late loser: discarded whole.
+    completed++;
     statuses.add(r.status);
     candidateIp ??= r.ip ?? r.detail?.ip;
     if (r.geoOk) {
       finish(r.detail);
-    } else if (!freeStarted) {
-      startFree();
-    } else {
-      maybeFinish();
+      return;
     }
-  });
+    if (nextIndex < specs.length) {
+      final _GeoSourceSpec next = specs[nextIndex];
+      if (next.hedgeable || completed >= started) {
+        // Failure auto-switches minute-tier sources now; a
+        // non-hedgeable source starts only once nothing is
+        // still in flight (every earlier source failed).
+        startNext();
+      }
+    } else if (completed >= specs.length) {
+      finish(null);
+    }
+  }
+
+  startNext = () {
+    if (settled() || nextIndex >= specs.length) return;
+    final _GeoSourceSpec spec = specs[nextIndex++];
+    started++;
+    armHedge();
+    if (cache.isCoolingDown(spec.source, bucket, now())) {
+      onAttemptDone(_Attempt(GeoSourceStatus(
+        source: spec.source,
+        ok: false,
+        statusCode: 429,
+        errorKind: 'cooldown',
+      )));
+      return;
+    }
+    _attempt(
+      get,
+      spec.source,
+      spec.url,
+      spec.parse,
+      timeout: spec.timeout,
+      expectedIp: spec.requireIpMatch ? ip : null,
+    ).then((_Attempt r) {
+      if (settled()) return; // Loser 429 must not cool the source.
+      if (r.status.statusCode == 429) {
+        cache.recordRateLimit(spec.source, bucket, now(),
+            retryAfter: r.retryAfter);
+      }
+      onAttemptDone(r);
+    });
+  };
+
+  startNext();
   return done.future;
 }
 
+/// In-flight exit resolutions, for single-flight merging:
+/// concurrent calls for the same requester (same cache + same
+/// [resolveExitDetail] requesterKey, or the same `get` when no
+/// key is given) share one round instead of each burning geo
+/// quota. Different pools pass different keys and never merge.
+final Map<Object,
+        Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>>
+    _exitInFlight = <Object,
+        Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>>{};
+
+String _cacheHitNote(ExitIpDetail detail) =>
+    detail.isCompleteGeo ? '命中 7 天内缓存，未重复查询地区' : '命中 3 小时内国家级暂定缓存，未重复查询地区';
+
 /// Resolve the measured exit detail through [get] (bound to
 /// the selected pool in production). See the library doc for
-/// the ipify → cache → hedged geo race → ipinfo → degraded
+/// the ipify → cache → hedged multi-source geo race → degraded
 /// order. A degraded IP-only detail is returned rather than
 /// null whenever any source revealed the IP, with cached geo
 /// for that IP merged back in; null only when no source
 /// answered at all, in which case [onStatuses] still receives
 /// every source's failure reason.
+///
+/// Concurrent calls with the same [requesterKey] (production:
+/// the probe username, i.e. the selected pool) are
+/// single-flight merged into one round — later callers share
+/// the first round's result and timing parameters, and each
+/// still receives its own [onStatuses] callback. Without a
+/// key, calls sharing the same [get] merge.
 Future<ExitIpDetail?> resolveExitDetail({
   required NetworkHttpGet get,
   ExitGeoCache? cache,
   DateTime Function()? now,
   Duration raceDelay = const Duration(milliseconds: 800),
   Duration sourceTimeout = const Duration(seconds: 5),
+  String? requesterKey,
   void Function(List<GeoSourceStatus> statuses)? onStatuses,
 }) async {
   final ExitGeoCache geoCache = cache ?? exitGeoCache;
-  final DateTime Function() clock = now ?? DateTime.now;
+  final Object key = (identityHashCode(geoCache), requesterKey ?? get);
+  Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>? round =
+      _exitInFlight[key];
+  if (round == null) {
+    round = _resolveExitDetailRound(
+      get: get,
+      geoCache: geoCache,
+      clock: now ?? DateTime.now,
+      raceDelay: raceDelay,
+      sourceTimeout: sourceTimeout,
+    );
+    _exitInFlight[key] = round;
+    unawaited(round.whenComplete(() {
+      if (identical(_exitInFlight[key], round)) _exitInFlight.remove(key);
+    }));
+  }
+  final ({ExitIpDetail? detail, List<GeoSourceStatus> statuses}) result =
+      await round;
+  onStatuses?.call(result.statuses);
+  return result.detail;
+}
+
+Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>
+    _resolveExitDetailRound({
+  required NetworkHttpGet get,
+  required ExitGeoCache geoCache,
+  required DateTime Function() clock,
+  required Duration raceDelay,
+  required Duration sourceTimeout,
+}) async {
   final List<GeoSourceStatus> statuses = <GeoSourceStatus>[];
 
-  ExitIpDetail finish(ExitIpDetail detail) {
+  ({ExitIpDetail? detail, List<GeoSourceStatus> statuses}) finish(
+      ExitIpDetail? detail) {
     final List<GeoSourceStatus> sorted = _sortedStatuses(statuses);
-    onStatuses?.call(sorted);
-    return detail.copyWith(sourceStatuses: sorted);
+    return (
+      detail: detail?.copyWith(sourceStatuses: sorted),
+      statuses: sorted,
+    );
   }
 
-  ExitIpDetail finishGeo(ExitIpDetail detail) {
+  ({ExitIpDetail? detail, List<GeoSourceStatus> statuses}) finishGeo(
+      ExitIpDetail detail) {
+    if (!detail.isCompleteGeo) {
+      // A provisional win must not displace known complete geo
+      // for the same IP (possible on the self-query path, where
+      // the cache could not short-circuit before the race).
+      final ExitIpDetail? cached = geoCache.lookup(detail.ip, clock());
+      if (cached != null && cached.isCompleteGeo) {
+        statuses.add(const GeoSourceStatus(
+          source: '本地缓存',
+          ok: true,
+          note: '本轮仅国家级结果，沿用 7 天内完整缓存地区',
+        ));
+        return finish(cached);
+      }
+    }
     final ExitIpDetail stamped = detail.copyWith(
       geoFetchedAt: clock(),
       geoFromCache: false,
@@ -746,38 +1617,41 @@ Future<ExitIpDetail?> resolveExitDetail({
     return finish(stamped);
   }
 
-  // ipinfo.io last fallback, then degraded / cached merge.
-  Future<ExitIpDetail?> fallbackAndDegrade(String? knownIp) async {
-    final _Attempt info = await _attempt(
-      get,
-      'ipinfo.io',
-      knownIp == null
-          ? 'https://ipinfo.io/json'
-          : 'https://ipinfo.io/$knownIp/json',
-      parseIpInfo,
-      timeout: sourceTimeout,
-    );
-    statuses.add(info.status);
-    if (info.geoOk) return finishGeo(info.detail!);
-    final String? ip = knownIp ?? info.ip ?? info.detail?.ip;
-    if (ip == null) {
-      onStatuses?.call(_sortedStatuses(statuses));
-      return null;
-    }
-    final ExitIpDetail degraded = ExitIpDetail(ip: ip, source: 'api.ipify.org');
-    final ExitIpDetail? cached = geoCache.lookup(ip, clock());
+  // Every geo source failed: degraded IP-only result, with
+  // cached geo for that IP merged back in so known geo never
+  // blanks out — including an expired provisional entry, which
+  // no longer short-circuits the race but is still better than
+  // 未知地区 when the retry round failed too.
+  ({ExitIpDetail? detail, List<GeoSourceStatus> statuses}) degrade(
+      String? knownIp) {
+    if (knownIp == null) return finish(null);
+    final ExitIpDetail degraded =
+        ExitIpDetail(ip: knownIp, source: 'api.ipify.org');
+    final ExitIpDetail? cached = geoCache.lookup(knownIp, clock());
     if (cached != null) {
+      statuses.add(GeoSourceStatus(
+        source: '本地缓存',
+        ok: true,
+        note: cached.isCompleteGeo
+            ? '本轮查询失败，沿用 7 天内缓存地区'
+            : '本轮查询失败，沿用 3 小时内国家级暂定缓存地区',
+      ));
+      return finish(degraded.mergeGeoFrom(cached));
+    }
+    final ExitIpDetail? stale = geoCache._staleProvisional(knownIp, clock());
+    if (stale != null) {
       statuses.add(const GeoSourceStatus(
         source: '本地缓存',
         ok: true,
-        note: '本轮查询失败，沿用 24 小时内缓存地区',
+        note: '本轮查询失败，沿用已过期的国家级暂定缓存地区',
       ));
-      return finish(degraded.mergeGeoFrom(cached));
+      return finish(degraded.mergeGeoFrom(stale));
     }
     return finish(degraded);
   }
 
-  Future<ExitIpDetail?> geoRaceThenFallback(String? ip) async {
+  Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>
+      geoRaceThenDegrade(String? ip) async {
     final ({
       ExitIpDetail? detail,
       List<GeoSourceStatus> statuses,
@@ -785,12 +1659,15 @@ Future<ExitIpDetail?> resolveExitDetail({
     }) race = await _raceGeoSources(
       get,
       ip: ip,
+      bucket: ip ?? 'exit:self',
+      cache: geoCache,
+      now: clock,
       raceDelay: raceDelay,
       sourceTimeout: sourceTimeout,
     );
     statuses.addAll(race.statuses);
     if (race.detail != null) return finishGeo(race.detail!);
-    return fallbackAndDegrade(race.ip);
+    return degrade(race.ip);
   }
 
   final Future<_Attempt> ipifyFuture =
@@ -799,42 +1676,50 @@ Future<ExitIpDetail?> resolveExitDetail({
   // the geo race as a self-query instead of serialising
   // behind a slow ipify; a late ipify cache hit still wins
   // over waiting for geo.
-  final _Attempt? ipifyEarly = await Future.any<_Attempt?>(<Future<_Attempt?>>[
-    ipifyFuture,
-    Future<_Attempt?>.delayed(raceDelay, () => null),
-  ]);
+  final Completer<_Attempt?> ipifyHedge = Completer<_Attempt?>();
+  final Timer ipifyHedgeTimer = Timer(raceDelay, () {
+    if (!ipifyHedge.isCompleted) ipifyHedge.complete(null);
+  });
+  unawaited(ipifyFuture.then((_Attempt r) {
+    ipifyHedgeTimer.cancel();
+    if (!ipifyHedge.isCompleted) ipifyHedge.complete(r);
+  }));
+  final _Attempt? ipifyEarly = await ipifyHedge.future;
   if (ipifyEarly != null) {
     statuses.add(ipifyEarly.status);
     final String? ip = ipifyEarly.ip;
     if (ip != null) {
       final ExitIpDetail? cached = geoCache.lookup(ip, clock());
       if (cached != null) {
-        statuses.add(const GeoSourceStatus(
+        statuses.add(GeoSourceStatus(
           source: '本地缓存',
           ok: true,
-          note: '命中 24 小时内缓存，未重复查询地区',
+          note: _cacheHitNote(cached),
         ));
         return finish(cached);
       }
-      return geoRaceThenFallback(ip);
+      return geoRaceThenDegrade(ip);
     }
-    return geoRaceThenFallback(null);
+    return geoRaceThenDegrade(null);
   }
 
   // Slow ipify: geo race (self-query) runs concurrently.
-  final Completer<ExitIpDetail?> done = Completer<ExitIpDetail?>();
+  final Completer<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>
+      done =
+      Completer<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>();
+  final _RaceCancel raceCancel = _RaceCancel();
   bool ipifyDone = false;
   bool geoDone = false;
   String? knownIp;
   ExitIpDetail? geoDetail;
   String? raceIp;
 
-  Future<void> settle() async {
+  void settle() {
     if (done.isCompleted || !ipifyDone || !geoDone) return;
     if (geoDetail != null) {
       done.complete(finishGeo(geoDetail!));
     } else {
-      done.complete(await fallbackAndDegrade(knownIp ?? raceIp));
+      done.complete(degrade(knownIp ?? raceIp));
     }
   }
 
@@ -845,62 +1730,215 @@ Future<ExitIpDetail?> resolveExitDetail({
       String? ip
     }) race = await _raceGeoSources(
       get,
+      bucket: 'exit:self',
+      cache: geoCache,
+      now: clock,
       raceDelay: raceDelay,
       sourceTimeout: sourceTimeout,
+      cancel: raceCancel,
     );
+    if (done.isCompleted) return; // Cache hit won; race abandoned.
     statuses.addAll(race.statuses);
     geoDetail = race.detail;
     raceIp = race.ip;
     geoDone = true;
-    if (geoDetail != null && !done.isCompleted) {
+    if (geoDetail != null) {
       // Geo answered first; do not wait on the slow ipify.
       done.complete(finishGeo(geoDetail!));
       return;
     }
-    await settle();
+    settle();
   }
 
   unawaited(geoRaceCapture());
-  unawaited(ipifyFuture.then((_Attempt r) async {
+  unawaited(ipifyFuture.then((_Attempt r) {
+    if (done.isCompleted) return; // Geo won; late ipify discarded.
     ipifyDone = true;
     statuses.add(r.status);
     knownIp = r.ip;
-    if (knownIp != null && !done.isCompleted) {
+    if (knownIp != null) {
       final ExitIpDetail? cached = geoCache.lookup(knownIp!, clock());
       if (cached != null) {
-        statuses.add(const GeoSourceStatus(
+        statuses.add(GeoSourceStatus(
           source: '本地缓存',
           ok: true,
-          note: '命中 24 小时内缓存，未重复查询地区',
+          note: _cacheHitNote(cached),
         ));
+        // Abandon the geo race: no new source starts and
+        // in-flight losers are discarded whole.
+        raceCancel.cancel();
         done.complete(finish(cached));
         return;
       }
     }
-    await settle();
+    settle();
   }));
   return done.future;
 }
 
+/// IPv6 egress via IPv6-only (AAAA-only) endpoints, hedged:
+/// api6.ipify.org first, ipv6.geojs.io joins after 800ms or
+/// immediately on failure; first IPv6 answer wins. The old
+/// dual-stack api64 probe could never see an IPv6 exit under
+/// the default prefer_ipv4 strategy — it dialled over IPv4,
+/// got the IPv4 exit back, and the colon check discarded it,
+/// so the card showed 未检测到 on nodes with working IPv6.
+/// Returns null only when every source failed, which then
+/// honestly means no IPv6 egress on this path.
+Future<String?> resolveIpv6Exit({
+  required NetworkHttpGet get,
+  Duration sourceTimeout = const Duration(seconds: 5),
+  Duration raceDelay = const Duration(milliseconds: 800),
+}) async {
+  final Completer<String?> done = Completer<String?>();
+  int launched = 0;
+  int settled = 0;
+  Timer? hedge;
+  void finish(String? v6) {
+    hedge?.cancel();
+    if (!done.isCompleted) done.complete(v6);
+  }
+
+  void launch() {
+    if (launched >= kPublicIp6Urls.length || done.isCompleted) return;
+    final String url = kPublicIp6Urls[launched++];
+    unawaited(() async {
+      String? v6;
+      try {
+        final NetworkHttpResult r = await get(url, timeout: sourceTimeout);
+        if (r.isOk && r.body != null) {
+          final String? ip = parseIpifyIp(r.body!);
+          if (ip != null && ip.contains(':')) v6 = ip;
+        }
+      } catch (_) {
+        v6 = null;
+      }
+      settled++;
+      if (v6 != null) {
+        finish(v6);
+      } else if (settled >= kPublicIp6Urls.length) {
+        finish(null);
+      } else {
+        // Failure auto-switches immediately, no hedge wait.
+        launch();
+      }
+    }());
+  }
+
+  launch();
+  hedge = Timer(raceDelay, launch);
+  return done.future;
+}
+
+/// Successful direct baselines, cached in memory only for
+/// 5 minutes (never persisted: the real address does not
+/// belong in a disk cache), keyed like the single-flight map.
+final Map<Object, ({DirectBaseline baseline, DateTime fetchedAt})>
+    _baselineCache =
+    <Object, ({DirectBaseline baseline, DateTime fetchedAt})>{};
+
+/// In-flight baseline resolutions, single-flight merged per
+/// requester like the exit resolution.
+final Map<Object, Future<DirectBaseline>> _baselineInFlight =
+    <Object, Future<DirectBaseline>>{};
+
+/// How long a successful direct baseline is reused. 5 minutes:
+/// the direct egress rarely changes within a card session, and
+/// re-asking IP providers on every refresh is exactly the
+/// quota self-harm this batch removes. Failures are not
+/// cached, so a manual retry always re-measures.
+const Duration _baselineCacheTtl = Duration(minutes: 5);
+
 /// Direct baseline in parallel with the proxied probes. Plain
 /// requests observe the real direct egress because the app's
-/// own package is excluded from the TUN. The IPv4 baseline is
-/// multi-source: ipify first, then ipwho.is / FreeIPAPI
-/// self-queries, with per-source failure reasons kept on the
-/// result instead of a silent null.
+/// own package is excluded from the TUN.
+///
+/// IP-only by design: the leak badge compares IPs (plus DNS
+/// resolver / IPv6), and no caller needs a baseline country,
+/// so the baseline never runs the geo race — that exposed the
+/// real address to six geo providers and cached its geo. The
+/// IPv4 chain is serial ipify → GeoJS IP-only → Cloudflare
+/// trace (IP extracted, country ignored), so the real address
+/// reaches a second provider only when the first actually
+/// failed; per-source failure reasons are kept on the result
+/// instead of a silent null. 429s cool down in the separate
+/// `baseline:direct` bucket. Concurrent calls merge
+/// single-flight, and a successful baseline is reused for
+/// [_baselineCacheTtl].
 Future<DirectBaseline> resolveDirectBaseline({
   required NetworkHttpGet get,
   ExitGeoCache? cache,
   DateTime Function()? now,
   Duration sourceTimeout = const Duration(seconds: 5),
+  String? requesterKey,
 }) async {
   final ExitGeoCache geoCache = cache ?? exitGeoCache;
   final DateTime Function() clock = now ?? DateTime.now;
+  final Object key = (identityHashCode(geoCache), requesterKey ?? get);
+  final ({DirectBaseline baseline, DateTime fetchedAt})? cached =
+      _baselineCache[key];
+  if (cached != null &&
+      clock().difference(cached.fetchedAt) <= _baselineCacheTtl) {
+    return cached.baseline;
+  }
+  Future<DirectBaseline>? round = _baselineInFlight[key];
+  if (round == null) {
+    round = _resolveDirectBaselineRound(
+      get: get,
+      geoCache: geoCache,
+      clock: clock,
+      sourceTimeout: sourceTimeout,
+    ).then((DirectBaseline baseline) {
+      if (baseline.ip != null) {
+        _baselineCache[key] = (baseline: baseline, fetchedAt: clock());
+      }
+      return baseline;
+    });
+    _baselineInFlight[key] = round;
+    unawaited(round.whenComplete(() {
+      if (identical(_baselineInFlight[key], round)) {
+        _baselineInFlight.remove(key);
+      }
+    }));
+  }
+  return round;
+}
+
+Future<DirectBaseline> _resolveDirectBaselineRound({
+  required NetworkHttpGet get,
+  required ExitGeoCache geoCache,
+  required DateTime Function() clock,
+  required Duration sourceTimeout,
+}) async {
+  const String bucket = 'baseline:direct';
+
+  Future<_Attempt> attemptIpSource(
+    String source,
+    String url,
+    String? Function(String body) parseIp,
+  ) async {
+    if (geoCache.isCoolingDown(source, bucket, clock())) {
+      return _Attempt(GeoSourceStatus(
+        source: source,
+        ok: false,
+        statusCode: 429,
+        errorKind: 'cooldown',
+      ));
+    }
+    final _Attempt r =
+        await _attemptIpOnly(get, source, url, parseIp, timeout: sourceTimeout);
+    if (r.status.statusCode == 429) {
+      geoCache.recordRateLimit(source, bucket, clock(),
+          retryAfter: r.retryAfter);
+    }
+    return r;
+  }
+
+  // ipify runs alongside the IPv6 / EDNS probes; the IP-only
+  // fallbacks run serially afterwards only if ipify failed.
   final List<Object?> parallel = await Future.wait<Object?>(<Future<Object?>>[
-    _attemptIpify(get, timeout: sourceTimeout),
-    get(kPublicIp64Url, timeout: sourceTimeout)
-        .then((NetworkHttpResult r) => r.isOk ? r.body : null)
-        .catchError((Object _) => null),
+    attemptIpSource('api.ipify.org', kPublicIpUrl, parseIpifyIp),
+    resolveIpv6Exit(get: get, sourceTimeout: sourceTimeout),
     get(kEdnsUrl, timeout: sourceTimeout)
         .then((NetworkHttpResult r) => r.isOk ? r.body : null)
         .catchError((Object _) => null),
@@ -909,36 +1947,25 @@ Future<DirectBaseline> resolveDirectBaseline({
   final List<GeoSourceStatus> statuses = <GeoSourceStatus>[ipify.status];
   String? ip = ipify.ip;
   if (ip == null) {
-    // Hedged race rather than serial fallback: the snapshot
-    // waits on the baseline, so two serial 5s timeouts would
-    // stall the whole card.
-    final ({
-      ExitIpDetail? detail,
-      List<GeoSourceStatus> statuses,
-      String? ip
-    }) race = await _raceGeoSources(
-      get,
-      raceDelay: const Duration(milliseconds: 800),
-      sourceTimeout: sourceTimeout,
-    );
-    statuses.addAll(race.statuses);
-    ip = race.ip;
-    final ExitIpDetail? detail = race.detail;
-    if (detail != null && detail.hasGeo) {
-      // Same IP = same geo; a baseline geo success can serve
-      // a later exit lookup for this address too.
-      geoCache.store(detail.copyWith(geoFetchedAt: clock()), clock());
-    }
+    final _Attempt geoJs =
+        await attemptIpSource('geojs.io', geoJsIpOnlyUrl, parseIpifyIp);
+    statuses.add(geoJs.status);
+    ip = geoJs.ip;
   }
-  final String? v6Body = parallel[1] as String?;
-  final String? v6 = v6Body == null ? null : parseIpifyIp(v6Body);
+  if (ip == null) {
+    final _Attempt trace = await attemptIpSource('cloudflare.com',
+        cloudflareTraceUrl, (String body) => parseCloudflareTrace(body)?.ip);
+    statuses.add(trace.status);
+    ip = trace.ip;
+  }
+  final String? v6 = parallel[1] as String?;
   final String? ednsBody = parallel[2] as String?;
   final ({String ip, String geo})? edns =
       ednsBody == null ? null : parseEdnsDns(ednsBody);
   final List<GeoSourceStatus> sorted = _sortedStatuses(statuses);
   return DirectBaseline(
     ip: ip,
-    ipv6: (v6 != null && v6.contains(':')) ? v6 : null,
+    ipv6: v6,
     dnsResolver: edns?.ip,
     dnsGeo: (edns != null && edns.geo.isNotEmpty) ? edns.geo : null,
     error: ip == null
@@ -952,6 +1979,7 @@ Future<DirectBaseline> _fetchBaseline() {
   return resolveDirectBaseline(
     get: (String url, {Duration timeout = const Duration(seconds: 5)}) =>
         _httpGet(url, timeout: timeout),
+    requesterKey: 'baseline:direct',
   );
 }
 
@@ -993,6 +2021,7 @@ Future<NetworkSnapshot> fetchNetworkSnapshot({
   String username = kLocalProxyUsername,
   String? password,
 }) async {
+  await _ensureExitGeoCacheLoaded();
   final Stopwatch watch = Stopwatch()..start();
   Future<String?> proxied(String url) =>
       _get(url, proxyPort: proxyPort, username: username, password: password);
@@ -1007,23 +2036,34 @@ Future<NetworkSnapshot> fetchNetworkSnapshot({
         username: username,
         password: password,
       ),
+      // Single-flight per selected pool (probe username), so a
+      // double refresh merges but different pools never do.
+      requesterKey: 'exit:$username',
       onStatuses: (List<GeoSourceStatus> s) => geoStatuses = s,
     ),
-    proxied(kPublicIp64Url),
+    resolveIpv6Exit(
+      get: (String url, {Duration timeout = const Duration(seconds: 5)}) =>
+          _httpGet(
+        url,
+        timeout: timeout,
+        proxyPort: proxyPort,
+        username: username,
+        password: password,
+      ),
+    ),
     proxied(kEdnsUrl),
     _localInterfaces(),
     if (proxyPort > 0) _fetchBaseline(),
   ]);
   watch.stop();
   final ExitIpDetail? exit = results[0] as ExitIpDetail?;
-  final String? v6Body = results[1] as String?;
-  final String? v6 = v6Body == null ? null : parseIpifyIp(v6Body);
+  final String? v6 = results[1] as String?;
   final String? ednsBody = results[2] as String?;
   final ({String ip, String geo})? edns =
       ednsBody == null ? null : parseEdnsDns(ednsBody);
   return NetworkSnapshot(
     exit: exit,
-    ipv6Exit: (v6 != null && v6.contains(':')) ? v6 : null,
+    ipv6Exit: v6,
     dnsResolver: edns?.ip,
     dnsGeo: (edns != null && edns.geo.isNotEmpty) ? edns.geo : null,
     baseline: proxyPort > 0 ? results[4] as DirectBaseline : null,
@@ -1043,37 +2083,58 @@ Future<NetworkSnapshot> fetchNetworkSnapshot({
 // ---------------------------------------------------------------------------
 
 enum LeakBadgeLevel {
-  /// Measured exit differs from the direct baseline and no
-  /// suspect trace was found. Wording stays 未见…迹象: one probe
-  /// cannot prove the absence of leaks.
+  /// Measured exit differs from the direct baseline and every
+  /// judged item was measured. Wording stays 未见…迹象 and names
+  /// the scope （所选池 TCP 出口）: one probe cannot prove the
+  /// absence of leaks.
   ok,
 
-  /// A suspect trace （疑似）: exit equals the direct baseline,
-  /// DNS resolver equals the direct one, IPv6 egress equals the
-  /// direct one, or DNS region disagrees with the exit region.
+  /// No suspect trace in what was measured, but some item
+  /// (IPv6 egress / node resolver) was not measured, so the
+  /// badge must not read as a full pass: 部分未测到.
+  partial,
+
+  /// A suspect trace （疑似）: the selected pool's TCP exit (or
+  /// its IPv6 egress) equals the direct baseline, or an exit
+  /// was measured through a pool expected to block.
   suspect,
 
-  /// Not enough measured data to judge （无法判定）.
+  /// Not enough measured data to judge （无法判定）, or the
+  /// measurement never went through the selected pool at all
+  /// (mixed port closed).
   unknown,
 
   /// The selected exit is expected to be direct (final-direct
   /// scene, DIRECT member picked): matching the baseline is
   /// the design, not a leak.
   expectedDirect,
+
+  /// The selected exit is expected to block (REJECT member
+  /// picked) and no exit was measured: 预计拦截 · 非泄漏， not
+  /// a failure and not a leak.
+  expectedBlock,
 }
 
 class LeakFinding {
-  const LeakFinding(this.detail, {this.suspect = false, this.strong = false});
+  const LeakFinding(
+    this.detail, {
+    this.suspect = false,
+    this.strong = false,
+    this.info = false,
+  });
 
   final String detail;
 
   /// Counts toward a suspect badge.
   final bool suspect;
 
-  /// Strong trace (exact IP equality with the baseline) vs a
-  /// soft one (DNS region disagreement, which has innocent
-  /// explanations). Decides the badge headline.
+  /// Strong trace (exact IP equality with the baseline, or an
+  /// exit measured despite an expected block).
   final bool strong;
+
+  /// Information only (node resolver, unmeasured items): shown
+  /// with an info icon, never as a pass or a suspect trace.
+  final bool info;
 }
 
 class LeakAssessment {
@@ -1088,10 +2149,10 @@ class LeakAssessment {
   final List<LeakFinding> findings;
 }
 
-/// ISO code -> English country name for the exits ipinfo.io
-/// reports by code, so they can be compared with the EDNS geo
-/// label ("City, Country"). Codes outside the table simply do
-/// not take part in the region comparison instead of guessing.
+/// ISO code -> English country name for sources that report
+/// country by code (country.is / Cloudflare trace / GeoJS
+/// fallback), so the card can show a country name instead of a
+/// bare code. Codes outside the table stay as codes.
 const Map<String, String> _countryNames = <String, String>{
   'CN': 'China',
   'HK': 'Hong Kong',
@@ -1162,30 +2223,38 @@ String? _countryNameOf(String? country) {
   return c;
 }
 
-/// Country part of an EDNS geo label ("Frankfurt, Germany" ->
-/// "Germany"; a bare "Germany" stays as is).
-String? _dnsCountryOf(String? geo) {
-  final String g = geo?.trim() ?? '';
-  if (g.isEmpty) return null;
-  final String last = g.split(',').last.trim();
-  return last.isEmpty ? null : last;
-}
-
 /// Pure leak-badge verdict over one measured snapshot plus its
-/// direct baseline. [expectsDirect] is the caller's knowledge
-/// that the selected exit is meant to be direct; [ipv6Mode] is
-/// the settings three-state (`tunnel` / `block` / `direct`) so
-/// a by-design direct IPv6 is not flagged as 裸奔.
+/// direct baseline, sharing [compareExitVsDirect] with the
+/// tools-page leak panel and the full diagnosis so all three
+/// agree: exit DIFFERENT from direct is healthy, exit EQUAL to
+/// direct is the suspect trace. [expectsDirect]/[expectsBlock]
+/// are the caller's knowledge that the selected exit is meant
+/// to be direct / blocked; [ipv6Mode] is the settings
+/// three-state (`tunnel` / `block` / `direct`) so a by-design
+/// direct or blocked IPv6 is not flagged as 裸奔.
+/// [measuredViaPool] is false when the mixed port is closed:
+/// the snapshot is then a direct measurement, pool selection
+/// never happened, and no leak verdict may be drawn from it.
+/// [poolSelected] is false when pool selection is unavailable
+/// but the mixed port still measured the actual route (LAN
+/// sharing): the verdict scope is then 实际路线， not 所选池.
 ///
-/// Honesty constraints baked into the wording: exact-IP matches
-/// are 疑似 (the probe could in principle be answered by a node
-/// sharing the address), the DNS resolver observed is the
-/// kernel DNS egress — not the selected pool node's resolver —
-/// so a region disagreement is only a soft trace, and a clean
-/// result is 未见泄漏迹象， never a guarantee.
+/// Honesty constraints baked into the wording: the judged
+/// scope is the selected pool's TCP exit (v4 + v6) and the
+/// headline says so; exact-IP matches are 疑似 (the probe could
+/// in principle be answered by a node sharing the address);
+/// the EDNS resolver observed through the selected pool is the
+/// pool node's own resolver, NOT the kernel DNS egress, so it
+/// is reported as 节点解析器 information and never judged as a
+/// DNS leak; and any unmeasured item (IPv6 egress, node
+/// resolver) downgrades a clean result to 部分未测到 instead
+/// of counting as a pass.
 LeakAssessment assessExitLeak({
   required bool connected,
   required bool expectsDirect,
+  bool expectsBlock = false,
+  bool measuredViaPool = true,
+  bool poolSelected = true,
   required NetworkSnapshot snapshot,
   String ipv6Mode = 'tunnel',
 }) {
@@ -1195,113 +2264,198 @@ LeakAssessment assessExitLeak({
       headline: '未连接 · 直连基线',
     );
   }
+  if (!measuredViaPool) {
+    return const LeakAssessment(
+      level: LeakBadgeLevel.unknown,
+      headline: '混合端口关闭 · 未作泄漏判定',
+      findings: <LeakFinding>[
+        LeakFinding(
+          '混合端口已关闭，本轮为直连实测，未按所选出口池检测，'
+          '不作泄漏判定；开启混合端口后才能选池实测',
+          info: true,
+        ),
+      ],
+    );
+  }
+  final String scope = poolSelected ? '所选池' : '实际路线';
   final ExitIpDetail? exit = snapshot.exit;
+  final DirectBaseline? baseline = snapshot.baseline;
+  final List<LeakFinding> findings = <LeakFinding>[];
+  bool partial = false;
+
+  // Node resolver (EDNS): information only. Via the selected
+  // pool it shows the node's resolver, not the kernel DNS
+  // egress, so neither equality with the direct resolver nor a
+  // region mismatch is a DNS-leak verdict. Not measuring it at
+  // all is a missing item and downgrades a clean badge.
+  void addNodeResolverFinding() {
+    if (snapshot.dnsResolver != null) {
+      findings.add(LeakFinding(
+        '节点解析器（EDNS 实测）：${snapshot.dnsResolver}'
+        '${snapshot.dnsGeo == null ? '' : '（${snapshot.dnsGeo}）'}；'
+        '这是节点侧解析器，不是内核 DNS 出口，未据此判定 DNS 泄漏',
+        info: true,
+      ));
+    } else {
+      partial = true;
+      findings.add(const LeakFinding(
+        '节点解析器未测到（EDNS 无结果）；未据此判定 DNS 泄漏',
+        info: true,
+      ));
+    }
+  }
+
+  if (expectsBlock) {
+    if (exit == null) {
+      return const LeakAssessment(
+        level: LeakBadgeLevel.expectedBlock,
+        headline: '预计拦截 · 非泄漏',
+        findings: <LeakFinding>[
+          LeakFinding('当前选择预计拦截，所选池未测到出口，'
+              '属预期拦截而非泄漏 / 失败'),
+        ],
+      );
+    }
+    findings.add(LeakFinding(
+      '预计拦截但仍测到出口 ${exit.ip}，疑似拦截未生效或未走所选出口池',
+      suspect: true,
+      strong: true,
+    ));
+    addNodeResolverFinding();
+    return LeakAssessment(
+      level: LeakBadgeLevel.suspect,
+      headline: '疑似泄漏（$scope TCP 出口）',
+      findings: findings,
+    );
+  }
+
   if (exit == null) {
     return const LeakAssessment(
       level: LeakBadgeLevel.unknown,
       headline: '泄漏判定：出口未测到，无法判定',
     );
   }
-  final DirectBaseline? baseline = snapshot.baseline;
-  final List<LeakFinding> findings = <LeakFinding>[];
-  bool exitCompared = false;
 
   if (expectsDirect) {
     findings.add(const LeakFinding('当前选择预计直连，出口与直连基线一致属预期'));
-  } else {
-    final String? baselineIp =
-        exit.ip.contains(':') ? baseline?.ipv6 : baseline?.ip;
-    if (baselineIp == null) {
-      final String? reason = baseline?.error;
-      findings.add(LeakFinding(
-        reason == null || reason.isEmpty
-            ? '直连基线未测到，无法对比出口是否泄漏'
-            : '直连基线未测到（$reason），无法对比出口是否泄漏，可点重试刷新',
-      ));
-    } else {
-      exitCompared = true;
-      if (exit.ip == baselineIp) {
-        findings.add(LeakFinding(
-          '出口与直连基线一致（${exit.ip}），疑似未走所选出口池',
-          suspect: true,
-          strong: true,
-        ));
-      } else {
-        findings.add(const LeakFinding('出口与直连基线不同'));
-      }
-    }
-
-    // DNS resolver egress: exact match with the direct resolver
-    // is a strong trace; region disagreement with the exit is
-    // soft, because the observed resolver is the kernel DNS
-    // egress (detouring via the default pool), which may
-    // legitimately sit in another country than the selected
-    // pool's node.
-    if (snapshot.dnsResolver != null &&
-        baseline?.dnsResolver != null &&
-        snapshot.dnsResolver == baseline!.dnsResolver) {
-      findings.add(LeakFinding(
-        'DNS 解析器出口与直连一致（${snapshot.dnsResolver}），疑似 DNS 直连泄漏',
-        suspect: true,
-        strong: true,
-      ));
-    } else {
-      final String? dnsCountry = _dnsCountryOf(snapshot.dnsGeo);
-      final String? exitCountry = _countryNameOf(exit.country);
-      if (dnsCountry != null &&
-          exitCountry != null &&
-          dnsCountry.toLowerCase() != exitCountry.toLowerCase()) {
-        findings.add(LeakFinding(
-          'DNS 解析器地区（$dnsCountry）与出口地区（$exitCountry）不一致，'
-          '疑似 DNS 未随所选出口（解析器为内核 DNS 出口，本就可能与该池不同）',
-          suspect: true,
-        ));
-      } else if (snapshot.dnsResolver != null) {
-        findings.add(const LeakFinding('DNS 解析器出口未见直连迹象'));
-      }
-    }
-
-    // IPv6: egress identical to the direct baseline means v6
-    // bypassed the selected pool （裸奔）; by-design direct mode
-    // is expected, block mode is reported without a verdict
-    // (a pool node may still dial v6 destinations).
-    if (ipv6Mode == 'direct') {
-      findings.add(const LeakFinding('IPv6 按设置直连，v6 出口为直连属预期'));
-    } else if (baseline?.ipv6 != null && snapshot.ipv6Exit == baseline!.ipv6) {
-      findings.add(LeakFinding(
-        'IPv6 出口与直连基线一致（${snapshot.ipv6Exit}），疑似 IPv6 裸奔绕过出口池',
-        suspect: true,
-        strong: true,
-      ));
-    } else if (snapshot.ipv6Exit != null) {
-      findings.add(const LeakFinding('IPv6 出口经所选出口，未与直连基线一致'));
-    } else if (baseline?.ipv6 != null) {
-      findings.add(const LeakFinding(
-        '直连有 IPv6，所选出口未测到 IPv6 出口（节点可能不支持 IPv6）',
-      ));
-    }
-  }
-
-  if (expectsDirect) {
+    addNodeResolverFinding();
     return LeakAssessment(
       level: LeakBadgeLevel.expectedDirect,
       headline: '预计直连 · 非泄漏',
       findings: findings,
     );
   }
-  final bool strong = findings.any((LeakFinding f) => f.strong);
-  final bool suspect = findings.any((LeakFinding f) => f.suspect);
-  if (strong) {
-    return LeakAssessment(
-      level: LeakBadgeLevel.suspect,
-      headline: '疑似泄漏',
-      findings: findings,
-    );
+
+  // TCP exit vs direct baseline (shared direction).
+  final String? baselineIp =
+      exit.ip.contains(':') ? baseline?.ipv6 : baseline?.ip;
+  final ExitVsDirect exitVs = compareExitVsDirect(
+    exitIp: exit.ip,
+    directIp: baselineIp,
+  );
+  bool exitCompared = false;
+  switch (exitVs) {
+    case ExitVsDirect.different:
+      exitCompared = true;
+      findings.add(const LeakFinding('出口与直连基线不同'));
+    case ExitVsDirect.same:
+      exitCompared = true;
+      findings.add(LeakFinding(
+        '出口与直连基线一致（${exit.ip}），疑似未走$scope出口',
+        suspect: true,
+        strong: true,
+      ));
+    case ExitVsDirect.missingDirect:
+      final String? reason = baseline?.error;
+      findings.add(LeakFinding(
+        reason == null || reason.isEmpty
+            ? '直连基线未测到，无法对比出口是否泄漏'
+            : '直连基线未测到（$reason），无法对比出口是否泄漏，可点重试刷新',
+        info: true,
+      ));
+    case ExitVsDirect.missingExit:
+    case ExitVsDirect.expectedDirect:
+    case ExitVsDirect.expectedBlock:
+    case ExitVsDirect.exitDespiteBlock:
+      // Unreachable: exit is measured and expectation is proxy.
+      break;
   }
-  if (suspect) {
+
+  addNodeResolverFinding();
+
+  // IPv6 egress, same direction. A missing side is 部分未测到
+  // (never a pass); by-design direct/block modes are expected
+  // states, not leaks.
+  if (ipv6Mode == 'direct') {
+    findings.add(const LeakFinding('IPv6 按设置直连，v6 出口为直连属预期'));
+  } else if (ipv6Mode == 'block') {
+    if (snapshot.ipv6Exit != null &&
+        baseline?.ipv6 != null &&
+        snapshot.ipv6Exit == baseline!.ipv6) {
+      findings.add(LeakFinding(
+        'IPv6 出口与直连基线一致（${snapshot.ipv6Exit}），'
+        '疑似 IPv6 裸奔绕过出口池',
+        suspect: true,
+        strong: true,
+      ));
+    } else if (snapshot.ipv6Exit != null) {
+      findings.add(const LeakFinding(
+        'IPv6 按设置拦截，所选出口测到 IPv6 出口（与直连基线不同），'
+        '不据此判定泄漏',
+        info: true,
+      ));
+    } else if (baseline?.ipv6 != null) {
+      findings.add(const LeakFinding(
+        'IPv6 按设置拦截，所选出口未测到 IPv6 出口属预期',
+      ));
+    } else {
+      partial = true;
+      findings.add(const LeakFinding(
+        'IPv6 出口未测到（直连基线亦无 IPv6），部分未测到',
+        info: true,
+      ));
+    }
+  } else {
+    switch (compareExitVsDirect(
+      exitIp: snapshot.ipv6Exit,
+      directIp: baseline?.ipv6,
+    )) {
+      case ExitVsDirect.different:
+        findings.add(LeakFinding('IPv6 出口经$scope，未与直连基线一致'));
+      case ExitVsDirect.same:
+        findings.add(LeakFinding(
+          'IPv6 出口与直连基线一致（${snapshot.ipv6Exit}），'
+          '疑似 IPv6 裸奔绕过出口池',
+          suspect: true,
+          strong: true,
+        ));
+      case ExitVsDirect.missingExit:
+        partial = true;
+        findings.add(LeakFinding(
+          baseline?.ipv6 != null
+              ? '直连有 IPv6，所选出口未测到 IPv6 出口'
+                  '（节点可能不支持 IPv6），部分未测到'
+              : 'IPv6 出口未测到（直连基线亦无 IPv6），部分未测到',
+          info: true,
+        ));
+      case ExitVsDirect.missingDirect:
+        partial = true;
+        findings.add(const LeakFinding(
+          '所选出口测到 IPv6 出口，直连基线未测到 IPv6，'
+          '无法对比，部分未测到',
+          info: true,
+        ));
+      case ExitVsDirect.expectedDirect:
+      case ExitVsDirect.expectedBlock:
+      case ExitVsDirect.exitDespiteBlock:
+        break;
+    }
+  }
+
+  if (findings.any((LeakFinding f) => f.suspect)) {
     return LeakAssessment(
       level: LeakBadgeLevel.suspect,
-      headline: '疑似 DNS 地区不一致',
+      headline: '疑似泄漏（$scope TCP 出口）',
       findings: findings,
     );
   }
@@ -1312,9 +2466,16 @@ LeakAssessment assessExitLeak({
       findings: findings,
     );
   }
+  if (partial) {
+    return LeakAssessment(
+      level: LeakBadgeLevel.partial,
+      headline: '未见泄漏迹象（$scope TCP 出口）· 部分未测到',
+      findings: findings,
+    );
+  }
   return LeakAssessment(
     level: LeakBadgeLevel.ok,
-    headline: '未见泄漏迹象',
+    headline: '未见泄漏迹象（$scope TCP 出口）',
     findings: findings,
   );
 }

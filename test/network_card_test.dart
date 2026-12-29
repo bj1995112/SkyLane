@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -51,29 +53,31 @@ void main() {
         'VPN 隧道');
   });
 
-  testWidgets('card renders exit detail and expands', (tester) async {
+  testWidgets('card renders compact dual-stack rows only', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
         home: Scaffold(
-          body: NetworkCard(
-            connected: true,
-            fetcher: (_) async => const NetworkSnapshot(
-              exit: ExitIpDetail(
-                ip: '1.2.3.4',
-                country: 'Japan',
-                city: 'Tokyo',
-                isp: 'KDDI',
-                asn: 'AS2516',
-                timezone: 'Asia/Tokyo',
-                source: 'ipwho.is',
+          body: SingleChildScrollView(
+            child: NetworkCard(
+              connected: true,
+              fetcher: (_) async => const NetworkSnapshot(
+                exit: ExitIpDetail(
+                  ip: '1.2.3.4',
+                  country: 'Japan',
+                  city: 'Tokyo',
+                  isp: 'KDDI',
+                  asn: 'AS2516',
+                  timezone: 'Asia/Tokyo',
+                  source: 'ipwho.is',
+                ),
+                dnsResolver: '8.8.8.8',
+                interfaces: <LocalInterfaceInfo>[
+                  LocalInterfaceInfo(
+                      name: 'wlan0', addresses: <String>['192.168.1.5']),
+                ],
+                elapsedMs: 120,
               ),
-              dnsResolver: '8.8.8.8',
-              interfaces: <LocalInterfaceInfo>[
-                LocalInterfaceInfo(
-                    name: 'wlan0', addresses: <String>['192.168.1.5']),
-              ],
-              elapsedMs: 120,
             ),
           ),
         ),
@@ -81,16 +85,19 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
+    expect(find.text('网络出口'), findsOneWidget);
+    expect(find.text('IPv4'), findsOneWidget);
     expect(find.text('1.2.3.4'), findsOneWidget);
-    expect(find.textContaining('Japan'), findsOneWidget);
-    expect(find.text('KDDI'), findsOneWidget);
-    expect(find.text('AS2516'), findsOneWidget);
+    expect(
+        find.textContaining('Japan · Tokyo · KDDI · AS2516'), findsOneWidget);
+    expect(find.text('IPv6'), findsOneWidget);
+    expect(find.text('无 IPv6 出口'), findsOneWidget);
+    // Diagnostics stay in Tools: no expanded detail, local IP,
+    // EDNS resolver or source-status ledger on the home card.
+    expect(find.text('展开详情'), findsNothing);
     expect(find.textContaining('192.168.1.5'), findsNothing);
-    await tester.tap(find.text('展开详情'));
-    await tester.pump();
-    expect(find.textContaining('192.168.1.5'), findsOneWidget);
-    expect(find.textContaining('8.8.8.8'), findsOneWidget);
-    expect(find.text('未检测到'), findsOneWidget); // IPv6 honest empty
+    expect(find.textContaining('8.8.8.8'), findsNothing);
+    expect(find.textContaining('节点解析器'), findsNothing);
   });
 
   testWidgets('refreshKey change re-measures (node switch)', (tester) async {
@@ -161,7 +168,8 @@ void main() {
     expect(find.text('2001:db8::9'), findsOneWidget);
     expect(find.text('IPv6'), findsOneWidget);
     expect(find.textContaining('更新于 14:41:05'), findsOneWidget);
-    expect(find.textContaining('按所选出口池实测'), findsOneWidget);
+    // No baseline in this snapshot: honest unknown, not a pass.
+    expect(find.textContaining('无法判定'), findsOneWidget);
     expect(find.text('各池当前出口'), findsNothing);
     expect(find.textContaining('在用出口'), findsNothing);
     expect(find.textContaining('展开全部'), findsNothing);
@@ -199,9 +207,8 @@ void main() {
     expect(tester.getSize(find.text(ip)).height, greaterThan(30));
   });
 
-  testWidgets(
-      'geo failure row offers retry, expanded lists source '
-      'statuses, cached geo labelled with query time', (tester) async {
+  testWidgets('geo failure offers one retry, source ledger stays off card',
+      (tester) async {
     int calls = 0;
     await tester.pumpWidget(
       MaterialApp(
@@ -265,27 +272,19 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    // Failure is explicit with a retry, not a bare 未知地区.
-    expect(find.text('地区查询失败，可重试'), findsOneWidget);
+    // Failure is explicit with one retry, not a bare 未知地区;
+    // per-source 429/timeout ledger stays in Tools diagnostics.
+    expect(find.textContaining('地区查询失败'), findsOneWidget);
     expect(find.text('未知地区'), findsNothing);
-    // Leak badge unknown (no baseline) also carries a retry.
     expect(find.textContaining('无法判定'), findsOneWidget);
-    expect(find.text('重试'), findsNWidgets(2));
-    await tester.tap(find.text('展开详情'));
-    await tester.pump();
-    expect(find.textContaining('ipwho.is：HTTP 429'), findsOneWidget);
-    expect(find.textContaining('freeipapi.com：超时'), findsOneWidget);
-    expect(find.textContaining('基线失败原因'), findsOneWidget);
-    expect(
-        find.textContaining('直连基线未测到（api.ipify.org：HTTP 429'), findsOneWidget);
-    // Retry from the region row re-measures; cached geo is
-    // labelled with its original query time.
-    await tester.tap(find.text('重试').first);
+    expect(find.text('重试'), findsOneWidget);
+    expect(find.textContaining('ipwho.is：HTTP 429'), findsNothing);
+    expect(find.textContaining('freeipapi.com：超时'), findsNothing);
+    await tester.tap(find.text('重试'));
     await tester.pump();
     await tester.pump();
     expect(calls, 2);
-    expect(find.textContaining('Japan'), findsOneWidget);
-    expect(find.textContaining('缓存地区，查询于 '), findsOneWidget);
+    expect(find.textContaining('Japan · Tokyo'), findsOneWidget);
   });
 
   testWidgets('degraded refresh does not blank known geo for same IP',
@@ -328,5 +327,236 @@ void main() {
     expect(calls, 2);
     expect(find.textContaining('Japan'), findsOneWidget);
     expect(find.text('地区查询失败，可重试'), findsNothing);
+  });
+
+  group('判定诚实性 + 双栈常驻', () {
+    const List<NetworkProbeOption> pools = <NetworkProbeOption>[
+      NetworkProbeOption(
+        name: '默认出口 · Proxy',
+        poolId: 'pool-proxy',
+        nodeLabel: 'HK 01',
+        basisLabel: '内核当前选择',
+        isDefault: true,
+      ),
+      NetworkProbeOption(
+        name: 'AI',
+        poolId: 'pool-ai',
+        nodeLabel: 'JP 01',
+        basisLabel: '预计 · 延迟最低',
+      ),
+      NetworkProbeOption(
+        name: '拦截池',
+        poolId: 'pool-block',
+        nodeLabel: '拦截（REJECT）',
+        basisLabel: '手动固定',
+        expectsBlock: true,
+      ),
+    ];
+
+    Widget card({
+      Key? key,
+      required Future<NetworkSnapshot> Function(NetworkProbeOption?) fetcher,
+      int proxyPort = 7890,
+      bool connected = true,
+      List<NetworkProbeOption> options = pools,
+    }) =>
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: NetworkCard(
+                key: key,
+                connected: connected,
+                proxyPort: proxyPort,
+                pools: options,
+                fetcher: fetcher,
+              ),
+            ),
+          ),
+        );
+
+    NetworkSnapshot okSnap(String ip, {String? v6}) => NetworkSnapshot(
+          exit: ExitIpDetail(ip: ip, country: 'Japan', city: 'Tokyo'),
+          ipv6Exit: v6,
+          dnsResolver: '8.8.8.8',
+          dnsGeo: 'Tokyo, Japan',
+          baseline: const DirectBaseline(
+            ip: '198.51.100.7',
+            ipv6: '2001:db8::7',
+            dnsResolver: '192.168.1.1',
+          ),
+        );
+
+    testWidgets('常驻双栈两行 + 地区，无展开详情', (tester) async {
+      await tester.pumpWidget(card(
+        fetcher: (_) async => okSnap('203.0.113.1', v6: '2001:db8::99'),
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('203.0.113.1'), findsOneWidget);
+      expect(find.text('IPv4'), findsOneWidget);
+      expect(find.textContaining('Japan · Tokyo'), findsOneWidget);
+      expect(find.text('IPv6'), findsOneWidget);
+      expect(find.textContaining('2001:db8::99'), findsOneWidget);
+      expect(find.textContaining('地区未查询'), findsOneWidget);
+      expect(find.text('展开详情'), findsNothing);
+      expect(find.textContaining('未见泄漏迹象'), findsNothing);
+      expect(find.text('所选池实测'), findsOneWidget);
+    });
+
+    testWidgets('双栈两行 320px + 2x 字号不溢出', (tester) async {
+      tester.view.physicalSize = const Size(640, 4800);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+            child: Scaffold(
+              body: SingleChildScrollView(
+                child: NetworkCard(
+                  connected: true,
+                  proxyPort: 7890,
+                  pools: pools,
+                  fetcher: (_) async =>
+                      okSnap('203.0.113.1', v6: '2001:db8::99'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(find.text('IPv4'), findsOneWidget);
+      expect(find.text('IPv6'), findsOneWidget);
+    });
+
+    testWidgets('IPv6 三态：无出口 / 探针失败 / 未测', (tester) async {
+      // 无出口: round completed, IPv6 probe returned nothing.
+      await tester
+          .pumpWidget(card(fetcher: (_) async => okSnap('203.0.113.1')));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('无 IPv6 出口'), findsOneWidget);
+      expect(find.textContaining('本轮探针未返回'), findsOneWidget);
+
+      // 探针失败: whole round failed.
+      await tester.pumpWidget(card(
+        key: const ValueKey<String>('v6-failed'),
+        fetcher: (_) async => const NetworkSnapshot(
+          error: '出口 IP 检测失败：api.ipify.org：超时',
+        ),
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('探针失败，可刷新重试'), findsWidgets);
+
+      // 未测: first round still in flight.
+      final Completer<NetworkSnapshot> pending = Completer<NetworkSnapshot>();
+      await tester.pumpWidget(card(
+          key: const ValueKey<String>('v6-unmeasured'),
+          fetcher: (_) => pending.future));
+      await tester.pump();
+      expect(find.text('检测中…'), findsWidgets);
+      pending.complete(okSnap('203.0.113.1', v6: '2001:db8::99'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('2001:db8::99'), findsOneWidget);
+    });
+
+    testWidgets('跨池失败清空旧出口，同池失败保留上次结果', (tester) async {
+      int proxyCalls = 0;
+      await tester.pumpWidget(card(
+        fetcher: (NetworkProbeOption? selected) async {
+          if (selected?.poolId == 'pool-ai') {
+            return const NetworkSnapshot(
+              error: '出口 IP 检测失败：节点不通',
+              baseline: DirectBaseline(ip: '198.51.100.7'),
+            );
+          }
+          proxyCalls++;
+          return proxyCalls == 1
+              ? okSnap('203.0.113.1', v6: '2001:db8::99')
+              : const NetworkSnapshot(error: '出口 IP 检测失败：超时');
+        },
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('203.0.113.1'), findsOneWidget);
+
+      // Same-pool refresh failure keeps the last result, labelled.
+      await tester.tap(find.byTooltip('刷新网络信息'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('203.0.113.1'), findsOneWidget);
+      expect(find.textContaining('显示上次结果'), findsWidgets);
+
+      // Switching to a failing pool must not hang the old
+      // pool's exit (or its badge) under the new pool's name.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('network-pool-selector')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('AI'));
+      await tester.pumpAndSettle();
+      expect(find.text('203.0.113.1'), findsNothing);
+      expect(find.text('未检测到'), findsWidgets);
+      expect(find.text('AI'), findsOneWidget);
+      expect(find.textContaining('未见泄漏迹象'), findsNothing);
+      expect(find.textContaining('无法判定'), findsOneWidget);
+    });
+
+    testWidgets('混合端口关闭：禁用选池并明示直连实测', (tester) async {
+      int calls = 0;
+      await tester.pumpWidget(card(
+        proxyPort: 0,
+        fetcher: (_) async {
+          calls++;
+          return okSnap('198.51.100.7');
+        },
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('混合端口已关闭，不可选池检测'), findsOneWidget);
+      expect(find.textContaining('未按所选池实测'), findsOneWidget);
+      expect(find.textContaining('混合端口关闭 · 直连实测，未作泄漏判定'), findsOneWidget);
+      expect(find.text('所选池实测'), findsNothing);
+      final InkWell selector = tester.widget<InkWell>(
+          find.byKey(const ValueKey<String>('network-pool-selector')));
+      expect(selector.onTap, isNull);
+      await tester
+          .tap(find.byKey(const ValueKey<String>('network-pool-selector')));
+      await tester.pump();
+      expect(find.text('AI'), findsNothing);
+      expect(calls, 1);
+    });
+
+    testWidgets('拦截池：预计拦截 · 非泄漏，旧出口不残留', (tester) async {
+      await tester.pumpWidget(card(
+        fetcher: (NetworkProbeOption? selected) async =>
+            selected?.poolId == 'pool-block'
+                ? const NetworkSnapshot(
+                    error: '出口 IP 检测失败：连接被拒绝',
+                    baseline: DirectBaseline(ip: '198.51.100.7'),
+                  )
+                : okSnap('203.0.113.1', v6: '2001:db8::99'),
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('203.0.113.1'), findsOneWidget);
+      await tester
+          .tap(find.byKey(const ValueKey<String>('network-pool-selector')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('拦截池'));
+      await tester.pumpAndSettle();
+      expect(find.text('203.0.113.1'), findsNothing);
+      expect(find.text('预计拦截 · 非泄漏'), findsOneWidget);
+      expect(find.text('预计拦截'), findsNWidgets(2));
+      expect(find.textContaining('无 IPv4 出口 · 非泄漏'), findsOneWidget);
+      expect(find.textContaining('无 IPv6 出口 · 非泄漏'), findsOneWidget);
+      expect(find.textContaining('疑似泄漏'), findsNothing);
+    });
   });
 }

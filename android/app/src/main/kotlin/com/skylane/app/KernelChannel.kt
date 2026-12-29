@@ -350,6 +350,9 @@ object KernelChannel {
                     "savedLocalProxyPassword" -> result.success(
                         BootState.savedLocalProxyPassword(activity),
                     )
+                    "savedLocalProxyCredentials" -> result.success(
+                        BootState.savedLocalProxyCredentials(activity),
+                    )
                     "getStatus" -> result.success(
                         mapOf(
                             "state" to KernelState.state,

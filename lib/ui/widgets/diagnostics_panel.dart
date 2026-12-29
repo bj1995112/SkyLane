@@ -6,9 +6,11 @@
 /// - 链路追踪：真实 DNS 解析计时 + 按实际编译规则判定
 ///   （复用 match_simulator）+ 出口节点直连握手计时；路径一跳
 ///   Android 无 traceroute API，如实标注不支持。
-/// - 泄漏检测：经本地混合端口 vs 不经混合端口的出口 IP / DNS
-///   解析器出口 / IPv6 出口对比；WebRTC 原生无法实测，只报
-///   防泄漏开关状态。
+/// - 泄漏检测：经本地混合端口 vs 不经混合端口的出口 IP / IPv6
+///   出口对比（与直连不同为正常、一致才疑似泄漏，与首页徽章
+///   同一套判定）；EDNS 只作节点解析器信息展示（经所选路径
+///   看到的是节点侧解析器、不是内核 DNS 出口，不判 DNS
+///   泄漏）；WebRTC 原生无法实测，只报防泄漏开关状态。
 /// - 解锁检测：服务 HTTP 可达性（可达/不可达+耗时，可达 ≠ 解锁，明示）；
 ///   站点与候选域名同源于 net_diagnostics 的单一注册表。
 library;
@@ -1080,9 +1082,10 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Text(
-          '对比经本地混合端口（内核路由决定出口）与不经混合端口两条路径的'
-          '出口 IP、DNS 解析器出口与 IPv6 出口。已连接时 TUN 可能同时接管'
-          '两条路径，结果按实际观测如实标注。',
+          '对比经本地混合端口（内核路由决定出口）与不经混合端口（直连基线）'
+          '两条路径的出口 IP 与 IPv6 出口：与直连不同为正常，一致才疑似'
+          '泄漏（与首页徽章同一口径）。节点解析器（EDNS）只作信息展示，'
+          '不判定 DNS 泄漏。',
           style: AppText.of(context).bodySmall(),
         ),
         const SizedBox(height: AppSpacing.md),
@@ -1129,7 +1132,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         if (!_leakRunning && _leakItems == null) ...<Widget>[
           const SizedBox(height: AppSpacing.md),
           _emptyHint(Icons.water_drop_outlined,
-              '尚未检测。点「开始检测」对比真实 IP、DNS、IPv6 与 WebRTC。'),
+              '尚未检测。点「开始检测」对比真实 IP、IPv6 与 WebRTC，节点解析器作信息展示。'),
         ],
         if (_leakNote != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
@@ -1149,6 +1152,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
       LeakVerdict.ok => (Icons.check_circle_outline, palette.success, '正常'),
       LeakVerdict.warn => (Icons.warning_amber_outlined, palette.warning, '注意'),
       LeakVerdict.unknown => (Icons.help_outline, palette.textMuted, '无法判定'),
+      LeakVerdict.info => (Icons.info_outline, palette.textMuted, '信息'),
     };
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.md),
@@ -1292,7 +1296,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                 const SizedBox(height: AppSpacing.xs),
                 infoRow('出口 IP', values?.ip),
                 infoRow(
-                  'DNS 解析器',
+                  '节点解析器',
                   values?.dns,
                   subValue: values?.dns == null ? null : values!.dnsGeo,
                 ),
@@ -1333,14 +1337,14 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           pathRow(
             icon: Icons.alt_route_outlined,
             title: '不经混合端口',
-            subtitle: _engine.connected ? '已连接时仍可能被 TUN 接管，经内核分流' : '本机直连（基线）',
+            subtitle: _engine.connected ? '本机直连基线（本应用排除出 TUN）' : '本机直连（基线）',
             values: _leakDirect,
           ),
           const SizedBox(height: AppSpacing.md),
           pathRow(
             icon: Icons.hub_outlined,
             title: '经本地混合端口',
-            subtitle: '内核路由决定出口，与上方对比判定泄漏',
+            subtitle: '内核路由决定出口；与直连不同为正常，一致才疑似泄漏',
             values: _leakProxy,
             note: measured || _leakRunning ? _leakProxyNote : proxyNote,
           ),
@@ -1390,9 +1394,9 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           tracked(fetchText(kPublicIpUrl, proxyPort: mixedPort)),
         tracked(fetchText(kEdnsUrl)),
         if (mixedAvailable) tracked(fetchText(kEdnsUrl, proxyPort: mixedPort)),
-        tracked(fetchText(kPublicIp64Url)),
+        tracked(fetchText(kPublicIp6Url)),
         if (mixedAvailable)
-          tracked(fetchText(kPublicIp64Url, proxyPort: mixedPort)),
+          tracked(fetchText(kPublicIp6Url, proxyPort: mixedPort)),
       ]);
       final FetchResult directIpResult = results[0];
       final FetchResult? proxyIpResult = mixedAvailable ? results[1] : null;
@@ -1433,6 +1437,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           proxyDnsGeo: proxyDns?.geo,
           directV6: directV6,
           proxyV6: proxyV6,
+          ipv6Mode: widget.controller.settings.ipv6Mode,
           webrtcProtection: widget.controller.settings.webrtcLeakProtection,
         );
       });

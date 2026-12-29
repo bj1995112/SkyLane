@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/core/bundled_rulesets.dart';
+import 'package:skylane/core/probe_auth.dart';
 import 'package:skylane/core/ruleset_updater.dart';
 import 'package:skylane/data/app_store.dart';
 
@@ -175,6 +177,41 @@ void main() {
       expect(result.viaProxy, isTrue);
       // HTTP proxy requests carry the absolute URI.
       expect(seenUri, contains('example.com/geosite-cn.srs'));
+    });
+
+    test('LAN sharing occupying mixed port: downloads with LAN auth', () async {
+      // The mixed inbound then carries only the LAN user; the
+      // unified resolver must present it or the download 407s
+      // (and silently falls back to direct).
+      String? seenAuth;
+      final proxy = await _server((req) {
+        seenAuth = req.headers.value('proxy-authorization');
+        final String expected =
+            'Basic ${base64Encode(utf8.encode('lan-user:lan-pass'))}';
+        if (seenAuth != expected) {
+          req.response.statusCode = 407;
+          req.response.headers
+              .set('proxy-authenticate', 'Basic realm="sing-box"');
+          req.response.close();
+          return;
+        }
+        _ok(req);
+      });
+      addTearDown(() => proxy.close(force: true));
+      registerRunningMixedAuth(
+        mixedPort: proxy.port,
+        lanUsername: 'lan-user',
+        lanPassword: 'lan-pass',
+      );
+      addTearDown(clearRunningMixedAuth);
+      final result = await downloadBytesRacing(
+        'http://example.com/geosite-cn.srs',
+        candidatesFor: (url) => <String>[url],
+        proxyPort: proxy.port,
+      );
+      expect(result.viaProxy, isTrue);
+      expect(result.bytes, _srs);
+      expect(seenAuth, isNot(contains(localProxyPassword)));
     });
 
     test('dead proxy route falls back to direct', () async {
