@@ -436,6 +436,13 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           // proxy tab （去代理页添加 / 导入节点修复）, instead of a
           // drawer that only closes itself.
           onOpenProxy: () => _selectTab(1),
+          onSimulateDomain: (String domain) {
+            setState(() {
+              _simDomain = domain;
+              _simRequestId++;
+            });
+            _selectTab(2);
+          },
         );
     }
   }

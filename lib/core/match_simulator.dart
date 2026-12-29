@@ -22,6 +22,7 @@ import 'dart:io';
 import 'models.dart';
 import 'probe_auth.dart';
 import 'ruleset_match.dart';
+import 'ruleset_sources.dart';
 
 /// One simulated connection. [domain] and [ip] are mutually
 /// exclusive in practice (the user types one target); the other
@@ -314,6 +315,204 @@ class SimOutcome {
     if (h == null) return finalOutbound;
     return h.outbound ?? h.action ?? finalOutbound;
   }
+}
+
+/// 规则集速查 category for one set. The split that matters for
+/// troubleshooting: a hit in a disabled set explains nothing
+/// about live routing — it is belonging only, currently inert.
+enum RulesetLookupCategory {
+  /// Enabled and the target belongs to the set.
+  enabledHit,
+
+  /// Disabled, but the target belongs to the set. Shown so
+  /// "why is this not blocked / not direct" can be answered:
+  /// the set would match if it were turned on.
+  disabledHit,
+
+  /// Cache missing/corrupt, or the set needs inputs the target
+  /// cannot supply (geoip set vs unresolved domain, geosite
+  /// set vs bare IP). Never reported as a miss.
+  unknown,
+
+  /// Definitely not in the set.
+  miss,
+}
+
+/// One policy referencing a rule-set (via its flow class).
+class RulesetLookupReference {
+  const RulesetLookupReference({
+    required this.policyName,
+    required this.className,
+    required this.policyEnabled,
+    required this.actionLabel,
+  });
+
+  final String policyName;
+  final String className;
+  final bool policyEnabled;
+
+  /// 代理 / 直连 / 拦截 / DNS — what the policy does on a hit.
+  final String actionLabel;
+}
+
+/// One rule-set row in the 规则集速查 list.
+class RulesetLookupEntry {
+  const RulesetLookupEntry({
+    required this.ref,
+    required this.verdict,
+    required this.detail,
+    required this.sourceLabel,
+    required this.references,
+  });
+
+  final RuleSetRef ref;
+  final RulesetVerdict verdict;
+
+  /// Why, from the same cache matcher the simulator uses
+  /// (matched suffix / IP range, or why it cannot be decided).
+  final String detail;
+
+  /// Human source name (SagerNet 官方 / custom library name / …).
+  final String sourceLabel;
+
+  /// Policies whose flow class references this set's logical
+  /// tag, enabled first. Empty = nothing routes by this set.
+  final List<RulesetLookupReference> references;
+
+  String get displayName => ref.displayName ?? ref.logicalTag;
+
+  RulesetLookupCategory get category => switch (verdict) {
+        RulesetVerdict.hit => ref.enabled
+            ? RulesetLookupCategory.enabledHit
+            : RulesetLookupCategory.disabledHit,
+        RulesetVerdict.unknown => RulesetLookupCategory.unknown,
+        RulesetVerdict.miss => RulesetLookupCategory.miss,
+      };
+}
+
+/// Full 规则集速查 outcome for one target, entries sorted
+/// enabled-hit → disabled-hit → unknown → miss (referenced
+/// sets first inside a category, then by name).
+class RulesetLookupResult {
+  const RulesetLookupResult(this.entries);
+
+  final List<RulesetLookupEntry> entries;
+
+  int countOf(RulesetLookupCategory c) =>
+      entries.where((RulesetLookupEntry e) => e.category == c).length;
+
+  List<RulesetLookupEntry> ofCategory(RulesetLookupCategory c) =>
+      entries.where((RulesetLookupEntry e) => e.category == c).toList();
+}
+
+String _lookupSourceLabel(RoutingProfile profile, RuleSetRef ref) {
+  final String? custom = profile.customRulesetSourceById(ref.sourceId)?.name;
+  if (custom != null && custom.trim().isNotEmpty) return custom.trim();
+  return RulesetSource.labels[ref.sourceId] ??
+      (isCustomRulesetSource(ref.sourceId) ? '自定义来源' : ref.sourceId);
+}
+
+String _lookupActionLabel(FlowActionType type) => switch (type) {
+      FlowActionType.route => '代理',
+      FlowActionType.direct => '直连',
+      FlowActionType.block || FlowActionType.reject => '拦截',
+      FlowActionType.dns => 'DNS',
+    };
+
+/// 规则集速查： judges [input] against every rule-set declared
+/// on [profile] — enabled and disabled alike — using only the
+/// local caches and the exact matcher the simulator's rule
+/// evaluation uses ([matchTargetInCachedRuleset], .srs binary
+/// parsing included). No download is triggered and the target
+/// never leaves the device.
+///
+/// [input] should be the simulator outcome's effective input
+/// (FakeIP answers already excluded), so a domain is judged by
+/// name plus every real resolved address: all-hit / all-miss
+/// is definite, a mix across addresses stays unknown, exactly
+/// like a compiled `rule_set` rule in the simulator.
+///
+/// The single-source rule-set口径 is untouched: variants are
+/// reported as they exist on the profile, never merged across
+/// sources.
+Future<RulesetLookupResult> lookupRulesetsForInput(
+  RoutingProfile profile,
+  SimInput input,
+) async {
+  final Map<String, List<RulesetLookupReference>> refsByTag =
+      <String, List<RulesetLookupReference>>{};
+  for (final FlowPolicy policy in profile.policies) {
+    for (final String tag in policy.flowClass.ruleSetTags) {
+      (refsByTag[tag] ??= <RulesetLookupReference>[]).add(
+        RulesetLookupReference(
+          policyName: policy.name,
+          className: policy.flowClass.name,
+          policyEnabled: policy.enabled,
+          actionLabel: _lookupActionLabel(policy.action.type),
+        ),
+      );
+    }
+  }
+  for (final List<RulesetLookupReference> refs in refsByTag.values) {
+    refs.sort((RulesetLookupReference a, RulesetLookupReference b) =>
+        (b.policyEnabled ? 1 : 0).compareTo(a.policyEnabled ? 1 : 0));
+  }
+
+  final List<String> ips = input.effectiveIps;
+  Future<RulesetLookupEntry> judge(RuleSetRef ref) async {
+    final List<DomainVerdict> perTarget = <DomainVerdict>[
+      if (ips.isEmpty)
+        await matchTargetInCachedRuleset(ref,
+            domain: input.domain, ip: input.ip)
+      else
+        for (final String addr in ips)
+          await matchTargetInCachedRuleset(ref, domain: input.domain, ip: addr),
+    ];
+    final DomainVerdict verdict = perTarget.length == 1
+        ? perTarget.single
+        : DomainVerdict(
+            perTarget
+                    .every((DomainVerdict d) => d.verdict == RulesetVerdict.hit)
+                ? RulesetVerdict.hit
+                : perTarget.every(
+                        (DomainVerdict d) => d.verdict == RulesetVerdict.miss)
+                    ? RulesetVerdict.miss
+                    : RulesetVerdict.unknown,
+            perTarget
+                .map((DomainVerdict d) => d.detail)
+                .where((String d) => d.isNotEmpty)
+                .toSet()
+                .join('；'),
+          );
+    return RulesetLookupEntry(
+      ref: ref,
+      verdict: verdict.verdict,
+      detail: verdict.detail,
+      sourceLabel: _lookupSourceLabel(profile, ref),
+      references: refsByTag[ref.logicalTag] ?? const <RulesetLookupReference>[],
+    );
+  }
+
+  final List<RulesetLookupEntry> entries = await Future.wait(
+    <Future<RulesetLookupEntry>>[
+      for (final RuleSetRef ref in profile.ruleSets) judge(ref),
+    ],
+  );
+  int rank(RulesetLookupEntry e) => switch (e.category) {
+        RulesetLookupCategory.enabledHit => 0,
+        RulesetLookupCategory.disabledHit => 1,
+        RulesetLookupCategory.unknown => 2,
+        RulesetLookupCategory.miss => 3,
+      };
+  entries.sort((RulesetLookupEntry a, RulesetLookupEntry b) {
+    final int byRank = rank(a).compareTo(rank(b));
+    if (byRank != 0) return byRank;
+    final int byRef = (b.references.isNotEmpty ? 1 : 0)
+        .compareTo(a.references.isNotEmpty ? 1 : 0);
+    if (byRef != 0) return byRef;
+    return a.displayName.compareTo(b.displayName);
+  });
+  return RulesetLookupResult(entries);
 }
 
 bool _isTerminalAction(String? action) =>

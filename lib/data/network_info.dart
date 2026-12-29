@@ -62,6 +62,15 @@
 /// IPs, DNS resolver and IPv6). A successful baseline is cached
 /// in memory for 5 minutes.
 ///
+/// The IPv6 exit gets the same treatment ([resolveIpv6ExitDetail]):
+/// the IPv6-only probe learns the address, then its region is
+/// resolved through the same cache → hedged multi-source race
+/// (bucketed by that IPv6 address) via the by-IP endpoints,
+/// still through the selected pool — never direct, and never
+/// borrowed from the IPv4 exit's region. A failed IPv6 geo
+/// round returns the IP-only detail with per-source statuses
+/// so the card can say 地区查询失败，可刷新重试 honestly.
+///
 /// Privacy: exit-IP queries are NEVER made over a direct
 /// connection (that would leak the exit IP to the provider
 /// from the real address and measure the wrong egress); every
@@ -82,6 +91,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../core/local_proxy_client.dart';
 import '../core/probe_auth.dart';
+import 'geo_names_zh.dart';
 import 'net_diagnostics.dart'
     show
         ExitVsDirect,
@@ -143,6 +153,7 @@ class ExitIpDetail {
   const ExitIpDetail({
     required this.ip,
     this.country,
+    this.countryCode,
     this.region,
     this.city,
     this.isp,
@@ -155,7 +166,19 @@ class ExitIpDetail {
   });
 
   final String ip;
+
+  /// Provider's raw country text (English name, or a bare code
+  /// from code-only sources). Never localised in storage:
+  /// display mapping lives in geo_names_zh.dart so a language
+  /// switch re-renders the same cached result.
   final String? country;
+
+  /// ISO 3166-1 alpha-2 country code when the source reported
+  /// one (GeoJS / ipquery `country_code`, freeipapi
+  /// `countryCode`, ipwho `country_code`, country.is `country`,
+  /// Cloudflare `loc`). Persisted with the geo cache; old cache
+  /// entries without it resolve via the English [country] name.
+  final String? countryCode;
   final String? region;
   final String? city;
   final String? isp;
@@ -175,6 +198,7 @@ class ExitIpDetail {
 
   bool get hasGeo =>
       (country?.isNotEmpty ?? false) ||
+      (countryCode?.isNotEmpty ?? false) ||
       (region?.isNotEmpty ?? false) ||
       (city?.isNotEmpty ?? false);
 
@@ -188,7 +212,9 @@ class ExitIpDetail {
       ((asn?.isNotEmpty ?? false) && (isp?.isNotEmpty ?? false));
 
   ExitIpDetail copyWith({
+    String? ip,
     String? country,
+    String? countryCode,
     String? region,
     String? city,
     String? isp,
@@ -200,8 +226,9 @@ class ExitIpDetail {
     List<GeoSourceStatus>? sourceStatuses,
   }) {
     return ExitIpDetail(
-      ip: ip,
+      ip: ip ?? this.ip,
       country: country ?? this.country,
+      countryCode: countryCode ?? this.countryCode,
       region: region ?? this.region,
       city: city ?? this.city,
       isp: isp ?? this.isp,
@@ -221,6 +248,7 @@ class ExitIpDetail {
     if (other.ip != ip || hasGeo || !other.hasGeo) return this;
     return copyWith(
       country: other.country,
+      countryCode: other.countryCode,
       region: other.region,
       city: other.city,
       isp: isp ?? other.isp,
@@ -247,14 +275,22 @@ class ExitIpDetail {
     return null;
   }
 
-  String get locationLabel {
-    final List<String> parts = <String>[
-      if (country != null && country!.isNotEmpty) country!,
-      if (region != null && region!.isNotEmpty && region != country) region!,
-      if (city != null && city!.isNotEmpty && city != region) city!,
-    ];
-    return parts.isEmpty ? '未知地区' : parts.join(' · ');
-  }
+  /// Raw (English) location line, as providers reported it.
+  String get locationLabel => locationLabelFor(chinese: false);
+
+  /// Location line in the UI language: Chinese UI maps country
+  /// (by [countryCode], falling back to the English name for
+  /// old cache entries) and common region/city names to
+  /// Chinese; English UI keeps the provider text. Unlisted
+  /// places stay verbatim in both.
+  String locationLabelFor({required bool chinese}) => geoLocationLabel(
+        country: country,
+        countryCode: countryCode,
+        region: region,
+        city: city,
+        chinese: chinese,
+        unknownLabel: chinese ? '未知地区' : 'Unknown region',
+      );
 }
 
 class LocalInterfaceInfo {
@@ -315,6 +351,7 @@ class NetworkSnapshot {
   const NetworkSnapshot({
     this.exit,
     this.ipv6Exit,
+    this.ipv6ExitDetail,
     this.dnsResolver,
     this.dnsGeo,
     this.baseline,
@@ -323,10 +360,21 @@ class NetworkSnapshot {
     this.fetchedAt,
     this.error,
     this.geoSourceStatuses = const <GeoSourceStatus>[],
+    this.ipv6GeoSourceStatuses = const <GeoSourceStatus>[],
   });
 
   final ExitIpDetail? exit;
   final String? ipv6Exit;
+
+  /// IPv6 exit with its own measured region (same geo race /
+  /// cache as the main exit, keyed by the IPv6 address). Null
+  /// when no IPv6 exit was measured — or in snapshots built
+  /// before the IPv6 geo query existed, where [ipv6Exit] alone
+  /// honestly means 地区未查询. A non-null detail without geo
+  /// means the query ran and failed (see
+  /// [ipv6GeoSourceStatuses]); it never borrows the IPv4
+  /// exit's region.
+  final ExitIpDetail? ipv6ExitDetail;
   final String? dnsResolver;
   final String? dnsGeo;
 
@@ -343,14 +391,20 @@ class NetworkSnapshot {
   /// exit itself could not be measured at all.
   final List<GeoSourceStatus> geoSourceStatuses;
 
+  /// Geo source outcomes for the IPv6 exit's region round.
+  final List<GeoSourceStatus> ipv6GeoSourceStatuses;
+
   NetworkSnapshot copyWith({
     ExitIpDetail? exit,
+    ExitIpDetail? ipv6ExitDetail,
     String? error,
     List<GeoSourceStatus>? geoSourceStatuses,
+    List<GeoSourceStatus>? ipv6GeoSourceStatuses,
   }) {
     return NetworkSnapshot(
       exit: exit ?? this.exit,
       ipv6Exit: ipv6Exit,
+      ipv6ExitDetail: ipv6ExitDetail ?? this.ipv6ExitDetail,
       dnsResolver: dnsResolver,
       dnsGeo: dnsGeo,
       baseline: baseline,
@@ -359,6 +413,8 @@ class NetworkSnapshot {
       fetchedAt: fetchedAt,
       error: error ?? this.error,
       geoSourceStatuses: geoSourceStatuses ?? this.geoSourceStatuses,
+      ipv6GeoSourceStatuses:
+          ipv6GeoSourceStatuses ?? this.ipv6GeoSourceStatuses,
     );
   }
 
@@ -370,6 +426,14 @@ class NetworkSnapshot {
     return interfaces.isEmpty ? null : interfaces.first;
   }
 }
+
+/// Path-segment form of an IP for by-IP geo endpoints. IPv4
+/// passes through unchanged; an IPv6 address's colons are
+/// percent-encoded (`2001%3Adb8%3A%3A1`) so every provider
+/// receives one unambiguous path segment (GeoJS
+/// `get.geojs.io/v1/ip/geo/{ip}.json` included) instead of a
+/// raw-colon form some routers misparse.
+String _ipPath(String ip) => Uri.encodeComponent(ip);
 
 String? _s(Object? v) {
   final String t = v?.toString().trim() ?? '';
@@ -384,8 +448,8 @@ String? _asnLabel(Object? v) {
   return t.toUpperCase().startsWith('AS') ? 'AS${t.substring(2)}' : 'AS$t';
 }
 
-/// ipwho.is response: {success, ip, country, region, city,
-/// connection:{asn, org, isp}, timezone:{id}}.
+/// ipwho.is response: {success, ip, country, country_code,
+/// region, city, connection:{asn, org, isp}, timezone:{id}}.
 ExitIpDetail? parseIpWho(String body) {
   try {
     final Object? decoded = jsonDecode(body);
@@ -400,6 +464,8 @@ ExitIpDetail? parseIpWho(String body) {
     return ExitIpDetail(
       ip: ip,
       country: _s(decoded['country']),
+      countryCode: normalizeCountryCode(
+          _s(decoded['country_code']) ?? _s(decoded['countryCode'])),
       region: _s(decoded['region']),
       city: _s(decoded['city']),
       isp: _s(conn['isp']) ?? _s(conn['org']),
@@ -436,6 +502,7 @@ ExitIpDetail? parseIpInfo(String body) {
     return ExitIpDetail(
       ip: ip,
       country: _s(decoded['country']),
+      countryCode: normalizeCountryCode(_s(decoded['country'])),
       region: _s(decoded['region']),
       city: _s(decoded['city']),
       isp: isp,
@@ -456,10 +523,11 @@ ExitIpDetail? parseIpInfo(String body) {
 /// requester's own address, which through the mixed inbound is
 /// the measured pool exit.
 String freeIpApiUrl([String? ip]) =>
-    'https://free.freeipapi.com/api/v1/json${ip == null ? '' : '/$ip'}';
+    'https://free.freeipapi.com/api/v1/json${ip == null ? '' : '/${_ipPath(ip)}'}';
 
-/// FreeIPAPI response: {ipAddress, countryName, regionName,
-/// cityName, asn: "13335", asnOrganization, timeZones: [...]}.
+/// FreeIPAPI response: {ipAddress, countryName, countryCode,
+/// regionName, cityName, asn: "13335", asnOrganization,
+/// timeZones: [...]}.
 /// Location fields are null for private / unknown addresses;
 /// that yields an IP-only detail the resolver treats as
 /// 未返回地区 rather than a geo success.
@@ -474,6 +542,7 @@ ExitIpDetail? parseFreeIpApi(String body) {
     return ExitIpDetail(
       ip: ip,
       country: _s(decoded['countryName']) ?? _s(decoded['countryCode']),
+      countryCode: normalizeCountryCode(_s(decoded['countryCode'])),
       region: _s(decoded['regionName']),
       city: _s(decoded['cityName']),
       isp: _s(decoded['asnOrganization']),
@@ -494,7 +563,7 @@ ExitIpDetail? parseFreeIpApi(String body) {
 /// pool, never direct (see library doc).
 String geoJsUrl([String? ip]) => ip == null
     ? 'https://ipv4.geojs.io/v1/ip/geo.json'
-    : 'https://get.geojs.io/v1/ip/geo/$ip.json';
+    : 'https://get.geojs.io/v1/ip/geo/${_ipPath(ip)}.json';
 
 /// GeoJS IP-only self-query (no geo fields requested): the
 /// direct baseline's second source, so the real address is
@@ -537,7 +606,8 @@ ExitIpDetail? parseGeoJs(String body) {
       country: _s(decoded['country']) ??
           (countryCode == null
               ? null
-              : _countryNameOf(countryCode) ?? countryCode),
+              : geoCountryEnglishName(countryCode) ?? countryCode),
+      countryCode: normalizeCountryCode(countryCode),
       region: _s(decoded['region']),
       city: _s(decoded['city']),
       isp: isp,
@@ -555,7 +625,7 @@ ExitIpDetail? parseGeoJs(String body) {
 /// exit); with [ip] it looks that address up — still sent
 /// through the pool, never direct (see library doc).
 String ipQueryUrl([String? ip]) =>
-    'https://api.ipquery.io/${ip ?? ''}?format=json';
+    'https://api.ipquery.io/${ip == null ? '' : _ipPath(ip)}?format=json';
 
 /// ipquery.io response: {ip, isp:{asn:"AS15169", org, isp},
 /// location:{country, country_code, state, city, timezone}}.
@@ -579,7 +649,8 @@ ExitIpDetail? parseIpQuery(String body) {
           _s(decoded['country']) ??
           (countryCode == null
               ? null
-              : _countryNameOf(countryCode) ?? countryCode),
+              : geoCountryEnglishName(countryCode) ?? countryCode),
+      countryCode: normalizeCountryCode(countryCode),
       region: _s(loc['state']) ??
           _s(decoded['state']) ??
           _s(loc['region']) ??
@@ -601,15 +672,17 @@ ExitIpDetail? parseIpQuery(String body) {
 /// country.is lookup URL (extra fields requested explicitly;
 /// the bare response is country-only). Omitting [ip]
 /// self-queries; with [ip] it still goes through the pool.
-String countryIsUrl([String? ip]) => 'https://api.country.is/${ip ?? ''}'
+String countryIsUrl([String? ip]) =>
+    'https://api.country.is/${ip == null ? '' : _ipPath(ip)}'
     '?fields=city,subdivision,asn,location';
 
 /// country.is response: {ip, country:"HK", city,
 /// subdivision, asn:{number, organization},
-/// location:{time_zone}}. `country` is an ISO code, mapped to
-/// the English name via [_countryNames] (unknown codes stay as
-/// the code rather than guessing). `subdivision` is tolerated
-/// as a plain string or a {name/code} object.
+/// location:{time_zone}}. `country` is an ISO code: kept as
+/// [ExitIpDetail.countryCode] and mapped to the English name
+/// for the raw country text (unknown codes stay as the code
+/// rather than guessing). `subdivision` is tolerated as a
+/// plain string or a {name/code} object.
 ExitIpDetail? parseCountryIs(String body) {
   try {
     final Object? decoded = jsonDecode(body);
@@ -627,8 +700,11 @@ ExitIpDetail? parseCountryIs(String body) {
         decoded['location'] is Map ? decoded['location'] as Map : const {};
     return ExitIpDetail(
       ip: ip,
-      country:
-          countryRaw == null ? null : _countryNameOf(countryRaw) ?? countryRaw,
+      country: countryRaw == null
+          ? null
+          : geoCountryEnglishName(countryRaw) ?? countryRaw,
+      countryCode:
+          normalizeCountryCode(countryRaw) ?? geoCountryCodeForName(countryRaw),
       region: region,
       city: _s(decoded['city']),
       isp: _s(asnMap['organization']) ?? _s(decoded['organization']),
@@ -668,7 +744,8 @@ ExitIpDetail? parseCloudflareTrace(String body) {
       (loc == null || loc.isEmpty || loc == 'XX' || loc == 'T1') ? null : loc;
   return ExitIpDetail(
     ip: ip,
-    country: code == null ? null : _countryNameOf(code) ?? code,
+    country: code == null ? null : geoCountryEnglishName(code) ?? code,
+    countryCode: normalizeCountryCode(code),
     source: 'cloudflare.com',
   );
 }
@@ -962,6 +1039,9 @@ class ExitGeoCache {
     final ExitIpDetail detail = ExitIpDetail(
       ip: ip,
       country: _s(raw['country']),
+      // Absent in pre-code cache files: display then resolves
+      // the country from the English name instead.
+      countryCode: normalizeCountryCode(_s(raw['countryCode'])),
       region: _s(raw['region']),
       city: _s(raw['city']),
       isp: _s(raw['isp']),
@@ -980,6 +1060,7 @@ class ExitGeoCache {
             <String, Object?>{
               'ip': d.ip,
               'country': d.country,
+              'countryCode': d.countryCode,
               'region': d.region,
               'city': d.city,
               'isp': d.isp,
@@ -1190,12 +1271,29 @@ class _Attempt {
   bool get geoOk => detail != null && detail!.hasGeo;
 }
 
+/// Same address, tolerating representation differences (an
+/// expanded vs compressed IPv6 form from a provider must not
+/// read as a different exit, nor split the geo cache key).
+bool _sameIp(String a, String b) {
+  if (a == b) return true;
+  final InternetAddress? ia = InternetAddress.tryParse(a);
+  final InternetAddress? ib = InternetAddress.tryParse(b);
+  if (ia == null || ib == null) return false;
+  final List<int> ra = ia.rawAddress;
+  final List<int> rb = ib.rawAddress;
+  if (ra.length != rb.length) return false;
+  for (int i = 0; i < ra.length; i++) {
+    if (ra[i] != rb[i]) return false;
+  }
+  return true;
+}
+
 /// One source attempt: never throws, always records why it
 /// failed. [parse] returning null on a 200 is a parse failure;
 /// a parsed detail without geo fields is 未返回地区 (its IP is
 /// still kept as a candidate for the degraded result). When
-/// [expectedIp] is set (self-query-only sources), a detail for
-/// a different IP is rejected as `mismatch`.
+/// [expectedIp] is set (known exit IP), a detail for a
+/// different IP is rejected as `mismatch`.
 Future<_Attempt> _attempt(
   NetworkHttpGet get,
   String source,
@@ -1228,16 +1326,18 @@ Future<_Attempt> _attempt(
     return _Attempt(
         GeoSourceStatus(source: source, ok: false, errorKind: 'parse'));
   }
-  if (expectedIp != null && detail.ip != expectedIp) {
-    // Self-query-only source (Cloudflare trace) answered for a
-    // different egress than the known exit: its country must
-    // not be attributed to this exit, and its IP must not
-    // become the degraded candidate either.
+  if (expectedIp != null && !_sameIp(detail.ip, expectedIp)) {
+    // The answer is for a different address than the known
+    // exit (a self-query-only source such as the Cloudflare
+    // trace egressing via the other family, or a by-IP source
+    // falling back to the requester): its region must not be
+    // attributed to this exit, and its IP must not become the
+    // degraded candidate either.
     return _Attempt(GeoSourceStatus(
       source: source,
       ok: false,
       errorKind: 'mismatch',
-      note: 'trace 返回 IP 与已知出口不一致',
+      note: '返回 IP 与已知出口不一致',
     ));
   }
   if (!detail.hasGeo) {
@@ -1321,16 +1421,12 @@ List<GeoSourceStatus> _sortedStatuses(List<GeoSourceStatus> statuses) {
 /// timeout.
 class _GeoSourceSpec {
   const _GeoSourceSpec(this.source, this.url, this.parse, this.timeout,
-      {this.requireIpMatch = false, this.hedgeable = true});
+      {this.hedgeable = true});
 
   final String source;
   final String url;
   final ExitIpDetail? Function(String body) parse;
   final Duration timeout;
-
-  /// Self-query-only sources (Cloudflare trace): reject the
-  /// answer when it reports a different IP than the known exit.
-  final bool requireIpMatch;
 
   /// Minute-tier sources may join on the hedge timer while an
   /// earlier source is still in flight. Non-hedgeable sources
@@ -1362,14 +1458,14 @@ List<_GeoSourceSpec> _geoSourceSpecs(String? ip, Duration sourceTimeout) {
         'country.is', countryIsUrl(ip), parseCountryIs, sourceTimeout),
     _GeoSourceSpec(
       'ipwho.is',
-      ip == null ? 'https://ipwho.is/' : 'https://ipwho.is/$ip',
+      ip == null ? 'https://ipwho.is/' : 'https://ipwho.is/${_ipPath(ip)}',
       parseIpWho,
       sourceTimeout,
       hedgeable: false,
     ),
     _GeoSourceSpec('cloudflare.com', cloudflareTraceUrl, parseCloudflareTrace,
         sourceTimeout,
-        requireIpMatch: true, hedgeable: false),
+        hedgeable: false),
   ];
 }
 
@@ -1439,7 +1535,12 @@ Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses, String? ip})>
     hedge?.cancel();
     hedge = null;
     done.complete((
-      detail: detail,
+      // Normalise to the probed address form so the cache key
+      // and the card agree even when a provider answers with
+      // an expanded IPv6 spelling.
+      detail: (detail != null && ip != null && detail.ip != ip)
+          ? detail.copyWith(ip: ip)
+          : detail,
       statuses: _sortedStatuses(statuses),
       ip: detail?.ip ?? candidateIp,
     ));
@@ -1499,7 +1600,9 @@ Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses, String? ip})>
       spec.url,
       spec.parse,
       timeout: spec.timeout,
-      expectedIp: spec.requireIpMatch ? ip : null,
+      // By-IP answers must be for the queried address;
+      // self-query-only sources (trace) must match it too.
+      expectedIp: ip,
     ).then((_Attempt r) {
       if (settled()) return; // Loser 429 must not cool the source.
       if (r.status.statusCode == 429) {
@@ -1574,6 +1677,77 @@ Future<ExitIpDetail?> resolveExitDetail({
   return result.detail;
 }
 
+/// A geo race win, stamped and cached — unless it is only
+/// provisional and complete geo for the same IP is already
+/// cached, which then wins instead. Shared by the main exit
+/// and the IPv6 exit so both get identical TTL / downgrade
+/// behaviour. Appends any cache note to [statuses].
+ExitIpDetail _finishGeoWin(
+  ExitGeoCache geoCache,
+  DateTime Function() clock,
+  ExitIpDetail detail,
+  List<GeoSourceStatus> statuses,
+) {
+  if (!detail.isCompleteGeo) {
+    // A provisional win must not displace known complete geo
+    // for the same IP (possible on the self-query path, where
+    // the cache could not short-circuit before the race).
+    final ExitIpDetail? cached = geoCache.lookup(detail.ip, clock());
+    if (cached != null && cached.isCompleteGeo) {
+      statuses.add(const GeoSourceStatus(
+        source: '本地缓存',
+        ok: true,
+        note: '本轮仅国家级结果，沿用 7 天内完整缓存地区',
+      ));
+      return cached;
+    }
+  }
+  final ExitIpDetail stamped = detail.copyWith(
+    geoFetchedAt: clock(),
+    geoFromCache: false,
+  );
+  geoCache.store(stamped, clock());
+  return stamped;
+}
+
+/// Every geo source failed for [knownIp]: degraded IP-only
+/// detail, with cached geo for that IP merged back in so known
+/// geo never blanks out — including an expired provisional
+/// entry, which no longer short-circuits the race but is still
+/// better than 未知地区 when the retry round failed too.
+/// Shared by the main exit and the IPv6 exit; [source] names
+/// how the IP itself was learned.
+ExitIpDetail _degradeGeo(
+  ExitGeoCache geoCache,
+  DateTime Function() clock,
+  String knownIp,
+  List<GeoSourceStatus> statuses, {
+  String source = 'api.ipify.org',
+}) {
+  final ExitIpDetail degraded = ExitIpDetail(ip: knownIp, source: source);
+  final ExitIpDetail? cached = geoCache.lookup(knownIp, clock());
+  if (cached != null) {
+    statuses.add(GeoSourceStatus(
+      source: '本地缓存',
+      ok: true,
+      note: cached.isCompleteGeo
+          ? '本轮查询失败，沿用 7 天内缓存地区'
+          : '本轮查询失败，沿用 3 小时内国家级暂定缓存地区',
+    ));
+    return degraded.mergeGeoFrom(cached);
+  }
+  final ExitIpDetail? stale = geoCache._staleProvisional(knownIp, clock());
+  if (stale != null) {
+    statuses.add(const GeoSourceStatus(
+      source: '本地缓存',
+      ok: true,
+      note: '本轮查询失败，沿用已过期的国家级暂定缓存地区',
+    ));
+    return degraded.mergeGeoFrom(stale);
+  }
+  return degraded;
+}
+
 Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>
     _resolveExitDetailRound({
   required NetworkHttpGet get,
@@ -1594,61 +1768,14 @@ Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>
   }
 
   ({ExitIpDetail? detail, List<GeoSourceStatus> statuses}) finishGeo(
-      ExitIpDetail detail) {
-    if (!detail.isCompleteGeo) {
-      // A provisional win must not displace known complete geo
-      // for the same IP (possible on the self-query path, where
-      // the cache could not short-circuit before the race).
-      final ExitIpDetail? cached = geoCache.lookup(detail.ip, clock());
-      if (cached != null && cached.isCompleteGeo) {
-        statuses.add(const GeoSourceStatus(
-          source: '本地缓存',
-          ok: true,
-          note: '本轮仅国家级结果，沿用 7 天内完整缓存地区',
-        ));
-        return finish(cached);
-      }
-    }
-    final ExitIpDetail stamped = detail.copyWith(
-      geoFetchedAt: clock(),
-      geoFromCache: false,
-    );
-    geoCache.store(stamped, clock());
-    return finish(stamped);
-  }
+          ExitIpDetail detail) =>
+      finish(_finishGeoWin(geoCache, clock, detail, statuses));
 
-  // Every geo source failed: degraded IP-only result, with
-  // cached geo for that IP merged back in so known geo never
-  // blanks out — including an expired provisional entry, which
-  // no longer short-circuits the race but is still better than
-  // 未知地区 when the retry round failed too.
-  ({ExitIpDetail? detail, List<GeoSourceStatus> statuses}) degrade(
-      String? knownIp) {
-    if (knownIp == null) return finish(null);
-    final ExitIpDetail degraded =
-        ExitIpDetail(ip: knownIp, source: 'api.ipify.org');
-    final ExitIpDetail? cached = geoCache.lookup(knownIp, clock());
-    if (cached != null) {
-      statuses.add(GeoSourceStatus(
-        source: '本地缓存',
-        ok: true,
-        note: cached.isCompleteGeo
-            ? '本轮查询失败，沿用 7 天内缓存地区'
-            : '本轮查询失败，沿用 3 小时内国家级暂定缓存地区',
-      ));
-      return finish(degraded.mergeGeoFrom(cached));
-    }
-    final ExitIpDetail? stale = geoCache._staleProvisional(knownIp, clock());
-    if (stale != null) {
-      statuses.add(const GeoSourceStatus(
-        source: '本地缓存',
-        ok: true,
-        note: '本轮查询失败，沿用已过期的国家级暂定缓存地区',
-      ));
-      return finish(degraded.mergeGeoFrom(stale));
-    }
-    return finish(degraded);
-  }
+  ({
+    ExitIpDetail? detail,
+    List<GeoSourceStatus> statuses
+  }) degrade(String? knownIp) => finish(
+      knownIp == null ? null : _degradeGeo(geoCache, clock, knownIp, statuses));
 
   Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>
       geoRaceThenDegrade(String? ip) async {
@@ -1828,6 +1955,110 @@ Future<String?> resolveIpv6Exit({
   launch();
   hedge = Timer(raceDelay, launch);
   return done.future;
+}
+
+/// In-flight IPv6 exit resolutions, single-flight merged per
+/// requester like the main exit (a double refresh shares one
+/// probe + geo round instead of burning quota twice).
+final Map<Object,
+        Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>>
+    _ipv6InFlight = <Object,
+        Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>>{};
+
+/// IPv6 exit detail: the IPv6-only probe ([resolveIpv6Exit])
+/// learns the address, then its region is really queried —
+/// geo cache first (complete 7 days / country-level 3 hours,
+/// keyed by the IPv6 address, so a hit re-hits no provider),
+/// otherwise the same GeoJS-first hedged multi-source race as
+/// the main exit, by-IP endpoints, bucketed by the IPv6
+/// address for 429 cooldown. Everything goes through the
+/// injected [get] (production: the selected pool's
+/// `probe-<poolId>` route), never direct, and the IPv4 exit's
+/// region is never borrowed. Null only when no IPv6 exit was
+/// measured; a failed geo round returns the IP-only detail
+/// with [onStatuses] carrying every source's failure reason
+/// so the card can offer an honest retry.
+Future<ExitIpDetail?> resolveIpv6ExitDetail({
+  required NetworkHttpGet get,
+  ExitGeoCache? cache,
+  DateTime Function()? now,
+  Duration raceDelay = const Duration(milliseconds: 800),
+  Duration sourceTimeout = const Duration(seconds: 5),
+  String? requesterKey,
+  void Function(List<GeoSourceStatus> statuses)? onStatuses,
+}) async {
+  final ExitGeoCache geoCache = cache ?? exitGeoCache;
+  final Object key = (identityHashCode(geoCache), requesterKey ?? get);
+  Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>? round =
+      _ipv6InFlight[key];
+  if (round == null) {
+    round = _resolveIpv6ExitDetailRound(
+      get: get,
+      geoCache: geoCache,
+      clock: now ?? DateTime.now,
+      raceDelay: raceDelay,
+      sourceTimeout: sourceTimeout,
+    );
+    _ipv6InFlight[key] = round;
+    unawaited(round.whenComplete(() {
+      if (identical(_ipv6InFlight[key], round)) _ipv6InFlight.remove(key);
+    }));
+  }
+  final ({ExitIpDetail? detail, List<GeoSourceStatus> statuses}) result =
+      await round;
+  onStatuses?.call(result.statuses);
+  return result.detail;
+}
+
+Future<({ExitIpDetail? detail, List<GeoSourceStatus> statuses})>
+    _resolveIpv6ExitDetailRound({
+  required NetworkHttpGet get,
+  required ExitGeoCache geoCache,
+  required DateTime Function() clock,
+  required Duration raceDelay,
+  required Duration sourceTimeout,
+}) async {
+  final String? v6 = await resolveIpv6Exit(
+    get: get,
+    sourceTimeout: sourceTimeout,
+    raceDelay: raceDelay,
+  );
+  if (v6 == null) {
+    return (detail: null, statuses: const <GeoSourceStatus>[]);
+  }
+  final List<GeoSourceStatus> statuses = <GeoSourceStatus>[];
+  final ExitIpDetail? cached = geoCache.lookup(v6, clock());
+  if (cached != null) {
+    statuses.add(GeoSourceStatus(
+      source: '本地缓存',
+      ok: true,
+      note: _cacheHitNote(cached),
+    ));
+    final List<GeoSourceStatus> sorted = _sortedStatuses(statuses);
+    return (
+      detail: cached.copyWith(sourceStatuses: sorted),
+      statuses: sorted,
+    );
+  }
+  final ({
+    ExitIpDetail? detail,
+    List<GeoSourceStatus> statuses,
+    String? ip
+  }) race = await _raceGeoSources(
+    get,
+    ip: v6,
+    bucket: v6,
+    cache: geoCache,
+    now: clock,
+    raceDelay: raceDelay,
+    sourceTimeout: sourceTimeout,
+  );
+  statuses.addAll(race.statuses);
+  final ExitIpDetail detail = race.detail != null
+      ? _finishGeoWin(geoCache, clock, race.detail!, statuses)
+      : _degradeGeo(geoCache, clock, v6, statuses, source: 'api6.ipify.org');
+  final List<GeoSourceStatus> sorted = _sortedStatuses(statuses);
+  return (detail: detail.copyWith(sourceStatuses: sorted), statuses: sorted);
 }
 
 /// Successful direct baselines, cached in memory only for
@@ -2016,6 +2247,28 @@ Future<List<LocalInterfaceInfo>> _localInterfaces() async {
 /// credential; it only differs in the LAN-shares-mixed-port
 /// configuration, where the caller passes the LAN credentials
 /// and per-pool probing is off.
+/// A [NetworkHttpGet] bound to one measurement route: the
+/// local mixed inbound authenticated as [username] (a
+/// `probe-<poolId>` user measures that pool, exactly as
+/// [fetchNetworkSnapshot] does), or direct when [proxyPort]
+/// is 0. On-demand detail lookups (exit_detail_risk.dart)
+/// route through this so they observe the same selected pool
+/// as the exit measurement instead of leaking direct.
+NetworkHttpGet proxiedNetworkHttpGet({
+  int proxyPort = 0,
+  String username = kLocalProxyUsername,
+  String? password,
+}) {
+  return (String url, {Duration timeout = const Duration(seconds: 8)}) =>
+      _httpGet(
+        url,
+        timeout: timeout,
+        proxyPort: proxyPort,
+        username: username,
+        password: password,
+      );
+}
+
 Future<NetworkSnapshot> fetchNetworkSnapshot({
   int proxyPort = 0,
   String username = kLocalProxyUsername,
@@ -2026,6 +2279,7 @@ Future<NetworkSnapshot> fetchNetworkSnapshot({
   Future<String?> proxied(String url) =>
       _get(url, proxyPort: proxyPort, username: username, password: password);
   List<GeoSourceStatus> geoStatuses = const <GeoSourceStatus>[];
+  List<GeoSourceStatus> ipv6GeoStatuses = const <GeoSourceStatus>[];
   final List<Object?> results = await Future.wait<Object?>(<Future<Object?>>[
     resolveExitDetail(
       get: (String url, {Duration timeout = const Duration(seconds: 5)}) =>
@@ -2041,7 +2295,10 @@ Future<NetworkSnapshot> fetchNetworkSnapshot({
       requesterKey: 'exit:$username',
       onStatuses: (List<GeoSourceStatus> s) => geoStatuses = s,
     ),
-    resolveIpv6Exit(
+    // IPv6 exit + its own region, through the same selected
+    // pool route as the main exit (never direct, never the
+    // IPv4 region borrowed).
+    resolveIpv6ExitDetail(
       get: (String url, {Duration timeout = const Duration(seconds: 5)}) =>
           _httpGet(
         url,
@@ -2050,6 +2307,8 @@ Future<NetworkSnapshot> fetchNetworkSnapshot({
         username: username,
         password: password,
       ),
+      requesterKey: 'exit6:$username',
+      onStatuses: (List<GeoSourceStatus> s) => ipv6GeoStatuses = s,
     ),
     proxied(kEdnsUrl),
     _localInterfaces(),
@@ -2057,13 +2316,14 @@ Future<NetworkSnapshot> fetchNetworkSnapshot({
   ]);
   watch.stop();
   final ExitIpDetail? exit = results[0] as ExitIpDetail?;
-  final String? v6 = results[1] as String?;
+  final ExitIpDetail? v6Detail = results[1] as ExitIpDetail?;
   final String? ednsBody = results[2] as String?;
   final ({String ip, String geo})? edns =
       ednsBody == null ? null : parseEdnsDns(ednsBody);
   return NetworkSnapshot(
     exit: exit,
-    ipv6Exit: v6,
+    ipv6Exit: v6Detail?.ip,
+    ipv6ExitDetail: v6Detail,
     dnsResolver: edns?.ip,
     dnsGeo: (edns != null && edns.geo.isNotEmpty) ? edns.geo : null,
     baseline: proxyPort > 0 ? results[4] as DirectBaseline : null,
@@ -2075,6 +2335,7 @@ Future<NetworkSnapshot> fetchNetworkSnapshot({
             '${geoStatuses.where((GeoSourceStatus s) => !s.ok).map((GeoSourceStatus s) => s.displayLine).join('；')}'
         : null,
     geoSourceStatuses: geoStatuses,
+    ipv6GeoSourceStatuses: ipv6GeoStatuses,
   );
 }
 
@@ -2149,80 +2410,6 @@ class LeakAssessment {
   final List<LeakFinding> findings;
 }
 
-/// ISO code -> English country name for sources that report
-/// country by code (country.is / Cloudflare trace / GeoJS
-/// fallback), so the card can show a country name instead of a
-/// bare code. Codes outside the table stay as codes.
-const Map<String, String> _countryNames = <String, String>{
-  'CN': 'China',
-  'HK': 'Hong Kong',
-  'TW': 'Taiwan',
-  'JP': 'Japan',
-  'KR': 'South Korea',
-  'SG': 'Singapore',
-  'US': 'United States',
-  'GB': 'United Kingdom',
-  'DE': 'Germany',
-  'FR': 'France',
-  'NL': 'Netherlands',
-  'CH': 'Switzerland',
-  'SE': 'Sweden',
-  'NO': 'Norway',
-  'FI': 'Finland',
-  'DK': 'Denmark',
-  'PL': 'Poland',
-  'ES': 'Spain',
-  'IT': 'Italy',
-  'PT': 'Portugal',
-  'IE': 'Ireland',
-  'AT': 'Austria',
-  'BE': 'Belgium',
-  'CZ': 'Czechia',
-  'RO': 'Romania',
-  'HU': 'Hungary',
-  'GR': 'Greece',
-  'TR': 'Turkey',
-  'RU': 'Russia',
-  'UA': 'Ukraine',
-  'CA': 'Canada',
-  'MX': 'Mexico',
-  'BR': 'Brazil',
-  'AR': 'Argentina',
-  'CL': 'Chile',
-  'AU': 'Australia',
-  'NZ': 'New Zealand',
-  'IN': 'India',
-  'ID': 'Indonesia',
-  'MY': 'Malaysia',
-  'TH': 'Thailand',
-  'VN': 'Vietnam',
-  'PH': 'Philippines',
-  'AE': 'United Arab Emirates',
-  'SA': 'Saudi Arabia',
-  'IL': 'Israel',
-  'ZA': 'South Africa',
-  'EG': 'Egypt',
-  'NG': 'Nigeria',
-  'KE': 'Kenya',
-  'IS': 'Iceland',
-  'LU': 'Luxembourg',
-  'EE': 'Estonia',
-  'LV': 'Latvia',
-  'LT': 'Lithuania',
-  'SK': 'Slovakia',
-  'SI': 'Slovenia',
-  'HR': 'Croatia',
-  'BG': 'Bulgaria',
-  'RS': 'Serbia',
-};
-
-String? _countryNameOf(String? country) {
-  final String c = country?.trim() ?? '';
-  if (c.isEmpty) return null;
-  if (c.length == 2) return _countryNames[c.toUpperCase()];
-  return c;
-}
-
 /// Pure leak-badge verdict over one measured snapshot plus its
 /// direct baseline, sharing [compareExitVsDirect] with the
 /// tools-page leak panel and the full diagnosis so all three
@@ -2257,6 +2444,11 @@ LeakAssessment assessExitLeak({
   bool poolSelected = true,
   required NetworkSnapshot snapshot,
   String ipv6Mode = 'tunnel',
+
+  /// UI language for the EDNS geo label inside findings
+  /// (the finding copy itself is Chinese until translated);
+  /// English UI keeps the provider's geo text verbatim.
+  bool chinese = true,
 }) {
   if (!connected) {
     return const LeakAssessment(
@@ -2292,7 +2484,7 @@ LeakAssessment assessExitLeak({
     if (snapshot.dnsResolver != null) {
       findings.add(LeakFinding(
         '节点解析器（EDNS 实测）：${snapshot.dnsResolver}'
-        '${snapshot.dnsGeo == null ? '' : '（${snapshot.dnsGeo}）'}；'
+        '${snapshot.dnsGeo == null ? '' : '（${geoFreeformLabel(snapshot.dnsGeo, chinese: chinese)}）'}；'
         '这是节点侧解析器，不是内核 DNS 出口，未据此判定 DNS 泄漏',
         info: true,
       ));

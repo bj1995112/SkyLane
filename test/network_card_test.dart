@@ -1,8 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/l10n.dart';
+import 'package:skylane/data/exit_detail_risk.dart';
 import 'package:skylane/data/home_cards.dart';
 import 'package:skylane/data/network_info.dart';
 import 'package:skylane/ui/widgets/network_card.dart';
@@ -88,8 +91,7 @@ void main() {
     expect(find.text('网络出口'), findsOneWidget);
     expect(find.text('IPv4'), findsOneWidget);
     expect(find.text('1.2.3.4'), findsOneWidget);
-    expect(
-        find.textContaining('Japan · Tokyo · KDDI · AS2516'), findsOneWidget);
+    expect(find.textContaining('日本 · 东京 · KDDI · AS2516'), findsOneWidget);
     expect(find.text('IPv6'), findsOneWidget);
     expect(find.text('无 IPv6 出口'), findsOneWidget);
     // Diagnostics stay in Tools: no expanded detail, local IP,
@@ -98,6 +100,51 @@ void main() {
     expect(find.textContaining('192.168.1.5'), findsNothing);
     expect(find.textContaining('8.8.8.8'), findsNothing);
     expect(find.textContaining('节点解析器'), findsNothing);
+  });
+
+  testWidgets('English UI keeps exit region in English', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: SkyL10n(
+          language: SkyLanguage.english,
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: NetworkCard(
+                connected: true,
+                fetcher: (_) async => const NetworkSnapshot(
+                  exit: ExitIpDetail(
+                    ip: '203.0.113.9',
+                    country: 'Japan',
+                    countryCode: 'JP',
+                    region: 'Osaka',
+                    city: 'Osaka',
+                    isp: 'Example Telecom',
+                    asn: 'AS64500',
+                  ),
+                  ipv6Exit: '2001:db8::9',
+                  ipv6ExitDetail: ExitIpDetail(
+                    ip: '2001:db8::9',
+                    country: 'Netherlands',
+                    countryCode: 'NL',
+                    city: 'Amsterdam',
+                    isp: 'Example Telecom',
+                    asn: 'AS64500',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('Japan · Osaka · Example Telecom · AS64500'),
+        findsOneWidget);
+    expect(find.textContaining('Netherlands · Amsterdam'), findsOneWidget);
+    expect(find.textContaining('日本'), findsNothing);
+    expect(find.textContaining('荷兰'), findsNothing);
   });
 
   testWidgets('refreshKey change re-measures (node switch)', (tester) async {
@@ -284,7 +331,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(calls, 2);
-    expect(find.textContaining('Japan · Tokyo'), findsOneWidget);
+    expect(find.textContaining('日本 · 东京'), findsOneWidget);
   });
 
   testWidgets('degraded refresh does not blank known geo for same IP',
@@ -320,12 +367,12 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(find.textContaining('Japan'), findsOneWidget);
+    expect(find.textContaining('日本 · 东京'), findsOneWidget);
     await tester.tap(find.byTooltip('刷新网络信息'));
     await tester.pump();
     await tester.pump();
     expect(calls, 2);
-    expect(find.textContaining('Japan'), findsOneWidget);
+    expect(find.textContaining('日本 · 东京'), findsOneWidget);
     expect(find.text('地区查询失败，可重试'), findsNothing);
   });
 
@@ -378,6 +425,19 @@ void main() {
     NetworkSnapshot okSnap(String ip, {String? v6}) => NetworkSnapshot(
           exit: ExitIpDetail(ip: ip, country: 'Japan', city: 'Tokyo'),
           ipv6Exit: v6,
+          // IPv6 region queried for its own address: deliberately
+          // different from the IPv4 Japan/Tokyo so a borrowed
+          // region would fail these tests.
+          ipv6ExitDetail: v6 == null
+              ? null
+              : ExitIpDetail(
+                  ip: v6,
+                  country: 'Netherlands',
+                  city: 'Amsterdam',
+                  isp: 'Example Telecom',
+                  asn: 'AS64500',
+                  source: 'geojs.io',
+                ),
           dnsResolver: '8.8.8.8',
           dnsGeo: 'Tokyo, Japan',
           baseline: const DirectBaseline(
@@ -395,10 +455,15 @@ void main() {
       await tester.pump();
       expect(find.text('203.0.113.1'), findsOneWidget);
       expect(find.text('IPv4'), findsOneWidget);
-      expect(find.textContaining('Japan · Tokyo'), findsOneWidget);
+      expect(find.textContaining('日本 · 东京'), findsOneWidget);
       expect(find.text('IPv6'), findsOneWidget);
       expect(find.textContaining('2001:db8::99'), findsOneWidget);
-      expect(find.textContaining('地区未查询'), findsOneWidget);
+      // IPv6 row shows its own queried region, not 地区未查询
+      // and not the IPv4 exit's Japan/Tokyo.
+      expect(find.textContaining('地区未查询'), findsNothing);
+      expect(
+          find.textContaining('荷兰 · 阿姆斯特丹 · Example Telecom'), findsOneWidget);
+      expect(find.textContaining('日本 · 东京'), findsOneWidget);
       expect(find.text('展开详情'), findsNothing);
       expect(find.textContaining('未见泄漏迹象'), findsNothing);
       expect(find.text('所选池实测'), findsOneWidget);
@@ -465,6 +530,50 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.textContaining('2001:db8::99'), findsOneWidget);
+    });
+
+    testWidgets('IPv6 地区查询失败：诚实提示+重试，不借 IPv4 地区', (tester) async {
+      await tester.pumpWidget(card(
+        fetcher: (_) async => const NetworkSnapshot(
+          exit:
+              ExitIpDetail(ip: '203.0.113.1', country: 'Japan', city: 'Tokyo'),
+          ipv6Exit: '2001:db8::99',
+          ipv6ExitDetail:
+              ExitIpDetail(ip: '2001:db8::99', source: 'api6.ipify.org'),
+          baseline: DirectBaseline(
+            ip: '198.51.100.7',
+            ipv6: '2001:db8::7',
+            dnsResolver: '192.168.1.1',
+          ),
+        ),
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('2001:db8::99'), findsOneWidget);
+      expect(find.textContaining('地区查询失败，可刷新重试'), findsOneWidget);
+      expect(find.textContaining('地区未查询'), findsNothing);
+      // 日本/东京 appears only on the IPv4 row.
+      expect(find.textContaining('日本 · 东京'), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+    });
+
+    testWidgets('无 IPv6 detail 的旧快照仍诚实显示地区未查询', (tester) async {
+      await tester.pumpWidget(card(
+        fetcher: (_) async => const NetworkSnapshot(
+          exit:
+              ExitIpDetail(ip: '203.0.113.1', country: 'Japan', city: 'Tokyo'),
+          ipv6Exit: '2001:db8::99',
+          baseline: DirectBaseline(
+            ip: '198.51.100.7',
+            ipv6: '2001:db8::7',
+            dnsResolver: '192.168.1.1',
+          ),
+        ),
+      ));
+      await tester.pump();
+      await tester.pump();
+      expect(find.textContaining('地区未查询'), findsOneWidget);
+      expect(find.textContaining('日本 · 东京'), findsOneWidget);
     });
 
     testWidgets('跨池失败清空旧出口，同池失败保留上次结果', (tester) async {
@@ -557,6 +666,316 @@ void main() {
       expect(find.textContaining('无 IPv4 出口 · 非泄漏'), findsOneWidget);
       expect(find.textContaining('无 IPv6 出口 · 非泄漏'), findsOneWidget);
       expect(find.textContaining('疑似泄漏'), findsNothing);
+    });
+  });
+  group('网络出口详情底部抽屉', () {
+    const List<NetworkProbeOption> detailPools = <NetworkProbeOption>[
+      NetworkProbeOption(
+        name: '默认出口 · Proxy',
+        poolId: 'pool-proxy',
+        nodeLabel: 'HK 01',
+        basisLabel: '内核当前选择',
+        isDefault: true,
+      ),
+    ];
+
+    NetworkSnapshot dualSnap() => NetworkSnapshot(
+          exit: ExitIpDetail(
+            ip: '203.0.113.1',
+            country: 'Japan',
+            countryCode: 'JP',
+            region: 'Osaka',
+            city: 'Osaka',
+            isp: 'Example Telecom',
+            asn: 'AS64500',
+            timezone: 'Asia/Tokyo',
+            source: 'geojs.io',
+            geoFetchedAt: DateTime(2026, 12, 30, 1, 2, 3),
+          ),
+          ipv6Exit: '2001:db8::99',
+          ipv6ExitDetail: const ExitIpDetail(
+            ip: '2001:db8::99',
+            country: 'Netherlands',
+            countryCode: 'NL',
+            region: 'North Holland',
+            city: 'Amsterdam',
+            isp: 'Example Telecom',
+            asn: 'AS64500',
+            timezone: 'Europe/Amsterdam',
+            source: 'geojs.io',
+          ),
+          dnsResolver: '8.8.8.8',
+          baseline: const DirectBaseline(
+            ip: '198.51.100.7',
+            ipv6: '2001:db8::7',
+            dnsResolver: '192.168.1.1',
+          ),
+          fetchedAt: DateTime(2026, 12, 30, 1, 2, 3),
+        );
+
+    Widget detailCard({
+      required List<String> riskCalls,
+      required List<String> hostCalls,
+      NetworkSnapshot? snap,
+      ExitRiskDetail Function(String ip)? risk,
+      ExitHostnameDetail Function(String ip)? host,
+    }) =>
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: NetworkCard(
+                connected: true,
+                proxyPort: 7890,
+                pools: detailPools,
+                fetcher: (_) async => snap ?? dualSnap(),
+                riskFetcher: (String ip) async {
+                  riskCalls.add(ip);
+                  return risk?.call(ip) ??
+                      ExitRiskDetail(
+                        ip: ip,
+                        riskScore: 0,
+                        isDatacenter: true,
+                        isVpn: false,
+                        isProxy: false,
+                        isTor: false,
+                        isMobile: false,
+                        fetchedAt: DateTime(2026, 12, 30, 1, 3),
+                      );
+                },
+                hostnameFetcher: (String ip) async {
+                  hostCalls.add(ip);
+                  return host?.call(ip) ??
+                      ExitHostnameDetail(
+                        ip: ip,
+                        hostname: 'host.example.net',
+                        fetchedAt: DateTime(2026, 12, 30, 1, 3),
+                      );
+                },
+              ),
+            ),
+          ),
+        );
+
+    String? clipboard;
+    void mockClipboard(WidgetTester tester) {
+      clipboard = null;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        (MethodCall call) async {
+          if (call.method == 'Clipboard.setData') {
+            clipboard = (call.arguments as Map)['text'] as String?;
+          }
+          return null;
+        },
+      );
+      addTearDown(() => tester.binding.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null));
+    }
+
+    testWidgets('点行开抽屉、切栈才查另一栈、复制按钮不丢', (tester) async {
+      mockClipboard(tester);
+      final List<String> riskCalls = <String>[];
+      final List<String> hostCalls = <String>[];
+      await tester
+          .pumpWidget(detailCard(riskCalls: riskCalls, hostCalls: hostCalls));
+      await tester.pump();
+      await tester.pump();
+      // Manual-open only: card refresh never queries risk/hostname.
+      expect(riskCalls, isEmpty);
+      expect(hostCalls, isEmpty);
+
+      // Row copy button copies without opening the sheet.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('network-exit-copy-ipv4')));
+      await tester.pump();
+      expect(clipboard, '203.0.113.1');
+      expect(find.text('网络出口详情'), findsNothing);
+      // Let the snackbar expire so it cannot cover later taps.
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+
+      // Row body opens the sheet on the tapped (IPv4) stack.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('network-exit-row-ipv4')));
+      await tester.pumpAndSettle();
+      expect(find.text('网络出口详情'), findsOneWidget);
+      expect(riskCalls, <String>['203.0.113.1']);
+      expect(hostCalls, <String>['203.0.113.1']);
+      expect(find.textContaining('日本（JP）'), findsOneWidget);
+      expect(find.textContaining('Osaka（大阪）'), findsWidgets);
+      expect(find.text('AS64500'), findsWidgets);
+      expect(find.text('Example Telecom'), findsOneWidget);
+      expect(find.text('Asia/Tokyo'), findsOneWidget);
+      expect(find.text('host.example.net'), findsOneWidget);
+      expect(find.text('默认出口 · Proxy'), findsWidgets);
+      expect(find.text('HK 01'), findsOneWidget);
+      expect(find.text('内核当前选择'), findsOneWidget);
+      expect(find.textContaining('未见泄漏迹象'), findsOneWidget);
+      expect(find.textContaining('geojs.io'), findsWidgets);
+      expect(find.text('2026-12-30 01:02:03'), findsOneWidget);
+      // Risk: derived type, score caveat, false = 未检出 (never 否）,
+      // and no blacklist row is invented.
+      expect(find.textContaining('机房（按 ipquery 标记派生）'), findsOneWidget);
+      expect(find.textContaining('ipquery 风险分，非概率；0 不代表住宅/干净，机房单独不加分'),
+          findsOneWidget);
+      expect(find.text('未检出'), findsWidgets);
+      expect(find.text('否'), findsNothing);
+      expect(find.textContaining('黑名单'), findsNothing);
+
+      // Sheet IP copy.
+      clipboard = null;
+      await tester
+          .tap(find.byKey(const ValueKey<String>('exit-detail-copy-ip')));
+      await tester.pump();
+      expect(clipboard, '203.0.113.1');
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+
+      // Switching stack queries the other stack, with its own region.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('exit-detail-switch-ipv6')));
+      await tester.pumpAndSettle();
+      expect(riskCalls, <String>['203.0.113.1', '2001:db8::99']);
+      expect(hostCalls, <String>['203.0.113.1', '2001:db8::99']);
+      expect(find.textContaining('荷兰（NL）'), findsOneWidget);
+      expect(find.textContaining('Amsterdam（阿姆斯特丹）'), findsOneWidget);
+      expect(find.textContaining('North Holland（北荷兰）'), findsOneWidget);
+
+      // Switching back does not re-query.
+      await tester
+          .tap(find.byKey(const ValueKey<String>('exit-detail-switch-ipv4')));
+      await tester.pumpAndSettle();
+      expect(riskCalls, hasLength(2));
+      expect(hostCalls, hasLength(2));
+      expect(find.textContaining('日本（JP）'), findsOneWidget);
+    });
+
+    testWidgets('详情未知诚实：无地区/风险失败/无 PTR/无 IPv6 不编造', (tester) async {
+      final List<String> riskCalls = <String>[];
+      final List<String> hostCalls = <String>[];
+      await tester.pumpWidget(detailCard(
+        riskCalls: riskCalls,
+        hostCalls: hostCalls,
+        snap: const NetworkSnapshot(
+          exit: ExitIpDetail(ip: '203.0.113.1', source: 'api.ipify.org'),
+          baseline: DirectBaseline(ip: '198.51.100.7'),
+        ),
+        risk: (String ip) =>
+            ExitRiskDetail(ip: ip, errorKind: 'http', statusCode: 429),
+        host: (String ip) => ExitHostnameDetail(ip: ip, noRecord: true),
+      ));
+      await tester.pump();
+      await tester.pump();
+      await tester
+          .tap(find.byKey(const ValueKey<String>('network-exit-row-ipv4')));
+      await tester.pumpAndSettle();
+      expect(find.text('未知'), findsWidgets);
+      expect(find.textContaining('未知（无 PTR 记录）'), findsOneWidget);
+      expect(find.textContaining('未知（HTTP 429'), findsOneWidget);
+      expect(find.textContaining('黑名单'), findsNothing);
+      expect(find.textContaining('按 ipquery 标记派生'), findsNothing);
+
+      await tester
+          .tap(find.byKey(const ValueKey<String>('exit-detail-switch-ipv6')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('无 IPv6 出口'), findsWidgets);
+      expect(find.textContaining('未知（无 IPv6 出口，未查询）'), findsWidgets);
+      // No IPv6 IP means no risk/hostname query for that stack.
+      expect(riskCalls, <String>['203.0.113.1']);
+      expect(hostCalls, <String>['203.0.113.1']);
+    });
+
+    testWidgets('English sheet: English country + code, not detected',
+        (tester) async {
+      final List<String> riskCalls = <String>[];
+      final List<String> hostCalls = <String>[];
+      await tester.pumpWidget(SkyL10n(
+        language: SkyLanguage.english,
+        child: detailCard(riskCalls: riskCalls, hostCalls: hostCalls),
+      ));
+      await tester.pump();
+      await tester.pump();
+      await tester
+          .tap(find.byKey(const ValueKey<String>('network-exit-row-ipv4')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Japan（JP）'), findsOneWidget);
+      expect(find.textContaining('日本'), findsNothing);
+      expect(find.text('Osaka'), findsWidgets);
+      expect(find.text('Not detected'), findsWidgets);
+      expect(find.textContaining('not a probability'), findsOneWidget);
+    });
+
+    testWidgets('抽屉 320px + 2x 字号可滚动无溢出、触控≥44', (tester) async {
+      tester.view.physicalSize = const Size(640, 1280);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.reset);
+      final List<String> riskCalls = <String>[];
+      final List<String> hostCalls = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: MediaQuery(
+            data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+            child: Scaffold(
+              body: SingleChildScrollView(
+                child: NetworkCard(
+                  connected: true,
+                  proxyPort: 7890,
+                  pools: detailPools,
+                  fetcher: (_) async => dualSnap(),
+                  riskFetcher: (String ip) async {
+                    riskCalls.add(ip);
+                    return ExitRiskDetail(
+                      ip: ip,
+                      riskScore: 0,
+                      isDatacenter: true,
+                      isVpn: false,
+                      isProxy: false,
+                      isTor: false,
+                      isMobile: false,
+                    );
+                  },
+                  hostnameFetcher: (String ip) async {
+                    hostCalls.add(ip);
+                    return ExitHostnameDetail(
+                        ip: ip, hostname: 'host.example.net');
+                  },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.ensureVisible(
+          find.byKey(const ValueKey<String>('network-exit-row-ipv6')));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey<String>('network-exit-row-ipv6')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('网络出口详情'), findsOneWidget);
+      expect(
+        tester
+            .getSize(
+                find.byKey(const ValueKey<String>('exit-detail-switch-ipv4')))
+            .height,
+        greaterThanOrEqualTo(44),
+      );
+      expect(
+        tester
+            .getSize(find.byKey(const ValueKey<String>('exit-detail-copy-ip')))
+            .height,
+        greaterThanOrEqualTo(44),
+      );
+      await tester.drag(
+          find.byKey(const ValueKey<String>('exit-detail-scroll')),
+          const Offset(0, -400));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.textContaining('ipquery 风险分'), findsOneWidget);
     });
   });
 }

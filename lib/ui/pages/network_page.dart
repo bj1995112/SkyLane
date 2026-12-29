@@ -151,6 +151,7 @@ class _NetworkPageState extends State<NetworkPage> {
     final String domain = _domain.isEmpty ? 'www.example.com' : _domain;
     final bool connected = _engine.connected;
     final int mixedPort = _engine.profile.mixedPort;
+    final bool chinese = !context.l10n.isEnglish;
     setState(() {
       _running = true;
       _stage = '正在检测连接与混合入站…';
@@ -237,6 +238,7 @@ class _NetworkPageState extends State<NetworkPage> {
         ipv6Mode: widget.controller?.settings.ipv6Mode ?? 'tunnel',
         webrtcProtection:
             widget.controller?.settings.webrtcLeakProtection ?? false,
+        chinese: chinese,
       );
 
       if (_interfaces == null && _interfacesError == null) {

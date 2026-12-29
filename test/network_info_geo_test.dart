@@ -65,6 +65,7 @@ void main() {
     final ExitIpDetail? d = parseFreeIpApi(freeBody);
     expect(d?.ip, '203.0.113.9');
     expect(d?.country, 'Japan');
+    expect(d?.countryCode, 'JP');
     expect(d?.city, 'Tokyo');
     expect(d?.asn, 'AS2516');
     expect(d?.isp, 'KDDI');
@@ -81,12 +82,15 @@ void main() {
     expect(freeIpApiUrl(), 'https://free.freeipapi.com/api/v1/json');
     expect(freeIpApiUrl('1.2.3.4'),
         'https://free.freeipapi.com/api/v1/json/1.2.3.4');
+    expect(freeIpApiUrl('2001:db8::9'),
+        'https://free.freeipapi.com/api/v1/json/2001%3Adb8%3A%3A9');
   });
 
   test('parseGeoJs extracts geo/asn/timezone, drops unknown sentinels', () {
     final ExitIpDetail? d = parseGeoJs(geoJsBody);
     expect(d?.ip, '203.0.113.9');
     expect(d?.country, 'Japan');
+    expect(d?.countryCode, 'JP');
     expect(d?.region, 'Tokyo');
     expect(d?.city, 'Tokyo');
     expect(d?.asn, 'AS2516');
@@ -108,12 +112,16 @@ void main() {
     expect(parseGeoJs('{}'), isNull);
     expect(geoJsUrl(), 'https://ipv4.geojs.io/v1/ip/geo.json');
     expect(geoJsUrl('1.2.3.4'), 'https://get.geojs.io/v1/ip/geo/1.2.3.4.json');
+    // IPv6 by-IP: colons percent-encoded into one path segment.
+    expect(geoJsUrl('2001:db8::9'),
+        'https://get.geojs.io/v1/ip/geo/2001%3Adb8%3A%3A9.json');
   });
 
   test('parseIpQuery nested + flat shapes, URL forms', () {
     final ExitIpDetail? d = parseIpQuery(ipQueryBody);
     expect(d?.ip, '203.0.113.9');
     expect(d?.country, 'Japan');
+    expect(d?.countryCode, 'JP');
     expect(d?.region, 'Tokyo');
     expect(d?.city, 'Tokyo');
     expect(d?.asn, 'AS2516');
@@ -131,11 +139,14 @@ void main() {
     expect(parseIpQuery('{}'), isNull);
     expect(ipQueryUrl(), 'https://api.ipquery.io/?format=json');
     expect(ipQueryUrl('1.2.3.4'), 'https://api.ipquery.io/1.2.3.4?format=json');
+    expect(ipQueryUrl('2001:db8::9'),
+        'https://api.ipquery.io/2001%3Adb8%3A%3A9?format=json');
   });
 
   test('parseCountryIs maps ISO code, tolerates subdivision shapes', () {
     final ExitIpDetail? d = parseCountryIs(countryIsBody);
     expect(d?.country, 'Japan');
+    expect(d?.countryCode, 'JP');
     expect(d?.region, 'Tokyo');
     expect(d?.city, 'Tokyo');
     expect(d?.asn, 'AS2516');
@@ -162,12 +173,17 @@ void main() {
         'https://api.country.is/?fields=city,subdivision,asn,location');
     expect(countryIsUrl('1.2.3.4'),
         'https://api.country.is/1.2.3.4?fields=city,subdivision,asn,location');
+    expect(
+        countryIsUrl('2001:db8::9'),
+        'https://api.country.is/2001%3Adb8%3A%3A9'
+        '?fields=city,subdivision,asn,location');
   });
 
   test('parseCloudflareTrace country, XX/T1 are IP-only', () {
     final ExitIpDetail? d = parseCloudflareTrace(traceBody);
     expect(d?.ip, '203.0.113.9');
     expect(d?.country, 'Hong Kong');
+    expect(d?.countryCode, 'HK');
     expect(d?.source, 'cloudflare.com');
     expect(d?.hasGeo, isTrue);
     for (final String loc in <String>['XX', 'T1']) {
@@ -811,6 +827,194 @@ void main() {
           const NetworkHttpResult(errorKind: 'timeout'),
     });
     expect(await resolveIpv6Exit(get: http.call), isNull);
+  });
+
+  const String v6GeoJsBody = '{"ip":"2001:db8::9","country":"Netherlands",'
+      '"country_code":"NL","region":"North Holland","city":"Amsterdam",'
+      '"timezone":"Europe/Amsterdam","asn":64500,'
+      '"organization_name":"Example Telecom",'
+      '"organization":"AS64500 Example Telecom"}';
+
+  test('ipv6 geo: probed address really queried by-IP, then cached', () async {
+    final ExitGeoCache cache = ExitGeoCache();
+    final FakeHttp http =
+        FakeHttp(<String, Future<NetworkHttpResult> Function()>{
+      'api6.ipify.org': () async => ok('{"ip":"2001:db8::9"}'),
+      'get.geojs.io': () async => ok(v6GeoJsBody),
+      'ipquery.io': () async => ok(ipQueryBody),
+    });
+    final ExitIpDetail? d = await resolveIpv6ExitDetail(
+      get: http.call,
+      cache: cache,
+      now: () => t0,
+      raceDelay: const Duration(milliseconds: 10),
+    );
+    expect(d?.ip, '2001:db8::9');
+    expect(d?.country, 'Netherlands');
+    expect(d?.city, 'Amsterdam');
+    expect(d?.asn, 'AS64500');
+    expect(d?.source, 'geojs.io');
+    expect(d?.geoFromCache, isFalse);
+    // By-IP endpoint for the IPv6 address itself (encoded),
+    // GeoJS first; later sources never started.
+    expect(http.hits, contains(geoJsUrl('2001:db8::9')));
+    expect(http.hitsContaining('ipquery.io'), 0);
+
+    // Complete geo: 7-day cache, no provider re-hit.
+    final ExitIpDetail? second = await resolveIpv6ExitDetail(
+      get: http.call,
+      cache: cache,
+      now: () => t0.add(const Duration(days: 6)),
+      raceDelay: const Duration(milliseconds: 10),
+    );
+    expect(second?.country, 'Netherlands');
+    expect(second?.geoFromCache, isTrue);
+    expect(http.hitsContaining('get.geojs.io'), 1,
+        reason: 'cached IPv6 geo must not re-query geojs.io');
+    expect(
+      second!.sourceStatuses.any((GeoSourceStatus st) =>
+          st.source == '本地缓存' && st.ok && st.label.contains('7 天')),
+      isTrue,
+    );
+  });
+
+  test('ipv6 geo: country-only result cached 3h, then retried', () async {
+    final ExitGeoCache cache = ExitGeoCache();
+    final FakeHttp http =
+        FakeHttp(<String, Future<NetworkHttpResult> Function()>{
+      'api6.ipify.org': () async => ok('{"ip":"2001:db8::9"}'),
+      'get.geojs.io': () async =>
+          ok('{"ip":"2001:db8::9","country":"Netherlands",'
+              '"country_code":"NL"}'),
+    });
+    Future<ExitIpDetail?> at(DateTime now) => resolveIpv6ExitDetail(
+          get: http.call,
+          cache: cache,
+          now: () => now,
+          raceDelay: const Duration(milliseconds: 10),
+        );
+    expect((await at(t0))?.isCompleteGeo, isFalse);
+    final ExitIpDetail? hit = await at(t0.add(const Duration(hours: 2)));
+    expect(hit?.geoFromCache, isTrue);
+    expect(http.hitsContaining('get.geojs.io'), 1);
+    final ExitIpDetail? retry = await at(t0.add(const Duration(hours: 4)));
+    expect(retry?.geoFromCache, isFalse);
+    expect(http.hitsContaining('get.geojs.io'), 2,
+        reason: 'provisional IPv6 geo expires after 3 hours');
+  });
+
+  test('ipv6 geo failure: IP-only, honest statuses, no IPv4 region borrowed',
+      () async {
+    final ExitGeoCache cache = ExitGeoCache();
+    // Known complete IPv4 geo in the same cache must not leak
+    // into the IPv6 detail.
+    cache.store(
+      ExitIpDetail(
+          ip: '203.0.113.9',
+          country: 'Japan',
+          city: 'Tokyo',
+          source: 'geojs.io',
+          geoFetchedAt: t0),
+      t0,
+    );
+    final FakeHttp http =
+        FakeHttp(<String, Future<NetworkHttpResult> Function()>{
+      'api6.ipify.org': () async => ok('{"ip":"2001:db8::9"}'),
+      'get.geojs.io': () async => status(429),
+      'ipquery.io': () async => status(500),
+      'freeipapi': () async => status(500),
+      'country.is': () async => status(500),
+      'ipwho.is': () async => status(500),
+      // Trace self-query egresses via IPv4: its country must
+      // not be attributed to the IPv6 exit.
+      'cloudflare.com': () async => ok(traceBody),
+    });
+    List<GeoSourceStatus> statuses = const <GeoSourceStatus>[];
+    final ExitIpDetail? d = await resolveIpv6ExitDetail(
+      get: http.call,
+      cache: cache,
+      now: () => t0,
+      raceDelay: const Duration(milliseconds: 10),
+      onStatuses: (List<GeoSourceStatus> st) => statuses = st,
+    );
+    expect(d?.ip, '2001:db8::9');
+    expect(d?.hasGeo, isFalse);
+    expect(d?.country, isNull, reason: 'no borrowed IPv4/trace region');
+    final Map<String, GeoSourceStatus> bySource = <String, GeoSourceStatus>{
+      for (final GeoSourceStatus st in statuses) st.source: st,
+    };
+    expect(bySource['geojs.io']?.statusCode, 429);
+    expect(bySource['cloudflare.com']?.errorKind, 'mismatch');
+    // 429 cooldown bucketed by the IPv6 address, not the IPv4 exit.
+    expect(cache.isCoolingDown('geojs.io', '2001:db8::9', t0), isTrue);
+    expect(cache.isCoolingDown('geojs.io', '203.0.113.9', t0), isFalse);
+  });
+
+  test('ipv6 geo: expanded-form answer normalised to probed address', () async {
+    final ExitGeoCache cache = ExitGeoCache();
+    final FakeHttp http =
+        FakeHttp(<String, Future<NetworkHttpResult> Function()>{
+      'api6.ipify.org': () async => ok('{"ip":"2001:db8::9"}'),
+      'get.geojs.io': () async =>
+          ok('{"ip":"2001:0db8:0000:0000:0000:0000:0000:0009",'
+              '"country":"Netherlands","city":"Amsterdam"}'),
+    });
+    final ExitIpDetail? d = await resolveIpv6ExitDetail(
+      get: http.call,
+      cache: cache,
+      now: () => t0,
+      raceDelay: const Duration(milliseconds: 10),
+    );
+    expect(d?.ip, '2001:db8::9');
+    expect(d?.country, 'Netherlands');
+    expect(cache.lookup('2001:db8::9', t0)?.country, 'Netherlands',
+        reason: 'cache keyed by the probed form, not the expanded one');
+  });
+
+  test('ipv6 geo: answer for a different address is rejected', () async {
+    final FakeHttp http =
+        FakeHttp(<String, Future<NetworkHttpResult> Function()>{
+      'api6.ipify.org': () async => ok('{"ip":"2001:db8::9"}'),
+      'get.geojs.io': () async =>
+          ok('{"ip":"2001:db8::99","country":"Japan","city":"Tokyo"}'),
+      'ipquery.io': () async =>
+          ok('{"ip":"2001:db8::9","location":{"country":"Netherlands",'
+              '"city":"Amsterdam"}}'),
+    });
+    final ExitIpDetail? d = await resolveIpv6ExitDetail(
+      get: http.call,
+      cache: ExitGeoCache(),
+      now: () => t0,
+      raceDelay: const Duration(milliseconds: 10),
+    );
+    expect(d?.source, 'ipquery.io');
+    expect(d?.country, 'Netherlands');
+    expect(
+      d!.sourceStatuses.any((GeoSourceStatus st) =>
+          st.source == 'geojs.io' && st.errorKind == 'mismatch'),
+      isTrue,
+    );
+  });
+
+  test('ipv6 geo: no IPv6 exit -> null, no geo provider hit', () async {
+    final FakeHttp http =
+        FakeHttp(<String, Future<NetworkHttpResult> Function()>{
+      'api6.ipify.org': () async =>
+          const NetworkHttpResult(errorKind: 'network'),
+      'ipv6.geojs.io': () async =>
+          const NetworkHttpResult(errorKind: 'timeout'),
+      'get.geojs.io': () async => ok(v6GeoJsBody),
+    });
+    expect(
+      await resolveIpv6ExitDetail(
+        get: http.call,
+        cache: ExitGeoCache(),
+        now: () => t0,
+        raceDelay: const Duration(milliseconds: 10),
+      ),
+      isNull,
+    );
+    expect(http.hitsContaining('get.geojs.io'), 0);
   });
 
   test('provisional country-level geo: 3h TTL, then fuller source retried',

@@ -26,6 +26,7 @@ import '../../core/compiler.dart';
 import '../../core/match_simulator.dart';
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
+import '../../data/geo_names_zh.dart';
 import '../../data/net_diagnostics.dart';
 import '../../data/node_probe.dart';
 import 'common_widgets.dart';
@@ -1298,7 +1299,12 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                 infoRow(
                   '节点解析器',
                   values?.dns,
-                  subValue: values?.dns == null ? null : values!.dnsGeo,
+                  // EDNS geo follows the UI language, same
+                  // mapping as the home network card.
+                  subValue: values?.dns == null
+                      ? null
+                      : geoFreeformLabel(values!.dnsGeo,
+                          chinese: !context.l10n.isEnglish),
                 ),
                 infoRow('IPv6 出口', values?.v6),
               ],
@@ -1439,6 +1445,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           proxyV6: proxyV6,
           ipv6Mode: widget.controller.settings.ipv6Mode,
           webrtcProtection: widget.controller.settings.webrtcLeakProtection,
+          chinese: !context.l10n.isEnglish,
         );
       });
     } catch (e) {

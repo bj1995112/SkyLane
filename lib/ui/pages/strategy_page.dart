@@ -134,6 +134,20 @@ class _StrategyPageState extends State<StrategyPage> {
   String? _simError;
   bool _simRunning = false;
 
+  /// 规则集速查 purpose explanation expanded (summary always
+  /// visible; user asked for用途 written in-app,怕忘记）.
+  bool _simLookupPurposeExpanded = false;
+
+  /// 规则集速查 for the selected result only (batch results
+  /// load on selection, so a 50-target batch never scans every
+  /// rule-set 50 times).
+  RulesetLookupResult? _simLookup;
+  String? _simLookupTarget;
+  bool _simLookupRunning = false;
+  int _simLookupGeneration = 0;
+  bool _simLookupShowUnknown = false;
+  bool _simLookupShowMiss = false;
+
   /// Expanded pool ids (view-only state).
   final Set<String> _expandedPools = <String>{};
 
@@ -5110,6 +5124,8 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
             const SizedBox(height: AppSpacing.s18),
           ],
+          _simLookupPurpose(),
+          const SizedBox(height: AppSpacing.sm),
           // Inputs stack on narrow width / large text: side by
           // side, the 测试 button crushed the domain field (its
           // long hint wrapped and stretched the field) and the
@@ -5219,7 +5235,10 @@ class _StrategyPageState extends State<StrategyPage> {
               const SizedBox(height: AppSpacing.xs),
               for (int i = 0; i < _simResults.length; i++)
                 InkWell(
-                  onTap: () => setState(() => _simSelected = i),
+                  onTap: () {
+                    setState(() => _simSelected = i);
+                    _loadSimLookup(_simResults[i]);
+                  },
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
                     alignment: Alignment.centerLeft,
@@ -5430,6 +5449,8 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
           ],
           const SizedBox(height: AppSpacing.sm),
+          _rulesetLookupView(result),
+          const SizedBox(height: AppSpacing.sm),
           InkWell(
             onTap: () => setState(() => _simWhy = !_simWhy),
             child: Container(
@@ -5490,6 +5511,302 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
+  /// 规则集速查用途说明：常驻一行摘要 + 可展开三点（干什么 /
+  /// 什么时候用 / 结果怎么看），首次进入直接看到，怕忘记不用猜。
+  Widget _simLookupPurpose() {
+    final String summary = context.pick(
+      '规则集速查：看这个域名或 IP 属于哪些规则集，纯本地判定，不联网、不下载。',
+      'Rule-set lookup: see which rule sets this domain or IP '
+          'belongs to. Local only, no network, no downloads.',
+    );
+    final List<(String, String)> points = <(String, String)>[
+      (
+        context.pick('① 这是干什么的', '1. What it does'),
+        context.pick(
+          '测试后在结果里列出命中的规则集清单：已启用且命中、未启用但归属命中、判不了、未命中，分开显示。',
+          'After a test, the result lists the rule sets it hits, '
+              'split into enabled hits, disabled-but-matching, '
+              'undecidable, and misses.',
+        ),
+      ),
+      (
+        context.pick('② 什么时候用它', '2. When to use it'),
+        context.pick(
+          '想不通为什么被广告规则拦了、为什么走了直连、或者某个站为什么没按预期分流时，拿域名来查一遍。',
+          'When you cannot tell why something was blocked as ads, '
+              'went direct, or did not route as expected.',
+        ),
+      ),
+      (
+        context.pick('③ 结果怎么看', '3. How to read results'),
+        context.pick(
+          '先看「已启用且命中」，那是真正在生效的；「未启用但归属命中」只是说明它属于这个集，当前不生效，开了才会管。'
+              '「判不了」多半是规则集还没下载缓存，或域名还没解析出 IP，去规则集页更新后重测。',
+          'Enabled hits are what actually takes effect. '
+              'Disabled-but-matching only shows belonging; it does '
+              'nothing until enabled. Undecidable usually means the '
+              'set is not cached yet or the domain has no resolved IP.',
+        ),
+      ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(summary, style: AppText.of(context).bodySmall()),
+        InkWell(
+          onTap: () => setState(
+              () => _simLookupPurposeExpanded = !_simLookupPurposeExpanded),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.centerLeft,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    _simLookupPurposeExpanded
+                        ? context.pick('收起说明', 'Hide explanation')
+                        : context.pick(
+                            '什么时候用、结果怎么看', 'When to use it, how to read it'),
+                    style: TextStyle(
+                      color: context.palette.primarySolid,
+                      fontSize: AppType.bodyCompact,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Icon(
+                  _simLookupPurposeExpanded
+                      ? Icons.keyboard_arrow_up
+                      : Icons.keyboard_arrow_down,
+                  size: 17,
+                  color: context.palette.primarySolid,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_simLookupPurposeExpanded)
+          for (final (String title, String body) in points)
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+              child: Text(
+                '$title：$body',
+                style: AppText.of(context).bodySmall(),
+              ),
+            ),
+      ],
+    );
+  }
+
+  Future<void> _loadSimLookup(SimOutcome outcome) async {
+    final int generation = ++_simLookupGeneration;
+    final String target = outcome.input.targetLabel;
+    setState(() {
+      _simLookupRunning = true;
+      _simLookupTarget = target;
+      _simLookup = null;
+      _simLookupShowUnknown = false;
+      _simLookupShowMiss = false;
+    });
+    try {
+      final RulesetLookupResult lookup =
+          await lookupRulesetsForInput(_profile, outcome.input);
+      if (!mounted || generation != _simLookupGeneration) return;
+      setState(() {
+        _simLookup = lookup;
+        _simLookupRunning = false;
+      });
+    } catch (_) {
+      if (!mounted || generation != _simLookupGeneration) return;
+      setState(() {
+        _simLookup = const RulesetLookupResult(<RulesetLookupEntry>[]);
+        _simLookupRunning = false;
+      });
+    }
+  }
+
+  Widget _rulesetLookupView(SimOutcome result) {
+    final RulesetLookupResult? lookup =
+        _simLookupTarget == result.input.targetLabel ? _simLookup : null;
+    final List<Widget> children = <Widget>[
+      Text(
+        context.pick('规则集速查（命中的规则集清单）', 'Rule-set lookup'),
+        style: AppText.of(context).body(context.palette.textPrimary),
+      ),
+      const SizedBox(height: AppSpacing.xs),
+    ];
+    if (lookup == null) {
+      children.add(Text(
+        _simLookupRunning
+            ? context.pick('正在本地判定规则集…', 'Checking rule sets locally…')
+            : context.pick('规则集判定未完成，重新测试可重试。',
+                'Rule-set check did not finish; run the test again.'),
+        style: AppText.of(context).bodySmall(),
+      ));
+      return Column(
+          crossAxisAlignment: CrossAxisAlignment.start, children: children);
+    }
+    if (lookup.entries.isEmpty) {
+      children.add(Text(
+        context.pick('当前方案没有规则集。', 'No rule sets in this profile.'),
+        style: AppText.of(context).bodySmall(),
+      ));
+      return Column(
+          crossAxisAlignment: CrossAxisAlignment.start, children: children);
+    }
+    children.add(Text(
+      context.pick(
+        '已启用且命中 ${lookup.countOf(RulesetLookupCategory.enabledHit)} · '
+            '未启用但归属命中 ${lookup.countOf(RulesetLookupCategory.disabledHit)} · '
+            '判不了 ${lookup.countOf(RulesetLookupCategory.unknown)} · '
+            '未命中 ${lookup.countOf(RulesetLookupCategory.miss)}',
+        'Enabled hits ${lookup.countOf(RulesetLookupCategory.enabledHit)} · '
+            'disabled matches ${lookup.countOf(RulesetLookupCategory.disabledHit)} · '
+            'undecidable ${lookup.countOf(RulesetLookupCategory.unknown)} · '
+            'misses ${lookup.countOf(RulesetLookupCategory.miss)}',
+      ),
+      style: AppText.of(context).bodySmall(),
+    ));
+
+    void addCategory(
+      RulesetLookupCategory category,
+      String title, {
+      bool collapsible = false,
+      bool expanded = true,
+      VoidCallback? onToggle,
+    }) {
+      final List<RulesetLookupEntry> entries = lookup.ofCategory(category);
+      if (entries.isEmpty) return;
+      children.add(const SizedBox(height: AppSpacing.sm));
+      if (collapsible) {
+        children.add(InkWell(
+          onTap: onToggle,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.centerLeft,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    '$title（${entries.length}）',
+                    style: TextStyle(
+                      color: context.palette.primarySolid,
+                      fontSize: AppType.bodyCompact,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Icon(
+                  expanded
+                      ? Icons.keyboard_arrow_up
+                      : Icons.keyboard_arrow_down,
+                  size: 17,
+                  color: context.palette.primarySolid,
+                ),
+              ],
+            ),
+          ),
+        ));
+        if (!expanded) return;
+      } else {
+        children.add(Text(
+          '$title（${entries.length}）',
+          style: AppText.of(context).bodySmall(context.palette.textPrimary),
+        ));
+        children.add(const SizedBox(height: AppSpacing.xs));
+      }
+      for (final RulesetLookupEntry entry in entries) {
+        children.add(_rulesetLookupRow(entry));
+      }
+    }
+
+    addCategory(
+      RulesetLookupCategory.enabledHit,
+      context.pick('已启用且命中（正在生效）', 'Enabled and matching (in effect)'),
+    );
+    addCategory(
+      RulesetLookupCategory.disabledHit,
+      context.pick('未启用但归属命中（当前不生效）', 'Disabled but matching (not in effect)'),
+    );
+    addCategory(
+      RulesetLookupCategory.unknown,
+      context.pick('判不了（缓存缺失或条件不足）', 'Undecidable (no cache or missing input)'),
+      collapsible: true,
+      expanded: _simLookupShowUnknown,
+      onToggle: () =>
+          setState(() => _simLookupShowUnknown = !_simLookupShowUnknown),
+    );
+    addCategory(
+      RulesetLookupCategory.miss,
+      context.pick('未命中', 'Misses'),
+      collapsible: true,
+      expanded: _simLookupShowMiss,
+      onToggle: () => setState(() => _simLookupShowMiss = !_simLookupShowMiss),
+    );
+    return Column(
+        crossAxisAlignment: CrossAxisAlignment.start, children: children);
+  }
+
+  Widget _rulesetLookupRow(RulesetLookupEntry entry) {
+    final String refs = entry.references.isEmpty
+        ? context.pick('无策略引用', 'No policy references it')
+        : entry.references
+            .map((RulesetLookupReference r) => context.pick(
+                  '策略「${r.policyName}」${r.policyEnabled ? '' : '（策略已停用）'}'
+                      '· 分类「${r.className}」· ${r.actionLabel}',
+                  'Policy "${r.policyName}"${r.policyEnabled ? '' : ' (disabled)'}'
+                      ' · class "${r.className}" · ${r.actionLabel}',
+                ))
+            .join(context.pick('；', '; '));
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Text(
+                entry.displayName,
+                style: AppText.of(context).bodySmall(
+                  context.palette.textPrimary,
+                ),
+              ),
+              TagChip(
+                label: entry.ref.enabled
+                    ? context.pick('已启用', 'Enabled')
+                    : context.pick('未启用', 'Disabled'),
+              ),
+            ],
+          ),
+          Text(
+            context.pick(
+              'tag ${entry.ref.tag} · 来源 ${entry.sourceLabel}',
+              'tag ${entry.ref.tag} · source ${entry.sourceLabel}',
+            ),
+            style: AppText.of(context).caption(),
+          ),
+          if (entry.detail.isNotEmpty)
+            Text(entry.detail, style: AppText.of(context).bodySmall()),
+          Text(refs, style: AppText.of(context).caption()),
+          if (entry.category == RulesetLookupCategory.disabledHit)
+            Text(
+              context.pick(
+                '这个集没启用，所以这条归属现在不生效；启用后才会参与分流。',
+                'This set is disabled, so the match has no effect '
+                    'until it is enabled.',
+              ),
+              style: AppText.of(context).bodySmall(context.palette.danger),
+            ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _runSimulation() async {
     if (_simRunning) return;
     final int? port = int.tryParse(_simPortController.text.trim());
@@ -5500,9 +5817,13 @@ class _StrategyPageState extends State<StrategyPage> {
       packageName: pkg.isEmpty ? null : pkg,
     );
     if (inputs.isEmpty) {
+      _simLookupGeneration++;
       setState(() {
         _simError = '请输入完整域名或 IP，例如 api.openai.com 或 1.2.3.4:443（可多行批量）';
         _simResults = const <SimOutcome>[];
+        _simLookup = null;
+        _simLookupTarget = null;
+        _simLookupRunning = false;
       });
       return;
     }
@@ -5523,12 +5844,17 @@ class _StrategyPageState extends State<StrategyPage> {
         _simResults = outcomes;
         _simSelected = 0;
       });
+      if (outcomes.isNotEmpty) _loadSimLookup(outcomes.first);
     } catch (e) {
       if (!mounted) return;
+      _simLookupGeneration++;
       setState(() {
         _simRunning = false;
         _simError = '判定失败：$e';
         _simResults = const <SimOutcome>[];
+        _simLookup = null;
+        _simLookupTarget = null;
+        _simLookupRunning = false;
       });
     }
   }

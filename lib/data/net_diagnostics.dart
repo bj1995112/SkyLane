@@ -24,6 +24,7 @@ import 'dart:io';
 import 'dart:math';
 
 import '../core/local_proxy_client.dart';
+import 'geo_names_zh.dart';
 
 class TimedLookup {
   const TimedLookup({this.addresses = const <String>[], this.ms, this.error});
@@ -378,6 +379,12 @@ List<LeakItem> leakVerdicts({
   String? directV6,
   String? proxyV6,
   required bool webrtcProtection,
+
+  /// UI language for the EDNS geo label inside details (the
+  /// detail copy itself is Chinese until translated); English
+  /// UI keeps the provider's geo text verbatim. Verdict logic
+  /// is unaffected either way.
+  bool chinese = true,
 }) {
   final List<LeakItem> items = <LeakItem>[];
   const String noMixed = '本地混合端口关闭或不可用，无法对比两条路径，'
@@ -388,8 +395,9 @@ List<LeakItem> leakVerdicts({
           ? ExitExpectation.direct
           : ExitExpectation.proxy;
 
-  String dnsLabel(String? ip, String? geo) =>
-      geo == null || geo.trim().isEmpty ? '$ip' : '$ip（$geo）';
+  String dnsLabel(String? ip, String? geo) => geo == null || geo.trim().isEmpty
+      ? '$ip'
+      : '$ip（${geoFreeformLabel(geo, chinese: chinese)}）';
 
   // Real-IP egress (TCP exit vs direct baseline).
   if (!connected) {

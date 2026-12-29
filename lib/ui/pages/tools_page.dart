@@ -21,6 +21,9 @@ import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/diagnostics_panel.dart';
+import '../widgets/dns_trace_panel.dart';
+import '../widgets/local_ping_panel.dart';
+import '../widgets/stun_nat_panel.dart';
 import 'network_page.dart';
 // SkyPrimaryButton also exists in common_widgets; hide the
 // settings_page copy so this file has one unambiguous definition.
@@ -42,10 +45,14 @@ class ToolsPage extends StatefulWidget {
     required this.engine,
     required this.controller,
     this.onOpenProxy,
+    this.onSimulateDomain,
   });
 
   final EngineController engine;
   final AppController controller;
+
+  /// DNS 追踪 → 策略页匹配模拟（预填域名），与洞察同一接线。
+  final ValueChanged<String>? onSimulateDomain;
 
   /// Switches to the proxy tab (shell-provided). Entries that
   /// point there （去代理页添加 / 导入节点） really navigate when
@@ -186,6 +193,50 @@ class _ToolsPageState extends State<ToolsPage> {
                   controller: _controller,
                   onOpenProxy: widget.onOpenProxy,
                 ),
+              ),
+            ),
+            SkyRow(
+              icon: Icons.router_outlined,
+              color: AppColors.catCyan,
+              title: 'STUN / NAT 检测',
+              subtitle: '看出口 UDP 通不通、NAT 严不严格；游戏慢、语音断时测',
+              onTap: () => showSkyDrawer(
+                context,
+                title: 'STUN / NAT 检测',
+                child: StunNatPanel(
+                  engine: _engine,
+                  controller: _controller,
+                  embedded: true,
+                ),
+              ),
+            ),
+            SkyRow(
+              icon: Icons.account_tree_outlined,
+              color: AppColors.catBlue,
+              title: 'DNS 追踪',
+              subtitle: '看域名怎么解析、最后走哪条路；网站打不开时查',
+              onTap: () => showSkyDrawer(
+                context,
+                title: 'DNS 追踪',
+                child: DnsTracePanel(
+                  engine: _engine,
+                  controller: _controller,
+                  onOpenMatchSimulator: widget.onSimulateDomain == null
+                      ? null
+                      : (String domain) {
+                          Navigator.of(context).pop();
+                          widget.onSimulateDomain!(domain);
+                        },
+                ),
+              ),
+            ),
+            SkyRow(
+              icon: Icons.network_ping_outlined,
+              color: AppColors.catOrange,
+              title: 'LocalPing 延迟检测',
+              subtitle: '测到任意目标的延迟、抖动和丢包，含 UDP',
+              onTap: () => _pushPage(
+                LocalPingPage(engine: _engine, controller: _controller),
               ),
             ),
           ],
