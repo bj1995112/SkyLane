@@ -437,11 +437,15 @@ class _DashboardPageState extends State<DashboardPage>
     final int headerCount = showError ? 2 : 1;
     final int itemCount = headerCount + items.length + (cards.isEmpty ? 1 : 0);
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(
+      // pageBottom clears the 70px floating nav + its 10px gap;
+      // the safe-area inset stacks under the nav, so it must be
+      // added or the last card slides under the capsule on
+      // gesture-bar devices.
+      padding: EdgeInsets.fromLTRB(
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        AppSpacing.pageBottom,
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
       ),
       itemCount: itemCount,
       itemBuilder: (BuildContext context, int index) {
@@ -697,12 +701,24 @@ class _DashboardPageState extends State<DashboardPage>
         HomeCards.network => NetworkCard(
             connected: connected,
             proxyPort: connected ? engine.profile.mixedPort : 0,
+            poolExits: _poolExitInfos(),
+            // Kernel selections included: an auto pool switching
+            // nodes inside the kernel must re-measure instead of
+            // leaving the previous exit IP on screen. Policy
+            // bindings included: re-routing a category to another
+            // pool changes which exit the probe route takes.
             refreshKey: <String>[
               widget.selectedExit?.id ?? '',
               engine.profile.finalPoolId ?? '',
+              '${engine.profile.finalDirect}',
               for (final ExitPool pool in engine.profile.pools)
                 '${pool.id}:${pool.selectorType.name}:'
-                    '${pool.selectedNodeId ?? ''}',
+                    '${pool.selectedNodeId ?? ''}:'
+                    '${engine.kernelSelectedNodeId(pool) ?? ''}',
+              for (final FlowPolicy policy in engine.profile.policies)
+                if (policy.enabled)
+                  '${policy.id}:${policy.action.type.name}:'
+                      '${policy.poolId ?? ''}:${policy.chainPoolId ?? ''}',
             ].join('|'),
           ),
         _ => const SizedBox.shrink(),
@@ -742,8 +758,17 @@ class _DashboardPageState extends State<DashboardPage>
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            '点右上角编辑按钮，从卡片库添加回来。',
+            '点下方按钮或右上角编辑按钮，从卡片库添加回来。',
             style: AppText.of(context).bodySmall(),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          OutlinedButton.icon(
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 44),
+            ),
+            onPressed: () => _showCardLibrary(context, const <String>[]),
+            icon: const Icon(Icons.add, size: 18),
+            label: Text(context.tr('添加卡片')),
           ),
         ],
       ),
@@ -755,11 +780,11 @@ class _DashboardPageState extends State<DashboardPage>
   // ------------------------------------------------------------------
   Widget _editList(BuildContext context, List<String> cards) {
     return ReorderableListView(
-      padding: const EdgeInsets.fromLTRB(
+      padding: EdgeInsets.fromLTRB(
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        AppSpacing.pageBottom,
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
       ),
       buildDefaultDragHandles: false,
       onReorderItem: (int oldIndex, int newIndex) {
@@ -821,11 +846,9 @@ class _DashboardPageState extends State<DashboardPage>
                   children: <Widget>[
                     ReorderableDragStartListener(
                       index: i + 1,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.sm,
-                          vertical: AppSpacing.s10,
-                        ),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
                         child: Icon(
                           Icons.drag_handle,
                           size: 20,
@@ -844,6 +867,8 @@ class _DashboardPageState extends State<DashboardPage>
                     const Spacer(),
                     IconButton(
                       tooltip: '移除${_cardMeta[cards[i]]!.$2}卡片',
+                      constraints:
+                          const BoxConstraints(minWidth: 44, minHeight: 44),
                       icon: const Icon(Icons.close, size: 19),
                       onPressed: () => widget.controller.setHomeCards(
                         cards.where((String c) => c != cards[i]).toList(),
@@ -861,6 +886,9 @@ class _DashboardPageState extends State<DashboardPage>
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                ),
                 onPressed: () => _showCardLibrary(context, cards),
                 icon: const Icon(Icons.add, size: 18),
                 label: Text(context.tr('添加卡片')),
@@ -868,6 +896,9 @@ class _DashboardPageState extends State<DashboardPage>
             ),
             if (widget.controller.homeCardsCustomised)
               TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                ),
                 onPressed: () {
                   widget.controller.resetHomeCards();
                   showSkySnackBar(context, '已恢复默认首页布局');
@@ -1298,7 +1329,7 @@ class _DashboardPageState extends State<DashboardPage>
             ),
             FilledButton(
               style: _blackCapsuleStyle(dialogContext).copyWith(
-                minimumSize: const WidgetStatePropertyAll(Size(0, 40)),
+                minimumSize: const WidgetStatePropertyAll(Size(0, 44)),
               ),
               onPressed: () => Navigator.of(dialogContext).pop(true),
               child: const Text('切换'),
@@ -1537,13 +1568,17 @@ class _DashboardPageState extends State<DashboardPage>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(label, style: AppText.of(context).caption()),
-              Text(
-                _formatRate(bps),
-                style: AppText.of(
-                  context,
-                ).mono(size: 15, weight: FontWeight.w700),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  _formatRate(bps),
+                  style: AppText.of(
+                    context,
+                  ).mono(size: 15, weight: FontWeight.w700),
+                  maxLines: 1,
+                  softWrap: false,
+                ),
               ),
             ],
           ),
@@ -1563,11 +1598,15 @@ class _DashboardPageState extends State<DashboardPage>
       children: <Widget>[
         Text(label, style: AppText.of(context).caption()),
         const SizedBox(height: AppSpacing.xxs),
-        Text(
-          value,
-          style: AppText.of(context).numeric(size: 19),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            style: AppText.of(context).numeric(size: 19),
+            maxLines: 1,
+            softWrap: false,
+          ),
         ),
         if (detail != null)
           Text(
@@ -1943,31 +1982,34 @@ class _DashboardPageState extends State<DashboardPage>
           InkWell(
             onTap: () => widget.onExitSelected(exit),
             borderRadius: BorderRadius.circular(AppRadius.md),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: AppSpacing.s3),
-              child: Row(
-                children: <Widget>[
-                  RegionBadge(code: exit.regionCode, size: 30),
-                  const SizedBox(width: AppSpacing.sm),
-                  Expanded(
-                    child: Text(
-                      exit.name,
-                      style: AppText.of(context).bodySmall(
-                        context.palette.textPrimary,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: AppSpacing.s3),
+                child: Row(
+                  children: <Widget>[
+                    RegionBadge(code: exit.regionCode, size: 30),
+                    const SizedBox(width: AppSpacing.sm),
+                    Expanded(
+                      child: Text(
+                        exit.name,
+                        style: AppText.of(context).bodySmall(
+                          context.palette.textPrimary,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                     ),
-                  ),
-                  Text(
-                    '${latencies[exit.id]} ms',
-                    style: AppText.of(context).mono(
-                      size: 13,
-                      color: AppColors.latencyColor(latencies[exit.id]!),
-                      weight: FontWeight.w700,
+                    Text(
+                      '${latencies[exit.id]} ms',
+                      style: AppText.of(context).mono(
+                        size: 13,
+                        color: AppColors.latencyColor(latencies[exit.id]!),
+                        weight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -2010,10 +2052,10 @@ class _DashboardPageState extends State<DashboardPage>
                       onTap: () => _switchExitMode(context, pool, type),
                       borderRadius: BorderRadius.circular(AppRadius.segButton),
                       child: Container(
-                        constraints: const BoxConstraints(minHeight: 40),
+                        constraints: const BoxConstraints(minHeight: 44),
                         alignment: Alignment.center,
-                        padding: const EdgeInsets.symmetric(
-                            vertical: AppSpacing.s10),
+                        padding:
+                            const EdgeInsets.symmetric(vertical: AppSpacing.sm),
                         child: Text(
                           context.tr(label),
                           textAlign: TextAlign.center,
@@ -2286,6 +2328,9 @@ class _DashboardPageState extends State<DashboardPage>
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 44),
+              ),
               onPressed: () =>
                   _switchExitMode(context, pool, SelectorType.auto),
               icon: const Icon(Icons.auto_awesome_outlined, size: 17),
@@ -2390,6 +2435,8 @@ class _DashboardPageState extends State<DashboardPage>
             suffixIcon: _exitQuery.isEmpty
                 ? null
                 : IconButton(
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
                     icon: const Icon(Icons.clear, size: 18),
                     tooltip: context.tr('清除搜索'),
                     onPressed: () {
@@ -2718,6 +2765,141 @@ class _DashboardPageState extends State<DashboardPage>
     return null;
   }
 
+  /// Every exit actually in use, for the network card's
+  /// per-pool list: pools bound by enabled route policies plus
+  /// the final (default) pool, in profile order, plus a 直连
+  /// pseudo-exit when unmatched traffic or enabled direct
+  /// policies bypass the proxy. Unreferenced pools are omitted
+  /// — they carry no app's traffic. Current node per pool uses
+  /// the same truth as the exit card (manual pin / kernel
+  /// report / labelled prediction), never a silent guess.
+  List<PoolExitInfo> _poolExitInfos() {
+    final RoutingProfile profile = engine.profile;
+    final Map<String, List<FlowPolicy>> bound = <String, List<FlowPolicy>>{};
+    final List<FlowPolicy> directPolicies = <FlowPolicy>[];
+    for (final FlowPolicy policy in profile.policies) {
+      if (!policy.enabled) continue;
+      switch (policy.action.type) {
+        case FlowActionType.route:
+          if (policy.poolId != null) {
+            bound.putIfAbsent(policy.poolId!, () => <FlowPolicy>[]).add(policy);
+          }
+        case FlowActionType.direct:
+          directPolicies.add(policy);
+        case FlowActionType.block:
+        case FlowActionType.reject:
+        case FlowActionType.dns:
+          break;
+      }
+    }
+    final String? finalPoolId =
+        profile.finalDirect ? null : profile.finalPoolId;
+    String usageOf(List<FlowPolicy> policies, {bool isFinal = false}) {
+      final List<String> parts = <String>[
+        if (isFinal) '默认出口（未匹配流量）',
+        if (policies.isNotEmpty)
+          policies.take(3).map((FlowPolicy p) => p.name).join('、') +
+              (policies.length > 3 ? ' 等 ${policies.length} 项策略' : ''),
+      ];
+      final int appRules = policies.fold<int>(
+        0,
+        (int sum, FlowPolicy p) => sum + p.flowClass.packageNames.length,
+      );
+      if (appRules > 0) parts.add('含 $appRules 个应用规则');
+      return parts.join(' · ');
+    }
+
+    final List<PoolExitInfo> out = <PoolExitInfo>[];
+    for (final ExitPool pool in profile.pools) {
+      final List<FlowPolicy> policies = bound[pool.id] ?? const <FlowPolicy>[];
+      final bool isFinal = pool.id == finalPoolId;
+      if (policies.isEmpty && !isFinal) continue;
+      final List<ProxyNode> members = engine.poolMembers(pool);
+      final String usage = usageOf(policies, isFinal: isFinal);
+      if (pool.selectorType == SelectorType.manual &&
+          pool.selectedNodeId == kRejectMemberId) {
+        out.add(PoolExitInfo(
+          poolName: pool.name,
+          modeLabel: _selectorLabel(pool.selectorType),
+          nodeLabel: '拦截（不放行）',
+          basisLabel: '手动固定',
+          usageLabel: usage,
+          isFinal: isFinal,
+        ));
+        continue;
+      }
+      if (pool.selectorType == SelectorType.manual &&
+          pool.selectedNodeId == kDirectMemberId) {
+        out.add(PoolExitInfo(
+          poolName: pool.name,
+          modeLabel: _selectorLabel(pool.selectorType),
+          nodeLabel: '直连',
+          basisLabel: '手动固定 · 不经代理',
+          usageLabel: usage,
+          isFinal: isFinal,
+          isDirect: true,
+        ));
+        continue;
+      }
+      if (pool.isChain) {
+        // Chain pool exit is its last usable hop; the kernel
+        // reports the clone tag, not a node id, so resolve the
+        // hop order directly instead of showing 自动选择.
+        ProxyNode? lastHop;
+        for (final String hopId in pool.chainNodeIds.reversed) {
+          for (final ProxyNode member in members) {
+            if (member.id == hopId) {
+              lastHop = member;
+              break;
+            }
+          }
+          if (lastHop != null) break;
+        }
+        out.add(PoolExitInfo(
+          poolName: pool.name,
+          modeLabel: '代理链',
+          nodeLabel: lastHop?.name ?? '暂无可用跳板',
+          basisLabel: lastHop == null
+              ? '命中流量将被拒绝'
+              : '代理链末跳 · ${regionNameOf(lastHop.region)} · '
+                  '${protocolLabelOf(lastHop.protocol)}',
+          usageLabel: usage,
+          isFinal: isFinal,
+        ));
+        continue;
+      }
+      final ({ProxyNode? node, String basis}) current =
+          _currentExitOf(pool, members);
+      out.add(PoolExitInfo(
+        poolName: pool.name,
+        modeLabel: _selectorLabel(pool.selectorType),
+        nodeLabel:
+            current.node?.name ?? (members.isEmpty ? '暂无成员节点' : '由内核自动选择'),
+        basisLabel: current.node == null
+            ? (members.isEmpty ? '命中流量将被拒绝（不会直连）' : current.basis)
+            : '${current.basis} · ${regionNameOf(current.node!.region)} · '
+                '${protocolLabelOf(current.node!.protocol)}',
+        usageLabel: usage,
+        isFinal: isFinal,
+      ));
+    }
+    if (profile.finalDirect || directPolicies.isNotEmpty) {
+      out.add(PoolExitInfo(
+        poolName: '直连',
+        modeLabel: '直连',
+        nodeLabel: '本机网络直接出站',
+        basisLabel: '不经代理',
+        usageLabel: usageOf(
+          directPolicies,
+          isFinal: profile.finalDirect,
+        ),
+        isFinal: profile.finalDirect,
+        isDirect: true,
+      ));
+    }
+    return out;
+  }
+
   /// One expanded route row per exit pool: indigo bar, blue bold pool
   /// name, selector mode, current node, protocol · member count and a
   /// mono latency (or 未测速) on the right. Tapping opens that pool's
@@ -2947,6 +3129,9 @@ class _DashboardPageState extends State<DashboardPage>
             SizedBox(
               width: double.infinity,
               child: OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                ),
                 onPressed: () {
                   engine.setPoolSelector(
                     pool.id,
@@ -3305,7 +3490,7 @@ ButtonStyle _blackCapsuleStyle(BuildContext context) {
   return FilledButton.styleFrom(
     backgroundColor: context.palette.capsuleSelected,
     foregroundColor: context.palette.capsuleSelectedText,
-    minimumSize: const Size(0, 50),
+    minimumSize: const Size(0, 44),
     shape: RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(AppRadius.pill),
     ),
@@ -3329,20 +3514,20 @@ class _SheetEmpty extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
       child: Column(
         children: <Widget>[
           Container(
-            width: 56,
-            height: 56,
+            width: 48,
+            height: 48,
             decoration: BoxDecoration(
               color: context.palette.surface,
               shape: BoxShape.circle,
               border: Border.all(color: context.palette.border),
             ),
-            child: Icon(icon, size: 26, color: context.palette.textMuted),
+            child: Icon(icon, size: 22, color: context.palette.textMuted),
           ),
-          const SizedBox(height: AppSpacing.md),
+          const SizedBox(height: AppSpacing.sm),
           Text(
             title,
             style: AppText.of(context)

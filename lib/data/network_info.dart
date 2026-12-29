@@ -38,6 +38,20 @@ class ExitIpDetail {
   final String? timezone;
   final String source;
 
+  /// Address family of [ip] for the IPv4 / IPv6 badge. A
+  /// colon means v6; anything else that looks like a dotted
+  /// quad is v4; unparseable values stay unlabelled instead
+  /// of guessing.
+  String? get ipVersion {
+    if (ip.contains(':')) return 'IPv6';
+    final List<String> parts = ip.split('.');
+    if (parts.length == 4 &&
+        parts.every((String part) => int.tryParse(part) != null)) {
+      return 'IPv4';
+    }
+    return null;
+  }
+
   String get locationLabel {
     final List<String> parts = <String>[
       if (country != null && country!.isNotEmpty) country!,

@@ -2328,11 +2328,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(
+      // pageBottom clears the floating nav; add the bottom safe
+      // inset (the nav sits above it) so the last card is never
+      // hidden under the bar on gesture-bar devices.
+      padding: EdgeInsets.fromLTRB(
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        AppSpacing.pageBottom,
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
       ),
       children: <Widget>[
         _header(context),
@@ -2348,9 +2351,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
               ),
               const SizedBox(width: AppSpacing.md),
-              Text(
-                _importStage,
-                style: AppText.of(context).caption(),
+              Flexible(
+                child: Text(
+                  _importStage,
+                  style: AppText.of(context).caption(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
             ],
           ),
@@ -2391,11 +2398,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return Row(
       children: <Widget>[
         Expanded(
-          child: Text(
-            context.tr('代理'),
-            style: AppText.of(
-              context,
-            ).pageTitle().copyWith(fontSize: AppType.hero, height: 1.15),
+          // Title shrinks to fit beside the three 44px actions
+          // instead of wrapping/overflowing at 320px / 2x text.
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              context.tr('代理'),
+              maxLines: 1,
+              softWrap: false,
+              style: AppText.of(
+                context,
+              ).pageTitle().copyWith(fontSize: AppType.hero, height: 1.15),
+            ),
           ),
         ),
         _headerIconButton(
@@ -2508,21 +2523,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     String? actionLabel,
     VoidCallback? onAction,
   }) {
+    // Compact empty state: explain + one practical action,
+    // without half a screen of blank space when data is sparse.
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
       child: Column(
         children: <Widget>[
           Container(
-            width: 72,
-            height: 72,
+            width: 56,
+            height: 56,
             decoration: BoxDecoration(
               color: context.palette.surface,
               shape: BoxShape.circle,
               border: Border.all(color: context.palette.border),
             ),
-            child: Icon(icon, size: 32, color: context.palette.textSecondary),
+            child: Icon(icon, size: 26, color: context.palette.textSecondary),
           ),
-          const SizedBox(height: AppSpacing.lg),
+          const SizedBox(height: AppSpacing.md),
           Text(
             context.tr(title),
             textAlign: TextAlign.center,
@@ -2545,7 +2562,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             ),
           ),
           if (actionLabel != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.lg),
+            const SizedBox(height: AppSpacing.md),
             _BlackCapsuleButton(label: actionLabel, onTap: onAction ?? () {}),
           ],
         ],
@@ -2740,8 +2757,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   tooltip: '更多操作',
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(
-                    minWidth: 36,
-                    minHeight: 36,
+                    minWidth: 44,
+                    minHeight: 44,
                   ),
                   icon: Icon(
                     Icons.more_vert,
@@ -3006,7 +3023,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
           constraints: const BoxConstraints(minHeight: 44),
-          alignment: Alignment.center,
+          alignment: expand ? Alignment.center : null,
           padding: EdgeInsets.symmetric(
             horizontal: expand ? AppSpacing.s6 : AppSpacing.s14,
             vertical: AppSpacing.s9,
@@ -3015,27 +3032,51 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             borderRadius: BorderRadius.circular(AppRadius.pill),
             border: Border.all(color: context.palette.borderStrong),
           ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Icon(icon, size: 16, color: context.palette.primarySolid),
-                const SizedBox(width: AppSpacing.s5),
-                Text(
-                  context.tr(label),
-                  maxLines: 1,
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.textPrimary)
-                      .copyWith(
-                        fontSize: expand ? 12.5 : null,
-                        fontWeight: FontWeight.w600,
+          // Expanded capsules (3-across group actions) wrap the
+          // label to two lines at 320px / 2x text instead of
+          // FittedBox-shrinking it back to unreadable; the
+          // intrinsic-width variant keeps scale-down so it can
+          // never overflow its row.
+          child: expand
+              ? Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: <Widget>[
+                    Icon(icon, size: 16, color: context.palette.primarySolid),
+                    const SizedBox(width: AppSpacing.s5),
+                    Flexible(
+                      child: Text(
+                        context.tr(label),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        textAlign: TextAlign.center,
+                        style: AppText.of(context)
+                            .bodySmall(context.palette.textPrimary)
+                            .copyWith(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
                       ),
+                    ),
+                  ],
+                )
+              : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Icon(icon, size: 16, color: context.palette.primarySolid),
+                      const SizedBox(width: AppSpacing.s5),
+                      Text(
+                        context.tr(label),
+                        maxLines: 1,
+                        style: AppText.of(context)
+                            .bodySmall(context.palette.textPrimary)
+                            .copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
         ),
       ),
     );
@@ -3411,18 +3452,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               const SizedBox(height: AppSpacing.sm),
               Row(
                 children: <Widget>[
-                  Expanded(
-                    child: ChoiceChips(
-                      options: const <String>['延迟', '名称', '地区'],
-                      selected: widget.controller.poolSortMode(group.id),
-                      onSelected: (String v) {
-                        widget.controller.setPoolSortMode(group.id, v);
-                        setState(() {});
-                      },
-                    ),
+                  ChoiceChips(
+                    options: const <String>['延迟', '名称', '地区'],
+                    selected: widget.controller.poolSortMode(group.id),
+                    onSelected: (String v) {
+                      widget.controller.setPoolSortMode(group.id, v);
+                      setState(() {});
+                    },
                   ),
+                  const Spacer(),
+                  Icon(
+                    Icons.star_border_rounded,
+                    size: 14,
+                    color: context.palette.textSecondary,
+                  ),
+                  const SizedBox(width: 2),
                   Text(
-                    '全局/本池收藏置顶',
+                    context.tr('收藏置顶'),
                     style: AppText.of(context).caption(),
                   ),
                 ],
@@ -3818,20 +3864,29 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       ),
       const SizedBox(height: AppSpacing.md),
       Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          for (final String filter in const <String>['全部', '可用', '收藏'])
-            Padding(
-              padding: const EdgeInsets.only(right: AppSpacing.sm),
-              child: _FilterCapsule(
-                label: filter,
-                selected: _nodeFilter == filter,
-                onTap: () => setState(() {
-                  _nodeFilter = filter;
-                  _allNodesCap = _nodePageSize;
-                }),
-              ),
+          // Filters wrap inside their Expanded slot at 320px /
+          // 2x text instead of overflowing the row; the sort
+          // capsule keeps its place on the right.
+          Expanded(
+            child: Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              children: <Widget>[
+                for (final String filter in const <String>['全部', '可用', '收藏'])
+                  _FilterCapsule(
+                    label: filter,
+                    selected: _nodeFilter == filter,
+                    onTap: () => setState(() {
+                      _nodeFilter = filter;
+                      _allNodesCap = _nodePageSize;
+                    }),
+                  ),
+              ],
             ),
-          const Spacer(),
+          ),
+          const SizedBox(width: AppSpacing.sm),
           // Sort stays one compact capsule on the filter row
           // (speed test lives on the header bolt button).
           PopupMenuButton<String>(
@@ -3859,7 +3914,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
             ],
             child: Container(
-              constraints: const BoxConstraints(minHeight: 44),
+              // Bounded so the Flexible label can ellipsize and
+              // the filter Wrap always keeps usable width.
+              constraints: const BoxConstraints(minHeight: 44, maxWidth: 180),
               padding: const EdgeInsets.symmetric(
                   horizontal: AppSpacing.md, vertical: AppSpacing.sm),
               decoration: BoxDecoration(
@@ -3876,11 +3933,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     color: context.palette.textSecondary,
                   ),
                   const SizedBox(width: AppSpacing.xs),
-                  Text(
-                    context.tr(_sortMode),
-                    style: AppText.of(context)
-                        .bodySmall(context.palette.textSecondary)
-                        .copyWith(fontWeight: FontWeight.w600),
+                  Flexible(
+                    child: Text(
+                      context.tr(_sortMode),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.of(context)
+                          .bodySmall(context.palette.textSecondary)
+                          .copyWith(fontWeight: FontWeight.w600),
+                    ),
                   ),
                   Icon(
                     Icons.expand_more,
@@ -4244,11 +4305,13 @@ class _BlackCapsuleButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
           constraints: const BoxConstraints(minHeight: 44),
-          alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.s28, vertical: AppSpacing.s13),
           child: Text(
             context.tr(label),
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: context.palette.capsuleSelectedText,
               fontSize: AppType.title,
@@ -4287,8 +4350,10 @@ class _FilterCapsule extends StatelessWidget {
           onTap: onTap,
           borderRadius: BorderRadius.circular(AppRadius.pill),
           child: Container(
+            // No alignment: inside the filter Wrap an aligned
+            // Container stretches to the full row width and the
+            // capsules stack as giant vertical pills.
             constraints: const BoxConstraints(minHeight: 44),
-            alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
             decoration: BoxDecoration(
@@ -4301,6 +4366,9 @@ class _FilterCapsule extends StatelessWidget {
             ),
             child: Text(
               context.tr(label),
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: AppText.of(context)
                   .bodySmall(
                     selected

@@ -165,6 +165,7 @@ class _InsightsPageState extends State<InsightsPage> {
           ),
         ),
         TextButton.icon(
+          style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
           onPressed: () => setState(() => _resortScopes.add(scope)),
           icon: const Icon(Icons.sort, size: 15),
           label: Text(context.pick('按流量重排', 'Re-sort')),
@@ -189,6 +190,7 @@ class _InsightsPageState extends State<InsightsPage> {
         suffixIcon: query.isEmpty
             ? null
             : IconButton(
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                 tooltip: context.pick('清空搜索', 'Clear search'),
                 icon: const Icon(Icons.close, size: 18),
                 onPressed: () {
@@ -337,11 +339,15 @@ class _InsightsPageState extends State<InsightsPage> {
     // traffic tick never repaints the whole page:
     // 1 状态结论条 2 现在 3 本次会话去向 4 流量历史.
     return ListView(
-      padding: const EdgeInsets.fromLTRB(
+      // pageBottom clears the 70px floating nav + its 10px gap;
+      // the nav itself sits above the safe area, so the bottom
+      // inset must be added or the last card slides under it on
+      // gesture-bar devices.
+      padding: EdgeInsets.fromLTRB(
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        AppSpacing.pageBottom,
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
       ),
       children: <Widget>[
         _header(context),
@@ -397,26 +403,38 @@ class _InsightsPageState extends State<InsightsPage> {
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(AppRadius.md),
-          child: Padding(
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
             padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.xs, vertical: AppSpacing.sm),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(label, style: AppText.of(context).caption()),
-                const SizedBox(height: AppSpacing.xxs),
                 Text(
-                  value,
-                  style: AppText.of(context)
-                      .numeric(size: 16)
-                      .copyWith(color: valueColor),
-                  maxLines: 1,
+                  label,
+                  style: AppText.of(context).caption(),
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: AppSpacing.xxs),
+                // Key value (duration / bytes / errors) shrinks
+                // to fit instead of truncating digits.
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    style: AppText.of(context)
+                        .numeric(size: 16)
+                        .copyWith(color: valueColor),
+                    maxLines: 1,
+                    softWrap: false,
+                  ),
                 ),
                 Text(
                   detail,
                   style: AppText.of(context).caption(),
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
               ],
@@ -432,50 +450,78 @@ class _InsightsPageState extends State<InsightsPage> {
           ? context.pick('点任意一格跳到对应明细', 'Tap a cell for its detail')
           : context.pick('未连接 · 以下为上次会话 / 累计口径',
               'Disconnected · last-session / lifetime figures'),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          cell(
-            label: engine.connected
-                ? context.pick('已连接', 'Connected')
-                : context.pick('连接状态', 'State'),
-            value: engine.connected
-                ? formatDuration(snap.connectedSeconds)
-                : context.pick('未连接', 'Off'),
-            detail: context.pick('活跃连接 ${engine.activeConnections} 条',
-                '${engine.activeConnections} live'),
-            onTap: () => setState(() => _detail = _Detail.connections),
-          ),
-          cell(
-            label: context.tr('本次会话'),
-            value: _bytes(sessionTotal),
-            detail:
-                '↓ ${_bytes(snap.sessionDownlinkBytes)} ↑ ${_bytes(snap.sessionUplinkBytes)}',
-            onTap: () => setState(() => _detail = _Detail.destinations),
-          ),
-          cell(
-            label: context.pick('最热出口', 'Hottest exit'),
-            value: hottest == null
-                ? '—'
-                : (hottest.outbound.isEmpty
-                    ? context.tr('未知出口')
-                    : hottest.outbound),
-            detail: hottest == null
-                ? context.pick('暂无命中', 'No hits yet')
-                : '${_bytes(hottest.totalBytes)} · ${hottest.connections} ${context.pick('连接', 'conns')}',
-            onTap: () => setState(() => _detail = _Detail.destinations),
-          ),
-          cell(
-            label: context.pick('重要错误', 'Errors'),
-            value: '$errors',
-            detail: errors == 0
-                ? context.pick('无', 'None')
-                : context.pick('点开日志中心', 'Open log center'),
-            valueColor: errors > 0 ? AppColors.danger : null,
-            onTap: () =>
-                showLogCenter(context, engine: engine, initialLevel: '错误'),
-          ),
-        ],
+      child: LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints constraints) {
+          final List<Widget> cells = <Widget>[
+            cell(
+              label: engine.connected
+                  ? context.pick('已连接', 'Connected')
+                  : context.pick('连接状态', 'State'),
+              value: engine.connected
+                  ? formatDuration(snap.connectedSeconds)
+                  : context.pick('未连接', 'Off'),
+              detail: context.pick('活跃连接 ${engine.activeConnections} 条',
+                  '${engine.activeConnections} live'),
+              onTap: () => setState(() => _detail = _Detail.connections),
+            ),
+            cell(
+              label: context.tr('本次会话'),
+              value: _bytes(sessionTotal),
+              detail:
+                  '↓ ${_bytes(snap.sessionDownlinkBytes)} ↑ ${_bytes(snap.sessionUplinkBytes)}',
+              onTap: () => setState(() => _detail = _Detail.destinations),
+            ),
+            cell(
+              label: context.pick('最热出口', 'Hottest exit'),
+              value: hottest == null
+                  ? '—'
+                  : (hottest.outbound.isEmpty
+                      ? context.tr('未知出口')
+                      : hottest.outbound),
+              detail: hottest == null
+                  ? context.pick('暂无命中', 'No hits yet')
+                  : '${_bytes(hottest.totalBytes)} · ${hottest.connections} ${context.pick('连接', 'conns')}',
+              onTap: () => setState(() => _detail = _Detail.destinations),
+            ),
+            cell(
+              label: context.pick('重要错误', 'Errors'),
+              value: '$errors',
+              detail: errors == 0
+                  ? context.pick('无', 'None')
+                  : context.pick('点开日志中心', 'Open log center'),
+              valueColor: errors > 0 ? AppColors.danger : null,
+              onTap: () =>
+                  showLogCenter(context, engine: engine, initialLevel: '错误'),
+            ),
+          ];
+          // Four equal columns only when each cell really fits:
+          // at 320px (or 2x text on a normal phone) the first
+          // column's duration/detail truncated, so reflow to a
+          // 2x2 grid with double-width cells instead.
+          final double scale = MediaQuery.textScalerOf(context).scale(1);
+          // constraints is the card-inner width (~322 on a 390px
+          // phone), so the threshold sits below that: normal
+          // phones keep 4 columns, 320px / 2x text reflow.
+          final bool twoColumns = constraints.maxWidth / scale < 300;
+          if (!twoColumns) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: cells,
+            );
+          }
+          return Column(
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[cells[0], cells[1]],
+              ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[cells[2], cells[3]],
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -615,16 +661,29 @@ class _InsightsPageState extends State<InsightsPage> {
                   Expanded(
                     flex:
                         math.max(1, (weightOf(s) / totalWeight * 1000).round()),
-                    child: GestureDetector(
-                      onTap: () => setState(() => _selectedDecision =
-                          _selectedDecision == s.kind ? null : s.kind),
-                      child: Container(
-                        height: 14,
-                        color: colorOf(s.kind).withValues(
-                            alpha: _selectedDecision == null ||
-                                    _selectedDecision == s.kind
-                                ? 1
-                                : 0.35),
+                    child: Semantics(
+                      button: true,
+                      selected: _selectedDecision == s.kind,
+                      label: labelOf(s.kind),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => setState(() => _selectedDecision =
+                            _selectedDecision == s.kind ? null : s.kind),
+                        // 44px tap target; the painted bar stays
+                        // 14px, centred in the hit area.
+                        child: SizedBox(
+                          height: 44,
+                          child: Center(
+                            child: Container(
+                              height: 14,
+                              color: colorOf(s.kind).withValues(
+                                  alpha: _selectedDecision == null ||
+                                          _selectedDecision == s.kind
+                                      ? 1
+                                      : 0.35),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -647,6 +706,8 @@ class _InsightsPageState extends State<InsightsPage> {
                           ? 1
                           : 0.45,
                   child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(
                         horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
                     decoration: BoxDecoration(
@@ -665,9 +726,11 @@ class _InsightsPageState extends State<InsightsPage> {
                           ),
                         ),
                         const SizedBox(width: AppSpacing.xs),
-                        Text(
-                          '${labelOf(s.kind)} ${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}% · ${_bytes(s.bytes)}',
-                          style: AppText.of(context).caption(),
+                        Flexible(
+                          child: Text(
+                            '${labelOf(s.kind)} ${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}% · ${_bytes(s.bytes)}',
+                            style: AppText.of(context).caption(),
+                          ),
                         ),
                       ],
                     ),
@@ -721,52 +784,93 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   Widget _header(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+    final Widget titleBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(context.tr('洞察'), style: AppText.of(context).pageTitle()),
-              const SizedBox(height: AppSpacing.xxs),
-              Text(
-                context.tr('流量、去向与连接记录'),
-                style: AppText.of(context).bodySmall(),
-              ),
-            ],
-          ),
-        ),
-        ListenableBuilder(
-          listenable: engine,
-          builder: (BuildContext context, Widget? child) => Container(
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
-            decoration: BoxDecoration(
-              color: context.palette.surface,
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-              border: Border.all(color: context.palette.border),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                StatusDot(
-                  color:
-                      engine.connected ? AppColors.success : AppColors.neutral,
-                  size: 8,
-                ),
-                const SizedBox(width: AppSpacing.s6),
-                Text(
-                  context.tr(engine.connected ? '已连接' : '未连接'),
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.textSecondary)
-                      .copyWith(fontWeight: FontWeight.w600),
-                ),
-              ],
-            ),
-          ),
+        Text(context.tr('洞察'), style: AppText.of(context).pageTitle()),
+        const SizedBox(height: AppSpacing.xxs),
+        Text(
+          context.tr('流量、去向与连接记录'),
+          style: AppText.of(context).bodySmall(),
         ),
       ],
+    );
+    final Widget statusCapsule = ListenableBuilder(
+      listenable: engine,
+      builder: (BuildContext context, Widget? child) {
+        final String label = context.tr(engine.connected ? '已连接' : '未连接');
+        return Semantics(
+          label: label,
+          child: ExcludeSemantics(
+            child: Container(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
+              decoration: BoxDecoration(
+                color: context.palette.surface,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                border: Border.all(color: context.palette.border),
+              ),
+              // FittedBox: if the label still exceeds the
+              // available width (320px + 2x English), scale
+              // down slightly instead of overflowing or
+              // ellipsizing the status away.
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    StatusDot(
+                      color: engine.connected
+                          ? AppColors.success
+                          : AppColors.neutral,
+                      size: 8,
+                    ),
+                    const SizedBox(width: AppSpacing.s6),
+                    // Plain Text; FittedBox above handles the
+                    // too-wide case by scaling, not truncating.
+                    Text(
+                      label,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: AppText.of(context)
+                          .bodySmall(context.palette.textSecondary)
+                          .copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    // English + 2x text: "Disconnected" capsule beside the title
+    // overflowed / crushed the title at 320px. When the effective
+    // width is tight the capsule drops below the title at full
+    // intrinsic width, so the status meaning is never ellipsized.
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double scale = MediaQuery.textScalerOf(context).scale(1);
+        if (constraints.maxWidth / scale < 340) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              titleBlock,
+              const SizedBox(height: AppSpacing.sm),
+              statusCapsule,
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Expanded(child: titleBlock),
+            const SizedBox(width: AppSpacing.md),
+            Flexible(child: statusCapsule),
+          ],
+        );
+      },
     );
   }
 
@@ -785,29 +889,30 @@ class _InsightsPageState extends State<InsightsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.baseline,
-          textBaseline: TextBaseline.alphabetic,
+        Wrap(
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
           children: <Widget>[
             Text(
               _bytes(rangeTotal),
               style: AppText.of(context).numeric(size: 30),
             ),
-            const SizedBox(width: AppSpacing.sm),
             Text(rangeName, style: AppText.of(context).caption()),
           ],
         ),
         const SizedBox(height: AppSpacing.sm),
         _splitBar(context, rangeDown, rangeUp),
         const SizedBox(height: AppSpacing.sm),
-        Row(
+        Wrap(
+          spacing: AppSpacing.lg,
+          runSpacing: AppSpacing.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
             _legendDot(context, AppColors.accent,
                 '${context.tr('下载')} ${_bytes(rangeDown)}'),
-            const SizedBox(width: AppSpacing.lg),
             _legendDot(context, AppColors.accentMint,
                 '${context.tr('上传')} ${_bytes(rangeUp)}'),
-            const Spacer(),
             Text(
               context.pick('累计 ${_bytes(lifetimeTotal)}',
                   'Lifetime ${_bytes(lifetimeTotal)}'),
@@ -920,37 +1025,61 @@ class _InsightsPageState extends State<InsightsPage> {
               'Yesterday ${_bytes(yesterday.totalBytes)} · $sign${pct.abs().toStringAsFixed(0)}%',
             );
           }();
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Expanded(
-          child: _miniStat(
-            context,
-            label: context.pick('今日（未满一天）', 'Today (partial)'),
-            value: _bytes(today.totalBytes),
-            detail: vsYesterday,
-          ),
+    final List<Widget> stats = <Widget>[
+      Expanded(
+        child: _miniStat(
+          context,
+          label: context.pick('今日（未满一天）', 'Today (partial)'),
+          value: _bytes(today.totalBytes),
+          detail: vsYesterday,
         ),
-        Expanded(
-          child: _miniStat(
-            context,
-            label: context.pick('近 7 天日均', '7-day daily avg'),
-            value: _bytes(weekTotal ~/ 7),
-            detail: context.pick('含今日 · 合计 ${_bytes(weekTotal)}',
-                'Incl. today · ${_bytes(weekTotal)} total'),
-          ),
+      ),
+      Expanded(
+        child: _miniStat(
+          context,
+          label: context.pick('近 7 天日均', '7-day daily avg'),
+          value: _bytes(weekTotal ~/ 7),
+          detail: context.pick('含今日 · 合计 ${_bytes(weekTotal)}',
+              'Incl. today · ${_bytes(weekTotal)} total'),
         ),
-        Expanded(
-          child: _miniStat(
-            context,
-            label: context.pick('峰值日（近 30 天）', 'Peak day (30d)'),
-            value: _bytes(peak.totalBytes),
-            detail: peak.totalBytes == 0
-                ? context.pick('暂无记录', 'No record yet')
-                : dayLabel(peak.day),
-          ),
+      ),
+      Expanded(
+        child: _miniStat(
+          context,
+          label: context.pick('峰值日（近 30 天）', 'Peak day (30d)'),
+          value: _bytes(peak.totalBytes),
+          detail: peak.totalBytes == 0
+              ? context.pick('暂无记录', 'No record yet')
+              : dayLabel(peak.day),
         ),
-      ],
+      ),
+    ];
+    // Same reflow rule as the status strip: three columns only
+    // when they fit, otherwise 2 + 1 so labels/values are not
+    // truncated at 320px / 2x text.
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double scale = MediaQuery.textScalerOf(context).scale(1);
+        if (constraints.maxWidth / scale >= 300) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: stats,
+          );
+        }
+        return Column(
+          children: <Widget>[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[stats[0], stats[1]],
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[stats[2], const Expanded(child: SizedBox())],
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -1007,18 +1136,27 @@ class _InsightsPageState extends State<InsightsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(label, style: AppText.of(context).caption()),
-        const SizedBox(height: AppSpacing.xxs),
         Text(
-          value,
-          style: AppText.of(context).numeric(size: 16),
-          maxLines: 1,
+          label,
+          style: AppText.of(context).caption(),
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
+        ),
+        const SizedBox(height: AppSpacing.xxs),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            value,
+            style: AppText.of(context).numeric(size: 16),
+            maxLines: 1,
+            softWrap: false,
+          ),
         ),
         Text(
           detail,
           style: AppText.of(context).caption(),
-          maxLines: 1,
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
         ),
       ],
@@ -1906,17 +2044,19 @@ class _InsightsPageState extends State<InsightsPage> {
                   size: 8,
                 ),
                 const SizedBox(width: AppSpacing.s6),
-                Text(
-                  live != null
-                      ? pick('实时更新中', 'Updating live')
-                      : pick('连接已关闭，以下为关闭前快照',
-                          'Connection closed; snapshot from before it closed'),
-                  style: AppText.of(sheetContext).caption().copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: live != null
-                            ? AppColors.success
-                            : sheetContext.palette.textSecondary,
-                      ),
+                Expanded(
+                  child: Text(
+                    live != null
+                        ? pick('实时更新中', 'Updating live')
+                        : pick('连接已关闭，以下为关闭前快照',
+                            'Connection closed; snapshot from before it closed'),
+                    style: AppText.of(sheetContext).caption().copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: live != null
+                              ? AppColors.success
+                              : sheetContext.palette.textSecondary,
+                        ),
+                  ),
                 ),
               ],
             ),
@@ -1927,12 +2067,16 @@ class _InsightsPageState extends State<InsightsPage> {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    SizedBox(
-                      width: 84,
+                    // Flexible label column (was fixed 84px, which
+                    // squeezed values at 320px / 2x English).
+                    Flexible(
+                      flex: 2,
                       child: Text(label,
                           style: AppText.of(sheetContext).caption()),
                     ),
+                    const SizedBox(width: AppSpacing.md),
                     Expanded(
+                      flex: 3,
                       child: SelectableText(
                         value,
                         style: AppText.of(sheetContext)
@@ -2215,12 +2359,12 @@ class _InsightsPageState extends State<InsightsPage> {
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(
-          vertical: AppSpacing.s14, horizontal: AppSpacing.sm),
+          vertical: AppSpacing.md, horizontal: AppSpacing.sm),
       child: Column(
         children: <Widget>[
           Container(
-            width: 44,
-            height: 44,
+            width: 40,
+            height: 40,
             decoration: BoxDecoration(
               color: context.palette.primarySolid.withValues(alpha: 0.10),
               borderRadius: BorderRadius.circular(AppRadius.seg),

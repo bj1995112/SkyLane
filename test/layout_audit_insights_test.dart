@@ -1,0 +1,367 @@
+// Layout-audit regression probes: 320px + 2x text + English.
+// Covers the insights four-cell status strip reflow, the header
+// status capsule, flag-badge anti-squeeze, SegmentedCapsule /
+// TagChip long labels, and floating-nav bottom clearance.
+// All data is fake.
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/app/l10n.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/ui/mock_data.dart';
+import 'package:skylane/ui/pages/insights_page.dart';
+import 'package:skylane/ui/pages/subscriptions_page.dart';
+import 'package:skylane/ui/widgets/common_widgets.dart';
+import 'package:skylane/ui/widgets/exit_node_tile.dart';
+import 'package:skylane/ui/widgets/metric_tile.dart';
+
+Widget _probe(Widget child, {double bottomInset = 0}) {
+  return MaterialApp(
+    theme: AppTheme.light(),
+    home: MediaQuery(
+      data: MediaQueryData(
+        size: const Size(320, 900),
+        textScaler: const TextScaler.linear(2),
+        viewPadding: EdgeInsets.only(bottom: bottomInset),
+        padding: EdgeInsets.only(bottom: bottomInset),
+      ),
+      child: SkyL10n(
+        language: 'en',
+        child: Scaffold(body: child),
+      ),
+    ),
+  );
+}
+
+void _setView(WidgetTester tester) {
+  tester.view.physicalSize = const Size(320, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+bool _exceeded(WidgetTester tester, String text) {
+  final RenderParagraph paragraph =
+      tester.renderObject<RenderParagraph>(find.text(text).first);
+  return paragraph.didExceedMaxLines;
+}
+
+void main() {
+  setUpAll(() {
+    const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methods, (MethodCall call) async => null);
+    const MethodChannel events = MethodChannel('com.skylane.app/kernel_events');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(events, (MethodCall call) async => null);
+  });
+
+  testWidgets('insights EN 320px 2x: capsule stacks, cells reflow 2x2',
+      (WidgetTester tester) async {
+    _setView(tester);
+    final EngineController engine =
+        EngineController(store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    await tester.pumpWidget(_probe(
+      InsightsPage(engine: engine),
+      bottomInset: 34,
+    ));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+
+    // Header capsule drops below the title, full label intact.
+    expect(find.text('Insights'), findsOneWidget);
+    expect(find.text('Disconnected'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Disconnected')).dy,
+      greaterThan(tester.getTopLeft(find.text('Insights')).dy),
+    );
+    expect(_exceeded(tester, 'Disconnected'), isFalse);
+    // Capsule container fits the page width (FittedBox scales
+    // the label down instead of overflowing/truncating it).
+    expect(
+      tester
+          .getSize(find.ancestor(
+            of: find.text('Disconnected'),
+            matching: find.byType(Container),
+          ))
+          .width,
+      lessThanOrEqualTo(288),
+    );
+
+    // Four status cells reflow to 2x2 (first column no longer
+    // truncates): cells 1-2 share a row, cell 3 starts row two.
+    final double row1 = tester.getTopLeft(find.text('State')).dy;
+    expect(tester.getTopLeft(find.text('This Session')).dy, row1);
+    expect(tester.getTopLeft(find.text('Hottest exit')).dy, greaterThan(row1));
+    expect(_exceeded(tester, 'Off'), isFalse);
+    expect(_exceeded(tester, 'State'), isFalse);
+
+    // Bottom padding clears floating nav + safe-area inset.
+    final ListView list = tester.widget<ListView>(find.byType(ListView));
+    final EdgeInsets padding = list.padding!.resolve(TextDirection.ltr);
+    expect(padding.bottom, AppSpacing.pageBottom + 34);
+
+    // Scroll through the rest of the page without overflow.
+    await tester.drag(find.byType(ListView), const Offset(0, -700));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    await tester.drag(find.byType(ListView), const Offset(0, -700));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('subscriptions empty EN 320px 2x: no overflow, clearance',
+      (WidgetTester tester) async {
+    _setView(tester);
+    final AppController app = AppController();
+    final EngineController engine =
+        EngineController(store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    await tester.pumpWidget(_probe(
+      SubscriptionsPage(
+        controller: app,
+        engine: engine,
+        askImportScope: true,
+        onAskImportScopeChanged: (_) {},
+      ),
+      bottomInset: 34,
+    ));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    expect(find.text('No subscriptions yet'), findsOneWidget);
+    expect(find.text('Add subscription'), findsWidgets);
+    final ListView list = tester.widget<ListView>(find.byType(ListView));
+    expect(list.padding!.resolve(TextDirection.ltr).bottom,
+        AppSpacing.pageBottom + 34);
+    // Segmented control keeps >=44 height with long EN labels.
+    expect(tester.getSize(find.byType(SegmentedCapsule)).height,
+        greaterThanOrEqualTo(44));
+  });
+
+  testWidgets('region badge keeps square size under squeeze and 2x text',
+      (WidgetTester tester) async {
+    _setView(tester);
+    await tester.pumpWidget(_probe(
+      const Padding(
+        padding: EdgeInsets.all(16),
+        child: Column(
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    'A very long fake node name that wants all the width',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                RegionBadge(code: 'HK'),
+                RegionBadge(code: 'JP', size: 48),
+                RegionBadge(code: '--'),
+              ],
+            ),
+            SizedBox(
+              width: 100,
+              child: Row(
+                children: <Widget>[
+                  Expanded(child: Text('squeeze')),
+                  RegionBadge(code: 'US'),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    final List<Size> sizes = <Size>[
+      for (final Finder f in find
+          .byType(RegionBadge)
+          .evaluate()
+          .map((Element e) => find.byWidget(e.widget)))
+        tester.getSize(f),
+    ];
+    expect(sizes[0], const Size(32, 32));
+    expect(sizes[1], const Size(48, 48));
+    expect(sizes[2], const Size(32, 32));
+    expect(sizes[3], const Size(32, 32));
+  });
+
+  testWidgets('segmented capsule long labels wrap, equal 44+ heights',
+      (WidgetTester tester) async {
+    _setView(tester);
+    await tester.pumpWidget(_probe(
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: SegmentedCapsule(
+          options: const <String>[
+            'Destinations 123',
+            'Connections 45',
+            'Closed 678',
+          ],
+          selected: 'Destinations 123',
+          onSelected: (_) {},
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    final List<double> heights = <double>[
+      for (final String label in <String>[
+        'Destinations 123',
+        'Connections 45',
+        'Closed 678',
+      ])
+        tester
+            .getSize(find.ancestor(
+              of: find.text(label),
+              matching: find.byType(InkWell),
+            ))
+            .height,
+    ];
+    for (final double h in heights) {
+      expect(h, greaterThanOrEqualTo(44));
+      expect(h, heights.first);
+    }
+  });
+
+  testWidgets('tag chip long label ellipsizes within cap, semantics full',
+      (WidgetTester tester) async {
+    _setView(tester);
+    const String long = 'A very long fake protocol tag label here';
+    await tester.pumpWidget(_probe(
+      const Padding(
+        padding: EdgeInsets.all(16),
+        child: Wrap(
+          children: <Widget>[TagChip(label: long)],
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byType(TagChip)).width, lessThanOrEqualTo(200));
+    expect(_exceeded(tester, long), isTrue);
+    expect(find.bySemanticsLabel(long), findsOneWidget);
+  });
+
+  testWidgets('choice chips and metric tile grow / shrink, never clip',
+      (WidgetTester tester) async {
+    _setView(tester);
+    await tester.pumpWidget(_probe(
+      Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            ChoiceChips(
+              options: const <String>['A very long fake choice label'],
+              selected: 'A very long fake choice label',
+              onSelected: (_) {},
+            ),
+            const SizedBox(height: 16),
+            const SizedBox(
+              width: 140,
+              child: MetricTile(
+                label: 'Availability',
+                value: '12345.6',
+                unit: 'Mbps',
+                detail: 'fake detail line',
+              ),
+            ),
+          ],
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    expect(
+      tester
+          .getSize(find.ancestor(
+            of: find.text('A very long fake choice label'),
+            matching: find.byType(InkWell),
+          ))
+          .height,
+      greaterThanOrEqualTo(44),
+    );
+    expect(_exceeded(tester, '12345.6'), isFalse);
+  });
+
+  testWidgets('exit node tile at 320px 2x keeps badge square, no overflow',
+      (WidgetTester tester) async {
+    _setView(tester);
+    const ExitNode node = ExitNode(
+      id: 'fake1',
+      name: 'Fake Node With A Long Name',
+      regionCode: 'HK',
+      regionName: 'Hong Kong',
+      city: 'Fake City',
+      protocol: 'Hysteria2',
+      latencyMs: 123,
+      jitterMs: 4,
+      lossPercent: 0.5,
+      score: 88,
+      loadPercent: 10,
+      uptimePercent: 99,
+      downloadMbps: 100,
+      uploadMbps: 50,
+      exitIp: '192.0.2.1',
+      sourceName: 'Fake Source',
+      tags: <String>['fake-tag'],
+    );
+    await tester.pumpWidget(_probe(
+      const Padding(
+        padding: EdgeInsets.all(16),
+        child: ExitNodeTile(node: node, selected: true),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byType(RegionBadge)), const Size(32, 32));
+  });
+
+  testWidgets('subscriptions with nodes EN 320px 2x: tabs do not overflow',
+      (WidgetTester tester) async {
+    _setView(tester);
+    final AppController app = AppController();
+    app.state.subscriptions.add(Subscription(
+      id: 'sub1',
+      name: 'Fake Subscription',
+      url: 'https://example.com/sub',
+      nodes: <ProxyNode>[
+        for (int i = 0; i < 3; i++)
+          ProxyNode(
+            id: 'n$i',
+            name: 'Fake Node $i With Long Name',
+            protocol: ProxyProtocol.vless,
+            server: 'fake$i.example.com',
+            port: 443,
+            uuid: '00000000-0000-4000-8000-000000000001',
+            region: 'HK',
+            subscriptionId: 'sub1',
+          ),
+      ],
+      lastUpdatedAt: DateTime(2026, 12, 1),
+    ));
+    final EngineController engine =
+        EngineController(store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    await tester.pumpWidget(_probe(
+      SubscriptionsPage(
+        controller: app,
+        engine: engine,
+        askImportScope: true,
+        onAskImportScopeChanged: (_) {},
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    // All-nodes tab: filter capsules + sort + node rows.
+    await tester.tap(find.textContaining('All').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    // Groups tab: three expanded capsule actions wrap, not shrink.
+    await tester.tap(find.textContaining('Groups').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+  });
+}

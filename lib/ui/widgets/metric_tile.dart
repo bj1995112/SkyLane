@@ -52,6 +52,7 @@ class MetricTile extends StatelessWidget {
                   style: AppText.of(context)
                       .bodySmall()
                       .copyWith(fontSize: AppType.bodyCompact),
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
@@ -62,12 +63,19 @@ class MetricTile extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: <Widget>[
+              // Key numbers are never ellipsized: shrink to fit
+              // the tile instead of truncating digits.
               Flexible(
-                child: Text(
-                  value,
-                  style:
-                      AppText.of(context).numeric(size: 22, color: accentColor),
-                  overflow: TextOverflow.ellipsis,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: AppText.of(context)
+                        .numeric(size: 22, color: accentColor),
+                  ),
                 ),
               ),
               if (unit != null) ...<Widget>[
@@ -81,6 +89,7 @@ class MetricTile extends StatelessWidget {
             Text(
               detail!,
               style: AppText.of(context).caption(),
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
           ],

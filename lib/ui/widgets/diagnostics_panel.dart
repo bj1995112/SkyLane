@@ -131,7 +131,7 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
       return ListTile(
         dense: true,
         visualDensity: VisualDensity.compact,
-        minTileHeight: 40,
+        minTileHeight: 44,
         leading: Icon(icon,
             size: 18,
             color: selected ? palette.primarySolid : palette.textMuted),
@@ -146,6 +146,7 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
         trailing: deletable
             ? IconButton(
                 tooltip: '删除候选',
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                 icon: const Icon(Icons.close, size: 18),
                 onPressed: () {
                   widget.onDeleteCustom(domain);
@@ -164,7 +165,7 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
       panel.add(ListTile(
         dense: true,
         visualDensity: VisualDensity.compact,
-        minTileHeight: 40,
+        minTileHeight: 44,
         leading: Icon(Icons.add, size: 18, color: palette.primarySolid),
         title: Text('存为候选：$normalized',
             style: TextStyle(
@@ -184,6 +185,10 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
           trailing: widget.onClearHistory == null
               ? null
               : TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 44),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
                   onPressed: () {
                     widget.onClearHistory!();
                     setState(() {});
@@ -217,43 +222,85 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
           borderRadius: BorderRadius.circular(AppRadius.lg),
           borderSide: BorderSide(color: color),
         );
+    // Icons are overlaid, not InputDecoration prefix/suffix:
+    // the decorator centres those vertically, so in the
+    // multiline (batch) field they floated mid-field while the
+    // text started at the top, and an Align workaround
+    // stretched the field height. Overlay tops are derived
+    // from the scaled first-line height so icon, dropdown
+    // button and first text line share a centre at any text
+    // scale.
+    final double fontSize = widget.style?.fontSize ?? AppType.body;
+    final double lineHeight = MediaQuery.textScalerOf(context).scale(fontSize) *
+        (widget.style?.height ?? 1.45);
+    final double iconTop =
+        AppSpacing.s14 + ((lineHeight - 19) / 2).clamp(0, 24);
+    final double buttonTop =
+        AppSpacing.s14 + ((lineHeight - 44) / 2).clamp(-10, 24);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        TextField(
-          controller: widget.controller,
-          keyboardType: widget.keyboardType,
-          autocorrect: false,
-          minLines: widget.minLines,
-          maxLines: widget.maxLines,
-          style: widget.style,
-          decoration: InputDecoration(
-            hintText: widget.hintText,
-            prefixIcon:
-                Icon(Icons.public_outlined, size: 19, color: palette.textMuted),
-            suffixIcon: IconButton(
-              tooltip: '候选网址',
-              icon: Icon(_open ? Icons.arrow_drop_up : Icons.arrow_drop_down),
-              onPressed: () => setState(() {
-                _open = !_open;
-                _filtering = false;
-              }),
+        Stack(
+          children: <Widget>[
+            TextField(
+              controller: widget.controller,
+              keyboardType: widget.keyboardType,
+              autocorrect: false,
+              minLines: widget.minLines,
+              maxLines: widget.maxLines,
+              style: widget.style,
+              textAlignVertical:
+                  widget.maxLines > 1 ? TextAlignVertical.top : null,
+              decoration: InputDecoration(
+                hintText: widget.hintText,
+                // A wrapping hint used to stretch the empty
+                // field to two/three lines tall (abnormal
+                // height, icons centred against wrapped hint
+                // text). One line, ellipsised; callers keep
+                // hints short and put explanations in helper
+                // copy below the field.
+                hintMaxLines: 1,
+                filled: true,
+                fillColor: palette.background,
+                border: border(palette.borderStrong),
+                enabledBorder: border(palette.borderStrong),
+                focusedBorder: border(palette.primarySolid),
+                contentPadding: const EdgeInsets.fromLTRB(
+                  44,
+                  AppSpacing.s14,
+                  52,
+                  AppSpacing.s14,
+                ),
+              ),
+              onChanged: (String value) {
+                if (_open) setState(() => _filtering = true);
+                widget.onChanged?.call(value);
+              },
+              onSubmitted: widget.onSubmitted,
             ),
-            filled: true,
-            fillColor: palette.background,
-            border: border(palette.borderStrong),
-            enabledBorder: border(palette.borderStrong),
-            focusedBorder: border(palette.primarySolid),
-            contentPadding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
-              vertical: AppSpacing.s14,
+            Positioned(
+              left: AppSpacing.md,
+              top: iconTop,
+              child: IgnorePointer(
+                child: Icon(Icons.public_outlined,
+                    size: 19, color: palette.textMuted),
+              ),
             ),
-          ),
-          onChanged: (String value) {
-            if (_open) setState(() => _filtering = true);
-            widget.onChanged?.call(value);
-          },
-          onSubmitted: widget.onSubmitted,
+            Positioned(
+              right: AppSpacing.xs,
+              top: buttonTop,
+              child: IconButton(
+                tooltip: '候选网址',
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                padding: EdgeInsets.zero,
+                icon: Icon(_open ? Icons.arrow_drop_up : Icons.arrow_drop_down),
+                onPressed: () => setState(() {
+                  _open = !_open;
+                  _filtering = false;
+                }),
+              ),
+            ),
+          ],
         ),
         AnimatedSize(
           duration: MediaQuery.of(context).disableAnimations
@@ -381,73 +428,88 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        // Compact segmented control: the three probes share one
-        // surface instead of three tall icon tiles pushing the
-        // rest of the tools page below the fold.
-        Container(
-          padding: const EdgeInsets.all(AppSpacing.xxs),
-          decoration: BoxDecoration(
-            color: context.palette.surface,
-            borderRadius: BorderRadius.circular(AppRadius.innerCard),
-            border: Border.all(color: context.palette.border),
-          ),
-          child: Row(
-            children: <Widget>[
-              for (final (_DiagTab tab, IconData icon, String label)
-                  in <(_DiagTab, IconData, String)>[
-                (_DiagTab.trace, Icons.route_outlined, '链路追踪'),
-                (_DiagTab.leak, Icons.water_drop_outlined, '泄漏检测'),
-                (_DiagTab.unlock, Icons.lock_open_outlined, '解锁检测'),
-              ])
-                Expanded(child: _tabButton(tab, icon, label)),
-            ],
-          ),
+    // >=44 tap targets for in-panel buttons (Material text
+    // button default is 40); per-button styles merge over.
+    return Theme(
+      data: Theme.of(context).copyWith(
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
         ),
-        const SizedBox(height: AppSpacing.sm),
-        AnimatedSwitcher(
-          duration: MediaQuery.of(context).disableAnimations
-              ? Duration.zero
-              : AppMotion.emphasized,
-          switchInCurve: AppMotion.easeOut,
-          switchOutCurve: AppMotion.easeIn,
-          transitionBuilder: (Widget child, Animation<double> animation) {
-            return FadeTransition(
-              opacity: animation,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0, 0.04),
-                  end: Offset.zero,
-                ).animate(animation),
-                child: child,
-              ),
-            );
-          },
-          child: Container(
-            key: ValueKey<_DiagTab>(_tab),
-            padding: const EdgeInsets.all(AppSpacing.cardPadding),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: IconButton.styleFrom(minimumSize: const Size(44, 44)),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          // Compact segmented control: the three probes share one
+          // surface instead of three tall icon tiles pushing the
+          // rest of the tools page below the fold.
+          Container(
+            padding: const EdgeInsets.all(AppSpacing.xxs),
             decoration: BoxDecoration(
               color: context.palette.surface,
-              borderRadius: BorderRadius.circular(AppRadius.card),
+              borderRadius: BorderRadius.circular(AppRadius.innerCard),
               border: Border.all(color: context.palette.border),
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: context.palette.textPrimary.withValues(alpha: 0.04),
-                  blurRadius: 16,
-                  offset: const Offset(0, 6),
-                ),
+            ),
+            child: Row(
+              children: <Widget>[
+                for (final (_DiagTab tab, IconData icon, String label)
+                    in <(_DiagTab, IconData, String)>[
+                  (_DiagTab.trace, Icons.route_outlined, '链路追踪'),
+                  (_DiagTab.leak, Icons.water_drop_outlined, '泄漏检测'),
+                  (_DiagTab.unlock, Icons.lock_open_outlined, '解锁检测'),
+                ])
+                  Expanded(child: _tabButton(tab, icon, label)),
               ],
             ),
-            child: switch (_tab) {
-              _DiagTab.trace => _tracePanel(context),
-              _DiagTab.leak => _leakPanel(context),
-              _DiagTab.unlock => _unlockPanel(context),
-            },
           ),
-        ),
-      ],
+          const SizedBox(height: AppSpacing.sm),
+          AnimatedSwitcher(
+            duration: MediaQuery.of(context).disableAnimations
+                ? Duration.zero
+                : AppMotion.emphasized,
+            switchInCurve: AppMotion.easeOut,
+            switchOutCurve: AppMotion.easeIn,
+            transitionBuilder: (Widget child, Animation<double> animation) {
+              return FadeTransition(
+                opacity: animation,
+                child: SlideTransition(
+                  position: Tween<Offset>(
+                    begin: const Offset(0, 0.04),
+                    end: Offset.zero,
+                  ).animate(animation),
+                  child: child,
+                ),
+              );
+            },
+            child: Container(
+              key: ValueKey<_DiagTab>(_tab),
+              padding: const EdgeInsets.all(AppSpacing.cardPadding),
+              decoration: BoxDecoration(
+                color: context.palette.surface,
+                borderRadius: BorderRadius.circular(AppRadius.card),
+                border: Border.all(color: context.palette.border),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: context.palette.textPrimary.withValues(alpha: 0.04),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: switch (_tab) {
+                _DiagTab.trace => _tracePanel(context),
+                _DiagTab.leak => _leakPanel(context),
+                _DiagTab.unlock => _unlockPanel(context),
+              },
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -488,8 +550,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               Flexible(
                 child: Text(
                   context.tr(label),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
                   style: TextStyle(
                     fontSize: AppType.bodyCompact,
                     fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
@@ -565,81 +626,85 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
   // -------------------------------------------------------------------------
 
   Widget _tracePanel(BuildContext context) {
+    final bool stacked = MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
+        MediaQuery.sizeOf(context).width < 360;
+    final Widget domainField = ProbeDomainField(
+      controller: _traceController,
+      hintText: '域名，如 openai.com',
+      // Merged view: custom reachability targets also
+      // appear as candidates here, one custom site
+      // everywhere.
+      customs: mergedCustomProbeDomains(
+        customProbeDomains: widget.controller.settings.customProbeDomains,
+        customUnlockTargets: widget.controller.settings.customUnlockTargets,
+      ),
+      onChanged: (_) => setState(() {}),
+      onSubmitted: (_) => _runTrace(),
+      onAddCustom: (String domain) {
+        widget.controller.updateSettings((settings) {
+          if (!settings.customProbeDomains.contains(domain)) {
+            settings.customProbeDomains.add(domain);
+          }
+          // Same site in the reachability list too,
+          // disabled until the user opts it into a
+          // run there.
+          final bool represented = siteEntryForDomain(domain) != null ||
+              settings.customUnlockTargets.any(
+                (CustomUnlockTarget t) => customTargetDomain(t) == domain,
+              );
+          if (!represented) {
+            settings.customUnlockTargets.add(CustomUnlockTarget(
+              name: domain,
+              url: 'https://$domain',
+              enabled: false,
+            ));
+          }
+        });
+        setState(() {});
+      },
+      onDeleteCustom: (String domain) {
+        // Deleting the custom site removes it from
+        // both lists, so it does not resurface via
+        // the merge.
+        widget.controller.updateSettings((settings) {
+          settings.customProbeDomains.remove(domain);
+          settings.customUnlockTargets.removeWhere(
+            (CustomUnlockTarget t) => customTargetDomain(t) == domain,
+          );
+        });
+        setState(() {});
+      },
+    );
+    final Widget traceButton = FilledButton(
+      onPressed: _tracing ? null : _runTrace,
+      style: FilledButton.styleFrom(
+        backgroundColor: context.palette.capsuleSelected,
+        foregroundColor: context.palette.capsuleSelectedText,
+        minimumSize: const Size(0, 44),
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.s22, vertical: AppSpacing.s14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+      ),
+      child: Text(_tracing ? '追踪中…' : '追踪'),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: ProbeDomainField(
-                controller: _traceController,
-                hintText: '输入域名，例如 openai.com',
-                // Merged view: custom reachability targets also
-                // appear as candidates here, one custom site
-                // everywhere.
-                customs: mergedCustomProbeDomains(
-                  customProbeDomains:
-                      widget.controller.settings.customProbeDomains,
-                  customUnlockTargets:
-                      widget.controller.settings.customUnlockTargets,
-                ),
-                onChanged: (_) => setState(() {}),
-                onSubmitted: (_) => _runTrace(),
-                onAddCustom: (String domain) {
-                  widget.controller.updateSettings((settings) {
-                    if (!settings.customProbeDomains.contains(domain)) {
-                      settings.customProbeDomains.add(domain);
-                    }
-                    // Same site in the reachability list too,
-                    // disabled until the user opts it into a
-                    // run there.
-                    final bool represented =
-                        siteEntryForDomain(domain) != null ||
-                            settings.customUnlockTargets.any(
-                              (CustomUnlockTarget t) =>
-                                  customTargetDomain(t) == domain,
-                            );
-                    if (!represented) {
-                      settings.customUnlockTargets.add(CustomUnlockTarget(
-                        name: domain,
-                        url: 'https://$domain',
-                        enabled: false,
-                      ));
-                    }
-                  });
-                  setState(() {});
-                },
-                onDeleteCustom: (String domain) {
-                  // Deleting the custom site removes it from
-                  // both lists, so it does not resurface via
-                  // the merge.
-                  widget.controller.updateSettings((settings) {
-                    settings.customProbeDomains.remove(domain);
-                    settings.customUnlockTargets.removeWhere(
-                      (CustomUnlockTarget t) => customTargetDomain(t) == domain,
-                    );
-                  });
-                  setState(() {});
-                },
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            FilledButton(
-              onPressed: _tracing ? null : _runTrace,
-              style: FilledButton.styleFrom(
-                backgroundColor: context.palette.capsuleSelected,
-                foregroundColor: context.palette.capsuleSelectedText,
-                padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.s22, vertical: AppSpacing.s14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                ),
-              ),
-              child: Text(_tracing ? '追踪中…' : '追踪'),
-            ),
-          ],
-        ),
+        if (stacked) ...<Widget>[
+          domainField,
+          const SizedBox(height: AppSpacing.sm),
+          Align(alignment: Alignment.centerRight, child: traceButton),
+        ] else
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(child: domainField),
+              const SizedBox(width: AppSpacing.sm),
+              traceButton,
+            ],
+          ),
         if (_tracing) _loadingBar('正在解析 DNS、判定规则并测出口握手…'),
         if (!_tracing &&
             _traceSteps == null &&
@@ -710,7 +775,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
       color: color,
     );
     if (match == null || MediaQuery.of(context).disableAnimations) {
-      return Text(trailing, style: style);
+      return Text(trailing, style: style, textAlign: TextAlign.right);
     }
     final int target = int.parse(match.group(1)!);
     return TweenAnimationBuilder<int>(
@@ -777,8 +842,13 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                           ),
                         ),
                       ),
-                      if (step.trailing.isNotEmpty)
-                        _countUpTrailing(step.trailing, dot, stepIndex),
+                      if (step.trailing.isNotEmpty) ...<Widget>[
+                        const SizedBox(width: AppSpacing.sm),
+                        Flexible(
+                          child:
+                              _countUpTrailing(step.trailing, dot, stepIndex),
+                        ),
+                      ],
                     ],
                   ),
                   if (step.detail.isNotEmpty) ...<Widget>[
@@ -1068,15 +1138,16 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Row(
+                Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.xs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        item.title,
-                        style: const TextStyle(
-                          fontSize: AppType.body,
-                          fontWeight: FontWeight.w700,
-                        ),
+                    Text(
+                      item.title,
+                      style: const TextStyle(
+                        fontSize: AppType.body,
+                        fontWeight: FontWeight.w700,
                       ),
                     ),
                     _statusPill(label, color),
@@ -1228,50 +1299,68 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         const SizedBox(height: AppSpacing.md),
         Text('添加自定义检测', style: AppText.of(context).bodySmall()),
         const SizedBox(height: AppSpacing.sm),
-        Row(
-          children: <Widget>[
-            Expanded(
-              flex: 2,
-              child: TextField(
-                controller: _customNameController,
-                decoration: InputDecoration(
-                  hintText: '名称',
+        // Stacked on narrow width / large text: name + url +
+        // add button in one row truncated both hints.
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final bool stacked =
+                MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
+                    constraints.maxWidth < 300;
+            InputDecoration decoration(String hint) => InputDecoration(
+                  hintText: hint,
+                  hintMaxLines: 1,
                   isDense: true,
+                  constraints: const BoxConstraints(minHeight: 44),
                   filled: true,
                   fillColor: context.palette.background,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(AppRadius.md),
                     borderSide: BorderSide(color: context.palette.borderStrong),
                   ),
-                ),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Expanded(
-              flex: 3,
-              child: TextField(
-                controller: _customUrlController,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  hintText: '网址，如 example.com',
-                  isDense: true,
-                  filled: true,
-                  fillColor: context.palette.background,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(AppRadius.md),
-                    borderSide: BorderSide(color: context.palette.borderStrong),
-                  ),
-                ),
-                onSubmitted: (_) => _addCustomUnlock(),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            FilledButton(
+                );
+            final Widget nameField = TextField(
+              controller: _customNameController,
+              decoration: decoration('名称'),
+            );
+            final Widget urlField = TextField(
+              controller: _customUrlController,
+              keyboardType: TextInputType.url,
+              autocorrect: false,
+              decoration: decoration('网址，如 example.com'),
+              onSubmitted: (_) => _addCustomUnlock(),
+            );
+            final Widget addButton = FilledButton(
               onPressed: _addCustomUnlock,
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 44),
+              ),
               child: const Text('添加'),
-            ),
-          ],
+            );
+            if (stacked) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  nameField,
+                  const SizedBox(height: AppSpacing.sm),
+                  urlField,
+                  const SizedBox(height: AppSpacing.sm),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: addButton,
+                  ),
+                ],
+              );
+            }
+            return Row(
+              children: <Widget>[
+                Expanded(flex: 2, child: nameField),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(flex: 3, child: urlField),
+                const SizedBox(width: AppSpacing.sm),
+                addButton,
+              ],
+            );
+          },
         ),
         if (_customError != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
@@ -1309,17 +1398,20 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SizedBox(
-          height: 44,
-          child: Row(
+        Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          alignment: Alignment.centerLeft,
+          child: Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
             children: <Widget>[
               Text(category,
                   style: AppText.of(context)
                       .caption(context.palette.textSecondary)),
-              const SizedBox(width: AppSpacing.sm),
               Text('已开启 $enabledCount/${rows.length}',
                   style: AppText.of(context).caption()),
-              const Spacer(),
               if (hidden.isNotEmpty)
                 TextButton(
                   style: TextButton.styleFrom(
@@ -1339,7 +1431,10 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      Text(expanded ? '收起' : '展开未开启 ${hidden.length} 项'),
+                      Flexible(
+                        child:
+                            Text(expanded ? '收起' : '展开未开启 ${hidden.length} 项'),
+                      ),
                       Icon(
                         expanded ? Icons.expand_less : Icons.expand_more,
                         size: 16,
@@ -1373,14 +1468,15 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         (result.statusCode ?? 0) < 400;
     final Color resultColor =
         reachable ? context.palette.success : context.palette.warning;
-    return SizedBox(
-      height: 44,
+    return Container(
+      constraints: const BoxConstraints(minHeight: 44),
+      alignment: Alignment.center,
       child: Row(
         children: <Widget>[
           Expanded(
             child: Text(
               target.name,
-              maxLines: 1,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: AppType.body,

@@ -24,6 +24,7 @@ class PageHeader extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Expanded(
+          flex: 2,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
@@ -36,7 +37,10 @@ class PageHeader extends StatelessWidget {
         ),
         if (trailing != null) ...<Widget>[
           const SizedBox(width: AppSpacing.md),
-          trailing!,
+          // Loose flex bounds the trailing slot so a long status
+          // capsule can never push the row into overflow at
+          // 320px / large text; the title keeps priority.
+          Flexible(child: trailing!),
         ],
       ],
     );
@@ -204,11 +208,11 @@ class ChoiceChips extends StatelessWidget {
               onTap: () => onSelected(option),
               borderRadius: BorderRadius.circular(AppRadius.pill),
               child: Container(
-                constraints: const BoxConstraints(minHeight: 44),
-                alignment: Alignment.center,
+                // No alignment: an aligned Container expands to the
+                // Wrap's full width, turning every chip into a giant
+                // full-row pill (pool sort buttons stacked vertically).
                 padding: const EdgeInsets.symmetric(
                   horizontal: AppSpacing.md,
-                  vertical: AppSpacing.s7,
                 ),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -218,18 +222,35 @@ class ChoiceChips extends StatelessWidget {
                         : context.palette.border,
                   ),
                 ),
-                child: Text(
-                  context.tr(option),
-                  style: AppText.of(context)
-                      .bodySmall(
-                        isSelected
-                            ? context.palette.textPrimary
-                            : context.palette.textSecondary,
-                      )
-                      .copyWith(
-                        fontWeight:
-                            isSelected ? FontWeight.w600 : FontWeight.w400,
+                child: ConstrainedBox(
+                  // Min 44 touch target, but grow (not clip) when a
+                  // long label wraps at large text sizes.
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Center(
+                    widthFactor: 1,
+                    heightFactor: 1,
+                    child: Padding(
+                      padding:
+                          const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+                      child: Text(
+                        context.tr(option),
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(context)
+                            .bodySmall(
+                              isSelected
+                                  ? context.palette.textPrimary
+                                  : context.palette.textSecondary,
+                            )
+                            .copyWith(
+                              fontWeight: isSelected
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
+                            ),
                       ),
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -290,22 +311,38 @@ class TagChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.sm, vertical: AppSpacing.s3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.13),
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        border: Border.all(color: color.withValues(alpha: 0.4)),
-      ),
-      child: Text(
-        context.tr(label),
-        style: mono
-            ? AppText.of(context)
-                .mono(size: 10.5, color: color, weight: FontWeight.w700)
-            : AppText.of(context)
-                .caption(color)
-                .copyWith(fontWeight: FontWeight.w600),
+    final String text = context.tr(label);
+    // Long-label policy (shared with SegmentedCapsule): never
+    // fold into a tall multi-line pill and never overflow the
+    // row — cap the width and ellipsize on one line. The full
+    // label stays available to screen readers. TagChip is a
+    // passive label, not a tap target, so no 44px minimum.
+    return Semantics(
+      label: text,
+      child: ExcludeSemantics(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 200),
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.sm, vertical: AppSpacing.s3),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.13),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              border: Border.all(color: color.withValues(alpha: 0.4)),
+            ),
+            child: Text(
+              text,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: mono
+                  ? AppText.of(context)
+                      .mono(size: 10.5, color: color, weight: FontWeight.w700)
+                  : AppText.of(context)
+                      .caption(color)
+                      .copyWith(fontWeight: FontWeight.w600),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -499,14 +536,16 @@ class SkyEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Compact: an empty state should explain + offer the next
+    // action without eating half the screen in blank space.
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxl),
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           Container(
-            width: 72,
-            height: 72,
+            width: 56,
+            height: 56,
             decoration: BoxDecoration(
               color: context.palette.surface,
               shape: BoxShape.circle,
@@ -514,11 +553,11 @@ class SkyEmptyState extends StatelessWidget {
             ),
             child: Icon(
               icon,
-              size: 32,
+              size: 26,
               color: context.palette.textSecondary,
             ),
           ),
-          const SizedBox(height: AppSpacing.lg),
+          const SizedBox(height: AppSpacing.md),
           Text(
             context.tr(title),
             textAlign: TextAlign.center,
@@ -539,7 +578,7 @@ class SkyEmptyState extends StatelessWidget {
             ),
           ),
           if (actionLabel != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.lg),
+            const SizedBox(height: AppSpacing.md),
             SkyPrimaryButton(
               label: actionLabel!,
               icon: actionIcon,
@@ -617,56 +656,65 @@ class SegmentedCapsule extends StatelessWidget {
         color: context.palette.capsuleTrack,
         borderRadius: BorderRadius.circular(AppRadius.seg),
       ),
-      child: Row(
-        children: options.map((String option) {
-          final bool isSelected = option == selected;
-          final String label = _labelOf(context, option);
-          return Expanded(
-            child: Semantics(
-              button: true,
-              selected: isSelected,
-              child: Material(
-                color: isSelected
-                    ? context.palette.capsuleSelected
-                    : AppColors.transparent,
-                borderRadius: BorderRadius.circular(AppRadius.segButton),
-                child: InkWell(
-                  onTap: () => onSelected(option),
+      // IntrinsicHeight + stretch keeps every segment the same
+      // height when one long label wraps to a second line.
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: options.map((String option) {
+            final bool isSelected = option == selected;
+            final String label = _labelOf(context, option);
+            return Expanded(
+              child: Semantics(
+                button: true,
+                selected: isSelected,
+                child: Material(
+                  color: isSelected
+                      ? context.palette.capsuleSelected
+                      : AppColors.transparent,
                   borderRadius: BorderRadius.circular(AppRadius.segButton),
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.xs,
-                      vertical: AppSpacing.s10,
-                    ),
-                    child: Text(
-                      label,
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context)
-                          .body(
-                        isSelected
-                            ? context.palette.capsuleSelectedText
-                            : context.palette.textSecondary,
-                      )
-                          .copyWith(
-                        fontSize: AppType.bodyCompact,
-                        fontWeight: FontWeight.w600,
-                        // Segment counts stay tabular so they do not
-                        // shift width when the numbers change.
-                        fontFeatures: const <FontFeature>[
-                          FontFeature.tabularFigures(),
-                        ],
+                  child: InkWell(
+                    onTap: () => onSelected(option),
+                    borderRadius: BorderRadius.circular(AppRadius.segButton),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      alignment: Alignment.center,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.xs,
+                        vertical: AppSpacing.sm,
+                      ),
+                      // Long labels wrap to a second line instead of
+                      // ellipsizing away the count suffix (e.g.
+                      // "Destinations 123" at 320px / 2x text);
+                      // ellipsis only past two lines.
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(context)
+                            .body(
+                          isSelected
+                              ? context.palette.capsuleSelectedText
+                              : context.palette.textSecondary,
+                        )
+                            .copyWith(
+                          fontSize: AppType.bodyCompact,
+                          fontWeight: FontWeight.w600,
+                          // Segment counts stay tabular so they do not
+                          // shift width when the numbers change.
+                          fontFeatures: const <FontFeature>[
+                            FontFeature.tabularFigures(),
+                          ],
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-          );
-        }).toList(),
+            );
+          }).toList(),
+        ),
       ),
     );
   }

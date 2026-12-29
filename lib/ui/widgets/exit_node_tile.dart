@@ -34,25 +34,49 @@ class RegionBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String? flag = flagOf(code);
-    return Container(
-      width: size,
-      height: size,
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: context.palette.surfaceElevated,
-        borderRadius: BorderRadius.circular(AppRadius.iconTile),
-        border: Border.all(color: context.palette.borderStrong),
-      ),
-      child: flag != null
-          ? Text(flag, style: TextStyle(fontSize: size * 0.55, height: 1))
-          : Text(
-              code.trim().isEmpty ? '—' : code,
-              style: AppText.of(context).mono(
-                size: size <= 40 ? 12 : 14,
-                color: AppColors.accent,
-                weight: FontWeight.w700,
+    final String label = code.trim().isEmpty ? '—' : code.trim();
+    // Anti-squeeze: a hard square SizedBox (never a Flexible
+    // child) so neighbouring Expanded text can never crush the
+    // badge into a narrow strip, plus noScaling + FittedBox so
+    // 2x system text cannot blow the glyph past the box and get
+    // clipped into a sliver. The flag is icon-like: its size is
+    // tied to the badge, not to the text scale.
+    return Semantics(
+      label: label,
+      child: ExcludeSemantics(
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: context.palette.surfaceElevated,
+              borderRadius: BorderRadius.circular(AppRadius.iconTile),
+              border: Border.all(color: context.palette.borderStrong),
+            ),
+            child: Center(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: flag != null
+                    ? Text(
+                        flag,
+                        textScaler: TextScaler.noScaling,
+                        style: TextStyle(fontSize: size * 0.55, height: 1),
+                      )
+                    : Text(
+                        label,
+                        textScaler: TextScaler.noScaling,
+                        maxLines: 1,
+                        style: AppText.of(context).mono(
+                          size: size <= 40 ? 12 : 14,
+                          color: AppColors.accent,
+                          weight: FontWeight.w700,
+                        ),
+                      ),
               ),
             ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -119,6 +143,7 @@ class ExitNodeTile extends StatelessWidget {
                                   style: AppText.of(context).body().copyWith(
                                         fontWeight: FontWeight.w600,
                                       ),
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
@@ -137,6 +162,7 @@ class ExitNodeTile extends StatelessWidget {
                             style: AppText.of(context)
                                 .bodySmall()
                                 .copyWith(fontSize: AppType.bodyCompact),
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
                           if (node.isInfo || node.tags.isNotEmpty) ...<Widget>[
@@ -165,7 +191,12 @@ class ExitNodeTile extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(width: AppSpacing.md),
-                    TagChip(label: node.protocol, mono: true),
+                    // Flexible so a long protocol tag ellipsizes
+                    // instead of squeezing the badge / metrics
+                    // off a 320px row.
+                    Flexible(
+                      child: TagChip(label: node.protocol, mono: true),
+                    ),
                     const SizedBox(width: AppSpacing.lg),
                     _metric(
                       context,
@@ -225,22 +256,26 @@ class ExitNodeTile extends StatelessWidget {
         children: <Widget>[
           Text(label, style: AppText.of(context).caption()),
           const SizedBox(height: AppSpacing.s1),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: <Widget>[
-              Text(
-                value,
-                style: AppText.of(context).mono(
-                  size: 15,
-                  color: color,
-                  weight: FontWeight.w700,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              crossAxisAlignment: CrossAxisAlignment.baseline,
+              textBaseline: TextBaseline.alphabetic,
+              children: <Widget>[
+                Text(
+                  value,
+                  style: AppText.of(context).mono(
+                    size: 15,
+                    color: color,
+                    weight: FontWeight.w700,
+                  ),
                 ),
-              ),
-              const SizedBox(width: AppSpacing.xxs),
-              Text(unit, style: AppText.of(context).caption()),
-            ],
+                const SizedBox(width: AppSpacing.xxs),
+                Text(unit, style: AppText.of(context).caption()),
+              ],
+            ),
           ),
         ],
       ),
@@ -258,15 +293,18 @@ class ExitNodeTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.sm),
         border: Border.all(color: color.withValues(alpha: 0.45)),
       ),
-      child: Column(
-        children: <Widget>[
-          Text(
-            '${node.score}',
-            style: AppText.of(context)
-                .mono(size: 15, color: color, weight: FontWeight.w700),
-          ),
-          Text('评分', style: AppText.of(context).caption(color)),
-        ],
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Column(
+          children: <Widget>[
+            Text(
+              '${node.score}',
+              style: AppText.of(context)
+                  .mono(size: 15, color: color, weight: FontWeight.w700),
+            ),
+            Text('评分', style: AppText.of(context).caption(color)),
+          ],
+        ),
       ),
     );
   }

@@ -769,46 +769,72 @@ class _StrategyPageState extends State<StrategyPage> {
     // intercepts back presses meant for the visible tab. Sheets
     // are their own routes and still close first.
     final bool visible = TickerMode.of(context);
-    return PopScope(
-      canPop: overview || !visible,
-      onPopInvokedWithResult: (bool didPop, Object? result) {
-        if (!didPop && visible && !overview) _goTo('总览');
-      },
-      child: ListView(
-        // Keyed by sub-page so each page starts at its own top
-        // instead of inheriting the previous page's scroll offset.
-        key: ValueKey<String>(_subPage),
-        controller: _scrollController,
-        padding: const EdgeInsets.fromLTRB(
-          AppSpacing.page,
-          AppSpacing.page,
-          AppSpacing.page,
-          AppSpacing.pageBottom,
+    // Bottom padding must clear the floating nav (70 tall + 10
+    // gap, see AppSpacing.floatingNavClearance) plus the device
+    // safe-area inset the nav floats above; the fixed
+    // pageBottom alone is short on large-inset devices.
+    final double navClearance = AppSpacing.floatingNavClearance +
+        MediaQuery.viewPaddingOf(context).bottom +
+        AppSpacing.lg;
+    final double bottomPadding = navClearance > AppSpacing.pageBottom
+        ? navClearance
+        : AppSpacing.pageBottom;
+    // Local button themes: every in-page text/outlined/icon
+    // button keeps a >=44 tap target (Material defaults are
+    // 40); per-button styles still merge over these.
+    return Theme(
+      data: Theme.of(context).copyWith(
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
         ),
-        children: <Widget>[
-          if (overview) ...<Widget>[
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    context.tr('策略'),
-                    style: AppText.of(context)
-                        .pageTitle()
-                        .copyWith(fontSize: AppType.hero, height: 1.15),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 44)),
+        ),
+        iconButtonTheme: IconButtonThemeData(
+          style: IconButton.styleFrom(minimumSize: const Size(44, 44)),
+        ),
+      ),
+      child: PopScope(
+        canPop: overview || !visible,
+        onPopInvokedWithResult: (bool didPop, Object? result) {
+          if (!didPop && visible && !overview) _goTo('总览');
+        },
+        child: ListView(
+          // Keyed by sub-page so each page starts at its own top
+          // instead of inheriting the previous page's scroll offset.
+          key: ValueKey<String>(_subPage),
+          controller: _scrollController,
+          padding: EdgeInsets.fromLTRB(
+            AppSpacing.page,
+            AppSpacing.page,
+            AppSpacing.page,
+            bottomPadding,
+          ),
+          children: <Widget>[
+            if (overview) ...<Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      context.tr('策略'),
+                      style: AppText.of(context)
+                          .pageTitle()
+                          .copyWith(fontSize: AppType.hero, height: 1.15),
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: AppSpacing.md),
-          ] else ...<Widget>[
-            _subHeader(),
-            const SizedBox(height: AppSpacing.md),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.md),
+            ] else ...<Widget>[
+              _subHeader(),
+              const SizedBox(height: AppSpacing.md),
+            ],
+            _applyStatusBand(),
+            const SizedBox(height: AppSpacing.s18),
+            ..._subPageContent(),
           ],
-          _applyStatusBand(),
-          const SizedBox(height: AppSpacing.s18),
-          ..._subPageContent(),
-        ],
+        ),
       ),
     );
   }
@@ -1141,6 +1167,7 @@ class _StrategyPageState extends State<StrategyPage> {
     final int direct = countOf(<FlowActionType>{FlowActionType.direct});
     final int block =
         countOf(<FlowActionType>{FlowActionType.block, FlowActionType.reject});
+    final double textScale = MediaQuery.textScalerOf(context).scale(1);
     Widget stat(String value, String label) => Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -1183,73 +1210,76 @@ class _StrategyPageState extends State<StrategyPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
+          // Wrap, not Row+ellipsis: at 2x text / English the
+          // label and the QUIC badge each get their own line
+          // instead of squeezing each other into unreadable stubs.
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              Flexible(
-                child: Text(
-                  context.pick('当前场景', 'Current scene'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: AppColors.white.withValues(alpha: 0.78),
-                    fontSize: AppType.labelLarge,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 1.2,
-                  ),
+              Text(
+                context.pick('当前场景', 'Current scene'),
+                style: TextStyle(
+                  color: AppColors.white.withValues(alpha: 0.78),
+                  fontSize: AppType.labelLarge,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 1.2,
                 ),
               ),
-              const SizedBox(width: AppSpacing.sm),
-              Flexible(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
-                  decoration: BoxDecoration(
-                    color: AppColors.white.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                  ),
-                  child: Text(
-                    context.pick('QUIC 拦截${_profile.blockQuic ? '开' : '关'}',
-                        'QUIC block ${_profile.blockQuic ? 'on' : 'off'}'),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: AppColors.white,
-                      fontSize: AppType.label,
-                      fontWeight: FontWeight.w600,
-                    ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
+                decoration: BoxDecoration(
+                  color: AppColors.white.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+                child: Text(
+                  context.pick('QUIC 拦截${_profile.blockQuic ? '开' : '关'}',
+                      'QUIC block ${_profile.blockQuic ? 'on' : 'off'}'),
+                  style: const TextStyle(
+                    color: AppColors.white,
+                    fontSize: AppType.label,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
             ],
           ),
           const SizedBox(height: AppSpacing.s6),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  _profile.name,
-                  style: const TextStyle(
-                    color: AppColors.white,
-                    fontSize: AppType.hero,
-                    fontWeight: FontWeight.w800,
-                    height: 1.1,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+          // Name + switch action: side by side only while both
+          // fit; narrow width or large text stacks the action
+          // under the name (EN "Switch scene" at 2x overflowed
+          // the row and crushed the scene name).
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final bool stacked =
+                  textScale > 1.25 || constraints.maxWidth < 260;
+              final Widget name = Text(
+                _profile.name,
+                style: const TextStyle(
+                  color: AppColors.white,
+                  fontSize: AppType.hero,
+                  fontWeight: FontWeight.w800,
+                  height: 1.1,
                 ),
-              ),
-              Material(
+                maxLines: stacked ? null : 1,
+                overflow: stacked ? null : TextOverflow.ellipsis,
+              );
+              final Widget action = Material(
                 color: AppColors.white,
                 borderRadius: BorderRadius.circular(AppRadius.pill),
                 child: InkWell(
                   onTap: _showTemplates,
                   borderRadius: BorderRadius.circular(AppRadius.pill),
-                  child: Padding(
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.lg, vertical: AppSpacing.s9),
+                        horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
                     child: Text(
                       context.tr('切换场景'),
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         color: context.palette.primarySolid,
                         fontSize: AppType.body,
@@ -1258,8 +1288,26 @@ class _StrategyPageState extends State<StrategyPage> {
                     ),
                   ),
                 ),
-              ),
-            ],
+              );
+              if (stacked) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    name,
+                    const SizedBox(height: AppSpacing.sm),
+                    action,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  Expanded(child: name),
+                  const SizedBox(width: AppSpacing.sm),
+                  action,
+                ],
+              );
+            },
           ),
           if (_profile.description.isNotEmpty) ...<Widget>[
             const SizedBox(height: AppSpacing.s6),
@@ -1270,8 +1318,10 @@ class _StrategyPageState extends State<StrategyPage> {
                 fontSize: AppType.bodyCompact,
                 height: 1.35,
               ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
+              // Large text: let it wrap fully instead of
+              // truncating mid-sentence at two lines.
+              maxLines: textScale > 1.25 ? null : 2,
+              overflow: textScale > 1.25 ? null : TextOverflow.ellipsis,
             ),
           ],
           const SizedBox(height: AppSpacing.lg),
@@ -1284,11 +1334,13 @@ class _StrategyPageState extends State<StrategyPage> {
             children: <Widget>[
               stat('${enabled.length}/${_profile.policies.length}',
                   context.pick('启用策略', 'Enabled')),
+              const SizedBox(width: AppSpacing.sm),
               stat(
                   _profile.finalDirect
                       ? context.tr('直连')
                       : context.pick('代理', 'Proxy'),
                   context.pick('兜底去向', 'Fallback')),
+              const SizedBox(width: AppSpacing.sm),
               stat('$proxy · $direct · $block',
                   context.pick('代理 · 直连 · 拦截', 'Proxy · Direct · Reject')),
             ],
@@ -1480,36 +1532,39 @@ class _StrategyPageState extends State<StrategyPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Flexible(
-                      child: Text(
-                        context.tr(title),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppText.of(context).body().copyWith(
-                            fontSize: AppType.bodyStrong,
-                            fontWeight: FontWeight.w800),
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Flexible(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.sm, vertical: AppSpacing.s3),
-                        decoration: BoxDecoration(
-                          color: color.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(AppRadius.pill),
-                        ),
-                        child: Text(
-                          count,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: color,
-                            fontSize: AppType.label,
-                            fontWeight: FontWeight.w700,
+                    Expanded(
+                      child: Wrap(
+                        spacing: AppSpacing.sm,
+                        runSpacing: AppSpacing.xs,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            context.tr(title),
+                            style: AppText.of(context).body().copyWith(
+                                fontSize: AppType.bodyStrong,
+                                fontWeight: FontWeight.w800),
                           ),
-                        ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.sm,
+                                vertical: AppSpacing.s3),
+                            decoration: BoxDecoration(
+                              color: color.withValues(alpha: 0.12),
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.pill),
+                            ),
+                            child: Text(
+                              count,
+                              style: TextStyle(
+                                color: color,
+                                fontSize: AppType.label,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: AppSpacing.xs),
@@ -1524,8 +1579,6 @@ class _StrategyPageState extends State<StrategyPage> {
                   style: AppText.of(context)
                       .bodySmall(context.palette.textSecondary)
                       .copyWith(fontSize: AppType.labelLarge),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
                 if (!last) const SizedBox(height: AppSpacing.s10),
               ],
@@ -1580,7 +1633,9 @@ class _StrategyPageState extends State<StrategyPage> {
               child: InkWell(
                 onTap: () => _editPolicy(null),
                 borderRadius: BorderRadius.circular(AppRadius.pill),
-                child: Padding(
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  alignment: Alignment.center,
                   padding: const EdgeInsets.symmetric(
                       horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
                   child: Row(
@@ -1708,18 +1763,17 @@ class _StrategyPageState extends State<StrategyPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          Row(
+                          Wrap(
+                            spacing: AppSpacing.sm,
+                            runSpacing: AppSpacing.xxs,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: <Widget>[
-                              Flexible(
-                                child: Text(
-                                  policy.name,
-                                  style: AppText.of(context).body().copyWith(
-                                      fontSize: AppType.title,
-                                      fontWeight: FontWeight.w700),
-                                  overflow: TextOverflow.ellipsis,
-                                ),
+                              Text(
+                                policy.name,
+                                style: AppText.of(context).body().copyWith(
+                                    fontSize: AppType.title,
+                                    fontWeight: FontWeight.w700),
                               ),
-                              const SizedBox(width: AppSpacing.sm),
                               Container(
                                 padding: const EdgeInsets.symmetric(
                                     horizontal: AppSpacing.sm,
@@ -1738,8 +1792,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                   ),
                                 ),
                               ),
-                              if (catchAll) ...<Widget>[
-                                const SizedBox(width: AppSpacing.s6),
+                              if (catchAll)
                                 Text(
                                   '兜底',
                                   style: TextStyle(
@@ -1748,7 +1801,6 @@ class _StrategyPageState extends State<StrategyPage> {
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
-                              ],
                             ],
                           ),
                           const SizedBox(height: AppSpacing.s3),
@@ -1773,9 +1825,9 @@ class _StrategyPageState extends State<StrategyPage> {
                         _engine.setPolicyEnabled(policy.id, v),
                   ),
                   if (catchAll)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.s10),
+                    SizedBox(
+                      width: 44,
+                      height: 44,
                       child: Icon(
                         Icons.lock_outline,
                         size: 18,
@@ -1785,9 +1837,9 @@ class _StrategyPageState extends State<StrategyPage> {
                   else
                     ReorderableDragStartListener(
                       index: index,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.sm, vertical: AppSpacing.sm),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
                         child: Icon(
                           Icons.drag_indicator,
                           size: 22,
@@ -1936,6 +1988,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: _importTemplate,
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                   child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(
                         horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
                     decoration: BoxDecoration(
@@ -2124,8 +2178,10 @@ class _StrategyPageState extends State<StrategyPage> {
       'preset-game': (Icons.sports_esports_outlined, AppColors.catViolet),
     };
     final List<RoutingProfile> scenarios = scenarioProfiles();
+    final double textScale = MediaQuery.textScalerOf(context).scale(1);
+    final double grow = (textScale - 1).clamp(0, 1);
     return SizedBox(
-      height: 168,
+      height: 178 + grow * 96,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: scenarios.length,
@@ -2138,7 +2194,7 @@ class _StrategyPageState extends State<StrategyPage> {
               visuals[preset.id] ?? (Icons.tune_outlined, AppColors.accentBlue);
           final Color primary = context.palette.primarySolid;
           return Container(
-            width: 176,
+            width: 176 + grow * 64,
             padding: const EdgeInsets.fromLTRB(
                 AppSpacing.s14, AppSpacing.s14, AppSpacing.s14, AppSpacing.md),
             decoration: BoxDecoration(
@@ -2200,7 +2256,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           borderRadius:
                               BorderRadius.circular(AppRadius.iconTile),
                           child: Container(
-                            height: 34,
+                            constraints: const BoxConstraints(minHeight: 44),
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
                               borderRadius:
@@ -2223,13 +2279,17 @@ class _StrategyPageState extends State<StrategyPage> {
                     const SizedBox(width: AppSpacing.sm),
                     IconButton(
                       tooltip: '预览',
-                      visualDensity: VisualDensity.compact,
+                      constraints:
+                          const BoxConstraints(minWidth: 44, minHeight: 44),
+                      padding: EdgeInsets.zero,
                       onPressed: () => _previewTemplate(preset),
                       icon: const Icon(Icons.visibility_outlined, size: 18),
                     ),
                     IconButton(
                       tooltip: '导出',
-                      visualDensity: VisualDensity.compact,
+                      constraints:
+                          const BoxConstraints(minWidth: 44, minHeight: 44),
+                      padding: EdgeInsets.zero,
                       onPressed: () => _exportTemplate(preset),
                       icon: const Icon(Icons.ios_share_outlined, size: 18),
                     ),
@@ -2483,8 +2543,10 @@ class _StrategyPageState extends State<StrategyPage> {
             overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: AppSpacing.s14),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: AppSpacing.s10,
+            runSpacing: AppSpacing.s10,
             children: <Widget>[
               Material(
                 color: selected
@@ -2501,7 +2563,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   },
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
-                    height: 40,
+                    constraints: const BoxConstraints(minHeight: 44),
                     alignment: Alignment.center,
                     padding:
                         const EdgeInsets.symmetric(horizontal: AppSpacing.s22),
@@ -2521,7 +2583,6 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ),
               ),
-              const SizedBox(width: AppSpacing.s10),
               Material(
                 color: context.palette.surface,
                 borderRadius: BorderRadius.circular(AppRadius.button),
@@ -2529,7 +2590,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: () => _previewTemplate(preset),
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
-                    height: 40,
+                    constraints: const BoxConstraints(minHeight: 44),
                     alignment: Alignment.center,
                     padding:
                         const EdgeInsets.symmetric(horizontal: AppSpacing.s22),
@@ -2546,7 +2607,6 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ),
               ),
-              const SizedBox(width: AppSpacing.s10),
               Material(
                 color: context.palette.surface,
                 borderRadius: BorderRadius.circular(AppRadius.button),
@@ -2554,7 +2614,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: () => _exportTemplate(preset),
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
-                    height: 40,
+                    constraints: const BoxConstraints(minHeight: 44),
                     width: 44,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
@@ -2566,7 +2626,6 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ),
               if (onDelete != null) ...<Widget>[
-                const SizedBox(width: AppSpacing.s10),
                 Material(
                   color: context.palette.surface,
                   borderRadius: BorderRadius.circular(AppRadius.button),
@@ -2574,7 +2633,7 @@ class _StrategyPageState extends State<StrategyPage> {
                     onTap: onDelete,
                     borderRadius: BorderRadius.circular(AppRadius.button),
                     child: Container(
-                      height: 40,
+                      constraints: const BoxConstraints(minHeight: 44),
                       width: 44,
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
@@ -3230,20 +3289,21 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
-              Text(
-                excluded
-                    ? '已排除'
-                    : selector == SelectorType.manual
-                        ? (node.region ?? '--')
-                        : (node.region ?? '--'),
-                style: AppText.of(context).mono(
-                  size: 11.5,
-                  color: context.palette.textMuted,
+              Flexible(
+                child: Text(
+                  excluded ? '已排除' : (node.region ?? '--'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.of(context).mono(
+                    size: 11.5,
+                    color: context.palette.textMuted,
+                  ),
                 ),
               ),
               IconButton(
                 tooltip: excluded ? '恢复节点' : '排除节点',
-                visualDensity: VisualDensity.compact,
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                padding: EdgeInsets.zero,
                 onPressed: () {
                   _engine.setPoolNodeExcluded(pool.id, node.id, !excluded);
                   showSkySnackBar(
@@ -3302,23 +3362,25 @@ class _StrategyPageState extends State<StrategyPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         // Search first: finding a set is the common job, so it sits
-        // above the one-tap / source / catalog cards.
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: _searchField(
-                controller: _ruleSetSearch,
-                query: _ruleSetQuery,
-                hint: context.pick(
-                    '搜索名称 / tag / 来源', 'Search name / tag / source'),
-                onChanged: (String v) => setState(() {
-                  _ruleSetQuery = v;
-                  _ruleSetVisibleCap = _ruleSetPageSize;
-                }),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            ChoiceChips(
+        // above the one-tap / source / catalog cards. Stacked on
+        // narrow width / large text so the filter chips do not
+        // crush the search field (or overflow the row).
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final bool stacked =
+                MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
+                    constraints.maxWidth < 340;
+            final Widget search = _searchField(
+              controller: _ruleSetSearch,
+              query: _ruleSetQuery,
+              hint:
+                  context.pick('搜索名称 / tag / 来源', 'Search name / tag / source'),
+              onChanged: (String v) => setState(() {
+                _ruleSetQuery = v;
+                _ruleSetVisibleCap = _ruleSetPageSize;
+              }),
+            );
+            final Widget filter = ChoiceChips(
               options: <String>[
                 context.tr('全部'),
                 '${context.pick('自定义', 'Custom')} $customCount'
@@ -3331,8 +3393,25 @@ class _StrategyPageState extends State<StrategyPage> {
                     v.startsWith(context.pick('自定义', 'Custom')) ? '自定义' : '全部';
                 _ruleSetVisibleCap = _ruleSetPageSize;
               }),
-            ),
-          ],
+            );
+            if (stacked) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  search,
+                  const SizedBox(height: AppSpacing.sm),
+                  Align(alignment: Alignment.centerLeft, child: filter),
+                ],
+              );
+            }
+            return Row(
+              children: <Widget>[
+                Expanded(child: search),
+                const SizedBox(width: AppSpacing.sm),
+                filter,
+              ],
+            );
+          },
         ),
         const SizedBox(height: AppSpacing.cardGap),
         // 一键推荐 + 来源 below the search.
@@ -3346,14 +3425,16 @@ class _StrategyPageState extends State<StrategyPage> {
         _pasteAddRuleSetsButton(),
         const SizedBox(height: AppSpacing.s20),
         // 4) List header: count + update-all, progress under it.
-        Row(
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          alignment: WrapAlignment.spaceBetween,
           children: <Widget>[
-            Expanded(
-              child: Text(
-                '规则集 $enabledCount/${all.length} 已启用',
-                style: AppText.of(context).sectionTitle().copyWith(
-                    fontSize: AppType.bodyStrong, fontWeight: FontWeight.w700),
-              ),
+            Text(
+              '规则集 $enabledCount/${all.length} 已启用',
+              style: AppText.of(context).sectionTitle().copyWith(
+                  fontSize: AppType.bodyStrong, fontWeight: FontWeight.w700),
             ),
             TextButton.icon(
               onPressed: _engine.rulesetUpdating
@@ -3979,7 +4060,8 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
             IconButton(
               tooltip: ruleSet.myRecommended ? '移出我的推荐' : '加入我的推荐',
-              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              padding: EdgeInsets.zero,
               onPressed: () {
                 _engine.setRuleSetMyRecommended(
                     ruleSet.id, !ruleSet.myRecommended);
@@ -3998,7 +4080,8 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
             IconButton(
               tooltip: '立即更新',
-              visualDensity: VisualDensity.compact,
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              padding: EdgeInsets.zero,
               onPressed: _engine.rulesetUpdating
                   ? null
                   : () async {
@@ -4133,12 +4216,19 @@ class _StrategyPageState extends State<StrategyPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Text(
-                    c.name,
-                    style: AppText.of(context)
-                        .body()
-                        .copyWith(fontWeight: FontWeight.w600),
-                    overflow: TextOverflow.ellipsis,
+                  Wrap(
+                    spacing: AppSpacing.sm,
+                    runSpacing: AppSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        c.name,
+                        style: AppText.of(context)
+                            .body()
+                            .copyWith(fontWeight: FontWeight.w600),
+                      ),
+                      if (!policy.enabled) const TagChip(label: '已停用'),
+                    ],
                   ),
                   const SizedBox(height: AppSpacing.xxs),
                   Text(
@@ -4148,15 +4238,12 @@ class _StrategyPageState extends State<StrategyPage> {
                             '${c.ruleSetTags.isEmpty ? '' : ' · 规则集 ${c.ruleSetTags.length} 个'}'
                             '${c.domainSuffixes.isEmpty ? '' : ' · 域名后缀 ${c.domainSuffixes.length} 条'}',
                     style: AppText.of(context).caption(),
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ),
             ),
-            if (!policy.enabled) ...<Widget>[
-              const TagChip(label: '已停用'),
-              const SizedBox(width: AppSpacing.s6),
-            ],
             Icon(
               Icons.chevron_right,
               size: 19,
@@ -4188,11 +4275,37 @@ class _StrategyPageState extends State<StrategyPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Text(
-                        def.$2,
-                        style: AppText.of(context)
-                            .body()
-                            .copyWith(fontWeight: FontWeight.w600),
+                      Wrap(
+                        spacing: AppSpacing.sm,
+                        runSpacing: AppSpacing.xs,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          Text(
+                            def.$2,
+                            style: AppText.of(context)
+                                .body()
+                                .copyWith(fontWeight: FontWeight.w600),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.s10,
+                                vertical: AppSpacing.xs),
+                            decoration: BoxDecoration(
+                              color: context.palette.primarySolid
+                                  .withValues(alpha: 0.10),
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.pill),
+                            ),
+                            child: Text(
+                              '${_behaviourCount(def.$1)} 条策略',
+                              style: TextStyle(
+                                color: context.palette.primarySolid,
+                                fontSize: AppType.labelLarge,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: AppSpacing.xxs),
                       Text(
@@ -4200,22 +4313,6 @@ class _StrategyPageState extends State<StrategyPage> {
                         style: AppText.of(context).caption(),
                       ),
                     ],
-                  ),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.s10, vertical: AppSpacing.xs),
-                  decoration: BoxDecoration(
-                    color: context.palette.primarySolid.withValues(alpha: 0.10),
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                  ),
-                  child: Text(
-                    '${_behaviourCount(def.$1)} 条策略',
-                    style: TextStyle(
-                      color: context.palette.primarySolid,
-                      fontSize: AppType.labelLarge,
-                      fontWeight: FontWeight.w700,
-                    ),
                   ),
                 ),
                 const SizedBox(width: AppSpacing.s6),
@@ -4523,6 +4620,11 @@ class _StrategyPageState extends State<StrategyPage> {
   Widget _chainRow(int index) {
     final RouteChainStep step = _chainStepAt(index);
     final bool isFinal = index == _chainLength - 1;
+    // Two-row layout: title/detail get the full width on top,
+    // the action badge and reorder buttons sit on their own
+    // row below. The old single row (number + title + badge +
+    // two 48px arrow buttons) squeezed the third title
+    // （国内直连） into a ~32px stub at 320px and overflowed.
     return Container(
       padding: const EdgeInsets.fromLTRB(
           AppSpacing.lg, AppSpacing.s14, AppSpacing.lg, AppSpacing.s14),
@@ -4535,97 +4637,115 @@ class _StrategyPageState extends State<StrategyPage> {
           width: isFinal ? 1.4 : 1,
         ),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Container(
-            width: 30,
-            height: 30,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: AppColors.accent.withValues(alpha: 0.13),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: AppColors.accent.withValues(alpha: 0.45),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Container(
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: AppColors.accent.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  border: Border.all(
+                    color: AppColors.accent.withValues(alpha: 0.45),
+                  ),
+                ),
+                child: Text(
+                  '${index + 1}',
+                  style: AppText.of(context).mono(
+                    size: 13,
+                    color: AppColors.accent,
+                    weight: FontWeight.w700,
+                  ),
+                ),
               ),
-            ),
-            child: Text(
-              '${index + 1}',
-              style: AppText.of(context).mono(
-                size: 13,
-                color: AppColors.accent,
-                weight: FontWeight.w700,
-              ),
-            ),
-          ),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Flexible(
-                      child: Text(
-                        step.title,
-                        style: AppText.of(context)
-                            .body()
-                            .copyWith(fontWeight: FontWeight.w600),
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                    Text(
+                      step.title,
+                      style: AppText.of(context)
+                          .body()
+                          .copyWith(fontWeight: FontWeight.w600),
                     ),
-                    if (isFinal) ...<Widget>[
-                      const SizedBox(width: AppSpacing.sm),
+                    Text(
+                      step.detail,
+                      style: AppText.of(context).caption(),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.xs,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    TagChip(
+                      label: step.action,
+                      color: step.action == '拦截'
+                          ? AppColors.danger
+                          : step.action == '直连'
+                              ? AppColors.neutral
+                              : AppColors.accentMint,
+                    ),
+                    if (isFinal)
                       const TagChip(
                         label: '兜底 · 固定末尾',
                         color: AppColors.warning,
                       ),
-                    ],
                   ],
                 ),
-                Text(
-                  step.detail,
-                  style: AppText.of(context).caption(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+              ),
+              if (isFinal)
+                SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Icon(
+                    Icons.lock_outline,
+                    size: 17,
+                    color: context.palette.textMuted,
+                  ),
+                )
+              else ...<Widget>[
+                IconButton(
+                  tooltip: '上移（提高优先级）',
+                  constraints:
+                      const BoxConstraints(minWidth: 44, minHeight: 44),
+                  padding: EdgeInsets.zero,
+                  onPressed: index == 0 ? null : () => _moveStep(index, -1),
+                  icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+                  color: context.palette.textSecondary,
+                  disabledColor:
+                      context.palette.textMuted.withValues(alpha: 0.4),
+                ),
+                IconButton(
+                  tooltip: '下移（降低优先级）',
+                  constraints:
+                      const BoxConstraints(minWidth: 44, minHeight: 44),
+                  padding: EdgeInsets.zero,
+                  onPressed: index >= _chainLength - 2
+                      ? null
+                      : () => _moveStep(index, 1),
+                  icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+                  color: context.palette.textSecondary,
+                  disabledColor:
+                      context.palette.textMuted.withValues(alpha: 0.4),
                 ),
               ],
-            ),
+            ],
           ),
-          TagChip(
-            label: step.action,
-            color: step.action == '拦截'
-                ? AppColors.danger
-                : step.action == '直连'
-                    ? AppColors.neutral
-                    : AppColors.accentMint,
-          ),
-          const SizedBox(width: AppSpacing.xs),
-          if (isFinal)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-              child: Icon(
-                Icons.lock_outline,
-                size: 17,
-                color: context.palette.textMuted,
-              ),
-            )
-          else ...<Widget>[
-            IconButton(
-              tooltip: '上移（提高优先级）',
-              onPressed: index == 0 ? null : () => _moveStep(index, -1),
-              icon: const Icon(Icons.keyboard_arrow_up, size: 20),
-              color: context.palette.textSecondary,
-              disabledColor: context.palette.textMuted.withValues(alpha: 0.4),
-            ),
-            IconButton(
-              tooltip: '下移（降低优先级）',
-              onPressed:
-                  index >= _chainLength - 2 ? null : () => _moveStep(index, 1),
-              icon: const Icon(Icons.keyboard_arrow_down, size: 20),
-              color: context.palette.textSecondary,
-              disabledColor: context.palette.textMuted.withValues(alpha: 0.4),
-            ),
-          ],
         ],
       ),
     );
@@ -4732,8 +4852,10 @@ class _StrategyPageState extends State<StrategyPage> {
                   key: ValueKey<String>('diag-filter-$filter'),
                   onTap: () => setState(() => _diagFilter = filter),
                   child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    alignment: Alignment.center,
                     padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                        horizontal: AppSpacing.md, vertical: AppSpacing.sm),
                     decoration: BoxDecoration(
                       color: _diagFilter == filter
                           ? context.palette.primarySolid
@@ -4807,11 +4929,15 @@ class _StrategyPageState extends State<StrategyPage> {
                                   .copyWith(fontWeight: FontWeight.w600),
                             ),
                           ),
-                          Text(
-                            shown[i].hasHits
-                                ? '${shown[i].connections} 连接 · ↓${formatBytes(shown[i].downlinkBytes)} ↑${formatBytes(shown[i].uplinkBytes)}'
-                                : '—',
-                            style: AppText.of(context).mono(size: 12),
+                          const SizedBox(width: AppSpacing.sm),
+                          Flexible(
+                            child: Text(
+                              shown[i].hasHits
+                                  ? '${shown[i].connections} 连接 · ↓${formatBytes(shown[i].downlinkBytes)} ↑${formatBytes(shown[i].uplinkBytes)}'
+                                  : '—',
+                              textAlign: TextAlign.right,
+                              style: AppText.of(context).mono(size: 12),
+                            ),
                           ),
                         ],
                       ),
@@ -4891,61 +5017,94 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
             const SizedBox(height: AppSpacing.s18),
           ],
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: ProbeDomainField(
-                  controller: _simController,
-                  hintText: '域名或 IP，可多行批量，如 chat.openai.com',
-                  style: AppText.of(context).body(),
-                  keyboardType: TextInputType.multiline,
-                  maxLines: 4,
-                  customs: _engine.customProbeDomains,
-                  history: _engine.simHistory,
-                  onClearHistory: () => setState(_engine.clearSimHistory),
-                  onPick: (String domain) => _runSimulation(),
-                  onAddCustom: (String domain) =>
-                      setState(() => _engine.addCustomProbeDomain(domain)),
-                  onDeleteCustom: (String domain) =>
-                      setState(() => _engine.removeCustomProbeDomain(domain)),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              _blackButton(_simRunning ? '判定中…' : '测试', _runSimulation),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: TextField(
-                  controller: _simPortController,
-                  keyboardType: TextInputType.number,
-                  autocorrect: false,
-                  style: AppText.of(context).body(),
-                  decoration: skyOutlineInputDecoration(
-                    context,
-                    hint: '端口（可选）',
-                    fill: context.palette.background,
+          // Inputs stack on narrow width / large text: side by
+          // side, the 测试 button crushed the domain field (its
+          // long hint wrapped and stretched the field) and the
+          // port placeholder truncated to 「端口（可…」. Hints
+          // are short now; the explanation is one helper line.
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final bool stacked =
+                  MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
+                      constraints.maxWidth < 300;
+              final Widget domainField = ProbeDomainField(
+                controller: _simController,
+                hintText: '域名或 IP',
+                style: AppText.of(context).body(),
+                keyboardType: TextInputType.multiline,
+                maxLines: 4,
+                customs: _engine.customProbeDomains,
+                history: _engine.simHistory,
+                onClearHistory: () => setState(_engine.clearSimHistory),
+                onPick: (String domain) => _runSimulation(),
+                onAddCustom: (String domain) =>
+                    setState(() => _engine.addCustomProbeDomain(domain)),
+                onDeleteCustom: (String domain) =>
+                    setState(() => _engine.removeCustomProbeDomain(domain)),
+              );
+              final Widget testButton =
+                  _blackButton(_simRunning ? '判定中…' : '测试', _runSimulation);
+              final Widget portField = TextField(
+                controller: _simPortController,
+                keyboardType: TextInputType.number,
+                autocorrect: false,
+                style: AppText.of(context).body(),
+                decoration: skyOutlineInputDecoration(
+                  context,
+                  hint: '端口',
+                  fill: context.palette.background,
+                ).copyWith(hintMaxLines: 1),
+              );
+              final Widget packageField = TextField(
+                controller: _simPackageController,
+                autocorrect: false,
+                style: AppText.of(context).body(),
+                decoration: skyOutlineInputDecoration(
+                  context,
+                  hint: '应用包名',
+                  fill: context.palette.background,
+                ).copyWith(hintMaxLines: 1),
+              );
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  if (stacked) ...<Widget>[
+                    domainField,
+                    const SizedBox(height: AppSpacing.sm),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: testButton,
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    portField,
+                    const SizedBox(height: AppSpacing.sm),
+                    packageField,
+                  ] else ...<Widget>[
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(child: domainField),
+                        const SizedBox(width: AppSpacing.sm),
+                        testButton,
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Row(
+                      children: <Widget>[
+                        Expanded(child: portField),
+                        const SizedBox(width: AppSpacing.sm),
+                        Expanded(flex: 2, child: packageField),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    '可多行批量，如 chat.openai.com；端口与应用包名均可选',
+                    style: AppText.of(context).caption(),
                   ),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  controller: _simPackageController,
-                  autocorrect: false,
-                  style: AppText.of(context).body(),
-                  decoration: skyOutlineInputDecoration(
-                    context,
-                    hint: '应用包名（可选）',
-                    fill: context.palette.background,
-                  ),
-                ),
-              ),
-            ],
+                ],
+              );
+            },
           ),
           const SizedBox(height: AppSpacing.sm),
           if (_simError != null) ...<Widget>[
@@ -4968,9 +5127,11 @@ class _StrategyPageState extends State<StrategyPage> {
               for (int i = 0; i < _simResults.length; i++)
                 InkWell(
                   onTap: () => setState(() => _simSelected = i),
-                  child: Padding(
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    alignment: Alignment.centerLeft,
                     padding:
-                        const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+                        const EdgeInsets.symmetric(vertical: AppSpacing.sm),
                     child: Row(
                       children: <Widget>[
                         Icon(
@@ -5015,11 +5176,11 @@ class _StrategyPageState extends State<StrategyPage> {
         borderRadius: BorderRadius.circular(AppRadius.lg),
         child: Container(
           constraints: const BoxConstraints(minHeight: 44),
-          alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.s26, vertical: AppSpacing.s14),
+              horizontal: AppSpacing.lg, vertical: AppSpacing.s14),
           child: Text(
             context.tr(label),
+            textAlign: TextAlign.center,
             style: TextStyle(
               color: context.palette.capsuleSelectedText,
               fontSize: AppType.title,
@@ -5045,7 +5206,6 @@ class _StrategyPageState extends State<StrategyPage> {
           borderRadius: BorderRadius.circular(AppRadius.button),
           child: Container(
             constraints: const BoxConstraints(minHeight: 44),
-            alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.lg, vertical: AppSpacing.s11),
             child: Text(
@@ -5160,12 +5320,16 @@ class _StrategyPageState extends State<StrategyPage> {
             const SizedBox(height: AppSpacing.s6),
             InkWell(
               onTap: () => _goTo('规则集'),
-              child: Text(
-                '去规则集更新 / 转换',
-                style: TextStyle(
-                  color: context.palette.primarySolid,
-                  fontSize: AppType.bodyCompact,
-                  fontWeight: FontWeight.w600,
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  '去规则集更新 / 转换',
+                  style: TextStyle(
+                    color: context.palette.primarySolid,
+                    fontSize: AppType.bodyCompact,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
             ),
@@ -5173,21 +5337,27 @@ class _StrategyPageState extends State<StrategyPage> {
           const SizedBox(height: AppSpacing.sm),
           InkWell(
             onTap: () => setState(() => _simWhy = !_simWhy),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Text('逐条判定（编译规则原文）',
-                    style: TextStyle(
-                      color: context.palette.primarySolid,
-                      fontSize: AppType.bodyCompact,
-                      fontWeight: FontWeight.w600,
-                    )),
-                Icon(
-                  _simWhy ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
-                  size: 17,
-                  color: context.palette.primarySolid,
-                ),
-              ],
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text('逐条判定（编译规则原文）',
+                      style: TextStyle(
+                        color: context.palette.primarySolid,
+                        fontSize: AppType.bodyCompact,
+                        fontWeight: FontWeight.w600,
+                      )),
+                  Icon(
+                    _simWhy
+                        ? Icons.keyboard_arrow_up
+                        : Icons.keyboard_arrow_down,
+                    size: 17,
+                    color: context.palette.primarySolid,
+                  ),
+                ],
+              ),
             ),
           ),
           if (_simWhy) ...<Widget>[
@@ -6922,11 +7092,22 @@ class _StrategyPageState extends State<StrategyPage> {
       child: Column(
         children: <Widget>[
           if (rules.isEmpty)
+            // Compact empty state with the practical next step
+            // right here (Wrap so 2x text stacks instead of
+            // squeezing the button).
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-              child: Text(
-                '暂无自定义规则。添加后优先于所有流策略生效。',
-                style: AppText.of(context).caption(),
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+              child: Wrap(
+                spacing: AppSpacing.md,
+                runSpacing: AppSpacing.sm,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  Text(
+                    '暂无自定义规则。添加后优先于所有流策略生效。',
+                    style: AppText.of(context).caption(),
+                  ),
+                  _blackButton('添加自定义规则', _addCustomRule),
+                ],
               ),
             ),
           for (int i = 0; i < rules.length; i++) ...<Widget>[

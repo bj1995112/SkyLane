@@ -73,7 +73,8 @@ class _RecommendedButton extends StatelessWidget {
           color: context.palette.surfaceMuted,
           borderRadius: BorderRadius.circular(AppRadius.pill),
         ),
-        child: Text(context.pick('恢复推荐', 'Restore recommended')),
+        child: Text(context.pick('恢复推荐', 'Recommended'),
+            maxLines: 1, overflow: TextOverflow.ellipsis),
       ),
     );
   }
@@ -214,9 +215,9 @@ class SkyGroupTitle extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
         AppSpacing.xs,
-        AppSpacing.cardGap,
-        AppSpacing.xs,
         AppSpacing.sm,
+        AppSpacing.xs,
+        AppSpacing.xs,
       ),
       child: Row(
         children: <Widget>[
@@ -308,7 +309,7 @@ class SkyRow extends StatelessWidget {
                       context.tr(subtitle!),
                       style: AppText.of(context).bodySmall().copyWith(
                           fontSize: AppType.bodyCompact, height: 1.35),
-                      maxLines: 2,
+                      maxLines: 4,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
@@ -317,7 +318,13 @@ class SkyRow extends StatelessWidget {
             ),
             if (trailing != null) ...<Widget>[
               const SizedBox(width: AppSpacing.sm),
-              trailing!,
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  widthFactor: 1,
+                  child: trailing!,
+                ),
+              ),
             ] else if (onTap != null) ...<Widget>[
               const SizedBox(width: AppSpacing.sm),
               Icon(
@@ -349,10 +356,15 @@ Widget skyIosSwitch(
   BuildContext context, {
   required bool value,
   required ValueChanged<bool>? onChanged,
+  bool compact = false,
 }) {
   return Switch(
     value: value,
     onChanged: onChanged,
+    // Compact only where the surrounding row is itself the
+    // >=44 tap target (SkySwitchRow / automation rule row);
+    // standalone switches keep the padded 48px target.
+    materialTapTargetSize: compact ? MaterialTapTargetSize.shrinkWrap : null,
     activeThumbColor: AppColors.white,
     activeTrackColor: context.palette.primarySolid,
     inactiveThumbColor: AppColors.white,
@@ -426,7 +438,8 @@ class SkySwitchRow extends StatelessWidget {
       color: color,
       title: title,
       subtitle: subtitle,
-      trailing: skyIosSwitch(context, value: value, onChanged: onChanged),
+      trailing: skyIosSwitch(context,
+          value: value, onChanged: onChanged, compact: true),
       // Whole row is the tap target, not just the switch.
       onTap: onChanged == null ? null : () => onChanged!(!value),
     );
@@ -1597,7 +1610,7 @@ class _SettingsContentState extends State<_SettingsContent>
         _AllRecommendedButton(onPressed: _applyAllRecommended),
         if (visible.isEmpty)
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
             child: Text(
               context.pick('没有匹配的设置分组，换个关键词试试', 'No matching settings group'),
               textAlign: TextAlign.center,
@@ -1746,7 +1759,7 @@ class _SettingsContentState extends State<_SettingsContent>
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: AppSpacing.md,
-                      vertical: AppSpacing.s10,
+                      vertical: AppSpacing.xs,
                     ),
                     child: Row(
                       children: <Widget>[
@@ -1978,16 +1991,25 @@ class _SettingsContentState extends State<_SettingsContent>
           children: <Widget>[
             IconButton(
               tooltip: '减少',
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               onPressed: st.urltestIntervalMinutes <= 1
                   ? null
                   : () => _save((AppSettings s) => s.urltestIntervalMinutes =
                       (s.urltestIntervalMinutes - 1).clamp(1, 60)),
               icon: const Icon(Icons.remove_circle_outline, size: 20),
             ),
-            Text('${st.urltestIntervalMinutes} 分钟',
-                style: AppText.of(context).mono(size: 14)),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text('${st.urltestIntervalMinutes} 分钟',
+                    maxLines: 1,
+                    softWrap: false,
+                    style: AppText.of(context).mono(size: 14)),
+              ),
+            ),
             IconButton(
               tooltip: '增加',
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               onPressed: st.urltestIntervalMinutes >= 60
                   ? null
                   : () => _save((AppSettings s) => s.urltestIntervalMinutes =
@@ -3819,7 +3841,8 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
           Text(_info!, style: AppText.of(context).bodySmall()),
         ],
         const SizedBox(height: AppSpacing.md),
-        SkyPrimaryButton(label: '应用 DNS 服务器', onPressed: _applyServers),
+        SkyPrimaryButton(
+            label: '应用 DNS 服务器', height: 44, onPressed: _applyServers),
       ],
     );
   }

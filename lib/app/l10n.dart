@@ -153,6 +153,7 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '端点': 'Endpoint',
   '局域网': 'LAN',
   '收藏': 'Favorites',
+  '收藏置顶': 'Favorites first',
   '全部': 'All',
   '手动': 'Manual',
   '自动': 'Auto',

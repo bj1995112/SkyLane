@@ -1,0 +1,194 @@
+// Layout audit (shell / dashboard / tools / settings): floating
+// nav clearance with a large bottom safe-area inset, >=44px touch
+// targets, compact one-tap / empty-state heights, and a
+// 320px + 2x text overflow probe.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/ui/mock_data.dart';
+import 'package:skylane/ui/pages/dashboard_page.dart';
+import 'package:skylane/ui/pages/settings_page.dart';
+import 'package:skylane/ui/pages/tools_page.dart';
+
+const ExitNode _exit = ExitNode(
+  id: 'n1',
+  name: '节点一',
+  regionCode: 'HK',
+  regionName: '香港',
+  city: '香港',
+  protocol: 'VLESS',
+  latencyMs: 0,
+  jitterMs: 0,
+  lossPercent: 0,
+  score: 0,
+  loadPercent: 0,
+  uptimePercent: 0,
+  downloadMbps: 0,
+  uploadMbps: 0,
+  exitIp: '',
+  sourceName: '手动添加',
+);
+
+Widget _wrap(Widget child, {double bottomInset = 0, double textScale = 1}) {
+  return MaterialApp(
+    theme: AppTheme.light(),
+    home: MediaQuery(
+      data: MediaQueryData(
+        size: const Size(320, 900),
+        textScaler: TextScaler.linear(textScale),
+        viewPadding: EdgeInsets.only(bottom: bottomInset),
+        padding: EdgeInsets.only(bottom: bottomInset),
+      ),
+      child: Scaffold(body: child),
+    ),
+  );
+}
+
+DashboardPage _dashboard(AppController app, EngineController engine) {
+  return DashboardPage(
+    engine: engine,
+    controller: app,
+    exits: const <ExitNode>[_exit],
+    selectedExit: _exit,
+    onToggleConnection: () async {},
+    onExitSelected: (_) {},
+    onOpenProxy: () {},
+  );
+}
+
+double _listBottomPadding(WidgetTester tester) {
+  final ListView list = tester.widget<ListView>(find.byType(ListView).first);
+  return (list.padding! as EdgeInsets).bottom;
+}
+
+void main() {
+  setUpAll(() {
+    const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methods, (MethodCall call) async => null);
+    const MethodChannel events = MethodChannel('com.skylane.app/kernel_events');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(events, (MethodCall call) async => null);
+  });
+
+  void setView(WidgetTester tester) {
+    tester.view.physicalSize = const Size(320, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+  }
+
+  // Floating nav: 70 tall + 10 bottom gap + safe-area inset, plus a
+  // breathing gap so the last row sits fully above the capsule.
+  const double navTopFromBottom = 70 + 10 + 34;
+
+  testWidgets('dashboard bottom padding clears nav + safe area',
+      (WidgetTester tester) async {
+    setView(tester);
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    await tester.pumpWidget(_wrap(_dashboard(app, engine), bottomInset: 34));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_listBottomPadding(tester),
+        greaterThanOrEqualTo(navTopFromBottom + 16));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('tools bottom padding clears nav + safe area',
+      (WidgetTester tester) async {
+    setView(tester);
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    await tester.pumpWidget(_wrap(
+      ToolsPage(engine: engine, controller: app),
+      bottomInset: 34,
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_listBottomPadding(tester),
+        greaterThanOrEqualTo(navTopFromBottom + 16));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('settings (pushed page, no nav) still clears safe area',
+      (WidgetTester tester) async {
+    setView(tester);
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    await tester.pumpWidget(_wrap(
+      SettingsPage(engine: engine, controller: app),
+      bottomInset: 34,
+    ));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(_listBottomPadding(tester), greaterThanOrEqualTo(34 + 16));
+    // One-tap recommended entry: full width but only 44 tall.
+    final Finder all = find.byKey(const ValueKey<String>('recommended-all'));
+    expect(all, findsOneWidget);
+    expect(tester.getSize(all).height, lessThanOrEqualTo(48));
+    expect(tester.getSize(all).height, greaterThanOrEqualTo(44));
+    // Folded group header stays compact while keeping a >=44 target.
+    final Finder header = find.ancestor(
+      of: find.text('测速与省电'),
+      matching: find.byType(InkWell),
+    );
+    expect(header, findsWidgets);
+    final double headerHeight = tester.getSize(header.first).height;
+    expect(headerHeight, greaterThanOrEqualTo(44));
+    expect(headerHeight, lessThanOrEqualTo(56));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('dashboard exit-mode segment and drag handle are >=44',
+      (WidgetTester tester) async {
+    setView(tester);
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    await tester.pumpWidget(_wrap(_dashboard(app, engine)));
+    await tester.pump(const Duration(milliseconds: 300));
+    // Scroll the exit card into view.
+    await tester.scrollUntilVisible(find.text('自动'), 200,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pump(const Duration(milliseconds: 300));
+    final Finder segment = find.ancestor(
+      of: find.text('自动'),
+      matching: find.byType(InkWell),
+    );
+    expect(segment, findsWidgets);
+    expect(tester.getSize(segment.first).height, greaterThanOrEqualTo(44));
+
+    // Back to the top and enter card edit mode for the drag handle.
+    await tester.drag(find.byType(ListView).first, const Offset(0, 2000));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.byTooltip('编辑首页卡片'));
+    await tester.pump(const Duration(milliseconds: 300));
+    final Finder handle = find.byType(ReorderableDragStartListener);
+    expect(handle, findsWidgets);
+    final Size handleSize = tester.getSize(handle.first);
+    expect(handleSize.width, greaterThanOrEqualTo(44));
+    expect(handleSize.height, greaterThanOrEqualTo(44));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('320px + 2x text: dashboard/tools/settings do not overflow',
+      (WidgetTester tester) async {
+    setView(tester);
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    final Map<String, Widget> pages = <String, Widget>{
+      'dashboard': _dashboard(app, engine),
+      'tools': ToolsPage(engine: engine, controller: app),
+      'settings': SettingsPage(engine: engine, controller: app),
+    };
+    for (final MapEntry<String, Widget> page in pages.entries) {
+      await tester.pumpWidget(_wrap(page.value, bottomInset: 34, textScale: 2));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull, reason: page.key);
+      for (int i = 0; i < 4; i++) {
+        await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+        await tester.pump(const Duration(milliseconds: 200));
+        expect(tester.takeException(), isNull, reason: '${page.key} scroll $i');
+      }
+    }
+  });
+}

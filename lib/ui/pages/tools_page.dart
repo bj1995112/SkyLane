@@ -127,11 +127,13 @@ class _ToolsPageState extends State<ToolsPage> {
     final int enabledRules =
         _settings.automationRules.where((AutomationRule r) => r.enabled).length;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(
+      // See dashboard: safe-area inset stacks under the floating
+      // nav, so add it on top of pageBottom.
+      padding: EdgeInsets.fromLTRB(
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        AppSpacing.pageBottom,
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
       ),
       children: <Widget>[
         const PageHeader(
@@ -586,7 +588,7 @@ class _AutomationPageState extends State<_AutomationPage> {
             label: Text(context.tr('返回')),
             style: TextButton.styleFrom(
               foregroundColor: AppColors.accentBlue,
-              minimumSize: const Size(0, 40),
+              minimumSize: const Size(0, 44),
               padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
             ),
           ),
@@ -600,6 +602,7 @@ class _AutomationPageState extends State<_AutomationPage> {
             icon: const Icon(Icons.add, size: 17),
             label: Text(context.tr('新建')),
             style: OutlinedButton.styleFrom(
+              minimumSize: const Size(0, 44),
               foregroundColor: AppColors.accentBlue,
               side: const BorderSide(color: AppColors.accentBlue),
               shape: RoundedRectangleBorder(
@@ -657,6 +660,7 @@ class _AutomationPageState extends State<_AutomationPage> {
                   : '上次动作：${_engine.automation!.lastActionSummary}',
               trailing: IconButton(
                 tooltip: '刷新并立即检查',
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                 onPressed: () async {
                   await _refreshDevice();
                   await _engine.automation?.check();
@@ -673,13 +677,13 @@ class _AutomationPageState extends State<_AutomationPage> {
             children: <Widget>[
               Padding(
                 padding: const EdgeInsets.symmetric(
-                  vertical: AppSpacing.xl,
+                  vertical: AppSpacing.lg,
                 ),
                 child: Column(
                   children: <Widget>[
                     Icon(
                       Icons.auto_mode_outlined,
-                      size: 36,
+                      size: 30,
                       color: context.palette.textMuted,
                     ),
                     const SizedBox(height: AppSpacing.sm),
@@ -700,6 +704,7 @@ class _AutomationPageState extends State<_AutomationPage> {
                     SkyPrimaryButton(
                       label: '新建规则',
                       icon: Icons.add,
+                      height: 44,
                       onPressed: () => _editRule(),
                     ),
                   ],
@@ -728,17 +733,15 @@ class _AutomationPageState extends State<_AutomationPage> {
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     IconButton(
-                      tooltip: context.tr('编辑'),
-                      onPressed: () => _editRule(rule),
-                      icon: const Icon(Icons.edit_outlined, size: 19),
-                    ),
-                    IconButton(
                       tooltip: context.tr('删除'),
+                      constraints:
+                          const BoxConstraints(minWidth: 44, minHeight: 44),
                       onPressed: () => _confirmDeleteRule(rule),
                       icon: const Icon(Icons.delete_outline, size: 19),
                     ),
                     skyIosSwitch(
                       context,
+                      compact: true,
                       value: rule.enabled,
                       onChanged: (bool v) {
                         rule.enabled = v;
@@ -794,7 +797,7 @@ class _AutomationPageState extends State<_AutomationPage> {
         Align(
           alignment: Alignment.centerRight,
           child: TextButton.icon(
-            style: TextButton.styleFrom(minimumSize: const Size(0, 40)),
+            style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
             onPressed: () =>
                 setState(() => _historyExpanded = !_historyExpanded),
             icon: Icon(
@@ -1146,7 +1149,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
           ),
         ],
         const SizedBox(height: AppSpacing.lg),
-        SkyPrimaryButton(label: '保存规则', onPressed: _save),
+        SkyPrimaryButton(label: '保存规则', height: 44, onPressed: _save),
       ],
     );
   }
@@ -1267,12 +1270,12 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
       return SkyGroupCard(
         children: <Widget>[
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
             child: Column(
               children: <Widget>[
                 Icon(
                   Icons.speed_outlined,
-                  size: 36,
+                  size: 30,
                   color: context.palette.textMuted,
                 ),
                 const SizedBox(height: AppSpacing.sm),
@@ -1291,6 +1294,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
                 SkyPrimaryButton(
                   label: context.pick('去代理页添加', 'Add on Proxy tab'),
                   icon: Icons.add,
+                  height: 44,
                   onPressed: () {
                     Navigator.of(context).maybePop();
                     widget.onOpenProxy?.call();
@@ -1365,6 +1369,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
               OutlinedButton(
                 onPressed: () => setState(() => _cancelled = true),
                 style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
                   foregroundColor: context.palette.textSecondary,
                   side: BorderSide(color: context.palette.borderStrong),
                   shape: RoundedRectangleBorder(
@@ -1377,6 +1382,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
               SkyPrimaryButton(
                 label: context.tr(_results.isEmpty ? '开始测速' : '重新测速'),
                 icon: Icons.play_arrow,
+                height: 44,
                 onPressed: _run,
               ),
           ],
@@ -1754,6 +1760,8 @@ class _AccountDrawerState extends State<_AccountDrawer> {
                 ).copyWith(
                   suffixIcon: IconButton(
                     tooltip: _showPassword ? '隐藏密码' : '显示密码',
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
                     icon: Icon(
                       _showPassword
                           ? Icons.visibility_off_outlined
@@ -1828,8 +1836,9 @@ class _AccountDrawerState extends State<_AccountDrawer> {
                 icon: const Icon(Icons.cloud_done_outlined, size: 18),
                 label: Text(context.tr('测试连接')),
                 style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
                   padding: const EdgeInsets.symmetric(
-                    vertical: AppSpacing.md,
+                    vertical: AppSpacing.sm,
                   ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -1842,6 +1851,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
               child: SkyPrimaryButton(
                 label: context.tr(_busy ? '处理中…' : '立即备份'),
                 icon: Icons.cloud_upload_outlined,
+                height: 44,
                 onPressed: _busy ? null : _backup,
               ),
             ),
@@ -1863,8 +1873,9 @@ class _AccountDrawerState extends State<_AccountDrawer> {
                     ? context.pick('保存目标（未保存）', 'Save target (unsaved)')
                     : context.tr('保存目标')),
                 style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
                   padding: const EdgeInsets.symmetric(
-                    vertical: AppSpacing.md,
+                    vertical: AppSpacing.sm,
                   ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -1879,8 +1890,9 @@ class _AccountDrawerState extends State<_AccountDrawer> {
                 icon: const Icon(Icons.cloud_download_outlined, size: 18),
                 label: Text(context.tr('从云端恢复')),
                 style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
                   padding: const EdgeInsets.symmetric(
-                    vertical: AppSpacing.md,
+                    vertical: AppSpacing.sm,
                   ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -2264,6 +2276,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
               child: SkyPrimaryButton(
                 label: context.tr(_engine.connected ? '重启内核' : '启动内核'),
                 icon: Icons.restart_alt,
+                height: 44,
                 onPressed: (_restarting || _engine.busy) ? null : _restartCore,
               ),
             ),
@@ -2282,8 +2295,9 @@ class _SystemDrawerState extends State<_SystemDrawer> {
                 style: OutlinedButton.styleFrom(
                   foregroundColor: context.palette.textSecondary,
                   side: BorderSide(color: context.palette.borderStrong),
+                  minimumSize: const Size(0, 44),
                   padding: const EdgeInsets.symmetric(
-                    vertical: AppSpacing.md,
+                    vertical: AppSpacing.sm,
                   ),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -2309,7 +2323,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
             label: Text(context.tr('复制诊断文本')),
             style: TextButton.styleFrom(
               foregroundColor: AppColors.accentBlue,
-              minimumSize: const Size(0, 40),
+              minimumSize: const Size(0, 44),
               padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
             ),
           ),
