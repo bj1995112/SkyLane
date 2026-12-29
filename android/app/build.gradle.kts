@@ -111,6 +111,17 @@ android {
 
     packaging {
         jniLibs {
+            // 只出 arm64：abiFilters 管本模块 NDK 产物，依赖 AAR
+            // （CameraX/ML Kit 等）自带的其它 ABI .so 靠 excludes
+            // 硬排除，否则会混进 APK 被 CI 原生库校验拦下。
+            excludes += listOf(
+                "lib/armeabi-v7a/**",
+                "lib/armeabi/**",
+                "lib/x86/**",
+                "lib/x86_64/**",
+                "lib/mips/**",
+                "lib/mips64/**",
+            )
             // 瘦身：.so 在 APK 内压缩存储（extractNativeLibs=true，
             // 安装时解压）。libbox/Flutter 的 .so 未压缩时占 APK
             // 大头，压缩后下载体积显著减小；代价是安装稍慢、安装后
