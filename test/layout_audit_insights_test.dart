@@ -60,7 +60,7 @@ void main() {
         .setMockMethodCallHandler(events, (MethodCall call) async => null);
   });
 
-  testWidgets('insights EN 320px 2x: capsule stacks, cells reflow 2x2',
+  testWidgets('insights EN 320px 2x: capsule stacks, conclusion wraps',
       (WidgetTester tester) async {
     _setView(tester);
     final EngineController engine =
@@ -93,13 +93,11 @@ void main() {
       lessThanOrEqualTo(288),
     );
 
-    // Four status cells reflow to 2x2 (first column no longer
-    // truncates): cells 1-2 share a row, cell 3 starts row two.
-    final double row1 = tester.getTopLeft(find.text('State')).dy;
-    expect(tester.getTopLeft(find.text('This Session')).dy, row1);
-    expect(tester.getTopLeft(find.text('Hottest exit')).dy, greaterThan(row1));
-    expect(_exceeded(tester, 'Off'), isFalse);
-    expect(_exceeded(tester, 'State'), isFalse);
+    // Conclusion strip replaces the four cells: one headline +
+    // error pill, wrapping instead of truncating at 320px/2x.
+    expect(find.textContaining('Disconnected ·'), findsWidgets);
+    expect(find.text('Errors 0'), findsOneWidget);
+    expect(_exceeded(tester, 'Errors 0'), isFalse);
 
     // Bottom padding clears floating nav + safe-area inset.
     final ListView list = tester.widget<ListView>(find.byType(ListView));

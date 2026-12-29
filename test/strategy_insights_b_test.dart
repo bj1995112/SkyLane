@@ -174,7 +174,18 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
 
     expect(find.text('现在怎么样'), findsOneWidget);
-    expect(find.textContaining('本次会话口径'), findsOneWidget);
+    expect(find.textContaining('本次会话'), findsWidgets);
+    // Scope detail lives behind the info entry, not a long banner.
+    await tester.tap(find.byIcon(Icons.info_outline));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('已关闭保留最近 500 条'), findsOneWidget);
+    await tester.tap(find.text('知道了'));
+    await tester.pump(const Duration(milliseconds: 300));
+    // History comparison is inside the collapsed history layer.
+    await tester.scrollUntilVisible(find.text('流量历史'), 300,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.text('展开').last);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.scrollUntilVisible(find.text('今日（未满一天）'), 300,
         scrollable: find.byType(Scrollable).first);
     expect(find.text('今日（未满一天）'), findsOneWidget);
@@ -201,8 +212,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.getTopLeft(find.text('host0.example.com')).dy, host0Y);
-    expect(find.textContaining('顺序已固定防点错行'), findsWidgets);
-    await tester.tap(find.text('按流量重排').first);
+    expect(find.textContaining('顺序已固定'), findsWidgets);
+    await tester.tap(find.text('重排').first);
     await tester.pump(const Duration(milliseconds: 300));
     expect(
       tester.getTopLeft(find.text('host9.example.com')).dy,
@@ -211,7 +222,7 @@ void main() {
 
     // Destination search filters.
     await tester.enterText(
-        find.widgetWithText(TextField, '搜索目的地 / 出口 / 应用'), 'host3');
+        find.widgetWithText(TextField, '搜索应用 / 目的地 / 出口 / 策略'), 'host3');
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('host3.example.com'), findsOneWidget);
     expect(find.text('host0.example.com'), findsNothing);
@@ -251,7 +262,11 @@ void main() {
     await tester.scrollUntilVisible(find.text('Traffic history'), 300,
         scrollable: find.byType(Scrollable).first);
     expect(find.text('Traffic history'), findsOneWidget);
-    expect(find.textContaining('range drives this card only'), findsOneWidget);
+    expect(find.textContaining('7 days'), findsWidgets);
+    await tester.tap(find.text('Expand').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.scrollUntilVisible(find.text('Today (partial)'), 300,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('Today (partial)'), findsOneWidget);
   });
 }

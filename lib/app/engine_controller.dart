@@ -1323,9 +1323,10 @@ class EngineController extends ChangeNotifier {
         fallbackDirect: binding.fallbackDirect,
       );
 
-  /// Applies a scene/preset wiring: snapshot for rollback, custom
-  /// rules carry over, cached rule-set copies and user-added
-  /// single sets survive.
+  /// Applies a scene/preset wiring, keeping a snapshot for
+  /// rollback. Cached rule-set copies survive either way (same
+  /// tag + URL, so identical bytes), as does the rule-set source
+  /// library — a user setting, not scene wiring.
   ///
   /// With [mergeUserAssets] (built-in scene templates), assets the
   /// template does not own merge into the target instead of being
@@ -1344,10 +1345,18 @@ class EngineController extends ChangeNotifier {
   ///    custom policy, or an enabled target policy's chain /
   ///    fallback): removing it would break that policy, so it
   ///    stays until the reference goes away;
-  ///  - built-in pools present in both wirings keep the user's
-  ///    full definition (membership, exclusions, selector, pick),
-  ///    and a legacy single-pool wiring splits its `pool-proxy`
-  ///    membership into the new purpose pools;
+  ///  - a built-in pool resolves in this order: the same-id pool
+  ///    already live keeps the user's full definition (membership,
+  ///    exclusions, selector, pick); a stashed definition is
+  ///    restored; a true legacy single-pool wiring — a preset
+  ///    policy that should bind this pool still bound to
+  ///    `pool-proxy`, see [legacyInheritedPurposePoolIds] — splits
+  ///    the shared pool's membership into it; anything else is a
+  ///    new pool and takes the template default (include-all,
+  ///    auto-selected). In particular 极简 / 全局代理 / 全部直连
+  ///    have no purpose policies, so their catch-all's mode and
+  ///    pin never spread into a multi-pool scene's purpose pools,
+  ///    and already-customized pools are never silently reset;
   ///  - a scene policy the user had bound to their own pool (or
   ///    given a chain / fallback pool) keeps that binding, a
   ///    user-pool (or built-in purpose-pool) final exit stays
@@ -1356,9 +1365,11 @@ class EngineController extends ChangeNotifier {
   ///    custom rule-set policies) carry over with their bindings
   ///    and rule-sets, ahead of the scene categories.
   ///
-  /// Without it (user scenes), the saved wiring applies exactly;
-  /// only the historical selector-pick carry-over by pool id and
-  /// the custom-rules / rule-set-cache survival above apply.
+  /// Without it (user scenes), the saved snapshot applies
+  /// exactly as saved — pools (selector and pick included),
+  /// policies, custom rules, DNS and the stashed bindings — so
+  /// edits made after saving never leak back in. Only the
+  /// rule-set cache / source-library survival above applies.
   void _applySceneProfile(
     RoutingProfile next, {
     bool mergeUserAssets = false,
@@ -1414,19 +1425,24 @@ class EngineController extends ChangeNotifier {
     final bool oldHasPurposePool = old.pools.any((ExitPool pool) =>
         isBuiltinPoolId(pool.id) && pool.id != kFallbackPoolId);
     final ExitPool? oldFallback = old.poolById(kFallbackPoolId);
+    // True legacy evidence, per pool: a preset policy that
+    // should bind the pool still rides the catch-all. A
+    // single-pool scene （极简 / 全局 / 直连） has no such policy,
+    // so its catch-all never splits into new purpose pools.
+    final Set<String> legacyInheritPoolIds =
+        mergeUserAssets ? legacyInheritedPurposePoolIds(old) : const <String>{};
 
+    // Pools actually split from the catch-all above, so the
+    // policy that proved the legacy wiring keeps its manual
+    // pick on its new pool (as migrateLegacyProfile does).
+    final Set<String> inheritedPoolIds = <String>{};
     final List<ExitPool> pools = <ExitPool>[];
     for (final ExitPool pool in next.pools) {
       final ExitPool? oldPool = oldPoolsById[pool.id];
       if (oldPool != null && mergeUserAssets) {
-        // The user's edited definition wins over the template's.
+        // Same id already live: the user's edited definition
+        // (its own mode and pick) wins over the template's.
         pools.add(oldPool);
-      } else if (oldPool != null) {
-        pools.add(pool.copyWith(
-          selectorType: oldPool.selectorType,
-          selectedNodeId: oldPool.selectedNodeId,
-          clearSelectedNodeId: oldPool.selectedNodeId == null,
-        ));
       } else if (mergeUserAssets &&
           old.preservedBuiltinPools[pool.id] != null) {
         // The scene presets this pool again: restore the user's
@@ -1436,13 +1452,17 @@ class EngineController extends ChangeNotifier {
           isBuiltinPoolId(pool.id) &&
           pool.id != kFallbackPoolId &&
           !oldHasPurposePool &&
-          oldFallback != null) {
-        // Legacy single-pool wiring: purpose pools inherit the
-        // shared pool's membership and pick, so the split does
-        // not silently widen a narrowed exit to every node.
+          oldFallback != null &&
+          legacyInheritPoolIds.contains(pool.id)) {
+        // True legacy single-pool wiring: this pool inherits
+        // the shared pool's membership and pick, so the split
+        // does not silently widen a narrowed exit to every node.
+        inheritedPoolIds.add(pool.id);
         pools.add(
             inheritPoolMembership(oldFallback, id: pool.id, name: pool.name));
       } else {
+        // New pool (or a user-scene snapshot pool, exactly as
+        // saved): template / saved definition, untouched.
         pools.add(pool);
       }
     }
@@ -1545,23 +1565,38 @@ class EngineController extends ChangeNotifier {
           }
         }
       }
-      // Only a manual node pick carries over; the scene's own
-      // selector (e.g. 游戏智能） must not be overwritten by
-      // whatever the previous scene used for the shared pool.
-      // The same policy's own pick wins over another policy that
-      // happened to share its pool.
-      for (final FlowPolicy? candidate in <FlowPolicy?>[
-        oldPolicy,
-        out.poolId == null ? null : carry[out.poolId],
-      ]) {
-        if (candidate != null &&
-            candidate.selectorType == SelectorType.manual) {
-          out = out.copyWith(
-            selectorType: SelectorType.manual,
-            selectedNodeId: candidate.selectedNodeId,
-            clearSelectedNodeId: candidate.selectedNodeId == null,
-          );
-          break;
+      // Only a manual node pick carries over, and only within
+      // the same pool: a pick made while the policy rode another
+      // pool must not follow it onto a different pool, and the
+      // scene's own selector (e.g. 游戏智能） must not be
+      // overwritten by whatever the previous scene used for the
+      // shared pool. The one lineage exception is the true
+      // legacy split: the evidence policy's pick follows it
+      // from the catch-all onto the pool just split from that
+      // catch-all, matching migrateLegacyProfile. The same
+      // policy's own pick wins over another policy that happened
+      // to share its pool. User scenes are snapshots: their
+      // policies apply as saved.
+      if (mergeUserAssets) {
+        for (final FlowPolicy? candidate in <FlowPolicy?>[
+          oldPolicy,
+          out.poolId == null ? null : carry[out.poolId],
+        ]) {
+          if (candidate != null &&
+              candidate.selectorType == SelectorType.manual &&
+              candidate.poolId != null &&
+              (candidate.poolId == out.poolId ||
+                  (identical(candidate, oldPolicy) &&
+                      candidate.poolId == kFallbackPoolId &&
+                      presetPolicyPoolIds[candidate.id] == out.poolId &&
+                      inheritedPoolIds.contains(out.poolId)))) {
+            out = out.copyWith(
+              selectorType: SelectorType.manual,
+              selectedNodeId: candidate.selectedNodeId,
+              clearSelectedNodeId: candidate.selectedNodeId == null,
+            );
+            break;
+          }
         }
       }
       policies.add(out);
@@ -1697,7 +1732,10 @@ class EngineController extends ChangeNotifier {
           mergeUserAssets && preservedFinalPoolId == null,
       preservedBuiltinPools:
           mergeUserAssets ? stashPools : next.preservedBuiltinPools,
-      customRules: old.customRules,
+      // Custom rules are user wiring a built-in template does
+      // not own, so they carry over a scene switch; a user
+      // scene is a snapshot and restores its saved rules.
+      customRules: mergeUserAssets ? old.customRules : next.customRules,
       rulesetSource: old.rulesetSource,
       enabledRulesetSources: old.enabledRulesetSources,
       customRulesetSources: old.customRulesetSources,
@@ -1964,8 +2002,10 @@ class EngineController extends ChangeNotifier {
   }
 
   /// Applies a saved user scene exactly as saved (no user-asset
-  /// merge: the snapshot already contains the pools and policies
-  /// it was saved with, and re-applying it resets later edits).
+  /// merge: the snapshot already contains the pools, policies
+  /// and custom rules it was saved with, and re-applying it
+  /// resets later edits; only the rule-set cache / source
+  /// library, which are not scene wiring, carry over).
   bool applyUserScenario(RoutingProfile scene) {
     if (scene.id == _profile.id &&
         jsonEncode(scene.toJson()) == jsonEncode(_profile.toJson())) {

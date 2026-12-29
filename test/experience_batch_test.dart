@@ -261,9 +261,9 @@ void main() {
       await tester.pump();
       // Filters are collapsed by default behind a summary row
       // that still shows the current route/sort.
-      expect(find.textContaining('筛选：全部去向 · 按流量'), findsOneWidget);
+      expect(find.textContaining('筛选：活跃 · 全部去向 · 按流量'), findsOneWidget);
       expect(find.bySemanticsLabel('全部去向'), findsNothing);
-      await tester.tap(find.textContaining('筛选：全部去向'));
+      await tester.tap(find.textContaining('筛选：活跃'));
       await tester.pump();
       final Finder chip = find.bySemanticsLabel('全部去向');
       expect(chip, findsOneWidget);

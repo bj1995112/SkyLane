@@ -163,10 +163,15 @@ bool isCustomizedBuiltinPool(ExitPool pool) {
 }
 
 /// A copy of [source]'s membership and selector under a new
-/// id/name. Legacy single-pool profiles split into purpose pools
-/// this way: each purpose pool starts with exactly the members,
-/// exclusions and pick the old shared pool had, so routing does
-/// not change until the user edits a pool on purpose.
+/// id/name. True legacy single-pool profiles (see
+/// [legacyInheritedPurposePoolIds]) split into purpose pools
+/// this way: each inherited purpose pool starts with exactly the
+/// members, exclusions and pick the old shared pool had, so
+/// routing does not change until the user edits a pool on
+/// purpose. Never use this for a pool a single-pool scene
+/// （极简 / 全局代理 / 全部直连） simply did not preset: that pool
+/// is new, and copying the catch-all into it would pin every
+/// purpose exit to whatever the catch-all happened to use.
 ExitPool inheritPoolMembership(
   ExitPool source, {
   required String id,
@@ -206,6 +211,29 @@ const Map<String, String> presetPolicyPoolIds = <String, String>{
   'policy-dev': kDevPoolId,
   'policy-google': kDevPoolId,
 };
+
+/// Purpose pools whose preset policy in [profile] still binds
+/// the catch-all [kFallbackPoolId] — the evidence of a true
+/// legacy single-pool wiring, saved before purpose pools
+/// existed, whose shared pool may be split into those pools via
+/// [inheritPoolMembership].
+///
+/// Merely having no purpose pool is NOT evidence: 极简 / 全局代理
+/// / 全部直连 preset only the catch-all and carry none of these
+/// policies, so switching from one of them into a multi-pool
+/// scene yields an empty set and every new purpose pool takes
+/// its template default (include-all, auto-selected; the 游戏
+/// scene's games policy keeps its smart selector) instead of
+/// inheriting the catch-all's members, mode and pin. The check
+/// is per pool: a mixed wiring inherits only into the pools
+/// whose policy never left the catch-all.
+Set<String> legacyInheritedPurposePoolIds(RoutingProfile profile) => <String>{
+      for (final FlowPolicy policy in profile.policies)
+        if (policy.action.type == FlowActionType.route &&
+            policy.poolId == kFallbackPoolId &&
+            presetPolicyPoolIds[policy.id] != null)
+          presetPolicyPoolIds[policy.id]!,
+    };
 
 FlowPolicy _policy({
   required String id,
@@ -1061,10 +1089,13 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
 ///
 /// Purpose-pool migration: a known multi-pool scene saved when
 /// every policy shared the single `pool-proxy` gains the purpose
-/// pools, each inheriting the old pool's membership, exclusions
-/// and selector pick, and its preset policies rebind from
-/// `pool-proxy` to their purpose pool. Routing is unchanged until
-/// the user edits a pool. A policy the user had bound to their
+/// pools. Inheritance is per pool and needs legacy evidence
+/// ([legacyInheritedPurposePoolIds]): only a purpose pool whose
+/// preset policy still binds `pool-proxy` inherits the old
+/// pool's membership, exclusions and selector pick (and that
+/// policy rebinds to it); a missing pool whose policy already
+/// names it heals back as the template default instead of
+/// copying the catch-all. A policy the user had bound to their
 /// own pool keeps that binding, and a profile that already has
 /// any purpose pool is treated as new-format (a deliberately
 /// deleted purpose pool is not resurrected; only a pool an
@@ -1131,8 +1162,16 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
       fresh.pools.map((ExitPool pool) => pool.id).toSet();
   final Set<String> havePools =
       profile.pools.map((ExitPool pool) => pool.id).toSet();
-  final bool legacySinglePool = freshPurposePools.isNotEmpty &&
+  // No purpose pool at all is only the shape of a legacy
+  // wiring; which pools may inherit from the catch-all still
+  // needs per-policy legacy evidence. Without it (policies
+  // already name their purpose pools) the missing pools heal
+  // as template defaults below.
+  final bool noFreshPurposePool = freshPurposePools.isNotEmpty &&
       !freshPurposePools.any((ExitPool pool) => havePools.contains(pool.id));
+  final Set<String> inheritPoolIds = noFreshPurposePool
+      ? legacyInheritedPurposePoolIds(profile)
+      : const <String>{};
   final ExitPool? oldFallback = profile.poolById(kFallbackPoolId);
   // Pools live wiring still needs even when the scene template
   // does not preset them: an enabled policy's pool / chain /
@@ -1147,13 +1186,12 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
       profile.finalPoolId!,
   };
   final List<ExitPool> addedPools = <ExitPool>[];
-  if (legacySinglePool) {
+  if (noFreshPurposePool) {
     for (final ExitPool pool in freshPurposePools) {
       addedPools.add(profile.preservedBuiltinPools[pool.id] ??
-          (oldFallback == null
-              ? pool
-              : inheritPoolMembership(oldFallback,
-                  id: pool.id, name: pool.name)));
+          (oldFallback != null && inheritPoolIds.contains(pool.id)
+              ? inheritPoolMembership(oldFallback, id: pool.id, name: pool.name)
+              : pool));
     }
   } else {
     // Heal only pools an enabled policy still references (a
@@ -1201,7 +1239,8 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
   final List<FlowPolicy> policies = <FlowPolicy>[];
   for (final FlowPolicy policy in profile.policies) {
     final String? purposePoolId = presetPolicyPoolIds[policy.id];
-    if (legacySinglePool &&
+    if (noFreshPurposePool &&
+        policy.action.type == FlowActionType.route &&
         policy.poolId == kFallbackPoolId &&
         purposePoolId != null) {
       rebound = true;

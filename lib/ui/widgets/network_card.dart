@@ -203,8 +203,26 @@ class _NetworkCardState extends State<NetworkCard> {
     setState(() {
       // A failed refresh keeps the last good snapshot on screen
       // (labelled by its 更新时间） instead of blanking the card;
-      // only a first-load failure shows the error state.
-      if (snap.exit != null || _snap?.exit == null) {
+      // only a first-load failure shows the error state. The
+      // new round's per-source failure reasons still attach so
+      // the expanded detail explains why it failed.
+      final ExitIpDetail? oldExit = _snap?.exit;
+      if (snap.exit == null && oldExit != null) {
+        _snap = _snap!.copyWith(
+          error: snap.error == null ? null : '本轮刷新失败：${snap.error}（显示上次结果）',
+          geoSourceStatuses: snap.geoSourceStatuses,
+        );
+      } else if (snap.exit != null &&
+          oldExit != null &&
+          !snap.exit!.hasGeo &&
+          oldExit.hasGeo &&
+          snap.exit!.ip == oldExit.ip) {
+        // Degraded IP-only round for the same exit must not
+        // blank geo the previous round already measured (the
+        // data-layer cache normally merges this already; this
+        // covers an expired / cleared cache).
+        _snap = snap.copyWith(exit: snap.exit!.mergeGeoFrom(oldExit));
+      } else {
         _snap = snap;
       }
       _loading = false;
@@ -372,7 +390,7 @@ class _NetworkCardState extends State<NetworkCard> {
             Text(snap!.error!, style: AppText.of(context).bodySmall()),
           ],
           const SizedBox(height: AppSpacing.sm),
-          _row(context, '出口地区', exit?.locationLabel),
+          _regionRow(context, exit),
           _row(context, '运营商', exit?.isp),
           _row(context, 'ASN', exit?.asn),
           if (_expanded) ...<Widget>[
@@ -406,6 +424,25 @@ class _NetworkCardState extends State<NetworkCard> {
               const SizedBox(height: AppSpacing.sm),
             ],
             _row(context, '直连基线', snap?.baseline?.ip),
+            if (snap?.baseline?.error != null)
+              _row(context, '基线失败原因', snap!.baseline!.error),
+            if (snap != null && snap.geoSourceStatuses.isNotEmpty)
+              _row(
+                context,
+                '地区来源状态',
+                snap.geoSourceStatuses
+                    .map((GeoSourceStatus s) => s.displayLine)
+                    .join('\n'),
+              ),
+            if (snap?.baseline != null &&
+                snap!.baseline!.sourceStatuses.isNotEmpty)
+              _row(
+                context,
+                '基线来源状态',
+                snap.baseline!.sourceStatuses
+                    .map((GeoSourceStatus s) => s.displayLine)
+                    .join('\n'),
+              ),
             _row(context, '时区', exit?.timezone),
             _row(
               context,
@@ -520,31 +557,102 @@ class _NetworkCardState extends State<NetworkCard> {
           Icons.arrow_forward_outlined
         ),
     };
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.sm,
-        vertical: AppSpacing.xs,
-      ),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        border: Border.all(color: color.withValues(alpha: 0.45)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(icon, size: 16, color: color),
-          const SizedBox(width: AppSpacing.xs),
-          Flexible(
-            child: Text(
-              leak.headline,
-              style: TextStyle(
-                color: color,
-                fontSize: AppType.label,
-                fontWeight: FontWeight.w700,
-              ),
+    return Row(
+      children: <Widget>[
+        Flexible(
+          child: Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.sm,
+              vertical: AppSpacing.xs,
+            ),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              border: Border.all(color: color.withValues(alpha: 0.45)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(icon, size: 16, color: color),
+                const SizedBox(width: AppSpacing.xs),
+                Flexible(
+                  child: Text(
+                    leak.headline,
+                    style: TextStyle(
+                      color: color,
+                      fontSize: AppType.label,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
+        ),
+        // 无法判定 is usually a failed baseline / exit probe;
+        // offer the retry right where the reason is shown
+        // (展开详情 lists the per-source causes).
+        if (leak.level == LeakBadgeLevel.unknown)
+          TextButton(
+            onPressed: _loading ? null : _refresh,
+            child: const Text('重试'),
+          ),
+      ],
+    );
+  }
+
+  /// 出口地区 row: measured geo labelled with when it was
+  /// queried (cache hits say so), a failed geo lookup says
+  /// 查询失败 with a retry instead of a bare 未知地区.
+  Widget _regionRow(BuildContext context, ExitIpDetail? exit) {
+    String value;
+    bool failed = false;
+    if (exit == null) {
+      value = _loading ? '检测中…' : '查询失败，可重试';
+      failed = !_loading;
+    } else if (exit.hasGeo) {
+      value = exit.locationLabel;
+      final DateTime? at = exit.geoFetchedAt;
+      if (at != null) {
+        String two(int v) => v.toString().padLeft(2, '0');
+        final DateTime today = DateTime.now();
+        final bool sameDay = at.year == today.year &&
+            at.month == today.month &&
+            at.day == today.day;
+        final String time =
+            '${sameDay ? '' : '${at.month}/${at.day} '}${two(at.hour)}:${two(at.minute)}';
+        value += exit.geoFromCache ? '（缓存地区，查询于 $time）' : '（地区查询于 $time）';
+      }
+    } else {
+      value = '地区查询失败，可重试';
+      failed = true;
+    }
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SizedBox(
+            width: 104,
+            child: Text(
+              context.tr('出口地区'),
+              style: AppText.of(context).bodySmall(),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: AppText.of(context).body().copyWith(
+                    fontSize: AppType.bodyCompact,
+                    color: failed ? context.palette.warning : null,
+                  ),
+            ),
+          ),
+          if (failed)
+            TextButton(
+              onPressed: _loading ? null : _refresh,
+              child: const Text('重试'),
+            ),
         ],
       ),
     );

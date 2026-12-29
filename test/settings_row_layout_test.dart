@@ -62,18 +62,36 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
 
-    const String subtitle = '自动池的内核测速周期，也是「打开时」出口'
-        '检查的到期标准；智能取一半（下限 1 分钟）· 推荐 15 分钟';
+    const String subtitle = '自动池测速周期，智能取一半';
     expect(find.text(subtitle), findsOneWidget);
     expect(_exceeded(tester, subtitle), isFalse, reason: '展开说明全宽折行，尾部不得被截断');
-    // 预设值列表 + 自定义输入 + 单位行都在展开区。
-    expect(find.textContaining('均衡 · 15 分钟'), findsOneWidget);
+    // 值为主标签 + 档位/推荐徽标；自定义是次级末行，点开
+    // 才出编辑器，单位是 chips 不再单占一行。
+    final Finder panel =
+        find.byKey(const ValueKey<String>('power-panel-urltest 测试间隔'));
+    expect(find.descendant(of: panel, matching: find.text('15 分钟')),
+        findsOneWidget);
+    expect(
+        find.descendant(of: panel, matching: find.text('均衡')), findsOneWidget);
+    expect(
+        find.descendant(of: panel, matching: find.text('推荐')), findsOneWidget);
+    expect(find.text('自定义…'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('power-custom-urltest 测试间隔')),
+        findsNothing);
+    await tester.tap(
+        find.byKey(const ValueKey<String>('power-custom-row-urltest 测试间隔')));
+    await tester.pump();
     final Finder custom =
         find.byKey(const ValueKey<String>('power-custom-urltest 测试间隔'));
     expect(find.descendant(of: custom, matching: find.byType(TextField)),
         findsOneWidget);
     expect(
-        find.descendant(of: custom, matching: find.text('单位')), findsOneWidget);
+        find.descendant(of: custom, matching: find.text('单位')), findsNothing);
+    expect(
+        find.descendant(
+            of: custom,
+            matching: find.byKey(const ValueKey<String>('power-unit-分钟'))),
+        findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

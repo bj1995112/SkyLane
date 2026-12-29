@@ -42,6 +42,19 @@ EngineController _engine() {
 FlowPolicy _policy(RoutingProfile profile, String id) =>
     profile.policies.firstWhere((FlowPolicy p) => p.id == id);
 
+/// Every live purpose pool is the pristine template definition:
+/// include-all, auto-selected, no inherited members or pin.
+void _expectTemplatePurposePools(RoutingProfile profile) {
+  for (final ExitPool pool in profile.pools) {
+    if (!isBuiltinPoolId(pool.id) || pool.id == kFallbackPoolId) continue;
+    expect(pool.includeAll, isTrue, reason: pool.id);
+    expect(pool.selectorType, SelectorType.auto, reason: pool.id);
+    expect(pool.selectedNodeId, isNull, reason: pool.id);
+    expect(pool.nodeIds, isEmpty, reason: pool.id);
+    expect(pool.excludedNodeIds, isEmpty, reason: pool.id);
+  }
+}
+
 /// A pre-purpose-pool recommended wiring: every route policy on
 /// the single shared pool, which the user had narrowed by hand.
 RoutingProfile _legacyRecommended() {
@@ -417,14 +430,212 @@ void main() {
       addTearDown(engine.dispose);
       engine.selectPreset('preset-recommended');
       final RoutingProfile saved = engine.profile.clone().copyWith(
-            id: 'user-scene-1',
-            name: '家里',
-          );
+        id: 'user-scene-1',
+        name: '家里',
+        customRules: const <CustomRule>[
+          CustomRule(
+            id: 'custom-saved',
+            value: 'saved.example.com',
+            action: FlowActionType.direct,
+          ),
+        ],
+      );
       engine.upsertPool(ExitPool(
           id: 'pool-later', name: '后来建的池', nodeIds: const <String>['hk1']));
+      // Later edits must not leak into the snapshot: a manual pin
+      // on the shared pool (which also pins its bound policies)
+      // and a custom rule added after saving.
+      engine.setPoolSelector(kFallbackPoolId,
+          selectorType: SelectorType.manual, selectedNodeId: 'hk1');
+      engine.addCustomRule('later.example.com', FlowActionType.direct);
       engine.applyUserScenario(saved);
       expect(engine.profile.id, 'user-scene-1');
       expect(engine.profile.poolById('pool-later'), isNull);
+      final ExitPool fallback = engine.profile.poolById(kFallbackPoolId)!;
+      expect(fallback.selectorType, SelectorType.auto);
+      expect(fallback.selectedNodeId, isNull);
+      expect(_policy(engine.profile, 'policy-mail').selectorType,
+          SelectorType.auto);
+      expect(_policy(engine.profile, 'policy-mail').selectedNodeId, isNull);
+      expect(engine.profile.customRules.map((CustomRule r) => r.value),
+          <String>['saved.example.com']);
+    });
+
+    test('policy manual pick carries only within the same pool', () {
+      // Same pool in both scenes: the pick survives the switch.
+      final EngineController same = _engine();
+      addTearDown(same.dispose);
+      same.selectPreset('preset-daily');
+      same.applyProfile(same.profile.copyWith(
+        policies: same.profile.policies
+            .map((FlowPolicy p) => p.id == 'policy-ai'
+                ? p.copyWith(
+                    selectorType: SelectorType.manual, selectedNodeId: 'us1')
+                : p)
+            .toList(),
+      ));
+      same.selectPreset('preset-privacy');
+      expect(_policy(same.profile, 'policy-ai').poolId, kAiPoolId);
+      expect(
+          _policy(same.profile, 'policy-ai').selectorType, SelectorType.manual);
+      expect(_policy(same.profile, 'policy-ai').selectedNodeId, 'us1');
+
+      // The pick was made while the policy rode the catch-all;
+      // the target scene binds it to the AI pool, so the pin must
+      // not follow it onto a different pool.
+      final EngineController moved = _engine();
+      addTearDown(moved.dispose);
+      moved.selectPreset('preset-daily');
+      moved.applyProfile(moved.profile.copyWith(
+        policies: moved.profile.policies
+            .map((FlowPolicy p) => p.id == 'policy-ai'
+                ? p.copyWith(
+                    poolId: kFallbackPoolId,
+                    selectorType: SelectorType.manual,
+                    selectedNodeId: 'us1')
+                : p)
+            .toList(),
+      ));
+      moved.selectPreset('preset-privacy');
+      expect(_policy(moved.profile, 'policy-ai').poolId, kAiPoolId);
+      expect(
+          _policy(moved.profile, 'policy-ai').selectorType, SelectorType.auto);
+      expect(_policy(moved.profile, 'policy-ai').selectedNodeId, isNull);
+    });
+  });
+
+  group('single-pool scenes do not pollute purpose pools', () {
+    test('minimal manual pin -> daily: only the catch-all is manual', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      expect(engine.profile.id, 'preset-minimal');
+      // Narrow + pin the only pool 极简 has.
+      engine.upsertPool(ExitPool(
+        id: kFallbackPoolId,
+        name: 'Proxy',
+        nodeIds: const <String>['hk1'],
+        selectorType: SelectorType.manual,
+        selectedNodeId: 'hk1',
+      ));
+      engine.selectPreset('preset-daily');
+      final ExitPool fallback = engine.profile.poolById(kFallbackPoolId)!;
+      expect(fallback.selectorType, SelectorType.manual);
+      expect(fallback.selectedNodeId, 'hk1');
+      expect(fallback.nodeIds, <String>['hk1']);
+      // New purpose pools are template defaults, not copies of
+      // the catch-all's members / mode / pin.
+      _expectTemplatePurposePools(engine.profile);
+      expect(
+        engine.profile.policies
+            .every((FlowPolicy p) => p.selectorType == SelectorType.auto),
+        isTrue,
+      );
+      expect(
+        engine.profile.policies
+            .every((FlowPolicy p) => p.selectedNodeId == null),
+        isTrue,
+      );
+    });
+
+    test('global / direct manual pin -> game scene keeps template pools', () {
+      for (final String single in <String>[
+        'preset-minimal',
+        'preset-global',
+        'preset-direct',
+      ]) {
+        final EngineController engine = _engine();
+        engine.selectPreset(single);
+        engine.setPoolSelector(kFallbackPoolId,
+            selectorType: SelectorType.manual, selectedNodeId: 'us1');
+        engine.selectPreset('preset-game');
+        final ExitPool fallback = engine.profile.poolById(kFallbackPoolId)!;
+        expect(fallback.selectorType, SelectorType.manual, reason: single);
+        expect(fallback.selectedNodeId, 'us1', reason: single);
+        _expectTemplatePurposePools(engine.profile);
+        // The game scene's own smart selector survives; no policy
+        // inherits the catch-all pin.
+        final FlowPolicy games = _policy(engine.profile, 'policy-games');
+        expect(games.selectorType, SelectorType.smart, reason: single);
+        expect(games.selectedNodeId, isNull, reason: single);
+        expect(
+          engine.profile.policies
+              .any((FlowPolicy p) => p.selectorType == SelectorType.manual),
+          isFalse,
+          reason: single,
+        );
+        engine.dispose();
+      }
+    });
+
+    test('round trips through single-pool scenes do not drift', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      engine.setPoolSelector(kFallbackPoolId,
+          selectorType: SelectorType.manual, selectedNodeId: 'hk1');
+      for (int round = 0; round < 2; round++) {
+        engine.selectPreset('preset-daily');
+        _expectTemplatePurposePools(engine.profile);
+        expect(engine.profile.poolById(kFallbackPoolId)!.selectedNodeId, 'hk1');
+        // Pristine purpose pools drop in 极简 instead of being
+        // stashed, so nothing accumulates across the round trip.
+        engine.selectPreset('preset-minimal');
+        expect(engine.profile.pools.map((ExitPool p) => p.id),
+            <String>[kFallbackPoolId]);
+        expect(engine.profile.preservedBuiltinPools, isEmpty);
+        expect(engine.profile.poolById(kFallbackPoolId)!.selectorType,
+            SelectorType.manual);
+      }
+      // A purpose pool the user then edits on purpose is stashed
+      // and restored as-is; the rest stay template defaults.
+      engine.selectPreset('preset-daily');
+      engine.setPoolSelector(kAiPoolId,
+          selectorType: SelectorType.manual, selectedNodeId: 'us1');
+      engine.selectPreset('preset-minimal');
+      engine.selectPreset('preset-daily');
+      expect(engine.profile.poolById(kAiPoolId)!.selectorType,
+          SelectorType.manual);
+      expect(engine.profile.poolById(kAiPoolId)!.selectedNodeId, 'us1');
+      for (final String id in <String>[
+        kStreamingPoolId,
+        kGamePoolId,
+        kSocialPoolId,
+        kDevPoolId,
+      ]) {
+        final ExitPool pool = engine.profile.poolById(id)!;
+        expect(pool.selectorType, SelectorType.auto, reason: id);
+        expect(pool.selectedNodeId, isNull, reason: id);
+        expect(pool.includeAll, isTrue, reason: id);
+      }
+    });
+
+    test('already-customized purpose pools are not silently reset', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      engine.selectPreset('preset-daily');
+      // Simulate stock polluted by the old inheritance (or pools
+      // the user pinned deliberately): switching scenes must not
+      // quietly rewrite them back to template defaults.
+      engine.applyProfile(engine.profile.copyWith(
+        pools: engine.profile.pools
+            .map((ExitPool pool) => pool.id == kFallbackPoolId
+                ? pool
+                : pool.copyWith(
+                    selectorType: SelectorType.manual, selectedNodeId: 'hk1'))
+            .toList(),
+      ));
+      engine.selectPreset('preset-minimal');
+      engine.selectPreset('preset-daily');
+      for (final String id in <String>[
+        kAiPoolId,
+        kStreamingPoolId,
+        kGamePoolId,
+        kSocialPoolId,
+        kDevPoolId,
+      ]) {
+        expect(engine.profile.poolById(id)!.selectorType, SelectorType.manual,
+            reason: id);
+        expect(engine.profile.poolById(id)!.selectedNodeId, 'hk1', reason: id);
+      }
     });
   });
 
@@ -497,6 +708,107 @@ void main() {
       expect(_policy(engine.profile, 'policy-ai').poolId, kAiPoolId);
       expect(_policy(engine.profile, 'policy-social').poolId, 'pool-mine');
       expect(engine.profile.poolById('pool-mine'), isNotNull);
+    });
+
+    test('only policies still on the catch-all inherit on switch', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      final RoutingProfile daily = scenarioProfiles()
+          .firstWhere((RoutingProfile p) => p.id == 'preset-daily');
+      // Mixed wiring: only the AI policy still rides the shared
+      // pool (true legacy evidence for the AI pool); the other
+      // preset policies already name their purpose pools, whose
+      // definitions are simply missing. setProfile keeps the
+      // unmigrated shape (applyProfile would heal the pools).
+      engine.setProfile(daily.copyWith(
+        pools: <ExitPool>[
+          ExitPool(
+            id: kFallbackPoolId,
+            name: 'Proxy',
+            nodeIds: const <String>['hk1', 'jp1'],
+            excludedNodeIds: const <String>['jp1'],
+            selectorType: SelectorType.manual,
+            selectedNodeId: 'hk1',
+          ),
+        ],
+        policies: daily.policies
+            .map((FlowPolicy p) => p.id == 'policy-ai'
+                ? p.copyWith(
+                    poolId: kFallbackPoolId,
+                    selectorType: SelectorType.manual,
+                    selectedNodeId: 'hk1')
+                : p)
+            .toList(),
+      ));
+      engine.selectPreset('preset-privacy');
+      final ExitPool ai = engine.profile.poolById(kAiPoolId)!;
+      expect(ai.nodeIds, <String>['hk1', 'jp1']);
+      expect(ai.excludedNodeIds, <String>['jp1']);
+      expect(ai.selectorType, SelectorType.manual);
+      expect(ai.selectedNodeId, 'hk1');
+      expect(_policy(engine.profile, 'policy-ai').poolId, kAiPoolId);
+      // The evidence policy keeps its pick on the split pool,
+      // exactly as load-time migration rebinds it.
+      expect(_policy(engine.profile, 'policy-ai').selectorType,
+          SelectorType.manual);
+      expect(_policy(engine.profile, 'policy-ai').selectedNodeId, 'hk1');
+      expect(_policy(engine.profile, 'policy-streaming').selectorType,
+          SelectorType.auto);
+      for (final String id in <String>[
+        kStreamingPoolId,
+        kSocialPoolId,
+        kDevPoolId,
+      ]) {
+        final ExitPool pool = engine.profile.poolById(id)!;
+        expect(pool.includeAll, isTrue, reason: id);
+        expect(pool.selectorType, SelectorType.auto, reason: id);
+        expect(pool.selectedNodeId, isNull, reason: id);
+        expect(pool.nodeIds, isEmpty, reason: id);
+      }
+    });
+
+    test('migration inherits only for policies still on the catch-all', () {
+      final RoutingProfile daily = scenarioProfiles()
+          .firstWhere((RoutingProfile p) => p.id == 'preset-daily');
+      ExitPool narrowedFallback() => ExitPool(
+            id: kFallbackPoolId,
+            name: 'Proxy',
+            nodeIds: const <String>['hk1'],
+            selectorType: SelectorType.manual,
+            selectedNodeId: 'hk1',
+          );
+      // New-format bindings, pools missing: heal template
+      // defaults, never the catch-all's pin / members.
+      final RoutingProfile dangling =
+          migrateLegacyProfile(daily.copyWith(pools: <ExitPool>[
+        narrowedFallback(),
+      ]));
+      _expectTemplatePurposePools(dangling);
+      // Mixed: the AI policy still on the catch-all is legacy
+      // evidence for the AI pool alone; it rebinds and inherits,
+      // the rest heal as template defaults.
+      final RoutingProfile mixed = migrateLegacyProfile(daily.copyWith(
+        pools: <ExitPool>[narrowedFallback()],
+        policies: daily.policies
+            .map((FlowPolicy p) =>
+                p.id == 'policy-ai' ? p.copyWith(poolId: kFallbackPoolId) : p)
+            .toList(),
+      ));
+      expect(_policy(mixed, 'policy-ai').poolId, kAiPoolId);
+      expect(mixed.poolById(kAiPoolId)!.selectorType, SelectorType.manual);
+      expect(mixed.poolById(kAiPoolId)!.selectedNodeId, 'hk1');
+      expect(mixed.poolById(kAiPoolId)!.nodeIds, <String>['hk1']);
+      for (final String id in <String>[
+        kStreamingPoolId,
+        kGamePoolId,
+        kSocialPoolId,
+        kDevPoolId,
+      ]) {
+        final ExitPool pool = mixed.poolById(id)!;
+        expect(pool.includeAll, isTrue, reason: id);
+        expect(pool.selectorType, SelectorType.auto, reason: id);
+        expect(pool.selectedNodeId, isNull, reason: id);
+      }
     });
 
     test('old JSON round-trips and migrates', () {

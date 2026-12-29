@@ -265,18 +265,29 @@ void main() {
       await pumpPage(tester, engine);
       // Block 1 + 2 + 3 empty states.
       expect(find.text('现在怎么样'), findsOneWidget);
+      // Three layers: no 已关闭 tab (merged into 连接 status
+      // filter); routing + history start collapsed.
+      expect(find.textContaining('已关闭 0'), findsNothing);
+      expect(find.text('展开'), findsNWidgets(2));
       expect(find.text('暂无目的地数据'), findsOneWidget);
       expect(find.text('暂无命中数据'), findsOneWidget);
-      expect(find.textContaining('不会用策略条数冒充'), findsOneWidget);
+      expect(find.textContaining('暂无去向数据'), findsOneWidget);
       await tester.tap(find.text('连接 0'));
       await tester.pump();
       expect(find.text('暂无连接明细'), findsOneWidget);
-      await tester.tap(find.text('已关闭 0'));
+      await tester.tap(find.textContaining('筛选：活跃'));
+      await tester.pump();
+      await tester.tap(find.text('已关闭'));
       await tester.pump();
       expect(find.text('暂无已关闭连接'), findsOneWidget);
       await tester.tap(find.text('目的地 0'));
       await tester.pump();
-      // Block 4: headline total follows the in-card range.
+      // Layer 3 history is collapsed; expand, then the headline
+      // total follows the in-card range.
+      await tester.scrollUntilVisible(find.text('流量历史'), 300,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('展开').last);
+      await tester.pump();
       await tester.scrollUntilVisible(find.text('今日流量'), 300,
           scrollable: find.byType(Scrollable).first);
       expect(find.text('今日流量'), findsOneWidget);
@@ -288,7 +299,7 @@ void main() {
       expect(find.text('近 30 天流量'), findsOneWidget);
     });
 
-    testWidgets('live connections and hits render across the four blocks',
+    testWidgets('live connections and hits render across the three layers',
         (tester) async {
       final EngineController engine =
           EngineController(store: MemoryEngineStateStore());
@@ -306,7 +317,12 @@ void main() {
       expect(find.text('video.example.com'), findsWidgets);
       expect(find.textContaining('本次 2 条连接'), findsOneWidget);
       expect(find.text('cn.example.com'), findsWidgets);
-      // Decision share bar is hit-weighted, session scope.
+      // Decision share bar is hit-weighted, session scope; the
+      // routing layer is collapsed until expanded.
+      await tester.scrollUntilVisible(find.text('本次会话去向'), 300,
+          scrollable: find.byType(Scrollable).first);
+      await tester.tap(find.text('展开').first);
+      await tester.pump();
       await tester.scrollUntilVisible(find.textContaining('决策占比'), 300,
           scrollable: find.byType(Scrollable).first);
       expect(find.textContaining('决策占比 · 按流量加权'), findsOneWidget);
@@ -338,7 +354,11 @@ void main() {
       expect(find.textContaining('活跃 0'), findsOneWidget);
       expect(engine.sessionDestinations.single.totalBytes, 1100);
       expect(engine.recentClosedConnections.single.totalBytes, 1100);
-      await tester.tap(find.text('已关闭 1'));
+      await tester.tap(find.text('连接 0'));
+      await tester.pump();
+      await tester.tap(find.textContaining('筛选：活跃'));
+      await tester.pump();
+      await tester.tap(find.text('已关闭'));
       await tester.pump();
       expect(find.text('gone.example.com'), findsWidgets);
       expect(find.textContaining('关闭 · 持续'), findsOneWidget);

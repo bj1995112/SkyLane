@@ -198,4 +198,135 @@ void main() {
     // Rendered taller than one 18pt line: it really wrapped.
     expect(tester.getSize(find.text(ip)).height, greaterThan(30));
   });
+
+  testWidgets(
+      'geo failure row offers retry, expanded lists source '
+      'statuses, cached geo labelled with query time', (tester) async {
+    int calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: NetworkCard(
+              connected: true,
+              proxyPort: 7890,
+              fetcher: (_) async {
+                calls++;
+                if (calls == 1) {
+                  return const NetworkSnapshot(
+                    exit: ExitIpDetail(
+                      ip: '203.0.113.9',
+                      source: 'api.ipify.org',
+                      sourceStatuses: <GeoSourceStatus>[
+                        GeoSourceStatus(
+                            source: 'ipwho.is',
+                            ok: false,
+                            statusCode: 429,
+                            errorKind: 'http'),
+                        GeoSourceStatus(
+                            source: 'freeipapi.com',
+                            ok: false,
+                            errorKind: 'timeout'),
+                      ],
+                    ),
+                    baseline: DirectBaseline(
+                      error: 'api.ipify.org：HTTP 429 请求过于频繁',
+                    ),
+                    geoSourceStatuses: <GeoSourceStatus>[
+                      GeoSourceStatus(
+                          source: 'ipwho.is',
+                          ok: false,
+                          statusCode: 429,
+                          errorKind: 'http'),
+                      GeoSourceStatus(
+                          source: 'freeipapi.com',
+                          ok: false,
+                          errorKind: 'timeout'),
+                    ],
+                  );
+                }
+                return NetworkSnapshot(
+                  exit: ExitIpDetail(
+                    ip: '203.0.113.9',
+                    country: 'Japan',
+                    city: 'Tokyo',
+                    source: 'ipwho.is',
+                    geoFetchedAt: DateTime.now(),
+                    geoFromCache: true,
+                  ),
+                  baseline: const DirectBaseline(ip: '198.51.100.7'),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    // Failure is explicit with a retry, not a bare 未知地区.
+    expect(find.text('地区查询失败，可重试'), findsOneWidget);
+    expect(find.text('未知地区'), findsNothing);
+    // Leak badge unknown (no baseline) also carries a retry.
+    expect(find.textContaining('无法判定'), findsOneWidget);
+    expect(find.text('重试'), findsNWidgets(2));
+    await tester.tap(find.text('展开详情'));
+    await tester.pump();
+    expect(find.textContaining('ipwho.is：HTTP 429'), findsOneWidget);
+    expect(find.textContaining('freeipapi.com：超时'), findsOneWidget);
+    expect(find.textContaining('基线失败原因'), findsOneWidget);
+    expect(
+        find.textContaining('直连基线未测到（api.ipify.org：HTTP 429'), findsOneWidget);
+    // Retry from the region row re-measures; cached geo is
+    // labelled with its original query time.
+    await tester.tap(find.text('重试').first);
+    await tester.pump();
+    await tester.pump();
+    expect(calls, 2);
+    expect(find.textContaining('Japan'), findsOneWidget);
+    expect(find.textContaining('缓存地区，查询于 '), findsOneWidget);
+  });
+
+  testWidgets('degraded refresh does not blank known geo for same IP',
+      (tester) async {
+    int calls = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: NetworkCard(
+              connected: true,
+              proxyPort: 7890,
+              fetcher: (_) async {
+                calls++;
+                return NetworkSnapshot(
+                  exit: calls == 1
+                      ? const ExitIpDetail(
+                          ip: '203.0.113.9',
+                          country: 'Japan',
+                          city: 'Tokyo',
+                          source: 'ipwho.is',
+                        )
+                      : const ExitIpDetail(
+                          ip: '203.0.113.9', source: 'api.ipify.org'),
+                  baseline: const DirectBaseline(ip: '198.51.100.7'),
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.textContaining('Japan'), findsOneWidget);
+    await tester.tap(find.byTooltip('刷新网络信息'));
+    await tester.pump();
+    await tester.pump();
+    expect(calls, 2);
+    expect(find.textContaining('Japan'), findsOneWidget);
+    expect(find.text('地区查询失败，可重试'), findsNothing);
+  });
 }

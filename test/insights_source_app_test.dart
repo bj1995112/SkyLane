@@ -351,7 +351,11 @@ void main() {
         home: Scaffold(body: InsightsPage(engine: engine)),
       ));
       await tester.pump();
-      await tester.tap(find.text('已关闭 1'));
+      await tester.tap(find.text('连接 0'));
+      await tester.pump();
+      await tester.tap(find.textContaining('筛选：活跃'));
+      await tester.pump();
+      await tester.tap(find.text('已关闭'));
       await tester.pump();
       expect(find.textContaining('微信（com.tencent.mm）'), findsOneWidget);
     });

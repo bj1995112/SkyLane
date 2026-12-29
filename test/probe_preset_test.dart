@@ -303,32 +303,48 @@ void main() {
     expect(controller.settings.probePreset, ProbePreset.sensitive);
     expect(controller.settings.urltestIntervalMinutes, 5);
     expect(controller.settings.unifiedDelayEnabled, isTrue);
-    expect(find.textContaining('当前灵敏'), findsOneWidget);
+    // 折叠行值 + 展开选项标签都是「灵敏」，面板内恰一勾。
+    expect(find.text('灵敏'), findsWidgets);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('power-panel-测速预设')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
+    );
 
-    // 展开容差行，点均衡预设值 50ms：单项微调变自定义。
+    // 展开容差行（手风琴收起预设行），点均衡预设值 50ms：
+    // 单项微调变自定义。
     await tester
         .tap(find.byKey(const ValueKey<String>('power-row-urltest 切换容差')));
     await tester.pump();
+    expect(
+        find.byKey(const ValueKey<String>('power-panel-测速预设')), findsNothing);
     await tester.tap(
         find.byKey(const ValueKey<String>('power-preset-urltest 切换容差-50')));
     await tester.pump();
     expect(controller.settings.urltestToleranceMs, 50);
     expect(controller.settings.probePreset, ProbePreset.custom);
-    // 预设行值 + 自定义输入标题都叫「自定义」。
-    expect(find.text('自定义'), findsWidgets);
+    // 折叠的预设行值显示「自定义」；50ms 是预设值，容差行
+    // 自定义入口仍是次级的「自定义…」且编辑器未展开。
+    expect(find.text('自定义'), findsOneWidget);
+    expect(find.text('自定义…'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('power-custom-urltest 切换容差')),
+        findsNothing);
 
-    // 再套省电覆盖微调。
+    // 再套省电覆盖微调（先重新展开预设行）。
+    await tester.tap(find.byKey(const ValueKey<String>('power-row-测速预设')));
+    await tester.pump();
     await tester
         .tap(find.byKey(const ValueKey<String>('probe-preset-powerSaver')));
     await tester.pump();
     expect(controller.settings.probePreset, ProbePreset.powerSaver);
     expect(controller.settings.urltestIntervalMinutes, 30);
-    expect(
-        find.byKey(const ValueKey<String>('probe-preset-custom')),
+    expect(find.byKey(const ValueKey<String>('probe-preset-custom')),
         findsNothing);
   });
 
-  testWidgets('测速与省电组：自定义输入、单位展开、关闭开关', (tester) async {
+  testWidgets('测速与省电组：自定义次级入口、单位 chips、关闭开关', (tester) async {
     tester.view.physicalSize = const Size(390, 8000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -356,15 +372,18 @@ void main() {
     expect(controller.settings.exitProbeTiming, 'off');
     expect(find.text('关闭'), findsWidgets);
 
-    // 同行自定义 90 秒（单位列表同款展开选秒）。
+    // 自定义是次级入口：点最后一行「自定义…」才出编辑器，
+    // 单位用 chips 选秒，保存 90 秒后该行显示值并打勾。
+    expect(find.byKey(const ValueKey<String>('power-custom-当前出口定时测速')),
+        findsNothing);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('power-custom-row-当前出口定时测速')));
+    await tester.pump();
     final Finder exitCustom =
         find.byKey(const ValueKey<String>('power-custom-当前出口定时测速'));
     await tester.enterText(
         find.descendant(of: exitCustom, matching: find.byType(TextField)),
         '90');
-    await tester
-        .tap(find.descendant(of: exitCustom, matching: find.text('单位')));
-    await tester.pump();
     await tester.tap(find.descendant(
         of: exitCustom,
         matching: find.byKey(const ValueKey<String>('power-unit-秒'))));
@@ -373,10 +392,21 @@ void main() {
         .tap(find.descendant(of: exitCustom, matching: find.text('保存')));
     await tester.pump();
     expect(controller.settings.exitProbeTiming, '90');
+    expect(find.text('自定义·1 分 30 秒'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('power-panel-当前出口定时测速')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
+    );
 
     // urltest 间隔自定义 20 分钟；越界输入不保存并提示。
     await tester
         .tap(find.byKey(const ValueKey<String>('power-row-urltest 测试间隔')));
+    await tester.pump();
+    await tester.tap(
+        find.byKey(const ValueKey<String>('power-custom-row-urltest 测试间隔')));
     await tester.pump();
     final Finder intervalCustom =
         find.byKey(const ValueKey<String>('power-custom-urltest 测试间隔'));
@@ -394,6 +424,260 @@ void main() {
     await tester.pump();
     expect(controller.settings.urltestIntervalMinutes, 20);
     expect(controller.settings.probePreset, ProbePreset.custom);
+    expect(find.text('自定义·20 分钟'), findsOneWidget);
+  });
+
+  testWidgets('测速与省电展开层：逐项恰一勾、重复值只出一行、手风琴只开一行', (tester) async {
+    tester.view.physicalSize = const Size(390, 8000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final AppController controller = AppController();
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsPage(engine: engine, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('测速与省电'));
+    await tester.pump();
+
+    Finder panelOf(String title) =>
+        find.byKey(ValueKey<String>('power-panel-$title'));
+    Finder inPanel(String title, Finder matching) =>
+        find.descendant(of: panelOf(title), matching: matching);
+    int panelCount() => find
+        .byWidgetPredicate((Widget w) =>
+            w.key is ValueKey<String> &&
+            (w.key! as ValueKey<String>).value.startsWith('power-panel-'))
+        .evaluate()
+        .length;
+
+    // 预设行 + 十项逐个展开：任一时刻只有一个面板（手风琴），
+    // 面板内恰一个勾（当前生效值）。
+    const List<String> titles = <String>[
+      '测速预设',
+      '当前出口定时测速',
+      '全部节点定时测速',
+      '故障切换检查',
+      'urltest 测试间隔',
+      'urltest 切换容差',
+      'Unified delay',
+      '流量刷新',
+      '后台流量统计',
+      '首页动画',
+      '内核日志',
+    ];
+    for (final String title in titles) {
+      await tester.tap(find.byKey(ValueKey<String>('power-row-$title')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(panelOf(title), findsOneWidget, reason: title);
+      expect(panelCount(), 1, reason: '手风琴同时只展开一行：$title');
+      expect(inPanel(title, find.byIcon(Icons.check)), findsOneWidget,
+          reason: '恰一勾：$title');
+      expect(tester.takeException(), isNull, reason: title);
+
+      // 曾经双勾/重复的三项 + 同形态项：重复文本在面板内只出现一次。
+      switch (title) {
+        case '当前出口定时测速':
+          expect(inPanel(title, find.text('打开时')), findsOneWidget);
+          expect(inPanel(title, find.text('关闭')), findsOneWidget);
+          expect(inPanel(title, find.text('省电')), findsOneWidget);
+          expect(inPanel(title, find.text('均衡')), findsOneWidget);
+          expect(inPanel(title, find.text('推荐')), findsOneWidget);
+          expect(inPanel(title, find.text('自定义…')), findsOneWidget);
+        case '全部节点定时测速':
+          expect(inPanel(title, find.text('手动（关闭定时）')), findsOneWidget);
+          expect(inPanel(title, find.text('推荐')), findsOneWidget);
+        case '后台流量统计':
+          expect(inPanel(title, find.text('停止（关闭）')), findsOneWidget);
+          expect(inPanel(title, find.text('1 分钟')), findsOneWidget);
+          expect(inPanel(title, find.text('均衡')), findsOneWidget);
+          expect(inPanel(title, find.text('灵敏')), findsOneWidget);
+        case 'urltest 切换容差':
+          expect(inPanel(title, find.text('0ms')), findsOneWidget);
+          expect(inPanel(title, find.text('敏感')), findsNothing,
+              reason: '0ms 不再叠「敏感」，档位徽标已说明');
+          expect(inPanel(title, find.text('灵敏')), findsOneWidget);
+        case '内核日志':
+          expect(inPanel(title, find.text('仅警告')), findsOneWidget);
+          expect(inPanel(title, find.text('三档')), findsOneWidget);
+          expect(inPanel(title, find.text('推荐')), findsOneWidget);
+          expect(inPanel(title, find.text('详细')), findsOneWidget);
+          expect(inPanel(title, find.text('排查')), findsOneWidget);
+          expect(inPanel(title, find.text('省电')), findsNothing);
+          expect(
+            tester
+                .getSize(find
+                    .byKey(const ValueKey<String>('power-option-内核日志-verbose')))
+                .height,
+            greaterThanOrEqualTo(44),
+          );
+      }
+    }
+  });
+
+  testWidgets('测速与省电展开层：自定义次级、容差 ms 后缀、搜索定位展开', (tester) async {
+    tester.view.physicalSize = const Size(390, 8000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final AppController controller = AppController();
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsPage(engine: engine, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('测速与省电'));
+    await tester.pump();
+
+    // 流量刷新默认 2 秒（均衡）：自定义只是末行入口，编辑器未展开。
+    await tester.tap(find.byKey(const ValueKey<String>('power-row-流量刷新')));
+    await tester.pump();
+    expect(find.text('自定义…'), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey<String>('power-custom-流量刷新')), findsNothing);
+    await tester
+        .tap(find.byKey(const ValueKey<String>('power-custom-row-流量刷新')));
+    await tester.pump();
+    final Finder trafficCustom =
+        find.byKey(const ValueKey<String>('power-custom-流量刷新'));
+    expect(
+      tester
+          .getSize(find.descendant(
+              of: trafficCustom,
+              matching: find.byKey(const ValueKey<String>('power-unit-秒'))))
+          .height,
+      greaterThanOrEqualTo(44),
+    );
+    await tester.enterText(
+        find.descendant(of: trafficCustom, matching: find.byType(TextField)),
+        '7');
+    await tester.tap(find.descendant(
+        of: trafficCustom,
+        matching: find.byKey(const ValueKey<String>('power-unit-秒'))));
+    await tester.pump();
+    await tester
+        .tap(find.descendant(of: trafficCustom, matching: find.text('保存')));
+    await tester.pump();
+    expect(controller.settings.trafficRefreshSeconds, 7);
+    expect(find.text('自定义·7 秒'), findsOneWidget);
+    // 当前自定义：编辑器保持展开，面板内仍恰一勾。
+    expect(trafficCustom, findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey<String>('power-panel-流量刷新')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
+    );
+
+    // 点回预设值 2 秒：勾回到选项行，编辑器收起，入口恢复「自定义…」。
+    await tester.tap(find.byKey(const ValueKey<String>('power-preset-流量刷新-2')));
+    await tester.pump();
+    expect(controller.settings.trafficRefreshSeconds, 2);
+    expect(find.text('自定义…'), findsOneWidget);
+    expect(trafficCustom, findsNothing);
+
+    // 容差编辑器：只有 ms 后缀，没有单位行 / 单位 chip。
+    await tester
+        .tap(find.byKey(const ValueKey<String>('power-row-urltest 切换容差')));
+    await tester.pump();
+    await tester.tap(
+        find.byKey(const ValueKey<String>('power-custom-row-urltest 切换容差')));
+    await tester.pump();
+    final Finder toleranceCustom =
+        find.byKey(const ValueKey<String>('power-custom-urltest 切换容差'));
+    expect(find.descendant(of: toleranceCustom, matching: find.text('ms')),
+        findsOneWidget);
+    expect(
+        find.descendant(
+            of: toleranceCustom,
+            matching: find.byKey(const ValueKey<String>('power-unit-ms'))),
+        findsNothing);
+    expect(find.descendant(of: toleranceCustom, matching: find.text('单位')),
+        findsNothing);
+    await tester.enterText(
+        find.descendant(of: toleranceCustom, matching: find.byType(TextField)),
+        '90');
+    await tester
+        .tap(find.descendant(of: toleranceCustom, matching: find.text('保存')));
+    await tester.pump();
+    expect(controller.settings.urltestToleranceMs, 90);
+    expect(find.text('自定义·90ms'), findsOneWidget);
+
+    // 搜索定位：先展开别的行，再搜容差定位，手风琴切到容差行。
+    await tester.tap(find.byKey(const ValueKey<String>('power-row-流量刷新')));
+    await tester.pump();
+    expect(find.byKey(const ValueKey<String>('power-panel-urltest 切换容差')),
+        findsNothing);
+    await tester.enterText(find.byType(TextField).first, '容差');
+    await tester.pump();
+    await tester.tap(
+        find.byKey(const ValueKey<String>('settings-locate-urltest 切换容差')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey<String>('power-panel-urltest 切换容差')),
+        findsOneWidget);
+    expect(
+        find.byKey(const ValueKey<String>('power-panel-流量刷新')), findsNothing);
+    expect(find.text('自定义·90ms'), findsOneWidget);
+    // 定位高亮计时器走完，避免 pending timer。
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('测速与省电展开层：320px 大字号不溢出、触控 ≥44', (tester) async {
+    tester.view.physicalSize = const Size(320, 8000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final AppController controller = AppController();
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (BuildContext context, Widget? child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: SettingsPage(engine: engine, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('测速与省电'));
+    await tester.pump();
+    // 徽标最多的一行（打开时 + 省电/均衡/推荐）+ 自定义编辑器。
+    await tester.tap(find.byKey(const ValueKey<String>('power-row-当前出口定时测速')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    expect(
+      tester
+          .getSize(find
+              .byKey(const ValueKey<String>('power-option-当前出口定时测速-onOpen')))
+          .height,
+      greaterThanOrEqualTo(44),
+    );
+    await tester
+        .tap(find.byKey(const ValueKey<String>('power-custom-row-当前出口定时测速')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey<String>('power-custom-当前出口定时测速')),
+        findsOneWidget);
   });
 
   group('urltest idle_timeout 跟随间隔', () {
