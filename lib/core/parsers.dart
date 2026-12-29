@@ -1750,7 +1750,9 @@ ParseResult parseSingBoxJson(String content) {
     'urltest',
     'direct',
     'block',
+    'reject',
     'dns',
+    'tailscale',
   };
   final nodes = <ProxyNode>[];
   final errors = <String>[];
@@ -1804,10 +1806,48 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
   if (protocol == ProxyProtocol.unknown) {
     throw FormatException('unsupported outbound type: ${s('type')}');
   }
-  final server = s('server');
-  final port = m['server_port'] is num
+  var server = s('server');
+  var port = m['server_port'] is num
       ? (m['server_port'] as num).toInt()
       : int.tryParse(s('server_port')) ?? 0;
+  // Panels may emit only `server_ports` (hysteria/hysteria2 port
+  // hopping, which conflicts with and replaces `server_port`), or use
+  // address/port field names, or nest the peer (WireGuard endpoints).
+  if (port <= 0 && m['server_ports'] is List) {
+    for (final raw in m['server_ports'] as List) {
+      final first = raw.toString().split(':').first.split('-').first;
+      port = int.tryParse(first.trim()) ?? 0;
+      if (port > 0) break;
+    }
+  }
+  if (server.isEmpty) {
+    for (final key in const ['address', 'host', 'server_address']) {
+      final v = m[key];
+      if (v is String && v.isNotEmpty && !v.contains('/')) {
+        server = v;
+        break;
+      }
+    }
+  }
+  if (port <= 0) {
+    port = m['port'] is num
+        ? (m['port'] as num).toInt()
+        : int.tryParse(s('port')) ?? 0;
+  }
+  final peers = m['peers'];
+  if ((server.isEmpty || port <= 0) &&
+      peers is List &&
+      peers.isNotEmpty &&
+      peers.first is Map) {
+    final peer = _plainMap(peers.first as Map);
+    if (server.isEmpty) {
+      server = (peer['address'] ?? peer['server'] ?? '').toString();
+    }
+    if (port <= 0) {
+      final pv = peer['port'] ?? peer['server_port'];
+      port = pv is num ? pv.toInt() : int.tryParse('$pv') ?? 0;
+    }
+  }
   if (server.isEmpty || port <= 0) {
     throw const FormatException('missing server/server_port');
   }

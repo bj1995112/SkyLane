@@ -1,0 +1,94 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/data/home_cards.dart';
+import 'package:skylane/data/network_info.dart';
+import 'package:skylane/ui/widgets/network_card.dart';
+
+void main() {
+  test('network card is in library and default layout after exit', () {
+    expect(HomeCards.all, contains(HomeCards.network));
+    final List<String> d = HomeCards.defaults;
+    expect(d.indexOf(HomeCards.network), d.indexOf(HomeCards.exit) + 1);
+    expect(d.indexOf(HomeCards.network),
+        lessThan(d.indexOf(HomeCards.quickActions)));
+  });
+
+  test('parseIpWho / parseIpInfo extract detail, reject garbage', () {
+    final ExitIpDetail? who = parseIpWho(
+        '{"success":true,"ip":"1.2.3.4","country":"Japan","region":"Tokyo",'
+        '"city":"Tokyo","connection":{"asn":2516,"isp":"KDDI"},'
+        '"timezone":{"id":"Asia/Tokyo"}}');
+    expect(who?.ip, '1.2.3.4');
+    expect(who?.asn, 'AS2516');
+    expect(who?.isp, 'KDDI');
+    expect(who?.locationLabel, 'Japan · Tokyo');
+
+    final ExitIpDetail? info =
+        parseIpInfo('{"ip":"5.6.7.8","city":"Frankfurt","region":"Hesse",'
+            '"country":"DE","org":"AS3320 Deutsche Telekom AG",'
+            '"timezone":"Europe/Berlin"}');
+    expect(info?.asn, 'AS3320');
+    expect(info?.isp, 'Deutsche Telekom AG');
+
+    expect(parseIpWho('not json'), isNull);
+    expect(parseIpWho('{"success":false}'), isNull);
+    expect(parseIpInfo('{}'), isNull);
+  });
+
+  test('interface type labels', () {
+    expect(
+        const LocalInterfaceInfo(name: 'wlan0', addresses: <String>[])
+            .typeLabel,
+        'Wi-Fi');
+    expect(
+        const LocalInterfaceInfo(name: 'rmnet_data0', addresses: <String>[])
+            .typeLabel,
+        '移动数据');
+    expect(
+        const LocalInterfaceInfo(name: 'tun0', addresses: <String>[]).typeLabel,
+        'VPN 隧道');
+  });
+
+  testWidgets('card renders exit detail and expands', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: NetworkCard(
+            connected: true,
+            fetcher: () async => const NetworkSnapshot(
+              exit: ExitIpDetail(
+                ip: '1.2.3.4',
+                country: 'Japan',
+                city: 'Tokyo',
+                isp: 'KDDI',
+                asn: 'AS2516',
+                timezone: 'Asia/Tokyo',
+                source: 'ipwho.is',
+              ),
+              dnsResolver: '8.8.8.8',
+              interfaces: <LocalInterfaceInfo>[
+                LocalInterfaceInfo(
+                    name: 'wlan0', addresses: <String>['192.168.1.5']),
+              ],
+              elapsedMs: 120,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('1.2.3.4'), findsOneWidget);
+    expect(find.textContaining('Japan'), findsOneWidget);
+    expect(find.text('KDDI'), findsOneWidget);
+    expect(find.text('AS2516'), findsOneWidget);
+    expect(find.textContaining('192.168.1.5'), findsNothing);
+    await tester.tap(find.text('展开详情'));
+    await tester.pump();
+    expect(find.textContaining('192.168.1.5'), findsOneWidget);
+    expect(find.textContaining('8.8.8.8'), findsOneWidget);
+    expect(find.text('未检测到'), findsOneWidget); // IPv6 honest empty
+  });
+}

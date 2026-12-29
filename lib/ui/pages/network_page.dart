@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/l10n.dart';
 import '../../app/engine_controller.dart';
 import '../../core/match_simulator.dart';
 import '../../core/models.dart' show normalizeDohServerHost;
@@ -32,13 +33,22 @@ import 'settings_page.dart';
 /// 提示）, and can copy a plain-text report (no credentials).
 /// Everything is measured; a probe that cannot run says why.
 class NetworkPage extends StatefulWidget {
-  const NetworkPage({super.key, required this.engine, this.controller});
+  const NetworkPage({
+    super.key,
+    required this.engine,
+    this.controller,
+    this.onOpenProxy,
+  });
 
   final EngineController engine;
 
   /// Optional: enables the 设置 fix entry and WebRTC leak state.
   /// Without it those entries degrade to honest hints.
   final AppController? controller;
+
+  /// Switches to the proxy tab; the 导入节点 fix entry really
+  /// navigates when set (popping this page first).
+  final VoidCallback? onOpenProxy;
 
   @override
   State<NetworkPage> createState() => _NetworkPageState();
@@ -66,12 +76,36 @@ class _NetworkPageState extends State<NetworkPage> {
     _loadInterfaces();
   }
 
+  Timer? _rebuildTimer;
+  int? _engineSignature;
+
+  /// Connection-state changes rebuild immediately; traffic
+  /// cadence events are coalesced to one rebuild per second
+  /// (the session-traffic row is the only live number here).
   void _onChanged() {
-    if (mounted) setState(() {});
+    final int signature = Object.hash(
+      _engine.connected,
+      _engine.kernelState,
+      identityHashCode(_engine.profile),
+      _engine.nodes.length,
+    );
+    if (signature != _engineSignature) {
+      _engineSignature = signature;
+      _rebuildTimer?.cancel();
+      _rebuildTimer = null;
+      if (mounted) setState(() {});
+      return;
+    }
+    if (_rebuildTimer != null) return;
+    _rebuildTimer = Timer(const Duration(seconds: 1), () {
+      _rebuildTimer = null;
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
+    _rebuildTimer?.cancel();
     _engine.removeListener(_onChanged);
     _domainController.dispose();
     super.dispose();
@@ -269,7 +303,12 @@ class _NetworkPageState extends State<NetworkPage> {
           );
         }
       case DiagFix.importNodes:
-        showSkySnackBar(context, '请到代理页添加订阅或手动节点');
+        if (widget.onOpenProxy == null) {
+          showSkySnackBar(context, '请到代理页添加订阅或手动节点');
+        } else {
+          Navigator.of(context).maybePop();
+          widget.onOpenProxy!();
+        }
       case DiagFix.none:
         break;
     }
@@ -318,8 +357,8 @@ class _NetworkPageState extends State<NetworkPage> {
           child: TextButton.icon(
             onPressed: () => Navigator.of(context).maybePop(),
             icon: const Icon(Icons.chevron_left, size: 20),
-            label: const Text(
-              '返回',
+            label: Text(
+              context.tr('返回'),
               style: TextStyle(
                 fontFamily: AppFonts.ui,
                 fontSize: AppType.bodyStrong,
@@ -400,11 +439,11 @@ class _NetworkPageState extends State<NetworkPage> {
                 children: <Widget>[
                   Expanded(
                     child: SkyPrimaryButton(
-                      label: _running
+                      label: context.tr(_running
                           ? '诊断中…'
                           : checks == null
                               ? '一键全面诊断'
-                              : '重新诊断',
+                              : '重新诊断'),
                       onPressed: _running ? null : _runDiagnosis,
                     ),
                   ),
@@ -413,7 +452,7 @@ class _NetworkPageState extends State<NetworkPage> {
                     OutlinedButton.icon(
                       onPressed: _running ? null : _copyReport,
                       icon: const Icon(Icons.copy_outlined, size: 18),
-                      label: const Text('复制报告'),
+                      label: Text(context.tr('复制报告')),
                     ),
                   ],
                 ],
@@ -429,26 +468,13 @@ class _NetworkPageState extends State<NetworkPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  TextField(
+                  ProbeDomainField(
                     controller: _domainController,
-                    keyboardType: TextInputType.url,
-                    onChanged: (_) => setState(() {}),
-                    autocorrect: false,
+                    hintText: '域名，如 www.example.com',
                     style: AppText.of(context).mono(size: 14),
-                    decoration: skyOutlineInputDecoration(
-                      context,
-                      hint: '域名，如 www.example.com',
-                      icon: Icons.public_outlined,
-                      fill: context.palette.background,
-                    ),
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                  ProbeDomainChips(
-                    current: _domainController.text,
                     customs: widget.controller?.settings.customProbeDomains ??
                         const <String>[],
-                    onPick: (String domain) =>
-                        setState(() => _domainController.text = domain),
+                    onChanged: (_) => setState(() {}),
                     onAddCustom: (String domain) {
                       widget.controller?.updateSettings((settings) {
                         if (!settings.customProbeDomains.contains(domain)) {
@@ -537,7 +563,8 @@ class _NetworkPageState extends State<NetworkPage> {
               icon: Icons.dns_outlined,
               color: AppColors.catBlue,
               title: 'DNS 配置',
-              subtitle: '境外 ${normalizeDohServerHost(profile.dns.remoteServer)} · '
+              subtitle:
+                  '境外 ${normalizeDohServerHost(profile.dns.remoteServer)} · '
                   '国内 ${normalizeDohServerHost(profile.dns.directServer)}',
               trailing: Text(
                 'FakeIP ${profile.dns.fakeIpEnabled ? '开' : '关'}',
@@ -545,6 +572,13 @@ class _NetworkPageState extends State<NetworkPage> {
                   context.palette.textSecondary,
                 ),
               ),
+              onTap: widget.controller == null
+                  ? null
+                  : () => showDnsSettingsDrawer(
+                        context,
+                        engine: _engine,
+                        controller: widget.controller!,
+                      ),
             ),
             SkyRow(
               icon: Icons.swap_vert_outlined,
@@ -569,7 +603,7 @@ class _NetworkPageState extends State<NetworkPage> {
           child: OutlinedButton.icon(
             onPressed: _loadInterfaces,
             icon: const Icon(Icons.refresh, size: 18),
-            label: const Text('刷新网卡信息'),
+            label: Text(context.tr('刷新网卡信息')),
             style: OutlinedButton.styleFrom(
               foregroundColor: context.palette.textSecondary,
               side: BorderSide(color: context.palette.borderStrong),
@@ -667,7 +701,7 @@ class _NetworkPageState extends State<NetworkPage> {
                   OutlinedButton(
                     onPressed: () => _runFix(check),
                     style: OutlinedButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
+                      minimumSize: const Size(0, 40),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(AppRadius.pill),
                       ),

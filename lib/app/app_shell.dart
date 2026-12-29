@@ -121,8 +121,54 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     super.dispose();
   }
 
+  /// Last shell-relevant signature (see [_shellSignature]). The
+  /// engine notifies on every traffic/log event; rebuilding the
+  /// whole shell (and re-deriving every exit) for those is waste
+  /// because each page listens to the engine/controller itself.
+  /// The shell only rebuilds when something it actually renders
+  /// or passes down changed: connection state, nodes, latency
+  /// identities, subscriptions, profile, or display settings.
+  int? _lastShellSignature;
+
   void _onEngineChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final int signature = _shellSignature();
+    if (signature == _lastShellSignature) return;
+    _lastShellSignature = signature;
+    setState(() {});
+  }
+
+  int _shellSignature() {
+    final settings = _controller.settings;
+    return Object.hash(
+      _engine.connected,
+      _engine.busy,
+      _engine.kernelState,
+      _engine.kernelVersion,
+      identityHashCode(_engine.profile),
+      settings.selectedNodeId,
+      settings.askImportScope,
+      settings.language,
+      settings.themeMode,
+      settings.themeId,
+      settings.customThemeSeed,
+      Object.hashAll(_controller.subscriptions.map(
+        (sub) => Object.hash(sub.id, sub.name),
+      )),
+      Object.hashAll(_engine.nodes.map(
+        (ProxyNode node) => Object.hash(
+          node.id,
+          node.name,
+          node.server,
+          node.port,
+          node.region,
+          node.protocol,
+          node.isInfoNode,
+          node.subscriptionId,
+          identityHashCode(_controller.latencyOf(node.id)),
+        ),
+      )),
+    );
   }
 
   /// Auto update check: on startup, when enabled and the last
@@ -173,14 +219,33 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// Info pseudo-nodes （剩余流量/到期/官网…) are excluded so they can
   /// never become the current/default exit; latency comes from the
   /// shared persisted store the proxy page's speed test writes.
-  List<ExitNode> get _exits => _engine.nodes
-      .where((ProxyNode node) => !node.isInfoNode)
-      .map((ProxyNode node) => exitNodeOf(
-            node,
-            sourceName: _sourceNameOf(node),
-            latency: _controller.latencyOf(node.id),
-          ))
-      .toList();
+  /// Cached exit list: rebuilt only when the shell signature
+  /// changes, so [DashboardPage] receives a stable list identity
+  /// across traffic events (its card signatures key off it) and
+  /// the per-node source lookup is one map build, not a linear
+  /// subscription scan per node.
+  List<ExitNode>? _cachedExits;
+  int? _cachedExitsSignature;
+
+  List<ExitNode> get _exits {
+    final int signature = _lastShellSignature ??= _shellSignature();
+    final List<ExitNode>? cached = _cachedExits;
+    if (cached != null && _cachedExitsSignature == signature) return cached;
+    final Map<String, String> sourceNames = <String, String>{
+      for (final sub in _controller.subscriptions) sub.id: sub.name,
+    };
+    final List<ExitNode> exits = _engine.nodes
+        .where((ProxyNode node) => !node.isInfoNode)
+        .map((ProxyNode node) => exitNodeOf(
+              node,
+              sourceName: sourceNames[node.subscriptionId] ?? '手动添加',
+              latency: _controller.latencyOf(node.id),
+            ))
+        .toList();
+    _cachedExits = exits;
+    _cachedExitsSignature = signature;
+    return exits;
+  }
 
   String _sourceNameOf(ProxyNode node) {
     for (final sub in _controller.subscriptions) {
@@ -251,6 +316,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           selectedExit: _selectedExit,
           onToggleConnection: _toggleConnection,
           onExitSelected: _selectExit,
+          // Lets the home page pause its ring pulse + 1s ticker
+          // while another tab is in front (IndexedStack keeps it
+          // mounted, so without this it animates off-screen).
+          active: _selectedIndex == 0,
         );
       case 1:
         return SubscriptionsPage(
@@ -270,6 +339,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         return ToolsPage(
           engine: _engine,
           controller: _controller,
+          // Real navigation for tools entries that point at the
+          // proxy tab （去代理页添加 / 导入节点修复）, instead of a
+          // drawer that only closes itself.
+          onOpenProxy: () => _selectTab(1),
         );
     }
   }
@@ -416,7 +489,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         children: <Widget>[
           StatusLabel(
             color: _connected ? AppColors.success : AppColors.neutral,
-            label: _connected ? '已连接' : '未连接',
+            label: context.tr(_connected ? '已连接' : '未连接'),
           ),
           const SizedBox(height: AppSpacing.sm),
           Row(
@@ -428,7 +501,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      node?.name ?? '尚未导入节点',
+                      node?.name ?? context.tr('尚未导入节点'),
                       style: AppText.of(context)
                           .bodySmall(context.palette.textPrimary)
                           .copyWith(fontWeight: FontWeight.w600),
@@ -438,7 +511,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       _connected && node != null
                           ? '${node.protocol} · '
                               '${node.latencyLabel}'
-                          : (node?.protocol ?? '导入订阅后开始'),
+                          : (node?.protocol ?? context.tr('导入订阅后开始')),
                       style: AppText.of(context).mono(
                         size: 11,
                         color: context.palette.textMuted,
@@ -536,14 +609,19 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               child: Icon(module.icon, size: 22, color: color),
             ),
             const SizedBox(height: AppSpacing.xxs),
-            Text(
-              context.tr(module.label),
-              style: TextStyle(
-                fontSize: AppType.label,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                color: selected
-                    ? context.palette.textPrimary
-                    : context.palette.textMuted,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                context.tr(module.label),
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: AppType.label,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                  color: selected
+                      ? context.palette.textPrimary
+                      : context.palette.textMuted,
+                ),
               ),
             ),
           ],

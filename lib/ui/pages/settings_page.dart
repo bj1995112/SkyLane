@@ -32,6 +32,76 @@ void persistAppSettings(AppController controller) {
   controller.updateSettings((AppSettings _) {});
 }
 
+/// 「一键推荐」button shown in every settings group header (main
+/// settings groups and the DNS drawer sub-groups). One tap applies
+/// that group's recommended defaults through the same save paths
+/// as the individual rows (so a running kernel hot-reloads), and
+/// the confirmation snackbar carries an undo that restores the
+/// exact pre-apply values of that group only.
+class _RecommendedButton extends StatelessWidget {
+  const _RecommendedButton({required this.group, required this.onPressed});
+
+  /// Group name: keys the button and names it for assistive tech.
+  final String group;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton.icon(
+      key: ValueKey<String>('recommended-$group'),
+      style: TextButton.styleFrom(
+        minimumSize: const Size(0, 40),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+        foregroundColor: context.palette.primarySolid,
+        textStyle: AppText.of(context).bodySmall().copyWith(
+            fontSize: AppType.bodyCompact, fontWeight: FontWeight.w600),
+      ),
+      onPressed: onPressed,
+      icon: const Icon(Icons.auto_fix_high_outlined, size: 16),
+      label: Text(context.pick('一键推荐', 'Recommended')),
+    );
+  }
+}
+
+/// Confirmation for a one-tap recommended apply, with undo. The
+/// window is longer than a plain toast so the undo is reachable.
+void _showRecommendedApplied(
+  BuildContext context,
+  String group,
+  VoidCallback undo,
+) {
+  final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+  final bool keyboardUp = MediaQuery.viewInsetsOf(context).bottom > 0;
+  final double bottomMargin = keyboardUp
+      ? AppSpacing.lg
+      : AppSpacing.floatingNavClearance +
+          MediaQuery.viewPaddingOf(context).bottom;
+  messenger.clearSnackBars();
+  messenger.showSnackBar(
+    SnackBar(
+      content: Text(context.pick(
+        '「$group」已应用推荐设置，立即生效（连接中热重载）',
+        'Recommended $group settings applied (hot-reloads while connected)',
+      )),
+      duration: const Duration(seconds: 6),
+      behavior: SnackBarBehavior.floating,
+      margin: EdgeInsets.fromLTRB(
+        AppSpacing.lg,
+        0,
+        AppSpacing.lg,
+        bottomMargin,
+      ),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppRadius.seg),
+      ),
+      action: SnackBarAction(
+        label: context.pick('撤销', 'Undo'),
+        onPressed: undo,
+      ),
+    ),
+  );
+}
+
 /// White grouped card holding divider-separated rows.
 class SkyGroupCard extends StatelessWidget {
   const SkyGroupCard({super.key, required this.children});
@@ -77,11 +147,21 @@ class SkyGroupCard extends StatelessWidget {
   }
 }
 
-/// Small group heading above a [SkyGroupCard].
+/// Small group heading above a [SkyGroupCard]. Pass
+/// [onRecommended] to add the group's 「一键推荐」 button;
+/// [recommendedGroup] names the group for the button when the
+/// visible [title] is not distinctive enough (e.g. DNS 高级).
 class SkyGroupTitle extends StatelessWidget {
-  const SkyGroupTitle(this.title, {super.key});
+  const SkyGroupTitle(
+    this.title, {
+    super.key,
+    this.onRecommended,
+    this.recommendedGroup,
+  });
 
   final String title;
+  final VoidCallback? onRecommended;
+  final String? recommendedGroup;
 
   @override
   Widget build(BuildContext context) {
@@ -92,13 +172,24 @@ class SkyGroupTitle extends StatelessWidget {
         AppSpacing.xs,
         AppSpacing.sm,
       ),
-      child: Text(
-        context.tr(title),
-        style: AppText.of(context).caption().copyWith(
-              fontSize: AppType.bodyCompact,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.4,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              context.tr(title),
+              style: AppText.of(context).caption().copyWith(
+                    fontSize: AppType.bodyCompact,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 0.4,
+                  ),
             ),
+          ),
+          if (onRecommended != null)
+            _RecommendedButton(
+              group: recommendedGroup ?? title,
+              onPressed: onRecommended!,
+            ),
+        ],
       ),
     );
   }
@@ -288,13 +379,17 @@ class SkySwitchRow extends StatelessWidget {
       title: title,
       subtitle: subtitle,
       trailing: skyIosSwitch(context, value: value, onChanged: onChanged),
+      // Whole row is the tap target, not just the switch.
+      onTap: onChanged == null ? null : () => onChanged!(!value),
     );
   }
 }
 
 /// Row with a trailing dropdown. [options] are (value, label) pairs;
 /// a [value] outside the list falls back to the first option so the
-/// dropdown never asserts on stale persisted data.
+/// dropdown never asserts on stale persisted data. The whole row
+/// opens the menu (not just the trailing value), and the trailing
+/// control is at least 40px tall.
 class SkyDropdownRow extends StatelessWidget {
   const SkyDropdownRow({
     super.key,
@@ -320,46 +415,205 @@ class SkyDropdownRow extends StatelessWidget {
     final String effective = options.any(((String, String) o) => o.$1 == value)
         ? value
         : options.first.$1;
+    final String effectiveLabel =
+        options.firstWhere(((String, String) o) => o.$1 == effective).$2;
+    final GlobalKey<PopupMenuButtonState<String>> menuKey =
+        GlobalKey<PopupMenuButtonState<String>>();
     return SkyRow(
       icon: icon,
       color: color,
       title: title,
       subtitle: subtitle,
-      trailing: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 118),
-        child: DropdownButtonHideUnderline(
-          child: DropdownButton<String>(
-            value: effective,
-            alignment: Alignment.centerRight,
-            isDense: true,
-            isExpanded: true,
-            borderRadius: BorderRadius.circular(AppRadius.md),
-            dropdownColor: context.palette.surface,
-            style: AppText.of(context).bodySmall(
-              context.palette.textPrimary,
-            ),
-            icon: Icon(
-              Icons.unfold_more,
-              size: 18,
-              color: context.palette.textMuted,
-            ),
-            items: options
-                .map(
-                  ((String, String) o) => DropdownMenuItem<String>(
-                    value: o.$1,
-                    alignment: Alignment.centerRight,
+      onTap: onChanged == null
+          ? null
+          : () => menuKey.currentState?.showButtonMenu(),
+      trailing: PopupMenuButton<String>(
+        key: menuKey,
+        enabled: onChanged != null,
+        initialValue: effective,
+        color: context.palette.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.md),
+        ),
+        onSelected: (String v) => onChanged?.call(v),
+        itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+          for (final (String, String) o in options)
+            PopupMenuItem<String>(
+              value: o.$1,
+              height: 44,
+              child: Row(
+                children: <Widget>[
+                  Expanded(
                     child:
                         Text(context.tr(o.$2), overflow: TextOverflow.ellipsis),
                   ),
-                )
-                .toList(),
-            onChanged: onChanged == null
-                ? null
-                : (String? v) {
-                    if (v != null) onChanged!(v);
-                  },
+                  if (o.$1 == effective)
+                    Icon(Icons.check,
+                        size: 18, color: context.palette.primarySolid),
+                ],
+              ),
+            ),
+        ],
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 132, minHeight: 40),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: <Widget>[
+              Flexible(
+                child: Text(
+                  context.tr(effectiveLabel),
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.right,
+                  style: AppText.of(context).bodySmall(
+                    onChanged == null
+                        ? context.palette.textMuted
+                        : context.palette.textPrimary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.xxs),
+              Icon(
+                Icons.unfold_more,
+                size: 18,
+                color: context.palette.textMuted,
+              ),
+            ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Editable value row with an explicit unsaved state: editing
+/// shows a 未保存 chip next to the title and highlights the save
+/// button; leaving the field (focus loss) or pressing Enter
+/// auto-saves via [onApply], so a typed value is never silently
+/// lost by closing the drawer. [savedValue] is the persisted
+/// value the field is compared against.
+class _UnsavedFieldRow extends StatefulWidget {
+  const _UnsavedFieldRow({
+    required this.icon,
+    required this.color,
+    required this.title,
+    required this.controller,
+    required this.savedValue,
+    required this.onApply,
+    this.subtitle,
+    this.obscure = false,
+    this.enabled = true,
+    this.numeric = false,
+    this.fieldWidth = 96,
+  });
+
+  final IconData icon;
+  final Color color;
+  final String title;
+  final String? subtitle;
+  final TextEditingController controller;
+  final String savedValue;
+  final VoidCallback onApply;
+  final bool obscure;
+  final bool enabled;
+  final bool numeric;
+  final double fieldWidth;
+
+  @override
+  State<_UnsavedFieldRow> createState() => _UnsavedFieldRowState();
+}
+
+class _UnsavedFieldRowState extends State<_UnsavedFieldRow> {
+  final FocusNode _focusNode = FocusNode();
+
+  bool get _dirty => widget.controller.text.trim() != widget.savedValue.trim();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onTextChanged);
+    _focusNode.addListener(_onFocusChanged);
+  }
+
+  @override
+  void didUpdateWidget(_UnsavedFieldRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_onTextChanged);
+      widget.controller.addListener(_onTextChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onTextChanged);
+    _focusNode.removeListener(_onFocusChanged);
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  void _onTextChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onFocusChanged() {
+    // Auto-save on blur: the value the user typed is what
+    // applies, instead of vanishing when the drawer closes.
+    // A rejected value keeps its 未保存 chip (savedValue does
+    // not move), so the failure stays visible.
+    if (!_focusNode.hasFocus && widget.enabled && _dirty) {
+      widget.onApply();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool dirty = widget.enabled && _dirty;
+    return SkyRow(
+      icon: widget.icon,
+      color: widget.color,
+      title: widget.title,
+      subtitle: dirty
+          ? '${widget.subtitle ?? ''}'
+              '${widget.subtitle == null ? '' : ' · '}'
+              '${context.tr('未保存')}'
+          : widget.subtitle,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SizedBox(
+            width: widget.fieldWidth,
+            child: TextField(
+              controller: widget.controller,
+              focusNode: _focusNode,
+              enabled: widget.enabled,
+              obscureText: widget.obscure,
+              keyboardType:
+                  widget.numeric ? TextInputType.number : TextInputType.text,
+              textAlign: TextAlign.right,
+              style: widget.numeric
+                  ? AppText.of(context).mono(size: 14)
+                  : AppText.of(context).body(),
+              decoration: skyOutlineInputDecoration(
+                context,
+                fill: context.palette.background,
+                radius: 12,
+                dense: true,
+              ),
+              onSubmitted: (_) => widget.onApply(),
+            ),
+          ),
+          IconButton(
+            tooltip: context.tr('保存'),
+            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            onPressed: widget.enabled ? widget.onApply : null,
+            icon: Icon(
+              dirty ? Icons.save_outlined : Icons.check_circle_outline,
+              size: 20,
+              color: dirty ? AppColors.warning : context.palette.primarySolid,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -543,6 +797,13 @@ class _SettingsContentState extends State<_SettingsContent>
   late final TextEditingController _httpPortController =
       TextEditingController(text: '${_settings.httpInboundPort}');
 
+  final TextEditingController _searchController = TextEditingController();
+  String _searchQuery = '';
+
+  /// Collapsed setting groups by title. 内核高级 (the longest
+  /// group) starts folded; searching force-expands matches.
+  final Set<String> _collapsedGroups = <String>{'内核高级'};
+
   bool _checkingUpdate = false;
   String? _latestReleaseUrl;
   UpdateInfo? _availableUpdate;
@@ -555,7 +816,7 @@ class _SettingsContentState extends State<_SettingsContent>
   @override
   void initState() {
     super.initState();
-    _engine.addListener(_onChanged);
+    _engine.addListener(_onEngineChanged);
     _controller.addListener(_onChanged);
     WidgetsBinding.instance.addObserver(this);
     _loadLanAddress();
@@ -603,9 +864,30 @@ class _SettingsContentState extends State<_SettingsContent>
     if (mounted) setState(() {});
   }
 
+  /// Engine notifications arrive at traffic cadence while
+  /// connected; settings only care about profile/kernel/update
+  /// state, so rebuild only when one of those moved.
+  int? _engineSignature;
+
+  void _onEngineChanged() {
+    final int signature = Object.hash(
+      identityHashCode(_engine.profile),
+      _engine.kernelState,
+      _engine.connected,
+      _engine.kernelVersion,
+      _engine.rulesetUpdating,
+      _engine.rulesetStatus,
+      _engine.logs.length,
+      _engine.importantErrorCount,
+    );
+    if (signature == _engineSignature) return;
+    _engineSignature = signature;
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
-    _engine.removeListener(_onChanged);
+    _engine.removeListener(_onEngineChanged);
     _controller.removeListener(_onChanged);
     _mtuController.dispose();
     _mixedPortController.dispose();
@@ -620,6 +902,7 @@ class _SettingsContentState extends State<_SettingsContent>
     _clashSecretController.dispose();
     _socksPortController.dispose();
     _httpPortController.dispose();
+    _searchController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -665,6 +948,338 @@ class _SettingsContentState extends State<_SettingsContent>
       password: _lanPasswordController.text,
     );
     if (mounted) setState(() {});
+  }
+
+  /// Re-seed the text fields from persisted values after a
+  /// one-tap recommended apply / undo rewrote them behind the
+  /// fields' backs (otherwise a stale field would show 未保存
+  /// and blur-auto-save would revert the apply).
+  void _syncFieldControllers() {
+    if (!mounted) return;
+    _mtuController.text = '${_settings.tunMtu}';
+    _mixedPortController.text = '${_profile.mixedPort}';
+    _lanPortController.text = '${_settings.lanPort}';
+    _lanUserController.text = _settings.lanUsername;
+    _lanPasswordController.text = _settings.lanPassword;
+    _brutalUpController.text = '${_settings.brutalUpMbps}';
+    _brutalDownController.text = '${_settings.brutalDownMbps}';
+    _connectTimeoutController.text = '${_settings.connectTimeoutSeconds}';
+    _sniffTimeoutController.text = '${_settings.sniffTimeoutMs}';
+    _clashPortController.text = '${_settings.clashApiPort}';
+    _clashSecretController.text = _settings.clashApiSecret;
+    _socksPortController.text = '${_settings.socksInboundPort}';
+    _httpPortController.text = '${_settings.httpInboundPort}';
+  }
+
+  void _showUndone() {
+    if (mounted) showSkySnackBar(context, '已撤销，恢复应用前设置');
+  }
+
+  /// 「一键推荐」 per settings group: apply the group's
+  /// recommended defaults — the values the rows already label
+  /// 推荐 where labelled (均衡测速预设 / 防泄漏均衡 / MTU 9000 /
+  /// h2mux / 分片与网络策略关闭·默认 / 规则集每周), otherwise the
+  /// [AppSettings] / profile defaults — through the same
+  /// _save / _applyProfile / setLanShare / setRulesetAutoUpdate
+  /// paths as manual edits, so persistence and kernel hot-reload
+  /// behave identically. Dangerous switches are only ever turned
+  /// OFF here (Clash API, 跳过证书验证, 局域网共享, 额外入站);
+  /// secrets and user lists (LAN/Clash credentials, 分应用已选
+  /// 应用） are preserved, not wiped. Every apply snapshots the
+  /// group's prior values and offers undo in the snackbar.
+  void _applyRecommended(String group) {
+    switch (group) {
+      case '测速与省电':
+        {
+          final AppSettings s = _settings;
+          final String exitProbeTiming = s.exitProbeTiming;
+          final int allNodes = s.allNodesProbeIntervalMinutes;
+          final int failover = s.failoverCheckIntervalSeconds;
+          final int trafficRefresh = s.trafficRefreshSeconds;
+          final int backgroundStats = s.backgroundTrafficStatsSeconds;
+          final String homeAnimation = s.homeAnimation;
+          final bool verbose = s.verboseCoreLogs;
+          final bool unifiedDelay = s.unifiedDelayEnabled;
+          final int urltestInterval = s.urltestIntervalMinutes;
+          final int urltestTolerance = s.urltestToleranceMs;
+          final String logLevel = _profile.logLevel;
+          // 均衡 is the chip labelled 推荐.
+          _applyProbePreset(ProbePreset.balanced);
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) {
+              v.exitProbeTiming = exitProbeTiming;
+              v.allNodesProbeIntervalMinutes = allNodes;
+              v.failoverCheckIntervalSeconds = failover;
+              v.trafficRefreshSeconds = trafficRefresh;
+              v.backgroundTrafficStatsSeconds = backgroundStats;
+              v.homeAnimation = homeAnimation;
+              v.verboseCoreLogs = verbose;
+              v.unifiedDelayEnabled = unifiedDelay;
+              v.urltestIntervalMinutes = urltestInterval;
+              v.urltestToleranceMs = urltestTolerance;
+            });
+            // _applyProbePreset only rewrites the profile log
+            // level when verbose was on; restore it exactly then.
+            if (verbose && logLevel != 'warn') {
+              _applyProfile(_profile.copyWith(logLevel: logLevel));
+            }
+            _showUndone();
+          });
+        }
+      case '连接':
+        {
+          final AppSettings s = _settings;
+          final bool autoConnect = s.autoConnectOnBoot;
+          final bool killSwitch = s.killSwitchEnabled;
+          final bool lanEnabled = s.lanShareEnabled;
+          final int lanPort = s.lanPort;
+          final bool lanAuth = s.lanAuthEnabled;
+          final String lanUser = s.lanUsername;
+          final String lanPassword = s.lanPassword;
+          _save((AppSettings v) {
+            v.autoConnectOnBoot = false;
+            v.killSwitchEnabled = true;
+          });
+          // LAN sharing off (never opened by a recommendation);
+          // credentials are kept for a later manual re-enable.
+          _controller.setLanShare(
+            enabled: false,
+            port: 7890,
+            authEnabled: false,
+            username: lanUser,
+            password: lanPassword,
+          );
+          _syncFieldControllers();
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) {
+              v.autoConnectOnBoot = autoConnect;
+              v.killSwitchEnabled = killSwitch;
+            });
+            _controller.setLanShare(
+              enabled: lanEnabled,
+              port: lanPort,
+              authEnabled: lanAuth,
+              username: lanUser,
+              password: lanPassword,
+            );
+            _syncFieldControllers();
+            _showUndone();
+          });
+        }
+      case '分应用与 Wi-Fi':
+        {
+          final String mode = _settings.perAppMode;
+          // 全部进隧道；已选应用列表保留，手动切回模式即恢复。
+          _save((AppSettings v) => v.perAppMode = 'off');
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) => v.perAppMode = mode);
+            _showUndone();
+          });
+        }
+      case 'TUN':
+        {
+          final bool tunEnabled = _profile.tunEnabled;
+          final int mtu = _settings.tunMtu;
+          final int mixedPort = _profile.mixedPort;
+          // 9000 is the MTU chip labelled 推荐. The mixed port
+          // only resets to its 7890 default when nothing else
+          // already listens there (LAN / Clash / extra inbounds).
+          final bool mixedPortTaken = (_settings.lanShareEnabled &&
+                  _settings.lanPort == 7890) ||
+              (_settings.clashApiEnabled && _settings.clashApiPort == 7890) ||
+              _settings.socksInboundPort == 7890 ||
+              _settings.httpInboundPort == 7890;
+          _save((AppSettings v) => v.tunMtu = 9000);
+          _applyProfile(_profile.copyWith(
+            tunEnabled: true,
+            mixedPort: mixedPortTaken ? mixedPort : 7890,
+          ));
+          _syncFieldControllers();
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) => v.tunMtu = mtu);
+            _applyProfile(_profile.copyWith(
+              tunEnabled: tunEnabled,
+              mixedPort: mixedPort,
+            ));
+            _syncFieldControllers();
+            _showUndone();
+          });
+        }
+      case '防泄漏':
+        {
+          final AppSettings s = _settings;
+          final bool killSwitch = s.killSwitchEnabled;
+          final bool dnsLeak = s.dnsLeakProtection;
+          final bool sniff = s.sniffEnabled;
+          final String ipv6Mode = s.ipv6Mode;
+          final bool ipv6Leak = s.ipv6LeakProtection;
+          final bool webrtc = s.webrtcLeakProtection;
+          final bool blockQuic = _profile.blockQuic;
+          final bool tunEnabled = _profile.tunEnabled;
+          // 均衡 is the preset chip labelled 推荐. Leak guards
+          // only bite with TUN on, so the recommendation turns
+          // TUN on too instead of applying inert switches.
+          late bool recommendedBlockQuic;
+          _save((AppSettings v) =>
+              recommendedBlockQuic = v.applyLeakPreset('balanced'));
+          _applyProfile(_profile.copyWith(
+            blockQuic: recommendedBlockQuic,
+            tunEnabled: true,
+          ));
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) {
+              v.killSwitchEnabled = killSwitch;
+              v.dnsLeakProtection = dnsLeak;
+              v.sniffEnabled = sniff;
+              v.ipv6Mode = ipv6Mode;
+              v.ipv6LeakProtection = ipv6Leak;
+              v.webrtcLeakProtection = webrtc;
+            });
+            _applyProfile(_profile.copyWith(
+              blockQuic: blockQuic,
+              tunEnabled: tunEnabled,
+            ));
+            _showUndone();
+          });
+        }
+      case '内核':
+        {
+          final bool sniff = _settings.sniffEnabled;
+          _save((AppSettings v) => v.sniffEnabled = true);
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) => v.sniffEnabled = sniff);
+            _showUndone();
+          });
+        }
+      case '内核高级':
+        {
+          final AppSettings s = _settings;
+          final bool cacheFile = s.cacheFileEnabled;
+          final bool clashEnabled = s.clashApiEnabled;
+          final int clashPort = s.clashApiPort;
+          final bool multiplex = s.multiplexEnabled;
+          final String multiplexProtocol = s.multiplexProtocol;
+          final bool tcpFastOpen = s.tcpFastOpen;
+          final bool udpFragment = s.udpFragment;
+          final String tlsFragment = s.tlsFragment;
+          final String networkStrategy = s.networkStrategy;
+          final int brutalUp = s.brutalUpMbps;
+          final int brutalDown = s.brutalDownMbps;
+          final int connectTimeout = s.connectTimeoutSeconds;
+          final int sniffTimeout = s.sniffTimeoutMs;
+          final int socksPort = s.socksInboundPort;
+          final int httpPort = s.httpInboundPort;
+          // Clash API stays/becomes OFF (its secret is kept);
+          // its stored port only resets to 9090 when free.
+          final bool clashPortTaken = _profile.mixedPort == 9090 ||
+              (_settings.lanShareEnabled && _settings.lanPort == 9090);
+          _save((AppSettings v) {
+            v.cacheFileEnabled = true;
+            v.clashApiEnabled = false;
+            if (!clashPortTaken) v.clashApiPort = 9090;
+            v.multiplexEnabled = false;
+            v.multiplexProtocol = 'h2mux';
+            v.tcpFastOpen = false;
+            v.udpFragment = false;
+            v.tlsFragment = '';
+            v.networkStrategy = '';
+            v.brutalUpMbps = 0;
+            v.brutalDownMbps = 0;
+            v.connectTimeoutSeconds = 0;
+            v.sniffTimeoutMs = 0;
+            v.socksInboundPort = 0;
+            v.httpInboundPort = 0;
+          });
+          _syncFieldControllers();
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) {
+              v.cacheFileEnabled = cacheFile;
+              v.clashApiEnabled = clashEnabled;
+              v.clashApiPort = clashPort;
+              v.multiplexEnabled = multiplex;
+              v.multiplexProtocol = multiplexProtocol;
+              v.tcpFastOpen = tcpFastOpen;
+              v.udpFragment = udpFragment;
+              v.tlsFragment = tlsFragment;
+              v.networkStrategy = networkStrategy;
+              v.brutalUpMbps = brutalUp;
+              v.brutalDownMbps = brutalDown;
+              v.connectTimeoutSeconds = connectTimeout;
+              v.sniffTimeoutMs = sniffTimeout;
+              v.socksInboundPort = socksPort;
+              v.httpInboundPort = httpPort;
+            });
+            _syncFieldControllers();
+            _showUndone();
+          });
+        }
+      case '日志':
+        {
+          final bool verbose = _settings.verboseCoreLogs;
+          final String logLevel = _profile.logLevel;
+          _save((AppSettings v) => v.verboseCoreLogs = false);
+          _applyProfile(_profile.copyWith(logLevel: 'info'));
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) => v.verboseCoreLogs = verbose);
+            _applyProfile(_profile.copyWith(logLevel: logLevel));
+            _showUndone();
+          });
+        }
+      case 'TLS':
+        {
+          final bool skipVerify = _settings.tlsSkipVerify;
+          final String fingerprint = _settings.tlsFingerprint;
+          // 跳过证书验证 only ever turns OFF here; fingerprint
+          // back to 关闭（跟随节点）.
+          _save((AppSettings v) {
+            v.tlsSkipVerify = false;
+            v.tlsFingerprint = '';
+          });
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) {
+              v.tlsSkipVerify = skipVerify;
+              v.tlsFingerprint = fingerprint;
+            });
+            _showUndone();
+          });
+        }
+      case '更新':
+        {
+          final bool autoCheck = _settings.autoCheckUpdate;
+          final bool rulesetAuto = _settings.rulesetAutoUpdate;
+          final int rulesetInterval = _settings.rulesetAutoUpdateIntervalHours;
+          final bool viaProxy = _settings.rulesetDownloadViaProxy;
+          _save((AppSettings v) {
+            v.autoCheckUpdate = true;
+            v.rulesetDownloadViaProxy = true;
+          });
+          // 每周 (168h) is the chip labelled 推荐； goes through
+          // the engine setter so the maintenance timer sees it.
+          _engine.setRulesetAutoUpdate(enabled: true, intervalHours: 168);
+          if (mounted) setState(() {});
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) {
+              v.autoCheckUpdate = autoCheck;
+              v.rulesetDownloadViaProxy = viaProxy;
+            });
+            _engine.setRulesetAutoUpdate(
+              enabled: rulesetAuto,
+              intervalHours: rulesetInterval,
+            );
+            if (mounted) setState(() {});
+            _showUndone();
+          });
+        }
+      case '订阅与关于':
+        {
+          final bool askImportScope = _settings.askImportScope;
+          _controller.setAskImportScope(true);
+          _showRecommendedApplied(context, group, () {
+            _controller.setAskImportScope(askImportScope);
+            _showUndone();
+          });
+        }
+    }
   }
 
   String get _rulesetLabel {
@@ -753,20 +1368,173 @@ class _SettingsContentState extends State<_SettingsContent>
 
   @override
   Widget build(BuildContext context) {
+    // (title, search keywords, builder). Keywords cover the row
+    // names inside each group so search finds e.g. MTU, 端口,
+    // 分应用, Clash, 证书 without building every group.
+    final List<(String, String, Widget Function())> groups =
+        <(String, String, Widget Function())>[
+      ('测速与省电', '测速 预设 urltest 容差 流量刷新 动画 日志 省电 故障切换', _powerGroup),
+      ('连接', '开机自连 kill switch 严格路由 局域网 lan 端口 认证 密码', _connectionGroup),
+      ('分应用与 Wi-Fi', '分应用 应用排除 绕过 仅所选 wifi ssid 定位', _perAppGroup),
+      ('TUN', 'tun mtu stack 混合入站端口 端口', _tunGroup),
+      ('防泄漏', '泄漏 dns ipv6 webrtc quic always-on vpn 始终开启', _leakGroup),
+      ('内核', '内核 sing-box 嗅探 sniff', _coreGroup),
+      (
+        '内核高级',
+        'dns 高级 缓存 clash api multiplex brutal tls 分片 入站 socks http 端口 超时',
+        _kernelAdvancedGroup
+      ),
+      ('日志', '日志 log 级别 详细 导出', _logGroup),
+      ('TLS', 'tls 证书 验证 指纹 fingerprint', _tlsGroup),
+      ('更新', '更新 检查 规则集 下载 安装 自动', _updateGroup),
+      ('订阅与关于', '订阅 导入 范围 关于 版本', _aboutGroup),
+    ];
+    final String query = _searchQuery.trim().toLowerCase();
+    final bool searching = query.isNotEmpty;
+    final List<(String, String, Widget Function())> visible = searching
+        ? groups
+            .where(((String, String, Widget Function()) g) =>
+                g.$1.toLowerCase().contains(query) ||
+                g.$2.toLowerCase().contains(query))
+            .toList()
+        : groups;
+    final bool allCollapsed = groups.every(
+        ((String, String, Widget Function()) g) =>
+            _collapsedGroups.contains(g.$1));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _powerGroup(),
-        _connectionGroup(),
-        _perAppGroup(),
-        _tunGroup(),
-        _leakGroup(),
-        _coreGroup(),
-        _kernelAdvancedGroup(),
-        _logGroup(),
-        _tlsGroup(),
-        _updateGroup(),
-        _aboutGroup(),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: TextField(
+                controller: _searchController,
+                autocorrect: false,
+                style: AppText.of(context).body(),
+                decoration: skyOutlineInputDecoration(
+                  context,
+                  hint: context.pick('搜索设置（如 MTU、端口、分应用）', 'Search settings'),
+                  icon: Icons.search_outlined,
+                  fill: context.palette.surface,
+                  dense: true,
+                ).copyWith(
+                  suffixIcon: _searchQuery.isEmpty
+                      ? null
+                      : IconButton(
+                          tooltip: context.tr('清除搜索'),
+                          constraints:
+                              const BoxConstraints(minWidth: 40, minHeight: 40),
+                          icon: const Icon(Icons.close, size: 18),
+                          onPressed: () => setState(() {
+                            _searchQuery = '';
+                            _searchController.clear();
+                          }),
+                        ),
+                ),
+                onChanged: (String v) => setState(() => _searchQuery = v),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            TextButton(
+              style: TextButton.styleFrom(
+                minimumSize: const Size(0, 40),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+              ),
+              onPressed: () => setState(() {
+                if (allCollapsed) {
+                  _collapsedGroups.clear();
+                } else {
+                  _collapsedGroups.addAll(groups
+                      .map(((String, String, Widget Function()) g) => g.$1));
+                }
+              }),
+              child: Text(context.tr(allCollapsed ? '全部展开' : '全部折叠')),
+            ),
+          ],
+        ),
+        if (visible.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
+            child: Text(
+              context.pick('没有匹配的设置分组，换个关键词试试', 'No matching settings group'),
+              textAlign: TextAlign.center,
+              style: AppText.of(context).bodySmall(),
+            ),
+          ),
+        for (final (String title, String _, Widget Function() builder)
+            in visible)
+          _groupSection(
+            title,
+            builder,
+            forceExpanded: searching,
+          ),
+      ],
+    );
+  }
+
+  /// One settings group: tappable header (title + chevron,
+  /// >=40px) that folds/unfolds the group body. Collapsed
+  /// bodies are not built at all.
+  Widget _groupSection(
+    String title,
+    Widget Function() builder, {
+    required bool forceExpanded,
+  }) {
+    final bool expanded = forceExpanded || !_collapsedGroups.contains(title);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        InkWell(
+          onTap: () => setState(() {
+            if (_collapsedGroups.contains(title)) {
+              _collapsedGroups.remove(title);
+            } else {
+              _collapsedGroups.add(title);
+            }
+          }),
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.xs,
+                AppSpacing.cardGap,
+                AppSpacing.xs,
+                AppSpacing.sm,
+              ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      context.tr(title),
+                      style: AppText.of(context).caption().copyWith(
+                            fontSize: AppType.bodyCompact,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 0.4,
+                          ),
+                    ),
+                  ),
+                  // Applies without folding/unfolding the group:
+                  // the button wins the tap over the header.
+                  _RecommendedButton(
+                    group: title,
+                    onPressed: () => _applyRecommended(title),
+                  ),
+                  AnimatedRotation(
+                    turns: expanded ? 0.5 : 0,
+                    duration: AppMotion.quick,
+                    child: Icon(
+                      Icons.expand_more,
+                      size: 20,
+                      color: context.palette.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (expanded) builder(),
       ],
     );
   }
@@ -1025,7 +1793,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('测速与省电'),
         SkyGroupCard(
           children: <Widget>[
             _probePresetRow(st.probePreset),
@@ -1066,7 +1833,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('连接'),
         SkyGroupCard(
           children: <Widget>[
             SkySwitchRow(
@@ -1106,6 +1872,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 title: '局域网端口',
                 subtitle: '局域网 mixed 入站端口 · 热重载',
                 controller: _lanPortController,
+                savedValue: '${_settings.lanPort}',
                 onApply: () {
                   _saveLan();
                   showSkySnackBar(context, '局域网端口已保存');
@@ -1125,6 +1892,7 @@ class _SettingsContentState extends State<_SettingsContent>
                   color: AppColors.catSlate,
                   title: '用户名',
                   controller: _lanUserController,
+                  savedValue: _settings.lanUsername,
                   onApply: () {
                     _saveLan();
                     showSkySnackBar(context, '局域网用户名已保存');
@@ -1135,6 +1903,7 @@ class _SettingsContentState extends State<_SettingsContent>
                   color: AppColors.catSlate,
                   title: '密码',
                   controller: _lanPasswordController,
+                  savedValue: _settings.lanPassword,
                   obscure: true,
                   onApply: () {
                     _saveLan();
@@ -1170,7 +1939,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('分应用与 Wi-Fi'),
         SkyGroupCard(
           children: <Widget>[
             SkyDropdownRow(
@@ -1179,7 +1947,7 @@ class _SettingsContentState extends State<_SettingsContent>
               title: '分应用代理',
               subtitle: modeLabel,
               options: const <(String, String)>[
-                ('off', '关闭'),
+                ('off', '不启用'),
                 ('include', '仅所选'),
                 ('exclude', '绕过所选'),
               ],
@@ -1192,7 +1960,14 @@ class _SettingsContentState extends State<_SettingsContent>
                 icon: Icons.checklist_outlined,
                 color: AppColors.catBlue,
                 title: '选择应用',
-                subtitle: count == 0 ? '尚未选择' : '已选 $count 个应用',
+                // Single per-app entry: include/exclude is the
+                // dropdown above; there is no separate 应用排除
+                // row writing the same fields.
+                subtitle: mode == 'exclude'
+                    ? (count == 0
+                        ? '尚未选择 · 选中的应用不经过隧道（银行、支付等）'
+                        : '已选 $count 个应用不经过隧道（银行、支付等）')
+                    : (count == 0 ? '尚未选择' : '已选 $count 个应用'),
                 onTap: () async {
                   final List<String>? picked = await showAppPickerSheet(
                     context,
@@ -1210,41 +1985,6 @@ class _SettingsContentState extends State<_SettingsContent>
                   );
                 },
               ),
-            SkyRow(
-              icon: Icons.block_outlined,
-              color: AppColors.catOrange,
-              title: '应用排除',
-              subtitle: mode == 'exclude' && count > 0
-                  ? '$count 个应用不经过隧道（银行、支付等排斥 VPN 的应用）'
-                  : '选中的应用不经过隧道，适合银行、支付等排斥 VPN 的应用',
-              trailing: Text(
-                mode == 'exclude' && count > 0 ? '$count 个' : '未设置',
-                style: AppText.of(context).bodySmall(
-                  context.palette.textSecondary,
-                ),
-              ),
-              onTap: () async {
-                final List<String>? picked = await showAppPickerSheet(
-                  context,
-                  initiallySelected: mode == 'exclude'
-                      ? _settings.perAppPackages.toSet()
-                      : <String>{},
-                );
-                if (picked == null || !mounted) return;
-                _save((AppSettings s) {
-                  s.perAppMode = picked.isEmpty ? 'off' : 'exclude';
-                  s.perAppPackages
-                    ..clear()
-                    ..addAll(picked);
-                });
-                showSkySnackBar(
-                  context,
-                  picked.isEmpty
-                      ? '应用排除已清空'
-                      : '已排除 ${picked.length} 个应用，运行中将热重载',
-                );
-              },
-            ),
             SkyRow(
               icon: Icons.wifi_outlined,
               color: AppColors.catTeal,
@@ -1283,7 +2023,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('TUN'),
         SkyGroupCard(
           children: <Widget>[
             SkySwitchRow(
@@ -1332,6 +2071,7 @@ class _SettingsContentState extends State<_SettingsContent>
               title: 'MTU（自定义）',
               subtitle: 'TUN MTU · 热重载',
               controller: _mtuController,
+              savedValue: '${_settings.tunMtu}',
               onApply: () {
                 final int? mtu = int.tryParse(_mtuController.text.trim());
                 if (mtu == null || mtu < 576 || mtu > 9000) {
@@ -1348,6 +2088,7 @@ class _SettingsContentState extends State<_SettingsContent>
               title: '混合入站端口',
               subtitle: 'HTTP/SOCKS5 端口',
               controller: _mixedPortController,
+              savedValue: '${_profile.mixedPort}',
               onApply: () {
                 final int? port =
                     int.tryParse(_mixedPortController.text.trim());
@@ -1388,7 +2129,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('防泄漏'),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
@@ -1518,7 +2258,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('内核'),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
@@ -1606,7 +2345,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('内核高级'),
         SkyGroupCard(
           children: <Widget>[
             // DNS advanced options moved into the DNS settings
@@ -1620,6 +2358,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 context,
                 engine: _engine,
                 controller: _controller,
+                focusAdvanced: true,
               ),
             ),
             SkySwitchRow(
@@ -1748,6 +2487,7 @@ class _SettingsContentState extends State<_SettingsContent>
               title: 'Brutal 上行带宽 Mbps',
               subtitle: '多路复用 TCP Brutal 声明带宽 · 0 关闭 · 非硬限速',
               controller: _brutalUpController,
+              savedValue: '${_settings.brutalUpMbps}',
               enabled: _settings.multiplexEnabled,
               onApply: () => _save((AppSettings s) => s.brutalUpMbps =
                   int.tryParse(_brutalUpController.text.trim()) ?? 0),
@@ -1758,6 +2498,7 @@ class _SettingsContentState extends State<_SettingsContent>
               title: 'Brutal 下行带宽 Mbps',
               subtitle: '同上 · 热重载',
               controller: _brutalDownController,
+              savedValue: '${_settings.brutalDownMbps}',
               enabled: _settings.multiplexEnabled,
               onApply: () => _save((AppSettings s) => s.brutalDownMbps =
                   int.tryParse(_brutalDownController.text.trim()) ?? 0),
@@ -1768,6 +2509,7 @@ class _SettingsContentState extends State<_SettingsContent>
               title: '拨号连接超时（秒）',
               subtitle: 'connect_timeout · 0 为官方默认 · 热重载',
               controller: _connectTimeoutController,
+              savedValue: '${_settings.connectTimeoutSeconds}',
               onApply: () => _save((AppSettings s) => s.connectTimeoutSeconds =
                   int.tryParse(_connectTimeoutController.text.trim()) ?? 0),
             ),
@@ -1777,6 +2519,7 @@ class _SettingsContentState extends State<_SettingsContent>
               title: '嗅探超时（毫秒）',
               subtitle: 'sniff timeout · 0 为官方默认 300ms · 热重载',
               controller: _sniffTimeoutController,
+              savedValue: '${_settings.sniffTimeoutMs}',
               onApply: () => _save((AppSettings s) => s.sniffTimeoutMs =
                   int.tryParse(_sniffTimeoutController.text.trim()) ?? 0),
             ),
@@ -1787,6 +2530,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 title: 'Clash API 端口',
                 subtitle: '仅监听 127.0.0.1 · 不能与混合/局域网/SOCKS/HTTP 端口相同',
                 controller: _clashPortController,
+                savedValue: '${_settings.clashApiPort}',
                 onApply: () {
                   final int? port =
                       int.tryParse(_clashPortController.text.trim());
@@ -1809,6 +2553,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 title: 'Clash API 密钥',
                 subtitle: '必填 · 备份时不上传',
                 controller: _clashSecretController,
+                savedValue: _settings.clashApiSecret,
                 obscure: true,
                 onApply: () {
                   if (_clashSecretController.text.isEmpty) {
@@ -1827,6 +2572,7 @@ class _SettingsContentState extends State<_SettingsContent>
               title: 'SOCKS 入站端口',
               subtitle: '额外本机 SOCKS 入站 · 0 关闭 · 热重载',
               controller: _socksPortController,
+              savedValue: '${_settings.socksInboundPort}',
               onApply: () => _saveInboundPort(
                 _socksPortController,
                 'socks',
@@ -1839,6 +2585,7 @@ class _SettingsContentState extends State<_SettingsContent>
               title: 'HTTP 入站端口',
               subtitle: '额外本机 HTTP 入站 · 0 关闭 · 热重载',
               controller: _httpPortController,
+              savedValue: '${_settings.httpInboundPort}',
               onApply: () => _saveInboundPort(
                 _httpPortController,
                 'http',
@@ -1861,7 +2608,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('日志'),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
@@ -1912,7 +2658,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('TLS'),
         SkyGroupCard(
           children: <Widget>[
             SkySwitchRow(
@@ -1984,7 +2729,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('更新'),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
@@ -2112,7 +2856,6 @@ class _SettingsContentState extends State<_SettingsContent>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('订阅与关于'),
         SkyGroupCard(
           children: <Widget>[
             SkySwitchRow(
@@ -2144,6 +2887,8 @@ class _SettingsContentState extends State<_SettingsContent>
   }
 
   // -- field rows ---------------------------------------------------------
+  // Numeric/text values show a 未保存 state while edited and
+  // auto-save on blur/Enter (see _UnsavedFieldRow).
 
   Widget _numberRow({
     required IconData icon,
@@ -2151,42 +2896,21 @@ class _SettingsContentState extends State<_SettingsContent>
     required String title,
     required String subtitle,
     required TextEditingController controller,
+    required String savedValue,
     required VoidCallback onApply,
     bool enabled = true,
   }) {
-    return SkyRow(
+    return _UnsavedFieldRow(
       icon: icon,
       color: color,
       title: title,
       subtitle: subtitle,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          SizedBox(
-            width: 84,
-            child: TextField(
-              controller: controller,
-              enabled: enabled,
-              keyboardType: TextInputType.number,
-              textAlign: TextAlign.right,
-              style: AppText.of(context).mono(size: 14),
-              decoration: skyOutlineInputDecoration(
-                context,
-                fill: context.palette.background,
-                radius: 12,
-                dense: true,
-              ),
-              onSubmitted: (_) => onApply(),
-            ),
-          ),
-          IconButton(
-            tooltip: '保存',
-            onPressed: enabled ? onApply : null,
-            icon: Icon(Icons.check_circle_outline,
-                size: 20, color: context.palette.primarySolid),
-          ),
-        ],
-      ),
+      controller: controller,
+      savedValue: savedValue,
+      onApply: onApply,
+      enabled: enabled,
+      numeric: true,
+      fieldWidth: 84,
     );
   }
 
@@ -2195,44 +2919,23 @@ class _SettingsContentState extends State<_SettingsContent>
     required Color color,
     required String title,
     required TextEditingController controller,
+    required String savedValue,
     required VoidCallback onApply,
     bool obscure = false,
     bool enabled = true,
     String? subtitle,
   }) {
-    return SkyRow(
+    return _UnsavedFieldRow(
       icon: icon,
       color: color,
       title: title,
       subtitle: subtitle,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          SizedBox(
-            width: 128,
-            child: TextField(
-              controller: controller,
-              enabled: enabled,
-              obscureText: obscure,
-              textAlign: TextAlign.right,
-              style: AppText.of(context).body(),
-              decoration: skyOutlineInputDecoration(
-                context,
-                fill: context.palette.background,
-                radius: 12,
-                dense: true,
-              ),
-              onSubmitted: (_) => onApply(),
-            ),
-          ),
-          IconButton(
-            tooltip: '保存',
-            onPressed: enabled ? onApply : null,
-            icon: Icon(Icons.check_circle_outline,
-                size: 20, color: context.palette.primarySolid),
-          ),
-        ],
-      ),
+      controller: controller,
+      savedValue: savedValue,
+      onApply: onApply,
+      obscure: obscure,
+      enabled: enabled,
+      fieldWidth: 128,
     );
   }
 }
@@ -2245,17 +2948,24 @@ class _SettingsContentState extends State<_SettingsContent>
 // 连接中经引擎指纹/方案变更热重载。
 // ---------------------------------------------------------------------------
 
-/// Opens the single DNS settings drawer.
+/// Opens the single DNS settings drawer. [focusAdvanced] lands
+/// directly on the expanded 高级 section (the 内核高级 entry),
+/// scrolled into view, instead of making the user hunt for it.
 Future<void> showDnsSettingsDrawer(
   BuildContext context, {
   required EngineController engine,
   required AppController controller,
+  bool focusAdvanced = false,
 }) {
   return showSkyDrawer(
     context,
     title: 'DNS 设置',
     subtitle: '服务器、策略、FakeIP、泄漏防护与高级 · 连接中修改热重载',
-    child: DnsSettingsDrawer(engine: engine, controller: controller),
+    child: DnsSettingsDrawer(
+      engine: engine,
+      controller: controller,
+      focusAdvanced: focusAdvanced,
+    ),
   );
 }
 
@@ -2264,10 +2974,12 @@ class DnsSettingsDrawer extends StatefulWidget {
     super.key,
     required this.engine,
     required this.controller,
+    this.focusAdvanced = false,
   });
 
   final EngineController engine;
   final AppController controller;
+  final bool focusAdvanced;
 
   @override
   State<DnsSettingsDrawer> createState() => _DnsSettingsDrawerState();
@@ -2292,24 +3004,52 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
       TextEditingController(text: _settings.dnsEcsSubnet);
   late final TextEditingController _timeoutController =
       TextEditingController(text: '${_settings.dnsQueryTimeoutSeconds}');
-  bool _advancedExpanded = false;
+  late bool _advancedExpanded = widget.focusAdvanced;
+  final GlobalKey _advancedKey = GlobalKey();
   String? _error;
   String? _info;
 
   @override
   void initState() {
     super.initState();
-    _engine.addListener(_onChanged);
+    _engine.addListener(_onEngineChanged);
     _controller.addListener(_onChanged);
+    if (widget.focusAdvanced) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final BuildContext? advancedContext = _advancedKey.currentContext;
+        if (advancedContext != null) {
+          Scrollable.ensureVisible(
+            advancedContext,
+            duration: AppMotion.standard,
+            alignment: 0.05,
+          );
+        }
+      });
+    }
   }
 
   void _onChanged() {
     if (mounted) setState(() {});
   }
 
+  /// Traffic-cadence engine events do not change DNS settings;
+  /// rebuild only when profile/connection state moved.
+  int? _engineSignature;
+
+  void _onEngineChanged() {
+    final int signature = Object.hash(
+      identityHashCode(_engine.profile),
+      _engine.connected,
+      _engine.kernelState,
+    );
+    if (signature == _engineSignature) return;
+    _engineSignature = signature;
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
-    _engine.removeListener(_onChanged);
+    _engine.removeListener(_onEngineChanged);
     _controller.removeListener(_onChanged);
     _remoteController.dispose();
     _directController.dispose();
@@ -2326,6 +3066,143 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
   void _applyDns(DnsSettings dns) {
     _engine.setProfile(_engine.profile.copyWith(dns: dns));
     if (mounted) setState(() {});
+  }
+
+  /// Re-seed the DNS text fields after a one-tap recommended
+  /// apply / undo (see _SettingsContentState._syncFieldControllers).
+  void _syncDnsControllers() {
+    if (!mounted) return;
+    _remoteController.text = normalizeDohServerHost(_dns.remoteServer);
+    _directController.text = normalizeDohServerHost(_dns.directServer);
+    _ecsController.text = _settings.dnsEcsSubnet;
+    _timeoutController.text = '${_settings.dnsQueryTimeoutSeconds}';
+  }
+
+  void _showUndone() {
+    if (mounted) showSkySnackBar(context, '已撤销，恢复应用前设置');
+  }
+
+  /// 「一键推荐」 per DNS sub-group, same contract as the main
+  /// settings groups: defaults through the manual-edit save
+  /// paths (profile DNS via _applyDns, globals via _save, both
+  /// hot-reload a running kernel), prior values snapshotted for
+  /// the snackbar undo. FakeIP ranges are not edited in this
+  /// drawer, so they are left untouched.
+  void _applyDnsRecommended(String group) {
+    switch (group) {
+      case 'DNS 服务器':
+        {
+          final DnsSettings dns = _dns;
+          final String segment = _segment;
+          final String dnsSegment = _settings.dnsSegment;
+          _save((AppSettings v) => v.dnsSegment = 'remote');
+          if (mounted) {
+            setState(() {
+              _segment = 'remote';
+              _error = null;
+              _info = null;
+            });
+          }
+          _applyDns(dns.copyWith(
+            remoteServer: kDefaultRemoteDnsServer,
+            remotePath: '/dns-query',
+            directServer: kDefaultDirectDnsServer,
+            directPath: '/dns-query',
+          ));
+          _syncDnsControllers();
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) => v.dnsSegment = dnsSegment);
+            if (mounted) {
+              setState(() {
+                _segment = segment;
+                _error = null;
+                _info = null;
+              });
+            }
+            _applyDns(_dns.copyWith(
+              remoteServer: dns.remoteServer,
+              remotePath: dns.remotePath,
+              directServer: dns.directServer,
+              directPath: dns.directPath,
+            ));
+            _syncDnsControllers();
+            _showUndone();
+          });
+        }
+      case '解析策略':
+        {
+          final String strategy = _dns.strategy;
+          final bool fakeIp = _dns.fakeIpEnabled;
+          final bool respectRules = _settings.dnsRespectRules;
+          final bool? fallbackFilter = _settings.dnsFallbackFilter;
+          _applyDns(_dns.copyWith(
+            strategy: 'prefer_ipv4',
+            fakeIpEnabled: true,
+          ));
+          // 回退过滤 back to 自动 (scene default), per its note.
+          _save((AppSettings v) {
+            v.dnsRespectRules = true;
+            v.dnsFallbackFilter = null;
+          });
+          _showRecommendedApplied(context, group, () {
+            _applyDns(_dns.copyWith(
+              strategy: strategy,
+              fakeIpEnabled: fakeIp,
+            ));
+            _save((AppSettings v) {
+              v.dnsRespectRules = respectRules;
+              v.dnsFallbackFilter = fallbackFilter;
+            });
+            _showUndone();
+          });
+        }
+      case 'DNS 泄漏防护':
+        {
+          final bool dnsLeak = _settings.dnsLeakProtection;
+          _save((AppSettings v) => v.dnsLeakProtection = true);
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) => v.dnsLeakProtection = dnsLeak);
+            _showUndone();
+          });
+        }
+      case 'DNS 高级':
+        {
+          final AppSettings s = _settings;
+          final bool reverseMapping = s.dnsReverseMapping;
+          final bool optimisticCache = s.dnsOptimisticCache;
+          final bool disableCache = s.dnsDisableCache;
+          final bool disableExpire = s.dnsDisableExpire;
+          final bool storeDns = s.cacheStoreDns;
+          final int cacheCapacity = s.dnsCacheCapacity;
+          final String ecsSubnet = s.dnsEcsSubnet;
+          final int queryTimeout = s.dnsQueryTimeoutSeconds;
+          _save((AppSettings v) {
+            v.dnsReverseMapping = false;
+            v.dnsOptimisticCache = false;
+            v.dnsDisableCache = false;
+            v.dnsDisableExpire = false;
+            v.cacheStoreDns = false;
+            v.dnsCacheCapacity = 0;
+            v.dnsEcsSubnet = '';
+            v.dnsQueryTimeoutSeconds = 0;
+          });
+          _syncDnsControllers();
+          _showRecommendedApplied(context, group, () {
+            _save((AppSettings v) {
+              v.dnsReverseMapping = reverseMapping;
+              v.dnsOptimisticCache = optimisticCache;
+              v.dnsDisableCache = disableCache;
+              v.dnsDisableExpire = disableExpire;
+              v.cacheStoreDns = storeDns;
+              v.dnsCacheCapacity = cacheCapacity;
+              v.dnsEcsSubnet = ecsSubnet;
+              v.dnsQueryTimeoutSeconds = queryTimeout;
+            });
+            _syncDnsControllers();
+            _showUndone();
+          });
+        }
+    }
   }
 
   String get _segmentLabel => switch (_segment) {
@@ -2430,39 +3307,18 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
     required String title,
     required String subtitle,
     required TextEditingController controller,
+    required String savedValue,
     required VoidCallback onApply,
   }) {
-    return SkyRow(
+    return _UnsavedFieldRow(
       icon: icon,
       color: color,
       title: title,
       subtitle: subtitle,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          SizedBox(
-            width: 128,
-            child: TextField(
-              controller: controller,
-              textAlign: TextAlign.right,
-              style: AppText.of(context).body(),
-              decoration: skyOutlineInputDecoration(
-                context,
-                fill: context.palette.background,
-                radius: 12,
-                dense: true,
-              ),
-              onSubmitted: (_) => onApply(),
-            ),
-          ),
-          IconButton(
-            tooltip: '保存',
-            onPressed: onApply,
-            icon: Icon(Icons.check_circle_outline,
-                size: 20, color: context.palette.primarySolid),
-          ),
-        ],
-      ),
+      controller: controller,
+      savedValue: savedValue,
+      onApply: onApply,
+      fieldWidth: 128,
     );
   }
 
@@ -2482,6 +3338,10 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        SkyGroupTitle(
+          'DNS 服务器',
+          onRecommended: () => _applyDnsRecommended('DNS 服务器'),
+        ),
         SegmentedCapsule(
           options: const <String>['境外', '国内', '自定义'],
           selected: _segmentLabel,
@@ -2555,6 +3415,20 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               .bodySmall()
               .copyWith(fontSize: AppType.bodyCompact),
         ),
+        if (_remoteController.text.trim() !=
+                normalizeDohServerHost(_dns.remoteServer) ||
+            _directController.text.trim() !=
+                normalizeDohServerHost(_dns.directServer)) ...<Widget>[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            context.pick('有未保存修改，点下方「应用 DNS 服务器」后生效',
+                'Unsaved changes — tap Apply below to take effect'),
+            style: AppText.of(context).bodySmall(AppColors.warning).copyWith(
+                  fontSize: AppType.bodyCompact,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+        ],
         if (_error != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
           Text(_error!, style: AppText.of(context).bodySmall(AppColors.danger)),
@@ -2580,7 +3454,10 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('解析策略'),
+        SkyGroupTitle(
+          '解析策略',
+          onRecommended: () => _applyDnsRecommended('解析策略'),
+        ),
         SkyGroupCard(
           children: <Widget>[
             SkyDropdownRow(
@@ -2652,7 +3529,11 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('泄漏防护'),
+        SkyGroupTitle(
+          '泄漏防护',
+          recommendedGroup: 'DNS 泄漏防护',
+          onRecommended: () => _applyDnsRecommended('DNS 泄漏防护'),
+        ),
         SkyGroupCard(
           children: <Widget>[
             SkySwitchRow(
@@ -2672,9 +3553,14 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
 
   Widget _advancedGroup() {
     return Column(
+      key: _advancedKey,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('高级'),
+        SkyGroupTitle(
+          '高级',
+          recommendedGroup: 'DNS 高级',
+          onRecommended: () => _applyDnsRecommended('DNS 高级'),
+        ),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
@@ -2769,6 +3655,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
                 title: 'ECS 子网（client_subnet）',
                 subtitle: 'IP 或网段，如 1.2.3.0/24 · 留空关闭',
                 controller: _ecsController,
+                savedValue: _settings.dnsEcsSubnet,
                 onApply: () {
                   final String v = _ecsController.text.trim();
                   if (v.isNotEmpty &&
@@ -2786,6 +3673,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
                 title: 'DNS 查询超时（秒）',
                 subtitle: 'dns.timeout · 0 为官方默认 10 秒 · 热重载',
                 controller: _timeoutController,
+                savedValue: '${_settings.dnsQueryTimeoutSeconds}',
                 onApply: () => _save((AppSettings s) =>
                     s.dnsQueryTimeoutSeconds =
                         int.tryParse(_timeoutController.text.trim()) ?? 0),

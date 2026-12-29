@@ -26,7 +26,11 @@ void main() {
     expect(find.text('尚未诊断'), findsOneWidget);
     expect(find.text('一键全面诊断'), findsOneWidget);
     expect(find.text('探测域名'), findsOneWidget);
-    expect(find.text('chat.openai.com'), findsOneWidget);
+    // Candidates are in the field dropdown, not铺满 chips.
+    expect(find.text('chat.openai.com'), findsNothing);
+    await tester.tap(find.byTooltip('候选网址'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('www.bilibili.com'), findsOneWidget);
     expect(find.text('当前连接'), findsOneWidget);
     expect(find.text('本机网卡'), findsOneWidget);
     // Let the interface-list timeout timer fire in fake time.

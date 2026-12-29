@@ -631,7 +631,16 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 300));
+    // Candidates live in the field dropdown, not铺满 chips:
+    // nothing listed until the dropdown button is tapped.
+    expect(find.text('www.bilibili.com'), findsNothing);
+    await tester.tap(find.byTooltip('候选网址'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('国内'), findsOneWidget);
+    expect(find.text('www.bilibili.com'), findsOneWidget);
     // Default trace input openai.com is not a preset/custom yet.
+    await tester.ensureVisible(find.textContaining('存为候选'));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.textContaining('存为候选'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(controller.settings.customProbeDomains, contains('openai.com'));

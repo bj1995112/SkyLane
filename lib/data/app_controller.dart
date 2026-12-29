@@ -66,6 +66,49 @@ class ImportReport {
   final bool containsStrategy;
 }
 
+/// Everything needed to undo one subscription deletion; see
+/// [AppController.captureSubscriptionDeletion].
+class DeletedSubscriptionSnapshot {
+  const DeletedSubscriptionSnapshot({
+    required this.subscription,
+    required this.index,
+    required this.meta,
+    required this.scope,
+    required this.template,
+    required this.templateIndex,
+    required this.activeProfileBefore,
+    required this.userScenariosBefore,
+    required this.favoriteNodeIds,
+    required this.poolFavoriteNodeIds,
+    required this.groupSelections,
+    required this.nodeDetours,
+    required this.nodeLatencies,
+    required this.selectedNodeId,
+    required this.subscriptionOrder,
+  });
+
+  final Subscription subscription;
+  final int index;
+  final SubscriptionMeta? meta;
+  final String? scope;
+  final SubscriptionTemplate? template;
+  final int templateIndex;
+  final RoutingProfile? activeProfileBefore;
+  final List<RoutingProfile> userScenariosBefore;
+  final List<String> favoriteNodeIds;
+  final Map<String, List<String>> poolFavoriteNodeIds;
+  final Map<String, String> groupSelections;
+  final Map<String, String> nodeDetours;
+  final Map<String, NodeLatency> nodeLatencies;
+  final String? selectedNodeId;
+  final List<String> subscriptionOrder;
+}
+
+/// Favorite scope of a node inside one pool: [global] pins it in
+/// every pool + the 全部收藏 filter, [poolOnly] pins it in that
+/// pool alone, [both] is the two combined.
+enum FavoriteScope { none, global, poolOnly, both }
+
 class AppController extends ChangeNotifier {
   AppController({AppStore? store, SubscriptionFetcher? fetcher})
       : _store = store ?? AppStore(),
@@ -164,8 +207,69 @@ class AppController extends ChangeNotifier {
         for (final Subscription s in _state.subscriptions)
           if (metaOf(s.id).enabled)
             ...s.nodes.where((ProxyNode n) => !n.isInfoNode),
-        ..._state.manualNodes.where((ProxyNode n) => !n.isInfoNode),
+        if (_state.manualEnabled)
+          ..._state.manualNodes.where((ProxyNode n) => !n.isInfoNode),
       ];
+
+  /// Whether 手动添加 nodes participate in selection (the manual
+  /// pseudo-source's enable switch; real subscriptions use
+  /// [SubscriptionMeta.enabled]).
+  bool get manualEnabled => _state.manualEnabled;
+
+  void setManualEnabled(bool enabled) {
+    _state.manualEnabled = enabled;
+    _persist();
+  }
+
+  /// Sanitised card display order for the 代理 page: stored ids
+  /// that still exist (in stored order), then any source not yet
+  /// in the order (new subscriptions, 手动添加） in natural order.
+  /// Display only — [subscriptions] order (node/routing priority)
+  /// is never touched by reordering.
+  List<String> get subscriptionDisplayOrder {
+    final List<String> natural = <String>[
+      for (final Subscription s in _state.subscriptions) s.id,
+      if (_state.manualNodes.isNotEmpty) 'manual',
+    ];
+    final Set<String> known = natural.toSet();
+    final List<String> out = <String>[
+      for (final String id in _state.subscriptionOrder)
+        if (known.contains(id)) id,
+    ];
+    for (final String id in natural) {
+      if (!out.contains(id)) out.add(id);
+    }
+    return out;
+  }
+
+  void setSubscriptionDisplayOrder(List<String> ids) {
+    _state.subscriptionOrder
+      ..clear()
+      ..addAll(ids);
+    _persist();
+  }
+
+  /// Persisted per-pool member sort mode （延迟 / 名称 / 地区）.
+  String poolSortMode(String poolId) => _state.poolSortModes[poolId] ?? '延迟';
+
+  void setPoolSortMode(String poolId, String mode) {
+    if (_state.poolSortModes[poolId] == mode) return;
+    _state.poolSortModes[poolId] = mode;
+    _persist();
+  }
+
+  /// Last non-manual selector remembered for [poolId] (wire name),
+  /// so a manual pin can offer 恢复原模式. Null = never pinned
+  /// from an automatic mode; callers fall back to 自动.
+  String? poolLastAutoSelector(String poolId) =>
+      _state.poolLastAutoSelectors[poolId];
+
+  void setPoolLastAutoSelector(String poolId, String selectorName) {
+    if (selectorName == 'manual') return;
+    if (_state.poolLastAutoSelectors[poolId] == selectorName) return;
+    _state.poolLastAutoSelectors[poolId] = selectorName;
+    _persist();
+  }
 
   SubscriptionMeta metaOf(String subscriptionId) =>
       _state.metaBySubscriptionId.putIfAbsent(
@@ -207,6 +311,9 @@ class AppController extends ChangeNotifier {
   }
 
   bool isAutoUpdateDue(Subscription sub, {DateTime? now}) {
+    // Disabled subscriptions are skipped by auto-update (manual
+    // 更新 on the card still works while disabled).
+    if (!metaOf(sub.id).enabled) return false;
     if (sub.updateIntervalHours <= 0 || sub.url.trim().isEmpty) return false;
     if (_autoUpdating.contains(sub.id)) return false;
     final DateTime at = now ?? DateTime.now();
@@ -246,13 +353,20 @@ class AppController extends ChangeNotifier {
     return done;
   }
 
-  /// 全部更新: sequentially refresh every subscription, returning
-  /// (succeeded, failed). One failure never blocks the rest.
-  Future<(int, int)> updateAllSubscriptions() async {
+  /// 全部更新: sequentially refresh every enabled subscription,
+  /// returning (succeeded, failed, skippedDisabled). Disabled
+  /// subscriptions are skipped (manual per-card 更新 still works);
+  /// one failure never blocks the rest.
+  Future<(int, int, int)> updateAllSubscriptions() async {
     int ok = 0;
     int failed = 0;
+    int skipped = 0;
     for (final Subscription sub
         in List<Subscription>.of(_state.subscriptions)) {
+      if (!metaOf(sub.id).enabled) {
+        skipped++;
+        continue;
+      }
       if (_autoUpdating.contains(sub.id)) continue;
       _autoUpdating.add(sub.id);
       try {
@@ -267,7 +381,7 @@ class AppController extends ChangeNotifier {
         _autoUpdating.remove(sub.id);
       }
     }
-    return (ok, failed);
+    return (ok, failed, skipped);
   }
 
   /// 清空全部订阅与节点，and the strategies imported from them:
@@ -282,6 +396,8 @@ class AppController extends ChangeNotifier {
     _state.metaBySubscriptionId.clear();
     _state.scopeBySubscriptionId.clear();
     _state.subscriptionTemplates.clear();
+    _state.subscriptionOrder.clear();
+    _state.manualEnabled = true;
     _state.activeProfile = defaultProfile();
     _cleanStaleNodeReferences(removedIds);
     _persist();
@@ -370,6 +486,8 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
+  /// Global favorite （全局收藏）: pinned in every pool and shown
+  /// by the 全部页收藏 filter.
   bool isFavoriteNode(String nodeId) => _state.favoriteNodeIds.contains(nodeId);
 
   void toggleFavoriteNode(String nodeId) {
@@ -377,6 +495,29 @@ class AppController extends ChangeNotifier {
       _state.favoriteNodeIds.add(nodeId);
     }
     _persist();
+  }
+
+  /// Pool-only favorite （仅本池收藏）: pinned inside [poolId]
+  /// only; other pools and the 全部收藏 filter ignore it.
+  bool isPoolFavoriteNode(String poolId, String nodeId) =>
+      _state.poolFavoriteNodeIds[poolId]?.contains(nodeId) ?? false;
+
+  void togglePoolFavoriteNode(String poolId, String nodeId) {
+    final List<String> ids =
+        _state.poolFavoriteNodeIds.putIfAbsent(poolId, () => <String>[]);
+    if (!ids.remove(nodeId)) ids.add(nodeId);
+    if (ids.isEmpty) _state.poolFavoriteNodeIds.remove(poolId);
+    _persist();
+  }
+
+  /// Which favorite scopes apply to [nodeId] inside [poolId].
+  FavoriteScope favoriteScopeOf(String poolId, String nodeId) {
+    final bool global = isFavoriteNode(nodeId);
+    final bool pool = isPoolFavoriteNode(poolId, nodeId);
+    if (global && pool) return FavoriteScope.both;
+    if (global) return FavoriteScope.global;
+    if (pool) return FavoriteScope.poolOnly;
+    return FavoriteScope.none;
   }
 
   void setGroupSelection(String groupId, String exitId) {
@@ -1509,6 +1650,13 @@ class AppController extends ChangeNotifier {
     final int favoritesBefore = _state.favoriteNodeIds.length;
     _state.favoriteNodeIds.removeWhere(removedIds.contains);
     cleaned += favoritesBefore - _state.favoriteNodeIds.length;
+    for (final List<String> ids in _state.poolFavoriteNodeIds.values) {
+      final int before = ids.length;
+      ids.removeWhere(removedIds.contains);
+      cleaned += before - ids.length;
+    }
+    _state.poolFavoriteNodeIds
+        .removeWhere((_, List<String> ids) => ids.isEmpty);
     final int groupsBefore = _state.groupSelections.length;
     _state.groupSelections
         .removeWhere((_, String id) => removedIds.contains(id));
@@ -1530,6 +1678,121 @@ class AppController extends ChangeNotifier {
       cleaned++;
     }
     return cleaned;
+  }
+
+  /// Snapshot everything [deleteSubscription] would remove/clean,
+  /// so the UI can offer 撤销. Profiles are cloned because stale-
+  /// reference cleanup rewrites pool memberships inside them.
+  DeletedSubscriptionSnapshot? captureSubscriptionDeletion(
+    String subscriptionId,
+  ) {
+    final int index =
+        _state.subscriptions.indexWhere((s) => s.id == subscriptionId);
+    if (index < 0) return null;
+    final Subscription sub = _state.subscriptions[index];
+    final int templateIndex = _state.subscriptionTemplates
+        .indexWhere((t) => t.subscriptionId == subscriptionId);
+    return DeletedSubscriptionSnapshot(
+      subscription: sub,
+      index: index,
+      meta: _state.metaBySubscriptionId[subscriptionId],
+      scope: _state.scopeBySubscriptionId[subscriptionId],
+      template: templateIndex < 0
+          ? null
+          : _state.subscriptionTemplates[templateIndex],
+      templateIndex: templateIndex,
+      activeProfileBefore: _state.activeProfile?.clone(),
+      userScenariosBefore: <RoutingProfile>[
+        for (final RoutingProfile p in _state.userScenarios) p.clone(),
+      ],
+      favoriteNodeIds: List<String>.of(_state.favoriteNodeIds),
+      poolFavoriteNodeIds: <String, List<String>>{
+        for (final MapEntry<String, List<String>> e
+            in _state.poolFavoriteNodeIds.entries)
+          e.key: List<String>.of(e.value),
+      },
+      groupSelections: Map<String, String>.of(_state.groupSelections),
+      nodeDetours: Map<String, String>.of(_state.nodeDetours),
+      nodeLatencies: Map<String, NodeLatency>.of(_state.nodeLatencies),
+      selectedNodeId: settings.selectedNodeId,
+      subscriptionOrder: List<String>.of(_state.subscriptionOrder),
+    );
+  }
+
+  /// Undo of [deleteSubscription]: reinsert the subscription and
+  /// merge back cleaned references (favorites / selections /
+  /// detours / latencies) without clobbering changes made since.
+  void restoreDeletedSubscription(DeletedSubscriptionSnapshot snap) {
+    if (_state.subscriptions.any((s) => s.id == snap.subscription.id)) {
+      return;
+    }
+    final int at = snap.index.clamp(0, _state.subscriptions.length);
+    _state.subscriptions.insert(at, snap.subscription);
+    if (snap.meta != null) {
+      _state.metaBySubscriptionId[snap.subscription.id] = snap.meta!;
+    }
+    if (snap.scope != null) {
+      _state.scopeBySubscriptionId[snap.subscription.id] = snap.scope!;
+    }
+    if (snap.template != null &&
+        !_state.subscriptionTemplates.any((t) => t.id == snap.template!.id)) {
+      final int tat =
+          snap.templateIndex.clamp(0, _state.subscriptionTemplates.length);
+      _state.subscriptionTemplates.insert(tat, snap.template!);
+    }
+    // Only roll the active profile back when deletion replaced it
+    // (it was this subscription's imported template); otherwise
+    // merge pool memberships back by restoring the clone only if
+    // the current profile is still the same scene.
+    if (snap.activeProfileBefore != null &&
+        _state.activeProfile?.id == snap.activeProfileBefore!.id) {
+      _state.activeProfile = snap.activeProfileBefore;
+    } else if (snap.activeProfileBefore?.id ==
+        'sub-template-${snap.subscription.id}') {
+      _state.activeProfile = snap.activeProfileBefore;
+    }
+    if (snap.userScenariosBefore.length == _state.userScenarios.length) {
+      for (int i = 0; i < snap.userScenariosBefore.length; i++) {
+        if (_state.userScenarios[i].id == snap.userScenariosBefore[i].id) {
+          _state.userScenarios[i] = snap.userScenariosBefore[i];
+        }
+      }
+    }
+    for (final String id in snap.favoriteNodeIds) {
+      if (!_state.favoriteNodeIds.contains(id)) {
+        _state.favoriteNodeIds.add(id);
+      }
+    }
+    snap.poolFavoriteNodeIds.forEach((String poolId, List<String> ids) {
+      final List<String> current =
+          _state.poolFavoriteNodeIds.putIfAbsent(poolId, () => <String>[]);
+      for (final String id in ids) {
+        if (!current.contains(id)) current.add(id);
+      }
+    });
+    snap.groupSelections.forEach((String k, String v) {
+      _state.groupSelections.putIfAbsent(k, () => v);
+    });
+    snap.nodeDetours.forEach((String k, String v) {
+      _state.nodeDetours.putIfAbsent(k, () => v);
+    });
+    snap.nodeLatencies.forEach((String k, NodeLatency v) {
+      _state.nodeLatencies.putIfAbsent(k, () => v);
+    });
+    settings.selectedNodeId ??= snap.selectedNodeId;
+    _state.subscriptionOrder
+      ..clear()
+      ..addAll(snap.subscriptionOrder);
+    _persist();
+  }
+
+  /// Undo helper for deleting 手动添加 (all manual nodes or one):
+  /// restore the captured list wholesale.
+  void restoreManualNodes(List<ProxyNode> nodes) {
+    _state.manualNodes
+      ..clear()
+      ..addAll(nodes);
+    _persist();
   }
 
   void deleteSubscription(String subscriptionId) {

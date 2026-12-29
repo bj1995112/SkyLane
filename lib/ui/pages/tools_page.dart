@@ -39,10 +39,16 @@ class ToolsPage extends StatefulWidget {
     super.key,
     required this.engine,
     required this.controller,
+    this.onOpenProxy,
   });
 
   final EngineController engine;
   final AppController controller;
+
+  /// Switches to the proxy tab (shell-provided). Entries that
+  /// point there （去代理页添加 / 导入节点） really navigate when
+  /// this is set instead of only closing a drawer.
+  final VoidCallback? onOpenProxy;
 
   @override
   State<ToolsPage> createState() => _ToolsPageState();
@@ -56,7 +62,7 @@ class _ToolsPageState extends State<ToolsPage> {
   @override
   void initState() {
     super.initState();
-    _engine.addListener(_onChanged);
+    _engine.addListener(_onEngineChanged);
     _controller.addListener(_onChanged);
   }
 
@@ -64,9 +70,26 @@ class _ToolsPageState extends State<ToolsPage> {
     if (mounted) setState(() {});
   }
 
+  /// Engine events arrive at traffic cadence; the tools list
+  /// only renders kernel state, node count and DNS summary.
+  int? _engineSignature;
+
+  void _onEngineChanged() {
+    final int signature = Object.hash(
+      _engine.connected,
+      _engine.kernelState,
+      _engine.kernelVersion,
+      _engine.nodes.length,
+      identityHashCode(_engine.profile),
+    );
+    if (signature == _engineSignature) return;
+    _engineSignature = signature;
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
-    _engine.removeListener(_onChanged);
+    _engine.removeListener(_onEngineChanged);
     _controller.removeListener(_onChanged);
     super.dispose();
   }
@@ -117,11 +140,16 @@ class _ToolsPageState extends State<ToolsPage> {
           subtitle: '检测、解析、系统状态与偏好设置',
         ),
         const SizedBox(height: AppSpacing.md),
-        DiagnosticsPanel(
-          engine: _engine,
-          controller: _controller,
-          onOpenNetwork: () =>
-              _pushPage(NetworkPage(engine: _engine, controller: _controller)),
+        RepaintBoundary(
+          child: DiagnosticsPanel(
+            engine: _engine,
+            controller: _controller,
+            onOpenNetwork: () => _pushPage(NetworkPage(
+              engine: _engine,
+              controller: _controller,
+              onOpenProxy: widget.onOpenProxy,
+            )),
+          ),
         ),
         const SkyGroupTitle('诊断'),
         SkyGroupCard(
@@ -132,7 +160,11 @@ class _ToolsPageState extends State<ToolsPage> {
               title: '网络诊断',
               subtitle: '一键全面诊断：连接、DNS、出口、延迟、规则与泄漏',
               onTap: () => _pushPage(
-                NetworkPage(engine: _engine, controller: _controller),
+                NetworkPage(
+                  engine: _engine,
+                  controller: _controller,
+                  onOpenProxy: widget.onOpenProxy,
+                ),
               ),
             ),
             SkyRow(
@@ -151,8 +183,11 @@ class _ToolsPageState extends State<ToolsPage> {
                     ? '已连接：内核经每个节点请求测速地址的真实延迟（urltest）'
                     : '未连接：直连每个节点地址的 TCP 建连耗时，'
                         '不代表经代理的实际延迟',
-                child:
-                    _SpeedTestDrawer(engine: _engine, controller: _controller),
+                child: _SpeedTestDrawer(
+                  engine: _engine,
+                  controller: _controller,
+                  onOpenProxy: widget.onOpenProxy,
+                ),
               ),
             ),
           ],
@@ -205,7 +240,8 @@ class _ToolsPageState extends State<ToolsPage> {
               icon: Icons.dns_outlined,
               color: AppColors.catGreenStrong,
               title: 'DNS 设置',
-              subtitle: '境外 ${normalizeDohServerHost(profile.dns.remoteServer)} · '
+              subtitle:
+                  '境外 ${normalizeDohServerHost(profile.dns.remoteServer)} · '
                   '国内 ${normalizeDohServerHost(profile.dns.directServer)} · '
                   'FakeIP ${profile.dns.fakeIpEnabled ? '开' : '关'}',
               // Single DNS editing surface (settings_page drawer);
@@ -428,7 +464,7 @@ class _AutomationPageState extends State<_AutomationPage> {
   void initState() {
     super.initState();
     _controller.addListener(_onChanged);
-    _engine.addListener(_onChanged);
+    _engine.addListener(_onEngineChanged);
     _refreshDevice();
   }
 
@@ -436,10 +472,25 @@ class _AutomationPageState extends State<_AutomationPage> {
     if (mounted) setState(() {});
   }
 
+  /// Only automation outcomes / connection state matter here,
+  /// not traffic-cadence engine events.
+  int? _engineSignature;
+
+  void _onEngineChanged() {
+    final int signature = Object.hash(
+      _engine.connected,
+      _engine.automation?.lastActionSummary,
+      identityHashCode(_engine.automation?.lastDeviceState),
+    );
+    if (signature == _engineSignature) return;
+    _engineSignature = signature;
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     _controller.removeListener(_onChanged);
-    _engine.removeListener(_onChanged);
+    _engine.removeListener(_onEngineChanged);
     super.dispose();
   }
 
@@ -482,6 +533,58 @@ class _AutomationPageState extends State<_AutomationPage> {
     if (mounted) setState(() {});
   }
 
+  /// Delete asks first, then offers undo: the rule is removed
+  /// and persisted immediately, and 撤销 restores it at its
+  /// original position (also persisted).
+  Future<void> _confirmDeleteRule(AutomationRule rule) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(context.pick('删除自动化规则？', 'Delete automation rule?')),
+        content: Text(context.pick(
+          '规则「${rule.name}」将被删除，引擎不再按它自动切换。删除后可在提示条里撤销。',
+          'Rule "${rule.name}" will be deleted. You can undo from the '
+              'snackbar.',
+        )),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: Text(context.tr('取消')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: Text(context.tr('删除')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    final int index = _rules.indexWhere((AutomationRule r) => r.id == rule.id);
+    if (index < 0) return;
+    _rules.removeAt(index);
+    persistAppSettings(_controller);
+    final ScaffoldMessengerState messenger = ScaffoldMessenger.of(context);
+    messenger.clearSnackBars();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+            context.pick('规则「${rule.name}」已删除', 'Rule "${rule.name}" deleted')),
+        duration: const Duration(seconds: 6),
+        behavior: SnackBarBehavior.floating,
+        action: SnackBarAction(
+          label: context.pick('撤销', 'Undo'),
+          onPressed: () {
+            if (_rules.any((AutomationRule r) => r.id == rule.id)) return;
+            _rules.insert(index.clamp(0, _rules.length), rule);
+            persistAppSettings(_controller);
+          },
+        ),
+      ),
+    );
+  }
+
+  bool _historyExpanded = false;
+
   @override
   Widget build(BuildContext context) {
     return ListView(
@@ -497,10 +600,11 @@ class _AutomationPageState extends State<_AutomationPage> {
           child: TextButton.icon(
             onPressed: () => Navigator.of(context).maybePop(),
             icon: const Icon(Icons.chevron_left, size: 20),
-            label: const Text('返回'),
+            label: Text(context.tr('返回')),
             style: TextButton.styleFrom(
               foregroundColor: AppColors.accentBlue,
-              padding: EdgeInsets.zero,
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
             ),
           ),
         ),
@@ -511,7 +615,7 @@ class _AutomationPageState extends State<_AutomationPage> {
           trailing: OutlinedButton.icon(
             onPressed: () => _editRule(),
             icon: const Icon(Icons.add, size: 17),
-            label: const Text('新建'),
+            label: Text(context.tr('新建')),
             style: OutlinedButton.styleFrom(
               foregroundColor: AppColors.accentBlue,
               side: const BorderSide(color: AppColors.accentBlue),
@@ -636,23 +740,18 @@ class _AutomationPageState extends State<_AutomationPage> {
                 },
                 title: rule.name,
                 subtitle: _ruleSubtitle(rule),
+                onTap: () => _editRule(rule),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
                     IconButton(
-                      tooltip: '编辑',
+                      tooltip: context.tr('编辑'),
                       onPressed: () => _editRule(rule),
                       icon: const Icon(Icons.edit_outlined, size: 19),
                     ),
                     IconButton(
-                      tooltip: '删除',
-                      onPressed: () {
-                        _rules.removeWhere(
-                          (AutomationRule r) => r.id == rule.id,
-                        );
-                        persistAppSettings(_controller);
-                        showSkySnackBar(context, '规则「${rule.name}」已删除');
-                      },
+                      tooltip: context.tr('删除'),
+                      onPressed: () => _confirmDeleteRule(rule),
                       icon: const Icon(Icons.delete_outline, size: 19),
                     ),
                     skyIosSwitch(
@@ -690,16 +789,42 @@ class _AutomationPageState extends State<_AutomationPage> {
       ];
     }
     String two(int v) => v.toString().padLeft(2, '0');
-    return history.map((AutomationHistoryEntry entry) {
-      final DateTime at = entry.at;
-      return SkyRow(
-        icon: entry.success ? Icons.check_circle_outline : Icons.error_outline,
-        color: entry.success ? AppColors.catGreenStrong : AppColors.catPink,
-        title: entry.summary,
-        subtitle: '${at.month}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}'
-            '${entry.ruleNames.isEmpty ? '' : ' · 规则「${entry.ruleNames.join('、')}」'}',
-      );
-    }).toList();
+    const int collapsedCount = 10;
+    final bool collapsible = history.length > collapsedCount;
+    final List<AutomationHistoryEntry> shown = _historyExpanded || !collapsible
+        ? history
+        : history.take(collapsedCount).toList();
+    return <Widget>[
+      ...shown.map((AutomationHistoryEntry entry) {
+        final DateTime at = entry.at;
+        return SkyRow(
+          icon:
+              entry.success ? Icons.check_circle_outline : Icons.error_outline,
+          color: entry.success ? AppColors.catGreenStrong : AppColors.catPink,
+          title: entry.summary,
+          subtitle:
+              '${at.month}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}'
+              '${entry.ruleNames.isEmpty ? '' : ' · 规则「${entry.ruleNames.join('、')}」'}',
+        );
+      }),
+      if (collapsible)
+        Align(
+          alignment: Alignment.centerRight,
+          child: TextButton.icon(
+            style: TextButton.styleFrom(minimumSize: const Size(0, 40)),
+            onPressed: () =>
+                setState(() => _historyExpanded = !_historyExpanded),
+            icon: Icon(
+              _historyExpanded ? Icons.expand_less : Icons.expand_more,
+              size: 18,
+            ),
+            label: Text(_historyExpanded
+                ? context.tr('收起')
+                : context.pick('展开全部（共 ${history.length} 条）',
+                    'Show all (${history.length})')),
+          ),
+        ),
+    ];
   }
 }
 
@@ -1053,10 +1178,15 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
 // ---------------------------------------------------------------------------
 
 class _SpeedTestDrawer extends StatefulWidget {
-  const _SpeedTestDrawer({required this.engine, required this.controller});
+  const _SpeedTestDrawer({
+    required this.engine,
+    required this.controller,
+    this.onOpenProxy,
+  });
 
   final EngineController engine;
   final AppController controller;
+  final VoidCallback? onOpenProxy;
 
   @override
   State<_SpeedTestDrawer> createState() => _SpeedTestDrawerState();
@@ -1173,9 +1303,12 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
                 ),
                 const SizedBox(height: AppSpacing.md),
                 SkyPrimaryButton(
-                  label: '去代理页添加',
+                  label: context.pick('去代理页添加', 'Add on Proxy tab'),
                   icon: Icons.add,
-                  onPressed: () => Navigator.of(context).maybePop(),
+                  onPressed: () {
+                    Navigator.of(context).maybePop();
+                    widget.onOpenProxy?.call();
+                  },
                 ),
               ],
             ),
@@ -1252,11 +1385,11 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
                     borderRadius: BorderRadius.circular(AppRadius.pill),
                   ),
                 ),
-                child: const Text('停止'),
+                child: Text(context.tr('停止')),
               )
             else
               SkyPrimaryButton(
-                label: _results.isEmpty ? '开始测速' : '重新测速',
+                label: context.tr(_results.isEmpty ? '开始测速' : '重新测速'),
                 icon: Icons.play_arrow,
                 onPressed: _run,
               ),
@@ -1270,9 +1403,35 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
           ),
         ],
         const SizedBox(height: AppSpacing.md),
-        SkyGroupCard(
-          children:
-              nodes.map((ProxyNode node) => _nodeRow(context, node)).toList(),
+        Container(
+          decoration: BoxDecoration(
+            color: context.palette.surface,
+            borderRadius: BorderRadius.circular(AppRadius.card),
+            border: Border.all(color: context.palette.border),
+          ),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.cardPadding,
+            vertical: AppSpacing.xs,
+          ),
+          child: SizedBox(
+            height: nodes.length <= 6 ? nodes.length * 72.0 : 432,
+            child: ListView.builder(
+              itemCount: nodes.length,
+              itemBuilder: (BuildContext context, int index) => RepaintBoundary(
+                child: Column(
+                  children: <Widget>[
+                    if (index > 0)
+                      Divider(
+                        height: 1,
+                        indent: 44,
+                        color: context.palette.border,
+                      ),
+                    _nodeRow(context, nodes[index]),
+                  ],
+                ),
+              ),
+            ),
+          ),
         ),
         const SizedBox(height: AppSpacing.md),
         Text(
@@ -1389,6 +1548,25 @@ class _AccountDrawerState extends State<_AccountDrawer> {
   bool _busy = false;
   String? _status;
   bool _statusIsError = false;
+
+  /// Typed-but-unsaved target fields. Shown as a 未保存 hint;
+  /// leaving a field auto-saves so closing the drawer never
+  /// silently drops a typed server/username/password.
+  bool get _dirty =>
+      _urlController.text.trim() != _settings.webdavUrl ||
+      _userController.text.trim() != _settings.webdavUsername ||
+      _passwordController.text != _settings.webdavPassword;
+
+  void _autoSaveTarget() {
+    if (!_dirty) return;
+    _saveTarget();
+    if (mounted) {
+      setState(() {
+        _status = context.pick('WebDAV 目标已自动保存', 'WebDAV target saved');
+        _statusIsError = false;
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -1556,6 +1734,8 @@ class _AccountDrawerState extends State<_AccountDrawer> {
                   icon: Icons.cloud_outlined,
                 ),
                 onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _autoSaveTarget(),
+                onTapOutside: (_) => _autoSaveTarget(),
               ),
             ),
             Padding(
@@ -1569,6 +1749,9 @@ class _AccountDrawerState extends State<_AccountDrawer> {
                   label: 'WebDAV 用户名',
                   icon: Icons.person_outline,
                 ),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _autoSaveTarget(),
+                onTapOutside: (_) => _autoSaveTarget(),
               ),
             ),
             Padding(
@@ -1595,6 +1778,9 @@ class _AccountDrawerState extends State<_AccountDrawer> {
                         setState(() => _showPassword = !_showPassword),
                   ),
                 ),
+                onChanged: (_) => setState(() {}),
+                onSubmitted: (_) => _autoSaveTarget(),
+                onTapOutside: (_) => _autoSaveTarget(),
               ),
             ),
             SkyRow(
@@ -1605,6 +1791,17 @@ class _AccountDrawerState extends State<_AccountDrawer> {
             ),
           ],
         ),
+        if (_dirty) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            context.pick('有未保存修改，离开输入框会自动保存，也可点「保存目标」。',
+                'Unsaved changes — they save when you leave the field.'),
+            style: AppText.of(context).bodySmall(AppColors.warning).copyWith(
+                  fontSize: AppType.bodyCompact,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+        ],
         const SizedBox(height: AppSpacing.md),
         Text(
           '备份内容：订阅、节点、策略、自动化规则与设置（JSON，'
@@ -1643,7 +1840,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
               child: OutlinedButton.icon(
                 onPressed: _busy ? null : _testConnection,
                 icon: const Icon(Icons.cloud_done_outlined, size: 18),
-                label: const Text('测试连接'),
+                label: Text(context.tr('测试连接')),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(
                     vertical: AppSpacing.md,
@@ -1657,7 +1854,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
             const SizedBox(width: AppSpacing.md),
             Expanded(
               child: SkyPrimaryButton(
-                label: _busy ? '处理中…' : '立即备份',
+                label: context.tr(_busy ? '处理中…' : '立即备份'),
                 icon: Icons.cloud_upload_outlined,
                 onPressed: _busy ? null : _backup,
               ),
@@ -1676,7 +1873,9 @@ class _AccountDrawerState extends State<_AccountDrawer> {
                         showSkySnackBar(context, 'WebDAV 目标已保存到本地');
                       },
                 icon: const Icon(Icons.save_outlined, size: 18),
-                label: const Text('保存目标'),
+                label: Text(_dirty
+                    ? context.pick('保存目标（未保存）', 'Save target (unsaved)')
+                    : context.tr('保存目标')),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(
                     vertical: AppSpacing.md,
@@ -1692,7 +1891,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
               child: OutlinedButton.icon(
                 onPressed: _busy ? null : _restore,
                 icon: const Icon(Icons.cloud_download_outlined, size: 18),
-                label: const Text('从云端恢复'),
+                label: Text(context.tr('从云端恢复')),
                 style: OutlinedButton.styleFrom(
                   padding: const EdgeInsets.symmetric(
                     vertical: AppSpacing.md,
@@ -1749,13 +1948,22 @@ class _SystemDrawerState extends State<_SystemDrawer> {
     });
   }
 
+  Timer? _rebuildTimer;
+
+  /// Live stats still update, but traffic-cadence engine
+  /// events are coalesced to at most one rebuild per second.
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (_rebuildTimer != null) return;
+    _rebuildTimer = Timer(const Duration(seconds: 1), () {
+      _rebuildTimer = null;
+      if (mounted) setState(() {});
+    });
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _rebuildTimer?.cancel();
     _engine.removeListener(_onChanged);
     super.dispose();
   }
@@ -2068,7 +2276,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
           children: <Widget>[
             Expanded(
               child: SkyPrimaryButton(
-                label: _engine.connected ? '重启内核' : '启动内核',
+                label: context.tr(_engine.connected ? '重启内核' : '启动内核'),
                 icon: Icons.restart_alt,
                 onPressed: (_restarting || _engine.busy) ? null : _restartCore,
               ),
@@ -2084,7 +2292,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.file_download_outlined, size: 18),
-                label: const Text('导出诊断'),
+                label: Text(context.tr('导出诊断')),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: context.palette.textSecondary,
                   side: BorderSide(color: context.palette.borderStrong),
@@ -2112,10 +2320,11 @@ class _SystemDrawerState extends State<_SystemDrawer> {
               }
             },
             icon: const Icon(Icons.copy_outlined, size: 17),
-            label: const Text('复制诊断文本'),
+            label: Text(context.tr('复制诊断文本')),
             style: TextButton.styleFrom(
               foregroundColor: AppColors.accentBlue,
-              padding: EdgeInsets.zero,
+              minimumSize: const Size(0, 40),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
             ),
           ),
         ),

@@ -1,34 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- SkyLane 天空航线：靛蓝→青渐变天空 + 柔光云团 -->
+<!-- SkyLane 图标背景：奶油色 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:pathData="M0,0h108v108h-108z">
+    <path android:pathData="M0,0h108v108h-108z">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:startX="0"
                 android:startY="0"
-                android:endX="108"
+                android:endX="0"
                 android:endY="108"
                 android:type="linear">
-                <item android:offset="0" android:color="#7B79FF" />
-                <item android:offset="0.55" android:color="#4F46E5" />
-                <item android:offset="1" android:color="#22D3EE" />
+                <item android:offset="0" android:color="#F8F2E4" />
+                <item android:offset="1" android:color="#F1E7D2" />
             </gradient>
         </aapt:attr>
     </path>
-    <!-- 柔光云团 -->
-    <path
-        android:pathData="M8,70 C22.4,70 34,78.1 34,88 C34,97.9 22.4,106 8,106 C-6.4,106 -18,97.9 -18,88 C-18,78.1 -6.4,70 8,70 Z"
-        android:fillColor="#33FFFFFF" />
-    <path
-        android:pathData="M92,82 C108.6,82 122,91 122,102 C122,113 108.6,122 92,122 C75.4,122 62,113 62,102 C62,91 75.4,82 92,82 Z"
-        android:fillColor="#26FFFFFF" />
-    <path
-        android:pathData="M96,-30 C109.3,-30 120,-22.8 120,-14 C120,-5.2 109.3,2 96,2 C82.7,2 72,-5.2 72,-14 C72,-22.8 82.7,-30 96,-30 Z"
-        android:fillColor="#1FFFFFFF" />
 </vector>

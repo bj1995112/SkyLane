@@ -28,76 +28,260 @@ import 'common_widgets.dart';
 
 enum _DiagTab { trace, leak, network, unlock }
 
-/// Candidate-domain chips shared by 链路追踪 and 网络诊断:
-/// domestic/foreign presets plus user-saved customs (deletable).
-/// "＋存为候选" saves the current input as a custom candidate.
-class ProbeDomainChips extends StatelessWidget {
-  const ProbeDomainChips({
+/// Candidate-domain input shared by 链路追踪 / 网络诊断 /
+/// 匹配模拟: candidates live inside the field behind a dropdown
+/// button instead of铺满一屏 chips. The panel groups 国内 /
+/// 国外 presets, user-saved customs (deletable) and optional
+/// history; typing while it is open filters, and a new domain
+/// can be saved from the panel's first row.
+class ProbeDomainField extends StatefulWidget {
+  const ProbeDomainField({
     super.key,
-    required this.current,
+    required this.controller,
     required this.customs,
-    required this.onPick,
     required this.onAddCustom,
     required this.onDeleteCustom,
+    this.onPick,
+    this.onChanged,
+    this.onSubmitted,
+    this.hintText,
+    this.style,
+    this.keyboardType = TextInputType.url,
+    this.minLines = 1,
+    this.maxLines = 1,
+    this.history = const <String>[],
+    this.onClearHistory,
   });
 
-  final String current;
+  final TextEditingController controller;
   final List<String> customs;
-  final ValueChanged<String> onPick;
   final ValueChanged<String> onAddCustom;
   final ValueChanged<String> onDeleteCustom;
 
+  /// Extra action after a candidate is picked (the field text
+  /// is already set); e.g. 匹配模拟 runs immediately.
+  final ValueChanged<String>? onPick;
+  final ValueChanged<String>? onChanged;
+  final ValueChanged<String>? onSubmitted;
+  final String? hintText;
+  final TextStyle? style;
+  final TextInputType keyboardType;
+  final int minLines;
+  final int maxLines;
+  final List<String> history;
+  final VoidCallback? onClearHistory;
+
+  @override
+  State<ProbeDomainField> createState() => _ProbeDomainFieldState();
+}
+
+class _ProbeDomainFieldState extends State<ProbeDomainField> {
+  bool _open = false;
+
+  /// True once the user types with the panel open: the list
+  /// then filters by the input instead of showing everything.
+  bool _filtering = false;
+
+  void _pick(String domain) {
+    widget.controller.text = domain;
+    widget.controller.selection =
+        TextSelection.collapsed(offset: domain.length);
+    setState(() {
+      _open = false;
+      _filtering = false;
+    });
+    widget.onChanged?.call(domain);
+    widget.onPick?.call(domain);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final SkyPalette palette = context.palette;
+    final String current = widget.controller.text;
     final String? normalized = normalizeProbeDomain(current);
-    // Customs that duplicate a preset (or each other) are not
-    // listed twice: one site, one chip.
     final List<String> customDomains = <String>[
-      for (final String domain in <String>{...customs})
+      for (final String domain in <String>{...widget.customs})
         if (!isPresetProbeDomain(domain)) domain,
     ];
     final bool alreadyKnown = normalized != null &&
-        (customs.contains(normalized) || isPresetProbeDomain(normalized));
-    Widget group(String label, List<String> domains, {bool deletable = false}) {
-      return Padding(
-        padding: const EdgeInsets.only(top: AppSpacing.sm),
-        child: Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.xs,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            Text(label,
-                style:
-                    AppText.of(context).caption(context.palette.textSecondary)),
-            for (final String domain in domains)
-              InputChip(
-                label: Text(domain),
-                selected: normalized == domain,
-                onPressed: () => onPick(domain),
-                onDeleted: deletable ? () => onDeleteCustom(domain) : null,
+        (widget.customs.contains(normalized) ||
+            isPresetProbeDomain(normalized));
+    final String query = current.trim().toLowerCase();
+    bool matches(String domain) =>
+        !_filtering || query.isEmpty || domain.contains(query);
+
+    Widget header(String label, {Widget? trailing}) => Padding(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md, AppSpacing.sm, AppSpacing.sm, 0),
+          child: Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(label,
+                    style: AppText.of(context).caption(palette.textSecondary)),
               ),
-          ],
-        ),
+              if (trailing != null) trailing,
+            ],
+          ),
+        );
+
+    Widget row(String domain, IconData icon, {bool deletable = false}) {
+      final bool selected = normalized == domain;
+      return ListTile(
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        minTileHeight: 40,
+        leading: Icon(icon,
+            size: 18,
+            color: selected ? palette.primarySolid : palette.textMuted),
+        title: Text(domain,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: AppType.bodyCompact,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: palette.textPrimary,
+            )),
+        trailing: deletable
+            ? IconButton(
+                tooltip: '删除候选',
+                icon: const Icon(Icons.close, size: 18),
+                onPressed: () {
+                  widget.onDeleteCustom(domain);
+                  setState(() {});
+                },
+              )
+            : selected
+                ? Icon(Icons.check, size: 18, color: palette.primarySolid)
+                : null,
+        onTap: () => _pick(domain),
       );
     }
 
+    final List<Widget> panel = <Widget>[];
+    if (normalized != null && !alreadyKnown) {
+      panel.add(ListTile(
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        minTileHeight: 40,
+        leading: Icon(Icons.add, size: 18, color: palette.primarySolid),
+        title: Text('存为候选：$normalized',
+            style: TextStyle(
+                fontSize: AppType.bodyCompact,
+                fontWeight: FontWeight.w600,
+                color: palette.primarySolid)),
+        onTap: () {
+          widget.onAddCustom(normalized);
+          setState(() {});
+        },
+      ));
+    }
+    final List<String> history =
+        widget.history.where(matches).take(10).toList();
+    if (history.isNotEmpty) {
+      panel.add(header('历史',
+          trailing: widget.onClearHistory == null
+              ? null
+              : TextButton(
+                  onPressed: () {
+                    widget.onClearHistory!();
+                    setState(() {});
+                  },
+                  child: const Text('清空历史'),
+                )));
+      panel.addAll(history.map((String d) => row(d, Icons.history)));
+    }
+    for (final MapEntry<String, List<String>> entry
+        in kProbeDomainPresets.entries) {
+      final List<String> domains = entry.value.where(matches).toList();
+      if (domains.isEmpty) continue;
+      panel.add(header(entry.key));
+      panel.addAll(domains.map((String d) => row(d, Icons.public_outlined)));
+    }
+    final List<String> customs = customDomains.where(matches).toList();
+    if (customs.isNotEmpty) {
+      panel.add(header('自定义'));
+      panel.addAll(customs
+          .map((String d) => row(d, Icons.star_outline, deletable: true)));
+    }
+    if (panel.isEmpty) {
+      panel.add(Padding(
+        padding: const EdgeInsets.all(AppSpacing.md),
+        child: Text('没有匹配的候选网址',
+            style: AppText.of(context).caption(palette.textSecondary)),
+      ));
+    }
+
+    OutlineInputBorder border(Color color) => OutlineInputBorder(
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          borderSide: BorderSide(color: color),
+        );
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        for (final MapEntry<String, List<String>> entry
-            in kProbeDomainPresets.entries)
-          group(entry.key, entry.value),
-        if (customDomains.isNotEmpty)
-          group('自定义', customDomains, deletable: true),
-        if (normalized != null && !alreadyKnown)
-          Padding(
-            padding: const EdgeInsets.only(top: AppSpacing.sm),
-            child: ActionChip(
-              avatar: const Icon(Icons.add, size: 16),
-              label: Text('存为候选：$normalized'),
-              onPressed: () => onAddCustom(normalized),
+        TextField(
+          controller: widget.controller,
+          keyboardType: widget.keyboardType,
+          autocorrect: false,
+          minLines: widget.minLines,
+          maxLines: widget.maxLines,
+          style: widget.style,
+          decoration: InputDecoration(
+            hintText: widget.hintText,
+            prefixIcon:
+                Icon(Icons.public_outlined, size: 19, color: palette.textMuted),
+            suffixIcon: IconButton(
+              tooltip: '候选网址',
+              icon: Icon(_open ? Icons.arrow_drop_up : Icons.arrow_drop_down),
+              onPressed: () => setState(() {
+                _open = !_open;
+                _filtering = false;
+              }),
+            ),
+            filled: true,
+            fillColor: palette.background,
+            border: border(palette.borderStrong),
+            enabledBorder: border(palette.borderStrong),
+            focusedBorder: border(palette.primarySolid),
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md,
+              vertical: AppSpacing.s14,
             ),
           ),
+          onChanged: (String value) {
+            if (_open) setState(() => _filtering = true);
+            widget.onChanged?.call(value);
+          },
+          onSubmitted: widget.onSubmitted,
+        ),
+        AnimatedSize(
+          duration: MediaQuery.of(context).disableAnimations
+              ? Duration.zero
+              : AppMotion.micro,
+          alignment: Alignment.topCenter,
+          child: !_open
+              ? const SizedBox.shrink()
+              : Container(
+                  margin: const EdgeInsets.only(top: AppSpacing.xs),
+                  decoration: BoxDecoration(
+                    color: palette.surface,
+                    borderRadius: BorderRadius.circular(AppRadius.lg),
+                    border: Border.all(color: palette.border),
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 320),
+                    child: Material(
+                      color: Colors.transparent,
+                      clipBehavior: Clip.antiAlias,
+                      borderRadius: BorderRadius.circular(AppRadius.lg),
+                      child: ListView(
+                        shrinkWrap: true,
+                        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                        children: panel,
+                      ),
+                    ),
+                  ),
+                ),
+        ),
       ],
     );
   }
@@ -405,40 +589,59 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         _panelHeader('链路追踪', 'TRACE'),
         const SizedBox(height: AppSpacing.md),
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Expanded(
-              child: TextField(
+              child: ProbeDomainField(
                 controller: _traceController,
-                keyboardType: TextInputType.url,
-                autocorrect: false,
-                decoration: InputDecoration(
-                  hintText: '输入域名，例如 openai.com',
-                  prefixIcon: Icon(
-                    Icons.public_outlined,
-                    size: 19,
-                    color: context.palette.textMuted,
-                  ),
-                  filled: true,
-                  fillColor: context.palette.background,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                    borderSide: BorderSide(color: context.palette.borderStrong),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                    borderSide: BorderSide(color: context.palette.borderStrong),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(AppRadius.lg),
-                    borderSide: BorderSide(color: context.palette.primarySolid),
-                  ),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.md,
-                    vertical: AppSpacing.s14,
-                  ),
+                hintText: '输入域名，例如 openai.com',
+                // Merged view: custom reachability targets also
+                // appear as candidates here, one custom site
+                // everywhere.
+                customs: mergedCustomProbeDomains(
+                  customProbeDomains:
+                      widget.controller.settings.customProbeDomains,
+                  customUnlockTargets:
+                      widget.controller.settings.customUnlockTargets,
                 ),
                 onChanged: (_) => setState(() {}),
                 onSubmitted: (_) => _runTrace(),
+                onAddCustom: (String domain) {
+                  widget.controller.updateSettings((settings) {
+                    if (!settings.customProbeDomains.contains(domain)) {
+                      settings.customProbeDomains.add(domain);
+                    }
+                    // Same site in the reachability list too,
+                    // disabled until the user opts it into a
+                    // run there.
+                    final bool represented =
+                        siteEntryForDomain(domain) != null ||
+                            settings.customUnlockTargets.any(
+                              (CustomUnlockTarget t) =>
+                                  customTargetDomain(t) == domain,
+                            );
+                    if (!represented) {
+                      settings.customUnlockTargets.add(CustomUnlockTarget(
+                        name: domain,
+                        url: 'https://$domain',
+                        enabled: false,
+                      ));
+                    }
+                  });
+                  setState(() {});
+                },
+                onDeleteCustom: (String domain) {
+                  // Deleting the custom site removes it from
+                  // both lists, so it does not resurface via
+                  // the merge.
+                  widget.controller.updateSettings((settings) {
+                    settings.customProbeDomains.remove(domain);
+                    settings.customUnlockTargets.removeWhere(
+                      (CustomUnlockTarget t) => customTargetDomain(t) == domain,
+                    );
+                  });
+                  setState(() {});
+                },
               ),
             ),
             const SizedBox(width: AppSpacing.sm),
@@ -456,49 +659,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               child: Text(_tracing ? '追踪中…' : '追踪'),
             ),
           ],
-        ),
-        ProbeDomainChips(
-          current: _traceController.text,
-          // Merged view: custom reachability targets also appear
-          // as candidates here, one custom site everywhere.
-          customs: mergedCustomProbeDomains(
-            customProbeDomains: widget.controller.settings.customProbeDomains,
-            customUnlockTargets: widget.controller.settings.customUnlockTargets,
-          ),
-          onPick: (String domain) =>
-              setState(() => _traceController.text = domain),
-          onAddCustom: (String domain) {
-            widget.controller.updateSettings((settings) {
-              if (!settings.customProbeDomains.contains(domain)) {
-                settings.customProbeDomains.add(domain);
-              }
-              // Same site in the reachability list too, disabled
-              // until the user opts it into a run there.
-              final bool represented = siteEntryForDomain(domain) != null ||
-                  settings.customUnlockTargets.any(
-                    (CustomUnlockTarget t) => customTargetDomain(t) == domain,
-                  );
-              if (!represented) {
-                settings.customUnlockTargets.add(CustomUnlockTarget(
-                  name: domain,
-                  url: 'https://$domain',
-                  enabled: false,
-                ));
-              }
-            });
-            setState(() {});
-          },
-          onDeleteCustom: (String domain) {
-            // Deleting the custom site removes it from both
-            // lists, so it does not resurface via the merge.
-            widget.controller.updateSettings((settings) {
-              settings.customProbeDomains.remove(domain);
-              settings.customUnlockTargets.removeWhere(
-                (CustomUnlockTarget t) => customTargetDomain(t) == domain,
-              );
-            });
-            setState(() {});
-          },
         ),
         if (_tracing) _loadingBar('正在解析 DNS、判定规则并测出口握手…'),
         if (!_tracing &&

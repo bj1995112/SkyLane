@@ -1,29 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- SkyLane 天空航线：S 形航线 + 起点节点 + 纸飞机终点 + 星点，位于 adaptive 安全区内 -->
+<!-- SkyLane 图标前景：大白云 + 四色信号柱，位于 adaptive 安全区内 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 星点 -->
-    <path android:pathData="M35.6,31 L37.2,32.6 L35.6,34.2 L34,32.6 Z" android:fillColor="#CCFFFFFF" />
-    <path android:pathData="M46.8,22.2 L48.6,24 L46.8,25.8 L45,24 Z" android:fillColor="#99FFFFFF" />
-    <path android:pathData="M72,70 L74,72 L72,74 L70,72 Z" android:fillColor="#80FFFFFF" />
-    <!-- S 形航线 -->
-    <path
-        android:pathData="M31,77 C45,77 44,59 54,52 C63,46 63,36 75,33"
-        android:strokeWidth="7"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round"
-        android:fillColor="#00000000" />
-    <!-- 起点节点 -->
-    <path android:pathData="M31,70.5 C34.6,70.5 37.5,73.4 37.5,77 C37.5,80.6 34.6,83.5 31,83.5 C27.4,83.5 24.5,80.6 24.5,77 C24.5,73.4 27.4,70.5 31,70.5 Z" android:fillColor="#22D3EE" />
-    <path android:pathData="M31,74.2 C32.5,74.2 33.8,75.5 33.8,77 C33.8,78.5 32.5,79.8 31,79.8 C29.5,79.8 28.2,78.5 28.2,77 C28.2,75.5 29.5,74.2 31,74.2 Z" android:fillColor="#FFFFFF" />
-    <!-- 纸飞机（航线终点，朝右上） -->
-    <path
-        android:pathData="M88,20 L68,29 L76,35 L79,46 L83,36 Z"
-        android:fillColor="#FFFFFF" />
-    <path
-        android:pathData="M88,20 L76,35 L83,36 Z"
-        android:fillColor="#C7D2FE" />
+    <path android:pathData="M30,73 C24,73 20,68.5 20,62.5 C20,55 25,49.5 31.5,48 C32,41 38,36 44.5,36.5 C48,31 54,28.8 60,30 C67,31.4 71.5,36.5 72,43 C79,44 85,49 86.5,55.5 C88,57 88.5,60 88,63 C87.5,68.5 83.5,73 78,73 Z" android:fillColor="#FFFFFF" />
+    <path android:pathData="M38.7,51 H40.5 Q42.7,51 42.7,53.2 V64.8 Q42.7,67 40.5,67 H38.7 Q36.5,67 36.5,64.8 V53.2 Q36.5,51 38.7,51 Z" android:fillColor="#240095" />
+    <path android:pathData="M48.7,46 H50.5 Q52.7,46 52.7,48.2 V64.8 Q52.7,67 50.5,67 H48.7 Q46.5,67 46.5,64.8 V48.2 Q46.5,46 48.7,46 Z" android:fillColor="#5000C8" />
+    <path android:pathData="M58.7,41 H60.5 Q62.7,41 62.7,43.2 V64.8 Q62.7,67 60.5,67 H58.7 Q56.5,67 56.5,64.8 V43.2 Q56.5,41 58.7,41 Z" android:fillColor="#00B9D5" />
+    <path android:pathData="M68.7,36 H70.5 Q72.7,36 72.7,38.2 V64.8 Q72.7,67 70.5,67 H68.7 Q66.5,67 66.5,64.8 V38.2 Q66.5,36 68.7,36 Z" android:fillColor="#00939A" />
 </vector>

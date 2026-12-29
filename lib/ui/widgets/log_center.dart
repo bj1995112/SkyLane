@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
+import '../../app/l10n.dart';
 import 'common_widgets.dart';
 
 /// 日志中心 — the single place logs live in SkyLane.
@@ -69,7 +70,7 @@ Future<void> showLogCenter(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     Text(
-                      '日志中心',
+                      sheetContext.tr('日志中心'),
                       style: AppText.of(sheetContext)
                           .pageTitle()
                           .copyWith(fontSize: AppType.metricLarge),
@@ -131,13 +132,30 @@ class _LogCenterBodyState extends State<LogCenterBody> {
   bool _exporting = false;
   String? _exportedPath;
 
+  /// Rows built at once; 显示更多 grows it. Keeps a 200-entry
+  /// log from building every row into the sheet scroll view.
+  int _displayLimit = 50;
+
   @override
   void initState() {
     super.initState();
     widget.engine.addListener(_onChanged);
   }
 
+  int? _logsSignature;
+
+  /// Engine events arrive at traffic cadence; the log list only
+  /// changes when entries/counts move.
   void _onChanged() {
+    final List<EngineLogEntry> logs = widget.engine.logs;
+    final int signature = Object.hash(
+      logs.length,
+      logs.isEmpty ? null : identityHashCode(logs.last),
+      logs.isEmpty ? 0 : logs.last.count,
+      widget.engine.importantErrorCount,
+    );
+    if (signature == _logsSignature) return;
+    _logsSignature = signature;
     if (mounted) setState(() {});
   }
 
@@ -222,6 +240,7 @@ class _LogCenterBodyState extends State<LogCenterBody> {
       _level = '全部级别';
       _timeRange = '全部时间';
       _query = '';
+      _displayLimit = 50;
       _searchController.clear();
     });
   }
@@ -296,18 +315,39 @@ class _LogCenterBodyState extends State<LogCenterBody> {
     }
   }
 
-  Widget _summaryChip(String label, int count, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.s10, vertical: AppSpacing.s5),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
+  /// Summary chip that doubles as a filter shortcut (same
+  /// control language as the segmented filters below): tapping
+  /// 错误/警告/连接事件 applies that filter, 全部 resets.
+  Widget _summaryChip(
+    String label,
+    int count,
+    Color color, {
+    VoidCallback? onTap,
+    bool selected = false,
+  }) {
+    return Material(
+      color: color.withValues(alpha: selected ? 0.24 : 0.12),
+      borderRadius: BorderRadius.circular(AppRadius.pill),
+      child: InkWell(
+        onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.pill),
-      ),
-      child: Text(
-        '$label $count',
-        style: AppText.of(context).bodySmall(color).copyWith(
-            fontSize: AppType.labelLarge, fontWeight: FontWeight.w700),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 40),
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.s10, vertical: AppSpacing.s5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(
+              color: selected ? color : AppColors.transparent,
+            ),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            '${context.tr(label)} $count',
+            style: AppText.of(context).bodySmall(color).copyWith(
+                fontSize: AppType.labelLarge, fontWeight: FontWeight.w700),
+          ),
+        ),
       ),
     );
   }
@@ -342,7 +382,7 @@ class _LogCenterBodyState extends State<LogCenterBody> {
           if (filteredEmpty) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
             SkyPrimaryButton(
-              label: '清除筛选',
+              label: context.tr('清除筛选'),
               icon: Icons.filter_alt_off_outlined,
               onPressed: _resetFilters,
             ),
@@ -365,23 +405,55 @@ class _LogCenterBodyState extends State<LogCenterBody> {
         all.where((EngineLogEntry e) => e.isConnectionEvent).length;
     final int occurrences =
         all.fold<int>(0, (int sum, EngineLogEntry e) => sum + e.count);
-    const int displayCap = 200;
-    final List<EngineLogEntry> displayed = shown.take(displayCap).toList();
+    final List<EngineLogEntry> displayed = shown.take(_displayLimit).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.sm,
-          children: <Widget>[
-            _summaryChip('全部', all.length, context.palette.textSecondary),
-            _summaryChip('错误', errors, AppColors.danger),
-            _summaryChip('警告', warns, AppColors.warning),
-            _summaryChip('连接事件', connections, AppColors.accentMint),
-            if (occurrences > all.length)
-              _summaryChip('含聚合重复', occurrences, context.palette.textMuted),
-          ],
+        // One horizontally scrollable row: five 40px chips in a
+        // Wrap would eat two rows of the sheet.
+        SizedBox(
+          height: 40,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            children: <Widget>[
+              _summaryChip(
+                '全部',
+                all.length,
+                context.palette.textSecondary,
+                selected: !_filterActive,
+                onTap: _resetFilters,
+              ),
+              _summaryChip(
+                '错误',
+                errors,
+                AppColors.danger,
+                selected: _level == '错误',
+                onTap: () => setState(() => _level = '错误'),
+              ),
+              _summaryChip(
+                '警告',
+                warns,
+                AppColors.warning,
+                selected: _level == '警告',
+                onTap: () => setState(() => _level = '警告'),
+              ),
+              _summaryChip(
+                '连接事件',
+                connections,
+                AppColors.accentMint,
+                selected: _category == '连接',
+                onTap: () => setState(() => _category = '连接'),
+              ),
+              if (occurrences > all.length)
+                _summaryChip('含聚合重复', occurrences, context.palette.textMuted),
+            ]
+                .expand((Widget chip) => <Widget>[
+                      chip,
+                      const SizedBox(width: AppSpacing.sm),
+                    ])
+                .toList(),
+          ),
         ),
         const SizedBox(height: AppSpacing.md),
         TextField(
@@ -390,14 +462,16 @@ class _LogCenterBodyState extends State<LogCenterBody> {
           style: AppText.of(context).body(),
           decoration: skyInputDecoration(
             context,
-            label: '搜索日志',
+            label: context.tr('搜索日志'),
             hint: '关键词、域名、出口或错误内容',
             icon: Icons.search_outlined,
           ).copyWith(
             suffixIcon: _query.isEmpty
                 ? null
                 : IconButton(
-                    tooltip: '清除搜索',
+                    tooltip: context.tr('清除搜索'),
+                    constraints:
+                        const BoxConstraints(minWidth: 40, minHeight: 40),
                     icon: const Icon(Icons.close, size: 18),
                     onPressed: () => setState(() {
                       _query = '';
@@ -429,7 +503,7 @@ class _LogCenterBodyState extends State<LogCenterBody> {
         Text(
           '显示 ${displayed.length} 条 · 筛选出 ${shown.length} 条 · '
           '共 ${all.length} 条（新→旧，点任意一条复制）'
-          '${shown.length > displayCap ? '，超出部分请缩小筛选或导出' : ''}',
+          '${shown.length > displayed.length ? '，点下方显示更多或导出全部' : ''}',
           style: AppText.of(context)
               .bodySmall()
               .copyWith(fontSize: AppType.bodyCompact),
@@ -460,7 +534,9 @@ class _LogCenterBodyState extends State<LogCenterBody> {
                             showSkySnackBar(context, '已复制这一条日志');
                           }
                         },
-                        child: Padding(
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 40),
+                          alignment: Alignment.centerLeft,
                           padding: const EdgeInsets.symmetric(
                               vertical: AppSpacing.xs),
                           child: Align(
@@ -484,6 +560,26 @@ class _LogCenterBodyState extends State<LogCenterBody> {
                   ],
                 ),
         ),
+        if (shown.length > displayed.length) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          Align(
+            alignment: Alignment.center,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(0, 44),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+              ),
+              onPressed: () => setState(() => _displayLimit += 100),
+              icon: const Icon(Icons.expand_more, size: 18),
+              label: Text(context.pick(
+                '显示更多（还有 ${shown.length - displayed.length} 条）',
+                'Show more (${shown.length - displayed.length} left)',
+              )),
+            ),
+          ),
+        ],
         if (_exportedPath != null) ...<Widget>[
           const SizedBox(height: AppSpacing.md),
           Text(
@@ -499,7 +595,7 @@ class _LogCenterBodyState extends State<LogCenterBody> {
           children: <Widget>[
             Expanded(
               child: SkyPrimaryButton(
-                label: _filterActive ? '复制筛选结果' : '复制全部日志',
+                label: context.tr(_filterActive ? '复制筛选结果' : '复制全部日志'),
                 icon: Icons.copy_outlined,
                 onPressed: shown.isEmpty
                     ? null
@@ -531,10 +627,11 @@ class _LogCenterBodyState extends State<LogCenterBody> {
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
                     : const Icon(Icons.file_download_outlined, size: 18),
-                label: const Text('导出日志文件'),
+                label: Text(context.tr('导出日志文件')),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: context.palette.textSecondary,
                   side: BorderSide(color: context.palette.borderStrong),
+                  minimumSize: const Size(0, 50),
                   padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -550,10 +647,11 @@ class _LogCenterBodyState extends State<LogCenterBody> {
           child: TextButton.icon(
             onPressed: shown.isEmpty ? null : _confirmClear,
             icon: const Icon(Icons.delete_outline, size: 17),
-            label: Text(_filterActive ? '清除筛选出的日志' : '清除全部日志'),
+            label: Text(context.tr(_filterActive ? '清除筛选出的日志' : '清除全部日志')),
             style: TextButton.styleFrom(
               foregroundColor: AppColors.danger,
-              padding: EdgeInsets.zero,
+              minimumSize: const Size(0, 44),
+              padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
             ),
           ),
         ),

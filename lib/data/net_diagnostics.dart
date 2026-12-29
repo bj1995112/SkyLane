@@ -565,7 +565,7 @@ final List<String> kUnlockCategories = List<String>.unmodifiable(
   },
 );
 
-/// Candidate domains for 链路追踪 / 网络诊断 / 匹配模拟 chips,
+/// Candidate domains for 链路追踪 / 网络诊断 / 匹配模拟 dropdowns,
 /// derived from [kSiteRegistry] (group and chip order preserved
 /// via [SiteEntry.probeGroup] / [SiteEntry.probeOrder]). Users
 /// can add their own (persisted in
@@ -692,11 +692,11 @@ final Set<String> _builtinSiteDomains = <String>{
   ],
 };
 
-/// Candidate domains to show in the probe chips: the user's
+/// Candidate domains to show in the probe dropdown: the user's
 /// saved customs plus the host of every custom reachability
 /// target, de-duplicated and without preset domains. A custom
 /// site added in one place therefore shows up as a candidate
-/// everywhere these chips are fed the merged list, instead of
+/// everywhere these dropdowns are fed the merged list, instead of
 /// the same site being maintained in two lists. The persisted
 /// fields (`customProbeDomains` / `customUnlockTargets`) are
 /// unchanged; this is a read-time union over them.

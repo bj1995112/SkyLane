@@ -1183,10 +1183,19 @@ class StoredState {
     List<SubscriptionTemplate>? subscriptionTemplates,
     List<RoutingProfile>? userScenarios,
     List<CustomImportTemplate>? customImportTemplates,
+    List<String>? subscriptionOrder,
+    Map<String, String>? poolSortModes,
+    Map<String, String>? poolLastAutoSelectors,
+    Map<String, List<String>>? poolFavoriteNodeIds,
+    this.manualEnabled = true,
     this.homeCards,
     this.activeProfile,
     AppSettings? settings,
-  })  : subscriptions = subscriptions ?? <Subscription>[],
+  })  : subscriptionOrder = subscriptionOrder ?? <String>[],
+        poolSortModes = poolSortModes ?? <String, String>{},
+        poolLastAutoSelectors = poolLastAutoSelectors ?? <String, String>{},
+        poolFavoriteNodeIds = poolFavoriteNodeIds ?? <String, List<String>>{},
+        subscriptions = subscriptions ?? <Subscription>[],
         manualNodes = manualNodes ?? <ProxyNode>[],
         metaBySubscriptionId =
             metaBySubscriptionId ?? <String, SubscriptionMeta>{},
@@ -1218,8 +1227,15 @@ class StoredState {
   /// Strategy group id -> selected exit node id.
   final Map<String, String> groupSelections;
 
-  /// Starred node ids (代理页「收藏」筛选）, in starring order.
+  /// Globally starred node ids （全局收藏）: pinned in every pool
+  /// and listed by the 代理页「全部 → 收藏」filter, in starring
+  /// order. Distinct from [poolFavoriteNodeIds] （仅本池收藏）.
   final List<String> favoriteNodeIds;
+
+  /// Pool id -> node ids starred for that pool only （仅本池收藏）:
+  /// pinned inside that pool, invisible to other pools and to
+  /// the 全部收藏 filter. A node may be both global and pool.
+  final Map<String, List<String>> poolFavoriteNodeIds;
 
   /// Node id -> last TCP probe result (persisted across restarts).
   final Map<String, NodeLatency> nodeLatencies;
@@ -1248,6 +1264,28 @@ class StoredState {
   final List<CustomImportTemplate> customImportTemplates;
 
   final AppSettings settings;
+
+  /// Display order of subscription cards on the 代理 page
+  /// (subscription ids plus 'manual' for 手动添加）. Display only:
+  /// routing / node priority keep following [subscriptions] order.
+  /// Empty = natural order; unknown ids are ignored and missing
+  /// ids append at the end when sanitised by the controller.
+  final List<String> subscriptionOrder;
+
+  /// Whether 手动添加 nodes participate in selection. Mirrors
+  /// [SubscriptionMeta.enabled] for real subscriptions; the manual
+  /// pseudo-source has no meta record of its own.
+  bool manualEnabled;
+
+  /// Pool id -> member sort mode label （延迟 / 名称 / 地区） chosen
+  /// on the 代理 page, shared by the expanded card and the detail
+  /// drawer so the choice never bounces back on rebuild/restart.
+  final Map<String, String> poolSortModes;
+
+  /// Pool id -> last non-manual [SelectorType] name, remembered
+  /// when the user pins a member manually so 恢复原模式 can return
+  /// to 自动 / 智能 / 故障转移 / 负载均衡 instead of always 自动.
+  final Map<String, String> poolLastAutoSelectors;
 
   /// Policies removed by load-time self-heal (oversized imported
   /// profiles aggregated on read). Transient, never serialised;
@@ -1279,6 +1317,14 @@ class StoredState {
         if (homeCards != null) 'homeCards': homeCards,
         'customImportTemplates':
             customImportTemplates.map((t) => t.toJson()).toList(),
+        if (subscriptionOrder.isNotEmpty)
+          'subscriptionOrder': subscriptionOrder,
+        if (!manualEnabled) 'manualEnabled': false,
+        if (poolSortModes.isNotEmpty) 'poolSortModes': poolSortModes,
+        if (poolLastAutoSelectors.isNotEmpty)
+          'poolLastAutoSelectors': poolLastAutoSelectors,
+        if (poolFavoriteNodeIds.isNotEmpty)
+          'poolFavoriteNodeIds': poolFavoriteNodeIds,
         'settings': settings.toJson(),
       };
 
@@ -1336,6 +1382,20 @@ class StoredState {
       activeProfile: json['activeProfile'] is Map
           ? RoutingProfile.fromJson(asMap(json['activeProfile']))
           : null,
+      subscriptionOrder: json['subscriptionOrder'] is List
+          ? (json['subscriptionOrder'] as List)
+              .map((Object? v) => v.toString())
+              .toList()
+          : <String>[],
+      manualEnabled: json['manualEnabled'] != false,
+      poolSortModes: asStringMap(json['poolSortModes']),
+      poolLastAutoSelectors: asStringMap(json['poolLastAutoSelectors']),
+      poolFavoriteNodeIds: asMap(json['poolFavoriteNodeIds']).map(
+        (k, v) => MapEntry<String, List<String>>(
+          k,
+          v is List ? v.map((Object? e) => e.toString()).toList() : <String>[],
+        ),
+      ),
       settings: AppSettings.fromJson(asMap(json['settings'])),
     );
   }

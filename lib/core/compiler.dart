@@ -1216,15 +1216,31 @@ class _Compiler {
 
   Map<String, dynamic> _dns() {
     final dns = profile.dns;
+    // normalize*: a plain-DNS IP (old presets / hand-edited
+    // profile) is not a DoH endpoint; swap in the provider's
+    // real DoH host instead of emitting a broken https server.
+    final String remoteHost = normalizeDohServerHost(dns.remoteServer);
+    final String directHost = normalizeDohServerHost(dns.directServer);
+    // sing-box 1.15 refuses to start a DNS server whose address
+    // is a domain without an explicit domain_resolver
+    // ("missing domain resolver for domain server address") —
+    // route.default_domain_resolver does not cover DNS servers.
+    // Bootstrap both DoH hostnames through platform local DNS.
+    Map<String, dynamic>? dohResolver(String host) =>
+        _isIpLiteral(host)
+            ? null
+            : <String, dynamic>{
+                'server': 'dns-local',
+                'strategy': dns.strategy,
+              };
     final servers = <Map<String, dynamic>>[
       <String, dynamic>{
         'type': 'https',
         'tag': 'dns-remote',
-        // normalize*: a plain-DNS IP (old presets / hand-edited
-        // profile) is not a DoH endpoint; swap in the provider's
-        // real DoH host instead of emitting a broken https server.
-        'server': normalizeDohServerHost(dns.remoteServer),
+        'server': remoteHost,
         'path': dns.remotePath,
+        if (dohResolver(remoteHost) != null)
+          'domain_resolver': dohResolver(remoteHost),
         // Foreign names resolve through the proxy to avoid pollution.
         // No detour when final is direct: sing-box fatals at runtime
         // ("detour to an empty direct outbound makes no sense") even
@@ -1234,8 +1250,10 @@ class _Compiler {
       <String, dynamic>{
         'type': 'https',
         'tag': 'dns-direct',
-        'server': normalizeDohServerHost(dns.directServer),
+        'server': directHost,
         'path': dns.directPath,
+        if (dohResolver(directHost) != null)
+          'domain_resolver': dohResolver(directHost),
         // No detour: direct is the default, and an explicit detour
         // to the empty direct outbound is a runtime FATAL in
         // sing-box 1.14 (kernel exits immediately on start).
@@ -1870,6 +1888,12 @@ class _Compiler {
           'default_mode': 'rule',
         },
     };
+  }
+
+  bool _isIpLiteral(String host) {
+    final String h = host.trim().replaceAll(RegExp(r'^\[|\]$'), '');
+    return RegExp(r'^(\d{1,3}\.){3}\d{1,3}$').hasMatch(h) ||
+        (h.contains(':') && RegExp(r'^[0-9a-fA-F:.]+$').hasMatch(h));
   }
 
   /// ECS value must be an IP or prefix; anything else is dropped

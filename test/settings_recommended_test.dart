@@ -1,0 +1,348 @@
+/// 设置页「一键推荐」: every group header (main settings + DNS
+/// drawer sub-groups) applies that group's recommended defaults
+/// through the real save paths, dangerous switches only turn
+/// off, secrets/lists survive, and the snackbar undo restores
+/// the exact pre-apply values.
+library;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/app_store.dart';
+import 'package:skylane/data/probe_preset.dart';
+import 'package:skylane/ui/pages/settings_page.dart';
+
+Finder _recommended(String group) =>
+    find.byKey(ValueKey<String>('recommended-$group'));
+
+Future<void> _tapRecommended(WidgetTester tester, String group) async {
+  final Finder button = _recommended(group);
+  expect(button, findsOneWidget, reason: '$group 一键推荐按钮');
+  await tester.ensureVisible(button);
+  await tester.pump();
+  await tester.tap(button);
+  await tester.pump();
+  // Applied confirmation with undo is shown; let it expire so it
+  // cannot cover the next group's button.
+  expect(find.textContaining('已应用推荐设置'), findsOneWidget);
+  expect(find.text('撤销'), findsOneWidget);
+  await tester.pump(const Duration(seconds: 7));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  Future<void> pumpSettings(
+    WidgetTester tester,
+    AppController controller,
+    EngineController engine,
+  ) async {
+    tester.view.physicalSize = const Size(390, 12000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsPage(engine: engine, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+  }
+
+  testWidgets('每个设置组一键推荐应用推荐值，危险开关只关不打开', (tester) async {
+    final AppController controller = AppController();
+    final AppSettings s = controller.settings;
+    // Drive every group away from its recommended values.
+    s
+      ..exitProbeTiming = '30'
+      ..urltestIntervalMinutes = 5
+      ..verboseCoreLogs = true
+      ..autoConnectOnBoot = true
+      ..killSwitchEnabled = false
+      ..lanShareEnabled = true
+      ..lanPort = 1080
+      ..lanAuthEnabled = true
+      ..lanUsername = 'me'
+      ..lanPassword = 'secret-lan'
+      ..perAppMode = 'exclude'
+      ..tunMtu = 1500
+      ..dnsLeakProtection = false
+      ..ipv6Mode = 'direct'
+      ..ipv6LeakProtection = false
+      ..webrtcLeakProtection = true
+      ..sniffEnabled = false
+      ..cacheFileEnabled = false
+      ..clashApiEnabled = true
+      ..clashApiPort = 9999
+      ..clashApiSecret = 'secret-clash'
+      ..multiplexEnabled = true
+      ..multiplexProtocol = 'smux'
+      ..tcpFastOpen = true
+      ..udpFragment = true
+      ..tlsFragment = 'record'
+      ..networkStrategy = 'hybrid'
+      ..brutalUpMbps = 100
+      ..brutalDownMbps = 200
+      ..connectTimeoutSeconds = 9
+      ..sniffTimeoutMs = 900
+      ..socksInboundPort = 1082
+      ..httpInboundPort = 1083
+      ..tlsSkipVerify = true
+      ..tlsFingerprint = 'chrome'
+      ..autoCheckUpdate = false
+      ..rulesetAutoUpdate = false
+      ..rulesetAutoUpdateIntervalHours = 24
+      ..rulesetDownloadViaProxy = false
+      ..askImportScope = false;
+    s.perAppPackages.add('com.example.bank');
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    engine.setProfile(engine.profile.copyWith(
+      tunEnabled: false,
+      mixedPort: 1081,
+      blockQuic: true,
+      logLevel: 'debug',
+    ));
+
+    await pumpSettings(tester, controller, engine);
+
+    // 测速与省电 -> 均衡 (the chip labelled 推荐).
+    await _tapRecommended(tester, '测速与省电');
+    expect(s.probePreset, ProbePreset.balanced);
+    expect(s.urltestIntervalMinutes, 15);
+    expect(s.verboseCoreLogs, isFalse);
+    expect(engine.profile.logLevel, 'warn');
+
+    // 连接 -> 自连关 / 严格路由开 / 局域网关，凭据保留。
+    await _tapRecommended(tester, '连接');
+    expect(s.autoConnectOnBoot, isFalse);
+    expect(s.killSwitchEnabled, isTrue);
+    expect(s.lanShareEnabled, isFalse);
+    expect(s.lanPort, 7890);
+    expect(s.lanAuthEnabled, isFalse);
+    expect(s.lanUsername, 'me');
+    expect(s.lanPassword, 'secret-lan');
+
+    // 分应用 -> 全部进隧道，已选列表保留。
+    await _tapRecommended(tester, '分应用与 Wi-Fi');
+    expect(s.perAppMode, 'off');
+    expect(s.perAppPackages, <String>['com.example.bank']);
+
+    // TUN -> 开 / MTU 9000（推荐）/ 混合端口默认。
+    await _tapRecommended(tester, 'TUN');
+    expect(engine.profile.tunEnabled, isTrue);
+    expect(s.tunMtu, 9000);
+    expect(engine.profile.mixedPort, 7890);
+
+    // 防泄漏 -> 均衡预设（推荐）: DNS+IPv6 进隧道，WebRTC/QUIC 关。
+    s
+      ..dnsLeakProtection = false
+      ..ipv6Mode = 'direct'
+      ..webrtcLeakProtection = true;
+    engine.setProfile(engine.profile.copyWith(blockQuic: true));
+    await tester.pump();
+    await _tapRecommended(tester, '防泄漏');
+    expect(s.leakPresetName(engine.profile.blockQuic), 'balanced');
+    expect(s.dnsLeakProtection, isTrue);
+    expect(s.ipv6Mode, 'tunnel');
+    expect(s.webrtcLeakProtection, isFalse);
+    expect(engine.profile.blockQuic, isFalse);
+    expect(engine.profile.tunEnabled, isTrue);
+
+    // 内核 -> 协议嗅探开。
+    s.sniffEnabled = false;
+    await tester.pump();
+    await _tapRecommended(tester, '内核');
+    expect(s.sniffEnabled, isTrue);
+
+    // 内核高级 (starts folded; header button still applies) ->
+    // 默认值，Clash API 关且密钥保留，入站全关。
+    expect(find.text('内核缓存文件'), findsNothing);
+    await _tapRecommended(tester, '内核高级');
+    expect(s.cacheFileEnabled, isTrue);
+    expect(s.clashApiEnabled, isFalse);
+    expect(s.clashApiPort, 9090);
+    expect(s.clashApiSecret, 'secret-clash');
+    expect(s.multiplexEnabled, isFalse);
+    expect(s.multiplexProtocol, 'h2mux');
+    expect(s.tcpFastOpen, isFalse);
+    expect(s.udpFragment, isFalse);
+    expect(s.tlsFragment, '');
+    expect(s.networkStrategy, '');
+    expect(s.brutalUpMbps, 0);
+    expect(s.brutalDownMbps, 0);
+    expect(s.connectTimeoutSeconds, 0);
+    expect(s.sniffTimeoutMs, 0);
+    expect(s.socksInboundPort, 0);
+    expect(s.httpInboundPort, 0);
+
+    // 日志 -> Info / 详细关。
+    s.verboseCoreLogs = true;
+    engine.setProfile(engine.profile.copyWith(logLevel: 'trace'));
+    await tester.pump();
+    await _tapRecommended(tester, '日志');
+    expect(s.verboseCoreLogs, isFalse);
+    expect(engine.profile.logLevel, 'info');
+
+    // TLS -> 跳过证书验证关 / 指纹跟随节点。
+    await _tapRecommended(tester, 'TLS');
+    expect(s.tlsSkipVerify, isFalse);
+    expect(s.tlsFingerprint, '');
+
+    // 更新 -> 自动检查开 / 规则集每周（推荐）/ 走代理下载。
+    await _tapRecommended(tester, '更新');
+    expect(s.autoCheckUpdate, isTrue);
+    expect(s.rulesetAutoUpdate, isTrue);
+    expect(s.rulesetAutoUpdateIntervalHours, 168);
+    expect(s.rulesetDownloadViaProxy, isTrue);
+
+    // 订阅与关于 -> 导入时询问范围开。
+    await _tapRecommended(tester, '订阅与关于');
+    expect(s.askImportScope, isTrue);
+  });
+
+  testWidgets('一键推荐可撤销，恢复应用前的值', (tester) async {
+    final AppController controller = AppController();
+    controller.settings
+      ..tlsSkipVerify = true
+      ..tlsFingerprint = 'firefox'
+      ..tunMtu = 1420;
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    engine.setProfile(engine.profile.copyWith(
+      tunEnabled: false,
+      mixedPort: 1081,
+    ));
+    await pumpSettings(tester, controller, engine);
+
+    await tester.ensureVisible(_recommended('TLS'));
+    await tester.pump();
+    await tester.tap(_recommended('TLS'));
+    await tester.pump();
+    expect(controller.settings.tlsSkipVerify, isFalse);
+    expect(controller.settings.tlsFingerprint, '');
+
+    // Let the snackbar finish sliding in before tapping undo.
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(controller.settings.tlsSkipVerify, isTrue);
+    expect(controller.settings.tlsFingerprint, 'firefox');
+    expect(find.textContaining('已撤销'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+
+    // Profile-level values undo too (TUN 开关/端口 + MTU).
+    await tester.ensureVisible(_recommended('TUN'));
+    await tester.pump();
+    await tester.tap(_recommended('TUN'));
+    await tester.pump();
+    expect(engine.profile.tunEnabled, isTrue);
+    expect(engine.profile.mixedPort, 7890);
+    expect(controller.settings.tunMtu, 9000);
+
+    // Let the snackbar finish sliding in before tapping undo.
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(engine.profile.tunEnabled, isFalse);
+    expect(engine.profile.mixedPort, 1081);
+    expect(controller.settings.tunMtu, 1420);
+  });
+
+  testWidgets('DNS 抽屉每组一键推荐 + 高级组撤销', (tester) async {
+    tester.view.physicalSize = const Size(390, 6000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final AppController controller = AppController();
+    final AppSettings s = controller.settings;
+    s
+      ..dnsSegment = 'custom'
+      ..dnsRespectRules = false
+      ..dnsFallbackFilter = true
+      ..dnsLeakProtection = false
+      ..dnsReverseMapping = true
+      ..dnsOptimisticCache = true
+      ..dnsDisableExpire = true
+      ..cacheStoreDns = true
+      ..dnsCacheCapacity = 4096
+      ..dnsEcsSubnet = '1.2.3.0/24'
+      ..dnsQueryTimeoutSeconds = 3;
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    engine.setProfile(engine.profile.copyWith(
+      dns: const DnsSettings(
+        remoteServer: 'doh.example.com',
+        remotePath: '/custom',
+        directServer: 'doh.pub',
+        directPath: '/custom',
+        strategy: 'ipv6_only',
+        fakeIpEnabled: false,
+      ),
+    ));
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: <Widget>[
+              DnsSettingsDrawer(engine: engine, controller: controller),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    // 服务器 -> 默认真 DoH + 默认路径，段位回境外。
+    await _tapRecommended(tester, 'DNS 服务器');
+    expect(engine.profile.dns.remoteServer, kDefaultRemoteDnsServer);
+    expect(engine.profile.dns.remotePath, '/dns-query');
+    expect(engine.profile.dns.directServer, kDefaultDirectDnsServer);
+    expect(engine.profile.dns.directPath, '/dns-query');
+    expect(s.dnsSegment, 'remote');
+
+    // 解析策略 -> 优先 IPv4 / FakeIP 开 / 遵循规则 / 回退自动。
+    await _tapRecommended(tester, '解析策略');
+    expect(engine.profile.dns.strategy, 'prefer_ipv4');
+    expect(engine.profile.dns.fakeIpEnabled, isTrue);
+    expect(s.dnsRespectRules, isTrue);
+    expect(s.dnsFallbackFilter, isNull);
+
+    // 泄漏防护 -> DNS 劫持开。
+    await _tapRecommended(tester, 'DNS 泄漏防护');
+    expect(s.dnsLeakProtection, isTrue);
+
+    // 高级 -> 全部默认，然后撤销恢复。
+    await tester.ensureVisible(_recommended('DNS 高级'));
+    await tester.pump();
+    await tester.tap(_recommended('DNS 高级'));
+    await tester.pump();
+    expect(s.dnsReverseMapping, isFalse);
+    expect(s.dnsOptimisticCache, isFalse);
+    expect(s.dnsDisableCache, isFalse);
+    expect(s.dnsDisableExpire, isFalse);
+    expect(s.cacheStoreDns, isFalse);
+    expect(s.dnsCacheCapacity, 0);
+    expect(s.dnsEcsSubnet, '');
+    expect(s.dnsQueryTimeoutSeconds, 0);
+
+    // Let the snackbar finish sliding in before tapping undo.
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(s.dnsReverseMapping, isTrue);
+    expect(s.dnsOptimisticCache, isTrue);
+    expect(s.dnsDisableExpire, isTrue);
+    expect(s.cacheStoreDns, isTrue);
+    expect(s.dnsCacheCapacity, 4096);
+    expect(s.dnsEcsSubnet, '1.2.3.0/24');
+    expect(s.dnsQueryTimeoutSeconds, 3);
+  });
+}

@@ -39,6 +39,9 @@ abstract final class HomeCards {
   /// Live connection counts + top active destinations.
   static const String connections = 'connections';
 
+  /// Network detail: exit IP / region / ISP / ASN + local link.
+  static const String network = 'network';
+
   /// Every card in the library, in library display order.
   static const List<String> all = <String>[
     connection,
@@ -48,6 +51,7 @@ abstract final class HomeCards {
     latency,
     connections,
     session,
+    network,
     quickActions,
   ];
 
@@ -57,6 +61,7 @@ abstract final class HomeCards {
     traffic,
     session,
     exit,
+    network,
     quickActions,
   ];
 

@@ -86,6 +86,28 @@ void main() {
       expect(_dnsServer(config, 'dns-remote')['server'], 'doh.pub');
       expect(_dnsServer(config, 'dns-direct')['type'], 'https');
       expect(_dnsServer(config, 'dns-direct')['server'], 'dns.alidns.com');
+      // Domain-addressed DoH servers must carry domain_resolver
+      // (sing-box 1.15: "missing domain resolver for domain
+      // server address" startup fatal otherwise).
+      for (final tag in <String>['dns-remote', 'dns-direct']) {
+        final resolver =
+            _dnsServer(config, tag)['domain_resolver'] as Map?;
+        expect(resolver?['server'], 'dns-local', reason: tag);
+      }
+    });
+
+    test('IP-addressed DoH servers need no domain_resolver', () {
+      final profile = recommendedProfile().copyWith(
+        dns: const DnsSettings(
+          remoteServer: '1.1.1.1',
+          directServer: '8.8.8.8',
+        ),
+      );
+      final config = compileConfig(profile, <ProxyNode>[_node()]);
+      expect(_dnsServer(config, 'dns-remote')
+          .containsKey('domain_resolver'), isFalse);
+      expect(_dnsServer(config, 'dns-direct')
+          .containsKey('domain_resolver'), isFalse);
     });
   });
 
