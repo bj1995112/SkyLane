@@ -63,6 +63,19 @@ jobs:
           python3 tool/singbox_upstream.py --current "${CURRENT}" \
             --releases-file releases.json > verdict.json
           cat verdict.json
+          # 判定结果自检：action 只能是已知三值，minor/major
+          # 必须带 target，target 不得等于当前锁定版（防分类
+          # 逻辑回归把同版当升级反复试构建/bump）。
+          python3 - "${CURRENT}" <<'PYEOF'
+          import json, sys
+          current = sys.argv[1]
+          verdict = json.load(open("verdict.json"))
+          action, target = verdict.get("action"), verdict.get("target")
+          assert action in ("none", "minor", "major"), verdict
+          if action in ("minor", "major"):
+              assert target and target != current, verdict
+          print(f"判定断言通过：action={action} target={target}")
+          PYEOF
           {
             echo "current=${CURRENT}"
             echo "action=$(python3 -c 'import json;print(json.load(open("verdict.json"))["action"])')"
@@ -111,6 +124,13 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email \
             "41898282+github-actions[bot]@users.noreply.github.com"
+          # bump 只许改 build-apk.yml 一处锁定版，多改任何文件
+          # 都拒绝提交（防 perl 误伤/工作区脏文件混入）。
+          CHANGED="$(git diff --name-only)"
+          if [ "${CHANGED}" != ".github/workflows/build-apk.yml" ]; then
+            echo "::error::bump 改动文件异常：${CHANGED}"
+            exit 1
+          fi
           git add .github/workflows/build-apk.yml
           git commit -m \
             "chore(kernel): bump sing-box ${CURRENT} -> ${TARGET} (trial build passed)"

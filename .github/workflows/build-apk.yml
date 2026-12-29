@@ -104,12 +104,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -f pubspec.lock ]; then
-            flutter pub get --enforce-lockfile
-          else
-            echo "::warning::pubspec.lock 不在仓库中，无法强制锁定依赖版本；请提交 pubspec.lock。"
-            flutter pub get
+          # pubspec.lock 必须入库并强制锁定：缺失即失败，不再
+          # 警告后浮动解析依赖（供应链漂移会静默进包）。
+          if [ ! -f pubspec.lock ]; then
+            echo "::error::pubspec.lock 不在仓库中，拒绝浮动解析依赖；请提交 pubspec.lock。"
+            exit 1
           fi
+          flutter pub get --enforce-lockfile
 
       - name: Version single-source check
         shell: bash
@@ -302,12 +303,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ -f pubspec.lock ]; then
-            flutter pub get --enforce-lockfile
-          else
-            echo "::warning::pubspec.lock 不在仓库中，无法强制锁定依赖版本；请提交 pubspec.lock。"
-            flutter pub get
+          # pubspec.lock 必须入库并强制锁定：缺失即失败，不再
+          # 警告后浮动解析依赖（供应链漂移会静默进包）。
+          if [ ! -f pubspec.lock ]; then
+            echo "::error::pubspec.lock 不在仓库中，拒绝浮动解析依赖；请提交 pubspec.lock。"
+            exit 1
           fi
+          flutter pub get --enforce-lockfile
 
       - name: Version single-source check
         id: version
@@ -324,21 +326,23 @@ jobs:
       # （DustinWin），见 tool/bundle_rulesets.dart。缓存策略：
       # - 有锁文件 tool/rulesets.lock.json：key 含锁文件哈希，
       #   内容钉死、长期缓存，命中只做 SHA 校验不下载。
-      # - 无锁文件：按 ISO 周滚动缓存，同周内命中不重复下载
-      #   44 个文件；跨周 key 变化自动重新下载刷新（应用内
-      #   本来就能一键更新规则集，内置包旧一周可接受）。
+      # - 无锁文件直接失败：锁文件已生成入库（见
+      #   docs/BUILDING.md），缺失说明提交漏了文件，不再警告
+      #   后打包未钉 SHA 的规则集。
       # - tag 发布不走缓存，永远现下载，保证正式包规则集最新
-      #   （有锁文件时下载后仍逐个校验 SHA、漂移即失败）。
+      #   （下载后仍逐个校验 SHA、漂移即失败）。
       - name: Check ruleset lock file
         id: ruleset-lock
         shell: bash
         run: |
-          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
           if [ -f tool/rulesets.lock.json ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
+            # 锁文件本身也要是合法 JSON 且含 sets，坏锁早失败。
+            python3 -c "import json,sys; d=json.load(open('tool/rulesets.lock.json')); sys.exit(0 if isinstance(d.get('sets'),list) and d['sets'] else 1)" \
+              || { echo "::error::tool/rulesets.lock.json 不是合法的规则集锁文件（缺 sets）。"; exit 1; }
           else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::tool/rulesets.lock.json 不存在，内置规则集未钉 SHA；请生成并提交锁文件（见 docs/BUILDING.md）。"
+            echo "::error::tool/rulesets.lock.json 不存在，内置规则集未钉 SHA，拒绝打包；请生成并提交锁文件（见 docs/BUILDING.md）。"
+            exit 1
           fi
 
       - name: Cache bundled rule-sets
@@ -347,9 +351,10 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: assets/rulesets
-          key: ${{ runner.os }}-rulesets-${{ steps.ruleset-lock.outputs.exists == 'true' && 'locked' || steps.ruleset-lock.outputs.week }}-${{ hashFiles('tool/rulesets.lock.json', 'tool/bundle_rulesets.dart', 'lib/core/bundled_rulesets.dart', 'lib/core/ruleset_sources.dart', 'lib/core/custom_ruleset.dart', 'lib/core/presets.dart') }}
-          restore-keys: |
-            ${{ runner.os }}-rulesets-
+          # 只认精确 key：restore-keys 前缀回退会恢复旧锁/旧
+          # 范围的规则集冒充命中（verify-only 虽会拦下，但
+          # 报错指向不明），宁可重新下载。
+          key: ${{ runner.os }}-rulesets-locked-${{ hashFiles('tool/rulesets.lock.json', 'tool/bundle_rulesets.dart', 'lib/core/bundled_rulesets.dart', 'lib/core/ruleset_sources.dart', 'lib/core/custom_ruleset.dart', 'lib/core/presets.dart') }}
 
       - name: Bundle rule-sets into assets
         shell: bash
@@ -469,11 +474,15 @@ jobs:
             --split-debug-info=build/debug-info
 
       # 产物校验：签名可验证、包名/版本与 pubspec 一致、只有
-      # arm64 原生库、allowBackup=false 真的进了包。任一不符
-      # 整包失败，不把问题留到真机安装时才发现。
+      # arm64 原生库、allowBackup=false 真的进了包、非 debuggable、
+      # minSdk=24、权限面无意外危险权限、内置规则集 manifest 与
+      # .srs 真的进了包且与锁文件条数一致。任一不符整包失败，
+      # 不把问题留到真机安装时才发现。
       - name: Verify APK (apksigner / aapt)
         id: verify
         shell: bash
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
           set -euo pipefail
           APK=build/app/outputs/flutter-apk/app-release.apk
@@ -482,6 +491,14 @@ jobs:
           echo "build-tools: ${BUILD_TOOLS}"
           "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "${APK}" \
             | tee build/apksigner.txt
+          grep -q "^Verifies" build/apksigner.txt
+          # release-signed 却签的是 Android Debug 证书 = 签名步骤
+          # 被绕过/降级，直接失败（debug-signed 包则允许）。
+          if [ "${SIGNING_MODE}" = "release-signed" ] \
+              && grep -qi "CN=Android Debug" build/apksigner.txt; then
+            echo "::error::签名模式为 release-signed，但 APK 证书是 Android Debug，拒绝出包。"
+            exit 1
+          fi
           BADGING="$("${BUILD_TOOLS}/aapt" dump badging "${APK}")"
           echo "${BADGING}" | head -n 5
           grep -q "package: name='com.skylane.app'" <<<"${BADGING}"
@@ -500,8 +517,78 @@ jobs:
             grep -i "allowBackup" <<<"${MANIFEST_DUMP}" || echo "(属性缺失)"
             exit 1
           fi
+          # 非 debuggable + minSdk 钉死 24（libbox 要求，见
+          # android/app/build.gradle.kts）；badging 里出现
+          # application-debuggable 即 release 包被打成可调试。
+          if grep -q "application-debuggable" <<<"${BADGING}"; then
+            echo "::error::APK 是 debuggable 的，拒绝出包。"
+            exit 1
+          fi
+          grep -q "sdkVersion:'24'" <<<"${BADGING}"
+          grep -q "targetSdkVersion:'" <<<"${BADGING}"
           echo "权限面（aapt dump permissions）："
-          "${BUILD_TOOLS}/aapt" dump permissions "${APK}" || true
+          PERMISSIONS="$("${BUILD_TOOLS}/aapt" dump permissions "${APK}")"
+          echo "${PERMISSIONS}"
+          # 必备权限真的进了包（少了是 manifest 合并事故）。
+          for perm in INTERNET FOREGROUND_SERVICE POST_NOTIFICATIONS \
+              ACCESS_NETWORK_STATE RECEIVE_BOOT_COMPLETED \
+              REQUEST_INSTALL_PACKAGES QUERY_ALL_PACKAGES CAMERA \
+              ACCESS_FINE_LOCATION; do
+            if ! grep -q "android.permission.${perm}'" <<<"${PERMISSIONS}"; then
+              echo "::error::APK 缺少必备权限 ${perm}。"
+              exit 1
+            fi
+          done
+          # 意外危险权限不许随插件/合并悄悄进包；确需新增时与
+          # manifest 声明同批改这里并说明用途。
+          for perm in READ_CONTACTS WRITE_CONTACTS READ_SMS SEND_SMS \
+              READ_CALL_LOG CALL_PHONE RECORD_AUDIO READ_MEDIA_IMAGES \
+              READ_MEDIA_VIDEO READ_MEDIA_AUDIO READ_EXTERNAL_STORAGE \
+              WRITE_EXTERNAL_STORAGE MANAGE_EXTERNAL_STORAGE \
+              ACCESS_BACKGROUND_LOCATION SYSTEM_ALERT_WINDOW \
+              BODY_SENSORS ACTIVITY_RECOGNITION BLUETOOTH_CONNECT \
+              NFC READ_PHONE_STATE GET_ACCOUNTS; do
+            if grep -q "android.permission.${perm}'" <<<"${PERMISSIONS}"; then
+              echo "::error::APK 含未声明用途的危险权限 ${perm}，拒绝出包。"
+              exit 1
+            fi
+          done
+          # 内置规则集真的进了包：manifest 在、.srs 个数与
+          # manifest 唯一文件数一致、manifest 条数与锁文件一致。
+          # 路径是 Flutter assets 在 APK 内的固定位置。
+          python3 - "${APK}" <<'PYEOF'
+          import json, sys, zipfile
+          apk = sys.argv[1]
+          names = zipfile.ZipFile(apk).namelist()
+          prefix = "assets/flutter_assets/assets/rulesets/"
+          manifest_name = prefix + "manifest.json"
+          if manifest_name not in names:
+              print("::error::APK 内缺内置规则集 manifest.json")
+              sys.exit(1)
+          with zipfile.ZipFile(apk) as zf:
+              manifest = json.loads(zf.read(manifest_name))
+          sets = manifest.get("sets") or []
+          lock = json.load(open("tool/rulesets.lock.json"))
+          if len(sets) != len(lock.get("sets") or []):
+              print(f"::error::APK 内规则集 {len(sets)} 条与锁文件 "
+                    f"{len(lock.get('sets') or [])} 条不一致")
+              sys.exit(1)
+          want_files = {e["file"] for e in sets}
+          got_files = {n[len(prefix):] for n in names
+                       if n.startswith(prefix) and n.endswith(".srs")}
+          if got_files != want_files:
+              print(f"::error::APK 内 .srs 与 manifest 不一致: "
+                    f"缺 {sorted(want_files - got_files)} "
+                    f"多 {sorted(got_files - want_files)}")
+              sys.exit(1)
+          for lib in ("lib/arm64-v8a/libflutter.so",
+                      "lib/arm64-v8a/libapp.so"):
+              if lib not in names:
+                  print(f"::error::APK 内缺 {lib}")
+                  sys.exit(1)
+          print(f"内置规则集断言通过：{len(sets)} 条 / "
+                f"{len(got_files)} 个 .srs 文件。")
+          PYEOF
           SHA="$(sha256sum "${APK}" | awk '{print $1}')"
           echo "apk_sha256=${SHA}" >> "$GITHUB_OUTPUT"
           ls -lh "${APK}"
@@ -595,6 +682,22 @@ jobs:
             echo "::error::tag 发布签名模式为 ${SIGNING_MODE}，拒绝发布。"
             exit 1
           fi
+          # tag 与 versionName 必须一致（应用内更新按 tag 与
+          # 说明里的 versionCode 判新，错位会推错版本）。
+          case "${TAG}" in
+            "v${VERSION_NAME}"|"v${VERSION_NAME}-"*) ;;
+            *)
+              echo "::error::tag ${TAG} 与 versionName ${VERSION_NAME} 不一致，拒绝发布。"
+              exit 1
+              ;;
+          esac
+          test -n "${VERSION_CODE}"
+          APK_COUNT="$(ls dist/*.apk | wc -l)"
+          if [ "${APK_COUNT}" -ne 1 ]; then
+            echo "::error::dist 里应恰有 1 个 APK，实际 ${APK_COUNT} 个。"
+            ls -lh dist/
+            exit 1
+          fi
           APK_SRC="$(ls dist/*.apk | head -n1)"
           APK_NAME="SkyLane-${TAG}-arm64-release.apk"
           cp "${APK_SRC}" "dist/${APK_NAME}"
@@ -623,6 +726,13 @@ jobs:
 
           下载 \`${APK_NAME}\` 安装即可；应用内「检查更新」也会读到本发布。
           EOF
+          # 校验文件内容与说明里的事实项自检：应用内更新靠
+          # .sha256 资产 + 说明里的 versionCode 判新/验真，
+          # 缺任一项都不许发。
+          grep -q "^${SHA}  ${APK_NAME}$" "dist/${APK_NAME}.sha256"
+          grep -q "versionCode ${VERSION_CODE}" dist/release-notes.md
+          grep -q "${SHA}" dist/release-notes.md
+          test -s "dist/${APK_NAME}"
           PRERELEASE=()
           case "${TAG}" in
             *-*) PRERELEASE=(--prerelease) ;;
