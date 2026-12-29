@@ -73,7 +73,8 @@ ExitNode exitNodeOf(ProxyNode node,
     regionCode: code,
     regionName: regionNameOf(node.region),
     city: '',
-    protocol: protocolLabelOf(node.protocol),
+    protocol:
+        node.isTailscaleEndpoint ? 'Tailscale' : protocolLabelOf(node.protocol),
     latencyMs: latencyMs ?? 0,
     jitterMs: 0,
     lossPercent: 0,
@@ -86,8 +87,8 @@ ExitNode exitNodeOf(ProxyNode node,
     sourceName: sourceName,
     tags: node.tags,
     isInfo: node.isInfoNode && !node.forceUsable,
-    isUnsupported: node.isXhttpNode,
-    latencyLabel: node.isXhttpNode
+    isUnsupported: node.isXhttpNode || node.isTailscaleEndpoint,
+    latencyLabel: (node.isXhttpNode || node.isTailscaleEndpoint)
         ? '不支持'
         : latency == null
             ? LatencyLabels.untested

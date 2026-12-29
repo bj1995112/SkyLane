@@ -151,7 +151,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   bool get _lanShareEnabled => widget.controller.settings.lanShareEnabled;
   String get _lanPort => '${widget.controller.settings.lanPort}';
-  bool get _lanAuthEnabled => widget.controller.settings.lanAuthEnabled;
 
   bool _speedTesting = false;
   int _speedDone = 0;
@@ -1278,31 +1277,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       },
     );
     if (result == null || !mounted) return;
-    if (result['type'] == 'Tailscale') {
-      widget.controller.addManualNode(
-        tailscaleNode(
-          name: result['name'] ?? '',
-          authKey: result['authKey'] ?? '',
-          hostname: result['hostname'],
-        ),
-      );
-    } else {
-      final String endpoint = result['endpoint'] ?? '';
-      final int colon = endpoint.lastIndexOf(':');
-      final String host = colon > 0 ? endpoint.substring(0, colon) : endpoint;
-      final int port = colon > 0
-          ? int.tryParse(endpoint.substring(colon + 1)) ?? 51820
-          : 51820;
-      widget.controller.addManualNode(
-        wireGuardNode(
-          name: result['name'] ?? '',
-          server: host,
-          port: port,
-          privateKey: result['privateKey'] ?? '',
-          peerPublicKey: result['publicKey'] ?? '',
-        ),
-      );
-    }
+    // WireGuard only: Tailscale endpoints are not in the bundled
+    // libbox build, so there is deliberately no Tailscale entry
+    // here (the sheet says so explicitly instead of creating a
+    // dead node).
+    final String endpoint = result['endpoint'] ?? '';
+    final int colon = endpoint.lastIndexOf(':');
+    final String host = colon > 0 ? endpoint.substring(0, colon) : endpoint;
+    final int port = colon > 0
+        ? int.tryParse(endpoint.substring(colon + 1)) ?? 51820
+        : 51820;
+    widget.controller.addManualNode(
+      wireGuardNode(
+        name: result['name'] ?? '',
+        server: host,
+        port: port,
+        privateKey: result['privateKey'] ?? '',
+        peerPublicKey: result['publicKey'] ?? '',
+      ),
+    );
     showSkySnackBar(context, '已添加端点，可在「全部」中查看');
   }
 
@@ -1315,7 +1308,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         return _LanShareSheet(
           initialEnabled: _lanShareEnabled,
           initialPort: _lanPort,
-          initialAuthEnabled: _lanAuthEnabled,
+          initialUsername: widget.controller.settings.lanUsername,
+          initialPassword: widget.controller.settings.lanPassword,
         );
       },
     );
@@ -1942,26 +1936,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _header(context),
         if (_importFraction != null) ...<Widget>[
           const SizedBox(height: AppSpacing.md),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: LinearProgressIndicator(
-                  value: _importFraction,
-                  minHeight: 6,
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.md),
-              Flexible(
-                child: Text(
-                  _importStage,
-                  style: AppText.of(context).caption(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
+          // Stage text gets its own full-width line under the
+          // bar: beside the bar it was squeezed and capped at
+          // two lines, cutting long stage descriptions off.
+          LinearProgressIndicator(
+            value: _importFraction,
+            minHeight: 6,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
           ),
+          if (_importStage.isNotEmpty) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Text(_importStage, style: AppText.of(context).caption()),
+          ],
         ],
         const SizedBox(height: AppSpacing.s18),
         SegmentedCapsule(
@@ -1999,19 +1985,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return Row(
       children: <Widget>[
         Expanded(
-          // Title shrinks to fit beside the three 44px actions
-          // instead of wrapping/overflowing at 320px / 2x text.
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerLeft,
-            child: Text(
-              context.tr('代理'),
-              maxLines: 1,
-              softWrap: false,
-              style: AppText.of(
-                context,
-              ).pageTitle().copyWith(fontSize: AppType.hero, height: 1.15),
-            ),
+          // Title wraps at normal size beside the three 44px
+          // actions instead of FittedBox-shrinking at 320px /
+          // 2x text (EN "Proxy" at hero size).
+          child: Text(
+            context.tr('代理'),
+            style: AppText.of(
+              context,
+            ).pageTitle().copyWith(fontSize: AppType.hero, height: 1.15),
           ),
         ),
         _headerIconButton(
@@ -2456,8 +2437,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               // eat the format / node-count chips beside it.
               Text(
                 source.host,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
                 style: AppText.of(context)
                     .bodySmall()
                     .copyWith(fontSize: AppType.bodyCompact),
@@ -2640,51 +2619,29 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             borderRadius: BorderRadius.circular(AppRadius.pill),
             border: Border.all(color: context.palette.borderStrong),
           ),
-          // Expanded capsules (3-across group actions) wrap the
-          // label to two lines at 320px / 2x text instead of
-          // FittedBox-shrinking it back to unreadable; the
-          // intrinsic-width variant keeps scale-down so it can
-          // never overflow its row.
-          child: expand
-              ? Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    Icon(icon, size: 16, color: context.palette.primarySolid),
-                    const SizedBox(width: AppSpacing.s5),
-                    Flexible(
-                      child: Text(
-                        context.tr(label),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: AppText.of(context)
-                            .bodySmall(context.palette.textPrimary)
-                            .copyWith(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                            ),
+          // Labels wrap at normal size at 320px / 2x text in
+          // both variants; neither FittedBox-shrinks nor caps
+          // at two lines (EN "New Exit Pool" 3-across).
+          child: Row(
+            mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(icon, size: 16, color: context.palette.primarySolid),
+              const SizedBox(width: AppSpacing.s5),
+              Flexible(
+                child: Text(
+                  context.tr(label),
+                  textAlign: TextAlign.center,
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textPrimary)
+                      .copyWith(
+                        fontSize: expand ? 12.5 : null,
+                        fontWeight: FontWeight.w600,
                       ),
-                    ),
-                  ],
-                )
-              : FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      Icon(icon, size: 16, color: context.palette.primarySolid),
-                      const SizedBox(width: AppSpacing.s5),
-                      Text(
-                        context.tr(label),
-                        maxLines: 1,
-                        style: AppText.of(context)
-                            .bodySmall(context.palette.textPrimary)
-                            .copyWith(fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  ),
                 ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -2760,8 +2717,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     children: <Widget>[
                       Text(
                         '未分组',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: AppText.of(context).sectionTitle().copyWith(
                               fontSize: AppType.subtitle,
                               fontWeight: FontWeight.w700,
@@ -2777,8 +2732,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       const SizedBox(height: AppSpacing.s6),
                       Text(
                         '不在任何出口池中的节点',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: AppText.of(
                           context,
                         ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
@@ -2942,12 +2895,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         ],
                       ),
                       const SizedBox(height: AppSpacing.s6),
+                      // Mode / current node / chain hops wrap in
+                      // full: capping at two lines cut the
+                      // current node name off the collapsed card.
                       Text(
                         group.isChain
                             ? '代理链 · ${chainNames.isEmpty ? '无' : chainNames.join(' → ')}'
                             : '${group.mode} · 当前 ${selected?.name ?? '无'}',
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                         style: AppText.of(
                           context,
                         ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
@@ -3091,7 +3045,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     children: <Widget>[
                       Text(
                         node.name,
-                        overflow: TextOverflow.ellipsis,
                         style: AppText.of(
                           context,
                         ).body().copyWith(fontWeight: FontWeight.w600),
@@ -3175,7 +3128,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         Expanded(
                           child: Text(
                             _nodeById(hops[i]).name,
-                            overflow: TextOverflow.ellipsis,
                             style: AppText.of(context).body(),
                           ),
                         ),
@@ -3415,8 +3367,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
             ],
             child: Container(
-              // Bounded so the Flexible label can ellipsize and
-              // the filter Wrap always keeps usable width.
+              // Bounded width so the filter Wrap keeps usable
+              // width, but the label wraps in full inside it
+              // (no line cap / ellipsis: "Latency score" at
+              // 2x wraps instead of truncating).
               constraints: const BoxConstraints(minHeight: 44, maxWidth: 180),
               padding: const EdgeInsets.symmetric(
                   horizontal: AppSpacing.md, vertical: AppSpacing.sm),
@@ -3437,8 +3391,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   Flexible(
                     child: Text(
                       context.tr(_sortMode),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                       style: AppText.of(context)
                           .bodySmall(context.palette.textSecondary)
                           .copyWith(fontWeight: FontWeight.w600),
@@ -3643,8 +3595,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                     ? context.tr('xhttp 传输 · 内核不支持 · 已排除出出口池')
                                     : '${node.protocol}'
                                         '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
                             style: AppText.of(
                               context,
                             )
@@ -3811,8 +3761,6 @@ class _BlackCapsuleButton extends StatelessWidget {
           child: Text(
             context.tr(label),
             textAlign: TextAlign.center,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: context.palette.capsuleSelectedText,
               fontSize: AppType.title,
@@ -3868,8 +3816,6 @@ class _FilterCapsule extends StatelessWidget {
             child: Text(
               context.tr(label),
               textAlign: TextAlign.center,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
               style: AppText.of(context)
                   .bodySmall(
                     selected
@@ -3945,7 +3891,7 @@ class _AddSheet extends StatelessWidget {
       const _AddEntry(
         Icons.output_outlined,
         '端点网络',
-        'WireGuard / Tailscale',
+        'WireGuard',
         'endpoint',
         AppColors.accentBlue,
       ),
@@ -3979,24 +3925,33 @@ class _AddSheet extends StatelessWidget {
           '带策略的订阅导入前会询问范围。',
       children: <Widget>[
         for (int row = 0; row < 3; row++) ...<Widget>[
-          Row(
-            children: <Widget>[
-              for (int col = 0; col < 2; col++) ...<Widget>[
-                Expanded(child: _dashedCard(context, cards[row * 2 + col])),
-                if (col == 0) const SizedBox(width: AppSpacing.md),
+          // IntrinsicHeight + stretch: when a label/subtitle
+          // wraps (EN / 2x) both cards in the row grow
+          // together instead of truncating to one line.
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                for (int col = 0; col < 2; col++) ...<Widget>[
+                  Expanded(child: _dashedCard(context, cards[row * 2 + col])),
+                  if (col == 0) const SizedBox(width: AppSpacing.md),
+                ],
               ],
-            ],
+            ),
           ),
           if (row != 2) const SizedBox(height: AppSpacing.md),
         ],
         const SizedBox(height: AppSpacing.lg),
-        Row(
-          children: <Widget>[
-            for (int i = 0; i < secondary.length; i++) ...<Widget>[
-              Expanded(child: _secondaryEntry(context, secondary[i])),
-              if (i == 0) const SizedBox(width: AppSpacing.md),
+        IntrinsicHeight(
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              for (int i = 0; i < secondary.length; i++) ...<Widget>[
+                Expanded(child: _secondaryEntry(context, secondary[i])),
+                if (i == 0) const SizedBox(width: AppSpacing.md),
+              ],
             ],
-          ],
+          ),
         ),
       ],
     );
@@ -4029,8 +3984,7 @@ class _AddSheet extends StatelessWidget {
                 const SizedBox(height: AppSpacing.sm),
                 Text(
                   context.tr(entry.label),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
                   style: AppText.of(
                     context,
                   ).body().copyWith(fontWeight: FontWeight.w700),
@@ -4038,8 +3992,6 @@ class _AddSheet extends StatelessWidget {
                 const SizedBox(height: AppSpacing.xxs),
                 Text(
                   context.tr(entry.subtitle),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                   style: AppText.of(context).caption(),
                 ),
@@ -4077,8 +4029,7 @@ class _AddSheet extends StatelessWidget {
               Flexible(
                 child: Text(
                   context.tr(entry.label),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
                   style: AppText.of(
                     context,
                   ).body().copyWith(fontWeight: FontWeight.w600),
@@ -4238,9 +4189,13 @@ class _GradientButton extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             borderRadius: BorderRadius.circular(AppRadius.lg),
-            child: SizedBox(
-              height: 54,
-              child: Center(child: _buttonLabel(label)),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 54),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.lg, vertical: AppSpacing.md),
+                child: Center(child: _buttonLabel(label)),
+              ),
             ),
           ),
         ),
@@ -4264,7 +4219,14 @@ class _SolidButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.lg),
-        child: SizedBox(height: 54, child: Center(child: _buttonLabel(label))),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 54),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg, vertical: AppSpacing.md),
+            child: Center(child: _buttonLabel(label)),
+          ),
+        ),
       ),
     );
   }
@@ -4273,6 +4235,7 @@ class _SolidButton extends StatelessWidget {
 Widget _buttonLabel(String label) {
   return Text(
     label,
+    textAlign: TextAlign.center,
     style: const TextStyle(
       color: AppColors.white,
       fontSize: AppType.title,
@@ -4332,6 +4295,8 @@ class _ImportFormatPicker extends StatelessWidget {
           padding: const EdgeInsets.only(bottom: AppSpacing.md),
           child: DropdownButtonFormField<core.ImportFormatChoice>(
             initialValue: format,
+            isExpanded: true,
+            itemHeight: null,
             decoration: skyInputDecoration(
               context,
               label: '请求格式',
@@ -4359,6 +4324,8 @@ class _ImportFormatPicker extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: AppSpacing.md),
               child: DropdownButtonFormField<String>(
                 initialValue: template?.id,
+                isExpanded: true,
+                itemHeight: null,
                 decoration: skyInputDecoration(
                   context,
                   label: '自定义模板',
@@ -4377,7 +4344,9 @@ class _ImportFormatPicker extends StatelessWidget {
             ),
           Padding(
             padding: const EdgeInsets.only(bottom: AppSpacing.md),
-            child: Row(
+            child: Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.xs,
               children: <Widget>[
                 TextButton.icon(
                   onPressed: () => _editTemplate(context, null),
@@ -4515,6 +4484,8 @@ class _CustomTemplateSheetState extends State<_CustomTemplateSheet> {
           padding: const EdgeInsets.only(bottom: AppSpacing.md),
           child: DropdownButtonFormField<String>(
             initialValue: _defaultProtocol,
+            isExpanded: true,
+            itemHeight: null,
             decoration: skyInputDecoration(
               context,
               label: '默认协议（条目没写协议时）',
@@ -4648,12 +4619,22 @@ class _ImportPreviewSheetState extends State<_ImportPreviewSheet> {
           children: <Widget>[
             for (final MapEntry<String, List<core.ProxyNode>> e
                 in regions.entries)
-              Chip(
-                label: Text(
+              // Custom pill, not Material Chip: a long region
+              // name + count wraps instead of Chip's built-in
+              // single-line ellipsis dropping the count.
+              Container(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md, vertical: AppSpacing.xs),
+                decoration: BoxDecoration(
+                  color: context.palette.surfaceMuted,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  border: Border.all(color: context.palette.border),
+                ),
+                child: Text(
                   '${regionNameOf(e.key)} ${e.value.length}',
+                  textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: AppType.labelLarge),
                 ),
-                visualDensity: VisualDensity.compact,
               ),
           ],
         ),
@@ -4906,6 +4887,8 @@ class _LinkImportSheetState extends State<_LinkImportSheet> {
           padding: const EdgeInsets.only(bottom: AppSpacing.md),
           child: DropdownButtonFormField<int>(
             initialValue: _intervalHours,
+            isExpanded: true,
+            itemHeight: null,
             decoration: skyInputDecoration(
               context,
               label: '更新间隔',
@@ -5779,7 +5762,10 @@ class _ManualProxySheetState extends State<_ManualProxySheet> {
   }
 }
 
-/// 端点网络 sheet: WireGuard / Tailscale endpoint form.
+/// 端点网络 sheet: WireGuard endpoint form. Tailscale is
+/// deliberately absent: the bundled libbox build has no Tailscale
+/// endpoint component, and the sheet says so instead of offering
+/// an entry that creates a dead node.
 class _EndpointSheet extends StatefulWidget {
   const _EndpointSheet();
 
@@ -5788,7 +5774,6 @@ class _EndpointSheet extends StatefulWidget {
 }
 
 class _EndpointSheetState extends State<_EndpointSheet> {
-  String _type = 'WireGuard';
   final TextEditingController _name = TextEditingController();
   final TextEditingController _endpoint = TextEditingController();
   final TextEditingController _publicKey = TextEditingController();
@@ -5796,10 +5781,6 @@ class _EndpointSheetState extends State<_EndpointSheet> {
   final TextEditingController _allowedIps = TextEditingController(
     text: '0.0.0.0/0, ::/0',
   );
-  final TextEditingController _authKey = TextEditingController();
-  final TextEditingController _hostname = TextEditingController();
-
-  bool get _isWireGuard => _type == 'WireGuard';
 
   @override
   void dispose() {
@@ -5808,32 +5789,23 @@ class _EndpointSheetState extends State<_EndpointSheet> {
     _publicKey.dispose();
     _privateKey.dispose();
     _allowedIps.dispose();
-    _authKey.dispose();
-    _hostname.dispose();
     super.dispose();
   }
 
   void _submit() {
-    if (_isWireGuard &&
-        (_endpoint.text.trim().isEmpty ||
-            _publicKey.text.trim().isEmpty ||
-            _privateKey.text.trim().isEmpty)) {
+    if (_endpoint.text.trim().isEmpty ||
+        _publicKey.text.trim().isEmpty ||
+        _privateKey.text.trim().isEmpty) {
       showSkySnackBar(context, '请填写对端地址与密钥');
       return;
     }
-    if (!_isWireGuard && _authKey.text.trim().isEmpty) {
-      showSkySnackBar(context, '请填写 auth key');
-      return;
-    }
     Navigator.of(context).pop(<String, String>{
-      'type': _type,
+      'type': 'WireGuard',
       'name': _name.text.trim(),
       'endpoint': _endpoint.text.trim(),
       'publicKey': _publicKey.text.trim(),
       'privateKey': _privateKey.text.trim(),
       'allowedIps': _allowedIps.text.trim(),
-      'authKey': _authKey.text.trim(),
-      'hostname': _hostname.text.trim(),
     });
   }
 
@@ -5841,14 +5813,10 @@ class _EndpointSheetState extends State<_EndpointSheet> {
   Widget build(BuildContext context) {
     return _SheetScaffold(
       title: '端点网络',
-      subtitle: '添加 WireGuard 或 Tailscale 端点作为出口',
+      subtitle: '添加 WireGuard 端点作为出口。'
+          'Tailscale 端点当前内核构建未包含该组件，暂不支持添加；'
+          '已有的 Tailscale 节点会被明确标为不支持并排除出出口池。',
       children: <Widget>[
-        ChoiceChips(
-          options: const <String>['WireGuard', 'Tailscale'],
-          selected: _type,
-          onSelected: (String value) => setState(() => _type = value),
-        ),
-        const SizedBox(height: AppSpacing.lg),
         _sheetField(
           context,
           controller: _name,
@@ -5856,67 +5824,53 @@ class _EndpointSheetState extends State<_EndpointSheet> {
           hint: '例如：家里 NAS',
           icon: Icons.label_outline,
         ),
-        if (_isWireGuard) ...<Widget>[
-          _sheetField(
-            context,
-            controller: _endpoint,
-            label: '对端地址',
-            hint: 'host.example.net:51820',
-            icon: Icons.dns_outlined,
-          ),
-          _sheetField(
-            context,
-            controller: _publicKey,
-            label: '对端公钥',
-            icon: Icons.key_outlined,
-          ),
-          _sheetField(
-            context,
-            controller: _privateKey,
-            label: '本机私钥',
-            icon: Icons.lock_outline,
-            obscure: true,
-          ),
-          _sheetField(
-            context,
-            controller: _allowedIps,
-            label: '允许的 IP 段',
-            icon: Icons.alt_route_outlined,
-          ),
-        ] else ...<Widget>[
-          _sheetField(
-            context,
-            controller: _authKey,
-            label: 'Auth key',
-            hint: 'tskey-auth-...',
-            icon: Icons.key_outlined,
-            obscure: true,
-          ),
-          _sheetField(
-            context,
-            controller: _hostname,
-            label: '主机名（可选）',
-            hint: 'skylane-phone',
-            icon: Icons.phone_android_outlined,
-          ),
-        ],
+        _sheetField(
+          context,
+          controller: _endpoint,
+          label: '对端地址',
+          hint: 'host.example.net:51820',
+          icon: Icons.dns_outlined,
+        ),
+        _sheetField(
+          context,
+          controller: _publicKey,
+          label: '对端公钥',
+          icon: Icons.key_outlined,
+        ),
+        _sheetField(
+          context,
+          controller: _privateKey,
+          label: '本机私钥',
+          icon: Icons.lock_outline,
+          obscure: true,
+        ),
+        _sheetField(
+          context,
+          controller: _allowedIps,
+          label: '允许的 IP 段',
+          icon: Icons.alt_route_outlined,
+        ),
         _GradientButton(label: '添加端点', onTap: _submit),
       ],
     );
   }
 }
 
-/// 局域网共享 sheet: enable switch, port and auth credentials.
+/// 局域网共享 sheet: enable switch, port and the mandatory
+/// auth credentials (prefilled from settings; there is no
+/// unauthenticated LAN mode to switch to).
 class _LanShareSheet extends StatefulWidget {
   const _LanShareSheet({
     required this.initialEnabled,
     required this.initialPort,
-    required this.initialAuthEnabled,
+    required this.initialUsername,
+    required this.initialPassword,
   });
 
   final bool initialEnabled;
   final String initialPort;
-  final bool initialAuthEnabled;
+  final String initialUsername;
+  final String initialPassword;
 
   @override
   State<_LanShareSheet> createState() => _LanShareSheetState();
@@ -5924,12 +5878,13 @@ class _LanShareSheet extends StatefulWidget {
 
 class _LanShareSheetState extends State<_LanShareSheet> {
   late bool _enabled = widget.initialEnabled;
-  late bool _authEnabled = widget.initialAuthEnabled;
   late final TextEditingController _port = TextEditingController(
     text: widget.initialPort,
   );
-  final TextEditingController _username = TextEditingController();
-  final TextEditingController _password = TextEditingController();
+  late final TextEditingController _username =
+      TextEditingController(text: widget.initialUsername);
+  late final TextEditingController _password =
+      TextEditingController(text: widget.initialPassword);
 
   @override
   void dispose() {
@@ -5944,16 +5899,14 @@ class _LanShareSheetState extends State<_LanShareSheet> {
       showSkySnackBar(context, '请填写共享端口');
       return;
     }
-    if (_enabled &&
-        _authEnabled &&
-        (_username.text.trim().isEmpty || _password.text.isEmpty)) {
-      showSkySnackBar(context, '开启鉴权时请填写用户名与密码');
+    if (_enabled && (_username.text.trim().isEmpty || _password.text.isEmpty)) {
+      showSkySnackBar(context, '局域网共享强制鉴权，请填写用户名与密码');
       return;
     }
     Navigator.of(context).pop(<String, Object>{
       'enabled': _enabled,
       'port': _port.text.trim().isEmpty ? '7890' : _port.text.trim(),
-      'auth': _authEnabled,
+      'auth': true,
       'username': _username.text.trim(),
       'password': _password.text,
     });
@@ -5967,7 +5920,7 @@ class _LanShareSheetState extends State<_LanShareSheet> {
       children: <Widget>[
         SwitchRow(
           title: '开启局域网共享',
-          subtitle: '监听局域网地址，其他设备可连接本机代理端口',
+          subtitle: '监听局域网地址，其他设备凭用户名密码连接本机代理端口',
           icon: Icons.wifi_outlined,
           value: _enabled,
           onChanged: (bool value) => setState(() => _enabled = value),
@@ -5982,29 +5935,20 @@ class _LanShareSheetState extends State<_LanShareSheet> {
             icon: Icons.numbers_outlined,
             keyboardType: TextInputType.number,
           ),
-          SwitchRow(
-            title: '连接鉴权',
-            subtitle: '要求局域网设备使用用户名与密码连接',
-            icon: Icons.lock_outline,
-            value: _authEnabled,
-            onChanged: (bool value) => setState(() => _authEnabled = value),
+          const SizedBox(height: AppSpacing.md),
+          _sheetField(
+            context,
+            controller: _username,
+            label: '用户名（强制鉴权）',
+            icon: Icons.person_outline,
           ),
-          if (_authEnabled) ...<Widget>[
-            const SizedBox(height: AppSpacing.md),
-            _sheetField(
-              context,
-              controller: _username,
-              label: '用户名',
-              icon: Icons.person_outline,
-            ),
-            _sheetField(
-              context,
-              controller: _password,
-              label: '密码',
-              icon: Icons.lock_outline,
-              obscure: true,
-            ),
-          ],
+          _sheetField(
+            context,
+            controller: _password,
+            label: '密码（强制鉴权）',
+            icon: Icons.lock_outline,
+            obscure: true,
+          ),
         ],
         const SizedBox(height: AppSpacing.md),
         _GradientButton(label: '保存', onTap: _submit),

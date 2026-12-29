@@ -92,7 +92,7 @@ class CompileOptions {
     this.tlsFingerprint = '',
     this.lanShareEnabled = false,
     this.lanPort = 7890,
-    this.lanAuthEnabled = false,
+    this.lanAuthEnabled = true,
     this.lanUsername = '',
     this.lanPassword = '',
     this.perAppMode = 'off',
@@ -194,6 +194,13 @@ class CompileOptions {
   /// Expose a mixed inbound on 0.0.0.0:[lanPort] for LAN devices.
   /// When [lanPort] equals the profile mixed port the local mixed
   /// inbound is widened instead of adding a second listener.
+  /// LAN authentication is mandatory: the inbound is only ever
+  /// emitted with [lanUsername]/[lanPassword] as its sole user,
+  /// and incomplete credentials fail closed (no LAN listener at
+  /// all) instead of degrading into an open LAN proxy.
+  /// [lanAuthEnabled] is kept for persisted-settings compatibility
+  /// only — the compiler ignores it, there is no unauthenticated
+  /// LAN mode to switch back to.
   final bool lanShareEnabled;
   final int lanPort;
   final bool lanAuthEnabled;
@@ -453,6 +460,11 @@ List<({String code, String message})> _nodeCredentialProblems(
   final String label = node.name.trim().isEmpty ? node.id : node.name;
   void add(String code, String message) =>
       problems.add((code: code, message: message));
+  if (node.isTailscaleEndpoint) {
+    add('node_tailscale_unsupported',
+        '节点「$label」是 Tailscale 端点，当前内核构建未包含该组件，暂不支持，已排除出出口池');
+    return problems;
+  }
   if (node.server.trim().isEmpty) {
     add('node_server_empty', '节点「$label」缺少服务器地址');
   }
@@ -1020,6 +1032,16 @@ List<CompileIssue> validateCompileInputs(
     );
   }
 
+  // -- LAN sharing fails closed without credentials ----------------------
+  if (options.lanShareEnabled &&
+      (options.lanUsername.trim().isEmpty || options.lanPassword.isEmpty)) {
+    warn(
+      'lan_auth_incomplete',
+      '局域网共享已开启但未设置用户名/密码：认证为强制要求，'
+          '本次不开放局域网代理，请在设置中补齐凭据',
+    );
+  }
+
   // -- node credentials (the kernel validates every outbound) -------------
   for (final ProxyNode node in kept) {
     for (final problem in _nodeCredentialProblems(node)) {
@@ -1258,7 +1280,10 @@ class _Compiler {
           detourByNodeId,
         ),
         _xhttpExcluded =
-            nodes.where((ProxyNode n) => n.isXhttpNode && !n.isInfoNode).length;
+            nodes.where((ProxyNode n) => n.isXhttpNode && !n.isInfoNode).length,
+        _tailscaleExcluded = nodes
+            .where((ProxyNode n) => n.isTailscaleEndpoint && !n.isInfoNode)
+            .length;
 
   /// Prune/isolate selection (see [_selectCompiledNodes]):
   /// [nodes] is only the kept set, so unreferenced and isolated
@@ -1285,6 +1310,10 @@ class _Compiler {
 
   /// xhttp nodes dropped before compile (aggregated warning).
   final int _xhttpExcluded;
+
+  /// Tailscale endpoints dropped before compile (aggregated
+  /// warning; bundled libbox has no Tailscale component).
+  final int _tailscaleExcluded;
 
   /// Node object -> outbound tag. Keyed by identity, not id, so
   /// kept duplicate-id nodes each get their own outbound instead
@@ -1449,6 +1478,10 @@ class _Compiler {
     if (_xhttpExcluded > 0) {
       _warn('node_xhttp_unsupported',
           '$_xhttpExcluded 个 xhttp 节点 sing-box 内核不支持，已排除出出口池（参数保留，可导出到其他客户端）');
+    }
+    if (_tailscaleExcluded > 0) {
+      _warn('node_tailscale_unsupported',
+          '$_tailscaleExcluded 个 Tailscale 端点当前内核构建未包含该组件，暂不支持，已排除出出口池（不会按 WireGuard 启动）');
     }
     if (_selection.isolated.isNotEmpty) {
       final String names = _selection.isolated
@@ -2278,7 +2311,8 @@ class _Compiler {
   /// by the same tag pools reference.
   List<Map<String, dynamic>> _endpoints() {
     return nodes
-        .where((n) => n.protocol == ProxyProtocol.wireguard)
+        .where((n) =>
+            n.protocol == ProxyProtocol.wireguard && !n.isTailscaleEndpoint)
         .map((node) {
       final local = node.options['localAddress'];
       final reserved = node.options['reserved'];
@@ -3086,12 +3120,13 @@ class _Compiler {
 
   // -- inbounds ---------------------------------------------------------------
 
-  /// Fail closed: LAN auth on but credentials incomplete must
-  /// never degrade into an open LAN proxy — the LAN inbound is
-  /// not emitted at all until username+password are both set.
+  /// Fail closed: LAN auth is mandatory, so incomplete
+  /// credentials must never degrade into an open LAN proxy —
+  /// the LAN inbound is not emitted at all until
+  /// username+password are both set, whatever the legacy
+  /// lanAuthEnabled flag says.
   bool get _lanAuthIncomplete =>
-      options.lanAuthEnabled &&
-      (options.lanUsername.trim().isEmpty || options.lanPassword.isEmpty);
+      options.lanUsername.trim().isEmpty || options.lanPassword.isEmpty;
 
   bool get _lanEnabled =>
       options.lanShareEnabled &&
@@ -3108,25 +3143,31 @@ class _Compiler {
 
   /// Whether the reserved local/probe users (probe_auth.dart)
   /// are emitted on the mixed inbound. Only on the loopback
-  /// listener: when LAN sharing widens the same port, the known
-  /// probe password would let any LAN device bypass LAN auth
-  /// and pick an exit pool, so probe users and their rules are
-  /// omitted there and per-pool measurement is unavailable in
-  /// that configuration (the network card says so).
+  /// listener: when LAN sharing widens the same port, the local
+  /// credential must not become a second way past LAN auth (or
+  /// a way to pick an exit pool from the LAN), so probe users
+  /// and their rules are omitted there and per-pool measurement
+  /// is unavailable in that configuration (the network card
+  /// says so).
   bool get _probeAuthEnabled => profile.mixedPort > 0 && !_lanSharesMixed;
 
-  /// Users of the loopback mixed inbound: ordinary local traffic
-  /// plus one measurement user per pool and the direct probe.
-  /// A non-empty `users` list makes sing-box require auth from
+  /// Users of the loopback proxy inbounds (mixed, plus the
+  /// extra SOCKS/HTTP listeners): ordinary local traffic plus
+  /// one measurement user per pool and the direct probe, all
+  /// sharing the random per-start [localProxyPassword]. A
+  /// non-empty `users` list makes sing-box require auth from
   /// every client of the inbound, so internal clients present
   /// [kLocalProxyUsername] (normal routing, no rule matches it)
-  /// and unauthenticated third-party local proxy use now needs
-  /// those credentials too — the price of `auth_user` routing.
+  /// and no other app on the device can use a loopback proxy
+  /// port — or pick an exit pool — without the credential.
+  /// Probe route rules additionally pin the inbound to the
+  /// mixed listener, so a probe user on SOCKS/HTTP gains no
+  /// pool selection.
   List<Map<String, dynamic>> _mixedUsers() {
     final Set<String> seen = <String>{};
     Map<String, dynamic> user(String username) => <String, dynamic>{
           'username': username,
-          'password': kLocalProxyPassword,
+          'password': localProxyPassword,
         };
     return <Map<String, dynamic>>[
       if (seen.add(kLocalProxyUsername)) user(kLocalProxyUsername),
@@ -3181,18 +3222,18 @@ class _Compiler {
     final List<String> perApp = options.effectivePerAppPackages;
     final bool lan = _lanEnabled;
     final bool lanSharesMixed = _lanSharesMixed;
-    final List<Map<String, dynamic>> lanUsers = options.lanAuthEnabled &&
-            options.lanUsername.trim().isNotEmpty &&
-            options.lanPassword.isNotEmpty
-        ? <Map<String, dynamic>>[
-            <String, dynamic>{
-              'username': options.lanUsername.trim(),
-              'password': options.lanPassword,
-            },
-          ]
-        : const <Map<String, dynamic>>[];
+    // LAN users: always exactly the configured credentials.
+    // _lanEnabled already requires them complete, so a LAN
+    // listener never exists without this user list.
+    final List<Map<String, dynamic>> lanUsers = <Map<String, dynamic>>[
+      <String, dynamic>{
+        'username': options.lanUsername.trim(),
+        'password': options.lanPassword,
+      },
+    ];
+    final List<Map<String, dynamic>> localUsers = _mixedUsers();
     final List<Map<String, dynamic>> mixedUsers =
-        lanSharesMixed ? lanUsers : _mixedUsers();
+        lanSharesMixed ? lanUsers : localUsers;
     return <Map<String, dynamic>>[
       if (profile.tunEnabled)
         <String, dynamic>{
@@ -3229,8 +3270,8 @@ class _Compiler {
           'listen_port': profile.mixedPort,
           // Loopback: reserved local/probe users (auth_user
           // measurement). LAN-widened: only the user's LAN
-          // credentials, never the known probe password.
-          if (mixedUsers.isNotEmpty) 'users': mixedUsers,
+          // credentials, never the local/probe credential.
+          'users': mixedUsers,
         },
       if (options.socksInboundPort > 0 &&
           options.socksInboundPort <= 65535 &&
@@ -3243,6 +3284,10 @@ class _Compiler {
           'tag': 'socks-in',
           'listen': '127.0.0.1',
           'listen_port': options.socksInboundPort,
+          // Same mandatory auth as the mixed inbound: a loopback
+          // SOCKS port without users was an open proxy for every
+          // app on the device.
+          'users': localUsers,
         },
       if (options.httpInboundPort > 0 &&
           options.httpInboundPort <= 65535 &&
@@ -3256,6 +3301,9 @@ class _Compiler {
           'tag': 'http-in',
           'listen': '127.0.0.1',
           'listen_port': options.httpInboundPort,
+          // Same mandatory auth as the mixed inbound (see
+          // socks-in above).
+          'users': localUsers,
         },
       if (lan && !lanSharesMixed)
         <String, dynamic>{
@@ -3263,7 +3311,7 @@ class _Compiler {
           'tag': kLanInTag,
           'listen': '0.0.0.0',
           'listen_port': options.lanPort,
-          if (lanUsers.isNotEmpty) 'users': lanUsers,
+          'users': lanUsers,
         },
     ];
   }
@@ -3483,8 +3531,16 @@ class _Compiler {
   }
 
   /// One policy compiles to one route rule per condition group when
-  /// the class logic is OR (any group hits), or a single combined
-  /// rule when AND / inverted / matcher-less (catch-all).
+  /// the class logic is OR (any group hits). AND / inverted classes
+  /// with several groups compile to one `logical` rule nesting one
+  /// sub-rule per group: a flat sing-box default rule does NOT AND
+  /// its fields — the kernel ORs the address fields together
+  /// (domain/suffix/keyword/regex/ip_cidr/ip_is_private/rule_set),
+  /// ORs port with port_range, and only ANDs across those buckets,
+  /// so a flat AND policy (suffix + keyword, domain + rule-set…)
+  /// was silently widened to OR, and a flat inverted policy
+  /// inverted the kernel's grouping instead of the class logic.
+  /// Single-group and matcher-less (catch-all) classes stay flat.
   List<Map<String, dynamic>> _policyRules(FlowPolicy policy) {
     final c = policy.flowClass;
     // Matcher fields in a stable order; empty fields dropped.
@@ -3533,7 +3589,24 @@ class _Compiler {
       return rule;
     }
 
-    if (c.logic == FlowLogic.and || c.invert || groups.length <= 1) {
+    if (groups.length > 1 && (c.logic == FlowLogic.and || c.invert)) {
+      // Logical nesting: mode carries the class logic and invert
+      // flips the combined result, exactly the model semantics.
+      // Sub-rules carry no action of their own (kernel rejects
+      // nested actions); the action lives on the outer rule.
+      final rule = <String, dynamic>{
+        'type': 'logical',
+        'mode': c.logic.name,
+        'rules': <Map<String, dynamic>>[
+          for (final MapEntry<String, Object> e in groups)
+            <String, dynamic>{e.key: e.value},
+        ],
+        if (c.invert) 'invert': true,
+      };
+      _applyAction(rule, policy);
+      return <Map<String, dynamic>>[rule];
+    }
+    if (groups.length <= 1) {
       return <Map<String, dynamic>>[build(groups)];
     }
     return <Map<String, dynamic>>[

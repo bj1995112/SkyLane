@@ -1803,6 +1803,640 @@ ParseResult parseClashYaml(String content, {ImportProgress? onProgress}) {
   );
 }
 
+/// Compiles a Clash/mihomo proxy-group `filter` / `exclude-filter`
+/// pattern for Dart. Those patterns are written for Go RE2 /
+/// regexp2, whose inline flags Dart rejects in bare form —
+/// `(?i)hk|hong` is the common case and used to throw here, after
+/// which the group silently became the whole node pool.
+///
+/// Flags are applied textually, never via Dart scoped-modifier
+/// groups: bare `(?i)` / `(?im-s)` / `(?-i)` (rest of the
+/// enclosing group) and scoped `(?i:…)` only change the
+/// translator's flag state, and the body is rewritten —
+/// case-insensitive letters become `[hH]` (character classes gain
+/// their case counterparts), `s` turns `.` into `[\s\S]`, `m`
+/// turns `^`/`$` into line anchors, `x` drops whitespace and
+/// comments, `U` swaps quantifier greediness. (Dart's own
+/// `(?i:hk|jp)` modifier groups parse but only apply the flag to
+/// the last alternative in the current VM, so they cannot be
+/// trusted for alternations.)
+///
+/// Also rewritten: `(?P<name>…)` / `(?'name'…)` named groups,
+/// `(?P=name)` back-references, `\pL` property shorthands, POSIX
+/// classes (`[[:alpha:]]`), `\Q…\E` quoting and `\A`/`\z`
+/// anchors. Anything Dart cannot express (atomic groups,
+/// conditionals, possessive quantifiers, unknown flags, …)
+/// throws [FormatException]; the caller must fail closed (add
+/// no nodes) rather than fall back to an unfiltered pool.
+RegExp compileClashFilterRegExp(String pattern) {
+  final _ClashFilterTranslator translator = _ClashFilterTranslator();
+  final String translated = translator.translate(pattern);
+  return RegExp(translated, unicode: translator.needsUnicode);
+}
+
+class _RegexFlags {
+  const _RegexFlags({
+    this.i = false,
+    this.m = false,
+    this.s = false,
+    this.x = false,
+    this.u = false,
+  });
+
+  final bool i;
+  final bool m;
+  final bool s;
+  final bool x;
+
+  /// RE2 `U`: quantifiers are lazy by default, `*?` is greedy.
+  final bool u;
+
+  _RegexFlags apply(String set, String unset) {
+    bool pick(String flag, bool current) =>
+        set.contains(flag) ? true : (unset.contains(flag) ? false : current);
+    return _RegexFlags(
+      i: pick('i', i),
+      m: pick('m', m),
+      s: pick('s', s),
+      x: pick('x', x),
+      u: pick('U', u),
+    );
+  }
+}
+
+class _RegexFrame {
+  _RegexFrame(this.flagsBefore);
+
+  /// Flags to restore when this group closes.
+  final _RegexFlags flagsBefore;
+}
+
+class _ClashFilterTranslator {
+  bool needsUnicode = false;
+
+  static const Map<String, String> _posixClasses = <String, String>{
+    'alnum': '0-9A-Za-z',
+    'alpha': 'A-Za-z',
+    'ascii': r'\x00-\x7F',
+    'blank': r' \t',
+    'cntrl': r'\x00-\x1F\x7F',
+    'digit': '0-9',
+    'graph': r'\x21-\x7E',
+    'lower': 'a-z',
+    'print': r'\x20-\x7E',
+    'punct': r'!-/:-@\[-`{-~',
+    'space': r'\s',
+    'upper': 'A-Z',
+    'word': r'\w',
+    'xdigit': '0-9A-Fa-f',
+  };
+
+  static final RegExp _letter = RegExp(r'\p{L}', unicode: true);
+
+  /// `[xX]` for a case-insensitive literal letter, or the letter
+  /// itself when it has no single-character case counterpart.
+  static String _foldedLetter(String ch) {
+    if (!_letter.hasMatch(ch)) return ch;
+    final String upper = ch.toUpperCase();
+    final String lower = ch.toLowerCase();
+    if (upper.length != 1 || lower.length != 1 || upper == lower) {
+      return ch;
+    }
+    return '[$lower$upper]';
+  }
+
+  /// Opposite-case counterpart of a single letter, or null.
+  static String? _counterpart(String ch) {
+    if (ch.length != 1 || !_letter.hasMatch(ch)) return null;
+    final String upper = ch.toUpperCase();
+    final String lower = ch.toLowerCase();
+    if (upper.length != 1 || lower.length != 1 || upper == lower) {
+      return null;
+    }
+    return ch == lower ? upper : lower;
+  }
+
+  String translate(String pattern) {
+    final StringBuffer out = StringBuffer();
+    _RegexFlags flags = const _RegexFlags();
+    // Bottom frame is the whole pattern; bare flags there apply
+    // to the remainder of the input.
+    final List<_RegexFrame> stack = <_RegexFrame>[_RegexFrame(flags)];
+    int pos = 0;
+
+    bool startsWith(String token) => pattern.startsWith(token, pos);
+
+    void emitQuantifier(String quantifier, int after) {
+      bool lazy = false;
+      if (after < pattern.length && pattern[after] == '+') {
+        throw const FormatException('possessive quantifier unsupported');
+      }
+      if (after < pattern.length && pattern[after] == '?') {
+        lazy = true;
+        after++;
+      }
+      out.write(quantifier);
+      if (flags.u ? !lazy : lazy) out.write('?');
+      pos = after;
+    }
+
+    while (pos < pattern.length) {
+      final String ch = pattern[pos];
+
+      if (ch == r'\') {
+        pos = _translateEscape(pattern, pos, out, flags);
+        continue;
+      }
+      if (flags.x && ' \t\n\r\f\v'.contains(ch)) {
+        pos++;
+        continue;
+      }
+      if (flags.x && ch == '#') {
+        while (pos < pattern.length && pattern[pos] != '\n') {
+          pos++;
+        }
+        continue;
+      }
+      if (ch == '[') {
+        pos = _translateClass(pattern, pos, out, flags);
+        continue;
+      }
+      if (ch == '.') {
+        out.write(flags.s ? r'[\s\S]' : '.');
+        pos++;
+        continue;
+      }
+      if (ch == '^') {
+        out.write(flags.m ? r'(?:^|(?<=\n))' : '^');
+        pos++;
+        continue;
+      }
+      if (ch == r'$') {
+        out.write(flags.m ? r'(?:$|(?=\n))' : r'$');
+        pos++;
+        continue;
+      }
+      if (ch == '(') {
+        if (!startsWith('(?')) {
+          out.write('(');
+          stack.add(_RegexFrame(flags));
+          pos++;
+          continue;
+        }
+        // (?#comment) — dropped, no group.
+        if (startsWith('(?#')) {
+          final int end = pattern.indexOf(')', pos + 3);
+          if (end < 0) {
+            throw const FormatException('unterminated (?#comment)');
+          }
+          pos = end + 1;
+          continue;
+        }
+        if (startsWith('(?>')) {
+          throw const FormatException('atomic group unsupported');
+        }
+        if (startsWith('(?(')) {
+          throw const FormatException('conditional group unsupported');
+        }
+        // (?<name>…) / (?P<name>…) / (?'name'…); (?<= and (?<!
+        // are look-behind, handled by the plain-group branch.
+        final Match? quoted = RegExp(r"\(\?'([A-Za-z_][A-Za-z0-9_]*)'>")
+            .matchAsPrefix(pattern, pos);
+        if (quoted != null) {
+          out.write('(?<${quoted.group(1)}>');
+          stack.add(_RegexFrame(flags));
+          pos = quoted.end;
+          continue;
+        }
+        final Match? named = RegExp(r'\(\?(?:P<|<)([A-Za-z_][A-Za-z0-9_]*)>')
+            .matchAsPrefix(pattern, pos);
+        if (named != null && !startsWith('(?<=') && !startsWith('(?<!')) {
+          out.write('(?<${named.group(1)}>');
+          stack.add(_RegexFrame(flags));
+          pos = named.end;
+          continue;
+        }
+        final Match? backref = RegExp(r'\(\?P=([A-Za-z_][A-Za-z0-9_]*)\)')
+            .matchAsPrefix(pattern, pos);
+        if (backref != null) {
+          if (flags.i) {
+            throw const FormatException(
+              'case-insensitive back-reference unsupported',
+            );
+          }
+          out.write(r'\k<');
+          out.write(backref.group(1));
+          out.write('>');
+          pos = backref.end;
+          continue;
+        }
+        // Inline flags: (?flags) bare or (?flags:…) scoped.
+        // Both only change the flag state; the body is rewritten
+        // textually (see the doc on compileClashFilterRegExp).
+        final Match? flagGroup =
+            RegExp(r'\(\?([A-Za-z]*)(?:-([A-Za-z]*))?([:)])')
+                .matchAsPrefix(pattern, pos);
+        if (flagGroup != null &&
+            ((flagGroup.group(1) ?? '').isNotEmpty ||
+                (flagGroup.group(2) ?? '').isNotEmpty)) {
+          final String set = flagGroup.group(1) ?? '';
+          final String unset = flagGroup.group(2) ?? '';
+          for (final String flag in (set + unset).split('')) {
+            if (!'imsxU'.contains(flag)) {
+              throw FormatException('unsupported regex flag: $flag');
+            }
+          }
+          if (flagGroup.group(3) == ':') {
+            out.write('(?:');
+            stack.add(_RegexFrame(flags));
+          }
+          flags = flags.apply(set, unset);
+          pos = flagGroup.end;
+          continue;
+        }
+        // Plain non-capturing / look-around groups pass through.
+        bool plain = false;
+        for (final String token in const <String>[
+          '(?:',
+          '(?=',
+          '(?!',
+          '(?<=',
+          '(?<!',
+        ]) {
+          if (startsWith(token)) {
+            out.write(token);
+            stack.add(_RegexFrame(flags));
+            pos += token.length;
+            plain = true;
+            break;
+          }
+        }
+        if (plain) continue;
+        throw FormatException(
+          'unsupported regex group at ${pattern.substring(pos)}',
+        );
+      }
+      if (ch == ')') {
+        if (stack.length <= 1) {
+          throw const FormatException('unbalanced ) in regex');
+        }
+        final _RegexFrame frame = stack.removeLast();
+        out.write(')');
+        flags = frame.flagsBefore;
+        pos++;
+        continue;
+      }
+      if (ch == '*' || ch == '+' || ch == '?') {
+        emitQuantifier(ch, pos + 1);
+        continue;
+      }
+      if (ch == '{') {
+        final Match? brace =
+            RegExp(r'\{\d+(?:,\d*)?\}').matchAsPrefix(pattern, pos);
+        if (brace != null) {
+          emitQuantifier(brace.group(0)!, brace.end);
+          continue;
+        }
+      }
+      out.write(flags.i ? _foldedLetter(ch) : ch);
+      pos++;
+    }
+    if (stack.length != 1) {
+      throw const FormatException('unbalanced ( in regex');
+    }
+    return out.toString();
+  }
+
+  /// Translates one escape sequence starting at [pos] (the
+  /// backslash); returns the index just past it.
+  int _translateEscape(
+    String pattern,
+    int pos,
+    StringBuffer out,
+    _RegexFlags flags,
+  ) {
+    if (pos + 1 >= pattern.length) {
+      throw const FormatException('trailing backslash in regex');
+    }
+    final String c = pattern[pos + 1];
+    switch (c) {
+      case 'Q':
+        // \Q…\E literal quoting (RE2).
+        final int end = pattern.indexOf(r'\E', pos + 2);
+        final String literal = end < 0
+            ? pattern.substring(pos + 2)
+            : pattern.substring(pos + 2, end);
+        if (flags.i) {
+          for (final String ch in literal.split('')) {
+            out.write(
+                _letter.hasMatch(ch) ? _foldedLetter(ch) : RegExp.escape(ch));
+          }
+        } else {
+          out.write(RegExp.escape(literal));
+        }
+        return end < 0 ? pattern.length : end + 2;
+      case 'p':
+      case 'P':
+        return _translateProperty(pattern, pos, out);
+      case 'A':
+        out.write(r'(?<![\s\S])');
+        return pos + 2;
+      case 'z':
+        out.write(r'(?![\s\S])');
+        return pos + 2;
+      case 'C':
+        throw const FormatException(r'\C unsupported');
+      case 'a':
+        out.write(r'\x07');
+        return pos + 2;
+      case 'e':
+        out.write(r'\x1B');
+        return pos + 2;
+      case 'k':
+        final Match? named = RegExp(
+          r"\\k(?:<([A-Za-z_][A-Za-z0-9_]*)>|'([A-Za-z_][A-Za-z0-9_]*)')",
+        ).matchAsPrefix(pattern, pos);
+        if (named == null) {
+          throw const FormatException(r'unsupported \k escape');
+        }
+        if (flags.i) {
+          throw const FormatException(
+            'case-insensitive back-reference unsupported',
+          );
+        }
+        out.write(r'\k<${named.group(1) ?? named.group(2)}>');
+        return named.end;
+      case 'x':
+      case 'u':
+        // \xHH / \uHHHH / \x{…} / \u{…}: consume the whole
+        // escape so its hex digits are not folded as literals,
+        // and fold the decoded letter under (?i).
+        final (int end, int? codePoint) = _scanHexEscape(pattern, pos);
+        final String? decoded =
+            codePoint == null ? null : String.fromCharCode(codePoint);
+        if (flags.i && decoded != null && _counterpart(decoded) != null) {
+          out.write(_foldedLetter(decoded));
+        } else if (pattern[pos + 1] == 'x' &&
+            pos + 2 < pattern.length &&
+            pattern[pos + 2] == '{') {
+          // RE2 \x{10FFFF} is Dart \u{10FFFF}.
+          needsUnicode = true;
+          out.write(r'\u');
+          out.write(pattern.substring(pos + 2, end));
+        } else {
+          out.write(pattern.substring(pos, end));
+        }
+        return end;
+      case 'c':
+        // \cX control character: consume the letter as-is.
+        if (pos + 2 >= pattern.length) {
+          throw const FormatException(r'unterminated \c escape');
+        }
+        out.write(pattern.substring(pos, pos + 3));
+        return pos + 3;
+      default:
+        if ('123456789'.contains(c) && flags.i) {
+          throw const FormatException(
+            'case-insensitive back-reference unsupported',
+          );
+        }
+        // Identity escapes of punctuation (\-, \_, \ , \#…)
+        // are literal characters; emit them bare so a later
+        // unicode-mode compile (for \p) does not reject them.
+        // Regex syntax characters keep their escape.
+        const String syntax = r'^$\.*+?()[]{}|/';
+        final bool alphanumeric = RegExp(r'[A-Za-z0-9]').hasMatch(c);
+        if (!alphanumeric && !syntax.contains(c)) {
+          out.write(c);
+        } else {
+          out.write(r'\');
+          out.write(c);
+        }
+        return pos + 2;
+    }
+  }
+
+  /// Scans `\xHH`, `\uHHHH`, `\x{…}` or `\u{…}` at [pos];
+  /// returns the end index and the decoded code point (null
+  /// when the escape is malformed and left for Dart to reject).
+  (int, int?) _scanHexEscape(String pattern, int pos) {
+    if (pos + 2 < pattern.length && pattern[pos + 2] == '{') {
+      final int end = pattern.indexOf('}', pos + 3);
+      if (end < 0) {
+        throw FormatException('unterminated \\${pattern[pos + 1]}{…}');
+      }
+      return (
+        end + 1,
+        int.tryParse(pattern.substring(pos + 3, end), radix: 16),
+      );
+    }
+    final int digits = pattern[pos + 1] == 'x' ? 2 : 4;
+    final int end = pos + 2 + digits;
+    if (end > pattern.length) return (pattern.length, null);
+    final String hex = pattern.substring(pos + 2, end);
+    if (!RegExp(r'^[0-9A-Fa-f]+$').hasMatch(hex)) return (end, null);
+    return (end, int.parse(hex, radix: 16));
+  }
+
+  int _translateProperty(String pattern, int pos, StringBuffer out) {
+    // \pL / \PL shorthand or \p{…} / \P{…}.
+    needsUnicode = true;
+    final String kind = pattern[pos + 1];
+    if (pos + 2 < pattern.length && pattern[pos + 2] == '{') {
+      final int end = pattern.indexOf('}', pos + 3);
+      if (end < 0) {
+        throw const FormatException(r'unterminated \p{…}');
+      }
+      out.write('\\$kind{${pattern.substring(pos + 3, end)}}');
+      return end + 1;
+    }
+    if (pos + 2 >= pattern.length ||
+        !RegExp(r'[A-Za-z]').hasMatch(pattern[pos + 2])) {
+      throw const FormatException(r'unsupported \p escape');
+    }
+    out.write('\\$kind{${pattern[pos + 2]}}');
+    return pos + 3;
+  }
+
+  /// Translates one character class starting at [pos] (`[`);
+  /// returns the index just past the closing `]`. Under (?i)
+  /// the class gains the case counterparts of its letters and
+  /// letter ranges (inside a negated class too, so [^a] also
+  /// excludes A).
+  int _translateClass(
+    String pattern,
+    int pos,
+    StringBuffer out,
+    _RegexFlags flags,
+  ) {
+    int i = pos + 1;
+    bool negated = false;
+    if (i < pattern.length && pattern[i] == '^') {
+      negated = true;
+      i++;
+    }
+    final StringBuffer body = StringBuffer();
+    final StringBuffer extras = StringBuffer();
+    bool first = true;
+
+    // One class atom at [i]: its source text, end index, and
+    // decoded single character when it is a literal.
+    (String, int, String?) atom(int i) {
+      final String ch = pattern[i];
+      if (ch != r'\') return (ch, i + 1, ch);
+      if (i + 1 >= pattern.length) {
+        throw const FormatException('trailing backslash in regex');
+      }
+      final String c = pattern[i + 1];
+      if (c == 'x' || c == 'u') {
+        final (int end, int? codePoint) = _scanHexEscape(pattern, i);
+        return (
+          pattern.substring(i, end),
+          end,
+          codePoint == null ? null : String.fromCharCode(codePoint),
+        );
+      }
+      return (pattern.substring(i, i + 2), i + 2, null);
+    }
+
+    while (i < pattern.length) {
+      final String ch = pattern[i];
+      if (ch == ']' && !first) {
+        String bodyText = body.toString();
+        if (extras.isNotEmpty &&
+            bodyText.endsWith('-') &&
+            !bodyText.endsWith(r'\-')) {
+          // A trailing literal '-' would form a range with the
+          // first extra; escape it.
+          bodyText = '${bodyText.substring(0, bodyText.length - 1)}\\-';
+        }
+        out.write('[');
+        if (negated) out.write('^');
+        out.write(bodyText);
+        out.write(extras);
+        out.write(']');
+        return i + 1;
+      }
+      if (ch == ']' && first) {
+        // RE2 []a] is a class containing ] and a; Dart reads
+        // [] as an empty class, so escape the leading ].
+        body.write(r'\]');
+        first = false;
+        i++;
+        continue;
+      }
+      first = false;
+      // POSIX class [:alpha:] / [:^alpha:] inside the brackets.
+      if (ch == '[' && i + 1 < pattern.length && pattern[i + 1] == ':') {
+        final int end = pattern.indexOf(':]', i + 2);
+        if (end >= 0) {
+          String name = pattern.substring(i + 2, end);
+          final bool posixNegated = name.startsWith('^');
+          if (posixNegated) name = name.substring(1);
+          final String? ranges = _posixClasses[name];
+          if (ranges == null) {
+            throw FormatException('unsupported POSIX class: $name');
+          }
+          if (posixNegated) {
+            // Only the sole-content form [[:^alpha:]] (or its
+            // double negation) has a direct Dart equivalent.
+            final bool sole = body.isEmpty &&
+                extras.isEmpty &&
+                end + 2 < pattern.length &&
+                pattern[end + 2] == ']';
+            if (!sole) {
+              throw const FormatException(
+                'negated POSIX class in a compound class unsupported',
+              );
+            }
+            out.write(posixNegated == negated ? '[$ranges]' : '[^$ranges]');
+            return end + 3;
+          }
+          body.write(ranges);
+          if (flags.i && name == 'lower') extras.write('A-Z');
+          if (flags.i && name == 'upper') extras.write('a-z');
+          i = end + 2;
+          continue;
+        }
+      }
+      if (ch == '-' && i + 1 < pattern.length && pattern[i + 1] == '[') {
+        throw const FormatException('character class subtraction unsupported');
+      }
+      if (ch == '&' && i + 1 < pattern.length && pattern[i + 1] == '&') {
+        throw const FormatException('character class intersection unsupported');
+      }
+      if (ch == r'\' &&
+          i + 1 < pattern.length &&
+          (pattern[i + 1] == 'p' || pattern[i + 1] == 'P')) {
+        i = _translateProperty(pattern, i, body);
+        continue;
+      }
+      if (ch == r'\' &&
+          i + 1 < pattern.length &&
+          (pattern[i + 1] == 'Q' || pattern[i + 1] == 'C')) {
+        throw FormatException('\\${pattern[i + 1]} in character class '
+            'unsupported');
+      }
+      // Range atom-atom, or a single atom.
+      final (String firstText, int afterFirst, String? firstChar) = atom(i);
+      final bool isRange = afterFirst + 1 < pattern.length &&
+          pattern[afterFirst] == '-' &&
+          pattern[afterFirst + 1] != ']';
+      if (isRange) {
+        final (String lastText, int afterLast, String? lastChar) =
+            atom(afterFirst + 1);
+        body.write(firstText);
+        body.write('-');
+        body.write(lastText);
+        if (flags.i) {
+          extras.write(_rangeCounterpart(firstChar, lastChar));
+        }
+        i = afterLast;
+        continue;
+      }
+      body.write(firstText);
+      if (flags.i && firstChar != null) {
+        final String? counterpart = _counterpart(firstChar);
+        if (counterpart != null) extras.write(counterpart);
+      }
+      i = afterFirst;
+    }
+    throw const FormatException('unterminated character class');
+  }
+
+  /// Case counterpart range for a class range under (?i), or
+  /// '' when the range needs none. Throws when the range covers
+  /// letters partially in a way with no simple counterpart.
+  String _rangeCounterpart(String? first, String? last) {
+    if (first == null ||
+        last == null ||
+        first.length != 1 ||
+        last.length != 1) {
+      return '';
+    }
+    final int lo = first.codeUnitAt(0);
+    final int hi = last.codeUnitAt(0);
+    bool within(int a, int b) => lo >= a && hi <= b;
+    if (within(0x61, 0x7A)) {
+      return '${first.toUpperCase()}-${last.toUpperCase()}';
+    }
+    if (within(0x41, 0x5A)) {
+      return '${first.toLowerCase()}-${last.toLowerCase()}';
+    }
+    final bool coversLower = lo <= 0x61 && hi >= 0x7A;
+    final bool coversUpper = lo <= 0x41 && hi >= 0x5A;
+    if (coversLower && coversUpper) return '';
+    final bool touchesLetters =
+        (lo <= 0x7A && hi >= 0x61) || (lo <= 0x5A && hi >= 0x41);
+    if (touchesLetters) {
+      throw FormatException(
+        'case-insensitive class range $first-$last unsupported',
+      );
+    }
+    return '';
+  }
+}
+
 int _clashGroupMemberCount(Map<String, dynamic> group, int nodeCount) {
   final int listed =
       group['proxies'] is List ? (group['proxies'] as List).length : 0;
@@ -2180,7 +2814,6 @@ ParseResult parseSingBoxJson(String content) {
     'block',
     'reject',
     'dns',
-    'tailscale',
   };
   final nodes = <ProxyNode>[];
   final errors = <String>[];
@@ -2190,6 +2823,19 @@ ParseResult parseSingBoxJson(String content) {
     final type = (entry['type'] ?? '').toString().toLowerCase();
     if (type == 'selector' || type == 'urltest') groups.add(entry);
     if (structural.contains(type)) continue;
+    if (type == 'tailscale') {
+      // Not silently swallowed: the bundled libbox build has no
+      // Tailscale endpoint component, so importing it would create
+      // a dead exit. Name it in the import errors instead (the
+      // auth key is deliberately not echoed).
+      final String tag = (entry['tag'] ?? '').toString().trim();
+      errors.add(
+        'sing-box 第 ${i + 1} 个 endpoint（tailscale'
+        '${tag.isEmpty ? '' : '「$tag」'}）已跳过：'
+        '当前内核构建未包含 Tailscale 组件，暂不支持导入为出口',
+      );
+      continue;
+    }
     try {
       nodes.add(_nodeFromSingBoxOutbound(entry));
     } catch (e) {
@@ -3222,20 +3868,43 @@ class _PolicyMapper {
       if (includeAll || filter.isNotEmpty) {
         RegExp? includeRe;
         RegExp? excludeRe;
-        try {
-          if (filter.isNotEmpty) includeRe = RegExp(filter);
-          if (excludeFilter.isNotEmpty) excludeRe = RegExp(excludeFilter);
-        } catch (_) {
-          _warn('策略组「$name」的 filter 正则无法解析，已忽略过滤');
+        // Fail closed: a filter we cannot compile must add NO
+        // nodes. Ignoring it (the old behaviour) turned a
+        // narrowed group into the whole pool — e.g. every
+        // `(?i)…` filter, which Dart rejects untranslated —
+        // and an uncompilable exclude-filter silently kept the
+        // nodes it was meant to keep out. Explicitly listed
+        // members stay; the filtered expansion adds nothing and
+        // the group does not fall back to dynamic include-all.
+        bool filterFailed = false;
+        if (filter.isNotEmpty) {
+          try {
+            includeRe = compileClashFilterRegExp(filter);
+          } catch (_) {
+            filterFailed = true;
+            _warn('策略组「$name」的 filter 正则无法解析，已放弃按过滤加入节点'
+                '（不会变成全池）');
+          }
         }
-        final List<String> matched = <String>[
-          for (final ProxyNode n in result.nodes)
-            if (n.isUsableExit &&
-                (includeRe == null || includeRe.hasMatch(n.name)) &&
-                (excludeRe == null || !excludeRe.hasMatch(n.name)))
-              n.id,
-        ];
-        filtered = includeRe != null || excludeRe != null;
+        if (excludeFilter.isNotEmpty) {
+          try {
+            excludeRe = compileClashFilterRegExp(excludeFilter);
+          } catch (_) {
+            filterFailed = true;
+            _warn('策略组「$name」的 exclude-filter 正则无法解析，已放弃按过滤加入节点'
+                '（不会变成全池）');
+          }
+        }
+        final List<String> matched = filterFailed
+            ? const <String>[]
+            : <String>[
+                for (final ProxyNode n in result.nodes)
+                  if (n.isUsableExit &&
+                      (includeRe == null || includeRe.hasMatch(n.name)) &&
+                      (excludeRe == null || !excludeRe.hasMatch(n.name)))
+                    n.id,
+              ];
+        filtered = filterFailed || includeRe != null || excludeRe != null;
         for (final String id in matched) {
           if (!nodeIds.contains(id)) nodeIds.add(id);
         }

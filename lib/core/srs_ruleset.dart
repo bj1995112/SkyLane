@@ -521,8 +521,10 @@ class _LogicalRule extends _SrsRule {
   }
 }
 
-/// One default rule: field groups AND together, values inside a
-/// group OR — same semantics as a source-JSON rule.
+/// One default rule: the address fields (domain matcher /
+/// keyword / regex / ip_cidr) OR together in the kernel, and
+/// undecidable non-address fields AND with that bucket — same
+/// semantics as a source-JSON rule.
 class _DefaultRule extends _SrsRule {
   _SuccinctSet? domainMatcher;
   _SuccinctSet? adGuardMatcher;
@@ -537,23 +539,24 @@ class _DefaultRule extends _SrsRule {
 
   @override
   (SrsVerdict, String?) evaluate({String? domain, String? ip}) {
-    SrsVerdict combined = SrsVerdict.hit;
+    SrsVerdict address = SrsVerdict.miss;
     String? hitDetail;
     bool anyGroup = false;
 
     void group(SrsVerdict v, String? detail) {
       anyGroup = true;
       if (v == SrsVerdict.hit) hitDetail ??= detail;
-      combined = combined.and(v);
+      address = address.or(v);
     }
 
     final List<int>? key =
         domain == null ? null : _reversedDomainBytes(domain.toLowerCase());
 
-    // Domain matcher / AdGuard / keyword / regex are ONE field
-    // group in kernel semantics: any of them matching hits the
-    // group (geosite sets routinely carry matcher + regex in a
-    // single rule). AND-ing them would miss almost everything.
+    // Domain matcher / AdGuard / keyword / regex / ip_cidr are
+    // ONE address bucket in kernel semantics: any of them
+    // matching hits the bucket (geosite sets routinely carry
+    // matcher + regex in a single rule). AND-ing them would
+    // miss almost everything.
     final bool hasDomainGroup = domainMatcher != null ||
         adGuardMatcher != null ||
         domainKeywords.isNotEmpty ||
@@ -606,8 +609,8 @@ class _DefaultRule extends _SrsRule {
         );
       }
     }
-    if (hasUndecidable) group(SrsVerdict.unknown, null);
-    if (!anyGroup) combined = SrsVerdict.unknown;
+    SrsVerdict combined = anyGroup ? address : SrsVerdict.unknown;
+    if (hasUndecidable) combined = combined.and(SrsVerdict.unknown);
 
     final SrsVerdict out = invert ? combined.inverted : combined;
     return (out, out == SrsVerdict.hit ? hitDetail : null);

@@ -742,12 +742,13 @@ class _DashboardPageState extends State<DashboardPage>
   Widget _networkCard(BuildContext context) {
     final settings = widget.controller.settings;
     // Mirror the compiler: probe users are omitted when LAN
-    // sharing widens the mixed port (known password must not
-    // bypass LAN auth), so pool selection is unavailable there
-    // and measurement uses the LAN credentials on the actual
-    // route instead.
-    final bool lanAuthIncomplete = settings.lanAuthEnabled &&
-        (settings.lanUsername.trim().isEmpty || settings.lanPassword.isEmpty);
+    // sharing widens the mixed port (the local credential must
+    // not bypass LAN auth), so pool selection is unavailable
+    // there and measurement uses the LAN credentials on the
+    // actual route instead. LAN auth is mandatory, so
+    // incomplete credentials mean no LAN listener at all.
+    final bool lanAuthIncomplete =
+        settings.lanUsername.trim().isEmpty || settings.lanPassword.isEmpty;
     final bool lanSharesMixed = settings.lanShareEnabled &&
         !lanAuthIncomplete &&
         settings.lanPort >= 1 &&
@@ -765,12 +766,8 @@ class _DashboardPageState extends State<DashboardPage>
               'Pool selection unavailable while LAN sharing uses the mixed port',
             )
           : null,
-      fallbackUsername: lanSharesMixed && settings.lanAuthEnabled
-          ? settings.lanUsername.trim()
-          : null,
-      fallbackPassword: lanSharesMixed && settings.lanAuthEnabled
-          ? settings.lanPassword
-          : null,
+      fallbackUsername: lanSharesMixed ? settings.lanUsername.trim() : null,
+      fallbackPassword: lanSharesMixed ? settings.lanPassword : null,
       ipv6Mode: settings.ipv6Mode,
       // Kernel selections included: an auto pool switching
       // nodes inside the kernel must re-measure instead of
@@ -1004,13 +1001,14 @@ class _DashboardPageState extends State<DashboardPage>
                     ),
                     Icon(_cardMeta[cards[i]]!.$1, size: 17),
                     const SizedBox(width: AppSpacing.s6),
-                    Text(
-                      context.tr(_cardMeta[cards[i]]!.$2),
-                      style: AppText.of(context)
-                          .body(context.palette.textPrimary)
-                          .copyWith(fontWeight: FontWeight.w700),
+                    Expanded(
+                      child: Text(
+                        context.tr(_cardMeta[cards[i]]!.$2),
+                        style: AppText.of(context)
+                            .body(context.palette.textPrimary)
+                            .copyWith(fontWeight: FontWeight.w700),
+                      ),
                     ),
-                    const Spacer(),
                     IconButton(
                       tooltip: '移除${_cardMeta[cards[i]]!.$2}卡片',
                       constraints:
@@ -1110,160 +1108,220 @@ class _DashboardPageState extends State<DashboardPage>
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         // Narrow screens: the status capsule drops the inbound
-        // detail and ellipsizes instead of squeezing the title
-        // or overflowing the row.
+        // detail (the version line below repeats it) instead of
+        // squeezing the title. Compact effective width (320px, or
+        // large text on a normal phone): the capsule moves to its
+        // own row at full width. The app title is never shrunk
+        // with a FittedBox -- it used to render at ~27px instead
+        // of 32px on every <380px phone.
+        final TextScaler scaler = MediaQuery.textScalerOf(context);
+        final double scale = scaler.scale(1);
         final bool narrow = constraints.maxWidth < 380;
-        // Two rows: title + right-aligned options on row one,
-        // version · kernel full-width on row two so the kernel
-        // version is never ellipsized away by the capsule.
+        final TextStyle titleStyle = AppText.of(context)
+            .pageTitle()
+            .copyWith(fontSize: AppType.hero, height: 1.15);
+        // Measure the title at its real rendered width (font /
+        // text scale vary): the capsule only shares the title
+        // row when title + gaps + both 44px buttons + a minimum
+        // capsule really fit, otherwise it drops to its own row
+        // instead of the title being shrunk to make room.
+        final TextPainter titlePainter = TextPainter(
+          text: TextSpan(text: AppConfig.appName, style: titleStyle),
+          textDirection: Directionality.of(context),
+          textScaler: scaler,
+          maxLines: 1,
+        )..layout();
+        final double titleWidth = titlePainter.width;
+        titlePainter.dispose();
+        final bool compact = constraints.maxWidth / scale < 340 ||
+            titleWidth + 176 > constraints.maxWidth;
+        // Extreme large text: even title + buttons overflow, so
+        // the buttons join the capsule row below the title.
+        final bool buttonsBelow = titleWidth + 96 > constraints.maxWidth;
+        final bool titleOverflows = titleWidth > constraints.maxWidth;
+        final Widget title = Text(
+          AppConfig.appName,
+          maxLines: 1,
+          softWrap: false,
+          // Only when the title alone is wider than the row
+          // (extreme text scale) does it ellipsize instead of
+          // overflowing; it is never shrunk to fit.
+          overflow: titleOverflows ? TextOverflow.ellipsis : null,
+          style: titleStyle,
+        );
+        final Widget capsule = Container(
+          padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.s10, vertical: AppSpacing.s6),
+          decoration: BoxDecoration(
+            color: context.palette.surface,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            border: Border.all(color: context.palette.border),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              StatusDot(
+                color: connected
+                    ? context.palette.success
+                    : (_busy
+                        ? context.palette.warning
+                        : (engine.kernelState == KernelState.error
+                            ? context.palette.danger
+                            : AppColors.neutral)),
+                size: 7,
+              ),
+              const SizedBox(width: AppSpacing.s6),
+              Flexible(
+                child: Text(
+                  narrow
+                      ? context.tr(_stateLabel)
+                      : '${context.tr(_stateLabel)} · $inbound',
+                  style:
+                      AppText.of(context).caption(context.palette.textPrimary),
+                ),
+              ),
+            ],
+          ),
+        );
+        final Widget editButton = Tooltip(
+          message: context.tr(_editingCards ? '完成编辑' : '编辑首页卡片'),
+          child: Material(
+            color: context.palette.surface,
+            shape: CircleBorder(
+              side: BorderSide(color: context.palette.border),
+            ),
+            child: InkWell(
+              customBorder: const CircleBorder(),
+              onTap: () => setState(() => _editingCards = !_editingCards),
+              child: SizedBox(
+                width: 44,
+                height: 44,
+                child: Icon(
+                  _editingCards
+                      ? Icons.check
+                      : Icons.dashboard_customize_outlined,
+                  size: 20,
+                ),
+              ),
+            ),
+          ),
+        );
+        final Widget bell = Stack(
+          clipBehavior: Clip.none,
+          children: <Widget>[
+            Tooltip(
+              message: errors > 0
+                  ? context.pick(
+                      '日志中心（$errors 条错误）', 'Log Center ($errors errors)')
+                  : context.tr('日志中心'),
+              child: Material(
+                color: context.palette.surface,
+                shape: CircleBorder(
+                  side: BorderSide(color: context.palette.border),
+                ),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => showLogCenter(
+                    context,
+                    engine: engine,
+                    initialLevel: errors > 0 ? '错误' : '全部级别',
+                  ),
+                  child: const SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Icon(Icons.notifications_none_outlined, size: 20),
+                  ),
+                ),
+              ),
+            ),
+            if (errors > 0)
+              Positioned(
+                right: -2,
+                top: -2,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.s5,
+                    vertical: AppSpacing.s1,
+                  ),
+                  decoration: BoxDecoration(
+                    color: context.palette.danger,
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                  child: Text(
+                    errors > 99 ? '99+' : '$errors',
+                    style: const TextStyle(
+                      color: AppColors.white,
+                      fontSize: AppType.micro,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+        // Alignment: title (+ version line below) flush left;
+        // capsule + edit + bell form one right-aligned group
+        // whose right edge matches the cards below. The capsule
+        // keeps its intrinsic width (Align inside the Flexible
+        // absorbs slack on its left, never stretches it), and
+        // group spacing is uniformly AppSpacing.sm.
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Row(
               crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
-                ConstrainedBox(
-                  // 320px + large text: title, capsule and the
-                  // two 44px buttons must share ~280px, so the
-                  // title cap shrinks and the capsule flexes.
-                  constraints: BoxConstraints(maxWidth: narrow ? 96 : 190),
-                  child: FittedBox(
-                    fit: BoxFit.scaleDown,
-                    alignment: Alignment.centerLeft,
-                    child: Text(
-                      AppConfig.appName,
-                      maxLines: 1,
-                      softWrap: false,
-                      style: AppText.of(
-                        context,
-                      )
-                          .pageTitle()
-                          .copyWith(fontSize: AppType.hero, height: 1.15),
+                if (titleOverflows) Flexible(child: title) else title,
+                if (!compact) ...<Widget>[
+                  const SizedBox(width: AppSpacing.sm),
+                  Flexible(
+                    child: Align(
+                      alignment: Alignment.centerRight,
+                      child: capsule,
                     ),
                   ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Flexible(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.s10, vertical: AppSpacing.s6),
-                    decoration: BoxDecoration(
-                      color: context.palette.surface,
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                      border: Border.all(color: context.palette.border),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        StatusDot(
-                          color: connected
-                              ? context.palette.success
-                              : (_busy
-                                  ? context.palette.warning
-                                  : (engine.kernelState == KernelState.error
-                                      ? context.palette.danger
-                                      : AppColors.neutral)),
-                          size: 7,
-                        ),
-                        const SizedBox(width: AppSpacing.s6),
-                        Flexible(
-                          child: Text(
-                            narrow
-                                ? context.tr(_stateLabel)
-                                : '${context.tr(_stateLabel)} · $inbound',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppText.of(context)
-                                .caption(context.palette.textPrimary),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Tooltip(
-                  message: context.tr(_editingCards ? '完成编辑' : '编辑首页卡片'),
-                  child: Material(
-                    color: context.palette.surface,
-                    shape: CircleBorder(
-                      side: BorderSide(color: context.palette.border),
-                    ),
-                    child: InkWell(
-                      customBorder: const CircleBorder(),
-                      onTap: () =>
-                          setState(() => _editingCards = !_editingCards),
-                      child: SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: Icon(
-                          _editingCards
-                              ? Icons.check
-                              : Icons.dashboard_customize_outlined,
-                          size: 20,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: <Widget>[
-                    Tooltip(
-                      message: errors > 0
-                          ? context.pick('日志中心（$errors 条错误）',
-                              'Log Center ($errors errors)')
-                          : context.tr('日志中心'),
-                      child: Material(
-                        color: context.palette.surface,
-                        shape: CircleBorder(
-                          side: BorderSide(color: context.palette.border),
-                        ),
-                        child: InkWell(
-                          customBorder: const CircleBorder(),
-                          onTap: () => showLogCenter(
-                            context,
-                            engine: engine,
-                            initialLevel: errors > 0 ? '错误' : '全部级别',
-                          ),
-                          child: const SizedBox(
-                            width: 44,
-                            height: 44,
-                            child: Icon(Icons.notifications_none_outlined,
-                                size: 20),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (errors > 0)
-                      Positioned(
-                        right: -2,
-                        top: -2,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.s5,
-                            vertical: AppSpacing.s1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: context.palette.danger,
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                          ),
-                          child: Text(
-                            errors > 99 ? '99+' : '$errors',
-                            style: const TextStyle(
-                              color: AppColors.white,
-                              fontSize: AppType.micro,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
+                  const SizedBox(width: AppSpacing.sm),
+                  editButton,
+                  const SizedBox(width: AppSpacing.sm),
+                  bell,
+                ] else if (!buttonsBelow) ...<Widget>[
+                  const Spacer(),
+                  editButton,
+                  const SizedBox(width: AppSpacing.sm),
+                  bell,
+                ],
               ],
             ),
+            if (compact) ...<Widget>[
+              const SizedBox(height: AppSpacing.sm),
+              if (buttonsBelow)
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: <Widget>[
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: capsule,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.sm),
+                    editButton,
+                    const SizedBox(width: AppSpacing.sm),
+                    bell,
+                  ],
+                )
+              else
+                // Capsule alone on row two, right edge aligned
+                // with the button group above it.
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: capsule,
+                ),
+            ],
             const SizedBox(height: AppSpacing.xxs),
+            // Version / kernel / inbound wrap to a second line
+            // instead of ellipsizing the kernel version or port
+            // away on narrow screens / large text.
             Text(
               '${context.pick('版本', 'Version')} ${AppConfig.versionLabel}'
               '${engine.kernelVersionLabel != null ? ' · ${context.pick('内核', 'Core')} ${engine.kernelVersionLabel}' : ''}'
@@ -1272,8 +1330,6 @@ class _DashboardPageState extends State<DashboardPage>
               // narrow capsule drops it.
               '${narrow ? ' · $inbound' : ''}',
               style: AppText.of(context).caption(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
             ),
           ],
         );
@@ -1418,12 +1474,13 @@ class _DashboardPageState extends State<DashboardPage>
           ),
         ),
         const SizedBox(height: AppSpacing.sm),
+        // Full wrap: the connect stage (rule-set name / progress)
+        // must not ellipsize; the disc above keeps the 1-line
+        // short state.
         Text(
           subtitle,
           style: AppText.of(context).bodySmall(),
           textAlign: TextAlign.center,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
         ),
       ],
     );
@@ -1569,10 +1626,13 @@ class _DashboardPageState extends State<DashboardPage>
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: <Widget>[
-                Text(
-                  '近 ${history.length} 个采样点',
-                  style: AppText.of(context).caption(),
+                Flexible(
+                  child: Text(
+                    '近 ${history.length} 个采样点',
+                    style: AppText.of(context).caption(),
+                  ),
                 ),
+                const SizedBox(width: AppSpacing.sm),
                 Text('现在', style: AppText.of(context).caption()),
               ],
             ),
@@ -1723,17 +1783,14 @@ class _DashboardPageState extends State<DashboardPage>
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Text(label, style: AppText.of(context).caption()),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  _formatRate(bps),
-                  style: AppText.of(
-                    context,
-                  ).mono(size: 15, weight: FontWeight.w700),
-                  maxLines: 1,
-                  softWrap: false,
-                ),
+              // No FittedBox: at large text the rate wraps
+              // (number / unit) at full size instead of
+              // shrinking to unreadable.
+              Text(
+                _formatRate(bps),
+                style: AppText.of(
+                  context,
+                ).mono(size: 15, weight: FontWeight.w700),
               ),
             ],
           ),
@@ -1753,22 +1810,17 @@ class _DashboardPageState extends State<DashboardPage>
       children: <Widget>[
         Text(label, style: AppText.of(context).caption()),
         const SizedBox(height: AppSpacing.xxs),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(
-            value,
-            style: AppText.of(context).numeric(size: 19),
-            maxLines: 1,
-            softWrap: false,
-          ),
+        // Value and detail wrap at normal size: a FittedBox
+        // shrank long durations / byte totals, and the 1-line
+        // detail ellipsized the up/down split in a 1/3 column.
+        Text(
+          value,
+          style: AppText.of(context).numeric(size: 19),
         ),
         if (detail != null)
           Text(
             detail,
             style: AppText.of(context).caption(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
           ),
       ],
     );
@@ -1878,8 +1930,6 @@ class _DashboardPageState extends State<DashboardPage>
                 child: Text(
                   context.tr('当前出口'),
                   style: AppText.of(context).sectionTitle(),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               if (expandable) ...<Widget>[
@@ -2025,8 +2075,6 @@ class _DashboardPageState extends State<DashboardPage>
                                             'Tap a route to switch its exit'),
                                         style: AppText.of(context).caption(),
                                         textAlign: TextAlign.right,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
                                       ),
                                     ),
                                   ],
@@ -2137,8 +2185,6 @@ class _DashboardPageState extends State<DashboardPage>
                     : context.pick('点按切换到该节点', 'Tap to switch'),
                 style: AppText.of(context).caption(),
                 textAlign: TextAlign.right,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
             ),
           ],
@@ -2161,7 +2207,7 @@ class _DashboardPageState extends State<DashboardPage>
                         style: AppText.of(context).bodySmall(
                           context.palette.textPrimary,
                         ),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ),
@@ -2391,23 +2437,17 @@ class _DashboardPageState extends State<DashboardPage>
                         .copyWith(
                             fontWeight: FontWeight.w700,
                             fontSize: AppType.bodyStrong),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: AppSpacing.xxs),
                   Text(
                     '${regionNameOf(node.region)} · '
                     '${protocolLabelOf(node.protocol)}',
                     style: AppText.of(context).bodySmall(),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                   ),
                   if (sourceName.isNotEmpty)
                     Text(
                       '来源 $sourceName',
                       style: AppText.of(context).bodySmall(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   Text(
                     '${node.server}:${node.port}',
@@ -2415,8 +2455,6 @@ class _DashboardPageState extends State<DashboardPage>
                       size: 11.5,
                       color: context.palette.textMuted,
                     ),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ),
@@ -2530,13 +2568,13 @@ class _DashboardPageState extends State<DashboardPage>
             Icon(icon, size: 13, color: context.palette.textMuted),
             const SizedBox(width: AppSpacing.s5),
             Flexible(
+              // Full wrap within the card width: pool / scene
+              // names in a chip must not ellipsize.
               child: Text(
                 label,
                 style: AppText.of(context)
                     .caption(context.palette.textSecondary)
                     .copyWith(fontWeight: FontWeight.w600),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
               ),
             ),
           ],
@@ -2716,8 +2754,6 @@ class _DashboardPageState extends State<DashboardPage>
           Flexible(
             child: Text(
               member.name,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
               style: selected
                   ? const TextStyle(fontWeight: FontWeight.w700)
                   : null,
@@ -2737,8 +2773,6 @@ class _DashboardPageState extends State<DashboardPage>
         '${regionNameOf(member.region)} · '
         '${protocolLabelOf(member.protocol)}'
         '${score == null ? '' : ' · 评分 $score'}',
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
@@ -3046,15 +3080,11 @@ class _DashboardPageState extends State<DashboardPage>
                     '本机网络直接出站 · 不经代理',
                     style: AppText.of(context)
                         .bodySmall(context.palette.textPrimary),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                   ),
                   if (usage.isNotEmpty)
                     Text(
                       usage,
                       style: AppText.of(context).caption(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                     ),
                 ],
               ),
@@ -3207,7 +3237,7 @@ class _DashboardPageState extends State<DashboardPage>
                                   fontWeight: FontWeight.w700,
                                   fontSize: AppType.title,
                                 ),
-                            maxLines: 1,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
@@ -3238,14 +3268,10 @@ class _DashboardPageState extends State<DashboardPage>
                       style: AppText.of(
                         context,
                       ).bodySmall(context.palette.textPrimary),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                     ),
                     Text(
                       detailLine,
                       style: AppText.of(context).caption(),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
@@ -3307,7 +3333,7 @@ class _DashboardPageState extends State<DashboardPage>
                     leading: RegionBadge(code: member.region ?? '--', size: 38),
                     title: Text(
                       member.name,
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     subtitle: Text(
@@ -3543,7 +3569,7 @@ class _DashboardPageState extends State<DashboardPage>
                                     code: exit.regionCode, size: 38),
                                 title: Text(
                                   exit.name,
-                                  maxLines: 1,
+                                  maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 subtitle: Text(

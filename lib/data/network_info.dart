@@ -214,7 +214,7 @@ Future<String?> _get(
   Duration timeout = const Duration(seconds: 8),
   int proxyPort = 0,
   String username = kLocalProxyUsername,
-  String password = kLocalProxyPassword,
+  String? password,
 }) async {
   final HttpClient client = HttpClient()..connectionTimeout = timeout;
   applyLocalProxy(client,
@@ -235,7 +235,7 @@ Future<String?> _get(
 Future<ExitIpDetail?> _fetchExitDetail({
   int proxyPort = 0,
   String username = kLocalProxyUsername,
-  String password = kLocalProxyPassword,
+  String? password,
 }) async {
   Future<String?> get(String url) =>
       _get(url, proxyPort: proxyPort, username: username, password: password);
@@ -299,13 +299,14 @@ Future<List<LocalInterfaceInfo>> _localInterfaces() async {
 /// that pool, [kProbeDirectUsername] measures direct through
 /// the kernel, and the default local user follows normal policy
 /// routing. A direct baseline is fetched alongside for the leak
-/// badge. [password] only differs from the reserved constant in
-/// the LAN-shares-mixed-port configuration, where the caller
-/// passes the LAN credentials and per-pool probing is off.
+/// badge. [password] defaults to the current random local
+/// credential; it only differs in the LAN-shares-mixed-port
+/// configuration, where the caller passes the LAN credentials
+/// and per-pool probing is off.
 Future<NetworkSnapshot> fetchNetworkSnapshot({
   int proxyPort = 0,
   String username = kLocalProxyUsername,
-  String password = kLocalProxyPassword,
+  String? password,
 }) async {
   final Stopwatch watch = Stopwatch()..start();
   Future<String?> proxied(String url) =>

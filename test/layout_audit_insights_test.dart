@@ -18,6 +18,7 @@ import 'package:skylane/ui/pages/subscriptions_page.dart';
 import 'package:skylane/ui/widgets/common_widgets.dart';
 import 'package:skylane/ui/widgets/exit_node_tile.dart';
 import 'package:skylane/ui/widgets/metric_tile.dart';
+import 'package:skylane/ui/widgets/traffic_chart.dart';
 
 Widget _probe(Widget child, {double bottomInset = 0}) {
   return MaterialApp(
@@ -80,8 +81,8 @@ void main() {
       greaterThan(tester.getTopLeft(find.text('Insights')).dy),
     );
     expect(_exceeded(tester, 'Disconnected'), isFalse);
-    // Capsule container fits the page width (FittedBox scales
-    // the label down instead of overflowing/truncating it).
+    // Capsule container fits the page width; the label wraps
+    // at normal size (no FittedBox shrinking).
     expect(
       tester
           .getSize(find.ancestor(
@@ -246,7 +247,7 @@ void main() {
     expect(find.bySemanticsLabel(long), findsOneWidget);
   });
 
-  testWidgets('choice chips and metric tile grow / shrink, never clip',
+  testWidgets('choice chips and metric tile wrap at full size, never clip',
       (WidgetTester tester) async {
     _setView(tester);
     await tester.pumpWidget(_probe(
@@ -285,6 +286,34 @@ void main() {
       greaterThanOrEqualTo(44),
     );
     expect(_exceeded(tester, '12345.6'), isFalse);
+    // No FittedBox shrink anywhere in the tile: the value wraps
+    // at its normal 22px (x2 text scale) instead.
+    expect(
+      find.ancestor(of: find.text('12345.6'), matching: find.byType(FittedBox)),
+      findsNothing,
+    );
+    expect(tester.widget<Text>(find.text('12345.6')).maxLines, isNull);
+  });
+
+  testWidgets('traffic chart legend wraps at 320px 2x, no overflow',
+      (WidgetTester tester) async {
+    _setView(tester);
+    await tester.pumpWidget(_probe(
+      const Padding(
+        padding: EdgeInsets.all(16),
+        child: TrafficChart(
+          samples: <TrafficSample>[
+            TrafficSample(
+                label: '12:00', downloadMbps: 123.4, uploadMbps: 56.7),
+            TrafficSample(
+                label: '12:01', downloadMbps: 234.5, uploadMbps: 67.8),
+          ],
+        ),
+      ),
+    ));
+    expect(tester.takeException(), isNull);
+    expect(find.text('234.5'), findsOneWidget);
+    expect(find.text('Mbps · 近 24 分钟'), findsOneWidget);
   });
 
   testWidgets('exit node tile at 320px 2x keeps badge square, no overflow',

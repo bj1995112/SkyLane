@@ -127,69 +127,132 @@ class ExitNodeTile extends StatelessWidget {
             child: LayoutBuilder(
               builder: (BuildContext context, BoxConstraints constraints) {
                 final bool wide = constraints.maxWidth >= 560;
+                // Large text: metrics/score move to their own
+                // full-width row under the name instead of
+                // squeezing it (they no longer shrink to fit).
+                final bool stacked =
+                    MediaQuery.textScalerOf(context).scale(1) > 1.3;
+                final Widget nameColumn = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            node.name,
+                            style: AppText.of(context).body().copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        StatusDot(
+                          color: context.palette.scoreColor(node.score),
+                          size: 7,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.xxs),
+                    // Region / city / source wraps in full: it
+                    // identifies the node, two lines could cut
+                    // the source name off.
+                    Text(
+                      node.city.isEmpty
+                          ? '${node.regionName} · ${node.sourceName}'
+                          : '${node.regionName} · ${node.city} · ${node.sourceName}',
+                      style: AppText.of(context)
+                          .bodySmall()
+                          .copyWith(fontSize: AppType.bodyCompact),
+                    ),
+                    if (node.isInfo || node.tags.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: AppSpacing.s5),
+                      Wrap(
+                        spacing: 5,
+                        runSpacing: 4,
+                        children: <Widget>[
+                          if (node.isInfo)
+                            TagChip(
+                              label: '信息',
+                              color: context.palette.warning,
+                            ),
+                          ...node.tags.map(
+                            (String tag) => TagChip(
+                              label: tag,
+                              color: tag == '疑似重复'
+                                  ? context.palette.warning
+                                  : AppColors.neutral,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                );
+                final Widget selectIcon = Icon(
+                  selected ? Icons.check_circle : Icons.radio_button_unchecked,
+                  size: 20,
+                  color:
+                      selected ? AppColors.accent : context.palette.textMuted,
+                );
+                final List<Widget> metrics = <Widget>[
+                  _metric(
+                    context,
+                    '延迟',
+                    node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
+                    'ms',
+                    context.palette.latencyColor(node.latencyMs),
+                  ),
+                  if (wide) ...<Widget>[
+                    _metric(
+                      context,
+                      '抖动',
+                      '${node.jitterMs}',
+                      'ms',
+                      context.palette.textSecondary,
+                    ),
+                    _metric(
+                      context,
+                      '丢包',
+                      node.lossPercent.toStringAsFixed(1),
+                      '%',
+                      context.palette.lossColor(node.lossPercent),
+                    ),
+                  ],
+                  if (showScore) _scoreBadge(context),
+                ];
+                if (stacked) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          RegionBadge(code: node.regionCode),
+                          const SizedBox(width: AppSpacing.md),
+                          Expanded(child: nameColumn),
+                          const SizedBox(width: AppSpacing.sm),
+                          selectIcon,
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      Wrap(
+                        spacing: AppSpacing.lg,
+                        runSpacing: AppSpacing.sm,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          TagChip(label: node.protocol, mono: true),
+                          ...metrics,
+                        ],
+                      ),
+                    ],
+                  );
+                }
                 return Row(
                   children: <Widget>[
                     RegionBadge(code: node.regionCode),
                     const SizedBox(width: AppSpacing.md),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Row(
-                            children: <Widget>[
-                              Flexible(
-                                child: Text(
-                                  node.name,
-                                  style: AppText.of(context).body().copyWith(
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              const SizedBox(width: AppSpacing.sm),
-                              StatusDot(
-                                color: context.palette.scoreColor(node.score),
-                                size: 7,
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: AppSpacing.xxs),
-                          Text(
-                            node.city.isEmpty
-                                ? '${node.regionName} · ${node.sourceName}'
-                                : '${node.regionName} · ${node.city} · ${node.sourceName}',
-                            style: AppText.of(context)
-                                .bodySmall()
-                                .copyWith(fontSize: AppType.bodyCompact),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          if (node.isInfo || node.tags.isNotEmpty) ...<Widget>[
-                            const SizedBox(height: AppSpacing.s5),
-                            Wrap(
-                              spacing: 5,
-                              runSpacing: 4,
-                              children: <Widget>[
-                                if (node.isInfo)
-                                  TagChip(
-                                    label: '信息',
-                                    color: context.palette.warning,
-                                  ),
-                                ...node.tags.map(
-                                  (String tag) => TagChip(
-                                    label: tag,
-                                    color: tag == '疑似重复'
-                                        ? context.palette.warning
-                                        : AppColors.neutral,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
+                    Expanded(child: nameColumn),
                     const SizedBox(width: AppSpacing.md),
                     // Flexible so a long protocol tag ellipsizes
                     // instead of squeezing the badge / metrics
@@ -197,46 +260,12 @@ class ExitNodeTile extends StatelessWidget {
                     Flexible(
                       child: TagChip(label: node.protocol, mono: true),
                     ),
-                    const SizedBox(width: AppSpacing.lg),
-                    _metric(
-                      context,
-                      '延迟',
-                      node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
-                      'ms',
-                      context.palette.latencyColor(node.latencyMs),
-                    ),
-                    if (wide) ...<Widget>[
+                    for (final Widget metric in metrics) ...<Widget>[
                       const SizedBox(width: AppSpacing.lg),
-                      _metric(
-                        context,
-                        '抖动',
-                        '${node.jitterMs}',
-                        'ms',
-                        context.palette.textSecondary,
-                      ),
-                      const SizedBox(width: AppSpacing.lg),
-                      _metric(
-                        context,
-                        '丢包',
-                        node.lossPercent.toStringAsFixed(1),
-                        '%',
-                        context.palette.lossColor(node.lossPercent),
-                      ),
-                    ],
-                    if (showScore) ...<Widget>[
-                      const SizedBox(width: AppSpacing.lg),
-                      _scoreBadge(context),
+                      metric,
                     ],
                     const SizedBox(width: AppSpacing.sm),
-                    Icon(
-                      selected
-                          ? Icons.check_circle
-                          : Icons.radio_button_unchecked,
-                      size: 20,
-                      color: selected
-                          ? AppColors.accent
-                          : context.palette.textMuted,
-                    ),
+                    selectIcon,
                   ],
                 );
               },
@@ -249,33 +278,33 @@ class ExitNodeTile extends StatelessWidget {
 
   Widget _metric(BuildContext context, String label, String value, String unit,
       Color color) {
-    return SizedBox(
-      width: 58,
+    // Min width, not a fixed 58px box with FittedBox shrink: a
+    // long value (or 2x system text) grows the column at normal
+    // size instead of scaling the digits back down unreadable.
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: 58),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: <Widget>[
           Text(label, style: AppText.of(context).caption()),
           const SizedBox(height: AppSpacing.s1),
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.centerRight,
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              crossAxisAlignment: CrossAxisAlignment.baseline,
-              textBaseline: TextBaseline.alphabetic,
-              children: <Widget>[
-                Text(
-                  value,
-                  style: AppText.of(context).mono(
-                    size: 15,
-                    color: color,
-                    weight: FontWeight.w700,
-                  ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.end,
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: <Widget>[
+              Text(
+                value,
+                style: AppText.of(context).mono(
+                  size: 15,
+                  color: color,
+                  weight: FontWeight.w700,
                 ),
-                const SizedBox(width: AppSpacing.xxs),
-                Text(unit, style: AppText.of(context).caption()),
-              ],
-            ),
+              ),
+              const SizedBox(width: AppSpacing.xxs),
+              Text(unit, style: AppText.of(context).caption()),
+            ],
           ),
         ],
       ),
@@ -284,27 +313,29 @@ class ExitNodeTile extends StatelessWidget {
 
   Widget _scoreBadge(BuildContext context) {
     final Color color = context.palette.scoreColor(node.score);
+    // Min width + horizontal padding: the badge grows with the
+    // score / text scale instead of FittedBox-shrinking both
+    // lines back to unreadable inside a fixed 46px box.
     return Container(
-      width: 46,
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.s5),
-      alignment: Alignment.center,
+      constraints: const BoxConstraints(minWidth: 46),
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm, vertical: AppSpacing.s5),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.13),
         borderRadius: BorderRadius.circular(AppRadius.sm),
         border: Border.all(color: color.withValues(alpha: 0.45)),
       ),
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Column(
-          children: <Widget>[
-            Text(
-              '${node.score}',
-              style: AppText.of(context)
-                  .mono(size: 15, color: color, weight: FontWeight.w700),
-            ),
-            Text('评分', style: AppText.of(context).caption(color)),
-          ],
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            '${node.score}',
+            textAlign: TextAlign.center,
+            style: AppText.of(context)
+                .mono(size: 15, color: color, weight: FontWeight.w700),
+          ),
+          Text('评分', style: AppText.of(context).caption(color)),
+        ],
       ),
     );
   }

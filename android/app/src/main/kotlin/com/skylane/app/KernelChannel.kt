@@ -347,6 +347,9 @@ object KernelChannel {
                         pendingLaunchAction = null
                         result.success(action)
                     }
+                    "savedLocalProxyPassword" -> result.success(
+                        BootState.savedLocalProxyPassword(activity),
+                    )
                     "getStatus" -> result.success(
                         mapOf(
                             "state" to KernelState.state,

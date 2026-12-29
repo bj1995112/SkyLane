@@ -273,7 +273,12 @@ void main() {
     expect(find.text('本机两条路径实测'), findsOneWidget);
     expect(find.text('不经混合端口'), findsOneWidget);
     expect(find.text('经本地混合端口'), findsOneWidget);
-    expect(find.textContaining('DNS 解析器 未测'), findsWidgets);
+    // Info rows, not chips: label and value are separate texts
+    // (one row per path), so long measured values can wrap.
+    expect(find.text('DNS 解析器'), findsNWidgets(2));
+    expect(find.text('出口 IP'), findsNWidgets(2));
+    expect(find.text('IPv6 出口'), findsNWidgets(2));
+    expect(find.text('未测'), findsNWidgets(6));
     expect(find.text('未连接，未测'), findsOneWidget);
 
     await tester.tap(find.text('解锁检测').first);
@@ -284,6 +289,50 @@ void main() {
     // the tools-page row straight to the full page.
     expect(find.text('网络诊断'), findsNothing);
     expect(find.text('打开网络诊断'), findsNothing);
+  });
+
+  testWidgets('leak diagram info rows do not ellipsise at narrow width',
+      (tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    // 320dp logical width at 1.3x text: the old capped-width
+    // chips ellipsised long values here.
+    tester.view.physicalSize = const Size(640, 3200);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(1.3)),
+          child: Scaffold(
+            body: ListView(
+              children: <Widget>[
+                DiagnosticsPanel(
+                  engine: engine,
+                  controller: controller,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('泄漏检测').first);
+    // Let the AnimatedSwitcher finish so the outgoing trace
+    // panel (whose field hint ellipsises by design) is gone.
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('本机两条路径实测'), findsOneWidget);
+    expect(find.text('DNS 解析器'), findsNWidgets(2));
+    // No text in the leak panel truncates with an ellipsis.
+    final Iterable<Text> texts = tester.widgetList<Text>(find.byType(Text));
+    expect(
+      texts.where((Text t) => t.overflow == TextOverflow.ellipsis),
+      isEmpty,
+    );
   });
 
   group('latency stats', () {

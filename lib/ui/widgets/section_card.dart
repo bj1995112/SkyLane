@@ -83,7 +83,11 @@ class SectionCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (trailing != null) trailing!,
+                  // Loose flex bounds the trailing slot (as in
+                  // PageHeader) so a wide action can never push
+                  // the title column into overflow; title and
+                  // subtitle wrap in full, never ellipsize.
+                  if (trailing != null) Flexible(child: trailing!),
                 ],
               ),
               const SizedBox(height: AppSpacing.md),

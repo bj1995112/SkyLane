@@ -49,8 +49,8 @@ void main() {
         ]) {
           expect(_contrast(status, card), greaterThanOrEqualTo(4.5),
               reason: '$status on card $card');
-          expect(_contrast(status, palette.background),
-              greaterThanOrEqualTo(4.5),
+          expect(
+              _contrast(status, palette.background), greaterThanOrEqualTo(4.5),
               reason: '$status on canvas ${palette.background}');
         }
         // Latency/score helpers route through the same tones.
@@ -62,8 +62,8 @@ void main() {
     });
 
     test('no UI code uses the legacy shared status constants', () {
-      final RegExp legacy =
-          RegExp(r'AppColors\.(success|warning|danger|latencyColor|scoreColor|lossColor)\b');
+      final RegExp legacy = RegExp(
+          r'AppColors\.(success|warning|danger|latencyColor|scoreColor|lossColor)\b');
       for (final File file in Directory('lib')
           .listSync(recursive: true)
           .whereType<File>()
@@ -110,12 +110,10 @@ void main() {
             builder: (BuildContext context) {
               normal = AppMotion.effective(context, AppMotion.standard);
               return MediaQuery(
-                data: MediaQuery.of(context)
-                    .copyWith(disableAnimations: true),
+                data: MediaQuery.of(context).copyWith(disableAnimations: true),
                 child: Builder(
                   builder: (BuildContext inner) {
-                    reduced =
-                        AppMotion.effective(inner, AppMotion.standard);
+                    reduced = AppMotion.effective(inner, AppMotion.standard);
                     expect(inner.reduceMotion, isTrue);
                     return const SizedBox.shrink();
                   },
@@ -181,8 +179,7 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('power button is a toggled switch-like button',
-        (tester) async {
+    testWidgets('power button is a toggled switch-like button', (tester) async {
       final SemanticsHandle handle = tester.ensureSemantics();
       tester.view.physicalSize = const Size(390, 1400);
       tester.view.devicePixelRatio = 1;
@@ -372,8 +369,8 @@ void main() {
       // Confirm: applies.
       await tester.tap(button);
       await tester.pumpAndSettle();
-      await tester.tap(
-          find.byKey(const ValueKey<String>('recommended-confirm')));
+      await tester
+          .tap(find.byKey(const ValueKey<String>('recommended-confirm')));
       await tester.pump();
       expect(controller.settings.tunMtu, 9000);
       expect(engine.profile.tunEnabled, isTrue);
@@ -381,8 +378,7 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('already-recommended group says so, no dialog',
-        (tester) async {
+    testWidgets('already-recommended group says so, no dialog', (tester) async {
       await pumpSettings(tester, size: const Size(390, 4000));
       final Finder button =
           find.byKey(const ValueKey<String>('recommended-内核'));
@@ -444,11 +440,18 @@ void main() {
     String read(String path) => File(path).readAsStringSync();
 
     test('QS tile + shortcuts + toggle activity declared', () {
-      final String manifest =
-          read('android/app/src/main/AndroidManifest.xml');
+      final String manifest = read('android/app/src/main/AndroidManifest.xml');
       expect(manifest, contains('SkyLaneTileService'));
       expect(manifest, contains('BIND_QUICK_SETTINGS_TILE'));
       expect(manifest, contains('ToggleActivity'));
+      // ToggleActivity must stay unexported: any app starting it
+      // directly would silently toggle the VPN. The static
+      // shortcut still works (system dispatches it as the
+      // publishing package), so exported=true is never needed.
+      final int toggleStart = manifest.indexOf('.ToggleActivity');
+      final String toggleDecl =
+          manifest.substring(toggleStart, toggleStart + 400);
+      expect(toggleDecl, contains('android:exported="false"'));
       expect(manifest, contains('android.app.shortcuts'));
       final String shortcuts =
           read('android/app/src/main/res/xml/shortcuts.xml');

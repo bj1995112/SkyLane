@@ -402,7 +402,11 @@ class _NetworkPageState extends State<NetworkPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
+              // Counts are Flexible so they wrap at narrow widths
+              // / large text scales instead of overflowing the
+              // row (the title already wraps via Expanded).
               Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Expanded(
                     child: Text(
@@ -419,11 +423,16 @@ class _NetworkPageState extends State<NetworkPage> {
                       ),
                     ),
                   ),
-                  if (checks != null)
-                    Text(
-                      '正常 $okCount · 注意 $warnCount · 异常 $failCount',
-                      style: AppText.of(context).caption(),
+                  if (checks != null) ...<Widget>[
+                    const SizedBox(width: AppSpacing.sm),
+                    Flexible(
+                      child: Text(
+                        '正常 $okCount · 注意 $warnCount · 异常 $failCount',
+                        textAlign: TextAlign.right,
+                        style: AppText.of(context).caption(),
+                      ),
                     ),
+                  ],
                 ],
               ),
               const SizedBox(height: AppSpacing.sm),

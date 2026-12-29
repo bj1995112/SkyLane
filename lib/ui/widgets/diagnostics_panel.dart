@@ -1202,27 +1202,47 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                 ? '混合端口关闭，未测'
                 : null);
 
-    Widget chip(String label, String? value) {
-      return Container(
-        constraints: const BoxConstraints(maxWidth: 280),
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.sm,
-          vertical: AppSpacing.xxs,
-        ),
-        decoration: BoxDecoration(
-          color: palette.surface,
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-          border: Border.all(color: palette.border),
-        ),
-        child: Text(
-          '$label ${value ?? (measured ? '未测到' : '未测')}',
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: AppType.labelLarge,
-            fontWeight: FontWeight.w600,
-            color: value == null ? palette.textMuted : palette.textPrimary,
-          ),
+    // Full-width info rows (same shape as network_card's detail
+    // _row): fixed-width label, value in Expanded so long values
+    // (IPv6 exit, DNS resolver + geo) wrap instead of being
+    // ellipsised inside a capped-width chip. DNS geo rides as a
+    // second, smaller grey line under the resolver value.
+    Widget infoRow(String label, String? value, {String? subValue}) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            SizedBox(
+              width: 88,
+              child: Text(
+                label,
+                style: AppText.of(context).bodySmall(palette.textSecondary),
+              ),
+            ),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    value ?? (measured ? '未测到' : '未测'),
+                    style: AppText.of(context).body().copyWith(
+                          fontSize: AppType.bodyCompact,
+                          fontWeight: FontWeight.w600,
+                          color: value == null
+                              ? palette.textMuted
+                              : palette.textPrimary,
+                        ),
+                  ),
+                  if (subValue != null && subValue.trim().isNotEmpty)
+                    Text(
+                      subValue.trim(),
+                      style: AppText.of(context).caption(palette.textSecondary),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ),
       );
     }
@@ -1270,23 +1290,13 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                 ),
                 Text(subtitle, style: AppText.of(context).caption()),
                 const SizedBox(height: AppSpacing.xs),
-                Wrap(
-                  spacing: AppSpacing.xs,
-                  runSpacing: AppSpacing.xs,
-                  children: <Widget>[
-                    chip('出口 IP', values?.ip),
-                    chip(
-                      'DNS 解析器',
-                      values?.dns == null
-                          ? null
-                          : values!.dnsGeo == null ||
-                                  values.dnsGeo!.trim().isEmpty
-                              ? values.dns
-                              : '${values.dns}（${values.dnsGeo}）',
-                    ),
-                    chip('IPv6 出口', values?.v6),
-                  ],
+                infoRow('出口 IP', values?.ip),
+                infoRow(
+                  'DNS 解析器',
+                  values?.dns,
+                  subValue: values?.dns == null ? null : values!.dnsGeo,
                 ),
+                infoRow('IPv6 出口', values?.v6),
               ],
             ),
           ),
@@ -1674,8 +1684,9 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     );
   }
 
-  /// Compact single-line row: name, 可达/不可达 + 耗时 result,
-  /// small switch. The result never claims region unlocking.
+  /// Compact row: name, 可达/不可达 + 耗时 result (wraps when it
+  /// carries a long error), small switch. The result never
+  /// claims region unlocking.
   Widget _unlockRow(
     UnlockTarget target, {
     required bool enabled,
@@ -1726,12 +1737,13 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               color: resultColor,
             ),
             const SizedBox(width: AppSpacing.xs),
+            // No maxLines/ellipsis: an unreachable result carries
+            // the raw error text, and truncating it here would
+            // drop the only diagnostic detail on the row.
             Flexible(
               child: Text(
                 '${unlockStatusLabel(result)}'
                 '${result.ms != null ? ' · ${result.ms} ms' : ''}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: AppText.of(context).bodySmall(resultColor),
               ),
             ),

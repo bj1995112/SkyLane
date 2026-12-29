@@ -415,29 +415,25 @@ class _InsightsPageState extends State<InsightsPage> {
                 Text(
                   label,
                   style: AppText.of(context).caption(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: AppSpacing.xxs),
-                // Key value (duration / bytes / errors) shrinks
-                // to fit instead of truncating digits.
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    value,
-                    style: AppText.of(context)
-                        .numeric(size: 16)
-                        .copyWith(color: valueColor),
-                    maxLines: 1,
-                    softWrap: false,
-                  ),
+                // Value wraps at normal size (2 lines, then
+                // ellipsis for a very long exit tag -- the cell
+                // taps through to the detail): a FittedBox used
+                // to shrink the hottest-exit tag / duration to
+                // unreadable in a quarter-width cell, and the
+                // 2-line detail ellipsized the up/down split.
+                Text(
+                  value,
+                  style: AppText.of(context)
+                      .numeric(size: 16)
+                      .copyWith(color: valueColor),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 Text(
                   detail,
                   style: AppText.of(context).caption(),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
@@ -822,35 +818,28 @@ class _InsightsPageState extends State<InsightsPage> {
                 borderRadius: BorderRadius.circular(AppRadius.pill),
                 border: Border.all(color: context.palette.border),
               ),
-              // FittedBox: if the label still exceeds the
-              // available width (320px + 2x English), scale
-              // down slightly instead of overflowing or
-              // ellipsizing the status away.
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    StatusDot(
-                      color: engine.connected
-                          ? context.palette.success
-                          : AppColors.neutral,
-                      size: 8,
-                    ),
-                    const SizedBox(width: AppSpacing.s6),
-                    // Plain Text; FittedBox above handles the
-                    // too-wide case by scaling, not truncating.
-                    Text(
+              // Label wraps at normal size if it ever exceeds
+              // the available width (320px + 2x English): no
+              // FittedBox shrinking the status text.
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  StatusDot(
+                    color: engine.connected
+                        ? context.palette.success
+                        : AppColors.neutral,
+                    size: 8,
+                  ),
+                  const SizedBox(width: AppSpacing.s6),
+                  Flexible(
+                    child: Text(
                       label,
-                      maxLines: 1,
-                      softWrap: false,
                       style: AppText.of(context)
                           .bodySmall(context.palette.textSecondary)
                           .copyWith(fontWeight: FontWeight.w600),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1134,7 +1123,9 @@ class _InsightsPageState extends State<InsightsPage> {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: AppSpacing.s6),
-        Text(label, style: AppText.of(context).caption()),
+        Flexible(
+          child: Text(label, style: AppText.of(context).caption()),
+        ),
       ],
     );
   }
@@ -1151,25 +1142,18 @@ class _InsightsPageState extends State<InsightsPage> {
         Text(
           label,
           style: AppText.of(context).caption(),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
         ),
         const SizedBox(height: AppSpacing.xxs),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(
-            value,
-            style: AppText.of(context).numeric(size: 16),
-            maxLines: 1,
-            softWrap: false,
-          ),
+        // Wrap at normal size instead of FittedBox-shrinking
+        // the byte total / ellipsizing the comparison detail
+        // in a third-width column.
+        Text(
+          value,
+          style: AppText.of(context).numeric(size: 16),
         ),
         Text(
           detail,
           style: AppText.of(context).caption(),
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
         ),
       ],
     );
@@ -1255,8 +1239,6 @@ class _InsightsPageState extends State<InsightsPage> {
                     'Today\'s rate samples · '
                         '${_bytes(engine.insights.todayDownlinkBytes + engine.insights.todayUplinkBytes)} today'),
                 style: AppText.of(context).caption(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
             ),
             const SizedBox(width: AppSpacing.sm),
@@ -1344,8 +1326,6 @@ class _InsightsPageState extends State<InsightsPage> {
                 context.pick('近 $days 天按日流量 · 合计 ${_bytes(rangeTotal)}',
                     'Daily traffic, last $days days · ${_bytes(rangeTotal)}'),
                 style: AppText.of(context).caption(),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
               ),
             ),
             const SizedBox(width: AppSpacing.sm),
@@ -1555,7 +1535,7 @@ class _InsightsPageState extends State<InsightsPage> {
                               '${dest.outbounds.isEmpty ? '' : ' · via ${dest.outbounds.join(', ')}'}',
                         ),
                         style: AppText.of(context).caption(),
-                        maxLines: 1,
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
                     ],
@@ -1884,7 +1864,7 @@ class _InsightsPageState extends State<InsightsPage> {
                                   'closed ${two(shown[i].closedAt.hour)}:${two(shown[i].closedAt.minute)}:${two(shown[i].closedAt.second)} · ${formatDuration(shown[i].closedAt.difference(shown[i].since).inSeconds)}'),
                             ].join(' · '),
                             style: AppText.of(context).caption(),
-                            maxLines: 1,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ],
@@ -1952,7 +1932,7 @@ class _InsightsPageState extends State<InsightsPage> {
                         context.pick('长连接', 'long-lived'),
                     ].join(' · '),
                     style: AppText.of(context).caption(),
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
@@ -2254,8 +2234,6 @@ class _InsightsPageState extends State<InsightsPage> {
                           '${two(c.closedAt.hour)}:${two(c.closedAt.minute)}:${two(c.closedAt.second)} · '
                           '${c.outbound.isEmpty ? sheetContext.tr('未知出口') : c.outbound}',
                           style: AppText.of(sheetContext).caption(),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
                       ),
                       Text(_bytes(c.totalBytes),
@@ -2354,8 +2332,6 @@ class _InsightsPageState extends State<InsightsPage> {
                         style: AppText.of(context)
                             .pageTitle()
                             .copyWith(fontSize: AppType.metric),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
                       ),
                       if (content.subtitle != null) ...<Widget>[
                         const SizedBox(height: AppSpacing.xxs),
@@ -2525,7 +2501,7 @@ class _InsightsPageState extends State<InsightsPage> {
                     style: AppText.of(context)
                         .bodySmall(context.palette.textPrimary)
                         .copyWith(fontWeight: FontWeight.w600),
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis),
               ),
               Text(
@@ -2544,10 +2520,7 @@ class _InsightsPageState extends State<InsightsPage> {
             ),
           ),
           const SizedBox(height: AppSpacing.s3),
-          Text(row.subtitle,
-              style: AppText.of(context).caption(),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis),
+          Text(row.subtitle, style: AppText.of(context).caption()),
         ],
       ),
     );
@@ -2603,7 +2576,7 @@ class _InsightsPageState extends State<InsightsPage> {
                                 style: AppText.of(context)
                                     .bodySmall(context.palette.textPrimary)
                                     .copyWith(fontWeight: FontWeight.w600),
-                                maxLines: 1,
+                                maxLines: 2,
                                 overflow: TextOverflow.ellipsis),
                           ),
                           Text(

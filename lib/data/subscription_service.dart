@@ -549,9 +549,12 @@ ProxyNode wireGuardNode({
   );
 }
 
-/// Builds a Tailscale endpoint node. sing-box models Tailscale as an
-/// endpoint with an auth key; stored as a wireguard-protocol node with
-/// `endpointType: tailscale` so the compiler route can branch on it.
+/// Builds a legacy Tailscale endpoint node. NOT reachable from the
+/// UI any more: the bundled libbox build has no Tailscale component,
+/// so such nodes are explicitly unsupported (excluded from pools /
+/// compiled config with a warning, see ProxyNode.isTailscaleEndpoint).
+/// Kept only so stored nodes from older builds round-trip visibly
+/// instead of vanishing or compiling as bogus WireGuard.
 ProxyNode tailscaleNode({
   required String name,
   required String authKey,

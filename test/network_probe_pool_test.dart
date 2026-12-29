@@ -92,7 +92,7 @@ void main() {
         ]),
       );
       for (final dynamic u in m['users'] as List) {
-        expect((u as Map)['password'], kLocalProxyPassword);
+        expect((u as Map)['password'], localProxyPassword);
       }
     });
 
@@ -144,7 +144,7 @@ void main() {
       );
       final Map<String, dynamic> m = mixed(config);
       expect(m['listen'], '0.0.0.0');
-      // Known probe password must not bypass LAN auth.
+      // Local/probe credential must not bypass LAN auth.
       expect(usernames(m), <String>['lan-user']);
       expect(rules(config).any((r) => r.containsKey('auth_user')), isFalse);
     });
@@ -165,6 +165,81 @@ void main() {
       final Map<String, dynamic> lan =
           inbounds(config).firstWhere((i) => i['tag'] == kLanInTag);
       expect(usernames(lan), <String>['lan-user']);
+    });
+
+    test('SOCKS/HTTP inbounds carry the same mandatory auth', () {
+      final Map<String, dynamic> config = compileConfig(
+        profile(),
+        nodes,
+        options: const CompileOptions(
+          socksInboundPort: 7892,
+          httpInboundPort: 7893,
+        ),
+      );
+      for (final String tag in <String>['socks-in', 'http-in']) {
+        final Map<String, dynamic> inbound =
+            inbounds(config).firstWhere((i) => i['tag'] == tag);
+        expect(inbound['listen'], '127.0.0.1');
+        expect(usernames(inbound), contains(kLocalProxyUsername));
+        for (final dynamic u in inbound['users'] as List) {
+          expect((u as Map)['password'], localProxyPassword);
+        }
+      }
+    });
+
+    test('LAN auth is mandatory even with the legacy flag off', () {
+      // Credentials present but flag off: still authenticated,
+      // never an open LAN proxy.
+      final Map<String, dynamic> config = compileConfig(
+        profile(),
+        nodes,
+        options: const CompileOptions(
+          lanShareEnabled: true,
+          lanPort: 7891,
+          lanAuthEnabled: false,
+          lanUsername: 'lan-user',
+          lanPassword: 'lan-pass',
+        ),
+      );
+      final Map<String, dynamic> lan =
+          inbounds(config).firstWhere((i) => i['tag'] == kLanInTag);
+      expect(usernames(lan), <String>['lan-user']);
+      // No credentials: fail closed, no LAN listener at all —
+      // and the mixed port is not widened either.
+      final Map<String, dynamic> open = compileConfig(
+        profile(),
+        nodes,
+        options: const CompileOptions(
+          lanShareEnabled: true,
+          lanPort: 7890, // == mixedPort
+          lanAuthEnabled: false,
+        ),
+      );
+      expect(inbounds(open).any((i) => i['tag'] == kLanInTag), isFalse);
+      expect(mixed(open)['listen'], '127.0.0.1');
+    });
+
+    test('local proxy password is random and rotates', () {
+      final String first = localProxyPassword;
+      expect(first.length, greaterThanOrEqualTo(24));
+      expect(first, isNot('skylane-local-probe'));
+      final String rotated = rotateLocalProxyPassword();
+      expect(rotated, isNot(first));
+      expect(localProxyPassword, rotated);
+      // The compiler embeds the current value, so a config
+      // compiled after rotation matches internal clients.
+      final Map<String, dynamic> config = compileConfig(profile(), nodes);
+      for (final dynamic u in mixed(config)['users'] as List) {
+        expect((u as Map)['password'], rotated);
+      }
+      // Adopting a saved-config password (boot/tile start)
+      // replaces it; empty adoption is a no-op.
+      adoptLocalProxyPassword('saved-config-pass');
+      expect(localProxyPassword, 'saved-config-pass');
+      adoptLocalProxyPassword(null);
+      adoptLocalProxyPassword('');
+      expect(localProxyPassword, 'saved-config-pass');
+      debugSetLocalProxyPassword(null);
     });
 
     test('mixed port off: no probe users, no probe rules', () {
@@ -207,7 +282,7 @@ void main() {
         final String? auth = req.headers.value('proxy-authorization');
         seen.add(auth);
         final String expected = 'Basic ${base64Encode(
-          utf8.encode('probe-pool-ai:$kLocalProxyPassword'),
+          utf8.encode('probe-pool-ai:$localProxyPassword'),
         )}';
         if (auth != expected) {
           req.response.statusCode = 407;
@@ -264,7 +339,7 @@ void main() {
       expect(await probeMixedPort(server.port), isTrue);
       final String sent = String.fromCharCodes(received);
       expect(sent, contains(kLocalProxyUsername));
-      expect(sent, contains(kLocalProxyPassword));
+      expect(sent, contains(localProxyPassword));
     });
   });
 

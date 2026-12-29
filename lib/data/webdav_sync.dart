@@ -307,85 +307,22 @@ StoredState parseBackupJson(String text) {
   throw WebDavException('备份文件格式不正确，无法恢复');
 }
 
-/// Top-level section shapes a backup state document must keep.
-/// Only presence is checked here (missing sections keep their
-/// tolerant defaults for old backups); a present section with the
-/// wrong container type means the file is damaged, and reading it
-/// as empty would silently wipe that part of the live state on
-/// restore. Nested model fields stay tolerant as before, except
-/// the hard casts in settings parsing, which [_stateFromBackupDocument]
-/// converts to the same damaged-file refusal.
+/// Deep shape validation of a backup state document, via
+/// [damagedStoredStateSections]: every present section must
+/// keep its container and nested field types (subscription
+/// nodes, profile policies/pools/rule-sets, template profiles,
+/// settings containers, …). Only presence is optional (missing
+/// sections keep their tolerant defaults for old backups); a
+/// present-but-damaged section means the file is corrupt, and
+/// the tolerant reader would silently read it as empty and
+/// then overwrite that part of the live state on restore — so
+/// the whole backup is refused, naming the damaged section.
 void _validateBackupSections(Map<String, dynamic> doc) {
-  Never damaged(String section) =>
-      throw WebDavException('备份内容已损坏（$section 字段类型不正确），无法恢复');
-
-  // Sections holding a list of objects.
-  for (final String key in const <String>[
-    'subscriptions',
-    'manualNodes',
-    'subscriptionTemplates',
-    'userScenarios',
-    'customImportTemplates',
-  ]) {
-    final Object? value = doc[key];
-    if (value == null) continue;
-    if (value is! List || value.any((Object? e) => e is! Map)) {
-      damaged(key);
-    }
-  }
-  // Sections holding a list of strings.
-  for (final String key in const <String>[
-    'favoriteNodeIds',
-    'homeCards',
-    'subscriptionOrder',
-  ]) {
-    final Object? value = doc[key];
-    if (value == null) continue;
-    if (value is! List || value.any((Object? e) => e is! String)) {
-      damaged(key);
-    }
-  }
-  // Sections holding a string -> string map.
-  for (final String key in const <String>[
-    'scopeBySubscriptionId',
-    'groupSelections',
-    'nodeDetours',
-    'poolSortModes',
-    'poolLastAutoSelectors',
-  ]) {
-    final Object? value = doc[key];
-    if (value == null) continue;
-    if (value is! Map || value.values.any((Object? e) => e is! String)) {
-      damaged(key);
-    }
-  }
-  // Sections holding a string -> object map.
-  for (final String key in const <String>[
-    'metaBySubscriptionId',
-    'nodeLatencies',
-    'importedProfileBases',
-    'nodeOverrides',
-  ]) {
-    final Object? value = doc[key];
-    if (value == null) continue;
-    if (value is! Map || value.values.any((Object? e) => e is! Map)) {
-      damaged(key);
-    }
-  }
-  final Object? poolFavorites = doc['poolFavoriteNodeIds'];
-  if (poolFavorites != null &&
-      (poolFavorites is! Map ||
-          poolFavorites.values.any((Object? e) =>
-              e is! List || e.any((Object? id) => id is! String)))) {
-    damaged('poolFavoriteNodeIds');
-  }
-  for (final String key in const <String>['settings', 'activeProfile']) {
-    final Object? value = doc[key];
-    if (value != null && value is! Map) damaged(key);
-  }
-  final Object? manualEnabled = doc['manualEnabled'];
-  if (manualEnabled != null && manualEnabled is! bool) {
-    damaged('manualEnabled');
+  final List<String> damaged = damagedStoredStateSections(doc);
+  if (damaged.isNotEmpty) {
+    throw WebDavException(
+      '备份内容已损坏（${damaged.first} 字段类型不正确），无法恢复',
+    );
   }
 }
 
@@ -413,9 +350,75 @@ StoredState _stateFromBackupDocument(Map<String, dynamic> doc) {
   }
 }
 
-/// Short summary of a parsed backup for the restore confirmation.
+/// Short summary of a parsed backup for the restore
+/// confirmation, including the active strategy's policy and
+/// exit-pool counts (a restore replaces those too, so the
+/// confirmation must not hide them behind node counts).
 String backupSummary(StoredState state) {
   final int nodes = state.allNodes.length;
+  final int policies = state.activeProfile?.policies.length ?? 0;
+  final int pools = state.activeProfile?.pools.length ?? 0;
   return '${state.subscriptions.length} 个订阅 · $nodes 个节点 · '
+      '$policies 条策略 · $pools 个出口池 · '
       '${state.settings.automationRules.length} 条自动化规则';
+}
+
+/// Complete count diff between the live state and a backup
+/// about to overwrite it, one line per replaced collection:
+/// `订阅：本机 2 → 备份 1（-1）`. The restore confirmation
+/// shows this verbatim so shrinking strategy/pools/templates
+/// is visible before the user commits, not discovered after.
+String backupRestoreDiffSummary(StoredState current, StoredState restored) {
+  String line(String label, int before, int after) {
+    final int delta = after - before;
+    final String signed = delta > 0 ? '+$delta' : '$delta';
+    return '$label：本机 $before → 备份 $after（$signed）';
+  }
+
+  String profileName(StoredState s) {
+    final String? name = s.activeProfile?.name.trim();
+    return (name == null || name.isEmpty) ? '无当前策略' : '「$name」';
+  }
+
+  return <String>[
+    line('订阅', current.subscriptions.length, restored.subscriptions.length),
+    line(
+      '订阅节点',
+      current.subscriptions.fold<int>(0, (int a, s) => a + s.nodes.length),
+      restored.subscriptions.fold<int>(0, (int a, s) => a + s.nodes.length),
+    ),
+    line('手动节点', current.manualNodes.length, restored.manualNodes.length),
+    '当前策略：本机${profileName(current)} → 备份${profileName(restored)}',
+    line(
+      '策略条数',
+      current.activeProfile?.policies.length ?? 0,
+      restored.activeProfile?.policies.length ?? 0,
+    ),
+    line(
+      '出口池',
+      current.activeProfile?.pools.length ?? 0,
+      restored.activeProfile?.pools.length ?? 0,
+    ),
+    line(
+      '规则集',
+      current.activeProfile?.ruleSets.length ?? 0,
+      restored.activeProfile?.ruleSets.length ?? 0,
+    ),
+    line(
+      '自定义规则',
+      current.activeProfile?.customRules.length ?? 0,
+      restored.activeProfile?.customRules.length ?? 0,
+    ),
+    line(
+      '订阅策略模板',
+      current.subscriptionTemplates.length,
+      restored.subscriptionTemplates.length,
+    ),
+    line('我的场景', current.userScenarios.length, restored.userScenarios.length),
+    line(
+      '自动化规则',
+      current.settings.automationRules.length,
+      restored.settings.automationRules.length,
+    ),
+  ].join('\n');
 }

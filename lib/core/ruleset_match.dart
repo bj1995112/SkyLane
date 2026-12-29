@@ -253,6 +253,7 @@ const List<String> _nonDomainFields = <String>[
       hitDetail ??= '关键词 $v';
     }
   }
+  bool regexUndecidable = false;
   for (final String v in _stringValues(rule['domain_regex'])) {
     hasDomainField = true;
     if (domain == null) continue;
@@ -260,8 +261,9 @@ const List<String> _nonDomainFields = <String>[
       if (RegExp(v).hasMatch(domain)) hitDetail ??= '正则 $v';
     } catch (_) {
       // A regex Dart cannot compile might still be valid for the
-      // kernel (RE2); treat the field as undecidable below.
-      return (RulesetVerdict.unknown, null);
+      // kernel (RE2); the domain group is undecidable unless
+      // another address field already hit (address fields OR).
+      regexUndecidable = true;
     }
   }
   bool present(String f) {
@@ -288,47 +290,51 @@ const List<String> _nonDomainFields = <String>[
       rule.keys.any(
         (Object? k) => !knownFields.contains(k.toString()) && present('$k'),
       );
-  // Within one default rule every present field group must match
-  // (AND across groups, OR inside a group). A group whose input
-  // was not supplied (domain fields with a bare IP, IP fields
-  // with a bare domain) is unknown, never a guessed miss.
-  RulesetVerdict combined = RulesetVerdict.hit;
+  // Kernel default-rule grouping: the address fields (domain*,
+  // ip_cidr, ip_is_private) OR together; non-address fields AND
+  // with that bucket. A field whose input was not supplied
+  // (domain fields with a bare IP, IP fields with a bare
+  // domain) is unknown, never a guessed miss — but an unknown
+  // address field does not veto a hit from another one.
+  RulesetVerdict address = RulesetVerdict.miss;
   bool anyGroup = false;
   if (hasDomainField) {
     anyGroup = true;
-    combined = combined.and(
+    address = address.or(
       domain == null
           ? RulesetVerdict.unknown
           : hitDetail != null
               ? RulesetVerdict.hit
-              : RulesetVerdict.miss,
+              : regexUndecidable
+                  ? RulesetVerdict.unknown
+                  : RulesetVerdict.miss,
     );
   }
   final List<String> cidrs = _stringValues(rule['ip_cidr']);
   if (cidrs.isNotEmpty) {
     anyGroup = true;
     if (ip == null) {
-      combined = combined.and(RulesetVerdict.unknown);
+      address = address.or(RulesetVerdict.unknown);
     } else {
       final String? matched =
           cidrs.where((String c) => ipInCidr(ip, c)).firstOrNull;
       if (matched != null) hitDetail ??= 'IP 段 $matched';
-      combined = combined
-          .and(matched != null ? RulesetVerdict.hit : RulesetVerdict.miss);
+      address = address
+          .or(matched != null ? RulesetVerdict.hit : RulesetVerdict.miss);
     }
   }
   if (rule['ip_is_private'] is bool) {
     anyGroup = true;
     final bool want = rule['ip_is_private'] as bool;
     if (ip == null) {
-      combined = combined.and(RulesetVerdict.unknown);
+      address = address.or(RulesetVerdict.unknown);
     } else {
       final bool ok = isPrivateIp(ip) == want;
       if (ok) hitDetail ??= '私有 IP=$want';
-      combined = combined.and(ok ? RulesetVerdict.hit : RulesetVerdict.miss);
+      address = address.or(ok ? RulesetVerdict.hit : RulesetVerdict.miss);
     }
   }
-  if (!anyGroup) combined = RulesetVerdict.unknown;
+  RulesetVerdict combined = anyGroup ? address : RulesetVerdict.unknown;
   if (hasNonDomain) combined = combined.and(RulesetVerdict.unknown);
   final RulesetVerdict out =
       rule['invert'] == true ? combined.inverted : combined;
@@ -502,7 +508,9 @@ Future<DomainVerdict> evaluateFlowClassDomain(
   String domain,
 ) async {
   if (flowClass.isCatchAll) {
-    return const DomainVerdict(RulesetVerdict.hit, '兜底分类，匹配全部流量');
+    return flowClass.invert
+        ? const DomainVerdict(RulesetVerdict.miss, '无条件分类取反，匹配不到任何流量')
+        : const DomainVerdict(RulesetVerdict.hit, '兜底分类，匹配全部流量');
   }
   final bool isAnd = flowClass.logic == FlowLogic.and;
   RulesetVerdict combined = isAnd ? RulesetVerdict.hit : RulesetVerdict.miss;
@@ -512,22 +520,29 @@ Future<DomainVerdict> evaluateFlowClassDomain(
     if (detail != null && detail.isNotEmpty) details.add(detail);
   }
 
-  // Explicit domain conditions (OR inside the group).
-  final bool hasExplicit = flowClass.domains.isNotEmpty ||
-      flowClass.domainSuffixes.isNotEmpty ||
-      flowClass.domainKeywords.isNotEmpty ||
-      flowClass.domainRegexes.isNotEmpty;
-  if (hasExplicit) {
+  // Explicit domain conditions: each field is its own condition
+  // group (OR inside the field's list), combining under the
+  // class logic like every other group — an AND class with a
+  // suffix and a keyword needs both, matching the logical rule
+  // the compiler emits.
+  void explicitGroup(
+      List<String> values, bool Function(String) test, String label) {
+    if (values.isEmpty) return;
     String? hit;
-    for (final String v in flowClass.domains) {
-      if (domain == v.toLowerCase()) hit ??= '命中显式域名 $v';
+    for (final String v in values) {
+      if (test(v)) hit ??= '命中显式$label $v';
     }
-    for (final String v in flowClass.domainSuffixes) {
-      if (_suffixMatches(domain, v)) hit ??= '命中显式后缀 $v';
-    }
-    for (final String v in flowClass.domainKeywords) {
-      if (domain.contains(v.toLowerCase())) hit ??= '命中显式关键词 $v';
-    }
+    absorb(hit != null ? RulesetVerdict.hit : RulesetVerdict.miss, hit);
+  }
+
+  explicitGroup(
+      flowClass.domains, (String v) => domain == v.toLowerCase(), '域名');
+  explicitGroup(
+      flowClass.domainSuffixes, (String v) => _suffixMatches(domain, v), '后缀');
+  explicitGroup(flowClass.domainKeywords,
+      (String v) => domain.contains(v.toLowerCase()), '关键词');
+  if (flowClass.domainRegexes.isNotEmpty) {
+    String? hit;
     var regexUnknown = false;
     for (final String v in flowClass.domainRegexes) {
       try {

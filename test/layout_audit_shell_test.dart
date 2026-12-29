@@ -170,6 +170,63 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('top bar: title/version left, capsule+buttons right group',
+      (WidgetTester tester) async {
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    Future<void> pumpAt(double width) async {
+      tester.view.physicalSize = Size(width, 900);
+      tester.view.devicePixelRatio = 1.0;
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(body: _dashboard(app, engine)),
+      ));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tester.takeException(), isNull);
+    }
+
+    addTearDown(tester.view.reset);
+    // Wide: one row, capsule intrinsic width right-aligned
+    // against the edit button, bell flush with the page edge.
+    await pumpAt(800);
+    final double titleLeft = tester.getTopLeft(find.text('SkyLane')).dx;
+    expect(titleLeft, AppSpacing.page);
+    expect(
+      tester.getTopLeft(find.textContaining('版本')).dx,
+      titleLeft,
+    );
+    final Finder capsule = find.ancestor(
+      of: find.textContaining('未连接'),
+      matching: find.byType(Container),
+    );
+    final double capsuleRight = tester.getTopRight(capsule.first).dx;
+    final double editLeft = tester.getTopLeft(find.byTooltip('编辑首页卡片')).dx;
+    expect(editLeft - capsuleRight, AppSpacing.sm);
+    expect(
+      tester.getTopRight(find.byTooltip('日志中心')).dx,
+      800 - AppSpacing.page,
+    );
+    // Capsule is not stretched across the slack.
+    expect(tester.getSize(capsule.first).width, lessThan(300));
+
+    // Narrow: capsule drops to row two, right edge still flush
+    // with the button group above.
+    await pumpAt(390);
+    expect(tester.getTopLeft(find.text('SkyLane')).dx, AppSpacing.page);
+    expect(
+      tester.getTopRight(capsule.first).dx,
+      390 - AppSpacing.page,
+    );
+    expect(
+      tester.getTopRight(find.byTooltip('日志中心')).dx,
+      390 - AppSpacing.page,
+    );
+    expect(
+      tester.getTopLeft(capsule.first).dy,
+      greaterThan(tester.getTopLeft(find.text('SkyLane')).dy),
+    );
+  });
+
   testWidgets('320px + 2x text: dashboard/tools/settings do not overflow',
       (WidgetTester tester) async {
     setView(tester);

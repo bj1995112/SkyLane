@@ -366,9 +366,7 @@ rules:
           rules.indexWhere((r) => r['action'] == 'hijack-dns');
       expect(hijackIndex, greaterThan(1));
       expect(
-        rules
-            .sublist(1, hijackIndex)
-            .every((r) => r.containsKey('auth_user')),
+        rules.sublist(1, hijackIndex).every((r) => r.containsKey('auth_user')),
         isTrue,
       );
       // Hard-coded-resolver apps: hijack by port too.
@@ -489,16 +487,24 @@ rules:
       expect(directRules.any((r) => r['action'] == 'evaluate'), isFalse);
 
       // Mail ports are AND with the suffixes: a bare 993 rule
-      // would proxy domestic mail. Exactly one mail rule, carrying
-      // both matchers.
+      // would proxy domestic mail. Exactly one mail rule, a
+      // logical-and nesting both matchers.
       final route = config['route'] as Map<String, dynamic>;
       final rules =
           (route['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
-      final mailRules = rules
-          .where((r) => (r['port'] as List?)?.contains(993) == true)
-          .toList();
+      final mailRules = rules.where((r) {
+        if (r['type'] != 'logical' || r['mode'] != 'and') return false;
+        final subs = (r['rules'] as List).cast<Map<String, dynamic>>();
+        return subs.any((s) => (s['port'] as List?)?.contains(993) == true);
+      }).toList();
       expect(mailRules, hasLength(1));
-      expect(mailRules.single['domain_suffix'], contains('gmail.com'));
+      final mailSubs =
+          (mailRules.single['rules'] as List).cast<Map<String, dynamic>>();
+      expect(
+        mailSubs
+            .firstWhere((s) => s.containsKey('domain_suffix'))['domain_suffix'],
+        contains('gmail.com'),
+      );
       expect(mailRules.single['outbound'], 'Proxy');
 
       // Preset order: ads, private, CN, then proxy categories.

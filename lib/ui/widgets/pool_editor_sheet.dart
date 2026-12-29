@@ -743,60 +743,47 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                               ],
                             ),
                             const SizedBox(height: AppSpacing.sm),
-                            Row(
-                              children: <Widget>[
-                                Expanded(
-                                  child: TextField(
-                                    key: const ValueKey<String>(
-                                        'pool-editor-name-include'),
-                                    controller: _nameIncludeController,
-                                    onChanged: (_) =>
-                                        setState(() => _error = null),
-                                    decoration: skyInputDecoration(
-                                      context,
-                                      label: '名称包含',
-                                      hint: '逗号分隔，任一命中',
-                                      icon: Icons.text_fields,
-                                    ),
-                                  ),
+                            _fieldRow(<Widget>[
+                              TextField(
+                                key: const ValueKey<String>(
+                                    'pool-editor-name-include'),
+                                controller: _nameIncludeController,
+                                onChanged: (_) => setState(() => _error = null),
+                                decoration: skyInputDecoration(
+                                  context,
+                                  label: '名称包含',
+                                  hint: '逗号分隔，任一命中',
+                                  icon: Icons.text_fields,
                                 ),
-                                const SizedBox(width: AppSpacing.sm),
-                                Expanded(
-                                  child: TextField(
-                                    key: const ValueKey<String>(
-                                        'pool-editor-name-exclude'),
-                                    controller: _nameExcludeController,
-                                    onChanged: (_) =>
-                                        setState(() => _error = null),
-                                    decoration: skyInputDecoration(
-                                      context,
-                                      label: '名称排除',
-                                      hint: '逗号分隔',
-                                      icon: Icons.block_outlined,
-                                    ),
-                                  ),
+                              ),
+                              TextField(
+                                key: const ValueKey<String>(
+                                    'pool-editor-name-exclude'),
+                                controller: _nameExcludeController,
+                                onChanged: (_) => setState(() => _error = null),
+                                decoration: skyInputDecoration(
+                                  context,
+                                  label: '名称排除',
+                                  hint: '逗号分隔',
+                                  icon: Icons.block_outlined,
                                 ),
-                                const SizedBox(width: AppSpacing.sm),
-                                Expanded(
-                                  child: TextField(
-                                    key: const ValueKey<String>(
-                                        'pool-editor-multiplier'),
-                                    controller: _multiplierController,
-                                    keyboardType:
-                                        const TextInputType.numberWithOptions(
-                                            decimal: true),
-                                    onChanged: (_) =>
-                                        setState(() => _error = null),
-                                    decoration: skyInputDecoration(
-                                      context,
-                                      label: '排除倍率 >',
-                                      hint: '如 2',
-                                      icon: Icons.close,
-                                    ),
-                                  ),
+                              ),
+                              TextField(
+                                key: const ValueKey<String>(
+                                    'pool-editor-multiplier'),
+                                controller: _multiplierController,
+                                keyboardType:
+                                    const TextInputType.numberWithOptions(
+                                        decimal: true),
+                                onChanged: (_) => setState(() => _error = null),
+                                decoration: skyInputDecoration(
+                                  context,
+                                  label: '排除倍率 >',
+                                  hint: '如 2',
+                                  icon: Icons.close,
                                 ),
-                              ],
-                            ),
+                              ),
+                            ]),
                             if (_selector != SelectorType.manual) ...<Widget>[
                               const SizedBox(height: AppSpacing.md),
                               Text('本池测速（urltest，留空跟随全局）',
@@ -815,43 +802,36 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                                 ),
                               ),
                               const SizedBox(height: AppSpacing.sm),
-                              Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: TextField(
-                                      key: const ValueKey<String>(
-                                          'pool-editor-urltest-interval'),
-                                      controller: _urltestIntervalController,
-                                      keyboardType: TextInputType.number,
-                                      onChanged: (_) =>
-                                          setState(() => _error = null),
-                                      decoration: skyInputDecoration(
-                                        context,
-                                        label: '间隔（秒）',
-                                        hint: '如 300',
-                                        icon: Icons.timer_outlined,
-                                      ),
-                                    ),
+                              _fieldRow(<Widget>[
+                                TextField(
+                                  key: const ValueKey<String>(
+                                      'pool-editor-urltest-interval'),
+                                  controller: _urltestIntervalController,
+                                  keyboardType: TextInputType.number,
+                                  onChanged: (_) =>
+                                      setState(() => _error = null),
+                                  decoration: skyInputDecoration(
+                                    context,
+                                    label: '间隔（秒）',
+                                    hint: '如 300',
+                                    icon: Icons.timer_outlined,
                                   ),
-                                  const SizedBox(width: AppSpacing.sm),
-                                  Expanded(
-                                    child: TextField(
-                                      key: const ValueKey<String>(
-                                          'pool-editor-urltest-tolerance'),
-                                      controller: _urltestToleranceController,
-                                      keyboardType: TextInputType.number,
-                                      onChanged: (_) =>
-                                          setState(() => _error = null),
-                                      decoration: skyInputDecoration(
-                                        context,
-                                        label: '容差（毫秒）',
-                                        hint: '如 50',
-                                        icon: Icons.tune_outlined,
-                                      ),
-                                    ),
+                                ),
+                                TextField(
+                                  key: const ValueKey<String>(
+                                      'pool-editor-urltest-tolerance'),
+                                  controller: _urltestToleranceController,
+                                  keyboardType: TextInputType.number,
+                                  onChanged: (_) =>
+                                      setState(() => _error = null),
+                                  decoration: skyInputDecoration(
+                                    context,
+                                    label: '容差（毫秒）',
+                                    hint: '如 50',
+                                    icon: Icons.tune_outlined,
                                   ),
-                                ],
-                              ),
+                                ),
+                              ]),
                             ],
                             const SizedBox(height: AppSpacing.sm),
                             Text(
@@ -875,7 +855,11 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                               ),
                             ),
                             const SizedBox(height: AppSpacing.sm),
-                            Row(
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              spacing: AppSpacing.sm,
+                              runSpacing: AppSpacing.xs,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: <Widget>[
                                 ChoiceChips(
                                   options: const <String>['按地区', '按订阅'],
@@ -888,7 +872,6 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                                         : _GroupMode.source;
                                   }),
                                 ),
-                                const Spacer(),
                                 Text(
                                   '已选 $_memberCount/${widget.nodes.length}',
                                   style: AppText.of(context).caption(),
@@ -917,11 +900,11 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                                       : () => _bulk(filtered, 'clear'),
                                   child: const Text('清空（当前列表）'),
                                 ),
-                                FilterChip(
-                                  label: const Text('隐藏已选'),
+                                _dynamicChip(
+                                  label: '隐藏已选',
                                   selected: _hideSelected,
-                                  onSelected: (bool v) =>
-                                      setState(() => _hideSelected = v),
+                                  onTap: () => setState(
+                                      () => _hideSelected = !_hideSelected),
                                 ),
                               ],
                             ),
@@ -1037,6 +1020,39 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     return byWire.entries.map((e) => (e.key, e.value)).toList();
   }
 
+  /// Side-by-side fields that stack full-width at large text /
+  /// narrow width, so input labels never ellipsize inside a
+  /// third-width field.
+  Widget _fieldRow(List<Widget> fields) {
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final bool stacked = MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
+            constraints.maxWidth < 340;
+        if (stacked) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              for (int i = 0; i < fields.length; i++) ...<Widget>[
+                fields[i],
+                if (i != fields.length - 1)
+                  const SizedBox(height: AppSpacing.sm),
+              ],
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            for (int i = 0; i < fields.length; i++) ...<Widget>[
+              Expanded(child: fields[i]),
+              if (i != fields.length - 1) const SizedBox(width: AppSpacing.sm),
+            ],
+          ],
+        );
+      },
+    );
+  }
+
   Widget _dynamicChip({
     required String label,
     required bool selected,
@@ -1065,6 +1081,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           ),
           child: Text(
             label,
+            textAlign: TextAlign.center,
             style: AppText.of(context)
                 .bodySmall(
                   selected
@@ -1103,9 +1120,12 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                   .copyWith(fontWeight: FontWeight.w600),
             ),
           ),
-          Text(
-            '已选 $selected/${nodes.length}',
-            style: AppText.of(context).caption(),
+          Flexible(
+            child: Text(
+              '已选 $selected/${nodes.length}',
+              textAlign: TextAlign.right,
+              style: AppText.of(context).caption(),
+            ),
           ),
         ],
       ),
@@ -1145,7 +1165,6 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                     children: <Widget>[
                       Text(
                         node.name,
-                        overflow: TextOverflow.ellipsis,
                         style: AppText.of(context)
                             .body()
                             .copyWith(fontWeight: FontWeight.w600),
@@ -1154,7 +1173,6 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                         '${node.protocolLabel} · ${node.regionName}'
                         ' · ${node.sourceName}'
                         '${node.latencyLabel.isEmpty ? '' : ' · ${node.latencyLabel}'}',
-                        overflow: TextOverflow.ellipsis,
                         style: AppText.of(context)
                             .bodySmall()
                             .copyWith(fontSize: AppType.bodyCompact),

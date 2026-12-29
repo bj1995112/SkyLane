@@ -853,9 +853,12 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
           ),
           if (_engine.rulesetUpdating)
-            Text(
-              context.pick('规则集更新中', 'Updating rule sets'),
-              style: AppText.of(context).caption(),
+            Flexible(
+              child: Text(
+                context.pick('规则集更新中', 'Updating rule sets'),
+                textAlign: TextAlign.right,
+                style: AppText.of(context).caption(),
+              ),
             ),
         ],
       ),
@@ -1217,8 +1220,6 @@ class _StrategyPageState extends State<StrategyPage> {
         Expanded(
           child: Text(
             title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: AppText.of(context).sectionTitle().copyWith(
                 fontSize: AppType.section, fontWeight: FontWeight.w700),
           ),
@@ -1357,6 +1358,9 @@ class _StrategyPageState extends State<StrategyPage> {
             builder: (BuildContext context, BoxConstraints constraints) {
               final bool stacked =
                   textScale > 1.25 || constraints.maxWidth < 260;
+              // Scene name wraps in full in both layouts; a
+              // long user scene name is not ellipsized beside
+              // the switch action.
               final Widget name = Text(
                 _profile.name,
                 style: const TextStyle(
@@ -1365,8 +1369,6 @@ class _StrategyPageState extends State<StrategyPage> {
                   fontWeight: FontWeight.w800,
                   height: 1.1,
                 ),
-                maxLines: stacked ? null : 1,
-                overflow: stacked ? null : TextOverflow.ellipsis,
               );
               final Widget action = Material(
                 color: AppColors.white,
@@ -1420,10 +1422,6 @@ class _StrategyPageState extends State<StrategyPage> {
                 fontSize: AppType.bodyCompact,
                 height: 1.35,
               ),
-              // Large text: let it wrap fully instead of
-              // truncating mid-sentence at two lines.
-              maxLines: textScale > 1.25 ? null : 2,
-              overflow: textScale > 1.25 ? null : TextOverflow.ellipsis,
             ),
           ],
           const SizedBox(height: AppSpacing.lg),
@@ -1547,11 +1545,12 @@ class _StrategyPageState extends State<StrategyPage> {
                           Icon(icon,
                               size: 15, color: context.palette.primarySolid),
                           const SizedBox(width: AppSpacing.s6),
+                          // Label + count/status wrap at normal
+                          // size inside the pill instead of
+                          // ellipsizing (hit summary is long).
                           Flexible(
                             child: Text(
                               context.tr(label),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: AppText.of(context)
                                   .bodySmall(context.palette.textPrimary)
                                   .copyWith(
@@ -1562,8 +1561,6 @@ class _StrategyPageState extends State<StrategyPage> {
                           const SizedBox(width: AppSpacing.s5),
                           Flexible(
                             child: Text(sub,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
                                 style: AppText.of(context)
                                     .caption()
                                     .copyWith(fontSize: AppType.label)),
@@ -1844,8 +1841,8 @@ class _StrategyPageState extends State<StrategyPage> {
                     ),
                   ),
                   const SizedBox(width: AppSpacing.md),
-                  SizedBox(
-                    width: 22,
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 22),
                     child: Text(
                       '${index + 1}',
                       style: TextStyle(
@@ -1912,8 +1909,6 @@ class _StrategyPageState extends State<StrategyPage> {
                             style: AppText.of(context)
                                 .bodySmall(context.palette.textSecondary)
                                 .copyWith(fontSize: AppType.labelLarge),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                           ),
                         ],
                       ),
@@ -2049,6 +2044,30 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
+  /// Value pill for information the user reads back (scene
+  /// name, sim target/package/DNS): same look as TagChip but
+  /// the text wraps in full — no 200px single-line ellipsis.
+  Widget _infoPill(String label, {bool mono = false}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm, vertical: AppSpacing.s3),
+      decoration: BoxDecoration(
+        color: AppColors.accent.withValues(alpha: 0.13),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        border: Border.all(color: AppColors.accent.withValues(alpha: 0.4)),
+      ),
+      child: Text(
+        label,
+        style: mono
+            ? AppText.of(context).mono(
+                size: 10.5, color: AppColors.accent, weight: FontWeight.w700)
+            : AppText.of(context)
+                .caption(AppColors.accent)
+                .copyWith(fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+
   Widget _arrow() => Icon(
         Icons.arrow_forward,
         size: 14,
@@ -2079,7 +2098,6 @@ class _StrategyPageState extends State<StrategyPage> {
                   style: AppText.of(context).bodySmall(
                     context.palette.textSecondary,
                   ),
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               Material(
@@ -2281,8 +2299,11 @@ class _StrategyPageState extends State<StrategyPage> {
     final List<RoutingProfile> scenarios = scenarioProfiles();
     final double textScale = MediaQuery.textScalerOf(context).scale(1);
     final double grow = (textScale - 1).clamp(0, 1);
+    // Height fits the longest scenario description in full
+    // (no 3-line ellipsis): ~5 lines at normal size, more
+    // lines at 2x where the card also widens.
     return SizedBox(
-      height: 178 + grow * 96,
+      height: 214 + grow * 150,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: scenarios.length,
@@ -2335,8 +2356,6 @@ class _StrategyPageState extends State<StrategyPage> {
                     style: AppText.of(context)
                         .bodySmall(context.palette.textSecondary)
                         .copyWith(fontSize: AppType.labelLarge),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ),
                 Row(
@@ -2640,8 +2659,6 @@ class _StrategyPageState extends State<StrategyPage> {
             style: AppText.of(context).bodySmall(
               context.palette.textSecondary,
             ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: AppSpacing.s14),
           Wrap(
@@ -3476,8 +3493,6 @@ class _StrategyPageState extends State<StrategyPage> {
           Text(
             _engine.rulesetStatus ?? '',
             style: AppText.of(context).caption(),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
           ),
         ],
         const SizedBox(height: AppSpacing.sm),
@@ -3549,15 +3564,16 @@ class _StrategyPageState extends State<StrategyPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              Expanded(
-                child: Text(
-                  '规则集来源',
-                  style: AppText.of(context).sectionTitle().copyWith(
-                      fontSize: AppType.bodyStrong,
-                      fontWeight: FontWeight.w700),
-                ),
+              Text(
+                '规则集来源',
+                style: AppText.of(context).sectionTitle().copyWith(
+                    fontSize: AppType.bodyStrong, fontWeight: FontWeight.w700),
               ),
               Text('单选 · 默认 SagerNet', style: AppText.of(context).caption()),
             ],
@@ -3638,17 +3654,21 @@ class _StrategyPageState extends State<StrategyPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              Expanded(
-                child: Text(
-                  '一键启用推荐规则集',
-                  style: AppText.of(context).sectionTitle().copyWith(
-                      fontSize: AppType.bodyStrong,
-                      fontWeight: FontWeight.w700),
-                ),
+              Text(
+                '一键启用推荐规则集',
+                style: AppText.of(context).sectionTitle().copyWith(
+                    fontSize: AppType.bodyStrong, fontWeight: FontWeight.w700),
               ),
-              TagChip(label: '当前场景 · ${plan.sceneName}'),
+              // Info pill (not TagChip): a long scene name
+              // wraps instead of ellipsizing at TagChip's
+              // 200px single-line cap.
+              _infoPill('当前场景 · ${plan.sceneName}'),
             ],
           ),
           const SizedBox(height: AppSpacing.xs),
@@ -3901,8 +3921,6 @@ class _StrategyPageState extends State<StrategyPage> {
                     Flexible(
                       child: Text(
                         r.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                         style: AppText.of(context)
                             .body()
                             .copyWith(fontWeight: FontWeight.w600),
@@ -3916,8 +3934,6 @@ class _StrategyPageState extends State<StrategyPage> {
                 const SizedBox(height: AppSpacing.xxs),
                 Text(
                   r.description,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: AppText.of(context).caption(),
                 ),
               ],
@@ -4031,14 +4047,14 @@ class _StrategyPageState extends State<StrategyPage> {
                     style: AppText.of(context)
                         .body()
                         .copyWith(fontWeight: FontWeight.w600),
-                    overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: AppSpacing.xxs),
+                  // Meta (binding/count/size/updated/star)
+                  // wraps in full instead of one-line ellipsis
+                  // dropping the tail fields.
                   Text(
                     meta.join(' · '),
                     style: AppText.of(context).caption(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                   if (ruleSet.isCustom && !ruleSet.isBound)
                     Text(
@@ -4046,7 +4062,6 @@ class _StrategyPageState extends State<StrategyPage> {
                       style: AppText.of(context)
                           .caption(context.palette.warning)
                           .copyWith(fontWeight: FontWeight.w600),
-                      overflow: TextOverflow.ellipsis,
                     ),
                   if (ruleSet.lastError != null)
                     Text(
@@ -4054,8 +4069,6 @@ class _StrategyPageState extends State<StrategyPage> {
                       style: AppText.of(context)
                           .caption(context.palette.danger)
                           .copyWith(fontWeight: FontWeight.w600),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
                     )
                   else if (ruleSet.staleDays > 7)
                     Text(
@@ -4063,7 +4076,6 @@ class _StrategyPageState extends State<StrategyPage> {
                       style: AppText.of(context)
                           .caption(context.palette.warning)
                           .copyWith(fontWeight: FontWeight.w600),
-                      overflow: TextOverflow.ellipsis,
                     ),
                 ],
               ),
@@ -4248,8 +4260,6 @@ class _StrategyPageState extends State<StrategyPage> {
                             '${c.ruleSetTags.isEmpty ? '' : ' · 规则集 ${c.ruleSetTags.length} 个'}'
                             '${c.domainSuffixes.isEmpty ? '' : ' · 域名后缀 ${c.domainSuffixes.length} 条'}',
                     style: AppText.of(context).caption(),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ),
@@ -4488,12 +4498,12 @@ class _StrategyPageState extends State<StrategyPage> {
           child: Row(
             children: <Widget>[
               Container(
-                width: 30,
-                height: 30,
+                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: context.palette.primarySolid.withValues(alpha: 0.12),
-                  shape: BoxShape.circle,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
                 ),
                 child: Text(
                   '${index + 1}',
@@ -4514,7 +4524,6 @@ class _StrategyPageState extends State<StrategyPage> {
                       style: AppText.of(context)
                           .body()
                           .copyWith(fontWeight: FontWeight.w600),
-                      overflow: TextOverflow.ellipsis,
                     ),
                     const SizedBox(height: AppSpacing.xxs),
                     Text(
@@ -4527,7 +4536,6 @@ class _StrategyPageState extends State<StrategyPage> {
                         if (!policy.enabled) '已停用',
                       ].join(' · '),
                       style: AppText.of(context).caption(),
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ),
@@ -4934,8 +4942,6 @@ class _StrategyPageState extends State<StrategyPage> {
                           Expanded(
                             child: Text(
                               shown[i].policy.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                               style: AppText.of(context)
                                   .body(context.palette.textPrimary)
                                   .copyWith(fontWeight: FontWeight.w600),
@@ -4958,8 +4964,6 @@ class _StrategyPageState extends State<StrategyPage> {
                         '${shown[i].policy.flowClass.name} → ${targetOf(shown[i].policy)}'
                         '${shown[i].outboundLabel.isEmpty ? '' : ' · 出口 ${shown[i].outboundLabel}'}',
                         style: AppText.of(context).caption(),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
                       ),
                       Text(
                         shown[i].reason,
@@ -5173,8 +5177,6 @@ class _StrategyPageState extends State<StrategyPage> {
                             '${_simResults[i].input.targetLabel} → '
                             '${_outboundLabel(_simResults[i].outboundTag)}'
                             '${_simResults[i].certain ? '' : '（候选）'}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                             style: AppText.of(context)
                                 .bodySmall(context.palette.textPrimary),
                           ),
@@ -5299,15 +5301,19 @@ class _StrategyPageState extends State<StrategyPage> {
             runSpacing: AppSpacing.sm,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
-              TagChip(label: result.input.targetLabel, mono: true),
+              // Info pills, not TagChip: target / package /
+              // DNS answers are values the user reads back;
+              // they wrap in full instead of ellipsizing at
+              // TagChip's 200px single-line cap.
+              _infoPill(result.input.targetLabel, mono: true),
               if (result.input.port != null)
-                TagChip(label: '端口 ${result.input.port}'),
+                _infoPill('端口 ${result.input.port}'),
               if (result.input.packageName != null)
-                TagChip(label: result.input.packageName!, mono: true),
+                _infoPill(result.input.packageName!, mono: true),
               if (result.input.resolvedIps.isNotEmpty)
-                TagChip(
-                  label: 'DNS → ${result.input.resolvedIps.join('、')}'
-                      '${result.input.dnsMs != null ? ' · ${result.input.dnsMs}ms' : ''}',
+                _infoPill(
+                  'DNS → ${result.input.resolvedIps.join('、')}'
+                  '${result.input.dnsMs != null ? ' · ${result.input.dnsMs}ms' : ''}',
                   mono: true,
                 ),
               _arrow(),
@@ -5726,153 +5732,181 @@ class _StrategyPageState extends State<StrategyPage> {
                           ),
                         const SizedBox(height: AppSpacing.xs),
                         for (int i = 0; i < rows.length; i++) ...<Widget>[
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              SizedBox(
-                                width: 118,
-                                child: DropdownButtonFormField<String>(
-                                  initialValue: rows[i].$1,
-                                  isExpanded: true,
-                                  decoration:
-                                      skyInputDecoration(context, label: ''),
-                                  items: <DropdownMenuItem<String>>[
-                                    for (final (String, String, String) t
-                                        in _conditionTypes)
-                                      DropdownMenuItem<String>(
-                                        value: t.$1,
-                                        child: Text(t.$2,
-                                            style: const TextStyle(
-                                                fontSize: AppType.bodyCompact)),
-                                      ),
-                                  ],
-                                  onChanged: (String? v) {
-                                    if (v == null) return;
-                                    setSheetState(() {
-                                      rows[i] = (v, rows[i].$2);
-                                      if (v == 'ip_is_private' &&
-                                          rows[i].$2.text != '公网') {
-                                        rows[i].$2.text = '私有';
-                                      }
-                                      if (v == 'rule_set' &&
-                                          !ruleSetTags
-                                              .contains(rows[i].$2.text) &&
-                                          ruleSetTags.isNotEmpty) {
-                                        rows[i].$2.text = ruleSetTags.first;
-                                      }
-                                    });
-                                  },
-                                ),
-                              ),
-                              const SizedBox(width: AppSpacing.sm),
-                              Expanded(
-                                child: rows[i].$1 == 'rule_set'
-                                    ? DropdownButtonFormField<String>(
-                                        initialValue: ruleSetTags
-                                                .contains(rows[i].$2.text)
-                                            ? rows[i].$2.text
-                                            : (ruleSetTags.isEmpty
-                                                ? null
-                                                : ruleSetTags.first),
-                                        isExpanded: true,
-                                        decoration: skyInputDecoration(context,
-                                            label: ''),
-                                        items: <DropdownMenuItem<String>>[
-                                          for (final String tag in ruleSetTags)
+                          // Type + value side by side normally;
+                          // stacked full-width at large text so
+                          // neither the type label nor the value
+                          // hint ellipsizes in a fixed 118px box.
+                          Builder(
+                            builder: (BuildContext context) {
+                              final Widget typeField =
+                                  DropdownButtonFormField<String>(
+                                initialValue: rows[i].$1,
+                                isExpanded: true,
+                                itemHeight: null,
+                                decoration:
+                                    skyInputDecoration(context, label: ''),
+                                items: <DropdownMenuItem<String>>[
+                                  for (final (String, String, String) t
+                                      in _conditionTypes)
+                                    DropdownMenuItem<String>(
+                                      value: t.$1,
+                                      child: Text(t.$2,
+                                          style: const TextStyle(
+                                              fontSize: AppType.bodyCompact)),
+                                    ),
+                                ],
+                                onChanged: (String? v) {
+                                  if (v == null) return;
+                                  setSheetState(() {
+                                    rows[i] = (v, rows[i].$2);
+                                    if (v == 'ip_is_private' &&
+                                        rows[i].$2.text != '公网') {
+                                      rows[i].$2.text = '私有';
+                                    }
+                                    if (v == 'rule_set' &&
+                                        !ruleSetTags
+                                            .contains(rows[i].$2.text) &&
+                                        ruleSetTags.isNotEmpty) {
+                                      rows[i].$2.text = ruleSetTags.first;
+                                    }
+                                  });
+                                },
+                              );
+                              final Widget valueField = rows[i].$1 == 'rule_set'
+                                  ? DropdownButtonFormField<String>(
+                                      initialValue:
+                                          ruleSetTags.contains(rows[i].$2.text)
+                                              ? rows[i].$2.text
+                                              : (ruleSetTags.isEmpty
+                                                  ? null
+                                                  : ruleSetTags.first),
+                                      isExpanded: true,
+                                      itemHeight: null,
+                                      decoration: skyInputDecoration(context,
+                                          label: ''),
+                                      items: <DropdownMenuItem<String>>[
+                                        for (final String tag in ruleSetTags)
+                                          DropdownMenuItem<String>(
+                                            value: tag,
+                                            child: Text(tag,
+                                                style: const TextStyle(
+                                                    fontSize:
+                                                        AppType.bodyCompact)),
+                                          ),
+                                      ],
+                                      onChanged: (String? v) {
+                                        if (v != null) rows[i].$2.text = v;
+                                      },
+                                    )
+                                  : rows[i].$1 == 'ip_is_private'
+                                      ? DropdownButtonFormField<String>(
+                                          initialValue: rows[i].$2.text == '公网'
+                                              ? '公网'
+                                              : '私有',
+                                          isExpanded: true,
+                                          itemHeight: null,
+                                          decoration: skyInputDecoration(
+                                              context,
+                                              label: ''),
+                                          items: const <DropdownMenuItem<
+                                              String>>[
                                             DropdownMenuItem<String>(
-                                              value: tag,
-                                              child: Text(tag,
-                                                  style: const TextStyle(
-                                                      fontSize:
-                                                          AppType.bodyCompact)),
-                                            ),
-                                        ],
-                                        onChanged: (String? v) {
-                                          if (v != null) rows[i].$2.text = v;
-                                        },
-                                      )
-                                    : rows[i].$1 == 'ip_is_private'
-                                        ? DropdownButtonFormField<String>(
-                                            initialValue:
-                                                rows[i].$2.text == '公网'
-                                                    ? '公网'
-                                                    : '私有',
-                                            isExpanded: true,
-                                            decoration: skyInputDecoration(
+                                                value: '私有',
+                                                child: Text('私有 IP')),
+                                            DropdownMenuItem<String>(
+                                                value: '公网',
+                                                child: Text('公网 IP')),
+                                          ],
+                                          onChanged: (String? v) {
+                                            if (v != null) rows[i].$2.text = v;
+                                          },
+                                        )
+                                      : rows[i].$1 == 'package_name'
+                                          ? TextField(
+                                              controller: rows[i].$2,
+                                              readOnly: true,
+                                              onTap: () async {
+                                                final List<String>? picked =
+                                                    await showAppPickerSheet(
+                                                  context,
+                                                  initiallySelected:
+                                                      splitPackageNames(
+                                                              rows[i].$2.text)
+                                                          .toSet(),
+                                                );
+                                                if (picked != null) {
+                                                  setSheetState(() =>
+                                                      rows[i].$2.text =
+                                                          picked.join(', '));
+                                                }
+                                              },
+                                              decoration: skyInputDecoration(
                                                 context,
-                                                label: ''),
-                                            items: const <DropdownMenuItem<
-                                                String>>[
-                                              DropdownMenuItem<String>(
-                                                  value: '私有',
-                                                  child: Text('私有 IP')),
-                                              DropdownMenuItem<String>(
-                                                  value: '公网',
-                                                  child: Text('公网 IP')),
-                                            ],
-                                            onChanged: (String? v) {
-                                              if (v != null)
-                                                rows[i].$2.text = v;
-                                            },
-                                          )
-                                        : rows[i].$1 == 'package_name'
-                                            ? TextField(
-                                                controller: rows[i].$2,
-                                                readOnly: true,
-                                                onTap: () async {
-                                                  final List<String>? picked =
-                                                      await showAppPickerSheet(
-                                                    context,
-                                                    initiallySelected:
-                                                        splitPackageNames(
-                                                                rows[i].$2.text)
-                                                            .toSet(),
-                                                  );
-                                                  if (picked != null) {
-                                                    setSheetState(() =>
-                                                        rows[i].$2.text =
-                                                            picked.join(', '));
-                                                  }
-                                                },
-                                                decoration: skyInputDecoration(
-                                                  context,
-                                                  label: '',
-                                                  hint: '点按选择应用',
-                                                ).copyWith(
-                                                  suffixIcon: Icon(
-                                                    Icons.apps_outlined,
-                                                    size: 18,
-                                                    color: context
-                                                        .palette.textMuted,
-                                                  ),
-                                                ),
-                                              )
-                                            : TextField(
-                                                controller: rows[i].$2,
-                                                decoration: skyInputDecoration(
-                                                  context,
-                                                  label: '',
-                                                  hint: _conditionTypes
-                                                      .where(((
-                                                                String,
-                                                                String,
-                                                                String
-                                                              ) t) =>
-                                                          t.$1 == rows[i].$1)
-                                                      .first
-                                                      .$3,
+                                                label: '',
+                                                hint: '点按选择应用',
+                                              ).copyWith(
+                                                suffixIcon: Icon(
+                                                  Icons.apps_outlined,
+                                                  size: 18,
+                                                  color:
+                                                      context.palette.textMuted,
                                                 ),
                                               ),
-                              ),
-                              if (rows.length > 1)
-                                IconButton(
-                                  icon: const Icon(Icons.close, size: 18),
-                                  onPressed: () => setSheetState(() {
-                                    rows[i].$2.dispose();
-                                    rows.removeAt(i);
-                                  }),
-                                ),
-                            ],
+                                            )
+                                          : TextField(
+                                              controller: rows[i].$2,
+                                              decoration: skyInputDecoration(
+                                                context,
+                                                label: '',
+                                                hint: _conditionTypes
+                                                    .where(((
+                                                              String,
+                                                              String,
+                                                              String
+                                                            ) t) =>
+                                                        t.$1 == rows[i].$1)
+                                                    .first
+                                                    .$3,
+                                              ),
+                                            );
+                              final Widget? deleteButton = rows.length > 1
+                                  ? IconButton(
+                                      icon: const Icon(Icons.close, size: 18),
+                                      onPressed: () => setSheetState(() {
+                                        rows[i].$2.dispose();
+                                        rows.removeAt(i);
+                                      }),
+                                    )
+                                  : null;
+                              final bool stacked =
+                                  MediaQuery.textScalerOf(context).scale(1) >
+                                      1.25;
+                              if (stacked) {
+                                return Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: <Widget>[
+                                    Row(
+                                      children: <Widget>[
+                                        Expanded(child: typeField),
+                                        if (deleteButton != null) deleteButton,
+                                      ],
+                                    ),
+                                    const SizedBox(height: AppSpacing.sm),
+                                    valueField,
+                                  ],
+                                );
+                              }
+                              return Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  SizedBox(width: 118, child: typeField),
+                                  const SizedBox(width: AppSpacing.sm),
+                                  Expanded(child: valueField),
+                                  if (deleteButton != null) deleteButton,
+                                ],
+                              );
+                            },
                           ),
                           const SizedBox(height: AppSpacing.sm),
                         ],
@@ -6129,65 +6163,84 @@ class _StrategyPageState extends State<StrategyPage> {
                             Padding(
                               padding: const EdgeInsets.symmetric(
                                   vertical: AppSpacing.s6),
-                              child: Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: Column(
+                              // Name full-width with the behaviour
+                              // dropdown under it at large text,
+                              // instead of a fixed 132px dropdown
+                              // squeezing the policy name.
+                              child: Builder(
+                                builder: (BuildContext context) {
+                                  final Widget nameColumn = Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        policy.name,
+                                        style: AppText.of(context)
+                                            .body()
+                                            .copyWith(
+                                                fontWeight: FontWeight.w600),
+                                      ),
+                                      Text(
+                                        '${policy.flowClass.name}'
+                                        '${policy.enabled ? '' : ' · 已停用'}',
+                                        style: AppText.of(context).caption(),
+                                      ),
+                                    ],
+                                  );
+                                  final Widget behaviourField =
+                                      DropdownButtonFormField<String>(
+                                    key: ValueKey<String>(
+                                        '${policy.id}-${draft[policy.id]}'),
+                                    initialValue: draft[policy.id],
+                                    isExpanded: true,
+                                    itemHeight: null,
+                                    decoration:
+                                        skyInputDecoration(context, label: ''),
+                                    items: <DropdownMenuItem<String>>[
+                                      for (final d in _behaviourDefs)
+                                        DropdownMenuItem<String>(
+                                          value: d.$1,
+                                          child: Text(d.$2,
+                                              style: const TextStyle(
+                                                  fontSize: AppType.body)),
+                                        ),
+                                      if (draft[policy.id] == 'dns')
+                                        const DropdownMenuItem<String>(
+                                          value: 'dns',
+                                          child: Text('DNS 处理',
+                                              style: TextStyle(
+                                                  fontSize: AppType.body)),
+                                        ),
+                                    ],
+                                    onChanged: (String? v) {
+                                      if (v != null) {
+                                        setSheetState(
+                                            () => draft[policy.id] = v);
+                                      }
+                                    },
+                                  );
+                                  if (MediaQuery.textScalerOf(context)
+                                          .scale(1) >
+                                      1.25) {
+                                    return Column(
                                       crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                                          CrossAxisAlignment.stretch,
                                       children: <Widget>[
-                                        Text(
-                                          policy.name,
-                                          style: AppText.of(context)
-                                              .body()
-                                              .copyWith(
-                                                  fontWeight: FontWeight.w600),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                        Text(
-                                          '${policy.flowClass.name}'
-                                          '${policy.enabled ? '' : ' · 已停用'}',
-                                          style: AppText.of(context).caption(),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
+                                        nameColumn,
+                                        const SizedBox(height: AppSpacing.sm),
+                                        behaviourField,
                                       ],
-                                    ),
-                                  ),
-                                  const SizedBox(width: AppSpacing.md),
-                                  SizedBox(
-                                    width: 132,
-                                    child: DropdownButtonFormField<String>(
-                                      key: ValueKey<String>(
-                                          '${policy.id}-${draft[policy.id]}'),
-                                      initialValue: draft[policy.id],
-                                      isExpanded: true,
-                                      decoration: skyInputDecoration(context,
-                                          label: ''),
-                                      items: <DropdownMenuItem<String>>[
-                                        for (final d in _behaviourDefs)
-                                          DropdownMenuItem<String>(
-                                            value: d.$1,
-                                            child: Text(d.$2,
-                                                style: const TextStyle(
-                                                    fontSize: AppType.body)),
-                                          ),
-                                        if (draft[policy.id] == 'dns')
-                                          const DropdownMenuItem<String>(
-                                            value: 'dns',
-                                            child: Text('DNS 处理',
-                                                style: TextStyle(
-                                                    fontSize: AppType.body)),
-                                          ),
-                                      ],
-                                      onChanged: (String? v) {
-                                        if (v != null) {
-                                          setSheetState(
-                                              () => draft[policy.id] = v);
-                                        }
-                                      },
-                                    ),
-                                  ),
-                                ],
+                                    );
+                                  }
+                                  return Row(
+                                    children: <Widget>[
+                                      Expanded(child: nameColumn),
+                                      const SizedBox(width: AppSpacing.md),
+                                      SizedBox(
+                                          width: 132, child: behaviourField),
+                                    ],
+                                  );
+                                },
                               ),
                             ),
                         if (error != null) ...<Widget>[
@@ -6275,10 +6328,14 @@ class _StrategyPageState extends State<StrategyPage> {
       children: <Widget>[
         Text(label, style: AppText.of(context).caption()),
         const SizedBox(height: AppSpacing.xs),
+        // itemHeight null: menu items (pool/class names) wrap
+        // at their intrinsic height instead of ellipsizing
+        // inside the fixed 48px item height.
         DropdownButtonFormField<T>(
           key: ValueKey<T>(value),
           initialValue: value,
           isExpanded: true,
+          itemHeight: null,
           decoration: skyInputDecoration(context, label: ''),
           items: <DropdownMenuItem<T>>[
             for (final (T, String) option in options)
@@ -6287,7 +6344,6 @@ class _StrategyPageState extends State<StrategyPage> {
                 child: Text(
                   option.$2,
                   style: const TextStyle(fontSize: AppType.body),
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
           ],
@@ -6487,32 +6543,30 @@ class _StrategyPageState extends State<StrategyPage> {
                             onChanged: (String v) =>
                                 setSheetState(() => classSourceId = v),
                           ),
-                          Row(
-                            children: <Widget>[
-                              Expanded(
-                                child: Text(
-                                  _classDetail(_profile.policies
-                                      .firstWhere(
-                                        (FlowPolicy p) =>
-                                            p.id ==
-                                            (classSourceId ?? policy.id),
-                                        orElse: () => policy,
-                                      )
-                                      .flowClass),
-                                  style: AppText.of(context).caption(),
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                              ),
-                              if ((classSourceId ?? policy.id) == policy.id)
-                                TextButton(
-                                  onPressed: () =>
-                                      _leaveSheet(context, dirty, 'editClass'),
-                                  child: Text(context.pick(
-                                      '编辑匹配条件', 'Edit conditions')),
-                                ),
-                            ],
+                          // Detail gets the full width; the edit
+                          // button sits under it instead of
+                          // squeezing the detail into a capped
+                          // two-line stub beside it.
+                          Text(
+                            _classDetail(_profile.policies
+                                .firstWhere(
+                                  (FlowPolicy p) =>
+                                      p.id == (classSourceId ?? policy.id),
+                                  orElse: () => policy,
+                                )
+                                .flowClass),
+                            style: AppText.of(context).caption(),
                           ),
+                          if ((classSourceId ?? policy.id) == policy.id)
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton(
+                                onPressed: () =>
+                                    _leaveSheet(context, dirty, 'editClass'),
+                                child: Text(
+                                    context.pick('编辑匹配条件', 'Edit conditions')),
+                              ),
+                            ),
                         ] else
                           _dropdownField<String>(
                             label: '流分类（复制其匹配条件）',
@@ -6668,9 +6722,6 @@ class _StrategyPageState extends State<StrategyPage> {
                                                 Expanded(
                                                   child: Text(
                                                     node.name,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
                                                     style: AppText.of(context)
                                                         .bodySmall(),
                                                   ),
@@ -7037,22 +7088,26 @@ class _StrategyPageState extends State<StrategyPage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Row(
+                    Wrap(
+                      spacing: AppSpacing.s6,
+                      runSpacing: AppSpacing.xs,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: <Widget>[
-                        Flexible(
-                          child: Text(label,
-                              style: AppText.of(context)
-                                  .body()
-                                  .copyWith(fontWeight: FontWeight.w700)),
-                        ),
-                        if (source == RulesetSource.sagernet) ...<Widget>[
-                          const SizedBox(width: AppSpacing.s6),
-                          const TagChip(label: '★ 第一推荐'),
-                        ] else if (source ==
-                            RulesetSource.dustinwin) ...<Widget>[
-                          const SizedBox(width: AppSpacing.s6),
+                        Text(label,
+                            style: AppText.of(context)
+                                .body()
+                                .copyWith(fontWeight: FontWeight.w700)),
+                        if (source == RulesetSource.sagernet)
+                          const TagChip(label: '★ 第一推荐')
+                        else if (source == RulesetSource.dustinwin)
                           const TagChip(label: '第二推荐'),
-                        ],
+                        if (enabled)
+                          Text(
+                            '使用中',
+                            style: AppText.of(context)
+                                .bodySmall(context.palette.primarySolid)
+                                .copyWith(fontWeight: FontWeight.w700),
+                          ),
                       ],
                     ),
                     const SizedBox(height: AppSpacing.s3),
@@ -7078,13 +7133,6 @@ class _StrategyPageState extends State<StrategyPage> {
                 icon: const Icon(Icons.refresh, size: 18),
                 color: context.palette.textSecondary,
               ),
-              if (enabled)
-                Text(
-                  '使用中',
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.primarySolid)
-                      .copyWith(fontWeight: FontWeight.w700),
-                ),
             ],
           ),
         ),
@@ -7169,7 +7217,6 @@ class _StrategyPageState extends State<StrategyPage> {
                               size: 12.5,
                               weight: FontWeight.w700,
                             ),
-                            overflow: TextOverflow.ellipsis,
                           ),
                           const SizedBox(height: AppSpacing.s3),
                           TagChip(
@@ -7388,24 +7435,57 @@ class _StrategyPageState extends State<StrategyPage> {
                           children: <Widget>[
                             for (final RulesetAddTemplate t
                                 in rulesetAddTemplates)
-                              ActionChip(
-                                label: Text(t.label),
-                                onPressed: busy
-                                    ? null
-                                    : () => setSheetState(() {
-                                          final List<String> merged =
-                                              extractRulesetUrls(
-                                                  controller.text);
-                                          if (!merged.contains(t.exampleUrl)) {
-                                            merged.add(t.exampleUrl);
-                                          }
-                                          controller.text = merged.join('\n');
-                                          if (bindPolicyId == null) {
-                                            actionLabel = t.actionLabel;
-                                          }
-                                          clipboardHint = t.hint;
-                                          resultLines = null;
-                                        }),
+                              // Custom capsule, not ActionChip:
+                              // the label wraps instead of
+                              // Chip's single-line ellipsis.
+                              Material(
+                                color: context.palette.surfaceMuted,
+                                borderRadius:
+                                    BorderRadius.circular(AppRadius.pill),
+                                child: InkWell(
+                                  borderRadius:
+                                      BorderRadius.circular(AppRadius.pill),
+                                  onTap: busy
+                                      ? null
+                                      : () => setSheetState(() {
+                                            final List<String> merged =
+                                                extractRulesetUrls(
+                                                    controller.text);
+                                            if (!merged
+                                                .contains(t.exampleUrl)) {
+                                              merged.add(t.exampleUrl);
+                                            }
+                                            controller.text = merged.join('\n');
+                                            if (bindPolicyId == null) {
+                                              actionLabel = t.actionLabel;
+                                            }
+                                            clipboardHint = t.hint;
+                                            resultLines = null;
+                                          }),
+                                  child: Container(
+                                    constraints:
+                                        const BoxConstraints(minHeight: 44),
+                                    padding: const EdgeInsets.symmetric(
+                                        horizontal: AppSpacing.md,
+                                        vertical: AppSpacing.sm),
+                                    decoration: BoxDecoration(
+                                      borderRadius:
+                                          BorderRadius.circular(AppRadius.pill),
+                                      border: Border.all(
+                                          color: context.palette.border),
+                                    ),
+                                    child: Center(
+                                      widthFactor: 1,
+                                      heightFactor: 1,
+                                      child: Text(
+                                        t.label,
+                                        textAlign: TextAlign.center,
+                                        style: AppText.of(context).bodySmall(
+                                            context.palette.textPrimary),
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               ),
                           ],
                         ),
@@ -7512,8 +7592,6 @@ class _StrategyPageState extends State<StrategyPage> {
                                   Expanded(
                                     child: Text(
                                       '${preview.name}（${preview.tag}）',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
                                       style: AppText.of(context).bodySmall(),
                                     ),
                                   ),
@@ -7521,8 +7599,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                   Flexible(
                                     child: Text(
                                       preview.detail,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.right,
                                       style: AppText.of(context).caption(),
                                     ),
                                   ),

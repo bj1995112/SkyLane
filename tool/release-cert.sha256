@@ -1,0 +1,19 @@
+# Pinned SHA-256 fingerprint of the SkyLane release signing
+# certificate. This value is PUBLIC (it is printed by apksigner
+# on every released APK) -- only the keystore file and its
+# passwords are secret, and they never enter the repository.
+#
+# Fill in the single line below with the fingerprint of the
+# release keystore certificate, e.g. on the machine holding
+# the keystore:
+#
+#   keytool -list -v -keystore skylane-release.keystore \
+#     -alias skylane | grep SHA256
+#
+# (colon-separated or plain hex both work). Until this is
+# filled in, CI hard-fails every release-signed build
+# (tool/check_signing_pin.py) -- by design: no unpinned
+# signature ships. Fill this in BEFORE setting the GitHub
+# signing Secrets / pushing the first release tag, see
+# docs/BUILDING.md.
+UNSET

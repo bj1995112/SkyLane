@@ -33,7 +33,13 @@ class TrafficChart extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Row(
+        // Wrap (not a squeezed Row): at narrow width / large
+        // text the unit caption drops to its own line instead
+        // of overflowing the legend values.
+        Wrap(
+          spacing: AppSpacing.lg,
+          runSpacing: AppSpacing.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
             _legendItem(
               context,
@@ -41,14 +47,12 @@ class TrafficChart extends StatelessWidget {
               '下载',
               dimmed ? '0.0' : last.downloadMbps.toStringAsFixed(1),
             ),
-            const SizedBox(width: AppSpacing.lg),
             _legendItem(
               context,
               context.palette.success,
               '上传',
               dimmed ? '0.0' : last.uploadMbps.toStringAsFixed(1),
             ),
-            const Spacer(),
             Text('Mbps · 近 24 分钟', style: AppText.of(context).caption()),
           ],
         ),
@@ -65,11 +69,14 @@ class TrafficChart extends StatelessWidget {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
-            Text(
-              samples.isEmpty ? '' : samples.first.label,
-              style: AppText.of(context)
-                  .mono(size: 10.5, color: context.palette.textMuted),
+            Flexible(
+              child: Text(
+                samples.isEmpty ? '' : samples.first.label,
+                style: AppText.of(context)
+                    .mono(size: 10.5, color: context.palette.textMuted),
+              ),
             ),
+            const SizedBox(width: AppSpacing.sm),
             Text(
               'now',
               style: AppText.of(context)

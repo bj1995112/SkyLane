@@ -151,8 +151,10 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
                     ),
                     Row(
                       children: <Widget>[
-                        Text('显示系统应用', style: AppText.of(context).bodySmall()),
-                        const Spacer(),
+                        Expanded(
+                          child: Text('显示系统应用',
+                              style: AppText.of(context).bodySmall()),
+                        ),
                         skyIosSwitch(
                           context,
                           value: _showSystem,
@@ -255,14 +257,12 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
                       width: 36, height: 36, fit: BoxFit.cover),
                 )
               : _initialTile(context, app.name),
-          title: Text(app.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: AppText.of(context).body()),
+          // Name and package wrap in full: the package name is
+          // the match key, ellipsizing it hides which app a
+          // same-named row really is.
+          title: Text(app.name, style: AppText.of(context).body()),
           subtitle: Text(
             app.isSystem ? '${app.packageName} · 系统' : app.packageName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
             style: AppText.of(context).caption(),
           ),
           trailing: _check(context, on),
@@ -276,19 +276,25 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
 
   Widget _initialTile(BuildContext context, String name) {
     final String initial = name.trim().isEmpty ? '?' : name.trim()[0];
+    // No alignment on the Container (it would expand to the
+    // tile's full width); Center with size factors keeps the
+    // tile intrinsic while letting a 2x initial grow it.
     return Container(
-      width: 36,
-      height: 36,
-      alignment: Alignment.center,
+      constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+      padding: const EdgeInsets.all(AppSpacing.xs),
       decoration: BoxDecoration(
         color: context.palette.surfaceMuted,
         borderRadius: BorderRadius.circular(AppRadius.chip),
         border: Border.all(color: context.palette.border),
       ),
-      child: Text(initial,
-          style: AppText.of(context)
-              .bodySmall(context.palette.textSecondary)
-              .copyWith(fontWeight: FontWeight.w700)),
+      child: Center(
+        widthFactor: 1,
+        heightFactor: 1,
+        child: Text(initial,
+            style: AppText.of(context)
+                .bodySmall(context.palette.textSecondary)
+                .copyWith(fontWeight: FontWeight.w700)),
+      ),
     );
   }
 

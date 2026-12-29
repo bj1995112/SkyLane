@@ -447,18 +447,25 @@ bool _portRangeMatches(int port, String range) {
   return (lo == null || port >= lo) && (hi == null || port <= hi);
 }
 
-/// Evaluates one compiled rule. Field groups AND together (kernel
-/// semantics); inside a group any value matching is a hit.
+/// Evaluates one compiled rule with kernel semantics. A `logical`
+/// rule combines its sub-rules with mode and/or (then invert). A
+/// default rule is NOT a flat AND of its fields: the kernel ORs
+/// the address fields (domain/suffix/keyword/regex/ip_cidr/
+/// ip_is_private/rule_set), ORs port with port_range, ORs the
+/// source-address and source-port fields, and ANDs those buckets
+/// with every other field. Inside one field any value matching
+/// is a hit. (AND / inverted policies compile to logical rules
+/// precisely so this grouping cannot widen them.)
 Future<(RulesetVerdict, String)> _evalRule(
   Map<String, dynamic> rule,
   SimInput input,
   Map<String, RuleSetRef> refsByTag,
   Set<String> binaryRulesets,
 ) async {
-  // Logical rules (not emitted by our compiler today, but valid
-  // sing-box): recurse over children with mode and/or.
+  // Logical rules (AND / inverted policies compile to these):
+  // recurse over children with mode and/or, then invert.
   final Object? nested = rule['rules'];
-  if (nested is List && nested.isNotEmpty) {
+  if (rule['type'] == 'logical' || nested is List) {
     if (rule['mode'] != 'and' && rule['mode'] != 'or') {
       return (
         RulesetVerdict.unknown,
@@ -466,32 +473,61 @@ Future<(RulesetVerdict, String)> _evalRule(
       );
     }
     final bool isAnd = rule['mode'] == 'and';
+    // Vacuous cases follow the kernel: and of nothing hits,
+    // or of nothing misses.
     RulesetVerdict combined = isAnd ? RulesetVerdict.hit : RulesetVerdict.miss;
-    final List<String> details = <String>[];
-    for (final Object? child in nested) {
-      if (child is! Map) continue;
-      final (RulesetVerdict v, String d) = await _evalRule(
-        child.cast<String, dynamic>(),
-        input,
-        refsByTag,
-        binaryRulesets,
-      );
-      combined = isAnd ? combined.and(v) : combined.or(v);
-      if (d.isNotEmpty) details.add(d);
+    final List<String> hitDetails = <String>[];
+    final List<String> unknownDetails = <String>[];
+    if (nested is List) {
+      for (final Object? child in nested) {
+        if (child is! Map) continue;
+        final (RulesetVerdict v, String d) = await _evalRule(
+          child.cast<String, dynamic>(),
+          input,
+          refsByTag,
+          binaryRulesets,
+        );
+        combined = isAnd ? combined.and(v) : combined.or(v);
+        if (d.isEmpty) continue;
+        if (v == RulesetVerdict.hit) hitDetails.add(d);
+        if (v == RulesetVerdict.unknown) unknownDetails.add(d);
+      }
     }
-    final RulesetVerdict out =
-        rule['invert'] == true ? combined.inverted : combined;
-    return (out, details.join('；'));
+    final bool invert = rule['invert'] == true;
+    final RulesetVerdict out = invert ? combined.inverted : combined;
+    final String detail = switch (out) {
+      RulesetVerdict.hit => invert
+          ? '逻辑${isAnd ? '与' : '或'}取反后命中（子条件${isAnd ? '未全部' : '无一'}命中）'
+          : hitDetails.join('；'),
+      RulesetVerdict.unknown => unknownDetails.join('；'),
+      RulesetVerdict.miss =>
+        invert ? '逻辑${isAnd ? '与' : '或'}子条件命中，取反后不命中' : '条件不匹配',
+    };
+    return (out, detail);
   }
 
-  RulesetVerdict combined = RulesetVerdict.hit;
+  // Kernel buckets (see the doc above): fields inside the
+  // address / port / source-address / source-port buckets OR
+  // together; every other field ANDs individually. Buckets
+  // then AND together for the rule verdict.
+  final Map<String, RulesetVerdict> buckets = <String, RulesetVerdict>{};
   final List<String> hitDetails = <String>[];
   final List<String> unknownDetails = <String>[];
   bool hasMatcher = false;
 
-  void group(RulesetVerdict v, String hitDetail, String unknownDetail) {
+  void group(
+    RulesetVerdict v,
+    String hitDetail,
+    String unknownDetail, {
+    String bucket = 'other',
+  }) {
     hasMatcher = true;
-    combined = combined.and(v);
+    final RulesetVerdict? prev = buckets[bucket];
+    buckets[bucket] = prev == null
+        ? v
+        : bucket == 'other'
+            ? prev.and(v)
+            : prev.or(v);
     if (v == RulesetVerdict.hit && hitDetail.isNotEmpty) {
       hitDetails.add(hitDetail);
     }
@@ -512,7 +548,8 @@ Future<(RulesetVerdict, String)> _evalRule(
     final List<String> values = _strings(rule[field]);
     if (values.isEmpty) return;
     if (domain == null) {
-      group(RulesetVerdict.unknown, '', '$label 条件需嗅探域名，裸 IP 输入无法判定');
+      group(RulesetVerdict.unknown, '', '$label 条件需嗅探域名，裸 IP 输入无法判定',
+          bucket: 'address');
       return;
     }
     final String? matched = values.where(test).firstOrNull;
@@ -520,6 +557,7 @@ Future<(RulesetVerdict, String)> _evalRule(
       matched != null ? RulesetVerdict.hit : RulesetVerdict.miss,
       matched != null ? '$label $matched' : '',
       '',
+      bucket: 'address',
     );
   }
 
@@ -531,7 +569,8 @@ Future<(RulesetVerdict, String)> _evalRule(
     final List<String> values = _strings(rule['domain_regex']);
     if (values.isNotEmpty) {
       if (domain == null) {
-        group(RulesetVerdict.unknown, '', '域名正则需嗅探域名，裸 IP 输入无法判定');
+        group(RulesetVerdict.unknown, '', '域名正则需嗅探域名，裸 IP 输入无法判定',
+            bucket: 'address');
       } else {
         String? matched;
         bool undecidable = false;
@@ -550,6 +589,7 @@ Future<(RulesetVerdict, String)> _evalRule(
                   : RulesetVerdict.miss,
           matched != null ? '正则 $matched' : '',
           undecidable ? '正则本地无法编译（内核 RE2 可能可判）' : '',
+          bucket: 'address',
         );
       }
     }
@@ -564,7 +604,8 @@ Future<(RulesetVerdict, String)> _evalRule(
     final List<String> cidrs = _strings(rule['ip_cidr']);
     if (cidrs.isNotEmpty) {
       if (ips.isEmpty) {
-        group(RulesetVerdict.unknown, '', 'IP 段条件需解析后 IP，域名未解析成功无法判定');
+        group(RulesetVerdict.unknown, '', 'IP 段条件需解析后 IP，域名未解析成功无法判定',
+            bucket: 'address');
       } else {
         final List<bool> perIp = <bool>[
           for (final String addr in ips)
@@ -573,12 +614,14 @@ Future<(RulesetVerdict, String)> _evalRule(
         if (perIp.every((bool v) => v)) {
           final String matched =
               cidrs.where((String c) => ipInCidr(ips.first, c)).first;
-          group(RulesetVerdict.hit, 'IP 段 $matched（${ips.join('、')}）', '');
+          group(RulesetVerdict.hit, 'IP 段 $matched（${ips.join('、')}）', '',
+              bucket: 'address');
         } else if (perIp.every((bool v) => !v)) {
-          group(RulesetVerdict.miss, '', '');
+          group(RulesetVerdict.miss, '', '', bucket: 'address');
         } else {
           group(RulesetVerdict.unknown, '',
-              '解析地址 ${ips.join('、')} 部分命中 IP 段，实际拨哪个地址决定结果');
+              '解析地址 ${ips.join('、')} 部分命中 IP 段，实际拨哪个地址决定结果',
+              bucket: 'address');
         }
       }
     }
@@ -586,18 +629,21 @@ Future<(RulesetVerdict, String)> _evalRule(
   if (rule['ip_is_private'] is bool) {
     final bool want = rule['ip_is_private'] as bool;
     if (ips.isEmpty) {
-      group(RulesetVerdict.unknown, '', '私有 IP 条件需解析后 IP，域名未解析成功无法判定');
+      group(RulesetVerdict.unknown, '', '私有 IP 条件需解析后 IP，域名未解析成功无法判定',
+          bucket: 'address');
     } else {
       final List<bool> perIp = <bool>[
         for (final String addr in ips) isPrivateIp(addr) == want,
       ];
       if (perIp.every((bool v) => v)) {
-        group(RulesetVerdict.hit, '私有 IP=$want（${ips.join('、')}）', '');
+        group(RulesetVerdict.hit, '私有 IP=$want（${ips.join('、')}）', '',
+            bucket: 'address');
       } else if (perIp.every((bool v) => !v)) {
-        group(RulesetVerdict.miss, '', '');
+        group(RulesetVerdict.miss, '', '', bucket: 'address');
       } else {
         group(RulesetVerdict.unknown, '',
-            '解析地址 ${ips.join('、')} 私有/公网混合，实际拨哪个地址决定结果');
+            '解析地址 ${ips.join('、')} 私有/公网混合，实际拨哪个地址决定结果',
+            bucket: 'address');
       }
     }
   }
@@ -607,19 +653,21 @@ Future<(RulesetVerdict, String)> _evalRule(
     final List<int> ports = _ints(rule['port']);
     if (ports.isNotEmpty) {
       if (input.port == null) {
-        group(RulesetVerdict.unknown, '', '端口条件 ${ports.join('/')}，未输入端口无法判定');
+        group(RulesetVerdict.unknown, '', '端口条件 ${ports.join('/')}，未输入端口无法判定',
+            bucket: 'port');
       } else {
         group(
           ports.contains(input.port) ? RulesetVerdict.hit : RulesetVerdict.miss,
           ports.contains(input.port) ? '端口 ${input.port}' : '',
           '',
+          bucket: 'port',
         );
       }
     }
     final List<String> ranges = _strings(rule['port_range']);
     if (ranges.isNotEmpty) {
       if (input.port == null) {
-        group(RulesetVerdict.unknown, '', '端口范围条件，未输入端口无法判定');
+        group(RulesetVerdict.unknown, '', '端口范围条件，未输入端口无法判定', bucket: 'port');
       } else {
         final String? matched = ranges
             .where((String r) => _portRangeMatches(input.port!, r))
@@ -628,6 +676,7 @@ Future<(RulesetVerdict, String)> _evalRule(
           matched != null ? RulesetVerdict.hit : RulesetVerdict.miss,
           matched != null ? '端口范围 $matched' : '',
           '',
+          bucket: 'port',
         );
       }
     }
@@ -703,14 +752,28 @@ Future<(RulesetVerdict, String)> _evalRule(
     ('rule_set_ip_cidr_match_source', '规则集源 IP 匹配'),
   ]) {
     if (present(field)) {
-      group(RulesetVerdict.unknown, '', '$label 条件模拟输入无法提供');
+      // Source fields join their kernel OR buckets; the rest
+      // are individual AND fields.
+      group(
+        RulesetVerdict.unknown,
+        '',
+        '$label 条件模拟输入无法提供',
+        bucket: switch (field) {
+          'source_ip_cidr' ||
+          'source_geoip' ||
+          'source_ip_is_private' =>
+            'sourceAddress',
+          'source_port' || 'source_port_range' => 'sourcePort',
+          _ => 'other',
+        },
+      );
     }
   }
   // Any other field we do not model is unknown, never ignored:
   // ignoring it could turn a conditional rule into a catch-all
   // definite hit.
   const Set<String> knownFields = <String>{
-    'action', 'outbound', 'invert', 'mode', 'rules', 'method',
+    'action', 'outbound', 'invert', 'mode', 'rules', 'method', 'type',
     'no_drop', 'domain', 'domain_suffix', 'domain_keyword',
     'domain_regex', 'ip_cidr', 'ip_is_private', 'port',
     'port_range', 'network', 'protocol', 'package_name',
@@ -790,6 +853,7 @@ Future<(RulesetVerdict, String)> _evalRule(
         tagVerdict,
         tagVerdict == RulesetVerdict.hit ? tagDetails.join('；') : '',
         tagVerdict == RulesetVerdict.unknown ? tagDetails.join('；') : '',
+        bucket: 'address',
       );
     }
   }
@@ -801,6 +865,11 @@ Future<(RulesetVerdict, String)> _evalRule(
     return (out, out == RulesetVerdict.hit ? '无条件规则，匹配全部' : '无条件取反');
   }
 
+  // Buckets AND together (address && port && source && other).
+  RulesetVerdict combined = RulesetVerdict.hit;
+  for (final RulesetVerdict v in buckets.values) {
+    combined = combined.and(v);
+  }
   final RulesetVerdict out =
       rule['invert'] == true ? combined.inverted : combined;
   final String detail = switch (out) {

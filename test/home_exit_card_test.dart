@@ -255,12 +255,12 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
 
-    // Name wraps to two lines at full card width; source and
-    // server:port have their own lines; latency/status are chips
-    // on the second row instead of squeezing row one.
+    // Name wraps fully (no line cap) at full card width; source
+    // and server:port have their own lines; latency/status are
+    // chips on the second row instead of squeezing row one.
     final Finder nameFinder = find.text(longName);
     expect(nameFinder, findsOneWidget);
-    expect(tester.widget<Text>(nameFinder).maxLines, 2);
+    expect(tester.widget<Text>(nameFinder).maxLines, isNull);
     expect(tester.getSize(nameFinder).height, greaterThan(24));
     expect(find.textContaining('来源 $longSource'), findsOneWidget);
     expect(

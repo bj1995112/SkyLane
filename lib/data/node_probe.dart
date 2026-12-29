@@ -210,7 +210,7 @@ Future<bool> probeMixedPort(
       return true;
     }
     final List<int> user = kLocalProxyUsername.codeUnits;
-    final List<int> pass = kLocalProxyPassword.codeUnits;
+    final List<int> pass = localProxyPassword.codeUnits;
     socket.add(<int>[0x01, user.length, ...user, pass.length, ...pass]);
     await socket.flush().timeout(timeout);
     if (!await waitFor(4)) return false;

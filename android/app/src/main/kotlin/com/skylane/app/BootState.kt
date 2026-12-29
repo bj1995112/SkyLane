@@ -285,6 +285,41 @@ object BootState {
     /** Last-known-good config (proven running), never a candidate. */
     fun savedConfig(context: Context): String? = readConfig(context, CONFIG_FILE)
 
+    /**
+     * Password of the reserved local-proxy user (`skylane-local`,
+     * see probe_auth.dart) embedded in the last-known-good
+     * config, or null when there is no saved config or it
+     * carries no such user (LAN sharing widened the mixed port,
+     * so only LAN credentials are present). Flutter adopts this
+     * when it opens onto a kernel that boot/tile/shortcut
+     * resumed from the saved config, so its internal proxy
+     * clients authenticate against the running inbounds instead
+     * of this process's fresh random credential. The value
+     * never leaves the app: it is read from the app-private
+     * config file and handed only to our own Dart isolate.
+     */
+    fun savedLocalProxyPassword(context: Context): String? {
+        val config = savedConfig(context) ?: return null
+        return try {
+            val inbounds = org.json.JSONObject(config)
+                .optJSONArray("inbounds") ?: return null
+            for (i in 0 until inbounds.length()) {
+                val users = inbounds.optJSONObject(i)
+                    ?.optJSONArray("users") ?: continue
+                for (j in 0 until users.length()) {
+                    val user = users.optJSONObject(j) ?: continue
+                    if (user.optString("username") == "skylane-local") {
+                        return user.optString("password")
+                            .takeIf { it.isNotEmpty() }
+                    }
+                }
+            }
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /** Whether boot recovery should attempt a restart right now. */
     fun shouldAutoConnect(context: Context): Boolean =
         autoConnectOnBoot(context) && wasConnected(context) &&

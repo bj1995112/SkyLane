@@ -11,6 +11,8 @@ import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
 import '../../core/compiler.dart' show dnsEffectiveState, isValidCidr;
 import '../../core/models.dart';
+import '../../core/probe_auth.dart'
+    show generateRandomPassword, kLocalProxyUsername, localProxyPassword;
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
 import '../../data/probe_preset.dart';
@@ -74,8 +76,10 @@ class _RecommendedButton extends StatelessWidget {
           color: context.palette.surfaceMuted,
           borderRadius: BorderRadius.circular(AppRadius.pill),
         ),
+        // Wrap rather than ellipsize the action label when the
+        // header row is squeezed (narrow width / large text).
         child: Text(context.pick('恢复推荐', 'Recommended'),
-            maxLines: 1, overflow: TextOverflow.ellipsis),
+            textAlign: TextAlign.center),
       ),
     );
   }
@@ -738,12 +742,15 @@ class SkyRow extends StatelessWidget {
                   ),
                   if (subtitle != null) ...<Widget>[
                     const SizedBox(height: AppSpacing.s1),
+                    // No maxLines cap: a wide trailing control
+                    // (switch / dropdown / field) narrows this
+                    // column, and a capped subtitle silently
+                    // ellipsized its tail (e.g. 「推荐…· 热重载」).
+                    // Wrap in full; the row just grows taller.
                     Text(
                       context.tr(subtitle!),
                       style: AppText.of(context).bodySmall().copyWith(
                           fontSize: AppType.bodyCompact, height: 1.35),
-                      maxLines: 4,
-                      overflow: TextOverflow.ellipsis,
                     ),
                   ],
                 ],
@@ -939,10 +946,9 @@ class SkyDropdownRow extends StatelessWidget {
               height: 44,
               child: Row(
                 children: <Widget>[
-                  Expanded(
-                    child:
-                        Text(context.tr(o.$2), overflow: TextOverflow.ellipsis),
-                  ),
+                  // Wrap, never ellipsize: option labels can be
+                  // user-named (目标模板) and must stay readable.
+                  Expanded(child: Text(context.tr(o.$2))),
                   if (o.$1 == effective)
                     Icon(Icons.check,
                         size: 18, color: context.palette.primarySolid),
@@ -950,6 +956,10 @@ class SkyDropdownRow extends StatelessWidget {
               ),
             ),
         ],
+        // maxWidth caps the trailing slot so it cannot squeeze
+        // the title/subtitle column away, but the label wraps
+        // inside the cap instead of ellipsizing (long labels
+        // like 「充电时（含已充满）」/ English lost their tail).
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 132, minHeight: 44),
           child: Row(
@@ -959,7 +969,6 @@ class SkyDropdownRow extends StatelessWidget {
               Flexible(
                 child: Text(
                   context.tr(effectiveLabel),
-                  overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.right,
                   style: AppText.of(context).bodySmall(
                     onChanged == null
@@ -1522,28 +1531,25 @@ class _SettingsContentState extends State<_SettingsContent>
 
   void _saveLan({
     bool? enabled,
-    bool? authEnabled,
   }) {
-    // Intercept empty credentials: auth on with blank user/pass
-    // used to compile into an open LAN proxy. Auto-generate so
-    // the fields the user sees are the credentials that apply.
-    final bool wantAuth = authEnabled ?? _settings.lanAuthEnabled;
-    if (wantAuth) {
-      if (_lanUserController.text.trim().isEmpty) {
-        _lanUserController.text = 'skylane';
-      }
-      if (_lanPasswordController.text.isEmpty) {
-        _lanPasswordController.text =
-            DateTime.now().microsecondsSinceEpoch.toRadixString(36);
-        showSkySnackBar(context, '已自动生成局域网密码，可在下方修改');
-      }
+    // LAN authentication is mandatory — there is no switch to
+    // turn it off. Intercept empty credentials and auto-generate
+    // (secure random) so the fields the user sees are the
+    // credentials that apply; blank ones would fail closed in
+    // the compiler and silently disable sharing.
+    if (_lanUserController.text.trim().isEmpty) {
+      _lanUserController.text = 'skylane';
+    }
+    if (_lanPasswordController.text.isEmpty) {
+      _lanPasswordController.text = generateRandomPassword();
+      showSkySnackBar(context, '已自动生成局域网密码，可在下方修改');
     }
     final int port =
         int.tryParse(_lanPortController.text.trim()) ?? _settings.lanPort;
     _controller.setLanShare(
       enabled: enabled ?? _settings.lanShareEnabled,
       port: port.clamp(1, 65535).toInt(),
-      authEnabled: authEnabled ?? _settings.lanAuthEnabled,
+      authEnabled: true,
       username: _lanUserController.text.trim(),
       password: _lanPasswordController.text,
     );
@@ -1653,7 +1659,7 @@ class _SettingsContentState extends State<_SettingsContent>
           item('严格路由（Kill switch）', _onOff(s.killSwitchEnabled), _onOff(true)),
           item('允许局域网连接', _onOff(s.lanShareEnabled), _onOff(false)),
           item('局域网端口', s.lanPort, 7890),
-          item('局域网连接认证', _onOff(s.lanAuthEnabled), _onOff(false)),
+          item('局域网连接认证', _onOff(s.lanAuthEnabled), _onOff(true)),
         ];
       case '分应用与 Wi-Fi':
         return <({String label, String current, String recommended})>[
@@ -1882,7 +1888,7 @@ class _SettingsContentState extends State<_SettingsContent>
           _controller.setLanShare(
             enabled: false,
             port: 7890,
-            authEnabled: false,
+            authEnabled: true,
             username: lanUser,
             password: lanPassword,
           );
@@ -2553,10 +2559,13 @@ class _SettingsContentState extends State<_SettingsContent>
                               if (meta.$3.isNotEmpty) ...<Widget>[
                                 const SizedBox(height: AppSpacing.s1),
                                 Text(
-                                  // Deviation marker first so the
-                                  // ellipsis never eats it; the
-                                  // already-recommended state stays
-                                  // quiet (no marker noise).
+                                  // Deviation marker first so it
+                                  // survives the one-line summary
+                                  // ellipsis; the folded header
+                                  // stays compact and the full
+                                  // detail lives inside the group.
+                                  // The already-recommended state
+                                  // stays quiet (no marker).
                                   deviation == 0
                                       ? context.pick(meta.$3, meta.$4)
                                       : '${context.pick('偏离推荐 $deviation 项', '$deviation off recommended')} · '
@@ -2764,43 +2773,70 @@ class _SettingsContentState extends State<_SettingsContent>
         onChanged: (String v) => _save(
             (AppSettings s) => s.failoverCheckIntervalSeconds = int.parse(v)),
       ),
-      SkyRow(
-        icon: Icons.speed_outlined,
-        color: AppColors.catBlue,
-        title: 'urltest 测试间隔',
-        subtitle: '自动选优重新测速排名的周期，智能模式取一半'
-            '（下限 1 分钟）· 推荐 15 分钟 · 热重载',
-        trailing: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            IconButton(
-              tooltip: '减少',
-              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-              onPressed: st.urltestIntervalMinutes <= 1
-                  ? null
-                  : () => _save((AppSettings s) => s.urltestIntervalMinutes =
-                      (s.urltestIntervalMinutes - 1).clamp(1, 60)),
-              icon: const Icon(Icons.remove_circle_outline, size: 20),
-            ),
-            Flexible(
-              child: FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text('${st.urltestIntervalMinutes} 分钟',
-                    maxLines: 1,
-                    softWrap: false,
-                    style: AppText.of(context).mono(size: 14)),
+      // 上下布局（与 _chipRow 一致）：标题/说明占满整行宽自然
+      // 折行，步进器放说明下方。旧版 SkyRow 右侧步进器挤窄
+      // 说明列，说明被 maxLines 截断、数值又被 FittedBox 缩小。
+      _anchoredRow(
+        context,
+        'urltest 测试间隔',
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(context.tr('urltest 测试间隔'),
+                  style: AppText.of(context)
+                      .body()
+                      .copyWith(fontWeight: FontWeight.w600)),
+              const SizedBox(height: AppSpacing.s1),
+              Text(
+                context.tr('自动选优重新测速排名的周期，智能模式取一半'
+                    '（下限 1 分钟）· 推荐 15 分钟 · 热重载'),
+                style: AppText.of(context)
+                    .bodySmall()
+                    .copyWith(fontSize: AppType.bodyCompact, height: 1.35),
               ),
-            ),
-            IconButton(
-              tooltip: '增加',
-              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-              onPressed: st.urltestIntervalMinutes >= 60
-                  ? null
-                  : () => _save((AppSettings s) => s.urltestIntervalMinutes =
-                      (s.urltestIntervalMinutes + 1).clamp(1, 60)),
-              icon: const Icon(Icons.add_circle_outline, size: 20),
-            ),
-          ],
+              const SizedBox(height: AppSpacing.sm),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  IconButton(
+                    tooltip: '减少',
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    onPressed: st.urltestIntervalMinutes <= 1
+                        ? null
+                        : () => _save((AppSettings s) =>
+                            s.urltestIntervalMinutes =
+                                (s.urltestIntervalMinutes - 1).clamp(1, 60)),
+                    icon: const Icon(Icons.remove_circle_outline, size: 20),
+                  ),
+                  SizedBox(
+                    width: 72,
+                    child: Text(
+                      '${st.urltestIntervalMinutes} 分钟',
+                      textAlign: TextAlign.center,
+                      style: AppText.of(context).body().copyWith(
+                            fontSize: AppType.bodyStrong,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '增加',
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    onPressed: st.urltestIntervalMinutes >= 60
+                        ? null
+                        : () => _save((AppSettings s) =>
+                            s.urltestIntervalMinutes =
+                                (s.urltestIntervalMinutes + 1).clamp(1, 60)),
+                    icon: const Icon(Icons.add_circle_outline, size: 20),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
       _chipRow(
@@ -2960,11 +2996,10 @@ class _SettingsContentState extends State<_SettingsContent>
               icon: Icons.lan_outlined,
               color: AppColors.catBlue,
               title: '允许局域网连接',
-              subtitle: lan && !_settings.lanAuthEnabled
-                  ? '⚠ 未开认证：同网任何设备都可用此代理'
-                  : _lanAddress == null
-                      ? '同网设备经本机端口上网 · 热重载'
-                      : '同网设备连 $_lanAddress:${_settings.lanPort} 上网',
+              subtitle: _lanAddress == null
+                  ? '同网设备经本机端口上网 · 强制用户名密码认证 · 热重载'
+                  : '同网设备连 $_lanAddress:${_settings.lanPort} 上网 · '
+                      '强制用户名密码认证',
               value: lan,
               onChanged: (bool v) => _saveLan(enabled: v),
             ),
@@ -2981,39 +3016,31 @@ class _SettingsContentState extends State<_SettingsContent>
                   showSkySnackBar(context, '局域网端口已保存');
                 },
               ),
-              SkySwitchRow(
-                icon: Icons.lock_outline,
+              // No auth switch: LAN authentication is mandatory,
+              // the credentials below are always required.
+              _textRow(
+                icon: Icons.person_outline,
                 color: AppColors.catSlate,
-                title: '连接认证',
-                subtitle: '要求局域网设备提供用户名与密码',
-                value: _settings.lanAuthEnabled,
-                onChanged: (bool v) => _saveLan(authEnabled: v),
+                title: '用户名',
+                controller: _lanUserController,
+                savedValue: _settings.lanUsername,
+                onApply: () {
+                  _saveLan();
+                  showSkySnackBar(context, '局域网用户名已保存');
+                },
               ),
-              if (_settings.lanAuthEnabled) ...<Widget>[
-                _textRow(
-                  icon: Icons.person_outline,
-                  color: AppColors.catSlate,
-                  title: '用户名',
-                  controller: _lanUserController,
-                  savedValue: _settings.lanUsername,
-                  onApply: () {
-                    _saveLan();
-                    showSkySnackBar(context, '局域网用户名已保存');
-                  },
-                ),
-                _textRow(
-                  icon: Icons.password_outlined,
-                  color: AppColors.catSlate,
-                  title: '密码',
-                  controller: _lanPasswordController,
-                  savedValue: _settings.lanPassword,
-                  obscure: true,
-                  onApply: () {
-                    _saveLan();
-                    showSkySnackBar(context, '局域网密码已保存');
-                  },
-                ),
-              ],
+              _textRow(
+                icon: Icons.password_outlined,
+                color: AppColors.catSlate,
+                title: '密码',
+                controller: _lanPasswordController,
+                savedValue: _settings.lanPassword,
+                obscure: true,
+                onApply: () {
+                  _saveLan();
+                  showSkySnackBar(context, '局域网密码已保存');
+                },
+              ),
             ],
           ],
         ),
@@ -3189,8 +3216,8 @@ class _SettingsContentState extends State<_SettingsContent>
               icon: Icons.settings_input_component_outlined,
               color: AppColors.catBlue,
               title: '混合入站端口',
-              subtitle:
-                  'HTTP/SOCKS5 端口 · 需认证 skylane-local / skylane-local-probe',
+              subtitle: 'HTTP/SOCKS5 端口 · 需认证（用户名 '
+                  'skylane-local，密码每次连接随机生成）',
               controller: _mixedPortController,
               savedValue: '${_profile.mixedPort}',
               onApply: () {
@@ -3494,8 +3521,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 );
                 if (ok != true || !mounted) return;
                 if (_clashSecretController.text.isEmpty) {
-                  _clashSecretController.text =
-                      DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+                  _clashSecretController.text = generateRandomPassword();
                   showSkySnackBar(context, '已自动生成 Clash API 密钥');
                 }
                 _save((AppSettings s) {
@@ -3661,7 +3687,8 @@ class _SettingsContentState extends State<_SettingsContent>
               icon: Icons.input_outlined,
               color: AppColors.catBlue,
               title: 'SOCKS 入站端口',
-              subtitle: '额外本机 SOCKS 入站 · 0 关闭 · 热重载',
+              subtitle: '额外本机 SOCKS 入站 · 0 关闭 · 需认证（用户名 '
+                  'skylane-local，密码每次连接随机生成）· 热重载',
               controller: _socksPortController,
               savedValue: '${_settings.socksInboundPort}',
               onApply: () => _saveInboundPort(
@@ -3674,7 +3701,8 @@ class _SettingsContentState extends State<_SettingsContent>
               icon: Icons.input_outlined,
               color: AppColors.catBlue,
               title: 'HTTP 入站端口',
-              subtitle: '额外本机 HTTP 入站 · 0 关闭 · 热重载',
+              subtitle: '额外本机 HTTP 入站 · 0 关闭 · 需认证（用户名 '
+                  'skylane-local，密码每次连接随机生成）· 热重载',
               controller: _httpPortController,
               savedValue: '${_settings.httpInboundPort}',
               onApply: () => _saveInboundPort(
@@ -3683,6 +3711,20 @@ class _SettingsContentState extends State<_SettingsContent>
                 (AppSettings s, int v) => s.httpInboundPort = v,
               ),
             ),
+            if (_settings.socksInboundPort > 0 || _settings.httpInboundPort > 0)
+              SkyRow(
+                icon: Icons.key_outlined,
+                color: AppColors.catBlue,
+                title: '复制本机代理凭据',
+                subtitle: '用户名 $kLocalProxyUsername · 密码每次连接'
+                    '随机生成，断开重连后需重新复制 · 点按复制密码',
+                onTap: () async {
+                  await Clipboard.setData(
+                    ClipboardData(text: localProxyPassword),
+                  );
+                  if (mounted) showSkySnackBar(context, '本机代理密码已复制');
+                },
+              ),
           ],
         ),
       ],

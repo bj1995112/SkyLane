@@ -41,6 +41,10 @@ evaluate+match_response DNS 回退过滤、分应用、局域网共享、WireGua
 - **v2ray_api**：需 `with_v2ray_api` 标签且与 CommandClient 控制面重复。
 - **Tailscale/OpenVPN/OpenConnect endpoint、Naive outbound**：需额外构建
   标签/组件（Naive 需 Cronet），当前 libbox 构建未含，强行发配置只会拒启。
+  Tailscale 入口已禁用并明示不支持（端点网络 sheet 只剩 WireGuard）；
+  旧版本存下的 Tailscale 节点标为不支持、排除出出口池并在编译时警告，
+  不会按空密钥 WireGuard 启动；sing-box JSON 导入遇到 tailscale
+  endpoint 会在导入错误里点名跳过（不回显 auth key），不静默吞。
 - **内核热替换/多内核共存**：见既有决定，整包更新 + 小版本自动跟上游。
 - 已弃用字段不发：`independent_cache`、`store_rdrc`、布尔 `fragment`、
   `record_fragment`、TUN `stack`、legacy dns/block outbound。

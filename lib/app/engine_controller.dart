@@ -31,6 +31,8 @@ import '../core/compiler.dart';
 import '../core/custom_ruleset.dart';
 import '../core/models.dart';
 import '../core/presets.dart';
+import '../core/probe_auth.dart'
+    show adoptLocalProxyPassword, rotateLocalProxyPassword;
 import '../core/ruleset_recommendation.dart';
 import '../core/ruleset_sources.dart';
 import '../core/ruleset_updater.dart';
@@ -3527,6 +3529,12 @@ class EngineController extends ChangeNotifier {
       }
       await _ensureRuleSetsCached();
       if (cancelled()) return false;
+      // Fresh random local-proxy credential for this kernel
+      // start: the config compiled below embeds it and every
+      // internal client reads the same process-wide value, so
+      // they stay in sync. Rotating only here (not on hot
+      // reload) keeps a running session's credential stable.
+      rotateLocalProxyPassword();
       _setStage('编译配置');
       await _sanitizeRulesetPaths();
       if (cancelled()) return false;
@@ -3686,6 +3694,15 @@ class EngineController extends ChangeNotifier {
         // Adopted a kernel started outside this session (boot
         // recovery): treat as wanted so a crash self-heals.
         _wantConnected = true;
+        // That kernel resumed the saved config, whose loopback
+        // inbounds carry the credential from the session that
+        // compiled it — not this process's fresh random one.
+        // Adopt the saved value so internal proxy clients
+        // (exit probe, subscription/rule-set fetch) authenticate
+        // against the running kernel instead of failing until
+        // the next reconnect. Null (no saved local user, e.g.
+        // LAN-widened mixed port) keeps the current value.
+        adoptLocalProxyPassword(await KernelChannel.savedLocalProxyPassword());
         _onKernelRunning();
       }
     } on MissingPluginException catch (e) {

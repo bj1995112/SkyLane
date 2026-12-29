@@ -360,7 +360,10 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           ),
         ],
         const SizedBox(height: AppSpacing.sm),
-        Row(
+        Wrap(
+          spacing: AppSpacing.xs,
+          runSpacing: AppSpacing.xs,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
             Text('高级：', style: AppText.of(context).caption()),
             ChoiceChips(
@@ -785,8 +788,6 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                                     ? context.tr('xhttp 传输 · 内核不支持 · 已排除出出口池')
                                     : '${node.protocol}'
                                         '${detourName == null ? '' : ' · 经 $detourName 中转'}',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
                             style: AppText.of(context)
                                 .bodySmall()
                                 .copyWith(fontSize: AppType.bodyCompact),
@@ -939,23 +940,27 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             borderRadius: BorderRadius.circular(AppRadius.pill),
             border: Border.all(color: context.palette.borderStrong),
           ),
-          child: FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: <Widget>[
-                Icon(icon, size: 16, color: context.palette.primarySolid),
-                const SizedBox(width: AppSpacing.s5),
-                Text(
+          // No FittedBox: the label wraps at normal size when
+          // the capsule is squeezed (320px / 2x / long EN)
+          // instead of shrinking back to unreadable. Callers
+          // place this in a Wrap / start-aligned Column, so
+          // the Flexible text always has a bounded width.
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(icon, size: 16, color: context.palette.primarySolid),
+              const SizedBox(width: AppSpacing.s5),
+              Flexible(
+                child: Text(
                   context.tr(label),
-                  maxLines: 1,
+                  textAlign: TextAlign.center,
                   style: AppText.of(context)
                       .bodySmall(context.palette.textPrimary)
                       .copyWith(fontWeight: FontWeight.w600),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
@@ -974,10 +979,13 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
           ),
           icon: const Icon(Icons.expand_more, size: 18),
-          label: Text(context.pick(
-            '显示更多（已显示 $shown / $total）',
-            'Show more ($shown / $total shown)',
-          )),
+          label: Text(
+            context.pick(
+              '显示更多（已显示 $shown / $total）',
+              'Show more ($shown / $total shown)',
+            ),
+            textAlign: TextAlign.center,
+          ),
         ),
       ),
     );
@@ -1023,7 +1031,9 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  Text('启用策略', style: AppText.of(context).caption()),
+                  Flexible(
+                    child: Text('启用策略', style: AppText.of(context).caption()),
+                  ),
                   Switch(
                     value: group.policiesEnabled!,
                     onChanged: (bool v) =>
@@ -1067,7 +1077,11 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             ),
           ),
           const SizedBox(height: AppSpacing.sm),
-          Row(
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
               ChoiceChips(
                 options: const <String>['延迟', '名称', '地区'],
@@ -1081,16 +1095,22 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                   setState(() {});
                 },
               ),
-              const Spacer(),
-              Icon(
-                Icons.star_border_rounded,
-                size: 14,
-                color: context.palette.textSecondary,
-              ),
-              const SizedBox(width: 2),
-              Text(
-                context.tr('收藏置顶'),
-                style: AppText.of(context).caption(),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(
+                    Icons.star_border_rounded,
+                    size: 14,
+                    color: context.palette.textSecondary,
+                  ),
+                  const SizedBox(width: 2),
+                  Flexible(
+                    child: Text(
+                      context.tr('收藏置顶'),
+                      style: AppText.of(context).caption(),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

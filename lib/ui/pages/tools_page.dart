@@ -1634,21 +1634,27 @@ class _AccountDrawerState extends State<_AccountDrawer> {
   }
 
   /// 覆盖恢复的统一确认（云端 / 本地文件共用）：说清备份里有什么、
-  /// 会覆盖什么、WebDAV 目标保留本机。
+  /// 与本机现状的完整数量差异（订阅/节点/策略/出口池/模板/场景/
+  /// 自动化）、会覆盖什么、WebDAV 目标保留本机。
   Future<bool> _confirmOverwrite(
     StoredState restored, {
     required String title,
     required String sourceDesc,
   }) async {
+    final String diff =
+        backupRestoreDiffSummary(widget.controller.state, restored);
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
         title: Text(title),
-        content: Text(
-          '$sourceDesc包含 ${backupSummary(restored)}。\n\n'
-          '恢复会覆盖本机现有的订阅、节点、策略与设置'
-          '（WebDAV 地址与密码保留本机的）。'
-          '恢复前会自动快照本机现状，恢复后可在本页回滚。',
+        content: SingleChildScrollView(
+          child: Text(
+            '$sourceDesc包含 ${backupSummary(restored)}。\n\n'
+            '与本机现状的差异：\n$diff\n\n'
+            '恢复会覆盖本机现有的订阅、节点、策略与设置'
+            '（WebDAV 地址与密码保留本机的）。'
+            '恢复前会自动快照本机现状，恢复后可在本页回滚。',
+          ),
         ),
         actions: <Widget>[
           TextButton(
@@ -2416,13 +2422,17 @@ class _SystemDrawerState extends State<_SystemDrawer> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
+                  // No maxLines/ellipsis on either line: this
+                  // expanded list is the detail view (no deeper
+                  // entry), so a long host or outbound name must
+                  // wrap rather than hide the tail — the byte
+                  // counts sit at the end of line two and were
+                  // the first thing ellipsised away.
                   Text(
                     conn.host.isEmpty ? '未知目标' : conn.host,
                     style: AppText.of(context)
                         .bodySmall()
                         .copyWith(fontWeight: FontWeight.w600),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                   Text(
                     '${conn.network.isEmpty ? '' : '${conn.network.toUpperCase()} · '}'
@@ -2430,8 +2440,6 @@ class _SystemDrawerState extends State<_SystemDrawer> {
                     ' · ↓ ${_formatBytes(conn.downlinkBytes)}'
                     ' ↑ ${_formatBytes(conn.uplinkBytes)}',
                     style: AppText.of(context).caption(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ),

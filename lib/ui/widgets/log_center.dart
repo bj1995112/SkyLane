@@ -344,6 +344,7 @@ class _LogCenterBodyState extends State<LogCenterBody> {
           alignment: Alignment.center,
           child: Text(
             '${context.tr(label)} $count',
+            textAlign: TextAlign.center,
             style: AppText.of(context).bodySmall(color).copyWith(
                 fontSize: AppType.labelLarge, fontWeight: FontWeight.w700),
           ),
@@ -411,11 +412,12 @@ class _LogCenterBodyState extends State<LogCenterBody> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         // One horizontally scrollable row: five chips in a
-        // Wrap would eat two rows of the sheet.
-        SizedBox(
-          height: 44,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
+        // Wrap would eat two rows of the sheet. Intrinsic
+        // height (not a fixed 44px ListView) so 2x text is
+        // never clipped vertically; chips keep full width.
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
             children: <Widget>[
               _summaryChip(
                 '全部',

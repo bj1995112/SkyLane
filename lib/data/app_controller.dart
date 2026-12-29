@@ -9,6 +9,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/models.dart';
 import '../core/parsers.dart';
+import '../core/probe_auth.dart' show generateRandomPassword;
 import '../core/presets.dart' show defaultProfile, mergeImportedProfile;
 import '../core/ruleset_updater.dart' show sanitizeImportedRulesetRef;
 import 'app_store.dart';
@@ -26,6 +27,24 @@ abstract final class ImportScopeNames {
   static const String nodesAndPools = 'nodesAndPools';
   static const String nodesAndStrategy = 'nodesAndStrategy';
   static const String nodesAndTemplate = 'nodesAndTemplate';
+
+  static bool isKnown(String scope) => switch (scope) {
+        nodesOnly ||
+        nodesAndPools ||
+        nodesAndStrategy ||
+        nodesAndTemplate =>
+          true,
+        _ => false,
+      };
+
+  /// Fail-closed: an unknown scope (corrupt / hand-edited /
+  /// future-build value in persisted state, a typo at a call
+  /// site) must never be read as the full strategy import —
+  /// that would silently replace the local profile with the
+  /// provider's. Unknown always degrades to nodes-only, which
+  /// keeps the local strategy untouched.
+  static String normalize(String? scope) =>
+      scope != null && isKnown(scope) ? scope : nodesOnly;
 }
 
 /// Outcome surfaced to the UI after an import/update.
@@ -385,6 +404,7 @@ class AppController extends ChangeNotifier {
     // over a future-schema document.
     final bool repaired = _state.healedPolicyCount > 0 ||
         _state.salvagedSections.isNotEmpty ||
+        _state.restoredFromBackup ||
         _state.migratedFromVersion != null;
     _state.healedPolicyCount = 0;
     if (repaired && _state.loadBlockedReason == null) {
@@ -676,7 +696,9 @@ class AppController extends ChangeNotifier {
         id: t.id,
         subscriptionId: t.subscriptionId,
         name: t.name,
-        scope: t.scope,
+        // Unknown template scope from a backup must not read
+        // back as a full-strategy template (fail-closed).
+        scope: ImportScopeNames.normalize(t.scope),
         profile: _sanitizeImportedProfile(t.profile),
         baseProfile: t.baseProfile == null
             ? null
@@ -913,16 +935,20 @@ class AppController extends ChangeNotifier {
     String username = '',
     String password = '',
   }) {
-    // Never persist auth-on with blank credentials (that used to
-    // compile into an open LAN proxy): fill generated defaults.
-    if (authEnabled && username.trim().isEmpty) username = 'skylane';
-    if (authEnabled && password.isEmpty) {
-      password = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    // LAN authentication is mandatory: [authEnabled] is accepted
+    // for call-site compatibility but always persisted on, and
+    // blank credentials are filled with generated defaults
+    // (secure random, never a timestamp) so enabling sharing
+    // can never compile into an open LAN proxy. The compiler
+    // independently fails closed on incomplete credentials.
+    if (username.trim().isEmpty) username = 'skylane';
+    if (password.isEmpty) {
+      password = generateRandomPassword();
     }
     settings
       ..lanShareEnabled = enabled
       ..lanPort = port
-      ..lanAuthEnabled = authEnabled
+      ..lanAuthEnabled = true
       ..lanUsername = username
       ..lanPassword = password;
     _persist();
@@ -966,6 +992,7 @@ class AppController extends ChangeNotifier {
     String? subscriptionId,
     bool global = true,
   }) {
+    scope = ImportScopeNames.normalize(scope);
     if (global) {
       settings
         ..lastImportScope = scope
@@ -980,19 +1007,28 @@ class AppController extends ChangeNotifier {
   String? rememberedScope([String? subscriptionId]) {
     if (subscriptionId != null) {
       final String? perSource = _state.scopeBySubscriptionId[subscriptionId];
-      if (perSource != null) return perSource;
+      // A persisted unknown value degrades to nodes-only, never
+      // to the full strategy import (fail-closed).
+      if (perSource != null) return ImportScopeNames.normalize(perSource);
     }
-    return settings.scopeChosenOnce ? settings.lastImportScope : null;
+    return settings.scopeChosenOnce
+        ? ImportScopeNames.normalize(settings.lastImportScope)
+        : null;
   }
 
   // ------------------------------------------------------------------
   // Import
   // ------------------------------------------------------------------
 
+  /// Only the two explicit strategy scopes map to the full
+  /// policy import; anything unknown is nodes-only
+  /// (fail-closed — see [ImportScopeNames.normalize]).
   ImportMode _modeOf(String scope) => switch (scope) {
         ImportScopeNames.nodesAndPools => ImportMode.nodesAndPools,
-        ImportScopeNames.nodesOnly => ImportMode.nodesOnly,
-        _ => ImportMode.nodesAndPolicies,
+        ImportScopeNames.nodesAndStrategy ||
+        ImportScopeNames.nodesAndTemplate =>
+          ImportMode.nodesAndPolicies,
+        _ => ImportMode.nodesOnly,
       };
 
   /// One staged import: everything computed, nothing committed.
@@ -1009,6 +1045,8 @@ class AppController extends ChangeNotifier {
     ImportOutcome outcome, {
     String? subscriptionId,
   }) {
+    final bool unknownScope = !ImportScopeNames.isKnown(scope);
+    scope = ImportScopeNames.normalize(scope);
     final List<ProxyNode> kept = keepAllImportedNodes(outcome.nodes);
     final bool profileReplaced =
         scope != ImportScopeNames.nodesOnly && parsed.hasRoutingInfo;
@@ -1046,6 +1084,7 @@ class AppController extends ChangeNotifier {
       ...outcome.warnings,
       if (scope == ImportScopeNames.nodesAndTemplate && !parsed.hasRoutingInfo)
         '该订阅未检测到路由模板，已按仅节点导入',
+      if (unknownScope && parsed.hasRoutingInfo) '导入方式记录无法识别，已按仅节点导入，本地策略未改动',
       if (xhttpCount > 0)
         '$xhttpCount 个节点使用 xhttp 传输：sing-box 内核不支持，'
             '已排除出出口池（参数完整保留，可导出到其他客户端）',
@@ -1120,8 +1159,13 @@ class AppController extends ChangeNotifier {
     String? subscriptionId,
     Map<String, String> idRemap = const <String, String>{},
   }) {
+    scope = ImportScopeNames.normalize(scope);
     final RoutingProfile? stagedProfile = staged.incomingProfile;
-    if (stagedProfile == null) return const <String>[];
+    // Defence in depth: a nodes-only (incl. unknown-scope)
+    // import never commits a profile, whatever was staged.
+    if (stagedProfile == null || scope == ImportScopeNames.nodesOnly) {
+      return const <String>[];
+    }
     final RoutingProfile incoming =
         _remapProfileNodeIds(stagedProfile, idRemap);
     if (subscriptionId == null || scope == ImportScopeNames.nodesAndPools) {

@@ -288,6 +288,21 @@ class KernelChannel {
       await _methods.invokeMethod<String>('installApk', {'path': path}) ??
       'error';
 
+  /// Password of the reserved local-proxy user embedded in the
+  /// last-known-good config the native side resumes for boot /
+  /// QS-tile / shortcut starts. The engine adopts it when it
+  /// takes over a kernel started without Flutter, so internal
+  /// clients authenticate against the running config. Null when
+  /// there is no saved config or it carries no local user
+  /// (LAN-widened mixed port), and on non-Android builds.
+  static Future<String?> savedLocalProxyPassword() async {
+    try {
+      return await _methods.invokeMethod<String>('savedLocalProxyPassword');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<KernelStatus> getStatus() async {
     final map = await _methods.invokeMapMethod<String, Object?>('getStatus');
     return KernelStatus(

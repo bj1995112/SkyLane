@@ -14,6 +14,8 @@ import unittest
 import zipfile
 
 import apk_report
+import check_signing_pin
+import release_rehearsal
 import version_check
 
 
@@ -109,6 +111,10 @@ class WorkflowAssertionsTest(unittest.TestCase):
             "QUERY_ALL_PACKAGES",
             "ACCESS_BACKGROUND_LOCATION",
             "assets/flutter_assets/assets/rulesets/",
+            # certificate fingerprint pin hard assertion
+            "tool/check_signing_pin.py",
+            "CERT_FINGERPRINT",
+            "缺少已钉死的签名证书指纹",
             # release assertions the in-app updater relies on
             "versionCode ${VERSION_CODE}",
             ".sha256",
@@ -123,6 +129,78 @@ class WorkflowAssertionsTest(unittest.TestCase):
         text = self._read("kernel-upstream.yml")
         self.assertIn('action in ("none", "minor", "major")', text)
         self.assertIn("bump 改动文件异常", text)
+
+
+class SigningPinTest(unittest.TestCase):
+    PIN = "ab" * 32
+
+    def test_normalize_and_parse(self):
+        colon = ":".join(["AB"] * 32)
+        self.assertEqual(
+            check_signing_pin.normalize_fingerprint(colon), self.PIN)
+        self.assertIsNone(
+            check_signing_pin.normalize_fingerprint("xyz"))
+        self.assertEqual(
+            check_signing_pin.parse_apksigner_digest(
+                "Signer #1 certificate SHA-256 digest: "
+                + self.PIN.upper()),
+            self.PIN)
+        self.assertEqual(
+            check_signing_pin.parse_keytool_fingerprint(
+                "SHA256: " + colon),
+            self.PIN)
+
+    def test_read_pin_states(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = os.path.join(root, "pin")
+            self.assertEqual(check_signing_pin.read_pin(path),
+                             (None, "missing"))
+            with open(path, "w") as fh:
+                fh.write("# comment\nUNSET\n")
+            self.assertEqual(check_signing_pin.read_pin(path),
+                             (None, "unset"))
+            with open(path, "w") as fh:
+                fh.write("not-a-fingerprint\n")
+            self.assertEqual(check_signing_pin.read_pin(path),
+                             (None, "malformed"))
+            with open(path, "w") as fh:
+                fh.write(":".join(["AB"] * 32) + "\n")
+            self.assertEqual(check_signing_pin.read_pin(path),
+                             (self.PIN, "ok"))
+
+    def test_check_fail_closed(self):
+        # debug-signed skips, release-signed never does
+        ok, _ = check_signing_pin.check(
+            "debug-signed", None, "unset", None)
+        self.assertTrue(ok)
+        for pin, state, digest, ks in (
+            (None, "unset", self.PIN, None),
+            (None, "missing", self.PIN, None),
+            (self.PIN, "ok", None, None),
+            (self.PIN, "ok", "cd" * 32, None),
+            (self.PIN, "ok", self.PIN, "cd" * 32),
+        ):
+            ok, _ = check_signing_pin.check(
+                "release-signed", pin, state, digest, ks)
+            self.assertFalse(ok, (pin, state, digest, ks))
+        ok, _ = check_signing_pin.check(
+            "release-signed", self.PIN, "ok", self.PIN, self.PIN)
+        self.assertTrue(ok)
+
+
+class ReleaseRehearsalTest(unittest.TestCase):
+    def test_repo_rehearsal_reports_pin_blocker(self):
+        root = os.path.dirname(
+            os.path.dirname(os.path.abspath(__file__)))
+        ready, lines = release_rehearsal.rehearse(root)
+        text = "\n".join(lines)
+        self.assertIn("version", text)
+        self.assertIn("Secrets", text)
+        pin, state = check_signing_pin.read_pin(
+            os.path.join(root, "tool", "release-cert.sha256"))
+        if state != "ok":
+            self.assertFalse(ready)
+            self.assertIn("[BLOCKED] release certificate pin", text)
 
 
 if __name__ == "__main__":

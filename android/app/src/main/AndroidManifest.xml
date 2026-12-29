@@ -72,10 +72,15 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
-        <!-- 快捷方式一键开关：无 UI 切换，必要时打开 App -->
+        <!-- 快捷方式一键开关：无 UI 切换，必要时打开 App。
+             exported=false 是安全边界：任意应用直接 startActivity
+             会被系统拒绝，不能静默开关 VPN。长按快捷方式不受影响
+             ——LauncherApps.startShortcut 由系统以发布者（本应用）
+             身份启动目标 Activity，目标无需 exported（AOSP
+             LauncherAppsService 注释明示）。不要改回 true。 -->
         <activity
             android:name=".ToggleActivity"
-            android:exported="true"
+            android:exported="false"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />

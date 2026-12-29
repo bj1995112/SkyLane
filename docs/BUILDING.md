@@ -58,6 +58,14 @@ dart run tool/bundle_rulesets.dart --update-lock --primary-only
 
 版本号单一事实源是 `pubspec.yaml` 的 `version: X.Y.Z+N`：APK 的 versionName/versionCode、发布 tag、应用内更新比较都以它为准。`lib/app/app_config.dart` 的 `version`/`buildNumber` 必须与它一致，CI 用 `tool/version_check.py` 硬校验，漂移即失败。
 
+发正式版前先跑本地演练（不联网、不读密钥）：
+
+```bash
+python3 tool/release_rehearsal.py            # 或 --tag vX.Y.Z
+```
+
+它校验版本单一来源、拟打 tag、证书指纹钉死状态与工作流 fail-closed 断言，逐项报 `[ok]/[BLOCKED]/[manual]`；有 `[BLOCKED]` 时退出码非零。GitHub Secrets 本地无法验证，属 `[manual]` 项。
+
 发正式版步骤：
 
 1. 改 `pubspec.yaml` 版本（`+N` 必须递增），同步 `AppConfig`，攒齐改动一次推送 `main`，确认 CI 绿。
@@ -139,7 +147,20 @@ base64 -i skylane-release.keystore | tr -d '\n' > skylane-release.keystore.base6
 
 将该文本文件的全部内容粘贴为 `ANDROID_KEYSTORE_BASE64` 的值。base64 只是编码不是加密，该文本与 keystore 本体同等敏感，不要提交到仓库、不要发到聊天或工单中。工作流解码后用 `keytool` 预先校验密码与别名，生成的 `android/key.properties` 与 keystore 均为 600 权限且不入库。
 
-当前状态：签名 Secrets **尚未设置**。在此之前 main 构建是 debug 签名，tag 发布会按设计失败；设置齐全后先手动触发一次构建确认 artifact 名含 `release-signed`，再打正式 tag。
+### 证书指纹钉死（先于 Secrets）
+
+发布签名证书的 SHA-256 指纹钉死在 `tool/release-cert.sha256`（指纹是公开值，任何已发布 APK 上 apksigner 都能读到；只有 keystore 本体与密码是秘密）。CI 对每个 release-signed 包硬断言：APK 签名者指纹、keystore 指纹必须都等于钉死值（`tool/check_signing_pin.py`），钉死值未填（`UNSET`）时 release-signed 直接失败——绝不发未钉死签名的包；debug-signed 包只警告跳过。Release 说明也会带上该指纹。
+
+填法（在持有 keystore 的机器上，指纹可公开提交）：
+
+```bash
+keytool -list -v -keystore skylane-release.keystore -alias skylane | grep SHA256
+# 把输出的指纹（冒号分隔或纯 hex 均可）写进 tool/release-cert.sha256 的唯一非注释行
+```
+
+顺序：**先填钉死值并随批推送，再设置 Secrets**，否则 Secrets 一生效 main 的 release-signed 构建就会被指纹断言拦下（这是预期 fail-closed，不是故障）。
+
+当前状态：签名 Secrets **尚未设置**、证书指纹钉死值**尚未填写**（`UNSET`）。在此之前 main 构建是 debug 签名，tag 发布会按设计失败；两项都补齐后先手动触发一次构建确认 artifact 名含 `release-signed` 且指纹断言通过，再打正式 tag。
 
 ## 内核自动跟随
 
@@ -155,6 +176,7 @@ base64 -i skylane-release.keystore | tr -d '\n' > skylane-release.keystore.base6
 - **CI 在 test job 就红**：看 analyze/test 输出，这是硬门禁的预期行为；不要用 `continue-on-error` 绕过，先修代码。截图/golden 测试失败只在本地出现，不进 CI。
 - **规则集 SHA 漂移失败**：上游更新了。确认无误后按「规则集锁文件」一节刷新锁并同批提交，不要删锁文件绕过。
 - **tag 发布报签名 Secrets 未配置**：按上表补齐四个 Secrets；这是 fail-closed 设计，不是故障。
+- **release-signed 报证书指纹未钉死/不一致**：先按「证书指纹钉死」填 `tool/release-cert.sha256`；不一致说明 Secrets 里的 keystore 不是钉死的那把钥匙，核对后再发，不要改钉死值去迁就错钥匙（确需换钥匙须意识到旧包无法覆盖升级）。
 - **构建报缺少 libbox / AAR**：确认已运行 `tool/fetch_libbox.sh`；CI 中查看 libbox 构建步骤日志。改了 `tool/fetch_libbox.sh` 会使 AAR 缓存失效重建，属预期。
 - **签名校验失败（keytool 报错）**：多为 Secrets 中密码、别名与 keystore 不一致，或 base64 文本被截断/混入换行；重新生成 base64 并逐项核对。
 - **安装时提示签名不一致**：设备上已有不同签名（例如 debug 签名）的同包名应用，需先卸载再安装；正式版之间应始终使用同一 keystore。

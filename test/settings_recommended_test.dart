@@ -132,7 +132,9 @@ void main() {
     expect(s.killSwitchEnabled, isTrue);
     expect(s.lanShareEnabled, isFalse);
     expect(s.lanPort, 7890);
-    expect(s.lanAuthEnabled, isFalse);
+    // LAN auth is mandatory: recommendation keeps it on even
+    // while sharing itself is turned off.
+    expect(s.lanAuthEnabled, isTrue);
     expect(s.lanUsername, 'me');
     expect(s.lanPassword, 'secret-lan');
 
@@ -233,8 +235,7 @@ void main() {
     await tester.pump();
     await tester.tap(_recommended('TLS'));
     await tester.pumpAndSettle();
-    await tester.tap(
-        find.byKey(const ValueKey<String>('recommended-confirm')));
+    await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(controller.settings.tlsSkipVerify, isFalse);
     expect(controller.settings.tlsFingerprint, '');
@@ -254,8 +255,7 @@ void main() {
     await tester.pump();
     await tester.tap(_recommended('TUN'));
     await tester.pumpAndSettle();
-    await tester.tap(
-        find.byKey(const ValueKey<String>('recommended-confirm')));
+    await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(engine.profile.tunEnabled, isTrue);
     expect(engine.profile.mixedPort, 7890);
@@ -339,8 +339,7 @@ void main() {
     await tester.pump();
     await tester.tap(_recommended('DNS 高级'));
     await tester.pumpAndSettle();
-    await tester.tap(
-        find.byKey(const ValueKey<String>('recommended-confirm')));
+    await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(s.dnsReverseMapping, isFalse);
     expect(s.dnsOptimisticCache, isFalse);
@@ -404,8 +403,7 @@ void main() {
     await tester.pumpAndSettle();
     // Aggregated diff preview across groups before applying.
     expect(find.textContaining('TUN MTU：1500 → 9000'), findsOneWidget);
-    await tester.tap(
-        find.byKey(const ValueKey<String>('recommended-confirm')));
+    await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(find.textContaining('「全部设置」已应用推荐设置'), findsOneWidget);
     expect(s.verboseCoreLogs, isFalse);

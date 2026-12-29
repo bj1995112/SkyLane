@@ -68,7 +68,7 @@ void main() {
     );
   });
 
-  test('AND logic keeps one combined rule', () {
+  test('AND logic keeps one combined logical rule', () {
     final rules = rulesOf(profileWith(FlowClass(
       id: 'c',
       name: '工作',
@@ -76,11 +76,22 @@ void main() {
       wifiSsids: const <String>['OfficeWiFi'],
       logic: FlowLogic.and,
     )));
+    // One logical rule nesting one sub-rule per condition group:
+    // a flat default rule would let the kernel OR its address
+    // fields instead of AND-ing every group.
     final List<Map<String, dynamic>> mine = rules
-        .where((Map<String, dynamic> r) => r.containsKey('wifi_ssid'))
+        .where((Map<String, dynamic> r) => r['type'] == 'logical')
         .toList();
     expect(mine, hasLength(1));
-    expect(mine.single['domain_suffix'], <String>['corp.example']);
+    expect(mine.single['mode'], 'and');
+    expect(mine.single['rules'], <Map<String, dynamic>>[
+      <String, dynamic>{
+        'domain_suffix': <String>['corp.example'],
+      },
+      <String, dynamic>{
+        'wifi_ssid': <String>['OfficeWiFi'],
+      },
+    ]);
   });
 
   test('new dimensions compile to sing-box fields', () {
@@ -93,11 +104,17 @@ void main() {
       ipIsPrivate: false,
       logic: FlowLogic.and,
     )));
-    final Map<String, dynamic> rule = rules
-        .firstWhere((Map<String, dynamic> r) => r.containsKey('wifi_ssid'));
-    expect(rule['source_ip_cidr'], <String>['192.168.1.0/24']);
-    expect(rule['source_port'], <int>[53]);
-    expect(rule['ip_is_private'], isFalse);
+    final Map<String, dynamic> rule =
+        rules.firstWhere((Map<String, dynamic> r) => r['type'] == 'logical');
+    expect(rule['mode'], 'and');
+    final List<Map<String, dynamic>> subs =
+        (rule['rules'] as List).cast<Map<String, dynamic>>();
+    Map<String, dynamic> sub(String field) =>
+        subs.firstWhere((Map<String, dynamic> r) => r.containsKey(field));
+    expect(sub('wifi_ssid')['wifi_ssid'], <String>['Home']);
+    expect(sub('source_ip_cidr')['source_ip_cidr'], <String>['192.168.1.0/24']);
+    expect(sub('source_port')['source_port'], <int>[53]);
+    expect(sub('ip_is_private')['ip_is_private'], isFalse);
   });
 
   test('priority sorts policies, higher first, stable on ties', () {

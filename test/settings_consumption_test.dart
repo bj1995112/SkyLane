@@ -133,9 +133,15 @@ void main() {
         options: CompileOptions(
           lanShareEnabled: true,
           lanPort: profile.mixedPort,
+          lanUsername: 'lan',
+          lanPassword: 'secret',
         ),
       );
       expect(_inbound(config, kMixedInTag)['listen'], '0.0.0.0');
+      // Widened listener carries only the LAN credentials.
+      expect(_inbound(config, kMixedInTag)['users'], <Map<String, dynamic>>[
+        <String, dynamic>{'username': 'lan', 'password': 'secret'},
+      ]);
       expect(
         (config['inbounds'] as List)
             .any((Object? i) => (i as Map)['tag'] == kLanInTag),

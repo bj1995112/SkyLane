@@ -450,9 +450,14 @@ class SkyPrimaryButton extends StatelessWidget {
     final bool enabled = onPressed != null;
     final BorderRadius radius = BorderRadius.circular(AppRadius.button);
     final Color foreground = enabled ? AppColors.white : palette.textMuted;
-    return SizedBox(
-      width: expand ? double.infinity : null,
-      height: height < 44 ? 44 : height,
+    // minHeight, not a fixed height: a long label (English /
+    // large text / squeezed row) wraps and the button grows
+    // instead of ellipsizing the action name.
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        minWidth: expand ? double.infinity : 0,
+        minHeight: height < 44 ? 44 : height,
+      ),
       child: DecoratedBox(
         decoration: BoxDecoration(
           gradient: enabled ? palette.primaryGradient : null,
@@ -480,6 +485,7 @@ class SkyPrimaryButton extends StatelessWidget {
             child: Padding(
               padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.xl,
+                vertical: AppSpacing.sm,
               ),
               child: Row(
                 mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
@@ -492,8 +498,7 @@ class SkyPrimaryButton extends StatelessWidget {
                   Flexible(
                     child: Text(
                       context.tr(label),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         fontFamily: AppFonts.ui,
                         fontFamilyFallback: AppFonts.uiFallback,

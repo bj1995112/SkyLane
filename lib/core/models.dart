@@ -197,11 +197,23 @@ class ProxyNode {
     return t == 'xhttp' || t == 'splithttp';
   }
 
+  /// Legacy Tailscale endpoint (stored as a wireguard-protocol node
+  /// with `endpointType: tailscale`). The bundled libbox build does
+  /// not include the Tailscale endpoint component (see
+  /// docs/kernel-features.md), so it can never carry traffic here:
+  /// like xhttp it stays visible/exportable but is excluded from
+  /// exit pools and the compiled config, with an explicit
+  /// unsupported warning instead of compiling into a bogus
+  /// WireGuard endpoint with empty keys/server.
+  bool get isTailscaleEndpoint =>
+      (optionString('endpointType') ?? '').toLowerCase() == 'tailscale';
+
   /// Can actually carry traffic as an exit in this kernel.
   bool get isUsableExit =>
       protocol != ProxyProtocol.unknown &&
       (!isInfoNode || forceUsable) &&
-      !isXhttpNode;
+      !isXhttpNode &&
+      !isTailscaleEndpoint;
 
   String? optionString(String key) => _strOrNull(options[key]);
   bool optionBool(String key, [bool fallback = false]) =>
@@ -402,6 +414,9 @@ final RegExp _infoNodePattern = RegExp(
 /// flags instead of importing an exit that can only fail — or,
 /// worse, compile into an unauthenticated outbound.
 String? nodeCredentialError(ProxyNode node) {
+  if (node.isTailscaleEndpoint) {
+    return 'Tailscale 端点当前内核构建未包含，暂不支持（已排除出出口池）';
+  }
   if (node.isInfoNode) return null;
   bool blank(String? v) => v == null || v.trim().isEmpty;
   return switch (node.protocol) {
@@ -420,11 +435,9 @@ String? nodeCredentialError(ProxyNode node) {
         : blank(node.password)
             ? 'tuic 缺少密码'
             : null,
-    ProxyProtocol.wireguard => blank(node.optionString('privateKey')) &&
-            blank(node.optionString('authKey'))
+    ProxyProtocol.wireguard => blank(node.optionString('privateKey'))
         ? 'wireguard 缺少私钥'
-        : blank(node.optionString('peerPublicKey')) &&
-                blank(node.optionString('authKey'))
+        : blank(node.optionString('peerPublicKey'))
             ? 'wireguard 缺少对端公钥'
             : null,
     _ => null,
@@ -677,7 +690,9 @@ class Subscription {
 /// per matcher field; values inside one list are OR as in sing-box).
 /// This is the default and matches how preset classes mix rule-sets
 /// with hand-written suffixes. [and]: every non-empty field must hit
-/// (a single sing-box route rule).
+/// (the compiler nests one sub-rule per field in a sing-box
+/// `logical` rule — a flat default rule would OR its address
+/// fields together in the kernel).
 enum FlowLogic { or, and }
 
 /// Layer 1 — match conditions describing a class of traffic.
@@ -785,8 +800,10 @@ class FlowClass {
   /// How condition groups combine; see [FlowLogic].
   final FlowLogic logic;
 
-  /// Invert the whole match (`invert`). Only meaningful with
-  /// [FlowLogic.and]; the compiler keeps a single rule then.
+  /// Invert the whole match (`invert`): NOT of the [logic]
+  /// combination of every condition group. Multi-group classes
+  /// compile to a `logical` rule carrying the invert, so the
+  /// kernel inverts the class logic, not its own field grouping.
   final bool invert;
 
   /// Number of non-empty condition groups.

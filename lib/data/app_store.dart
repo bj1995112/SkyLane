@@ -166,7 +166,9 @@ class AppSettings {
     this.selectedNodeId,
     this.lanShareEnabled = false,
     this.lanPort = 7890,
-    this.lanAuthEnabled = false,
+    // LAN authentication is mandatory (compiler-enforced); this
+    // flag only mirrors that for persisted-settings compat.
+    this.lanAuthEnabled = true,
     this.lanUsername = '',
     this.lanPassword = '',
     this.autoConnectOnBoot = false,
@@ -654,7 +656,10 @@ class AppSettings {
         selectedNodeId: json['selectedNodeId']?.toString(),
         lanShareEnabled: json['lanShareEnabled'] == true,
         lanPort: (json['lanPort'] as num?)?.toInt() ?? 7890,
-        lanAuthEnabled: json['lanAuthEnabled'] == true,
+        // Absent (older state) defaults to on; a stored false is
+        // kept for compat but the compiler forces LAN auth
+        // regardless, so it cannot reopen an unauthenticated LAN.
+        lanAuthEnabled: json['lanAuthEnabled'] != false,
         lanUsername: json['lanUsername']?.toString() ?? '',
         lanPassword: json['lanPassword']?.toString() ?? '',
         // Absent keys (older state files) fall back to the defaults
@@ -1192,7 +1197,19 @@ class SubscriptionTemplate {
         id: json['id']?.toString() ?? '',
         subscriptionId: json['subscriptionId']?.toString() ?? '',
         name: json['name']?.toString() ?? '订阅模板',
-        scope: json['scope']?.toString() ?? 'nodesAndStrategy',
+        // Missing = legacy strategy template; a present but
+        // unknown value is corrupt/future data and must not
+        // read back as a full-strategy scope (fail-closed,
+        // mirrors ImportScopeNames.normalize in app_controller).
+        scope: switch (json['scope']?.toString()) {
+          null => 'nodesAndStrategy',
+          'nodesOnly' ||
+          'nodesAndPools' ||
+          'nodesAndStrategy' ||
+          'nodesAndTemplate' =>
+            json['scope'].toString(),
+          _ => 'nodesOnly',
+        },
         profile: RoutingProfile.fromJson(
           json['profile'] is Map
               ? (json['profile'] as Map).map(
@@ -1516,6 +1533,13 @@ class StoredState {
   /// Sections dropped by load-time salvage, in drop order.
   final List<String> salvagedSections = <String>[];
 
+  /// True when load recovered this state from a backup
+  /// generation because the main file was damaged/missing.
+  /// Transient, never serialised; the controller persists
+  /// once so the repaired document replaces the broken main
+  /// file instead of re-recovering on every launch.
+  bool restoredFromBackup = false;
+
   /// Schema version the document was migrated from, when it was
   /// older than [schemaVersion].
   int? migratedFromVersion;
@@ -1667,6 +1691,633 @@ class StoredState {
   }
 }
 
+/// Deep shape validation of a stored-state document: returns
+/// the top-level sections whose present fields have the wrong
+/// type (empty = the document is shape-complete).
+///
+/// [StoredState.fromJson] is deliberately tolerant — a section
+/// replaced by a string, `policies` turned into a map, a node's
+/// `tags` turned into a number all read back as empty/default
+/// instead of throwing. That tolerance is right for opening
+/// the app, but it must not be mistaken for completeness:
+/// load uses this to prefer a complete backup generation over
+/// a main file that would silently lose a section, salvage
+/// drops exactly the damaged sections, and backup restore
+/// rejects the whole file rather than overwriting live data
+/// with the silently-emptied reading.
+///
+/// Only present fields are checked (absent = older document,
+/// defaults apply) and unknown fields are ignored (forward
+/// compatibility within a schema version). Scalar null counts
+/// as absent; a null container where [StoredState.toJson]
+/// always writes one counts as damaged.
+List<String> damagedStoredStateSections(Map<String, dynamic> json) =>
+    _damagedStoredStateSections(json, 0);
+
+List<String> _damagedStoredStateSections(
+  Map<String, dynamic> json,
+  int depth,
+) {
+  bool isMap(Object? v) => v is Map;
+  bool isListOfMaps(Object? v) => v is List && v.every((Object? e) => e is Map);
+  bool isListOfStrings(Object? v) =>
+      v is List && v.every((Object? e) => e is String);
+  bool isListOfNums(Object? v) => v is List && v.every((Object? e) => e is num);
+  bool isStringMap(Object? v) =>
+      v is Map && v.values.every((Object? e) => e is String);
+  bool isMapOfMaps(Object? v) =>
+      v is Map && v.values.every((Object? e) => e is Map);
+
+  /// Present, non-null fields of [m] keep their JSON types.
+  bool fieldsOk(
+    Map<dynamic, dynamic> m, {
+    List<String> strings = const <String>[],
+    List<String> nums = const <String>[],
+    List<String> bools = const <String>[],
+    List<String> stringLists = const <String>[],
+    List<String> numLists = const <String>[],
+    List<String> mapLists = const <String>[],
+    List<String> maps = const <String>[],
+  }) {
+    bool ok(List<String> keys, bool Function(Object?) test) => keys.every(
+          (String k) => !m.containsKey(k) || m[k] == null || test(m[k]),
+        );
+    return ok(strings, (Object? v) => v is String) &&
+        ok(nums, (Object? v) => v is num) &&
+        ok(bools, (Object? v) => v is bool) &&
+        ok(stringLists, isListOfStrings) &&
+        ok(numLists, isListOfNums) &&
+        ok(mapLists, isListOfMaps) &&
+        ok(maps, isMap);
+  }
+
+  bool nodeOk(Map<dynamic, dynamic> n) => fieldsOk(
+        n,
+        strings: const <String>[
+          'id',
+          'name',
+          'protocol',
+          'server',
+          'password',
+          'uuid',
+          'method',
+          'region',
+          'subscriptionId',
+        ],
+        nums: const <String>['port'],
+        stringLists: const <String>['tags'],
+        maps: const <String>['options'],
+      );
+
+  bool subscriptionOk(Map<dynamic, dynamic> s) =>
+      fieldsOk(
+        s,
+        strings: const <String>[
+          'id',
+          'name',
+          'url',
+          'lastUpdatedAt',
+          'userAgent',
+          'requestFormat',
+          'customTemplateId',
+          'lastImportMode',
+        ],
+        nums: const <String>['updateIntervalHours'],
+        mapLists: const <String>['nodes'],
+      ) &&
+      (s['nodes'] is! List ||
+          (s['nodes'] as List).every(
+            (Object? e) => e is Map && nodeOk(e),
+          ));
+
+  bool poolOk(Map<dynamic, dynamic> p) => fieldsOk(
+        p,
+        strings: const <String>[
+          'id',
+          'name',
+          'selectorType',
+          'selectedNodeId',
+          'sourceSubscriptionId',
+          'urltestUrl',
+        ],
+        nums: const <String>[
+          'excludeMultiplierAbove',
+          'urltestIntervalSeconds',
+          'urltestToleranceMs',
+        ],
+        bools: const <String>['includeAll', 'includeDirect', 'includeReject'],
+        stringLists: const <String>[
+          'nodeIds',
+          'regionFilter',
+          'excludedNodeIds',
+          'chainNodeIds',
+          'sourceSubscriptionIds',
+          'protocolFilter',
+          'nameKeywords',
+          'nameExcludeKeywords',
+        ],
+      );
+
+  bool policyOk(Map<dynamic, dynamic> p) {
+    if (!fieldsOk(
+      p,
+      strings: const <String>[
+        'id',
+        'name',
+        'poolId',
+        'selectorType',
+        'selectedNodeId',
+        'chainPoolId',
+        'fallbackPoolId',
+      ],
+      nums: const <String>['priority'],
+      bools: const <String>['enabled', 'logHits', 'fallbackDirect'],
+      maps: const <String>['action'],
+    )) {
+      return false;
+    }
+    // A policy without its flow class would read back as a
+    // catch-all — semantic damage, not a legacy default
+    // (toJson has always written it).
+    final Object? flowClass = p['flowClass'];
+    if (flowClass is! Map) return false;
+    if (!fieldsOk(
+      flowClass,
+      strings: const <String>['id', 'name', 'logic'],
+      bools: const <String>['invert', 'ipIsPrivate'],
+      stringLists: const <String>[
+        'domains',
+        'domainSuffixes',
+        'domainKeywords',
+        'domainRegexes',
+        'ipCidrs',
+        'portRanges',
+        'processNames',
+        'processPaths',
+        'packageNames',
+        'protocols',
+        'networks',
+        'ruleSetTags',
+        'wifiSsids',
+        'sourceIpCidrs',
+      ],
+      numLists: const <String>['ports', 'sourcePorts'],
+    )) {
+      return false;
+    }
+    final Object? action = p['action'];
+    return action == null ||
+        (action is Map &&
+            fieldsOk(action, strings: const <String>['type', 'rejectMethod']));
+  }
+
+  bool profileOk(Object? v) {
+    if (v is! Map) return false;
+    if (!fieldsOk(
+      v,
+      strings: const <String>[
+        'id',
+        'name',
+        'description',
+        'finalPoolId',
+        'logLevel',
+        'rulesetSource',
+        'customRulesetTemplate',
+        'preservedFinalPoolId',
+      ],
+      nums: const <String>['mixedPort', 'clashApiPort'],
+      bools: const <String>[
+        'finalDirect',
+        'blockQuic',
+        'tunEnabled',
+        'clashApiEnabled',
+      ],
+      stringLists: const <String>['enabledRulesetSources'],
+      mapLists: const <String>[
+        'policies',
+        'pools',
+        'ruleSets',
+        'customRules',
+      ],
+      maps: const <String>['dns'],
+    )) {
+      return false;
+    }
+    bool entriesOk(String key, bool Function(Map<dynamic, dynamic>) test) =>
+        v[key] is! List ||
+        (v[key] as List).every((Object? e) => e is Map && test(e));
+    if (!entriesOk('policies', policyOk) || !entriesOk('pools', poolOk)) {
+      return false;
+    }
+    if (!entriesOk(
+      'ruleSets',
+      (Map<dynamic, dynamic> r) => fieldsOk(
+        r,
+        strings: const <String>[
+          'tag',
+          'url',
+          'path',
+          'format',
+          'downloadDetour',
+          'version',
+          'contentHash',
+          'updatedAt',
+          'sourceId',
+          'displayName',
+          'lastError',
+        ],
+        nums: const <String>[
+          'updateIntervalHours',
+          'sizeBytes',
+          'entryCount',
+        ],
+        bools: const <String>['enabled', 'myRecommended'],
+      ),
+    )) {
+      return false;
+    }
+    if (!entriesOk(
+      'customRules',
+      (Map<dynamic, dynamic> r) => fieldsOk(
+        r,
+        strings: const <String>['id', 'value', 'action'],
+        bools: const <String>['enabled'],
+      ),
+    )) {
+      return false;
+    }
+    final Object? dns = v['dns'];
+    if (dns != null &&
+        !(dns is Map &&
+            fieldsOk(
+              dns,
+              strings: const <String>[
+                'remoteServer',
+                'remotePath',
+                'directServer',
+                'directPath',
+                'strategy',
+                'fakeIpInet4Range',
+                'fakeIpInet6Range',
+              ],
+              bools: const <String>['fakeIpEnabled'],
+            ))) {
+      return false;
+    }
+    final Object? bindings = v['preservedPolicyBindings'];
+    if (bindings != null &&
+        !(isMapOfMaps(bindings) &&
+            (bindings as Map).values.every(
+                  (Object? e) => fieldsOk(
+                    e as Map,
+                    strings: const <String>[
+                      'poolId',
+                      'chainPoolId',
+                      'fallbackPoolId',
+                    ],
+                    bools: const <String>['fallbackDirect'],
+                  ),
+                ))) {
+      return false;
+    }
+    final Object? preservedPools = v['preservedBuiltinPools'];
+    return preservedPools == null ||
+        (isMapOfMaps(preservedPools) &&
+            (preservedPools as Map)
+                .values
+                .every((Object? e) => poolOk(e as Map)));
+  }
+
+  bool templateOk(Map<dynamic, dynamic> t) =>
+      fieldsOk(
+        t,
+        strings: const <String>[
+          'id',
+          'subscriptionId',
+          'name',
+          'scope',
+          'updatedAt',
+        ],
+      ) &&
+      // The profile is the template; missing/wrong-typed would
+      // read back as an empty strategy.
+      profileOk(t['profile']) &&
+      (t['baseProfile'] == null || profileOk(t['baseProfile']));
+
+  bool metaOk(Map<dynamic, dynamic> m) => fieldsOk(
+        m,
+        strings: const <String>[
+          'expiresAt',
+          'formatLabel',
+          'lastError',
+          'profileWebPageUrl',
+          'sourceFileName',
+          'contentType',
+          'finalUrl',
+        ],
+        nums: const <String>[
+          'usedBytes',
+          'totalBytes',
+          'profileUpdateIntervalHours',
+        ],
+        bools: const <String>['enabled', 'containsStrategy', 'fetchViaProxy'],
+      );
+
+  bool latencyOk(Map<dynamic, dynamic> l) =>
+      fieldsOk(
+        l,
+        strings: const <String>['checkedAt', 'source', 'error'],
+        nums: const <String>['latencyMs'],
+        mapLists: const <String>['history'],
+      ) &&
+      (l['history'] is! List ||
+          (l['history'] as List).every(
+            (Object? e) =>
+                e is Map &&
+                fieldsOk(
+                  e,
+                  strings: const <String>['at', 'source', 'error'],
+                  nums: const <String>['ms'],
+                ),
+          ));
+
+  bool overrideOk(Map<dynamic, dynamic> o) => fieldsOk(
+        o,
+        strings: const <String>['alias', 'region'],
+        bools: const <String>['forceUsable', 'hidden'],
+      );
+
+  bool settingsOk(Map<dynamic, dynamic> s) =>
+      fieldsOk(
+        s,
+        strings: const <String>[
+          'themeMode',
+          'themeId',
+          'lastImportScope',
+          'selectedNodeId',
+          'lanUsername',
+          'lanPassword',
+          'tunStack',
+          'ipv6Mode',
+          'tlsFingerprint',
+          'exitProbeTiming',
+          'dnsEcsSubnet',
+          'multiplexProtocol',
+          'networkStrategy',
+          'tlsFragment',
+          'lastUpdateCheckAt',
+          'lastUpdateCheckResult',
+          'language',
+          'dnsSegment',
+          'webdavUrl',
+          'webdavUsername',
+          'perAppMode',
+          'webdavPassword',
+          'webdavLastSyncAt',
+          'webdavLastSyncResult',
+          'clashApiSecret',
+          'homeAnimation',
+        ],
+        nums: const <String>[
+          'customThemeSeed',
+          'lanPort',
+          'tunMtu',
+          'rulesetAutoUpdateIntervalHours',
+          'allNodesProbeIntervalMinutes',
+          'failoverCheckIntervalSeconds',
+          'trafficRefreshSeconds',
+          'backgroundTrafficStatsSeconds',
+          'urltestIntervalMinutes',
+          'urltestToleranceMs',
+          'dnsCacheCapacity',
+          'dnsQueryTimeoutSeconds',
+          'clashApiPort',
+          'brutalUpMbps',
+          'brutalDownMbps',
+          'connectTimeoutSeconds',
+          'socksInboundPort',
+          'httpInboundPort',
+        ],
+        bools: const <String>[
+          'askImportScope',
+          'scopeChosenOnce',
+          'lanShareEnabled',
+          'lanAuthEnabled',
+          'autoConnectOnBoot',
+          'killSwitchEnabled',
+          'dnsLeakProtection',
+          'ipv6LeakProtection',
+          'webrtcLeakProtection',
+          'sniffEnabled',
+          'verboseCoreLogs',
+          'unifiedDelayEnabled',
+          'tlsSkipVerify',
+          'autoCheckUpdate',
+          'rulesetAutoUpdate',
+          'rulesetDownloadViaProxy',
+          'homeAnimationDefaultMigrated',
+          'interruptExistConnections',
+          'dnsDisableCache',
+          'dnsDisableExpire',
+          'dnsReverseMapping',
+          'dnsOptimisticCache',
+          'nodeDomainResolverDirectDoh',
+          'cacheFileEnabled',
+          'cacheStoreDns',
+          'clashApiEnabled',
+          'multiplexEnabled',
+          'tcpFastOpen',
+          'udpFragment',
+          'dnsRespectRules',
+          'dnsFallbackFilter',
+        ],
+        stringLists: const <String>[
+          'perAppPackages',
+          'disabledUnlockTargets',
+          'extraEnabledUnlockTargets',
+          'customProbeDomains',
+          'simHistory',
+        ],
+        mapLists: const <String>[
+          'customUnlockTargets',
+          'automationRules',
+          'automationHistory',
+        ],
+      ) &&
+      (s['customUnlockTargets'] is! List ||
+          (s['customUnlockTargets'] as List).every(
+            (Object? e) =>
+                e is Map &&
+                fieldsOk(e,
+                    strings: const <String>['name', 'url'],
+                    bools: const <String>['enabled']),
+          )) &&
+      (s['automationRules'] is! List ||
+          (s['automationRules'] as List).every(
+            (Object? e) =>
+                e is Map &&
+                fieldsOk(
+                  e,
+                  strings: const <String>[
+                    'id',
+                    'name',
+                    'kind',
+                    'ssid',
+                    'startTime',
+                    'endTime',
+                    'action',
+                    'targetProfileId',
+                    'targetProfileName',
+                  ],
+                  bools: const <String>['enabled', 'chargingWhen'],
+                ),
+          )) &&
+      (s['automationHistory'] is! List ||
+          (s['automationHistory'] as List).every(
+            (Object? e) =>
+                e is Map &&
+                fieldsOk(
+                  e,
+                  strings: const <String>['at', 'summary'],
+                  bools: const <String>['success'],
+                  stringLists: const <String>['ruleNames'],
+                ),
+          ));
+
+  bool rollbackOk(Map<dynamic, dynamic> r) =>
+      fieldsOk(
+        r,
+        strings: const <String>['capturedAt', 'selectedNodeId'],
+        stringLists: const <String>['favoriteNodeIds'],
+        maps: const <String>[
+          'subscription',
+          'meta',
+          'activeProfile',
+          'template',
+          'importedBase',
+          'poolFavoriteNodeIds',
+          'groupSelections',
+          'nodeDetours',
+          'nodeLatencies',
+          'nodeOverrides',
+        ],
+      ) &&
+      (r['subscription'] == null ||
+          (r['subscription'] is Map &&
+              subscriptionOk(r['subscription'] as Map))) &&
+      (r['meta'] == null || (r['meta'] is Map && metaOk(r['meta'] as Map))) &&
+      (r['activeProfile'] == null || profileOk(r['activeProfile'])) &&
+      (r['template'] == null ||
+          (r['template'] is Map && templateOk(r['template'] as Map))) &&
+      (r['importedBase'] == null || profileOk(r['importedBase'])) &&
+      (r['poolFavoriteNodeIds'] == null ||
+          (r['poolFavoriteNodeIds'] is Map &&
+              (r['poolFavoriteNodeIds'] as Map)
+                  .values
+                  .every(isListOfStrings))) &&
+      (r['groupSelections'] == null || isStringMap(r['groupSelections'])) &&
+      (r['nodeDetours'] == null || isStringMap(r['nodeDetours'])) &&
+      (r['nodeLatencies'] == null ||
+          (isMapOfMaps(r['nodeLatencies']) &&
+              (r['nodeLatencies'] as Map)
+                  .values
+                  .every((Object? e) => latencyOk(e as Map)))) &&
+      (r['nodeOverrides'] == null ||
+          (isMapOfMaps(r['nodeOverrides']) &&
+              (r['nodeOverrides'] as Map)
+                  .values
+                  .every((Object? e) => overrideOk(e as Map))));
+
+  final List<String> damaged = <String>[];
+  void section(String key, bool Function(Object?) ok, {bool nullable = false}) {
+    if (!json.containsKey(key)) return;
+    final Object? value = json[key];
+    if (value == null) {
+      if (!nullable) damaged.add(key);
+      return;
+    }
+    if (!ok(value)) damaged.add(key);
+  }
+
+  bool listEntriesOk(Object? v, bool Function(Map<dynamic, dynamic>) test) =>
+      isListOfMaps(v) && (v as List).every((Object? e) => test(e as Map));
+  bool mapEntriesOk(Object? v, bool Function(Map<dynamic, dynamic>) test) =>
+      isMapOfMaps(v) && (v as Map).values.every((Object? e) => test(e as Map));
+
+  section('subscriptions', (Object? v) => listEntriesOk(v, subscriptionOk));
+  section('manualNodes', (Object? v) => listEntriesOk(v, nodeOk));
+  section('metaBySubscriptionId', (Object? v) => mapEntriesOk(v, metaOk));
+  section('scopeBySubscriptionId', isStringMap);
+  section('groupSelections', isStringMap);
+  section('favoriteNodeIds', isListOfStrings);
+  section(
+    'poolFavoriteNodeIds',
+    (Object? v) => v is Map && v.values.every(isListOfStrings),
+  );
+  section('nodeLatencies', (Object? v) => mapEntriesOk(v, latencyOk));
+  section('nodeDetours', isStringMap);
+  section('activeProfile', profileOk, nullable: true);
+  section('subscriptionTemplates', (Object? v) => listEntriesOk(v, templateOk));
+  section('userScenarios',
+      (Object? v) => isListOfMaps(v) && (v as List).every(profileOk));
+  section('homeCards', isListOfStrings, nullable: true);
+  section(
+    'customImportTemplates',
+    (Object? v) => listEntriesOk(
+      v,
+      (Map<dynamic, dynamic> t) => fieldsOk(
+        t,
+        strings: const <String>[
+          'id',
+          'name',
+          'listPath',
+          'nameField',
+          'serverField',
+          'portField',
+          'protocolField',
+          'defaultProtocol',
+          'uuidField',
+          'passwordField',
+          'methodField',
+          'usernameField',
+        ],
+      ),
+    ),
+  );
+  section('subscriptionOrder', isListOfStrings);
+  section('manualEnabled', (Object? v) => v is bool);
+  section('poolSortModes', isStringMap);
+  section('poolLastAutoSelectors', isStringMap);
+  section(
+    'importedProfileBases',
+    (Object? v) => isMapOfMaps(v) && (v as Map).values.every(profileOk),
+  );
+  section('nodeOverrides', (Object? v) => mapEntriesOk(v, overrideOk));
+  section('subscriptionRollbacks', (Object? v) => mapEntriesOk(v, rollbackOk));
+  section(
+    'preRestoreSnapshot',
+    (Object? v) =>
+        v is Map &&
+        fieldsOk(v, strings: const <String>['capturedAt']) &&
+        v['state'] is Map &&
+        // The snapshot holds a whole state document (its own
+        // snapshot stripped); validate it too, depth-capped so
+        // a crafted nesting cannot recurse forever.
+        depth < 2 &&
+        _damagedStoredStateSections(
+          (v['state'] as Map)
+              .map((dynamic k, dynamic e) => MapEntry<String, dynamic>(
+                    k.toString(),
+                    e,
+                  )),
+          depth + 1,
+        ).isEmpty,
+    nullable: true,
+  );
+  section('settings', (Object? v) => v is Map && settingsOk(v));
+  return damaged;
+}
+
 /// The on-disk document is newer than this build understands.
 /// It must be left exactly as found: loading it as empty and
 /// saving would destroy data a newer build wrote.
@@ -1755,10 +2406,13 @@ Map<String, dynamic> _migrateV1ToV2(Map<String, dynamic> doc) {
 
 /// Reads/writes [StoredState] as one JSON file, with two
 /// rotating backup generations (`<file>.bak.1`, `<file>.bak.2`)
-/// refreshed on every save. Load falls back main -> bak.1 ->
-/// bak.2 when a file is missing or unparseable, salvages by
-/// section when only part of a document is broken, and refuses
-/// (without touching the file) documents from a newer schema.
+/// refreshed on every save. Load prefers a complete document:
+/// it first tries main -> bak.1 -> bak.2 -> legacy `.bak`
+/// with a strict parse (no section dropped), and only when no
+/// generation parses whole does it salvage by section in the
+/// same order — a complete previous generation beats a newer
+/// document with a section amputated. Documents from a newer
+/// schema are refused without touching the file.
 class AppStore {
   AppStore({Directory? directory, this.fileName = 'skylane_state.json'})
       : _directory = directory;
@@ -1874,6 +2528,7 @@ class AppStore {
     'subscriptionRollbacks': '订阅更新回滚快照',
     'preRestoreSnapshot': '恢复前快照',
     'manualNodes': '手动节点',
+    'manualEnabled': '手动节点开关',
     'subscriptions': '订阅与节点',
     'settings': '设置',
   };
@@ -1884,11 +2539,18 @@ class AppStore {
   /// dropped cumulatively in order of expendability until the
   /// rest parses; what was dropped is reported on the state so
   /// the loss is visible, never silent.
-  StoredState _fromJsonSalvaging(Map<String, dynamic> json) {
-    try {
-      return StoredState.fromJson(json);
-    } catch (_) {
-      // Fall through to section salvage.
+  /// Null when every present section had to be dropped: total
+  /// loss is not a salvage success, so the caller can still
+  /// try the next backup generation instead of starting empty
+  /// over a recoverable backup.
+  StoredState? _fromJsonSalvaging(Map<String, dynamic> json) {
+    final List<String> shapeDamaged = damagedStoredStateSections(json);
+    if (shapeDamaged.isEmpty) {
+      try {
+        return StoredState.fromJson(json);
+      } catch (_) {
+        // Fall through to section salvage.
+      }
     }
     const List<String> expendable = <String>[
       'activeProfile',
@@ -1911,6 +2573,7 @@ class AppStore {
       'subscriptionRollbacks',
       'preRestoreSnapshot',
       'manualNodes',
+      'manualEnabled',
       'subscriptions',
       'settings',
     ];
@@ -1918,6 +2581,7 @@ class AppStore {
       try {
         final Map<String, dynamic> copy = Map<String, dynamic>.of(json)
           ..removeWhere((String k, dynamic v) => dropped.contains(k));
+        if (damagedStoredStateSections(copy).isNotEmpty) return null;
         final StoredState state = StoredState.fromJson(copy);
         state.salvagedSections.addAll(dropped);
         state.loadNotices.add(
@@ -1935,6 +2599,10 @@ class AppStore {
       for (final String section in expendable)
         if (json.containsKey(section)) section,
     ];
+    if (shapeDamaged.isNotEmpty) {
+      final StoredState? state = tryDropping(shapeDamaged);
+      if (state != null) return state;
+    }
     // First try dropping each section alone: one broken
     // section (say settings) must not take every section
     // before it in expendability order down with it.
@@ -1949,16 +2617,20 @@ class AppStore {
       final StoredState? state = tryDropping(List<String>.of(dropped));
       if (state != null) return state;
     }
-    final StoredState empty = StoredState();
-    empty.salvagedSections.addAll(dropped);
-    empty.loadNotices.add('本地数据损坏且无法恢复任何部分，已按全新状态启动；原文件已留档');
-    return empty;
+    return null;
   }
 
   /// Parses one candidate file. Returns null when the file is
-  /// absent/empty/not a JSON object (caller tries the next
-  /// generation); throws [FutureSchemaException] untouched.
-  Future<StoredState?> _loadCandidate(File file) async {
+  /// absent/empty/not a JSON object, or (salvage mode) when
+  /// nothing at all could be recovered from it; throws
+  /// [FutureSchemaException] untouched, and in strict mode
+  /// ([allowSalvage] false) throws whatever made the document
+  /// not parse whole so the caller can try the next
+  /// generation's complete copy before salvaging anything.
+  Future<StoredState?> _loadCandidate(
+    File file, {
+    bool allowSalvage = true,
+  }) async {
     if (!await file.exists()) return null;
     final String text = await file.readAsString();
     if (text.trim().isEmpty) return null;
@@ -1968,7 +2640,15 @@ class AppStore {
         decoded.map((k, v) => MapEntry<String, dynamic>(k.toString(), v));
     final (Map<String, dynamic> json, int fromVersion) =
         migrateStoredStateJson(raw);
-    final StoredState state = _fromJsonSalvaging(json);
+    if (!allowSalvage) {
+      final List<String> damaged = damagedStoredStateSections(json);
+      if (damaged.isNotEmpty) {
+        throw FormatException('sections damaged: ${damaged.join(',')}');
+      }
+    }
+    final StoredState? state =
+        allowSalvage ? _fromJsonSalvaging(json) : StoredState.fromJson(json);
+    if (state == null) return null;
     if (fromVersion < StoredState.schemaVersion) {
       state.migratedFromVersion = fromVersion;
       state.loadNotices.add(
@@ -2001,37 +2681,66 @@ class AppStore {
     return state;
   }
 
-  /// Loads the state: main file, then backup generations when
-  /// the main file is missing/corrupt. A future-schema document
-  /// is refused as-is (empty state + notice + save block) so it
-  /// survives until a newer build reads it. First run (no file
-  /// at all) returns an empty state with no notices.
+  /// Loads the state. Phase 1 tries every generation
+  /// (main -> bak.1 -> bak.2 -> legacy `.bak`) with a strict
+  /// parse: the newest *complete* document wins, so a main
+  /// file with one broken section is restored whole from
+  /// `.bak.1` instead of being salvaged with that section
+  /// dropped. Phase 2, only when no generation parses whole,
+  /// salvages by section in the same order. A future-schema
+  /// document is refused as-is (empty state + notice + save
+  /// block) so it survives until a newer build reads it.
+  /// First run (no file at all) returns an empty state with
+  /// no notices.
   Future<StoredState> load() async {
     final File file = await _file();
-    final List<(File, String?)> candidates = <(File, String?)>[
-      (file, null),
-      (_backupFile(file, 1), '主数据文件不可读，已从上一代备份恢复'),
-      (_backupFile(file, 2), '主数据与上一代备份均不可读，已从更早一代备份恢复'),
-      (File('${file.path}.bak'), '已从旧版留档文件恢复数据'),
+    // (candidate, notice when it parses whole, notice when it
+    // is the salvaged fallback)
+    final List<(File, String?, String?)> candidates =
+        <(File, String?, String?)>[
+      (file, null, null),
+      (
+        _backupFile(file, 1),
+        '主数据文件有损坏，已从上一代完整备份恢复',
+        '主数据文件不可读，已从上一代备份恢复',
+      ),
+      (
+        _backupFile(file, 2),
+        '主数据与上一代备份均有损坏，已从更早一代完整备份恢复',
+        '主数据与上一代备份均不可读，已从更早一代备份恢复',
+      ),
+      (
+        File('${file.path}.bak'),
+        '已从旧版留档文件完整恢复数据',
+        '已从旧版留档文件恢复数据',
+      ),
     ];
     bool sawAnyFile = false;
-    for (final (File candidate, String? notice) in candidates) {
-      try {
-        if (await candidate.exists()) sawAnyFile = true;
-        final StoredState? state = await _loadCandidate(candidate);
-        if (state == null) continue;
-        if (notice != null) state.loadNotices.insert(0, notice);
-        return state;
-      } on FutureSchemaException catch (e) {
-        _futureSchemaBlocked = true;
-        final StoredState blocked = StoredState()
-          ..loadBlockedReason = e.toString();
-        blocked.loadNotices.add(
-          '$e，请升级 App 后再打开；为保护数据，本版本不会覆盖原文件',
-        );
-        return blocked;
-      } catch (_) {
-        continue; // corrupt candidate: try the next generation
+    for (final bool allowSalvage in const <bool>[false, true]) {
+      for (final (File candidate, String? wholeNotice, String? salvageNotice)
+          in candidates) {
+        try {
+          if (await candidate.exists()) sawAnyFile = true;
+          final StoredState? state =
+              await _loadCandidate(candidate, allowSalvage: allowSalvage);
+          if (state == null) continue;
+          final String? notice = allowSalvage ? salvageNotice : wholeNotice;
+          if (notice != null) {
+            state.restoredFromBackup = true;
+            state.loadNotices.insert(0, notice);
+          }
+          return state;
+        } on FutureSchemaException catch (e) {
+          _futureSchemaBlocked = true;
+          final StoredState blocked = StoredState()
+            ..loadBlockedReason = e.toString();
+          blocked.loadNotices.add(
+            '$e，请升级 App 后再打开；为保护数据，本版本不会覆盖原文件',
+          );
+          return blocked;
+        } catch (_) {
+          continue; // corrupt candidate: try the next generation
+        }
       }
     }
     if (sawAnyFile) {

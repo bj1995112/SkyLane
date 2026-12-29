@@ -590,7 +590,6 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                       style: AppText.of(context)
                           .bodySmall(context.palette.textPrimary)
                           .copyWith(fontWeight: FontWeight.w600),
-                      overflow: TextOverflow.ellipsis,
                     ),
                     Text(
                       _connected && node != null
@@ -629,13 +628,19 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   /// radius, 12px side margins, hovering above the safe area.
   Widget _floatingNavBar() {
     final SkyPalette palette = context.palette;
+    // The bar grows with the system text scale so tab labels
+    // wrap at normal size instead of FittedBox-shrinking
+    // (e.g. "Insights" at 2x in a ~59px tab). 94px at 2x still
+    // clears the pages' 110px bottom padding with the gap.
+    final double textScale = MediaQuery.textScalerOf(context).scale(1);
+    final double navHeight = 70 + (textScale - 1).clamp(0, 1) * 24;
     return SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(
             AppSpacing.md, 0, AppSpacing.md, AppSpacing.s10),
         child: Container(
-          height: 70,
+          height: navHeight,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(AppRadius.nav),
             boxShadow: <BoxShadow>[
@@ -700,12 +705,13 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
                   child: Icon(module.icon, size: 22, color: color),
                 ),
                 const SizedBox(height: AppSpacing.xxs),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
+                Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: AppSpacing.xxs),
                   child: Text(
                     context.tr(module.label),
-                    maxLines: 1,
-                    softWrap: false,
+                    maxLines: 2,
+                    textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: AppType.label,
                       fontWeight: selected ? FontWeight.w700 : FontWeight.w600,

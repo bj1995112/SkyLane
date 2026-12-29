@@ -22,13 +22,17 @@ import 'dart:io';
 import 'probe_auth.dart';
 
 /// Routes [client] through the mixed inbound on [port] as
-/// [username] (default: ordinary local traffic). A non-positive
+/// [username] (default: ordinary local traffic). [password]
+/// defaults to the current random [localProxyPassword] — the
+/// same value the compiler embedded in the running config;
+/// callers pass it explicitly only for the LAN credentials in
+/// the LAN-shares-mixed-port configuration. A non-positive
 /// [port] means direct: no proxy, no credentials.
 void applyLocalProxy(
   HttpClient client, {
   required int port,
   String username = kLocalProxyUsername,
-  String password = kLocalProxyPassword,
+  String? password,
 }) {
   if (port <= 0) {
     client.findProxy = (Uri _) => 'DIRECT';
@@ -39,6 +43,6 @@ void applyLocalProxy(
     '127.0.0.1',
     port,
     '',
-    HttpClientBasicCredentials(username, password),
+    HttpClientBasicCredentials(username, password ?? localProxyPassword),
   );
 }

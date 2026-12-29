@@ -121,8 +121,9 @@ void main() {
     expect(find.text('Clash YAML'), findsOneWidget);
     expect(find.text('3 节点'), findsOneWidget);
 
-    // Host alone on its line, not sharing with format / count.
-    expect(_textOf(tester, _host).maxLines, 2);
+    // Host alone on its line, not sharing with format / count,
+    // and wraps in full (no two-line cap cutting a long host).
+    expect(_textOf(tester, _host).maxLines, isNull);
     expect(find.textContaining('$_host ·'), findsNothing);
 
     // Menu entry retained.
@@ -186,9 +187,10 @@ void main() {
     // Two rendered lines at 360dp, not a single-line stub.
     expect(tester.getSize(find.text(_nodeName).first).height, greaterThan(36));
     expect(tester.getSize(find.text(_nodeName).first).width, greaterThan(150));
+    // Protocol/detour line wraps in full (no two-line cap).
     final Text protocol = tester
         .widgetList<Text>(find.textContaining('VLESS'))
-        .firstWhere((Text t) => t.maxLines == 2);
+        .firstWhere((Text t) => t.maxLines == null);
     expect(protocol.data, contains('VLESS'));
   });
 }

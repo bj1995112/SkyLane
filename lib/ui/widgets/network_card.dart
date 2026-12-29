@@ -196,8 +196,8 @@ class _NetworkCardState extends State<NetworkCard> {
               ? (selected?.probeUsername ?? kLocalProxyUsername)
               : (widget.fallbackUsername ?? kLocalProxyUsername),
           password: widget.probeAvailable
-              ? kLocalProxyPassword
-              : (widget.fallbackPassword ?? kLocalProxyPassword),
+              ? localProxyPassword
+              : (widget.fallbackPassword ?? localProxyPassword),
         ));
     if (!mounted || gen != _generation) return;
     setState(() {
@@ -291,7 +291,12 @@ class _NetworkCardState extends State<NetworkCard> {
             const SizedBox(height: AppSpacing.sm),
           ],
           // 实测出口 IP：所选池的实测出口（或直连基线）。
+          // Label and freshness both wrap: ellipsising the label
+          // (or letting the non-flex freshness overflow) lost
+          // text at narrow widths / large text scales, e.g. the
+          // English 'Refreshing, showing last result'.
           Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Expanded(
                 child: Text(
@@ -299,12 +304,18 @@ class _NetworkCardState extends State<NetworkCard> {
                   style: AppText.of(context).caption(
                     context.palette.textSecondary,
                   ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-              if (freshness != null)
-                Text(freshness, style: AppText.of(context).caption()),
+              if (freshness != null) ...<Widget>[
+                const SizedBox(width: AppSpacing.sm),
+                Flexible(
+                  child: Text(
+                    freshness,
+                    textAlign: TextAlign.right,
+                    style: AppText.of(context).caption(),
+                  ),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: AppSpacing.xs),
@@ -316,6 +327,11 @@ class _NetworkCardState extends State<NetworkCard> {
                 color: context.palette.primarySolid,
               ),
               const SizedBox(width: AppSpacing.sm),
+              // No maxLines/ellipsis: a full IPv6 exit does not
+              // fit one line next to the version chip + copy
+              // button, and truncating the headline value hid
+              // part of the address (copy alone is not a read
+              // path). It wraps instead.
               Expanded(
                 child: Text(
                   exit?.ip ?? (_loading ? '检测中…' : '未检测到出口 IP'),
@@ -324,8 +340,6 @@ class _NetworkCardState extends State<NetworkCard> {
                         fontWeight: FontWeight.w700,
                         fontFamily: AppFonts.mono,
                       ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               if (exit?.ipVersion != null) ...<Widget>[

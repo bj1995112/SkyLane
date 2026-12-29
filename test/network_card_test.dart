@@ -166,4 +166,36 @@ void main() {
     expect(find.textContaining('在用出口'), findsNothing);
     expect(find.textContaining('展开全部'), findsNothing);
   });
+
+  testWidgets('long IPv6 exit wraps instead of ellipsising', (tester) async {
+    tester.view.physicalSize = const Size(640, 2400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    const String ip = '2001:0db8:85a3:0000:0000:8a2e:0370:7334';
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: NetworkCard(
+              connected: true,
+              proxyPort: 7890,
+              fetcher: (_) async => NetworkSnapshot(
+                exit: const ExitIpDetail(ip: ip, source: 'test'),
+                fetchedAt: DateTime(2026, 12, 29, 14, 41, 5),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    final Text ipText = tester.widget<Text>(find.text(ip));
+    expect(ipText.maxLines, isNull);
+    expect(ipText.overflow, isNot(TextOverflow.ellipsis));
+    // Rendered taller than one 18pt line: it really wrapped.
+    expect(tester.getSize(find.text(ip)).height, greaterThan(30));
+  });
 }
