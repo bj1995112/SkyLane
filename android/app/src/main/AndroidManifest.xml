@@ -3,8 +3,8 @@
     <!-- VPN 前台服务与通知 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <!-- Android 13+ 通知为运行时权限：声明只是前提，还必须在运行时
-         申请（当前原生层尚未申请，属 Kotlin/Dart 路待办）；未授权时
+    <!-- Android 13+ 通知为运行时权限：连接前运行时申请一次
+         （KernelChannel.requestNotificationPermission）；用户拒绝时
          前台服务通知可能不在通知栏展示，但隧道本身不受影响。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 网络状态监测（切网重连、接口变化）与订阅拉取 -->
@@ -66,7 +66,34 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- App 快捷方式：连接/断开（ToggleActivity）、洞察、工具 -->
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- 快捷方式一键开关：无 UI 切换，必要时打开 App -->
+        <activity
+            android:name=".ToggleActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <!-- 快捷设置磁贴：一键开关 VPN（最后可用配置，无需打开 App） -->
+        <service
+            android:name=".SkyLaneTileService"
+            android:exported="true"
+            android:label="@string/qs_tile_label"
+            android:icon="@drawable/ic_qs_tile"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.ACTIVE_TILE"
+                android:value="true" />
+        </service>
 
         <!-- sing-box 内核 VPN 服务（kernel/nokernel 双实现同名，见 build.gradle.kts） -->
         <service

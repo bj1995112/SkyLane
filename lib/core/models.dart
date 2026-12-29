@@ -141,6 +141,7 @@ class ProxyNode {
     this.region,
     List<String>? tags,
     this.subscriptionId,
+    this.forceUsable = false,
     Map<String, dynamic>? options,
   })  : tags = tags ?? <String>[],
         options = options ?? <String, dynamic>{};
@@ -172,6 +173,13 @@ class ProxyNode {
   /// Protocol-specific extras; see class doc for the key vocabulary.
   final Map<String, dynamic> options;
 
+  /// Local overlay only （节点本地覆盖层）: the user marked this
+  /// info-looking node as a real exit. Never set by parsers and
+  /// never serialised — it exists only on the transient copy
+  /// [NodeOverride.applyTo] produces, so a subscription update
+  /// cannot bake it into the stored node.
+  final bool forceUsable;
+
   /// Subscription "info" pseudo-node （剩余流量 / 到期 / 官网 …): it
   /// carries account metadata in its name, not a usable exit. Such
   /// nodes stay visible (marked 信息） in the node list but never
@@ -191,7 +199,9 @@ class ProxyNode {
 
   /// Can actually carry traffic as an exit in this kernel.
   bool get isUsableExit =>
-      protocol != ProxyProtocol.unknown && !isInfoNode && !isXhttpNode;
+      protocol != ProxyProtocol.unknown &&
+      (!isInfoNode || forceUsable) &&
+      !isXhttpNode;
 
   String? optionString(String key) => _strOrNull(options[key]);
   bool optionBool(String key, [bool fallback = false]) =>
@@ -204,6 +214,7 @@ class ProxyNode {
     String? region,
     List<String>? tags,
     String? subscriptionId,
+    bool? forceUsable,
     Map<String, dynamic>? options,
   }) {
     return ProxyNode(
@@ -218,6 +229,7 @@ class ProxyNode {
       region: region ?? this.region,
       tags: tags ?? List<String>.of(this.tags),
       subscriptionId: subscriptionId ?? this.subscriptionId,
+      forceUsable: forceUsable ?? this.forceUsable,
       options: options ?? Map<String, dynamic>.of(this.options),
     );
   }
@@ -252,6 +264,98 @@ class ProxyNode {
         options: _map(json['options']),
       );
 }
+
+/// Local per-node overlay （节点本地覆盖层）: user corrections that
+/// live beside the subscription, keyed by node id in the store,
+/// so a subscription update (which replaces nodes wholesale)
+/// never wipes them. Applied to a transient copy at consumption
+/// time ([applyTo]); the stored node is never mutated.
+///
+/// [alias] replaces the display / outbound-tag name, [region]
+/// replaces the guessed region (empty string = clear to unknown),
+/// [forceUsable] treats an info-looking node as a real exit, and
+/// [hidden] removes the node from pools / selection lists (it
+/// stays in the per-source list so it can be unhidden).
+class NodeOverride {
+  const NodeOverride({
+    this.alias,
+    this.region,
+    this.forceUsable = false,
+    this.hidden = false,
+  });
+
+  final String? alias;
+
+  /// Region code override; null = keep the node's own, empty =
+  /// explicitly unknown.
+  final String? region;
+  final bool forceUsable;
+  final bool hidden;
+
+  bool get isEmpty =>
+      (alias == null || alias!.trim().isEmpty) &&
+      region == null &&
+      !forceUsable &&
+      !hidden;
+
+  ProxyNode applyTo(ProxyNode node) {
+    if (isEmpty) return node;
+    final String? name =
+        (alias != null && alias!.trim().isNotEmpty) ? alias!.trim() : null;
+    return ProxyNode(
+      id: node.id,
+      name: name ?? node.name,
+      protocol: node.protocol,
+      server: node.server,
+      port: node.port,
+      password: node.password,
+      uuid: node.uuid,
+      method: node.method,
+      region: region == null
+          ? node.region
+          : (region!.trim().isEmpty ? null : region!.trim().toUpperCase()),
+      tags: List<String>.of(node.tags),
+      subscriptionId: node.subscriptionId,
+      forceUsable: forceUsable || node.forceUsable,
+      options: Map<String, dynamic>.of(node.options),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        if (alias != null && alias!.trim().isNotEmpty) 'alias': alias!.trim(),
+        if (region != null) 'region': region,
+        if (forceUsable) 'forceUsable': true,
+        if (hidden) 'hidden': true,
+      };
+
+  factory NodeOverride.fromJson(Map<String, dynamic> json) => NodeOverride(
+        alias: _strOrNull(json['alias']),
+        region: json.containsKey('region') ? _str(json['region']) : null,
+        forceUsable: _bool(json['forceUsable']),
+        hidden: _bool(json['hidden']),
+      );
+}
+
+/// Traffic multiplier a provider baked into a node name
+/// (`香港 2x`, `x2.5`, `倍率:3`, `日本 1.5倍`), or null when the
+/// name carries none (treated as 1x by pool conditions).
+double? nodeNameMultiplier(String name) {
+  for (final RegExp pattern in _multiplierPatterns) {
+    final RegExpMatch? m = pattern.firstMatch(name);
+    if (m == null) continue;
+    final double? value = double.tryParse(m.group(1)!);
+    if (value != null && value > 0 && value <= 100) return value;
+  }
+  return null;
+}
+
+final List<RegExp> _multiplierPatterns = <RegExp>[
+  RegExp(r'倍率\s*[:：]?\s*(\d+(?:\.\d+)?)'),
+  RegExp(r'(\d+(?:\.\d+)?)\s*倍'),
+  RegExp(r'(?<![A-Za-z0-9])[x×]\s*(\d+(?:\.\d+)?)(?![\d.])',
+      caseSensitive: false),
+  RegExp(r'(\d+(?:\.\d+)?)\s*[x×](?![A-Za-z])', caseSensitive: false),
+];
 
 /// Whether [name] looks like a subscription info pseudo-node rather
 /// than a real exit: providers inject entries such as
@@ -707,6 +811,7 @@ class FlowClass {
       ].where((bool b) => b).length;
 
   FlowClass copyWith({
+    String? id,
     String? name,
     List<String>? domains,
     List<String>? domainSuffixes,
@@ -730,7 +835,7 @@ class FlowClass {
     bool? invert,
   }) =>
       FlowClass(
-        id: id,
+        id: id ?? this.id,
         name: name ?? this.name,
         domains: domains ?? this.domains,
         domainSuffixes: domainSuffixes ?? this.domainSuffixes,
@@ -885,9 +990,13 @@ const String kRejectMemberId = '__reject__';
 
 /// Layer 4 — a set of nodes traffic can leave through.
 ///
-/// Membership is [nodeIds] plus, optionally, every node whose
-/// [ProxyNode.region] is in [regionFilter], plus every node when
-/// [includeAll] is set. Filters union; the compiler de-duplicates.
+/// Membership is [nodeIds] plus the dynamic set: every node
+/// matching the pool's dynamic conditions (see
+/// [poolDynamicMatches]). With no condition beyond the legacy
+/// ones that is every node ([includeAll]) or every node whose
+/// [ProxyNode.region] is in [regionFilter]; the extended
+/// conditions （来源/协议/名称/地区/排除倍率） intersect. Explicit
+/// picks always join; [excludedNodeIds] always removes.
 ///
 /// When [chainNodeIds] is non-empty the pool is a proxy chain
 /// （代理链） instead: traffic enters the first hop and each hop
@@ -902,16 +1011,28 @@ class ExitPool {
     List<String>? regionFilter,
     List<String>? excludedNodeIds,
     List<String>? chainNodeIds,
+    List<String>? sourceSubscriptionIds,
+    List<String>? protocolFilter,
+    List<String>? nameKeywords,
+    List<String>? nameExcludeKeywords,
+    this.excludeMultiplierAbove,
     this.includeAll = false,
     this.includeDirect = false,
     this.includeReject = false,
     this.selectorType = SelectorType.auto,
     this.selectedNodeId,
     this.sourceSubscriptionId,
+    this.urltestUrl,
+    this.urltestIntervalSeconds,
+    this.urltestToleranceMs,
   })  : nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[],
         excludedNodeIds = excludedNodeIds ?? <String>[],
-        chainNodeIds = chainNodeIds ?? <String>[];
+        chainNodeIds = chainNodeIds ?? <String>[],
+        sourceSubscriptionIds = sourceSubscriptionIds ?? <String>[],
+        protocolFilter = protocolFilter ?? <String>[],
+        nameKeywords = nameKeywords ?? <String>[],
+        nameExcludeKeywords = nameExcludeKeywords ?? <String>[];
 
   final String id;
   final String name;
@@ -929,6 +1050,53 @@ class ExitPool {
 
   /// Region codes (`HK`, `JP`, ...) whose nodes join the pool.
   final List<String> regionFilter;
+
+  /// Dynamic condition — 来源： subscription ids whose nodes join
+  /// dynamically; the sentinel [kManualSourceId] matches manual
+  /// nodes (no subscription). Empty = any source.
+  final List<String> sourceSubscriptionIds;
+
+  /// Dynamic condition — 协议： [ProxyProtocol.wireName] values.
+  /// Empty = any protocol.
+  final List<String> protocolFilter;
+
+  /// Dynamic condition — 名称包含： case-insensitive substrings,
+  /// any one matches. Empty = any name.
+  final List<String> nameKeywords;
+
+  /// Dynamic condition — 名称排除： a node whose name contains
+  /// any of these never joins dynamically (explicit picks still
+  /// join; use [excludedNodeIds] to remove those too).
+  final List<String> nameExcludeKeywords;
+
+  /// Dynamic condition — 排除倍率： nodes whose name multiplier
+  /// (see [nodeNameMultiplier]) exceeds this never join
+  /// dynamically. Null = no multiplier cap.
+  final double? excludeMultiplierAbove;
+
+  /// Whether any extended dynamic condition is set (beyond the
+  /// legacy [includeAll] / [regionFilter]).
+  bool get hasDynamicConditions =>
+      sourceSubscriptionIds.isNotEmpty ||
+      protocolFilter.isNotEmpty ||
+      nameKeywords.isNotEmpty ||
+      nameExcludeKeywords.isNotEmpty ||
+      excludeMultiplierAbove != null;
+
+  /// Whether the pool has any dynamic membership definition.
+  bool get hasDynamicMembership =>
+      includeAll || regionFilter.isNotEmpty || hasDynamicConditions;
+
+  /// Per-pool urltest probe URL; null/empty = compiler default.
+  final String? urltestUrl;
+
+  /// Per-pool urltest interval in seconds (clamped 10..86400 by
+  /// the compiler); null = follow the selector-mode default.
+  final int? urltestIntervalSeconds;
+
+  /// Per-pool urltest switch tolerance in ms (clamped 0..1000);
+  /// null = follow the selector-mode default.
+  final int? urltestToleranceMs;
 
   /// Node ids removed from membership even when [nodeIds],
   /// [regionFilter] or [includeAll] would include them.
@@ -967,6 +1135,12 @@ class ExitPool {
     List<String>? regionFilter,
     List<String>? excludedNodeIds,
     List<String>? chainNodeIds,
+    List<String>? sourceSubscriptionIds,
+    List<String>? protocolFilter,
+    List<String>? nameKeywords,
+    List<String>? nameExcludeKeywords,
+    double? excludeMultiplierAbove,
+    bool clearExcludeMultiplierAbove = false,
     bool? includeAll,
     bool? includeDirect,
     bool? includeReject,
@@ -975,6 +1149,12 @@ class ExitPool {
     bool clearSelectedNodeId = false,
     String? sourceSubscriptionId,
     bool clearSourceSubscriptionId = false,
+    String? urltestUrl,
+    bool clearUrltestUrl = false,
+    int? urltestIntervalSeconds,
+    bool clearUrltestIntervalSeconds = false,
+    int? urltestToleranceMs,
+    bool clearUrltestToleranceMs = false,
   }) {
     return ExitPool(
       id: id,
@@ -983,6 +1163,15 @@ class ExitPool {
       regionFilter: regionFilter ?? List<String>.of(this.regionFilter),
       excludedNodeIds: excludedNodeIds ?? List<String>.of(this.excludedNodeIds),
       chainNodeIds: chainNodeIds ?? List<String>.of(this.chainNodeIds),
+      sourceSubscriptionIds:
+          sourceSubscriptionIds ?? List<String>.of(this.sourceSubscriptionIds),
+      protocolFilter: protocolFilter ?? List<String>.of(this.protocolFilter),
+      nameKeywords: nameKeywords ?? List<String>.of(this.nameKeywords),
+      nameExcludeKeywords:
+          nameExcludeKeywords ?? List<String>.of(this.nameExcludeKeywords),
+      excludeMultiplierAbove: clearExcludeMultiplierAbove
+          ? null
+          : (excludeMultiplierAbove ?? this.excludeMultiplierAbove),
       includeAll: includeAll ?? this.includeAll,
       includeDirect: includeDirect ?? this.includeDirect,
       includeReject: includeReject ?? this.includeReject,
@@ -992,6 +1181,13 @@ class ExitPool {
       sourceSubscriptionId: clearSourceSubscriptionId
           ? null
           : (sourceSubscriptionId ?? this.sourceSubscriptionId),
+      urltestUrl: clearUrltestUrl ? null : (urltestUrl ?? this.urltestUrl),
+      urltestIntervalSeconds: clearUrltestIntervalSeconds
+          ? null
+          : (urltestIntervalSeconds ?? this.urltestIntervalSeconds),
+      urltestToleranceMs: clearUrltestToleranceMs
+          ? null
+          : (urltestToleranceMs ?? this.urltestToleranceMs),
     );
   }
 
@@ -1012,6 +1208,20 @@ class ExitPool {
         if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
         if (sourceSubscriptionId != null)
           'sourceSubscriptionId': sourceSubscriptionId,
+        if (sourceSubscriptionIds.isNotEmpty)
+          'sourceSubscriptionIds': sourceSubscriptionIds,
+        if (protocolFilter.isNotEmpty) 'protocolFilter': protocolFilter,
+        if (nameKeywords.isNotEmpty) 'nameKeywords': nameKeywords,
+        if (nameExcludeKeywords.isNotEmpty)
+          'nameExcludeKeywords': nameExcludeKeywords,
+        if (excludeMultiplierAbove != null)
+          'excludeMultiplierAbove': excludeMultiplierAbove,
+        if (urltestUrl != null && urltestUrl!.trim().isNotEmpty)
+          'urltestUrl': urltestUrl!.trim(),
+        if (urltestIntervalSeconds != null)
+          'urltestIntervalSeconds': urltestIntervalSeconds,
+        if (urltestToleranceMs != null)
+          'urltestToleranceMs': urltestToleranceMs,
       };
 
   factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
@@ -1027,7 +1237,81 @@ class ExitPool {
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
         sourceSubscriptionId: _strOrNull(json['sourceSubscriptionId']),
+        sourceSubscriptionIds: _strList(json['sourceSubscriptionIds']),
+        protocolFilter: _strList(json['protocolFilter']),
+        nameKeywords: _strList(json['nameKeywords']),
+        nameExcludeKeywords: _strList(json['nameExcludeKeywords']),
+        excludeMultiplierAbove: json['excludeMultiplierAbove'] is num
+            ? (json['excludeMultiplierAbove'] as num).toDouble()
+            : double.tryParse(_str(json['excludeMultiplierAbove'])),
+        urltestUrl: _strOrNull(json['urltestUrl']),
+        urltestIntervalSeconds: json['urltestIntervalSeconds'] == null
+            ? null
+            : _int(json['urltestIntervalSeconds']),
+        urltestToleranceMs: json['urltestToleranceMs'] == null
+            ? null
+            : _int(json['urltestToleranceMs']),
       );
+}
+
+/// [ExitPool.sourceSubscriptionIds] sentinel matching manual
+/// nodes (no owning subscription).
+const String kManualSourceId = '__manual__';
+
+/// Whether [node] joins [pool] through its dynamic conditions
+/// （来源/协议/名称/地区/排除倍率）, ignoring explicit picks and
+/// exclusions. Condition groups intersect (AND); values inside a
+/// group union (OR). Legacy pools keep their exact meaning:
+/// [ExitPool.includeAll] alone (or with only a region filter,
+/// which the old union semantics made redundant) matches every
+/// node, and a lone region filter matches by region. As soon as
+/// an extended condition is set, every set group — region
+/// included — must match, so “全部 + trojan + 排除 2 倍以上”
+/// reads the way the editor shows it.
+bool poolDynamicMatches(ExitPool pool, ProxyNode node) {
+  if (!pool.hasDynamicMembership) return false;
+  if (!pool.hasDynamicConditions) {
+    if (pool.includeAll) return true;
+    final String? region = node.region;
+    return region != null &&
+        pool.regionFilter
+            .any((String r) => r.toUpperCase() == region.toUpperCase());
+  }
+  if (pool.sourceSubscriptionIds.isNotEmpty &&
+      !pool.sourceSubscriptionIds
+          .contains(node.subscriptionId ?? kManualSourceId)) {
+    return false;
+  }
+  if (pool.protocolFilter.isNotEmpty &&
+      !pool.protocolFilter.any((String p) =>
+          ProxyProtocol.fromWire(p) == node.protocol ||
+          p.toLowerCase() == node.protocol.wireName)) {
+    return false;
+  }
+  if (pool.regionFilter.isNotEmpty) {
+    final String? region = node.region;
+    if (region == null ||
+        !pool.regionFilter
+            .any((String r) => r.toUpperCase() == region.toUpperCase())) {
+      return false;
+    }
+  }
+  final String name = node.name.toLowerCase();
+  final List<String> include = pool.nameKeywords
+      .map((String k) => k.trim().toLowerCase())
+      .where((String k) => k.isNotEmpty)
+      .toList();
+  if (include.isNotEmpty && !include.any(name.contains)) return false;
+  if (pool.nameExcludeKeywords.any((String k) =>
+      k.trim().isNotEmpty && name.contains(k.trim().toLowerCase()))) {
+    return false;
+  }
+  final double? cap = pool.excludeMultiplierAbove;
+  if (cap != null) {
+    final double multiplier = nodeNameMultiplier(node.name) ?? 1;
+    if (multiplier > cap) return false;
+  }
+  return true;
 }
 
 /// How a pool picks its current node. sing-box natively offers `selector`
@@ -1199,6 +1483,7 @@ class RuleSetRef {
     this.updateIntervalHours = 168,
     this.downloadDetour,
     this.version,
+    this.contentHash,
     this.updatedAt,
     this.enabled = true,
     this.sizeBytes,
@@ -1229,9 +1514,21 @@ class RuleSetRef {
   /// may point it at a pool once nodes are known to work.
   final String? downloadDetour;
 
-  /// Version stamp of the locally cached copy (e.g. upstream commit /
-  /// release date / content hash), set by the ruleset updater.
+  /// Upstream version stamp (ETag / Last-Modified) of the response
+  /// that served the locally cached copy, set by the ruleset
+  /// updater. Null when the serving response carried no stamp:
+  /// the stamp is never carried over from a previous download,
+  /// so it always describes [path]'s bytes (see [contentHash]).
   final String? version;
+
+  /// SHA-256 (hex) of the locally cached file's bytes, recorded
+  /// when the copy was stored. Binds [version]/[updatedAt] to the
+  /// actual content: cache validation rejects a file whose hash
+  /// no longer matches (replaced/corrupted under the same path)
+  /// instead of trusting the stamp. Null on refs saved before
+  /// this field existed (validated by parse only, rebound on the
+  /// next download).
+  final String? contentHash;
 
   /// When the local copy was last refreshed.
   final DateTime? updatedAt;
@@ -1278,6 +1575,7 @@ class RuleSetRef {
     String? path,
     String? format,
     String? version,
+    String? contentHash,
     DateTime? updatedAt,
     bool? enabled,
     int? sizeBytes,
@@ -1290,6 +1588,7 @@ class RuleSetRef {
     bool clearLastError = false,
     bool clearEntryCount = false,
     bool clearCache = false,
+    bool clearVersion = false,
   }) {
     return RuleSetRef(
       tag: tag,
@@ -1298,7 +1597,15 @@ class RuleSetRef {
       format: format ?? this.format,
       updateIntervalHours: updateIntervalHours,
       downloadDetour: downloadDetour,
-      version: clearCache ? null : (version ?? this.version),
+      // A changed URL invalidates the upstream stamp (it described
+      // the old source's response); the content hash still binds
+      // the cached file itself, so it survives until re-download.
+      version: clearCache ||
+              clearVersion ||
+              (url != null && url != this.url && version == null)
+          ? null
+          : (version ?? this.version),
+      contentHash: clearCache ? null : (contentHash ?? this.contentHash),
       updatedAt: clearCache ? null : (updatedAt ?? this.updatedAt),
       enabled: enabled ?? this.enabled,
       sizeBytes: clearCache ? null : (sizeBytes ?? this.sizeBytes),
@@ -1322,6 +1629,7 @@ class RuleSetRef {
         'updateIntervalHours': updateIntervalHours,
         if (downloadDetour != null) 'downloadDetour': downloadDetour,
         if (version != null) 'version': version,
+        if (contentHash != null) 'contentHash': contentHash,
         if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
         if (sizeBytes != null) 'sizeBytes': sizeBytes,
         if (lastSource != null) 'lastSource': lastSource,
@@ -1340,6 +1648,7 @@ class RuleSetRef {
         updateIntervalHours: _int(json['updateIntervalHours'], 168),
         downloadDetour: _strOrNull(json['downloadDetour']),
         version: _strOrNull(json['version']),
+        contentHash: _strOrNull(json['contentHash']),
         updatedAt: DateTime.tryParse(_str(json['updatedAt'])),
         enabled: json['enabled'] != false,
         sizeBytes: json['sizeBytes'] == null ? null : _int(json['sizeBytes']),

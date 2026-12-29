@@ -85,7 +85,7 @@ ExitNode exitNodeOf(ProxyNode node,
     exitIp: node.server,
     sourceName: sourceName,
     tags: node.tags,
-    isInfo: node.isInfoNode,
+    isInfo: node.isInfoNode && !node.forceUsable,
     isUnsupported: node.isXhttpNode,
     latencyLabel: node.isXhttpNode
         ? '不支持'

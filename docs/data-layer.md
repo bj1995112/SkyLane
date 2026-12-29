@@ -44,11 +44,10 @@
   方案的出口池，否则按地区归组）；健康指标（延迟/评分）在内核
   测速接入前为 0，UI 已隐藏非正延迟。
 
-## 扫码评估
+## 扫码
 
-- 推荐 `mobile_scanner`（ML Kit，arm64 可用，minSdk 24 满足），
-  需在 AndroidManifest 声明 CAMERA 权限。
-- 本轮未接入：android/ 脚手架仍由 CI `flutter create` 生成，
-  manifest 改动会被覆盖；等内核路提交完整 android/ 后再加插件。
-- 已预留 `lib/data/qr_scanner.dart` 接口，扫到的文本走与粘贴
-  相同的导入路径；当前 UI 扫码入口回退手动粘贴，不再模拟。
+- 已接入 `mobile_scanner`（ML Kit，arm64 可用，minSdk 24 满足），
+  AndroidManifest 已声明 CAMERA 权限（运行时申请，拒绝可改粘贴）；
+  `android/` 脚手架已完整入库，CI 不再用 `flutter create` 生成。
+- `lib/data/qr_scanner.dart` + `lib/ui/pages/qr_scan_page.dart`：
+  扫到的文本走与粘贴相同的导入路径，不模拟结果。

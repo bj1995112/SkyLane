@@ -108,7 +108,7 @@ class TrafficSparklinePainter extends CustomPainter {
       canvas.drawPath(
         upPath,
         Paint()
-          ..color = AppColors.accentMint.withValues(alpha: alpha)
+          ..color = palette.success.withValues(alpha: alpha)
           ..style = PaintingStyle.stroke
           ..strokeWidth = 2
           ..strokeJoin = StrokeJoin.round,

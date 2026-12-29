@@ -491,7 +491,7 @@ class _InsightsPageState extends State<InsightsPage> {
               detail: errors == 0
                   ? context.pick('无', 'None')
                   : context.pick('点开日志中心', 'Open log center'),
-              valueColor: errors > 0 ? AppColors.danger : null,
+              valueColor: errors > 0 ? context.palette.danger : null,
               onTap: () =>
                   showLogCenter(context, engine: engine, initialLevel: '错误'),
             ),
@@ -627,9 +627,9 @@ class _InsightsPageState extends State<InsightsPage> {
         };
     Color colorOf(DecisionKind kind) => switch (kind) {
           DecisionKind.proxy => AppColors.accentBlue,
-          DecisionKind.direct => AppColors.accentMint,
-          DecisionKind.block => AppColors.danger,
-          DecisionKind.dns => AppColors.warning,
+          DecisionKind.direct => context.palette.success,
+          DecisionKind.block => context.palette.danger,
+          DecisionKind.dns => context.palette.warning,
           DecisionKind.unknown => AppColors.neutral,
         };
     if (totalWeight == 0) {
@@ -698,43 +698,53 @@ class _InsightsPageState extends State<InsightsPage> {
           runSpacing: AppSpacing.xs,
           children: <Widget>[
             for (final DecisionSliceData s in slices)
-              GestureDetector(
-                key: ValueKey<DecisionKind>(s.kind),
+              Semantics(
+                button: true,
+                selected: _selectedDecision == s.kind,
+                label:
+                    '${labelOf(s.kind)} ${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}% · ${_bytes(s.bytes)}',
                 onTap: () => setState(() => _selectedDecision =
                     _selectedDecision == s.kind ? null : s.kind),
-                child: Opacity(
-                  opacity:
-                      _selectedDecision == null || _selectedDecision == s.kind
+                child: ExcludeSemantics(
+                  child: GestureDetector(
+                    key: ValueKey<DecisionKind>(s.kind),
+                    onTap: () => setState(() => _selectedDecision =
+                        _selectedDecision == s.kind ? null : s.kind),
+                    child: Opacity(
+                      opacity: _selectedDecision == null ||
+                              _selectedDecision == s.kind
                           ? 1
                           : 0.45,
-                  child: Container(
-                    constraints: const BoxConstraints(minHeight: 44),
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-                    decoration: BoxDecoration(
-                      color: context.palette.surfaceMuted,
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: colorOf(s.kind),
-                            shape: BoxShape.circle,
-                          ),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        alignment: Alignment.center,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                        decoration: BoxDecoration(
+                          color: context.palette.surfaceMuted,
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
                         ),
-                        const SizedBox(width: AppSpacing.xs),
-                        Flexible(
-                          child: Text(
-                            '${labelOf(s.kind)} ${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}% · ${_bytes(s.bytes)}',
-                            style: AppText.of(context).caption(),
-                          ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                color: colorOf(s.kind),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.xs),
+                            Flexible(
+                              child: Text(
+                                '${labelOf(s.kind)} ${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}% · ${_bytes(s.bytes)}',
+                                style: AppText.of(context).caption(),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
+                      ),
                     ),
                   ),
                 ),
@@ -824,7 +834,7 @@ class _InsightsPageState extends State<InsightsPage> {
                   children: <Widget>[
                     StatusDot(
                       color: engine.connected
-                          ? AppColors.success
+                          ? context.palette.success
                           : AppColors.neutral,
                       size: 8,
                     ),
@@ -913,7 +923,7 @@ class _InsightsPageState extends State<InsightsPage> {
           children: <Widget>[
             _legendDot(context, AppColors.accent,
                 '${context.tr('下载')} ${_bytes(rangeDown)}'),
-            _legendDot(context, AppColors.accentMint,
+            _legendDot(context, context.palette.success,
                 '${context.tr('上传')} ${_bytes(rangeUp)}'),
             Text(
               context.pick('累计 ${_bytes(lifetimeTotal)}',
@@ -977,8 +987,8 @@ class _InsightsPageState extends State<InsightsPage> {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            const Icon(Icons.warning_amber_outlined,
-                size: 16, color: AppColors.warning),
+            Icon(Icons.warning_amber_outlined,
+                size: 16, color: context.palette.warning),
             const SizedBox(width: AppSpacing.sm),
             Expanded(
               child: Text(
@@ -1106,7 +1116,7 @@ class _InsightsPageState extends State<InsightsPage> {
               height: 8,
               color: total == 0
                   ? context.palette.surfaceMuted
-                  : AppColors.accentMint,
+                  : context.palette.success,
             ),
           ),
         ],
@@ -1598,25 +1608,35 @@ class _InsightsPageState extends State<InsightsPage> {
     required bool selected,
     required VoidCallback onTap,
   }) {
-    return GestureDetector(
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-        decoration: BoxDecoration(
-          color: selected
-              ? context.palette.primarySolid
-              : context.palette.surfaceMuted,
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-        ),
-        child: Text(
-          label,
-          style: AppText.of(context).caption().copyWith(
-                color: selected
-                    ? context.palette.onPrimary
-                    : context.palette.textSecondary,
-                fontWeight: FontWeight.w600,
-              ),
+      child: ExcludeSemantics(
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+            decoration: BoxDecoration(
+              color: selected
+                  ? context.palette.primarySolid
+                  : context.palette.surfaceMuted,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+            ),
+            child: Text(
+              label,
+              style: AppText.of(context).caption().copyWith(
+                    color: selected
+                        ? context.palette.onPrimary
+                        : context.palette.textSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+          ),
         ),
       ),
     );
@@ -2042,7 +2062,9 @@ class _InsightsPageState extends State<InsightsPage> {
             Row(
               children: <Widget>[
                 StatusDot(
-                  color: live != null ? AppColors.success : AppColors.neutral,
+                  color: live != null
+                      ? context.palette.success
+                      : AppColors.neutral,
                   size: 8,
                 ),
                 const SizedBox(width: AppSpacing.s6),
@@ -2055,7 +2077,7 @@ class _InsightsPageState extends State<InsightsPage> {
                     style: AppText.of(sheetContext).caption().copyWith(
                           fontWeight: FontWeight.w600,
                           color: live != null
-                              ? AppColors.success
+                              ? context.palette.success
                               : sheetContext.palette.textSecondary,
                         ),
                   ),
@@ -2476,9 +2498,9 @@ class _InsightsPageState extends State<InsightsPage> {
       BuildContext context, PolicyTrafficRow row, int maxBytes) {
     final Color color = switch (row.actionType) {
       FlowActionType.route => AppColors.accentBlue,
-      FlowActionType.direct => AppColors.accentMint,
-      FlowActionType.reject || FlowActionType.block => AppColors.danger,
-      FlowActionType.dns => AppColors.warning,
+      FlowActionType.direct => context.palette.success,
+      FlowActionType.reject || FlowActionType.block => context.palette.danger,
+      FlowActionType.dns => context.palette.warning,
       null => AppColors.neutral,
     };
     final double ratio = maxBytes == 0 ? 0 : row.totalBytes / maxBytes;
@@ -3226,7 +3248,7 @@ class _AreaPainter extends CustomPainter {
     );
     canvas.drawPath(
       areaPath((int i) => bars[i].$1 + bars[i].$2),
-      Paint()..color = AppColors.accentMint.withValues(alpha: 0.35),
+      Paint()..color = palette.success.withValues(alpha: 0.35),
     );
     // Total outline.
     final Path line = Path();
@@ -3254,13 +3276,13 @@ class _AreaPainter extends CustomPainter {
         Offset(x, 0),
         Offset(x, size.height),
         Paint()
-          ..color = AppColors.warning.withValues(alpha: 0.7)
+          ..color = palette.warning.withValues(alpha: 0.7)
           ..strokeWidth = 1.5,
       );
       canvas.drawCircle(
         Offset(x, yOf(bars[sel].$1 + bars[sel].$2)),
         5,
-        Paint()..color = AppColors.warning,
+        Paint()..color = palette.warning,
       );
       canvas.drawCircle(
         Offset(x, yOf(bars[sel].$1 + bars[sel].$2)),
@@ -3274,7 +3296,7 @@ class _AreaPainter extends CustomPainter {
     // Peak marker.
     final Offset peak =
         Offset(xOf(peakIndex), yOf(bars[peakIndex].$1 + bars[peakIndex].$2));
-    canvas.drawCircle(peak, 5, Paint()..color = AppColors.warning);
+    canvas.drawCircle(peak, 5, Paint()..color = palette.warning);
     canvas.drawCircle(
       peak,
       5,

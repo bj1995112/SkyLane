@@ -129,6 +129,32 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
   /// Card shadow colour (alpha included).
   final Color shadowColor;
 
+  /// Status colour for a 0-100 health / quality score, tuned
+  /// per theme (light values pass WCAG AA on white; the old
+  /// shared AppColors.danger was 2.77:1 on light surfaces).
+  Color scoreColor(int score) {
+    if (score >= 90) return success;
+    if (score >= 75) return accentCyan;
+    if (score >= 55) return warning;
+    return danger;
+  }
+
+  /// Status colour for a round-trip latency in milliseconds.
+  Color latencyColor(int latencyMs) {
+    if (latencyMs <= 0) return textMuted;
+    if (latencyMs < 80) return success;
+    if (latencyMs < 160) return accentCyan;
+    if (latencyMs < 280) return warning;
+    return danger;
+  }
+
+  /// Status colour for a packet-loss percentage.
+  Color lossColor(double lossPercent) {
+    if (lossPercent < 0.5) return success;
+    if (lossPercent < 2) return warning;
+    return danger;
+  }
+
   /// 135deg primary gradient: start -> mid (45%) -> end.
   LinearGradient get primaryGradient => LinearGradient(
         begin: Alignment.topLeft,
@@ -171,11 +197,13 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
     onAccent: Color(0xFFFFFFFF),
     glassBackground: Color(0xF0FFFDF9),
     frost: Color(0x80FFFDF9),
-    // Status colours darkened to WCAG AA on white (were
-    // 3.30 / 3.19 / 2.77:1, now 5.02 / 5.02 / 4.83:1); hues kept.
-    success: Color(0xFF15803D),
-    warning: Color(0xFFB45309),
-    danger: Color(0xFFDC2626),
+    // Status colours darkened to WCAG AA not just on white
+    // cards but on the cream canvas and muted chips too
+    // (green-800 / amber-800 / red-700: >=5.3:1 on surfaceMuted,
+    // >=6.3:1 on canvas); hues kept.
+    success: Color(0xFF166534),
+    warning: Color(0xFF92400E),
+    danger: Color(0xFFB91C1C),
     shadowColor: Color(0x593C2814),
   );
 
@@ -268,9 +296,9 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
     onAccent: Color(0xFFFFFFFF),
     glassBackground: Color(0xF0F7FBF5),
     frost: Color(0x80F7FBF5),
-    success: Color(0xFF15803D),
-    warning: Color(0xFFB45309),
-    danger: Color(0xFFDC2626),
+    success: Color(0xFF166534),
+    warning: Color(0xFF92400E),
+    danger: Color(0xFFB91C1C),
     shadowColor: Color(0x59142A1A),
   );
 
@@ -326,9 +354,9 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
       onAccent: const Color(0xFFFFFFFF),
       glassBackground: tone(hue, sat * 0.25, 0.99, 0.94),
       frost: tone(hue, sat * 0.25, 0.99, 0.5),
-      success: const Color(0xFF15803D),
-      warning: const Color(0xFFB45309),
-      danger: const Color(0xFFDC2626),
+      success: const Color(0xFF166534),
+      warning: const Color(0xFF92400E),
+      danger: const Color(0xFFB91C1C),
       shadowColor: tone(hue, 0.30, 0.16, 0.35),
     );
   }
@@ -454,8 +482,15 @@ class AppColors {
   /// Accent for strategy / policy surfaces.
   static const Color accentViolet = Color(0xFF6D6BFF);
 
+  /// Legacy shared status tones. Do NOT use for text/icons:
+  /// danger is only 2.77:1 on light surfaces. Use
+  /// `context.palette.success/warning/danger` (AA per theme).
+  /// Kept only so categorical/brand painters have a reference.
+  @Deprecated('Use context.palette status colours (AA per theme)')
   static const Color success = Color(0xFF16A34A);
+  @Deprecated('Use context.palette status colours (AA per theme)')
   static const Color warning = Color(0xFFD97706);
+  @Deprecated('Use context.palette status colours (AA per theme)')
   static const Color danger = Color(0xFFF87171);
   static const Color neutral = Color(0xFF7C8399);
 
@@ -494,29 +529,15 @@ class AppColors {
   static const Color navGradientStart = Color(0xFF0E3A4A);
   static const Color navGradientEnd = Color(0xFF123E33);
 
-  /// Colour for a 0-100 health / quality score.
-  static Color scoreColor(int score) {
-    if (score >= 90) return success;
-    if (score >= 75) return accent;
-    if (score >= 55) return warning;
-    return danger;
-  }
-
-  /// Colour for a round-trip latency in milliseconds.
-  static Color latencyColor(int latencyMs) {
-    if (latencyMs <= 0) return neutral;
-    if (latencyMs < 80) return success;
-    if (latencyMs < 160) return accent;
-    if (latencyMs < 280) return warning;
-    return danger;
-  }
-
-  /// Colour for a packet-loss percentage.
-  static Color lossColor(double lossPercent) {
-    if (lossPercent < 0.5) return success;
-    if (lossPercent < 2) return warning;
-    return danger;
-  }
+  /// Legacy helpers without a BuildContext: delegate to the
+  /// light palette (AA on light). Prefer
+  /// `context.palette.scoreColor/latencyColor/lossColor` so
+  /// dark themes get their lifted tones.
+  static Color scoreColor(int score) => SkyPalette.light.scoreColor(score);
+  static Color latencyColor(int latencyMs) =>
+      SkyPalette.light.latencyColor(latencyMs);
+  static Color lossColor(double lossPercent) =>
+      SkyPalette.light.lossColor(lossPercent);
 }
 
 /// Spacing scale (logical pixels).
@@ -603,6 +624,13 @@ class AppMotion {
   /// Per-item stagger steps for list/diagnostic entrances.
   static const int staggerStepMs = 90;
   static const int staggerStepLongMs = 260;
+
+  /// Reduced-motion gate: returns [Duration.zero] when the
+  /// system asks to disable animations, else [duration].
+  /// Every Animated* use site should route through this (or
+  /// check `context.reduceMotion` for repeating controllers).
+  static Duration effective(BuildContext context, Duration duration) =>
+      MediaQuery.disableAnimationsOf(context) ? Duration.zero : duration;
 
   /// Easing tokens.
   static const Curve easeOut = Curves.easeOutCubic;
@@ -1011,4 +1039,10 @@ class AppTheme {
       ),
     );
   }
+}
+
+
+/// `context.reduceMotion`: system reduced-motion setting.
+extension SkyReduceMotionContext on BuildContext {
+  bool get reduceMotion => MediaQuery.disableAnimationsOf(this);
 }

@@ -296,8 +296,7 @@ Future<RulesetInspection> inspectRulesetBytesAsync(List<int> bytes,
         inspectRulesetBytes(bytes, urlHint: urlHint));
   }
   final Uint8List copy = Uint8List.fromList(bytes);
-  return Isolate.run(
-      () => inspectRulesetBytes(copy, urlHint: urlHint));
+  return Isolate.run(() => inspectRulesetBytes(copy, urlHint: urlHint));
 }
 
 const List<String> _countableFields = <String>[
@@ -392,18 +391,27 @@ class _ConvertedRules {
       _byField.values.fold(0, (sum, list) => sum + list.length);
 
   List<int> toStoredBytes() {
-    final rule = <String, dynamic>{
+    // One rule per field: inside a single sing-box rule the
+    // different matcher fields combine with AND (only the values
+    // within one field are OR), so a mixed text list such as
+    // DOMAIN-SUFFIX + IP-CIDR merged into one rule would require
+    // a connection to match the domain *and* the CIDR at once and
+    // effectively never hit. Separate rules combine with OR,
+    // which is what list authors mean.
+    final rules = <Map<String, dynamic>>[
       for (final entry in _byField.entries)
-        entry.key: (entry.key == 'port' || entry.key == 'source_port')
-            // sing-box expects port lists as numbers, not strings.
-            ? entry.value.map(int.parse).toList()
-            : entry.value,
-    };
+        <String, dynamic>{
+          entry.key: (entry.key == 'port' || entry.key == 'source_port')
+              // sing-box expects port lists as numbers, not strings.
+              ? entry.value.map(int.parse).toList()
+              : entry.value,
+        },
+    ];
     // Version 1 covers every field emitted here and is accepted by
     // all sing-box kernels SkyLane ships.
     return utf8.encode(jsonEncode(<String, dynamic>{
       'version': 1,
-      'rules': <Map<String, dynamic>>[rule],
+      'rules': rules,
     }));
   }
 }

@@ -6,6 +6,7 @@ import '../core/models.dart';
 import '../data/app_controller.dart';
 import '../data/app_store.dart';
 import '../data/node_view.dart';
+import '../platform/kernel_channel.dart';
 import '../data/update_service.dart';
 import '../ui/widgets/common_widgets.dart';
 import '../ui/mock_data.dart';
@@ -152,6 +153,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _maybeShowLoadNotices();
       _maybeAutoCheckUpdate();
+      _consumeLaunchAction();
     });
     _engine.addListener(_onEngineChanged);
     WidgetsBinding.instance.addObserver(this);
@@ -161,6 +163,21 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _engine.setAppForeground(state == AppLifecycleState.resumed);
+    if (state == AppLifecycleState.resumed) _consumeLaunchAction();
+  }
+
+  /// App-shortcut deep links （洞察 / 工具）: MainActivity stashes
+  /// the action, we consume it on cold start and on resume
+  /// (shortcut tap while the app is already running).
+  Future<void> _consumeLaunchAction() async {
+    final String? action = await KernelChannel.consumeLaunchAction();
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'insights':
+        _selectTab(3);
+      case 'tools':
+        _selectTab(4);
+    }
   }
 
   @override
@@ -556,7 +573,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           StatusLabel(
-            color: _connected ? AppColors.success : AppColors.neutral,
+            color: _connected ? context.palette.success : AppColors.neutral,
             label: context.tr(_connected ? '已连接' : '未连接'),
           ),
           const SizedBox(height: AppSpacing.sm),
@@ -659,40 +676,48 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     final Color primary = context.palette.primarySolid;
     final Color color = selected ? primary : context.palette.textMuted;
     return Expanded(
-      child: InkWell(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: context.tr(module.label),
         onTap: () => _selectTab(index),
-        borderRadius: BorderRadius.circular(AppRadius.nav),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: <Widget>[
-            Container(
-              width: 56,
-              height: 34,
-              decoration: BoxDecoration(
-                color: selected
-                    ? primary.withValues(alpha: 0.16)
-                    : AppColors.transparent,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-              ),
-              child: Icon(module.icon, size: 22, color: color),
-            ),
-            const SizedBox(height: AppSpacing.xxs),
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                context.tr(module.label),
-                maxLines: 1,
-                softWrap: false,
-                style: TextStyle(
-                  fontSize: AppType.label,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                  color: selected
-                      ? context.palette.textPrimary
-                      : context.palette.textMuted,
+        child: ExcludeSemantics(
+          child: InkWell(
+            onTap: () => _selectTab(index),
+            borderRadius: BorderRadius.circular(AppRadius.nav),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Container(
+                  width: 56,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    color: selected
+                        ? primary.withValues(alpha: 0.16)
+                        : AppColors.transparent,
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                  child: Icon(module.icon, size: 22, color: color),
                 ),
-              ),
+                const SizedBox(height: AppSpacing.xxs),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    context.tr(module.label),
+                    maxLines: 1,
+                    softWrap: false,
+                    style: TextStyle(
+                      fontSize: AppType.label,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                      color: selected
+                          ? context.palette.textPrimary
+                          : context.palette.textMuted,
+                    ),
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

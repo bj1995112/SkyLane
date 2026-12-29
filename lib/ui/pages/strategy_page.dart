@@ -231,8 +231,20 @@ class _StrategyPageState extends State<StrategyPage> {
     ),
     ('proxy', '代理', '交给出口池挑选一个代理出口转发', Icons.alt_route, AppColors.catIndigo),
     ('block', '拦截', '拒绝连接，让应用尽快失败', Icons.block, AppColors.catRed),
-    ('failover', '故障转移', '代理出口失效时自动换一个', Icons.swap_horiz, AppColors.catAmber),
-    ('loadBalance', '负载均衡', '在出口池节点之间分摊连接', Icons.balance, AppColors.catCyan),
+    (
+      'failover',
+      '故障转移',
+      'urltest 近似：频繁测速选最优，失效时快速切换（非按顺序转移）',
+      Icons.swap_horiz,
+      AppColors.catAmber
+    ),
+    (
+      'loadBalance',
+      '负载均衡',
+      'urltest 近似：频繁测速选最优，内核无真负载均衡、不分摊连接',
+      Icons.balance,
+      AppColors.catCyan
+    ),
   ];
 
   bool _policyHasBehaviour(FlowPolicy policy, String key) => switch (key) {
@@ -538,7 +550,8 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+            style:
+                TextButton.styleFrom(foregroundColor: context.palette.danger),
             child: Text(context.tr('删除')),
           ),
         ],
@@ -598,7 +611,8 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+            style:
+                TextButton.styleFrom(foregroundColor: context.palette.danger),
             child: Text(context.pick('放弃修改', 'Discard')),
           ),
         ],
@@ -704,7 +718,7 @@ class _StrategyPageState extends State<StrategyPage> {
       if (_engine.busy) {
         return (
           Icons.hourglass_top_outlined,
-          AppColors.warning,
+          context.palette.warning,
           context.pick(
             '已保存到本地 · 内核启动/停止中，生效以连接结果为准',
             'Saved locally · core is starting/stopping; effect follows the connection result',
@@ -724,7 +738,7 @@ class _StrategyPageState extends State<StrategyPage> {
             return switch (receipt.state) {
               ReloadReceiptState.applied => (
                   Icons.check_circle_outline,
-                  AppColors.success,
+                  context.palette.success,
                   context.pick(
                     '已保存$at · 已热重载生效',
                     'Saved$at · hot-reloaded and in effect',
@@ -732,7 +746,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ReloadReceiptState.rolledBack => (
                   Icons.error_outline,
-                  AppColors.danger,
+                  context.palette.danger,
                   context.pick(
                     '已保存$at · 热重载未生效：内核已回滚到上一配置（见日志中心）',
                     'Saved$at · hot reload rolled back to the previous config',
@@ -740,7 +754,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               ReloadReceiptState.timedOut => (
                   Icons.error_outline,
-                  AppColors.warning,
+                  context.palette.warning,
                   context.pick(
                     '已保存$at · 热重载回执超时，未确认生效，请留意实际出口（见日志中心）',
                     'Saved$at · hot-reload ack timed out; effect unconfirmed',
@@ -748,7 +762,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               _ => (
                   Icons.error_outline,
-                  AppColors.danger,
+                  context.palette.danger,
                   context.pick(
                     '已保存$at · 热重载未生效：${receipt.message ?? '内核未受理'}（见日志中心）',
                     'Saved$at · hot reload did not take effect: ${receipt.message ?? ''}',
@@ -759,7 +773,7 @@ class _StrategyPageState extends State<StrategyPage> {
           if (graceExpired) {
             return (
               Icons.error_outline,
-              AppColors.warning,
+              context.palette.warning,
               context.pick(
                 '已保存$at · 热重载回执超时，未确认生效，请留意实际出口（见日志中心）',
                 'Saved$at · hot-reload ack timed out; effect unconfirmed',
@@ -768,7 +782,7 @@ class _StrategyPageState extends State<StrategyPage> {
           }
           return (
             Icons.sync_outlined,
-            AppColors.warning,
+            context.palette.warning,
             context.pick(
               current && receipt.state == ReloadReceiptState.accepted
                   ? '已保存$at · 热重载已受理，等内核生效回执…'
@@ -782,7 +796,7 @@ class _StrategyPageState extends State<StrategyPage> {
             !_engine.connectedSince!.isBefore(changedAt)) {
           return (
             Icons.check_circle_outline,
-            AppColors.success,
+            context.palette.success,
             context.pick(
               '已保存$at · 已随本次连接生效',
               'Saved$at · in effect since this connection',
@@ -791,7 +805,7 @@ class _StrategyPageState extends State<StrategyPage> {
         }
         return (
           Icons.check_circle_outline,
-          AppColors.success,
+          context.palette.success,
           context.pick(
             '已连接 · 改动保存后自动热重载，受理结果显示在这里',
             'Connected · edits hot-reload on save; the result shows here',
@@ -801,7 +815,7 @@ class _StrategyPageState extends State<StrategyPage> {
       if (changedAt != null) {
         return (
           Icons.save_outlined,
-          AppColors.warning,
+          context.palette.warning,
           context.pick(
             '已保存$at到本地 · 未连接，连接后生效',
             'Saved$at locally · not connected, applies on connect',
@@ -2467,7 +2481,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                     : '默认不含节点，只导出分流方案本身。',
                                 style: AppText.of(context).bodySmall(
                                   includeNodes
-                                      ? AppColors.danger
+                                      ? context.palette.danger
                                       : context.palette.textSecondary,
                                 ),
                               ),
@@ -4690,15 +4704,15 @@ class _StrategyPageState extends State<StrategyPage> {
                     TagChip(
                       label: step.action,
                       color: step.action == '拦截'
-                          ? AppColors.danger
+                          ? context.palette.danger
                           : step.action == '直连'
                               ? AppColors.neutral
-                              : AppColors.accentMint,
+                              : context.palette.success,
                     ),
                     if (isFinal)
-                      const TagChip(
+                      TagChip(
                         label: '兜底 · 固定末尾',
-                        color: AppColors.warning,
+                        color: context.palette.warning,
                       ),
                   ],
                 ),
@@ -4804,16 +4818,16 @@ class _StrategyPageState extends State<StrategyPage> {
 
     final List<PolicyDiagnosis> shown = diags.where(inFilter).toList();
     (String, Color) chipOf(PolicyDiagnosisKind kind) => switch (kind) {
-          PolicyDiagnosisKind.hit => ('已命中', AppColors.success),
+          PolicyDiagnosisKind.hit => ('已命中', context.palette.success),
           PolicyDiagnosisKind.sharedHit => ('共用命中', AppColors.accentBlue),
-          PolicyDiagnosisKind.zero => ('零命中', AppColors.warning),
-          PolicyDiagnosisKind.sharedZero => ('共用零命中', AppColors.warning),
+          PolicyDiagnosisKind.zero => ('零命中', context.palette.warning),
+          PolicyDiagnosisKind.sharedZero => ('共用零命中', context.palette.warning),
           PolicyDiagnosisKind.disabled => ('已停用', AppColors.neutral),
-          PolicyDiagnosisKind.logHitsOff => ('未记录', AppColors.danger),
+          PolicyDiagnosisKind.logHitsOff => ('未记录', context.palette.danger),
           PolicyDiagnosisKind.unverifiable => ('不可验证', AppColors.neutral),
           PolicyDiagnosisKind.rulesetUnavailable => (
               '规则集未就绪',
-              AppColors.danger
+              context.palette.danger
             ),
         };
     String targetOf(FlowPolicy policy) => switch (policy.action.type) {
@@ -5123,7 +5137,7 @@ class _StrategyPageState extends State<StrategyPage> {
             const SizedBox(height: AppSpacing.sm),
             Text(
               _simError!,
-              style: AppText.of(context).bodySmall(AppColors.danger),
+              style: AppText.of(context).bodySmall(context.palette.danger),
             ),
           ],
           if (_simResults.isNotEmpty) ...<Widget>[
@@ -5318,7 +5332,7 @@ class _StrategyPageState extends State<StrategyPage> {
             Text(
               '更靠前的规则 #${result.unknownBefore.map((SimRuleStep s) => s.index).join('、#')} '
               '本地无法判定，可能先命中；补齐输入或更新规则集缓存后可确定。',
-              style: AppText.of(context).bodySmall(AppColors.danger),
+              style: AppText.of(context).bodySmall(context.palette.danger),
             ),
           ],
           if (result.binaryRulesets.isNotEmpty) ...<Widget>[
@@ -5875,7 +5889,7 @@ class _StrategyPageState extends State<StrategyPage> {
                             error!,
                             style: AppText.of(context)
                                 .caption()
-                                .copyWith(color: AppColors.danger),
+                                .copyWith(color: context.palette.danger),
                           ),
                           const SizedBox(height: AppSpacing.sm),
                         ],
@@ -5903,7 +5917,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                               Navigator.of(dialogContext)
                                                   .pop(true),
                                           style: TextButton.styleFrom(
-                                            foregroundColor: AppColors.danger,
+                                            foregroundColor:
+                                                context.palette.danger,
                                           ),
                                           child: const Text('删除'),
                                         ),
@@ -5915,7 +5930,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                   }
                                 },
                                 style: TextButton.styleFrom(
-                                  foregroundColor: AppColors.danger,
+                                  foregroundColor: context.palette.danger,
                                 ),
                                 child: const Text('删除分类及策略'),
                               ),
@@ -6181,7 +6196,7 @@ class _StrategyPageState extends State<StrategyPage> {
                             error!,
                             style: AppText.of(context)
                                 .caption()
-                                .copyWith(color: AppColors.danger),
+                                .copyWith(color: context.palette.danger),
                           ),
                         ],
                         const SizedBox(height: AppSpacing.md),
@@ -6679,8 +6694,10 @@ class _StrategyPageState extends State<StrategyPage> {
                           ] else
                             Text(
                               behaviour == 'failover'
-                                  ? '故障转移：粘住当前最优节点，失效或明显变慢时切换。'
-                                  : '负载均衡：按测速结果在池内分摊连接。',
+                                  ? '故障转移：urltest 近似，频繁测速选当前最优，'
+                                      '失效时快速切换（非按顺序转移）。'
+                                  : '负载均衡：urltest 近似，频繁测速选当前最优；'
+                                      '内核无真负载均衡，不分摊连接。',
                               style: AppText.of(context).caption(),
                             ),
                           const SizedBox(height: AppSpacing.sm),
@@ -6740,7 +6757,7 @@ class _StrategyPageState extends State<StrategyPage> {
                             error!,
                             style: AppText.of(context)
                                 .caption()
-                                .copyWith(color: AppColors.danger),
+                                .copyWith(color: context.palette.danger),
                           ),
                         ],
                         const SizedBox(height: AppSpacing.md),
@@ -6763,7 +6780,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                   }
                                 },
                                 style: TextButton.styleFrom(
-                                  foregroundColor: AppColors.danger,
+                                  foregroundColor: context.palette.danger,
                                 ),
                                 child: const Text('删除这条策略'),
                               ),
@@ -6930,6 +6947,8 @@ class _StrategyPageState extends State<StrategyPage> {
               protocolLabel: protocolLabelOf(n.protocol),
               sourceName: widget.sourceNameOf?.call(n) ??
                   (n.subscriptionId == null ? '手动添加' : '订阅节点'),
+              sourceId: n.subscriptionId ?? kManualSourceId,
+              protocolWire: n.protocol.wireName,
             ),
       ],
       existing: model,
@@ -7963,7 +7982,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                 );
                               },
                               style: TextButton.styleFrom(
-                                foregroundColor: AppColors.danger,
+                                foregroundColor: context.palette.danger,
                               ),
                               child: const Text('删除'),
                             ),
@@ -8194,7 +8213,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                   }
                                 },
                                 style: TextButton.styleFrom(
-                                  foregroundColor: AppColors.danger,
+                                  foregroundColor: context.palette.danger,
                                 ),
                                 child: const Text('删除'),
                               ),

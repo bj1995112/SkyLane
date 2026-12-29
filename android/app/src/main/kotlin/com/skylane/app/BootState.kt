@@ -2,6 +2,8 @@ package com.skylane.app
 
 import android.content.Context
 import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
 
 /**
  * Boot-recovery state shared between Flutter (via KernelChannel),
@@ -27,16 +29,26 @@ import java.io.File
  * service comes back; the budget resets after a stable run.
  */
 object BootState {
+    // All writes use commit(), not apply(): these are infrequent
+    // lifecycle transitions that must survive immediate process
+    // death / reboot (an async apply() could lose wasConnected
+    // after an explicit stop, or a restart-attempt increment
+    // after a native crash, defeating both guards).
     private const val PREFS = "skylane_boot"
     private const val KEY_AUTO_CONNECT = "autoConnectOnBoot"
     private const val KEY_KILL_SWITCH = "killSwitchEnabled"
     private const val KEY_WAS_CONNECTED = "wasConnected"
     private const val KEY_PROFILE_NAME = "profileName"
     private const val KEY_GOOD_PROFILE_NAME = "goodProfileName"
+    private const val KEY_EXIT_NAME = "exitName"
+    private const val KEY_MODE_LABEL = "modeLabel"
     private const val KEY_RESTART_ATTEMPTS = "restartAttempts"
     private const val KEY_RESTART_WINDOW_START = "restartWindowStartMs"
     private const val CONFIG_FILE = "boot_config.json"
     private const val CANDIDATE_FILE = "candidate_config.json"
+    private const val PENDING_PREFIX = "pending_start_"
+    private const val PENDING_SUFFIX = ".json"
+    private val PENDING_TOKEN = Regex("[A-Za-z0-9-]{8,64}")
 
     /** Auto-restart budget: at most this many restarts per window. */
     const val MAX_RESTART_ATTEMPTS = 3
@@ -56,7 +68,7 @@ object BootState {
         prefs(context).edit()
             .putBoolean(KEY_AUTO_CONNECT, autoConnectOnBoot)
             .putBoolean(KEY_KILL_SWITCH, killSwitchEnabled)
-            .apply()
+            .commit()
     }
 
     fun autoConnectOnBoot(context: Context): Boolean =
@@ -71,13 +83,104 @@ object BootState {
     fun profileName(context: Context): String? =
         prefs(context).getString(KEY_PROFILE_NAME, null)
 
-    private fun writeAtomically(context: Context, name: String, text: String) {
-        try {
-            val tmp = File(context.filesDir, "$name.tmp")
-            tmp.writeText(text)
-            tmp.renameTo(File(context.filesDir, name))
+    /** Notification / QS-tile labels persisted with the config
+     *  so boot, QS-tile and shortcut restarts (no Flutter) can
+     *  show 出口 / 模式 without recompiling anything. */
+    fun exitName(context: Context): String? =
+        prefs(context).getString(KEY_EXIT_NAME, null)
+
+    fun modeLabel(context: Context): String? =
+        prefs(context).getString(KEY_MODE_LABEL, null)
+
+    /**
+     * Write [text] to filesDir/[name] atomically: unique temp file
+     * (concurrent writers must not share one), fsync, rename.
+     * Returns false on failure; boot-recovery callers ignore it
+     * (best-effort), the pending-start handoff must not.
+     */
+    private fun writeAtomically(
+        context: Context,
+        name: String,
+        text: String,
+    ): Boolean {
+        val tmp = File(
+            context.filesDir,
+            "$name.${System.nanoTime()}.tmp",
+        )
+        return try {
+            FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            if (!tmp.renameTo(File(context.filesDir, name))) {
+                tmp.delete()
+                false
+            } else {
+                true
+            }
         } catch (_: Exception) {
-            // Boot recovery is best-effort; never break a live start.
+            try { tmp.delete() } catch (_: Exception) {}
+            false
+        }
+    }
+
+    /**
+     * Hand a start config to the VPN service through a file
+     * instead of an Intent extra: a compiled config with many
+     * nodes easily exceeds the ~1 MB Binder transaction limit
+     * shared by all in-flight intents, and startForegroundService
+     * then throws TransactionTooLargeException. The Intent now
+     * carries only the returned token; the service reads and
+     * deletes the file via [consumePendingStartConfig]. Each
+     * request gets its own file so rapid start/reload requests
+     * cannot read each other's (or a half-written) config.
+     * Returns null when the write failed — the caller must
+     * surface that instead of falling back to the Intent extra.
+     */
+    fun savePendingStartConfig(context: Context, configJson: String): String? {
+        pruneStalePendingConfigs(context)
+        val token = UUID.randomUUID().toString()
+        val name = PENDING_PREFIX + token + PENDING_SUFFIX
+        return if (writeAtomically(context, name, configJson)) token else null
+    }
+
+    /**
+     * Read and delete the pending config for [token]. Null when
+     * the token is malformed (never let it escape filesDir), the
+     * file is gone, or it is blank.
+     */
+    fun consumePendingStartConfig(context: Context, token: String?): String? {
+        if (token == null || !PENDING_TOKEN.matches(token)) return null
+        val file = File(
+            context.filesDir,
+            PENDING_PREFIX + token + PENDING_SUFFIX,
+        )
+        return try {
+            if (!file.exists()) {
+                null
+            } else {
+                val text = file.readText()
+                file.delete()
+                text.takeIf { it.isNotBlank() }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Drop pending files a dead process never consumed. */
+    private fun pruneStalePendingConfigs(context: Context) {
+        try {
+            val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+            context.filesDir.listFiles()?.forEach { file ->
+                if (file.name.startsWith(PENDING_PREFIX) &&
+                    file.lastModified() < cutoff
+                ) {
+                    file.delete()
+                }
+            }
+        } catch (_: Exception) {
+            // Pruning is housekeeping only.
         }
     }
 
@@ -93,12 +196,18 @@ object BootState {
      * accepted start request; the last-known-good config is left
      * untouched until [promoteToKnownGood].
      */
-    fun saveCandidateConfig(context: Context, configJson: String, profileName: String?) {
+    fun saveCandidateConfig(
+        context: Context,
+        configJson: String,
+        profileName: String?,
+        exitName: String? = null,
+        modeLabel: String? = null,
+    ) {
         writeAtomically(context, CANDIDATE_FILE, configJson)
         prefs(context).edit()
             .putBoolean(KEY_WAS_CONNECTED, true)
             .putString(KEY_PROFILE_NAME, profileName)
-            .apply()
+            .commit()
     }
 
     /**
@@ -106,13 +215,21 @@ object BootState {
      * last-known-good so boot recovery and start-failure rollback
      * use exactly this config.
      */
-    fun promoteToKnownGood(context: Context, configJson: String, profileName: String?) {
+    fun promoteToKnownGood(
+        context: Context,
+        configJson: String,
+        profileName: String?,
+        exitName: String? = null,
+        modeLabel: String? = null,
+    ) {
         writeAtomically(context, CONFIG_FILE, configJson)
         prefs(context).edit()
             .putBoolean(KEY_WAS_CONNECTED, true)
             .putString(KEY_PROFILE_NAME, profileName)
             .putString(KEY_GOOD_PROFILE_NAME, profileName)
-            .apply()
+            .putString(KEY_EXIT_NAME, exitName ?: exitName(context))
+            .putString(KEY_MODE_LABEL, modeLabel ?: modeLabel(context))
+            .commit()
     }
 
     /** Profile name of the last-known-good config, for rollback UI. */
@@ -138,13 +255,13 @@ object BootState {
             prefs.edit()
                 .putLong(KEY_RESTART_WINDOW_START, windowStart)
                 .putInt(KEY_RESTART_ATTEMPTS, attempts)
-                .apply()
+                .commit()
             return null
         }
         prefs.edit()
             .putLong(KEY_RESTART_WINDOW_START, windowStart)
             .putInt(KEY_RESTART_ATTEMPTS, attempts + 1)
-            .apply()
+            .commit()
         return RESTART_BACKOFF_MS[attempts.coerceAtMost(RESTART_BACKOFF_MS.lastIndex)]
     }
 
@@ -153,13 +270,16 @@ object BootState {
         prefs(context).edit()
             .putInt(KEY_RESTART_ATTEMPTS, 0)
             .putLong(KEY_RESTART_WINDOW_START, 0L)
-            .apply()
+            .commit()
     }
 
     /** Explicit user stop: do not resurrect, reset restart budget. */
     fun markStopped(context: Context) {
-        prefs(context).edit().putBoolean(KEY_WAS_CONNECTED, false).apply()
-        resetRestartAttempts(context)
+        prefs(context).edit()
+            .putBoolean(KEY_WAS_CONNECTED, false)
+            .putInt(KEY_RESTART_ATTEMPTS, 0)
+            .putLong(KEY_RESTART_WINDOW_START, 0L)
+            .commit()
     }
 
     /** Last-known-good config (proven running), never a candidate. */

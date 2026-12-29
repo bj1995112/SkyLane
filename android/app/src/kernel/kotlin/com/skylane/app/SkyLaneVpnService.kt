@@ -11,7 +11,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.IpPrefix
+import android.net.NetworkCapabilities
 import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
@@ -67,30 +69,63 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         private const val TAG = "SkyLaneVpnService"
         const val ACTION_START = "com.skylane.app.action.START"
         const val ACTION_STOP = "com.skylane.app.action.STOP"
-        const val EXTRA_CONFIG_JSON = "configJson"
+        const val EXTRA_CONFIG_TOKEN = "configToken"
         const val EXTRA_PROFILE_NAME = "profileName"
+        const val EXTRA_EXIT_NAME = "exitName"
+        const val EXTRA_MODE_LABEL = "modeLabel"
         private const val NOTIFICATION_ID = 1001
+        // Stage-log rotation cap (~256 KB, one rotated copy kept).
+        private const val STAGE_LOG_MAX_BYTES = 256L * 1024L
+        private val DOMAIN_PATTERN =
+            Regex("""\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b""")
+        // Suffixes that look domain-shaped but are file names /
+        // code identifiers in our own stage lines.
+        private val NON_DOMAIN_SUFFIXES =
+            setOf("log", "json", "txt", "kt", "tmp", "aar", "apk")
         private const val CHANNEL_ID = "skylane_vpn"
         private const val CORE_CHANNEL_ID = "skylane_core"
-        // Shared across service instances: a stop/start cycle can
-        // recreate the service while the old core thread is still
-        // hung in startOrReloadService; an instance-level guard
-        // then lets a second start run concurrently.
-        private val startGuard = AtomicBoolean(false)
+        // ---- Lifecycle serialization (shared across instances) ----
+        // A stop/start cycle can recreate the service while the old
+        // core thread is still hung in startOrReloadService, so the
+        // queue and its bookkeeping live in the companion: every
+        // start/stop cleanup runs on this one thread, in request
+        // order, never concurrently. The only work allowed off the
+        // queue is the closeService() interrupt, which must reach
+        // Go even while a start is hung (the queued stop cleanup
+        // then runs after the start unwinds).
+        private val coreExecutor =
+            Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "skylane-core").apply { isDaemon = true }
+            }
+
+        // Guards startInFlight / pending* / stopQueued / stopTicket.
+        // Claim-and-queue decisions happen under this lock
+        // synchronously in startWithConfig/requestStop, so a config
+        // queued while a start finishes can neither be lost (the
+        // old check-then-queue race) nor start twice.
+        private val lifecycleLock = Any()
+        @Volatile private var startInFlight = false
         private val startGeneration = AtomicInteger(0)
 
         // Latest config requested while a start/reload was already
         // in flight (e.g. switching scenes twice quickly). The old
         // behaviour dropped it, so the kernel kept the previous
         // scene while the UI showed the new one. Applied as soon
-        // as the in-flight start returns.
-        @Volatile private var pendingConfig: String? = null
-        @Volatile private var pendingProfileName: String? = null
-        @Volatile private var pendingIsReload: Boolean = false
+        // as the in-flight start returns. Guarded by lifecycleLock.
+        private var pendingConfig: String? = null
+        private var pendingProfileName: String? = null
+        private var pendingExitName: String? = null
+        private var pendingModeLabel: String? = null
+        private var pendingIsReload: Boolean = false
+
+        // Queued stop cleanup, deduplicated; a fresh start bumps
+        // stopTicket so the queued stop becomes a no-op instead of
+        // killing the new session. Guarded by lifecycleLock.
+        private var stopQueued = false
+        private var stopTicket = 0
 
         // Explicit user/system stop suppresses crash self-healing;
-        // cleared on every fresh start request. Shared across
-        // service instances like startGuard.
+        // cleared on every fresh start request.
         private val userStopRequested = AtomicBoolean(false)
     }
 
@@ -102,15 +137,12 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     }
     @Volatile private var lastRunningConfig: String? = null
 
-    // Kernel start/stop run here, never on the main thread:
-    // startOrReloadService blocks until sing-box is up (TUN setup,
-    // interface monitor, DNS), and the default-network callback is
-    // delivered on the main looper — blocking main while the core
-    // waits for interface updates can deadlock into a permanent
-    // "启动中". A single thread also serializes start/stop.
-    private val coreExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "skylane-core").apply { isDaemon = true }
-    }
+    // Kernel start/stop run on the companion coreExecutor, never
+    // on the main thread: startOrReloadService blocks until
+    // sing-box is up (TUN setup, interface monitor, DNS), and the
+    // default-network callback is delivered on the main looper —
+    // blocking main while the core waits for interface updates
+    // can deadlock into a permanent "启动中".
 
     // Official bg/ structure: BoxService owns the CommandServer,
     // DefaultNetworkMonitor the underlying network, LocalResolver
@@ -139,11 +171,11 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     }
     @Volatile private var systemProxyAvailable = false
     @Volatile private var systemProxyEnabled = true
-    private var logClient: CommandClient? = null
+    @Volatile private var logClient: CommandClient? = null
     @Volatile private var logClientWanted = false
     @Volatile private var logClientReady = false
     private val logClientGeneration = AtomicInteger(0)
-    private var tunFd: ParcelFileDescriptor? = null
+    @Volatile private var tunFd: ParcelFileDescriptor? = null
 
     @Volatile
     var state: String = "stopped"
@@ -153,6 +185,15 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     var profileName: String? = null
         private set
 
+    /** 出口 / 模式 labels for the notification and QS tile. */
+    @Volatile
+    var exitName: String? = null
+        private set
+
+    @Volatile
+    var modeLabel: String? = null
+        private set
+
     @Volatile
     var startedAtEpochMs: Long = 0L
         private set
@@ -160,13 +201,28 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
-                userStopRequested.set(false)
-                val config = intent.getStringExtra(EXTRA_CONFIG_JSON)
                 profileName = intent.getStringExtra(EXTRA_PROFILE_NAME)
+                exitName = intent.getStringExtra(EXTRA_EXIT_NAME)
+                    ?: BootState.exitName(this)
+                modeLabel = intent.getStringExtra(EXTRA_MODE_LABEL)
+                    ?: BootState.modeLabel(this)
+                // Config arrives via file, never the Intent (Binder
+                // size limit): a token names the pending file
+                // KernelChannel wrote; no token is BootReceiver,
+                // resuming the last-known-good config file. A token
+                // whose file is gone is an error, never a silent
+                // fallback to a stale config.
+                val token = intent.getStringExtra(EXTRA_CONFIG_TOKEN)
+                val config = if (token != null) {
+                    BootState.consumePendingStartConfig(this, token)
+                } else {
+                    BootState.savedConfig(this)
+                }
                 if (config.isNullOrBlank()) {
                     setState("error", "missing config")
                     stopSelf()
                 } else {
+                    userStopRequested.set(false)
                     startWithConfig(config)
                 }
             }
@@ -178,6 +234,8 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                 if (saved != null && BootState.wasConnected(this)) {
                     userStopRequested.set(false)
                     profileName = BootState.knownGoodProfileName(this)
+                    exitName = BootState.exitName(this)
+                    modeLabel = BootState.modeLabel(this)
                     stageLog("always-on restart: resuming saved config")
                     startWithConfig(saved)
                 } else {
@@ -185,38 +243,52 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                     stopSelf()
                 }
             }
-            ACTION_STOP -> {
-                userStopRequested.set(true)
-                if (state == "stopped") {
-                    stopSelf()
-                } else {
-                    // Never queue behind a hung startCore on the
-                    // single-thread executor: closeService() must
-                    // reach Go to interrupt the start.
-                    Thread({ stopCore() }, "skylane-stop").start()
-                }
-            }
+            ACTION_STOP -> requestStop(suppressHeal = true)
         }
         return START_STICKY
     }
 
-    /** Foreground promotion on main thread; core start on executor. */
+    /**
+     * Queue a start/reload. The claim-or-queue decision is made
+     * synchronously under [lifecycleLock]: exactly one startCore
+     * is ever in flight, later configs coalesce into the pending
+     * slot (newest wins) and are applied when it returns.
+     */
     private fun startWithConfig(
         config: String,
         isRollback: Boolean = false,
         forceReload: Boolean = false,
     ) {
+        if (userStopRequested.get()) {
+            // Internal callers (core reload callback, system-proxy
+            // toggle, heal timer) must not resurrect a tunnel the
+            // user just stopped; fresh starts clear the flag first.
+            stageLog("start ignored: user stop requested")
+            return
+        }
         // A start while already running is a hot reload: its
         // success/failure must emit the 配置已应用 / 配置已回滚
         // marker the Dart engine's reload receipt waits for. A
         // config queued behind a reload keeps that classification
         // even though state has since moved to starting/error.
         val isReload = forceReload || state == "running"
-        if (startGuard.get()) {
-            // Queue instead of dropping: the newest scene wins.
-            pendingConfig = config
-            pendingProfileName = profileName
-            pendingIsReload = isReload || lastRunningConfig != null
+        var generation = -1
+        synchronized(lifecycleLock) {
+            // A fresh start invalidates any queued stop cleanup.
+            stopTicket++
+            stopQueued = false
+            if (startInFlight) {
+                pendingConfig = config
+                pendingProfileName = profileName
+                pendingExitName = exitName
+                pendingModeLabel = modeLabel
+                pendingIsReload = isReload || lastRunningConfig != null
+            } else {
+                startInFlight = true
+                generation = startGeneration.incrementAndGet()
+            }
+        }
+        if (generation < 0) {
             stageLog("start queued: start already in progress")
             return
         }
@@ -230,45 +302,131 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         } else {
             startForeground(NOTIFICATION_ID, buildNotification())
         }
-        coreExecutor.execute { startCore(config, isRollback, isReload) }
+        coreExecutor.execute {
+            startCore(config, isRollback, isReload, generation)
+        }
+    }
+
+    /**
+     * Queue a stop. Cleanup (TUN close, state, stopSelf) runs on
+     * the serial core queue after any in-flight start unwinds;
+     * the closeService() interrupt is fired immediately off-queue
+     * so a hung startOrReloadService is interrupted instead of
+     * the stop waiting behind it. Duplicate stops coalesce, and
+     * a start requested after this stop invalidates the queued
+     * cleanup via the stop ticket.
+     */
+    private fun requestStop(suppressHeal: Boolean) {
+        if (suppressHeal) {
+            userStopRequested.set(true)
+            // Invalidate the in-flight start: its late success must
+            // not promote a config or report running after the user
+            // stopped.
+            startGeneration.incrementAndGet()
+        }
+        val ticket: Int
+        synchronized(lifecycleLock) {
+            if (suppressHeal) {
+                pendingConfig = null
+                pendingProfileName = null
+                pendingExitName = null
+                pendingModeLabel = null
+                pendingIsReload = false
+            }
+            if (stopQueued) return
+            stopQueued = true
+            ticket = ++stopTicket
+        }
+        if (state == "stopped" && !startInFlight) {
+            synchronized(lifecycleLock) { stopQueued = false }
+            stopSelf()
+            return
+        }
+        Thread({
+            try { boxService.closeService() } catch (_: Throwable) {}
+        }, "skylane-stop-interrupt").start()
+        coreExecutor.execute {
+            val current = synchronized(lifecycleLock) {
+                if (ticket == stopTicket) {
+                    stopQueued = false
+                    true
+                } else {
+                    false
+                }
+            }
+            if (current) stopCore()
+        }
     }
 
     override fun onRevoke() {
         // User revoked VPN permission / another VPN took over:
         // never self-heal against that.
-        userStopRequested.set(true)
         BootState.markStopped(this)
-        Thread({ stopCore() }, "skylane-stop").start()
+        requestStop(suppressHeal = true)
         super.onRevoke()
     }
 
     override fun onDestroy() {
-        Thread({ stopCore() }, "skylane-stop").start()
+        requestStop(suppressHeal = false)
         super.onDestroy()
     }
 
+    // Guards stage-log appends/rotation across the core, heal and
+    // network-callback threads.
+    private val stageLogLock = Any()
+
     override fun stageLog(message: String) {
-        Log.i(TAG, message)
-        KernelEvents.emitLog("warn", "[stage] $message")
+        // Exception text embedded in stage lines can carry node
+        // server domains (dial errors etc.); stage logs are
+        // lifecycle diagnostics that get persisted and shared for
+        // debugging, so strip hostnames before they reach logcat,
+        // the UI log or disk. IPs and plain file names (core.log)
+        // are kept.
+        val safe = stripDomains(message)
+        Log.i(TAG, safe)
+        KernelEvents.emitLog("warn", "[stage] $safe")
         try {
-            File(filesDir, "kernel-stage.log").appendText(
-                "${System.currentTimeMillis()} $message\n",
-            )
+            synchronized(stageLogLock) {
+                val file = File(filesDir, "kernel-stage.log")
+                // Rotate instead of growing without bound: this
+                // file was appended on every stage line forever.
+                if (file.length() > STAGE_LOG_MAX_BYTES) {
+                    val rotated = File(filesDir, "kernel-stage.log.1")
+                    try {
+                        if (rotated.exists()) rotated.delete()
+                        file.renameTo(rotated)
+                    } catch (_: Exception) {
+                        try {
+                            file.writeText("")
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+                file.appendText("${System.currentTimeMillis()} $safe\n")
+            }
         } catch (_: Exception) {
         }
     }
 
-    /** Runs on [coreExecutor]; may block while sing-box starts. */
+    private fun stripDomains(message: String): String =
+        DOMAIN_PATTERN.replace(message) { match ->
+            val host = match.value
+            val tld = host.substringAfterLast('.').lowercase()
+            if (tld in NON_DOMAIN_SUFFIXES) host else "<domain>"
+        }
+
+    /**
+     * Runs on [coreExecutor]; may block while sing-box starts.
+     * [generation] was claimed in startWithConfig; an explicit
+     * stop bumps the counter, so a late return after a stop is
+     * recognised as interrupted instead of reporting running.
+     */
     private fun startCore(
         configJson: String,
         isRollback: Boolean = false,
         isReload: Boolean = false,
+        generation: Int,
     ) {
-        if (!startGuard.compareAndSet(false, true)) {
-            stageLog("startCore ignored: start already in progress")
-            return
-        }
-        val generation = startGeneration.incrementAndGet()
         val watchdogFired = AtomicBoolean(false)
         // Watchdog: if startOrReloadService never returns, surface
         // an error and interrupt the Go start via closeService()
@@ -280,10 +438,10 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             // silently skip interrupting a hung start.
             stageLog(
                 "watchdog fired gen=$generation currentGen=${startGeneration.get()} " +
-                    "guard=${startGuard.get()} state=$state",
+                    "inFlight=$startInFlight state=$state",
             )
             emitCoreLogTail("watchdog")
-            if (startGuard.get() && generation == startGeneration.get() && state != "running") {
+            if (startInFlight && generation == startGeneration.get() && state != "running") {
                 stageLog("watchdog: startOrReloadService >25s, interrupting")
                 watchdogFired.set(true)
                 Thread({
@@ -313,11 +471,22 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                 // return is not a running kernel.
                 throw IllegalStateException("内核启动超时（25s），已中断")
             }
+            if (generation != startGeneration.get() ||
+                userStopRequested.get()
+            ) {
+                // User stopped while this start was in flight (the
+                // stop interrupt may have let it return normally):
+                // do not promote or report running; the queued
+                // stop cleanup owns the final state.
+                throw IllegalStateException("启动已被停止请求中断")
+            }
             startedAtEpochMs = System.currentTimeMillis()
             lastRunningConfig = configJson
             // Proven running: promote to last-known-good for boot
             // recovery and future start-failure rollback.
-            BootState.promoteToKnownGood(this, configJson, profileName)
+            BootState.promoteToKnownGood(
+                this, configJson, profileName, exitName, modeLabel,
+            )
             stageLog("startOrReloadService returned")
             setState(
                 "running",
@@ -350,29 +519,43 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             emitCoreLogTail("start-failed")
             Log.e(TAG, "start core failed", e)
         } finally {
-            startGuard.set(false)
             watchdog.shutdown()
         }
-        // Post-start bookkeeping runs after the guard is released
-        // so rollback / queued configs can start immediately.
-        val queued = pendingConfig
-        val queuedName = pendingProfileName
-        val queuedIsReload = pendingIsReload
-        pendingConfig = null
-        pendingProfileName = null
-        pendingIsReload = false
+        // Release the claim and take the queued config atomically:
+        // a start requested from here on either lands in the
+        // pending slot before this take (and is applied below) or
+        // claims the next start itself — never lost in between.
+        val queued: String?
+        val queuedName: String?
+        val queuedExit: String?
+        val queuedMode: String?
+        val queuedIsReload: Boolean
+        synchronized(lifecycleLock) {
+            startInFlight = false
+            queued = pendingConfig
+            queuedName = pendingProfileName
+            queuedExit = pendingExitName
+            queuedMode = pendingModeLabel
+            queuedIsReload = pendingIsReload
+            pendingConfig = null
+            pendingProfileName = null
+            pendingExitName = null
+            pendingModeLabel = null
+            pendingIsReload = false
+        }
         when {
             userStopRequested.get() -> {
-                if (failure != null) {
-                    setState("error", failure!!.message ?: failure.javaClass.simpleName)
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                }
+                // The queued stop cleanup owns the final state;
+                // reporting error here would flash a failure for a
+                // deliberate stop.
+                stageLog("start unwound after user stop")
             }
             queued != null -> {
                 // A scene switch queued during this start is the
                 // newest intent; it wins over rollback.
                 profileName = queuedName
+                exitName = queuedExit
+                modeLabel = queuedMode
                 stageLog("applying queued config")
                 startWithConfig(queued, forceReload = queuedIsReload)
             }
@@ -435,10 +618,17 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         setState("starting", "$reason，${delayMs / 1000} 秒后自动重启…")
         healExecutor.schedule({
             if (userStopRequested.get() || state == "running") return@schedule
-            // Clean half-dead core/TUN state before restarting.
-            try { boxService.closeService() } catch (_: Throwable) {}
-            try { tunFd?.close() } catch (_: Exception) {}
-            tunFd = null
+            // Clean half-dead core/TUN state before restarting, on
+            // the serial core queue so it cannot race a start/stop
+            // cleanup. Skipped while a start is in flight: that
+            // start (or the queued config behind it) owns the core.
+            if (!startInFlight) {
+                coreExecutor.execute {
+                    try { boxService.closeService() } catch (_: Throwable) {}
+                    try { tunFd?.close() } catch (_: Exception) {}
+                    tunFd = null
+                }
+            }
             startWithConfig(configJson, forceReload = isReload)
         }, delayMs, TimeUnit.MILLISECONDS)
     }
@@ -468,10 +658,48 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         state = newState
         KernelState.state = newState
         KernelState.profileName = profileName
+        KernelState.exitName = exitName
+        KernelState.modeLabel = modeLabel
         KernelState.startedAtEpochMs = startedAtEpochMs
         KernelEvents.emitState(newState, message)
+        if (newState == "running" || newState == "starting") {
+            // Flip 连接中/已连接 + chronometer immediately,
+            // bypassing the rate-update throttle.
+            lastNotificationMs = 0L
+            updateNotification()
+        }
     }
 
+    /** Last notification refresh (rate updates are throttled
+     *  to ~5 s so the shade does not churn every status tick). */
+    @Volatile private var lastNotificationMs: Long = 0L
+
+    private fun formatRate(bytesPerSec: Long): String {
+        val bps = bytesPerSec.coerceAtLeast(0L)
+        return when {
+            bps < 1024L -> "$bps B/s"
+            bps < 1024L * 1024L -> "%.1f KB/s".format(bps / 1024.0)
+            else -> "%.2f MB/s".format(bps / (1024.0 * 1024.0))
+        }
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        val b = bytes.coerceAtLeast(0L)
+        return when {
+            b < 1024L -> "$b B"
+            b < 1024L * 1024L -> "%.1f KB".format(b / 1024.0)
+            b < 1024L * 1024L * 1024L -> "%.1f MB".format(b / (1024.0 * 1024.0))
+            else -> "%.2f GB".format(b / (1024.0 * 1024.0 * 1024.0))
+        }
+    }
+
+    /**
+     * Foreground notification: 出口 · 模式 at a glance, expanded
+     * BigText with 出口/模式/速率/累计， a chronometer for 连接时长
+     * (setWhen + usesChronometer, so the system ticks it without
+     * us reposting), and 断开 / 打开 actions. Rate lines refresh
+     * from writeStatus at most every ~5 s via [updateNotification].
+     */
     private fun buildNotification(): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -501,18 +729,57 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             Intent(this, SkyLaneVpnService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        return builder
-            .setContentTitle("SkyLane")
-            .setContentText(profileName ?: "VPN running")
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+        val running = state == "running"
+        val exit = exitName ?: profileName ?: "自动选择"
+        val mode = modeLabel ?: profileName ?: "规则"
+        val summary = "出口 $exit · $mode"
+        val detail = buildString {
+            append("出口：").append(exit).append("\n")
+            append("模式：").append(mode).append("\n")
+            append("速率：↓ ").append(formatRate(KernelState.downlinkBps))
+            append("  ↑ ").append(formatRate(KernelState.uplinkBps)).append("\n")
+            append("累计：↓ ").append(formatBytes(KernelState.downlinkBytes))
+            append("  ↑ ").append(formatBytes(KernelState.uplinkBytes))
+        }
+        builder
+            .setContentTitle(if (running) "SkyLane 已连接" else "SkyLane 连接中…")
+            .setContentText(summary)
+            .setStyle(Notification.BigTextStyle().bigText(detail))
+            .setSmallIcon(R.drawable.ic_qs_tile)
             .setContentIntent(openIntent)
             .addAction(
                 android.R.drawable.ic_media_pause,
-                "停止",
+                "断开",
                 stopIntent,
             )
+            .addAction(
+                android.R.drawable.ic_menu_view,
+                "打开",
+                openIntent,
+            )
             .setOngoing(true)
-            .build()
+            .setOnlyAlertOnce(true)
+        if (running && startedAtEpochMs > 0L) {
+            // 连接时长：系统 chronometer 自行走字，无需定时重发通知。
+            builder.setWhen(startedAtEpochMs)
+                .setUsesChronometer(true)
+                .setShowWhen(true)
+        }
+        return builder.build()
+    }
+
+    /** Repost the foreground notification with fresh rates. */
+    private fun updateNotification() {
+        if (state != "running" && state != "starting") return
+        val now = System.currentTimeMillis()
+        if (now - lastNotificationMs < 5_000L) return
+        lastNotificationMs = now
+        try {
+            getSystemService(NotificationManager::class.java)
+                .notify(NOTIFICATION_ID, buildNotification())
+        } catch (_: Exception) {
+            // Notification permission off; tunnel unaffected.
+        }
     }
 
     // ---- PlatformInterface（libbox 回调） ----
@@ -523,6 +790,25 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         // a transient protect failure into a fatal dial error.
         if (!protect(fd)) {
             stageLog("autoDetectInterfaceControl protect($fd) returned false")
+        }
+    }
+
+    /** Whether the underlying (non-VPN) network is metered. */
+    private fun underlyingMetered(): Boolean {
+        return try {
+            val connectivity =
+                getSystemService(ConnectivityManager::class.java)
+                    ?: return true
+            val network = networkMonitor.defaultNetwork
+                ?: networkMonitor.captureDefaultNetwork()
+                ?: return true
+            val caps = connectivity.getNetworkCapabilities(network)
+                ?: return true
+            !caps.hasCapability(
+                NetworkCapabilities.NET_CAPABILITY_NOT_METERED,
+            )
+        } catch (_: Exception) {
+            true
         }
     }
 
@@ -538,7 +824,13 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             // default blocking fd; sing-tun/gVisor reads assume it.
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false)
+            // Mirror the underlying network instead of always
+            // claiming unmetered: on mobile data the hardcoded
+            // false told the system (and every app) this VPN was
+            // free, so background sync / large downloads ran as
+            // if on Wi-Fi. Unknown underlying network counts as
+            // metered (conservative for the user's data plan).
+            builder.setMetered(underlyingMetered())
         }
 
         for (prefix in options.inet4Address) {
@@ -820,6 +1112,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             KernelState.downlinkBps = message.downlink
             KernelState.connectionsIn = message.connectionsIn
             KernelState.connectionsOut = message.connectionsOut
+            updateNotification()
             KernelEvents.emitTraffic(
                 mapOf(
                     "uplinkBytes" to message.uplinkTotal,
@@ -1002,6 +1295,26 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                     false
                 }
             }
+            // Live manual switch without a config reload. Binding
+            // verified against sing-box v1.15.0-beta.6 libbox:
+            // Go CommandClient.SelectOutbound(groupTag,
+            // outboundTag) error -> sing-ffi Kotlin
+            // selectOutbound(groupTag, outboundTag), same naming
+            // rule as URLTest -> urlTest above. Only selector
+            // groups accept it; anything else throws and the Dart
+            // side falls back to a hot reload.
+            KernelActions.selectOutbound = { groupTag, outboundTag ->
+                try {
+                    client.selectOutbound(groupTag, outboundTag)
+                    true
+                } catch (e: Throwable) {
+                    stageLog(
+                        "selectOutbound($groupTag, $outboundTag) " +
+                            "failed: ${e.message}",
+                    )
+                    false
+                }
+            }
             Thread({
                 try {
                     client.connect()
@@ -1019,6 +1332,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
 
     private fun disconnectLogClient() {
         KernelActions.urlTestGroup = null
+        KernelActions.selectOutbound = null
         logClientWanted = false
         logClientReady = false
         logClientGeneration.incrementAndGet()
@@ -1039,7 +1353,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             // instead of silently dropping the tunnel.
             scheduleAutoRestart(config, "内核异常停止")
         } else {
-            Thread({ stopCore() }, "skylane-stop").start()
+            requestStop(suppressHeal = false)
         }
     }
 

@@ -245,14 +245,17 @@ gh-proxy.com（均实测返回相同 .srs 字节）；jsDelivr 对 rule-set
 download_detour 走代理出口；连接前预下载缺失集，失败不阻塞
 启动（本次跳过未缓存远程集）。
 
-内置规则集：CI 构建时运行 `tool/bundle_rulesets.dart`，把预置
-方案全部 31 个分类（SagerNet 来源，含默认关闭的可选分类）下载
-到 `assets/rulesets/` 并生成 `manifest.json`（tag/来源 URL/大小/
-SHA-256/生成时间），随 APK 打包，体积约 193 KiB。仓库不提交
-.srs 二进制（gitignore），每次构建拉上游最新版。App 启动/连接前
+内置规则集：CI 构建时运行 `tool/bundle_rulesets.dart`，默认把
+默认源（SagerNet）+ 第二来源（DustinWin）共 55 个 tag / 44 个
+唯一文件下载到 `assets/rulesets/` 并生成 `manifest.json`
+（tag/来源 URL/大小/SHA-256/生成时间），随 APK 打包，体积约
+1.42 MiB。仓库不提交 .srs 二进制（gitignore）；字节由
+`tool/rulesets.lock.json` 钉死（2026-12-29 生成），CI 下载后逐个
+校验 SHA-256、漂移即失败，上游更新须刷新锁文件同批提交。
+MetaCubeX / Loyalsoldier 变体不内置（`--all` 为 100 个 tag），
+切换来源时按需下载。App 启动/连接前
 从 assets 解压到规则集缓存目录（`lib/core/bundled_rulesets.dart`，
 校验 SRS magic 与 SHA-256），首次连接不再下载；App 升级时新内置
 版覆盖旧内置版，但用户手动更新过的副本（哈希与内置不一致）永不
 覆盖。App 内一键更新保留，远程更新覆盖缓存。无内置 assets 的
-本地构建自动降级为原下载路径。其他来源（MetaCubeX 等）与自定义
-集仍按需下载，不阻塞连接。
+本地构建自动降级为原下载路径。自定义集仍按需下载，不阻塞连接。

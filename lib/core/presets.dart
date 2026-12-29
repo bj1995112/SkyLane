@@ -155,7 +155,11 @@ bool isCustomizedBuiltinPool(ExitPool pool) {
       pool.includeDirect != fresh.includeDirect ||
       pool.includeReject != fresh.includeReject ||
       pool.selectorType != fresh.selectorType ||
-      pool.selectedNodeId != fresh.selectedNodeId;
+      pool.selectedNodeId != fresh.selectedNodeId ||
+      pool.hasDynamicConditions ||
+      pool.urltestUrl != null ||
+      pool.urltestIntervalSeconds != null ||
+      pool.urltestToleranceMs != null;
 }
 
 /// A copy of [source]'s membership and selector under a new
@@ -175,11 +179,19 @@ ExitPool inheritPoolMembership(
       regionFilter: List<String>.of(source.regionFilter),
       excludedNodeIds: List<String>.of(source.excludedNodeIds),
       chainNodeIds: List<String>.of(source.chainNodeIds),
+      sourceSubscriptionIds: List<String>.of(source.sourceSubscriptionIds),
+      protocolFilter: List<String>.of(source.protocolFilter),
+      nameKeywords: List<String>.of(source.nameKeywords),
+      nameExcludeKeywords: List<String>.of(source.nameExcludeKeywords),
+      excludeMultiplierAbove: source.excludeMultiplierAbove,
       includeAll: source.includeAll,
       includeDirect: source.includeDirect,
       includeReject: source.includeReject,
       selectorType: source.selectorType,
       selectedNodeId: source.selectedNodeId,
+      urltestUrl: source.urltestUrl,
+      urltestIntervalSeconds: source.urltestIntervalSeconds,
+      urltestToleranceMs: source.urltestToleranceMs,
     );
 
 /// Which purpose pool each preset policy binds. Policies absent
@@ -1401,7 +1413,7 @@ ImportedProfileMerge mergeImportedProfile({
         continue; // provider removed an untouched entry
       }
       if (bas != null) {
-        notes.add('订阅移除了$label「${nameOf(cur)}」，但你改过它，已保留');
+        notes.add('订阅移除了$label「${nameOf(cur)}」，但你改过它，已保留你的版本');
       }
       // User-added (or kept) entry: restore near its old position.
       final int at = i.clamp(0, out.length);

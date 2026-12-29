@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -149,6 +150,78 @@ void _showRecommendedApplied(
   );
 }
 
+/// One recommended-value change for the diff preview.
+typedef RecommendedChange = ({
+  String label,
+  String current,
+  String recommended,
+});
+
+/// Diff preview dialog shared by the settings page and the
+/// DNS drawer: lists every change (current → recommended) by
+/// group; returns true only when the user confirms applying.
+Future<bool?> showRecommendedDiffDialog(
+  BuildContext context, {
+  required String title,
+  required List<(String, List<RecommendedChange>)> sections,
+}) {
+  return showDialog<bool>(
+    context: context,
+    builder: (BuildContext dialogContext) => AlertDialog(
+      title: Text(title),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                context.pick(
+                  '将修改以下设置，确认后立即生效（连接中热重载），应用后仍可撤销：',
+                  'These settings will change and apply immediately '
+                      '(hot-reload while connected); undo stays available:',
+                ),
+                style: AppText.of(context).bodySmall(),
+              ),
+              for (final (String group, List<RecommendedChange> changes)
+                  in sections) ...<Widget>[
+                const SizedBox(height: AppSpacing.md),
+                Text(
+                  context.tr(group),
+                  style: AppText.of(context)
+                      .body()
+                      .copyWith(fontWeight: FontWeight.w700),
+                ),
+                for (final RecommendedChange change in changes)
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.xs),
+                    child: Text(
+                      '${change.label}：${change.current} → '
+                      '${change.recommended}',
+                      style: AppText.of(context).bodySmall(),
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: Text(context.pick('取消', 'Cancel')),
+        ),
+        FilledButton(
+          key: const ValueKey<String>('recommended-confirm'),
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: Text(context.pick('应用推荐', 'Apply')),
+        ),
+      ],
+    ),
+  );
+}
+
 /// White grouped card holding divider-separated rows.
 class SkyGroupCard extends StatelessWidget {
   const SkyGroupCard({super.key, required this.children});
@@ -204,11 +277,16 @@ class SkyGroupTitle extends StatelessWidget {
     super.key,
     this.onRecommended,
     this.recommendedGroup,
+    this.deviation,
   });
 
   final String title;
   final VoidCallback? onRecommended;
   final String? recommendedGroup;
+
+  /// Values currently off their recommended default; shown as
+  /// a quiet marker next to the title when non-null.
+  final int? deviation;
 
   @override
   Widget build(BuildContext context) {
@@ -223,7 +301,10 @@ class SkyGroupTitle extends StatelessWidget {
         children: <Widget>[
           Expanded(
             child: Text(
-              context.tr(title),
+              deviation == null || deviation == 0
+                  ? context.tr(title)
+                  : '${context.tr(title)} · '
+                      '${context.pick('偏离推荐 $deviation 项', '$deviation off recommended')}',
               style: AppText.of(context).caption().copyWith(
                     fontSize: AppType.bodyCompact,
                     fontWeight: FontWeight.w700,
@@ -262,6 +343,358 @@ class SkyIconTile extends StatelessWidget {
     );
   }
 }
+
+/// Settings search locate scope: rows register a [GlobalKey]
+/// by title so a search result can scroll to the exact row and
+/// highlight it. Installed only by the main settings content;
+/// rows elsewhere (tools, DNS drawer) render unchanged.
+class _SettingsSearchScope extends InheritedWidget {
+  const _SettingsSearchScope({
+    required this.rowKeys,
+    required this.highlightTitle,
+    required super.child,
+  });
+
+  final Map<String, GlobalKey> rowKeys;
+  final String? highlightTitle;
+
+  GlobalKey keyFor(String title) =>
+      rowKeys.putIfAbsent(title, () => GlobalKey());
+
+  static _SettingsSearchScope? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_SettingsSearchScope>();
+
+  @override
+  bool updateShouldNotify(_SettingsSearchScope oldWidget) =>
+      highlightTitle != oldWidget.highlightTitle;
+}
+
+/// Wraps a settings row with its search anchor + highlight.
+Widget _anchoredRow(
+  BuildContext context,
+  String title,
+  Widget child,
+) {
+  final _SettingsSearchScope? scope = _SettingsSearchScope.of(context);
+  if (scope == null) return child;
+  final bool highlighted = scope.highlightTitle == title;
+  return AnimatedContainer(
+    key: scope.keyFor(title),
+    duration: AppMotion.effective(context, AppMotion.standard),
+    decoration: BoxDecoration(
+      color: highlighted
+          ? context.palette.primarySolid.withValues(alpha: 0.12)
+          : AppColors.transparent,
+      borderRadius: BorderRadius.circular(AppRadius.innerCard),
+      border: Border.all(
+        color: highlighted
+            ? context.palette.primarySolid.withValues(alpha: 0.45)
+            : AppColors.transparent,
+      ),
+    ),
+    child: child,
+  );
+}
+
+/// One settings row in the bilingual search index: the group it
+/// lives in, its Chinese title (the row anchor), its English
+/// title, and extra keywords in both languages. Search matches
+/// zh + en + keywords regardless of the UI language, and a tap
+/// on a result expands the group and scrolls to the exact row.
+typedef _SettingsIndexEntry = ({
+  String group,
+  String zh,
+  String en,
+  String keywords,
+});
+
+const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
+  // 测速与省电
+  (
+    group: '测速与省电',
+    zh: '测速预设',
+    en: 'Speed test preset',
+    keywords: 'probe preset 省电 均衡 灵敏 power saver balanced'
+  ),
+  (
+    group: '测速与省电',
+    zh: '当前出口定时测速',
+    en: 'Current exit probe',
+    keywords: 'exit latency 定时'
+  ),
+  (
+    group: '测速与省电',
+    zh: '全部节点定时测速',
+    en: 'All nodes probe',
+    keywords: 'all nodes latency'
+  ),
+  (
+    group: '测速与省电',
+    zh: '故障切换检查',
+    en: 'Failover check',
+    keywords: 'failover load balance 故障转移'
+  ),
+  (
+    group: '测速与省电',
+    zh: 'urltest 测试间隔',
+    en: 'urltest interval',
+    keywords: 'urltest interval 自动选优'
+  ),
+  (
+    group: '测速与省电',
+    zh: 'urltest 切换容差',
+    en: 'urltest tolerance',
+    keywords: 'urltest tolerance 容差'
+  ),
+  (
+    group: '测速与省电',
+    zh: 'Unified delay',
+    en: 'Unified delay',
+    keywords: 'unified delay 统一延迟'
+  ),
+  (
+    group: '测速与省电',
+    zh: '流量刷新',
+    en: 'Traffic refresh',
+    keywords: 'traffic refresh 网速刷新'
+  ),
+  (
+    group: '测速与省电',
+    zh: '后台流量统计',
+    en: 'Background traffic stats',
+    keywords: 'background sampling 后台采样'
+  ),
+  (
+    group: '测速与省电',
+    zh: '首页动画',
+    en: 'Home animation',
+    keywords: 'animation pulse 光环动画'
+  ),
+  (group: '测速与省电', zh: '内核日志', en: 'Core logs', keywords: 'verbose log 详细日志'),
+  // 连接
+  (
+    group: '连接',
+    zh: '开机自连',
+    en: 'Auto-connect on boot',
+    keywords: 'boot autostart 开机'
+  ),
+  (
+    group: '连接',
+    zh: '严格路由（Kill switch）',
+    en: 'Strict route (kill switch)',
+    keywords: 'kill switch strict route 严格路由'
+  ),
+  (
+    group: '连接',
+    zh: '切节点中断已有连接',
+    en: 'Interrupt existing connections on switch',
+    keywords: 'interrupt_exist_connections interrupt existing connections '
+        '切节点 中断 已有连接'
+  ),
+  (
+    group: '连接',
+    zh: '允许局域网连接',
+    en: 'Allow LAN connections',
+    keywords: 'lan share 局域网共享'
+  ),
+  (group: '连接', zh: '局域网端口', en: 'LAN port', keywords: 'lan port 端口'),
+  (group: '连接', zh: '连接认证', en: 'LAN authentication', keywords: 'lan auth 认证'),
+  // 分应用与 Wi-Fi
+  (
+    group: '分应用与 Wi-Fi',
+    zh: '分应用代理',
+    en: 'Per-app proxy',
+    keywords: 'per-app split 应用分流 排除 仅所选'
+  ),
+  (
+    group: '分应用与 Wi-Fi',
+    zh: '选择应用',
+    en: 'Select apps',
+    keywords: 'per-app packages 选择应用'
+  ),
+  (
+    group: '分应用与 Wi-Fi',
+    zh: 'Wi-Fi 名称（SSID）',
+    en: 'Wi-Fi name (SSID)',
+    keywords: 'wifi ssid 定位'
+  ),
+  // TUN
+  (
+    group: 'TUN',
+    zh: 'TUN 模式',
+    en: 'TUN mode',
+    keywords: 'tun virtual interface 虚拟网卡'
+  ),
+  (group: 'TUN', zh: 'TUN MTU', en: 'TUN MTU', keywords: 'mtu 最大传输单元'),
+  (
+    group: 'TUN',
+    zh: '混合入站端口',
+    en: 'Mixed inbound port',
+    keywords: 'mixed port http socks 端口'
+  ),
+  // 防泄漏
+  (
+    group: '防泄漏',
+    zh: '防泄漏预设',
+    en: 'Leak guard preset',
+    keywords: 'leak preset 均衡 严格 兼容'
+  ),
+  (
+    group: '防泄漏',
+    zh: 'DNS 设置',
+    en: 'DNS settings',
+    keywords: 'dns doh fakeip 解析 服务器 泄漏 高级 ecs 缓存'
+  ),
+  (
+    group: '防泄漏',
+    zh: 'IPv6 处理',
+    en: 'IPv6 handling',
+    keywords: 'ipv6 tunnel block direct'
+  ),
+  (
+    group: '防泄漏',
+    zh: 'WebRTC 防泄漏',
+    en: 'WebRTC leak guard',
+    keywords: 'webrtc stun'
+  ),
+  (group: '防泄漏', zh: 'QUIC 拦截', en: 'QUIC block', keywords: 'quic udp 443'),
+  (
+    group: '防泄漏',
+    zh: '始终开启 VPN（真 Kill switch）',
+    en: 'Always-on VPN',
+    keywords: 'always-on lockdown kill switch 系统'
+  ),
+  // 内核
+  (
+    group: '内核',
+    zh: 'sing-box 内核',
+    en: 'sing-box core',
+    keywords: 'core kernel version 内核版本'
+  ),
+  (group: '内核', zh: '协议嗅探', en: 'Protocol sniffing', keywords: 'sniff 嗅探'),
+  // 内核高级
+  (
+    group: '内核高级',
+    zh: '内核缓存文件',
+    en: 'Core cache file',
+    keywords: 'cache_file 缓存文件'
+  ),
+  (
+    group: '内核高级',
+    zh: 'Clash API 兼容',
+    en: 'Clash API',
+    keywords: 'clash api 面板'
+  ),
+  (
+    group: '内核高级',
+    zh: '多路复用 Multiplex',
+    en: 'Multiplex',
+    keywords: 'multiplex mux 复用'
+  ),
+  (
+    group: '内核高级',
+    zh: 'TCP Fast Open',
+    en: 'TCP Fast Open',
+    keywords: 'tfo tcp_fast_open'
+  ),
+  (
+    group: '内核高级',
+    zh: 'UDP 分片',
+    en: 'UDP fragment',
+    keywords: 'udp_fragment 分片'
+  ),
+  (
+    group: '内核高级',
+    zh: 'TLS 握手分片',
+    en: 'TLS fragment',
+    keywords: 'tls fragment sni 分片'
+  ),
+  (
+    group: '内核高级',
+    zh: '网络选择策略',
+    en: 'Network strategy',
+    keywords: 'default_network_strategy wifi 蜂窝'
+  ),
+  (
+    group: '内核高级',
+    zh: 'Clash API 端口',
+    en: 'Clash API port',
+    keywords: 'clash port 端口'
+  ),
+  (
+    group: '内核高级',
+    zh: 'SOCKS 入站端口',
+    en: 'SOCKS inbound port',
+    keywords: 'socks inbound 端口'
+  ),
+  (
+    group: '内核高级',
+    zh: 'HTTP 入站端口',
+    en: 'HTTP inbound port',
+    keywords: 'http inbound 端口'
+  ),
+  (
+    group: '内核高级',
+    zh: '拨号连接超时（秒）',
+    en: 'Dial connect timeout',
+    keywords: 'connect_timeout 超时'
+  ),
+  (
+    group: '内核高级',
+    zh: '嗅探超时（毫秒）',
+    en: 'Sniff timeout',
+    keywords: 'sniff timeout 超时'
+  ),
+  // 日志与级别
+  (group: '日志与级别', zh: '日志中心', en: 'Log center', keywords: 'log center 日志 导出'),
+  (group: '日志与级别', zh: '日志级别', en: 'Log level', keywords: 'log level 级别'),
+  (
+    group: '日志与级别',
+    zh: '详细内核日志',
+    en: 'Verbose core logs',
+    keywords: 'verbose debug trace 详细'
+  ),
+  // TLS
+  (
+    group: 'TLS',
+    zh: 'TLS 全局指纹',
+    en: 'TLS fingerprint',
+    keywords: 'utls fingerprint 指纹 证书 验证 certificate verify'
+  ),
+  // 更新
+  (
+    group: '更新',
+    zh: '检查更新',
+    en: 'Check for updates',
+    keywords: 'update version 更新 版本'
+  ),
+  (group: '更新', zh: '规则集更新', en: 'Ruleset update', keywords: 'ruleset 规则集'),
+  (
+    group: '更新',
+    zh: '自动检查更新',
+    en: 'Auto-check updates',
+    keywords: 'auto update 自动更新'
+  ),
+  (
+    group: '更新',
+    zh: '规则集自动更新',
+    en: 'Ruleset auto-update',
+    keywords: 'ruleset auto 规则集自动'
+  ),
+  (
+    group: '更新',
+    zh: '连接时走代理下载规则集',
+    en: 'Download rulesets via proxy',
+    keywords: 'ruleset proxy download 代理下载'
+  ),
+  // 订阅与关于
+  (
+    group: '订阅与关于',
+    zh: '导入时询问范围',
+    en: 'Ask import scope',
+    keywords: 'import scope 导入范围'
+  ),
+];
 
 /// One tappable / informational row: icon tile, title, subtitle and
 /// a trailing widget (chevron by default when [onTap] is set).
@@ -337,15 +770,17 @@ class SkyRow extends StatelessWidget {
         ),
       ),
     );
-    if (onTap == null) return row;
-    return Material(
-      type: MaterialType.transparency,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: row,
-      ),
-    );
+    final Widget content = onTap == null
+        ? row
+        : Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(AppRadius.innerCard),
+              child: row,
+            ),
+          );
+    return _anchoredRow(context, title, content);
   }
 }
 
@@ -676,7 +1111,9 @@ class _UnsavedFieldRowState extends State<_UnsavedFieldRow> {
             icon: Icon(
               dirty ? Icons.save_outlined : Icons.check_circle_outline,
               size: 20,
-              color: dirty ? AppColors.warning : context.palette.primarySolid,
+              color: dirty
+                  ? context.palette.warning
+                  : context.palette.primarySolid,
             ),
           ),
         ],
@@ -894,6 +1331,61 @@ class _SettingsContentState extends State<_SettingsContent>
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
 
+  /// Search-locate anchors: row keys by title, group keys by
+  /// group title (fallback when a conditional row is hidden),
+  /// and the currently highlighted row title.
+  final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
+  final Map<String, GlobalKey> _groupKeys = <String, GlobalKey>{};
+  String? _highlightTitle;
+  Timer? _highlightTimer;
+  final ExpansionTileController _powerAdvancedController =
+      ExpansionTileController();
+
+  /// Expand [entry]'s group, scroll to its exact row and
+  /// highlight it briefly. Conditional rows that are currently
+  /// hidden (e.g. LAN port while LAN sharing is off) fall back
+  /// to scrolling to the group header.
+  void _locateRow(_SettingsIndexEntry entry) {
+    setState(() {
+      _collapsedGroups.remove(entry.group);
+      _highlightTitle = entry.zh;
+    });
+    if (entry.group == '测速与省电' && entry.zh != '测速预设') {
+      try {
+        _powerAdvancedController.expand();
+      } catch (_) {
+        // Tile not built yet; the post-frame scroll below
+        // retries after the group body mounts.
+      }
+    }
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 3), () {
+      if (mounted) setState(() => _highlightTitle = null);
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (entry.group == '测速与省电' && entry.zh != '测速预设') {
+        try {
+          _powerAdvancedController.expand();
+        } catch (_) {}
+      }
+      // One more frame so an expanding tile has laid out.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final BuildContext? rowContext = _rowKeys[entry.zh]?.currentContext;
+        final BuildContext? target =
+            rowContext ?? _groupKeys[entry.group]?.currentContext;
+        if (target == null) return;
+        Scrollable.ensureVisible(
+          target,
+          alignment: 0.15,
+          duration: AppMotion.effective(context, AppMotion.medium),
+          curve: AppMotion.easeOut,
+        );
+      });
+    });
+  }
+
   /// Collapsed setting groups by title. Every group starts
   /// folded (headers + 恢复推荐 stay visible, tap to expand);
   /// searching force-expands matches.
@@ -1010,6 +1502,7 @@ class _SettingsContentState extends State<_SettingsContent>
     _socksPortController.dispose();
     _httpPortController.dispose();
     _searchController.dispose();
+    _highlightTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -1114,6 +1607,191 @@ class _SettingsContentState extends State<_SettingsContent>
     '更新',
     '订阅与关于',
   ];
+
+  String _onOff(bool v) =>
+      v ? context.pick('开', 'On') : context.pick('关', 'Off');
+
+  /// Current vs recommended for every value [_applyRecommended]
+  /// would write in [group], mirroring its logic exactly
+  /// (including port-collision keep-current cases). Drives the
+  /// diff preview and the group-header deviation marker, so
+  /// what the preview lists is what applying changes.
+  List<({String label, String current, String recommended})> _recommendedDiff(
+      String group) {
+    final AppSettings s = _settings;
+    ({String label, String current, String recommended}) item(
+            String label, Object? current, Object? recommended) =>
+        (
+          label: label,
+          current: '$current',
+          recommended: '$recommended',
+        );
+    switch (group) {
+      case '测速与省电':
+        final ProbePresetValues b = probePresetValues[ProbePreset.balanced]!;
+        return <({String label, String current, String recommended})>[
+          item('当前出口定时测速', s.exitProbeTiming, b.exitProbeTiming),
+          item('全部节点定时测速（分钟）', s.allNodesProbeIntervalMinutes,
+              b.allNodesProbeIntervalMinutes),
+          item('故障切换检查（秒）', s.failoverCheckIntervalSeconds,
+              b.failoverCheckIntervalSeconds),
+          item('流量刷新（秒）', s.trafficRefreshSeconds, b.trafficRefreshSeconds),
+          item('后台流量统计（秒）', s.backgroundTrafficStatsSeconds,
+              b.backgroundTrafficStatsSeconds),
+          item('首页动画', s.homeAnimation, b.homeAnimation),
+          item('详细内核日志', _onOff(s.verboseCoreLogs), _onOff(b.verboseCoreLogs)),
+          item('Unified delay', _onOff(s.unifiedDelayEnabled),
+              _onOff(b.unifiedDelayEnabled)),
+          item('urltest 测试间隔（分钟）', s.urltestIntervalMinutes,
+              b.urltestIntervalMinutes),
+          item('urltest 切换容差（ms）', s.urltestToleranceMs, b.urltestToleranceMs),
+          if (s.verboseCoreLogs) item('方案日志级别', _profile.logLevel, 'warn'),
+        ];
+      case '连接':
+        return <({String label, String current, String recommended})>[
+          item('开机自连', _onOff(s.autoConnectOnBoot), _onOff(false)),
+          item('严格路由（Kill switch）', _onOff(s.killSwitchEnabled), _onOff(true)),
+          item('允许局域网连接', _onOff(s.lanShareEnabled), _onOff(false)),
+          item('局域网端口', s.lanPort, 7890),
+          item('局域网连接认证', _onOff(s.lanAuthEnabled), _onOff(false)),
+        ];
+      case '分应用与 Wi-Fi':
+        return <({String label, String current, String recommended})>[
+          item('分应用代理', s.perAppMode, 'off'),
+        ];
+      case 'TUN':
+        final bool mixedPortTaken = (s.lanShareEnabled && s.lanPort == 7890) ||
+            (s.clashApiEnabled && s.clashApiPort == 7890) ||
+            s.socksInboundPort == 7890 ||
+            s.httpInboundPort == 7890;
+        return <({String label, String current, String recommended})>[
+          item('TUN 模式', _onOff(_profile.tunEnabled), _onOff(true)),
+          item('TUN MTU', s.tunMtu, 9000),
+          item('混合入站端口', _profile.mixedPort,
+              mixedPortTaken ? _profile.mixedPort : 7890),
+        ];
+      case '防泄漏':
+        return <({String label, String current, String recommended})>[
+          item('严格路由（Kill switch）', _onOff(s.killSwitchEnabled), _onOff(true)),
+          item('DNS 泄漏防护', _onOff(s.dnsLeakProtection), _onOff(true)),
+          item('协议嗅探', _onOff(s.sniffEnabled), _onOff(true)),
+          item('IPv6 处理', s.ipv6Mode, 'tunnel'),
+          item('WebRTC 防泄漏', _onOff(s.webrtcLeakProtection), _onOff(false)),
+          item('QUIC 拦截', _onOff(_profile.blockQuic), _onOff(true)),
+          item('TUN 模式', _onOff(_profile.tunEnabled), _onOff(true)),
+        ];
+      case '内核':
+        return <({String label, String current, String recommended})>[
+          item('协议嗅探', _onOff(s.sniffEnabled), _onOff(true)),
+        ];
+      case '内核高级':
+        final bool clashPortTaken = _profile.mixedPort == 9090 ||
+            (s.lanShareEnabled && s.lanPort == 9090);
+        return <({String label, String current, String recommended})>[
+          item('内核缓存文件', _onOff(s.cacheFileEnabled), _onOff(true)),
+          item('Clash API 兼容', _onOff(s.clashApiEnabled), _onOff(false)),
+          item('Clash API 端口', s.clashApiPort,
+              clashPortTaken ? s.clashApiPort : 9090),
+          item('多路复用 Multiplex', _onOff(s.multiplexEnabled), _onOff(false)),
+          item('多路复用协议', s.multiplexProtocol, 'h2mux'),
+          item('TCP Fast Open', _onOff(s.tcpFastOpen), _onOff(false)),
+          item('UDP 分片', _onOff(s.udpFragment), _onOff(false)),
+          item('TLS 握手分片', s.tlsFragment.isEmpty ? '关' : s.tlsFragment, '关'),
+          item('网络选择策略', s.networkStrategy.isEmpty ? '默认' : s.networkStrategy,
+              '默认'),
+          item('Brutal 上行带宽 Mbps', s.brutalUpMbps, 0),
+          item('Brutal 下行带宽 Mbps', s.brutalDownMbps, 0),
+          item('拨号连接超时（秒）', s.connectTimeoutSeconds, 0),
+          item('嗅探超时（毫秒）', s.sniffTimeoutMs, 0),
+          item('SOCKS 入站端口', s.socksInboundPort, 0),
+          item('HTTP 入站端口', s.httpInboundPort, 0),
+        ];
+      case '日志与级别':
+        return <({String label, String current, String recommended})>[
+          item('详细内核日志', _onOff(s.verboseCoreLogs), _onOff(false)),
+          item('日志级别', _profile.logLevel, 'info'),
+        ];
+      case 'TLS':
+        return <({String label, String current, String recommended})>[
+          item('跳过证书验证', _onOff(s.tlsSkipVerify), _onOff(false)),
+          item('TLS 全局指纹', s.tlsFingerprint.isEmpty ? '关闭' : s.tlsFingerprint,
+              '关闭'),
+        ];
+      case '更新':
+        return <({String label, String current, String recommended})>[
+          item('自动检查更新', _onOff(s.autoCheckUpdate), _onOff(true)),
+          item('规则集自动更新', _onOff(s.rulesetAutoUpdate), _onOff(true)),
+          item('规则集更新周期（小时）', s.rulesetAutoUpdateIntervalHours, 168),
+          item('连接时走代理下载规则集', _onOff(s.rulesetDownloadViaProxy), _onOff(true)),
+        ];
+      case '订阅与关于':
+        return <({String label, String current, String recommended})>[
+          item('导入时询问范围', _onOff(s.askImportScope), _onOff(true)),
+        ];
+      default:
+        return const <({String label, String current, String recommended})>[];
+    }
+  }
+
+  /// Only the values that would actually change.
+  List<({String label, String current, String recommended})>
+      _recommendedChanges(String group) => _recommendedDiff(group)
+          .where((({String label, String current, String recommended}) e) =>
+              e.current != e.recommended)
+          .toList();
+
+  /// Diff preview before applying recommended values: lists
+  /// every change (current → recommended), nothing applies
+  /// until the user confirms. Already-recommended groups say
+  /// so instead of silently re-applying.
+  Future<void> _confirmRecommended(String group) async {
+    final List<({String label, String current, String recommended})> changes =
+        _recommendedChanges(group);
+    if (changes.isEmpty) {
+      showSkySnackBar(
+        context,
+        context.pick('「$group」已是推荐设置', '$group is already recommended'),
+      );
+      return;
+    }
+    final bool? ok = await showRecommendedDiffDialog(
+      context,
+      title: context.pick('恢复推荐 · $group', 'Recommended · $group'),
+      sections: <(
+        String,
+        List<({String label, String current, String recommended})>
+      )>[
+        (group, changes),
+      ],
+    );
+    if (ok == true && mounted) _applyRecommended(group);
+  }
+
+  Future<void> _confirmAllRecommended() async {
+    final List<
+            (
+              String,
+              List<({String label, String current, String recommended})>
+            )> sections =
+        <(String, List<({String label, String current, String recommended})>)>[
+      for (final String group in _allRecommendedGroups)
+        if (_recommendedChanges(group).isNotEmpty)
+          (group, _recommendedChanges(group)),
+    ];
+    if (sections.isEmpty) {
+      showSkySnackBar(
+        context,
+        context.pick('全部设置已是推荐值', 'All settings are already recommended'),
+      );
+      return;
+    }
+    final bool? ok = await showRecommendedDiffDialog(
+      context,
+      title: context.pick('一键全部推荐', 'Apply all recommended'),
+      sections: sections,
+    );
+    if (ok == true && mounted) _applyAllRecommended();
+  }
 
   void _applyAllRecommended() {
     _batchApplying = true;
@@ -1550,86 +2228,173 @@ class _SettingsContentState extends State<_SettingsContent>
     ];
     final String query = _searchQuery.trim().toLowerCase();
     final bool searching = query.isNotEmpty;
+    // Bilingual row-level matches (zh + en + keywords, whatever
+    // the UI language); tapping one locates the exact row.
+    final List<_SettingsIndexEntry> rowMatches = searching
+        ? _settingsIndex
+            .where((_SettingsIndexEntry e) =>
+                e.zh.toLowerCase().contains(query) ||
+                e.en.toLowerCase().contains(query) ||
+                e.keywords.toLowerCase().contains(query) ||
+                e.group.toLowerCase().contains(query))
+            .toList()
+        : const <_SettingsIndexEntry>[];
+    final Set<String> matchedGroups =
+        rowMatches.map((_SettingsIndexEntry e) => e.group).toSet();
     final List<(String, String, Widget Function())> visible = searching
         ? groups
             .where(((String, String, Widget Function()) g) =>
                 g.$1.toLowerCase().contains(query) ||
-                g.$2.toLowerCase().contains(query))
+                g.$2.toLowerCase().contains(query) ||
+                matchedGroups.contains(g.$1))
             .toList()
         : groups;
     final bool allCollapsed = groups.every(
         ((String, String, Widget Function()) g) =>
             _collapsedGroups.contains(g.$1));
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: TextField(
-                controller: _searchController,
-                autocorrect: false,
-                style: AppText.of(context).body(),
-                decoration: skyOutlineInputDecoration(
-                  context,
-                  hint: context.pick('搜索设置（如 MTU、端口、分应用）', 'Search settings'),
-                  icon: Icons.search_outlined,
-                  fill: context.palette.surface,
-                  dense: true,
-                ).copyWith(
-                  suffixIcon: _searchQuery.isEmpty
-                      ? null
-                      : IconButton(
-                          tooltip: context.tr('清除搜索'),
-                          constraints:
-                              const BoxConstraints(minWidth: 44, minHeight: 44),
-                          icon: const Icon(Icons.close, size: 18),
-                          onPressed: () => setState(() {
-                            _searchQuery = '';
-                            _searchController.clear();
-                          }),
-                        ),
+    return _SettingsSearchScope(
+      rowKeys: _rowKeys,
+      highlightTitle: _highlightTitle,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: TextField(
+                  controller: _searchController,
+                  autocorrect: false,
+                  style: AppText.of(context).body(),
+                  decoration: skyOutlineInputDecoration(
+                    context,
+                    hint: context.pick('搜索设置（如 MTU、端口、分应用）', 'Search settings'),
+                    icon: Icons.search_outlined,
+                    fill: context.palette.surface,
+                    dense: true,
+                  ).copyWith(
+                    suffixIcon: _searchQuery.isEmpty
+                        ? null
+                        : IconButton(
+                            tooltip: context.tr('清除搜索'),
+                            constraints: const BoxConstraints(
+                                minWidth: 44, minHeight: 44),
+                            icon: const Icon(Icons.close, size: 18),
+                            onPressed: () => setState(() {
+                              _searchQuery = '';
+                              _searchController.clear();
+                            }),
+                          ),
+                  ),
+                  onChanged: (String v) => setState(() => _searchQuery = v),
                 ),
-                onChanged: (String v) => setState(() => _searchQuery = v),
               ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            TextButton(
-              style: TextButton.styleFrom(
-                minimumSize: const Size(0, 44),
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+              const SizedBox(width: AppSpacing.sm),
+              TextButton(
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                ),
+                onPressed: () => setState(() {
+                  if (allCollapsed) {
+                    _collapsedGroups.clear();
+                  } else {
+                    _collapsedGroups.addAll(groups
+                        .map(((String, String, Widget Function()) g) => g.$1));
+                  }
+                }),
+                child: Text(context.tr(allCollapsed ? '全部展开' : '全部折叠')),
               ),
-              onPressed: () => setState(() {
-                if (allCollapsed) {
-                  _collapsedGroups.clear();
-                } else {
-                  _collapsedGroups.addAll(groups
-                      .map(((String, String, Widget Function()) g) => g.$1));
-                }
-              }),
-              child: Text(context.tr(allCollapsed ? '全部展开' : '全部折叠')),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          _AllRecommendedButton(onPressed: _confirmAllRecommended),
+          if (searching && rowMatches.isNotEmpty) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Container(
+              decoration: BoxDecoration(
+                color: context.palette.surface,
+                borderRadius: BorderRadius.circular(AppRadius.card),
+                border: Border.all(color: context.palette.border),
+              ),
+              child: Column(
+                children: <Widget>[
+                  for (final _SettingsIndexEntry entry
+                      in rowMatches.take(12)) ...<Widget>[
+                    Material(
+                      type: MaterialType.transparency,
+                      child: InkWell(
+                        key: ValueKey<String>('settings-locate-${entry.zh}'),
+                        onTap: () => _locateRow(entry),
+                        borderRadius:
+                            BorderRadius.circular(AppRadius.innerCard),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 44),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: AppSpacing.cardPadding,
+                              vertical: AppSpacing.sm,
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Icon(Icons.my_location_outlined,
+                                    size: 18,
+                                    color: context.palette.primarySolid),
+                                const SizedBox(width: AppSpacing.md),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Text(
+                                        context.pick(entry.zh, entry.en),
+                                        style: AppText.of(context)
+                                            .body()
+                                            .copyWith(
+                                                fontWeight: FontWeight.w600),
+                                      ),
+                                      Text(
+                                        '${context.tr(entry.group)} · '
+                                        '${context.pick(entry.en, entry.zh)}',
+                                        style: AppText.of(context).bodySmall(),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                Icon(Icons.chevron_right,
+                                    size: 20, color: context.palette.textMuted),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (entry != rowMatches.take(12).last)
+                      Divider(
+                          height: 1, indent: 44, color: context.palette.border),
+                  ],
+                ],
+              ),
             ),
           ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        _AllRecommendedButton(onPressed: _applyAllRecommended),
-        if (visible.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
-            child: Text(
-              context.pick('没有匹配的设置分组，换个关键词试试', 'No matching settings group'),
-              textAlign: TextAlign.center,
-              style: AppText.of(context).bodySmall(),
+          if (visible.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
+              child: Text(
+                context.pick('没有匹配的设置分组，换个关键词试试', 'No matching settings group'),
+                textAlign: TextAlign.center,
+                style: AppText.of(context).bodySmall(),
+              ),
             ),
-          ),
-        for (final (String title, String _, Widget Function() builder)
-            in visible)
-          _groupSection(
-            title,
-            builder,
-            forceExpanded: searching,
-          ),
-      ],
+          for (final (String title, String _, Widget Function() builder)
+              in visible)
+            _groupSection(
+              title,
+              builder,
+              forceExpanded: searching,
+            ),
+        ],
+      ),
     );
   }
 
@@ -1725,7 +2490,9 @@ class _SettingsContentState extends State<_SettingsContent>
           '',
         );
     final BorderRadius radius = BorderRadius.circular(AppRadius.card);
+    final int deviation = _recommendedChanges(title).length;
     return Padding(
+      key: _groupKeys.putIfAbsent(title, () => GlobalKey()),
       padding: const EdgeInsets.only(top: AppSpacing.s10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1786,7 +2553,14 @@ class _SettingsContentState extends State<_SettingsContent>
                               if (meta.$3.isNotEmpty) ...<Widget>[
                                 const SizedBox(height: AppSpacing.s1),
                                 Text(
-                                  context.pick(meta.$3, meta.$4),
+                                  // Deviation marker first so the
+                                  // ellipsis never eats it; the
+                                  // already-recommended state stays
+                                  // quiet (no marker noise).
+                                  deviation == 0
+                                      ? context.pick(meta.$3, meta.$4)
+                                      : '${context.pick('偏离推荐 $deviation 项', '$deviation off recommended')} · '
+                                          '${context.pick(meta.$3, meta.$4)}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style:
@@ -1805,7 +2579,7 @@ class _SettingsContentState extends State<_SettingsContent>
                         // header card.
                         _RecommendedButton(
                           group: title,
-                          onPressed: () => _applyRecommended(title),
+                          onPressed: () => _confirmRecommended(title),
                         ),
                         const SizedBox(width: AppSpacing.xs),
                         Container(
@@ -1817,7 +2591,8 @@ class _SettingsContentState extends State<_SettingsContent>
                           ),
                           child: AnimatedRotation(
                             turns: expanded ? 0.5 : 0,
-                            duration: AppMotion.quick,
+                            duration:
+                                AppMotion.effective(context, AppMotion.quick),
                             child: Icon(
                               Icons.expand_more,
                               size: 18,
@@ -1858,36 +2633,40 @@ class _SettingsContentState extends State<_SettingsContent>
     required ValueChanged<String> onChanged,
     bool enabled = true,
   }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(context.tr(title),
-              style: AppText.of(context)
-                  .body()
-                  .copyWith(fontWeight: FontWeight.w600)),
-          const SizedBox(height: AppSpacing.s1),
-          Text(context.tr(subtitle),
-              style: AppText.of(context)
-                  .bodySmall()
-                  .copyWith(fontSize: AppType.bodyCompact, height: 1.35)),
-          const SizedBox(height: AppSpacing.sm),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: <Widget>[
-              for (final (String v, String label) in options)
-                ChoiceChip(
-                  label: Text(v == recommended
-                      ? '${context.tr(label)} · ${context.pick('推荐', 'Recommended')}'
-                      : context.tr(label)),
-                  selected: value == v,
-                  onSelected: enabled ? (_) => onChanged(v) : null,
-                ),
-            ],
-          ),
-        ],
+    return _anchoredRow(
+      context,
+      title,
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(context.tr(title),
+                style: AppText.of(context)
+                    .body()
+                    .copyWith(fontWeight: FontWeight.w600)),
+            const SizedBox(height: AppSpacing.s1),
+            Text(context.tr(subtitle),
+                style: AppText.of(context)
+                    .bodySmall()
+                    .copyWith(fontSize: AppType.bodyCompact, height: 1.35)),
+            const SizedBox(height: AppSpacing.sm),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: <Widget>[
+                for (final (String v, String label) in options)
+                  ChoiceChip(
+                    label: Text(v == recommended
+                        ? '${context.tr(label)} · ${context.pick('推荐', 'Recommended')}'
+                        : context.tr(label)),
+                    selected: value == v,
+                    onSelected: enabled ? (_) => onChanged(v) : null,
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2110,6 +2889,7 @@ class _SettingsContentState extends State<_SettingsContent>
           children: <Widget>[
             _probePresetRow(st.probePreset),
             ExpansionTile(
+              controller: _powerAdvancedController,
               tilePadding: EdgeInsets.zero,
               childrenPadding: const EdgeInsets.only(bottom: AppSpacing.sm),
               shape: const Border(),
@@ -2165,6 +2945,16 @@ class _SettingsContentState extends State<_SettingsContent>
               value: _settings.killSwitchEnabled,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.killSwitchEnabled = v),
+            ),
+            SkySwitchRow(
+              icon: Icons.swap_horiz,
+              color: AppColors.catAmber,
+              title: '切节点中断已有连接',
+              subtitle: '默认关：已有连接留在原出口直到自然结束；开启后手动切节点或 '
+                  'urltest 换出口时中断已有连接，立即走新出口 · 热重载',
+              value: _settings.interruptExistConnections,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.interruptExistConnections = v),
             ),
             SkySwitchRow(
               icon: Icons.lan_outlined,
@@ -2399,7 +3189,8 @@ class _SettingsContentState extends State<_SettingsContent>
               icon: Icons.settings_input_component_outlined,
               color: AppColors.catBlue,
               title: '混合入站端口',
-              subtitle: 'HTTP/SOCKS5 端口 · 需认证 skylane-local / skylane-local-probe',
+              subtitle:
+                  'HTTP/SOCKS5 端口 · 需认证 skylane-local / skylane-local-probe',
               controller: _mixedPortController,
               savedValue: '${_profile.mixedPort}',
               onApply: () {
@@ -2474,8 +3265,9 @@ class _SettingsContentState extends State<_SettingsContent>
                 _applyProfile(_profile.copyWith(blockQuic: blockQuic));
               },
             ),
-            // DNS editing lives only in the DNS settings drawer;
-            // this group keeps just the entry (state in subtitle).
+            // Canonical DNS entry for the whole app (tools /
+            // kernel-advanced duplicates removed); editing lives
+            // in the DNS settings drawer, state in subtitle.
             SkyRow(
               icon: Icons.dns_outlined,
               color: AppColors.catTeal,
@@ -2541,7 +3333,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 ao != null && ao.alwaysOn && ao.lockdown ? '已阻断' : '去开启',
                 style: AppText.of(context).bodySmall(
                   ao != null && ao.alwaysOn && ao.lockdown
-                      ? AppColors.success
+                      ? context.palette.success
                       : context.palette.primarySolid,
                 ),
               ),
@@ -2584,7 +3376,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 stateLabel,
                 style: AppText.of(context).bodySmall(
                   _engine.connected
-                      ? AppColors.success
+                      ? context.palette.success
                       : context.palette.textMuted,
                 ),
               ),
@@ -2660,20 +3452,6 @@ class _SettingsContentState extends State<_SettingsContent>
       children: <Widget>[
         SkyGroupCard(
           children: <Widget>[
-            // DNS advanced options moved into the DNS settings
-            // drawer (高级折叠); only the entry stays here.
-            SkyRow(
-              icon: Icons.dns_outlined,
-              color: AppColors.catTeal,
-              title: 'DNS 高级选项',
-              subtitle: '反向映射、缓存、ECS、查询超时已合并到 DNS 设置',
-              onTap: () => showDnsSettingsDrawer(
-                context,
-                engine: _engine,
-                controller: _controller,
-                focusAdvanced: true,
-              ),
-            ),
             SkySwitchRow(
               icon: Icons.save_outlined,
               color: AppColors.catBlue,
@@ -3084,7 +3862,8 @@ class _SettingsContentState extends State<_SettingsContent>
                         : '已下载 ${(_downloadFraction! * 100).toStringAsFixed(0)}%')
                     : '${_availableUpdate!.apk!.name}'
                         '${_availableUpdate!.apk!.size > 0 ? ' · ${(_availableUpdate!.apk!.size / 1048576).toStringAsFixed(1)} MB' : ''}'
-                        ' · 下载后打开系统安装器',
+                        '${_availableUpdate!.remoteVersionCode == null ? '' : ' · versionCode ${_availableUpdate!.remoteVersionCode}'}'
+                        ' · 下载后校验 SHA-256 再打开系统安装器',
                 trailing: _downloadingUpdate
                     ? SizedBox(
                         width: 18,
@@ -3377,7 +4156,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
         if (advancedContext != null) {
           Scrollable.ensureVisible(
             advancedContext,
-            duration: AppMotion.standard,
+            duration: AppMotion.effective(context, AppMotion.standard),
             alignment: 0.05,
           );
         }
@@ -3462,6 +4241,99 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
     } else {
       _showRecommendedApplied(context, group, undo);
     }
+  }
+
+  String _dnsOnOff(bool v) =>
+      v ? context.pick('开', 'On') : context.pick('关', 'Off');
+
+  /// Current vs recommended mirroring [_applyDnsRecommended],
+  /// for the diff preview + deviation markers.
+  List<RecommendedChange> _dnsRecommendedDiff(String group) {
+    final AppSettings s = _settings;
+    RecommendedChange item(String label, Object? c, Object? r) =>
+        (label: label, current: '$c', recommended: '$r');
+    switch (group) {
+      case 'DNS 服务器':
+        return <RecommendedChange>[
+          item('境外 DNS', _dns.remoteServer, kDefaultRemoteDnsServer),
+          item('境外 DNS 路径', _dns.remotePath, '/dns-query'),
+          item('国内 DNS', _dns.directServer, kDefaultDirectDnsServer),
+          item('国内 DNS 路径', _dns.directPath, '/dns-query'),
+        ];
+      case '解析策略':
+        return <RecommendedChange>[
+          item('解析策略', _dns.strategy, 'prefer_ipv4'),
+          item('FakeIP', _dnsOnOff(_dns.fakeIpEnabled), _dnsOnOff(true)),
+          item('遵循路由规则', _dnsOnOff(s.dnsRespectRules), _dnsOnOff(true)),
+          item('回退过滤', s.dnsFallbackFilter?.toString() ?? '自动', '自动'),
+        ];
+      case 'DNS 泄漏防护':
+        return <RecommendedChange>[
+          item('DNS 泄漏防护', _dnsOnOff(s.dnsLeakProtection), _dnsOnOff(true)),
+        ];
+      case 'DNS 高级':
+        return <RecommendedChange>[
+          item('DNS 反向映射', _dnsOnOff(s.dnsReverseMapping), _dnsOnOff(false)),
+          item('DNS 乐观缓存', _dnsOnOff(s.dnsOptimisticCache), _dnsOnOff(false)),
+          item('禁用 DNS 缓存', _dnsOnOff(s.dnsDisableCache), _dnsOnOff(false)),
+          item('DNS 缓存不过期', _dnsOnOff(s.dnsDisableExpire), _dnsOnOff(false)),
+          item('缓存 DNS 答案', _dnsOnOff(s.cacheStoreDns), _dnsOnOff(false)),
+          item('DNS 缓存容量', s.dnsCacheCapacity, 0),
+          item('ECS 子网', s.dnsEcsSubnet.isEmpty ? '空' : s.dnsEcsSubnet, '空'),
+          item('DNS 查询超时（秒）', s.dnsQueryTimeoutSeconds, 0),
+          item('节点域名用国内 DoH 解析', _dnsOnOff(s.nodeDomainResolverDirectDoh),
+              _dnsOnOff(false)),
+        ];
+      default:
+        return const <RecommendedChange>[];
+    }
+  }
+
+  List<RecommendedChange> _dnsRecommendedChanges(String group) =>
+      _dnsRecommendedDiff(group)
+          .where((RecommendedChange e) => e.current != e.recommended)
+          .toList();
+
+  Future<void> _confirmDnsRecommended(String group) async {
+    final List<RecommendedChange> changes = _dnsRecommendedChanges(group);
+    if (changes.isEmpty) {
+      showSkySnackBar(context,
+          context.pick('「$group」已是推荐设置', '$group is already recommended'));
+      return;
+    }
+    final bool? ok = await showRecommendedDiffDialog(
+      context,
+      title: context.pick('恢复推荐 · $group', 'Recommended · $group'),
+      sections: <(String, List<RecommendedChange>)>[(group, changes)],
+    );
+    if (ok == true && mounted) _applyDnsRecommended(group);
+  }
+
+  Future<void> _confirmAllDnsRecommended() async {
+    final List<(String, List<RecommendedChange>)> sections =
+        <(String, List<RecommendedChange>)>[
+      for (final String group in const <String>[
+        'DNS 服务器',
+        '解析策略',
+        'DNS 泄漏防护',
+        'DNS 高级',
+      ])
+        if (_dnsRecommendedChanges(group).isNotEmpty)
+          (group, _dnsRecommendedChanges(group)),
+    ];
+    if (sections.isEmpty) {
+      showSkySnackBar(
+          context,
+          context.pick(
+              '全部 DNS 设置已是推荐值', 'All DNS settings are already recommended'));
+      return;
+    }
+    final bool? ok = await showRecommendedDiffDialog(
+      context,
+      title: context.pick('一键全部推荐（DNS）', 'Apply all DNS recommended'),
+      sections: sections,
+    );
+    if (ok == true && mounted) _applyAllDnsRecommended();
   }
 
   void _applyAllDnsRecommended() {
@@ -3749,7 +4621,8 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
       children: <Widget>[
         SkyGroupTitle(
           'DNS 服务器',
-          onRecommended: () => _applyDnsRecommended('DNS 服务器'),
+          onRecommended: () => _confirmDnsRecommended('DNS 服务器'),
+          deviation: _dnsRecommendedChanges('DNS 服务器').length,
         ),
         SegmentedCapsule(
           options: const <String>['境外', '国内', '自定义'],
@@ -3834,15 +4707,17 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
           Text(
             context.pick('有未保存修改，点下方「应用 DNS 服务器」后生效',
                 'Unsaved changes — tap Apply below to take effect'),
-            style: AppText.of(context).bodySmall(AppColors.warning).copyWith(
-                  fontSize: AppType.bodyCompact,
-                  fontWeight: FontWeight.w600,
-                ),
+            style:
+                AppText.of(context).bodySmall(context.palette.warning).copyWith(
+                      fontSize: AppType.bodyCompact,
+                      fontWeight: FontWeight.w600,
+                    ),
           ),
         ],
         if (_error != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
-          Text(_error!, style: AppText.of(context).bodySmall(AppColors.danger)),
+          Text(_error!,
+              style: AppText.of(context).bodySmall(context.palette.danger)),
         ],
         if (_info != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
@@ -3878,7 +4753,8 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
       children: <Widget>[
         SkyGroupTitle(
           '解析策略',
-          onRecommended: () => _applyDnsRecommended('解析策略'),
+          onRecommended: () => _confirmDnsRecommended('解析策略'),
+          deviation: _dnsRecommendedChanges('解析策略').length,
         ),
         SkyGroupCard(
           children: <Widget>[
@@ -3965,7 +4841,8 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
         SkyGroupTitle(
           '泄漏防护',
           recommendedGroup: 'DNS 泄漏防护',
-          onRecommended: () => _applyDnsRecommended('DNS 泄漏防护'),
+          onRecommended: () => _confirmDnsRecommended('DNS 泄漏防护'),
+          deviation: _dnsRecommendedChanges('DNS 泄漏防护').length,
         ),
         SkyGroupCard(
           children: <Widget>[
@@ -3992,7 +4869,8 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
         SkyGroupTitle(
           '高级',
           recommendedGroup: 'DNS 高级',
-          onRecommended: () => _applyDnsRecommended('DNS 高级'),
+          onRecommended: () => _confirmDnsRecommended('DNS 高级'),
+          deviation: _dnsRecommendedChanges('DNS 高级').length,
         ),
         SkyGroupCard(
           children: <Widget>[
@@ -4135,7 +5013,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         _AllRecommendedButton(
-          onPressed: _applyAllDnsRecommended,
+          onPressed: _confirmAllDnsRecommended,
           label: context.pick('一键全部推荐（DNS）', 'Apply all DNS recommended'),
         ),
         _serversGroup(),

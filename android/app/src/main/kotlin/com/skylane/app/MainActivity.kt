@@ -9,6 +9,27 @@ import io.flutter.embedding.engine.FlutterEngine
  * 用本文件覆盖即可（仅多注册内核通道）。
  */
 class MainActivity : FlutterActivity() {
+
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        stashLaunchAction(intent)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        stashLaunchAction(intent)
+    }
+
+    /** App-shortcut deep link (`skylane_launch_action` extra):
+     *  stash for Dart to consume on start/resume. */
+    private fun stashLaunchAction(intent: android.content.Intent?) {
+        val action = intent?.getStringExtra("skylane_launch_action")
+        if (!action.isNullOrBlank()) {
+            KernelChannel.pendingLaunchAction = action
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         KernelChannel.register(this, flutterEngine)

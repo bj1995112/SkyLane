@@ -44,7 +44,7 @@ class TrafficChart extends StatelessWidget {
             const SizedBox(width: AppSpacing.lg),
             _legendItem(
               context,
-              AppColors.accentMint,
+              context.palette.success,
               '上传',
               dimmed ? '0.0' : last.uploadMbps.toStringAsFixed(1),
             ),
@@ -211,7 +211,7 @@ class _TrafficPainter extends CustomPainter {
 
     strokeSeries(
       (TrafficSample s) => s.uploadMbps,
-      AppColors.accentMint,
+      palette.success,
       1.8,
     );
     strokeSeries(

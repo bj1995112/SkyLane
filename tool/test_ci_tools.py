@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Unit tests for tool/version_check.py and tool/apk_report.py.
+"""Unit tests for tool/version_check.py, tool/apk_report.py and
+the CI workflow hard assertions (build-apk.yml / kernel-upstream.yml
+must keep their fail-closed checks; workflows can only be uploaded
+via the browser, so a local test is the regression guard).
 
 Run from the tool/ directory (imports are sibling modules):
     cd tool && python3 -m unittest test_ci_tools test_singbox_upstream
@@ -83,6 +86,43 @@ class ApkReportTest(unittest.TestCase):
         self.assertIn("SHA-256:", text)
         self.assertIn("lib/arm64-v8a/libflutter.so", text)
         os.unlink(path)
+
+
+class WorkflowAssertionsTest(unittest.TestCase):
+    def _read(self, name):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, ".github", "workflows", name)) as fh:
+            return fh.read()
+
+    def test_build_apk_hard_assertions_present(self):
+        text = self._read("build-apk.yml")
+        for needle in (
+            # lockfiles are hard gates, not warnings
+            "pubspec.lock 不在仓库中，拒绝浮动解析依赖",
+            "tool/rulesets.lock.json 不存在",
+            "flutter pub get --enforce-lockfile",
+            # APK verification assertions
+            "application-debuggable",
+            "sdkVersion:'24'",
+            "CN=Android Debug",
+            "allowBackup",
+            "QUERY_ALL_PACKAGES",
+            "ACCESS_BACKGROUND_LOCATION",
+            "assets/flutter_assets/assets/rulesets/",
+            # release assertions the in-app updater relies on
+            "versionCode ${VERSION_CODE}",
+            ".sha256",
+            "release-signed",
+        ):
+            self.assertIn(needle, text)
+        # No soft-warning fallbacks for the two lockfiles.
+        self.assertNotIn("::warning::pubspec.lock", text)
+        self.assertNotIn("::warning::tool/rulesets.lock.json", text)
+
+    def test_kernel_upstream_assertions_present(self):
+        text = self._read("kernel-upstream.yml")
+        self.assertIn('action in ("none", "minor", "major")', text)
+        self.assertIn("bump 改动文件异常", text)
 
 
 if __name__ == "__main__":

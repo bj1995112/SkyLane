@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 /// Lightweight in-house i18n: Simplified Chinese (default) / English.
 ///
 /// The persisted value lives in `AppSettings.language`
-/// (`zh-Hans` / `en`). [SkyL10n] is installed above the whole app in
+/// (`zh-Hans` / `en` / `system` = follow the system locale). [SkyL10n] is installed above the whole app in
 /// `main.dart`; widgets read it via `context.l10n`, `context.tr(zh)`
 /// (dictionary lookup for shared labels) or `context.pick(zh, en)`
 /// (inline pair for one-off copy). Untranslated strings fall back to
@@ -13,11 +13,31 @@ abstract final class SkyLanguage {
   static const String zhHans = 'zh-Hans';
   static const String english = 'en';
 
-  static String normalize(String? value) => value == english ? english : zhHans;
+  /// Follow the system locale: Chinese systems get zh-Hans,
+  /// everything else gets English (the two shipped languages).
+  static const String system = 'system';
 
-  static Locale localeOf(String? value) => normalize(value) == english
-      ? const Locale('en')
-      : const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans');
+  static String normalize(String? value) => switch (value) {
+        english => english,
+        system => system,
+        _ => zhHans,
+      };
+
+  /// Resolves a persisted value to a concrete language
+  /// ([zhHans] / [english]); [system] follows [platformLocale]
+  /// (defaults to the platform dispatcher's locale).
+  static String resolve(String? value, [Locale? platformLocale]) {
+    final String normalized = normalize(value);
+    if (normalized != system) return normalized;
+    final Locale locale =
+        platformLocale ?? WidgetsBinding.instance.platformDispatcher.locale;
+    return locale.languageCode == 'zh' ? zhHans : english;
+  }
+
+  static Locale localeOf(String? value, [Locale? platformLocale]) =>
+      resolve(value, platformLocale) == english
+          ? const Locale('en')
+          : const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans');
 
   static const List<Locale> supportedLocales = <Locale>[
     Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hans'),
@@ -30,7 +50,7 @@ class SkyL10n extends InheritedWidget {
 
   final String language;
 
-  bool get isEnglish => SkyLanguage.normalize(language) == SkyLanguage.english;
+  bool get isEnglish => SkyLanguage.resolve(language) == SkyLanguage.english;
 
   /// Inline pair: returns [en] in English mode, [zh] otherwise.
   String pick(String zh, String en) => isEnglish ? en : zh;
@@ -356,6 +376,7 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '高级': 'Advanced',
   '开机自连': 'Connect on boot',
   '严格路由（Kill switch）': 'Strict routing (kill switch)',
+  '切节点中断已有连接': 'Interrupt existing connections on switch',
   '允许局域网连接': 'Allow LAN connections',
   '局域网端口': 'LAN port',
   '连接认证': 'Require authentication',

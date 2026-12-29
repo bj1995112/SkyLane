@@ -558,7 +558,7 @@ class _NetworkPageState extends State<NetworkPage> {
                 _kernelStateLabel(),
                 style: AppText.of(context).bodySmall(
                   _engine.connected
-                      ? AppColors.success
+                      ? context.palette.success
                       : context.palette.textMuted,
                 ),
               ),
@@ -586,13 +586,8 @@ class _NetworkPageState extends State<NetworkPage> {
                   context.palette.textSecondary,
                 ),
               ),
-              onTap: widget.controller == null
-                  ? null
-                  : () => showDnsSettingsDrawer(
-                        context,
-                        engine: _engine,
-                        controller: widget.controller!,
-                      ),
+              // Info only: DNS editing entry is converged to
+              // 设置 → 防泄漏 → DNS 设置.
             ),
             SkyRow(
               icon: Icons.swap_vert_outlined,

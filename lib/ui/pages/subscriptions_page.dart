@@ -221,13 +221,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       for (final core.Subscription sub in c.subscriptions)
         for (final core.ProxyNode n in sub.nodes)
           exitNodeOf(
-            n,
+            c.applyNodeOverride(n),
             sourceName: sub.name,
             latency: c.latencyOf(n.id),
           ),
       for (final core.ProxyNode n in c.manualNodes)
         exitNodeOf(
-          n,
+          c.applyNodeOverride(n),
           sourceName: '手动添加',
           latency: c.latencyOf(n.id),
         ),
@@ -238,10 +238,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       for (final core.Subscription sub in c.subscriptions)
         if (c.metaOf(sub.id).enabled)
           for (final core.ProxyNode n in sub.nodes)
-            exitNodeOf(n, sourceName: sub.name, latency: c.latencyOf(n.id)),
+            if (!c.isNodeHidden(n.id))
+              exitNodeOf(c.applyNodeOverride(n),
+                  sourceName: sub.name, latency: c.latencyOf(n.id)),
       if (c.manualEnabled)
         for (final core.ProxyNode n in c.manualNodes)
-          exitNodeOf(n, sourceName: '手动添加', latency: c.latencyOf(n.id)),
+          if (!c.isNodeHidden(n.id))
+            exitNodeOf(c.applyNodeOverride(n),
+                sourceName: '手动添加', latency: c.latencyOf(n.id)),
     ].where((ExitNode n) => n.isProxy).toList();
     final core.RoutingProfile? profile =
         widget.engine?.profile ?? c.state.activeProfile;
@@ -874,16 +878,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         subscription,
         scope: scope.name,
         onProgress: _onImportProgress,
+        confirmUpdate: (SubscriptionUpdateDiff diff) =>
+            _confirmUpdateDiff(source.name, diff),
       );
       if (!mounted) return;
-      showSkySnackBar(
-        context,
+      if (report.cancelled) {
+        showSkySnackBar(context, '已取消更新「${source.name}」，节点未改动');
+        return;
+      }
+      _showActionSnackBar(
         '「${source.name}」已更新：${report.previousNodeCount} → '
-        '${report.nodeCount} 个节点（旧节点已清除，订阅解析 '
-        '${report.parsedNodeCount} 个，全部保留不去重'
+        '${report.nodeCount} 个节点'
+        '${report.updateDiff == null ? '' : '（${report.updateDiff!.summary}）'}'
         '${report.staleReferencesCleaned > 0 ? '，清理失效引用 ${report.staleReferencesCleaned} 个' : ''}'
-        '${report.skippedCount > 0 ? '，跳过 ${report.skippedCount} 个不支持/损坏条目' : ''}）'
+        '${report.skippedCount > 0 ? '，跳过 ${report.skippedCount} 个不支持/损坏条目' : ''}'
         '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy)}',
+        actionLabel: '回滚更新',
+        onAction: () => _rollbackUpdate(source),
       );
       _showWarnings(report.warnings);
     } catch (e) {
@@ -891,6 +902,64 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     } finally {
       if (mounted) setState(() => _updatingIds.remove(source.id));
     }
+  }
+
+  /// Diff preview before a manual update commits: counts plus
+  /// the first names in each bucket. No change at all still
+  /// confirms (the update refreshes meta / last-updated).
+  Future<bool> _confirmUpdateDiff(
+    String sourceName,
+    SubscriptionUpdateDiff diff,
+  ) async {
+    if (!mounted) return false;
+    String names(List<core.ProxyNode> nodes) {
+      final List<String> shown = nodes.take(8).map((n) => n.name).toList();
+      return shown.join('、') +
+          (nodes.length > shown.length ? ' 等 ${nodes.length} 个' : '');
+    }
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text('更新「$sourceName」？'),
+        content: SingleChildScrollView(
+          child: Text(
+            diff.isEmpty
+                ? '节点没有变化（共 ${diff.nextCount} 个），仍更新订阅信息？'
+                : <String>[
+                    '节点 ${diff.previousCount} → ${diff.nextCount}：${diff.summary}',
+                    if (diff.added.isNotEmpty) '新增：${names(diff.added)}',
+                    if (diff.removed.isNotEmpty) '移除：${names(diff.removed)}',
+                    if (diff.changed.isNotEmpty)
+                      '变更：${names(diff.changed.map((c) => c.after).toList())}',
+                    if (diff.renamed.isNotEmpty)
+                      '重命名：${diff.renamed.take(8).map((c) => '${c.before.name} → ${c.after.name}').join('、')}',
+                    '更新后可从订阅菜单回滚到更新前。',
+                  ].join('\n\n'),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('确认更新'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  void _rollbackUpdate(SubscriptionSource source) {
+    final bool ok = widget.controller.rollbackSubscriptionUpdate(source.id);
+    widget.engine?.notifyExternalConfigChange();
+    showSkySnackBar(
+      context,
+      ok ? '「${source.name}」已回滚到更新前' : '没有可回滚的更新记录',
+    );
   }
 
   // ------------------------------------------------------------------
@@ -1378,6 +1447,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               ImportScope.nodesAndStrategy => '更新方式：节点和策略一起更新',
               ImportScope.nodesAndTemplate => '更新方式：节点和路由模板一起更新',
             });
+      case 'rollbackUpdate':
+        _rollbackUpdate(source);
       case 'export':
         core.Subscription? current;
         for (final core.Subscription sub in widget.controller.subscriptions) {
@@ -1417,7 +1488,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 TextButton(
                   onPressed: () => Navigator.of(dialogContext).pop(true),
                   style: TextButton.styleFrom(
-                    foregroundColor: AppColors.danger,
+                    foregroundColor: context.palette.danger,
                   ),
                   child: const Text('删除'),
                 ),
@@ -1476,6 +1547,115 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return false;
   }
 
+  /// Local overlay editor （节点本地覆盖层）: alias / region /
+  /// force-usable / hidden, stored beside the subscription so
+  /// updates never wipe it.
+  Future<void> _editNodeOverride(ExitNode node) async {
+    final core.ProxyNode? raw = _coreNodeById(node.id);
+    if (raw == null) return;
+    final core.NodeOverride? existing =
+        widget.controller.nodeOverrideOf(node.id);
+    final TextEditingController aliasController =
+        TextEditingController(text: existing?.alias ?? '');
+    final TextEditingController regionController =
+        TextEditingController(text: existing?.region ?? '');
+    bool forceUsable = existing?.forceUsable ?? false;
+    bool hidden = existing?.hidden ?? false;
+    final bool? saved = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => StatefulBuilder(
+        builder: (BuildContext context, StateSetter setDialogState) =>
+            AlertDialog(
+          title: const Text('本地覆盖'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '只改本机显示与归组，订阅更新不会冲掉。原名：${raw.name}',
+                  style: AppText.of(context).caption(),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                TextField(
+                  key: const ValueKey<String>('node-override-alias'),
+                  controller: aliasController,
+                  decoration: skyInputDecoration(
+                    context,
+                    label: '别名',
+                    hint: '留空用原名',
+                    icon: Icons.label_outline,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                TextField(
+                  key: const ValueKey<String>('node-override-region'),
+                  controller: regionController,
+                  decoration: skyInputDecoration(
+                    context,
+                    label: '地区代码',
+                    hint: '如 HK / JP，留空不覆盖',
+                    icon: Icons.public_outlined,
+                  ),
+                ),
+                if (raw.isInfoNode)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('信息节点强制可用'),
+                    subtitle: const Text('把它当真实出口进池与编译'),
+                    value: forceUsable,
+                    onChanged: (bool v) =>
+                        setDialogState(() => forceUsable = v),
+                  ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('隐藏节点'),
+                  subtitle: const Text('不进池与选择列表，本页仍可取消隐藏'),
+                  value: hidden,
+                  onChanged: (bool v) => setDialogState(() => hidden = v),
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            if (existing != null)
+              TextButton(
+                onPressed: () {
+                  widget.controller.setNodeOverride(node.id, null);
+                  widget.engine?.notifyExternalConfigChange();
+                  Navigator.of(dialogContext).pop(false);
+                  showSkySnackBar(context, '已清除「${raw.name}」的本地覆盖');
+                },
+                child: const Text('清除覆盖'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('保存'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (saved != true || !mounted) return;
+    final String alias = aliasController.text.trim();
+    final String region = regionController.text.trim().toUpperCase();
+    widget.controller.setNodeOverride(
+      node.id,
+      core.NodeOverride(
+        alias: alias.isEmpty ? null : alias,
+        region: region.isEmpty ? null : region,
+        forceUsable: forceUsable,
+        hidden: hidden,
+      ),
+    );
+    widget.engine?.notifyExternalConfigChange();
+    showSkySnackBar(context, '已保存「${raw.name}」的本地覆盖');
+  }
+
   Future<void> _nodeMenu(ExitNode node) async {
     final String? action = await showModalBottomSheet<String>(
       context: context,
@@ -1504,6 +1684,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 'favorite',
               ),
             ],
+            _menuTile(
+              sheetContext,
+              Icons.tune_outlined,
+              '本地覆盖（别名 / 地区 / 隐藏）',
+              'override',
+            ),
             _menuTile(sheetContext, Icons.ios_share_outlined, '分享节点', 'share'),
             _menuTile(
               sheetContext,
@@ -1518,6 +1704,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
     if (action == null || !mounted) return;
     switch (action) {
+      case 'override':
+        await _editNodeOverride(node);
       case 'speed':
         await _speedTestNode(node);
       case 'favorite':
@@ -1581,7 +1769,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     String value, {
     bool danger = false,
   }) {
-    final Color color = danger ? AppColors.danger : context.palette.textPrimary;
+    final Color color =
+        danger ? context.palette.danger : context.palette.textPrimary;
     return ListTile(
       contentPadding: EdgeInsets.zero,
       leading: Icon(icon, size: 18, color: color),
@@ -1645,7 +1834,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         candidate.latencyLabel,
                         style: AppText.of(context).mono(
                           size: 12,
-                          color: AppColors.latencyColor(candidate.latencyMs),
+                          color:
+                              context.palette.latencyColor(candidate.latencyMs),
                         ),
                       ),
                 onTap: () => Navigator.of(sheetContext).pop(candidate.id),
@@ -2022,8 +2212,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       child: const Text('取消')),
                   TextButton(
                       onPressed: () => Navigator.of(c).pop(true),
-                      child: const Text('清空',
-                          style: TextStyle(color: AppColors.danger))),
+                      child: Text('清空',
+                          style: TextStyle(color: context.palette.danger))),
                 ],
               ),
             );
@@ -2147,8 +2337,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 Padding(
                   padding: const EdgeInsets.only(top: AppSpacing.s6),
                   child: StatusDot(
-                    color:
-                        source.healthy ? AppColors.success : AppColors.warning,
+                    color: source.healthy
+                        ? context.palette.success
+                        : context.palette.warning,
                     size: 8,
                   ),
                 ),
@@ -2221,12 +2412,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         value: 'export',
                         child: Text('分享订阅'),
                       ),
+                      if (widget.controller.subscriptionRollbackOf(source.id) !=
+                          null)
+                        const PopupMenuItem<String>(
+                          value: 'rollbackUpdate',
+                          child: Text('回滚上次更新'),
+                        ),
                     ],
-                    const PopupMenuItem<String>(
+                    PopupMenuItem<String>(
                       value: 'delete',
                       child: Text(
                         '删除',
-                        style: TextStyle(color: AppColors.danger),
+                        style: TextStyle(color: context.palette.danger),
                       ),
                     ),
                   ],
@@ -2274,7 +2471,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     child: SkyProgressBar(
                       fraction: source.usageFraction,
                       color: source.usageFraction > 0.85
-                          ? AppColors.warning
+                          ? context.palette.warning
                           : AppColors.accent,
                     ),
                   ),
@@ -2501,9 +2698,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _ => 'Auto',
       };
 
-  static Color _modeColorOf(String mode) => switch (mode) {
+  static Color _modeColorOf(BuildContext context, String mode) =>
+      switch (mode) {
         '手动选择' => AppColors.neutral,
-        '故障转移' => AppColors.warning,
+        '故障转移' => context.palette.warning,
         '负载均衡' => AppColors.accentViolet,
         _ => AppColors.accentBlue,
       };
@@ -2513,14 +2711,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       padding: const EdgeInsets.symmetric(
           horizontal: AppSpacing.sm, vertical: AppSpacing.s3),
       decoration: BoxDecoration(
-        color: AppColors.success.withValues(alpha: 0.14),
+        color: context.palette.success.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
       child: Text(
         context.pick('$count 节点', '$count nodes'),
         style: AppText.of(
           context,
-        ).caption(AppColors.success).copyWith(fontWeight: FontWeight.w700),
+        )
+            .caption(context.palette.success)
+            .copyWith(fontWeight: FontWeight.w700),
       ),
     );
   }
@@ -2704,7 +2904,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                 : _modeBadgeOf(group.mode),
                             color: group.isChain
                                 ? AppColors.accentViolet
-                                : _modeColorOf(group.mode),
+                                : _modeColorOf(context, group.mode),
                           ),
                           _countCapsule(memberIds.length),
                           Container(
@@ -2723,8 +2923,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                 color:
                                     selected == null || selected.latencyMs <= 0
                                         ? context.palette.textMuted
-                                        : AppColors.latencyColor(
-                                            selected.latencyMs),
+                                        : context.palette
+                                            .latencyColor(selected.latencyMs),
                                 weight: FontWeight.w700,
                               ),
                             ),
@@ -2732,7 +2932,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                           if (group.excludedIds.isNotEmpty)
                             TagChip(
                               label: '已排除 ${group.excludedIds.length}',
-                              color: AppColors.warning,
+                              color: context.palette.warning,
                             ),
                           if (group.policiesEnabled == false)
                             const TagChip(
@@ -2824,6 +3024,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             protocolLabel: n.protocol,
             sourceName: n.sourceName,
             latencyLabel: n.latencyLabel,
+            sourceId:
+                _coreNodeById(n.id)?.subscriptionId ?? core.kManualSourceId,
+            protocolWire: _coreNodeById(n.id)?.protocol.wireName ?? '',
           ),
       ],
       existing: oldPool,
@@ -3051,6 +3254,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         selectorType: core.SelectorType.manual,
         selectedNodeId: hops.last,
         chainNodeIds: List<String>.of(hops),
+        // Editing an imported chain must keep its owning
+        // subscription, or the next re-import appends a duplicate
+        // instead of replacing this pool in place.
+        sourceSubscriptionId: existing == null
+            ? null
+            : widget.engine!.profile
+                .poolById(existing.id)
+                ?.sourceSubscriptionId,
       ),
     );
     showSkySnackBar(context, '代理链「$name」已保存（${hops.length} 跳）');
@@ -3103,6 +3314,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           selectedNodeId: old?.selectedNodeId,
           includeDirect: old?.includeDirect ?? false,
           includeReject: old?.includeReject ?? false,
+          // Same as the chain editor: regenerating must not drop
+          // the owning subscription of an imported pool.
+          sourceSubscriptionId: old?.sourceSubscriptionId,
         ),
       );
     });
@@ -3395,7 +3609,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                               label: _favoriteScopeLabel(favoriteScope),
                               color: favoriteScope == FavoriteScope.poolOnly
                                   ? AppColors.accentViolet
-                                  : AppColors.warning,
+                                  : context.palette.warning,
                             ),
                           if (node.isInfo || node.isUnsupported)
                             Container(
@@ -3404,19 +3618,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                 vertical: AppSpacing.s1,
                               ),
                               decoration: BoxDecoration(
-                                color:
-                                    AppColors.warning.withValues(alpha: 0.14),
+                                color: context.palette.warning
+                                    .withValues(alpha: 0.14),
                                 borderRadius:
                                     BorderRadius.circular(AppRadius.pill),
                                 border: Border.all(
-                                  color:
-                                      AppColors.warning.withValues(alpha: 0.45),
+                                  color: context.palette.warning
+                                      .withValues(alpha: 0.45),
                                 ),
                               ),
                               child: Text(
                                 context.tr(node.isInfo ? '信息' : 'xhttp 不支持'),
                                 style: TextStyle(
-                                  color: AppColors.warning,
+                                  color: context.palette.warning,
                                   fontSize: AppType.label,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -3496,7 +3710,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     // 仅本池收藏， gold with a violet dot = both, outline = none.
     final Color starColor = switch (favoriteScope) {
       FavoriteScope.poolOnly => AppColors.accentViolet,
-      FavoriteScope.global || FavoriteScope.both => AppColors.warning,
+      FavoriteScope.global || FavoriteScope.both => context.palette.warning,
       FavoriteScope.none => context.palette.textMuted,
     };
     return Stack(
@@ -4184,7 +4398,7 @@ class _ImportFormatPicker extends StatelessWidget {
               padding: const EdgeInsets.only(bottom: AppSpacing.md),
               child: Text(
                 '先新建一个字段映射模板，保存后可反复复用。',
-                style: AppText.of(context).bodySmall(AppColors.danger),
+                style: AppText.of(context).bodySmall(context.palette.danger),
               ),
             ),
         ],
@@ -5061,7 +5275,8 @@ class _LocalFileImportSheetState extends State<_LocalFileImportSheet> {
         ),
         if (_error != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
-          Text(_error!, style: AppText.of(context).bodySmall(AppColors.danger)),
+          Text(_error!,
+              style: AppText.of(context).bodySmall(context.palette.danger)),
         ],
         const SizedBox(height: AppSpacing.md),
         _GradientButton(
@@ -5420,7 +5635,7 @@ class _SearchSheetState extends State<_SearchSheet> {
                                     n.latencyLabel,
                                     style: AppText.of(context).mono(
                                       size: 12,
-                                      color: AppColors.latencyColor(
+                                      color: context.palette.latencyColor(
                                         n.latencyMs,
                                       ),
                                     ),

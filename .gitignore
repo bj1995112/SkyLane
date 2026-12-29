@@ -23,6 +23,8 @@ secrets.*
 .pub/
 build/
 coverage/
+# Golden-test failure artifacts (regenerated on every mismatch)
+test/failures/
 doc/api/
 *.iml
 .idea/

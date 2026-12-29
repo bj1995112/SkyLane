@@ -14,7 +14,10 @@ import '../core/ruleset_updater.dart' show sanitizeImportedRulesetRef;
 import 'app_store.dart';
 import 'home_cards.dart';
 import 'node_probe.dart';
+import 'subscription_diff.dart';
 import 'subscription_service.dart';
+
+export 'subscription_diff.dart';
 
 /// UI import-scope names (kept as strings here to avoid a data->UI
 /// import cycle; values mirror the page enum).
@@ -37,6 +40,8 @@ class ImportReport {
     this.skippedCount = 0,
     this.previousNodeCount = 0,
     this.staleReferencesCleaned = 0,
+    this.updateDiff,
+    this.cancelled = false,
   });
 
   final int nodeCount;
@@ -62,6 +67,13 @@ class ImportReport {
   /// longer contains. Nodes still present keep their old id via
   /// full-config reconciliation, so their references survive.
   final int staleReferencesCleaned;
+
+  /// Node-level diff of a subscription update （新增/移除/变更/
+  /// 重命名）, null for plain imports.
+  final SubscriptionUpdateDiff? updateDiff;
+
+  /// The user cancelled at the diff preview; nothing changed.
+  final bool cancelled;
   final List<String> warnings;
   final String formatLabel;
   final bool containsStrategy;
@@ -248,16 +260,50 @@ class AppController extends ChangeNotifier {
   List<ProxyNode> get manualNodes => _state.manualNodes;
   List<ProxyNode> get allNodes => _state.allNodes;
 
+  /// Local overlay for [nodeId], null when none is set.
+  NodeOverride? nodeOverrideOf(String nodeId) => _state.nodeOverrides[nodeId];
+
+  /// [node] with its local overlay applied (alias / region /
+  /// force-usable). Hidden is a list-level concern and is not
+  /// applied here; see [visibleNodes].
+  ProxyNode applyNodeOverride(ProxyNode node) =>
+      _state.nodeOverrides[node.id]?.applyTo(node) ?? node;
+
+  bool isNodeHidden(String nodeId) =>
+      _state.nodeOverrides[nodeId]?.hidden ?? false;
+
+  /// Saves (or clears, when empty/null) the local overlay for
+  /// [nodeId]. Persisted beside the subscription, so updates
+  /// never wipe it.
+  void setNodeOverride(String nodeId, NodeOverride? override) {
+    if (override == null || override.isEmpty) {
+      _state.nodeOverrides.remove(nodeId);
+    } else {
+      _state.nodeOverrides[nodeId] = override;
+    }
+    _persist();
+  }
+
   /// Nodes visible in the pool: enabled subscriptions + manual
-  /// nodes, minus subscription info pseudo-nodes （剩余流量/到期/
-  /// 官网…), which are account notices, not exits. They remain in
-  /// [subscriptions] so the node list can show them marked 信息.
+  /// nodes, with local overlays applied, minus subscription
+  /// info pseudo-nodes （剩余流量/到期/官网… — account notices,
+  /// not exits, unless the overlay force-marks one usable) and
+  /// minus overlay-hidden nodes. Info/hidden nodes remain in
+  /// [subscriptions] so the node list can show / unhide them.
   List<ProxyNode> get visibleNodes => <ProxyNode>[
         for (final Subscription s in _state.subscriptions)
           if (metaOf(s.id).enabled)
-            ...s.nodes.where((ProxyNode n) => !n.isInfoNode),
+            for (final ProxyNode n in s.nodes)
+              if (!isNodeHidden(n.id) &&
+                  (!n.isInfoNode ||
+                      (_state.nodeOverrides[n.id]?.forceUsable ?? false)))
+                applyNodeOverride(n),
         if (_state.manualEnabled)
-          ..._state.manualNodes.where((ProxyNode n) => !n.isInfoNode),
+          for (final ProxyNode n in _state.manualNodes)
+            if (!isNodeHidden(n.id) &&
+                (!n.isInfoNode ||
+                    (_state.nodeOverrides[n.id]?.forceUsable ?? false)))
+              applyNodeOverride(n),
       ];
 
   /// Whether 手动添加 nodes participate in selection (the manual
@@ -497,6 +543,8 @@ class AppController extends ChangeNotifier {
     }
     _state.subscriptionTemplates.clear();
     _state.importedProfileBases.clear();
+    _state.nodeOverrides.clear();
+    _state.subscriptionRollbacks.clear();
     _state.subscriptionOrder.clear();
     _state.manualEnabled = true;
     _state.activeProfile = defaultProfile();
@@ -564,7 +612,45 @@ class AppController extends ChangeNotifier {
         ruleSets: profile.ruleSets.map(sanitizeImportedRulesetRef).toList(),
       );
 
+  /// Pre-restore snapshot info for the UI, null when none.
+  PreRestoreSnapshot? get preRestoreSnapshot => _state.preRestoreSnapshot;
+
+  /// Rolls back to the automatic snapshot taken before the last
+  /// restore. The current state becomes the new snapshot, so
+  /// rolling back again re-applies the restore (toggle).
+  /// Returns false when there is no snapshot.
+  bool rollbackPreRestoreSnapshot() {
+    final PreRestoreSnapshot? snap = _state.preRestoreSnapshot;
+    if (snap == null) return false;
+    final StoredState restored;
+    try {
+      final (Map<String, dynamic> migrated, int _) =
+          migrateStoredStateJson(snap.stateJson);
+      restored = StoredState.fromJson(migrated);
+    } catch (e) {
+      _log('warn', '恢复前快照已损坏，无法回滚：$e');
+      return false;
+    }
+    replaceState(restored);
+    return true;
+  }
+
+  void clearPreRestoreSnapshot() {
+    if (_state.preRestoreSnapshot == null) return;
+    _state.preRestoreSnapshot = null;
+    _persist();
+  }
+
   void replaceState(StoredState restored) {
+    // Automatic pre-restore snapshot （恢复前自动快照）: whatever
+    // is live now is kept whole (minus its own snapshot, to
+    // stop nesting) so a wrong-file restore can be undone.
+    final Map<String, dynamic> beforeJson = _state.toJson()
+      ..remove('preRestoreSnapshot');
+    restored.preRestoreSnapshot = PreRestoreSnapshot(
+      capturedAt: DateTime.now(),
+      stateJson: beforeJson,
+    );
     final AppSettings local = _state.settings;
     final AppSettings incoming = restored.settings;
     if (incoming.webdavPassword.isEmpty && local.webdavPassword.isNotEmpty) {
@@ -627,7 +713,8 @@ class AppController extends ChangeNotifier {
 
   /// UI language (`zh-Hans` / `en`); persisted, default Chinese.
   void setLanguage(String language) {
-    settings.language = language == 'en' ? 'en' : 'zh-Hans';
+    settings.language =
+        language == 'en' || language == 'system' ? language : 'zh-Hans';
     _persist();
   }
 
@@ -736,7 +823,10 @@ class AppController extends ChangeNotifier {
     // result must not resurrect them as measured exits.
     final Set<String> infoIds = <String>{
       for (final ProxyNode n in allNodes)
-        if (n.isInfoNode || n.isXhttpNode) n.id,
+        if ((n.isInfoNode &&
+                !(_state.nodeOverrides[n.id]?.forceUsable ?? false)) ||
+            n.isXhttpNode)
+          n.id,
     };
     final DateTime now = DateTime.now();
     results.forEach((String id, ({int? ms, String? error}) r) {
@@ -1396,14 +1486,19 @@ class AppController extends ChangeNotifier {
     final List<String> warnings = List<String>.of(staged.warnings);
     // Ids must also be unique against nodes already on device
     // (manual / other subscriptions), not just within this batch.
+    // A replace import additionally inherits node identity from
+    // the subscription it replaces (same reconcile as update):
+    // without it a renamed node got a fresh parser id and its
+    // pool membership / favourites / latency were cleaned as
+    // stale even though the endpoint never changed.
+    final Set<String> reservedIds = <String>{
+      for (final ProxyNode n in allNodes)
+        if (!replacedNodes.contains(n)) n.id,
+    };
     final (List<ProxyNode> uniqueNodes, Map<String, String> idRemap) =
-        _uniquifyNodeIds(
-      nodes,
-      <String>{
-        for (final ProxyNode n in allNodes)
-          if (!replacedNodes.contains(n)) n.id,
-      },
-    );
+        replaceIndex >= 0
+            ? _reconcileNodeIds(replacedNodes, nodes, reservedIds: reservedIds)
+            : _uniquifyNodeIds(nodes, reservedIds);
     // Provider-suggested refresh interval wins over the generic
     // daily default, but never over an explicit user choice / off.
     final int? providerInterval = fetched.profileUpdateIntervalHours;
@@ -1632,10 +1727,105 @@ class AppController extends ChangeNotifier {
   /// Manual / self-built nodes and other subscriptions are never
   /// touched. A failed fetch/parse keeps the old nodes. Honours
   /// [scope] (the remembered choice unless the UI asked again).
+  /// Pre-update rollback snapshot for [subscriptionId], null
+  /// when the subscription was never updated (or was deleted).
+  SubscriptionRollback? subscriptionRollbackOf(String subscriptionId) =>
+      _state.subscriptionRollbacks[subscriptionId];
+
+  /// Rolls [subscriptionId] back to before its last update:
+  /// nodes, meta, active profile, template / merge base and the
+  /// node-reference maps all return to the captured state. The
+  /// state being replaced becomes the new rollback snapshot, so
+  /// rolling back again re-applies the update (toggle).
+  /// Returns false when there is nothing to roll back to.
+  bool rollbackSubscriptionUpdate(String subscriptionId) {
+    final SubscriptionRollback? snap =
+        _state.subscriptionRollbacks[subscriptionId];
+    final int index =
+        _state.subscriptions.indexWhere((s) => s.id == subscriptionId);
+    if (snap == null || index < 0) return false;
+    final SubscriptionRollback current =
+        _captureSubscriptionRollback(_state.subscriptions[index]);
+    _state.subscriptions[index] = snap.subscription;
+    if (snap.meta != null) {
+      _state.metaBySubscriptionId[subscriptionId] = snap.meta!;
+    }
+    _state.activeProfile = snap.activeProfile?.clone();
+    _state.subscriptionTemplates
+        .removeWhere((t) => t.subscriptionId == subscriptionId);
+    if (snap.template != null) {
+      _state.subscriptionTemplates.insert(0, snap.template!);
+    }
+    if (snap.importedBase != null) {
+      _state.importedProfileBases[subscriptionId] = snap.importedBase!.clone();
+    } else {
+      _state.importedProfileBases.remove(subscriptionId);
+    }
+    _state.favoriteNodeIds
+      ..clear()
+      ..addAll(snap.favoriteNodeIds);
+    _state.poolFavoriteNodeIds
+      ..clear()
+      ..addAll(snap.poolFavoriteNodeIds.map(
+        (k, v) => MapEntry<String, List<String>>(k, List<String>.of(v)),
+      ));
+    _state.groupSelections
+      ..clear()
+      ..addAll(snap.groupSelections);
+    _state.nodeDetours
+      ..clear()
+      ..addAll(snap.nodeDetours);
+    _state.nodeLatencies
+      ..clear()
+      ..addAll(snap.nodeLatencies);
+    _state.nodeOverrides
+      ..clear()
+      ..addAll(snap.nodeOverrides);
+    settings.selectedNodeId = snap.selectedNodeId;
+    _state.subscriptionRollbacks[subscriptionId] = current;
+    _bumpGeneration(subscriptionId);
+    _persist();
+    return true;
+  }
+
+  /// Deep-copied snapshot of everything an update of
+  /// [subscription] can rewrite, for [rollbackSubscriptionUpdate].
+  SubscriptionRollback _captureSubscriptionRollback(
+    Subscription subscription,
+  ) {
+    final SubscriptionTemplate? template = templateOf(subscription.id);
+    return SubscriptionRollback(
+      subscription: Subscription.fromJson(subscription.toJson()),
+      capturedAt: DateTime.now(),
+      meta: _state.metaBySubscriptionId[subscription.id] == null
+          ? null
+          : SubscriptionMeta.fromJson(
+              _state.metaBySubscriptionId[subscription.id]!.toJson()),
+      activeProfile: _state.activeProfile?.clone(),
+      template: template == null
+          ? null
+          : SubscriptionTemplate.fromJson(template.toJson()),
+      importedBase: _state.importedProfileBases[subscription.id]?.clone(),
+      favoriteNodeIds: List<String>.of(_state.favoriteNodeIds),
+      poolFavoriteNodeIds: _state.poolFavoriteNodeIds.map(
+        (k, v) => MapEntry<String, List<String>>(k, List<String>.of(v)),
+      ),
+      groupSelections: Map<String, String>.of(_state.groupSelections),
+      nodeDetours: Map<String, String>.of(_state.nodeDetours),
+      nodeLatencies: _state.nodeLatencies.map(
+        (k, v) =>
+            MapEntry<String, NodeLatency>(k, NodeLatency.fromJson(v.toJson())),
+      ),
+      nodeOverrides: Map<String, NodeOverride>.of(_state.nodeOverrides),
+      selectedNodeId: settings.selectedNodeId,
+    );
+  }
+
   Future<ImportReport> updateSubscription(
     Subscription subscription, {
     required String scope,
     ImportProgress? onProgress,
+    Future<bool> Function(SubscriptionUpdateDiff diff)? confirmUpdate,
   }) async {
     if (_isUpdateInFlight(subscription.id)) {
       throw SubscriptionFetchException('该订阅正在更新中，请稍候');
@@ -1665,6 +1855,26 @@ class AppController extends ChangeNotifier {
           '${parsed.errors.isEmpty ? '' : '（${sanitizeParseError(parsed.errors.first)}）'}',
         );
       }
+      // Sudden-drop guard: a panel hiccup / partial payload /
+      // wrong-format response can parse to a handful of nodes and
+      // would wholesale-replace a healthy subscription, orphaning
+      // pool membership and favourites. When the payload loses
+      // more than half of a non-trivial node list, keep the old
+      // nodes and fail the update instead. A genuine shrink this
+      // large can still be applied deliberately via 替换导入
+      // (replace import), which does not pass through here.
+      final int previousCount = _state.subscriptions
+              .where((s) => s.id == subscription.id)
+              .map((s) => s.nodes.length)
+              .firstOrNull ??
+          subscription.nodes.length;
+      if (previousCount >= 10 && parsed.nodes.length * 2 < previousCount) {
+        throw SubscriptionFetchException(
+          '更新已取消：新内容只有 ${parsed.nodes.length} 个节点，'
+          '远少于现在的 $previousCount 个，疑似机场返回异常或内容不完整，'
+          '已保留原节点。如确认机场确实删减了节点，请用替换导入强制更新',
+        );
+      }
       // Staging is pure: nothing has mutated yet, so a delete
       // racing the fetch/parse can still abort cleanly below.
       final _StagedImport staged = await _stageScopeAsync(
@@ -1676,7 +1886,7 @@ class AppController extends ChangeNotifier {
       );
       final List<ProxyNode> parsedNodes = staged.nodes;
       final List<String> warnings = List<String>.of(staged.warnings);
-      final int index =
+      int index =
           _state.subscriptions.indexWhere((s) => s.id == subscription.id);
       if (index < 0 || _generationOf(subscription.id) != generation) {
         throw SubscriptionFetchException('订阅已被删除，更新已取消');
@@ -1684,8 +1894,40 @@ class AppController extends ChangeNotifier {
       // Commit against the current record, not the possibly
       // stale object captured at start (rename/interval edits
       // made during the fetch survive).
-      final Subscription current = _state.subscriptions[index];
+      Subscription current = _state.subscriptions[index];
       final List<ProxyNode> previousNodes = _state.subscriptions[index].nodes;
+      // Diff preview （差异预览）: computed against the staged
+      // payload before anything mutates; cancelling here leaves
+      // nodes, profile and meta exactly as they were (and does
+      // not record an update error).
+      final SubscriptionUpdateDiff updateDiff =
+          diffSubscriptionNodes(previousNodes, parsedNodes);
+      if (confirmUpdate != null && !await confirmUpdate(updateDiff)) {
+        if (_generationOf(subscription.id) != generation) {
+          throw SubscriptionFetchException('订阅已被删除，更新已取消');
+        }
+        return ImportReport(
+          nodeCount: previousNodes.length,
+          regionCount: groupNodesByRegion(previousNodes).length,
+          warnings: const <String>[],
+          formatLabel: formatLabelOf(parsed.format),
+          containsStrategy: parsed.hasRoutingInfo,
+          previousNodeCount: previousNodes.length,
+          updateDiff: updateDiff,
+          cancelled: true,
+        );
+      }
+      // The preview dialog awaited: re-locate the record (a
+      // rename during the dialog survives; a delete aborts).
+      index = _state.subscriptions.indexWhere((s) => s.id == subscription.id);
+      if (index < 0 || _generationOf(subscription.id) != generation) {
+        throw SubscriptionFetchException('订阅已被删除，更新已取消');
+      }
+      current = _state.subscriptions[index];
+      // Rollback snapshot （更新回滚）: captured pre-commit on
+      // every update, manual or automatic.
+      _state.subscriptionRollbacks[subscription.id] =
+          _captureSubscriptionRollback(current);
       // Carry ids over for nodes that are still the same endpoint
       // (parser ids hash name@server:port, so a rename or an
       // option change would otherwise orphan pool membership,
@@ -1760,6 +2002,7 @@ class AppController extends ChangeNotifier {
         skippedCount: staged.skippedCount,
         previousNodeCount: previousNodes.length,
         staleReferencesCleaned: staleCleaned,
+        updateDiff: updateDiff,
       );
     } catch (e) {
       // Only record the failure when this subscription still
@@ -1807,7 +2050,17 @@ class AppController extends ChangeNotifier {
                 o.protocol == n.protocol &&
                 o.server.toLowerCase() == n.server.toLowerCase() &&
                 o.port == n.port,
-          );
+          ) ??
+          // Endpoint moved: unique name+protocol keeps the id
+          // (mirrors the diff preview's 变更 classification).
+          (pool
+                      .where((ProxyNode o) =>
+                          o.name == n.name && o.protocol == n.protocol)
+                      .length ==
+                  1
+              ? take(
+                  (ProxyNode o) => o.name == n.name && o.protocol == n.protocol)
+              : null);
       String id = same?.id ?? n.id;
       if (!usedIds.add(id)) {
         int suffix = 2;
@@ -2154,6 +2407,10 @@ class AppController extends ChangeNotifier {
     _state.subscriptions.removeWhere((s) => s.id == subscriptionId);
     _state.metaBySubscriptionId.remove(subscriptionId);
     _state.scopeBySubscriptionId.remove(subscriptionId);
+    _state.subscriptionRollbacks.remove(subscriptionId);
+    for (final ProxyNode n in removedNodes) {
+      _state.nodeOverrides.remove(n.id);
+    }
     _state.importedProfileBases.remove(subscriptionId);
     _state.subscriptionTemplates
         .removeWhere((t) => t.subscriptionId == subscriptionId);

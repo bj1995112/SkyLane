@@ -27,6 +27,9 @@ import io.flutter.plugin.common.MethodChannel
 object KernelState {
     @Volatile var state: String = "stopped"
     @Volatile var profileName: String? = null
+    // Notification / QS-tile labels (出口 / 模式), set on start.
+    @Volatile var exitName: String? = null
+    @Volatile var modeLabel: String? = null
     @Volatile var startedAtEpochMs: Long = 0L
     // Latest CommandStatus sample, written by the VPN service's
     // CommandClient subscription; read by getTrafficStats.
@@ -156,6 +159,12 @@ object KernelEvents {
 object KernelActions {
     /** Trigger a urltest sweep of one group tag; true if accepted. */
     @Volatile var urlTestGroup: ((String) -> Boolean)? = null
+
+    /**
+     * Live-switch a selector group to a member tag via libbox
+     * selectOutbound; true only when the kernel accepted it.
+     */
+    @Volatile var selectOutbound: ((String, String) -> Boolean)? = null
 }
 
 /**
@@ -163,6 +172,14 @@ object KernelActions {
  * 在 MainActivity.configureFlutterEngine 中调用 [register]。
  */
 object KernelChannel {
+    // Live switches run off the main thread (the libbox call is a
+    // blocking RPC) and strictly in request order, so rapid
+    // manual switches cannot land out of order.
+    private val selectExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "skylane-select").apply { isDaemon = true }
+    }
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
     private const val METHOD_CHANNEL = "com.skylane.app/kernel"
     private const val EVENT_CHANNEL = "com.skylane.app/kernel_events"
     const val VPN_REQUEST_CODE = 1002
@@ -236,35 +253,74 @@ object KernelChannel {
                                 null,
                             )
                         } else {
-                            val intent = Intent(activity, SkyLaneVpnService::class.java)
-                                .setAction(SkyLaneVpnService.ACTION_START)
-                                .putExtra(SkyLaneVpnService.EXTRA_CONFIG_JSON, config)
-                                .putExtra(
-                                    SkyLaneVpnService.EXTRA_PROFILE_NAME,
-                                    call.argument<String>("profileName"),
-                                )
-                            // 保存为候选配置：内核真跑起来后才晋升
-                            // last-known-good（开机自连/回滚用），
-                            // 启动失败不覆盖上次可用配置。
-                            BootState.saveCandidateConfig(
-                                activity,
-                                config,
-                                call.argument<String>("profileName"),
-                            )
-                            KernelState.state = "starting"
-                            KernelEvents.emitState("starting", "正在启动内核…")
-                            // startForegroundService 为 API 26+，minSdk 24 需守卫。
-                            try {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    activity.startForegroundService(intent)
-                                } else {
-                                    activity.startService(intent)
-                                }
-                                result.success(true)
-                            } catch (e: Exception) {
+                            // 配置经文件传递，Intent 只带 token：
+                            // 大配置放 Intent extra 会撞 Binder
+                            // ~1MB 事务上限（TransactionTooLarge）。
+                            val token =
+                                BootState.savePendingStartConfig(activity, config)
+                            if (token == null) {
                                 KernelState.state = "error"
-                                KernelEvents.emitState("error", e.message)
-                                result.error("start_failed", e.message, null)
+                                KernelEvents.emitState(
+                                    "error",
+                                    "配置写入失败，无法启动内核",
+                                )
+                                result.error(
+                                    "start_failed",
+                                    "failed to persist pending config",
+                                    null,
+                                )
+                            } else {
+                                val intent =
+                                    Intent(activity, SkyLaneVpnService::class.java)
+                                        .setAction(SkyLaneVpnService.ACTION_START)
+                                        .putExtra(
+                                            SkyLaneVpnService.EXTRA_CONFIG_TOKEN,
+                                            token,
+                                        )
+                                        .putExtra(
+                                            SkyLaneVpnService.EXTRA_PROFILE_NAME,
+                                            call.argument<String>("profileName"),
+                                        )
+                                        .putExtra(
+                                            SkyLaneVpnService.EXTRA_EXIT_NAME,
+                                            call.argument<String>("exitName"),
+                                        )
+                                        .putExtra(
+                                            SkyLaneVpnService.EXTRA_MODE_LABEL,
+                                            call.argument<String>("modeLabel"),
+                                        )
+                                // 保存为候选配置：内核真跑起来后才晋升
+                                // last-known-good（开机自连/回滚用），
+                                // 启动失败不覆盖上次可用配置。
+                                BootState.saveCandidateConfig(
+                                    activity,
+                                    config,
+                                    call.argument<String>("profileName"),
+                                    call.argument<String>("exitName"),
+                                    call.argument<String>("modeLabel"),
+                                )
+                                KernelState.state = "starting"
+                                KernelEvents.emitState("starting", "正在启动内核…")
+                                // startForegroundService 为 API 26+，minSdk 24 需守卫。
+                                try {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                        activity.startForegroundService(intent)
+                                    } else {
+                                        activity.startService(intent)
+                                    }
+                                    result.success(true)
+                                } catch (e: Exception) {
+                                    // 服务没拉起来，pending 文件别留着
+                                    // 被下次启动误读（token 一次性，
+                                    // 这里直接消费掉）。
+                                    BootState.consumePendingStartConfig(
+                                        activity,
+                                        token,
+                                    )
+                                    KernelState.state = "error"
+                                    KernelEvents.emitState("error", e.message)
+                                    result.error("start_failed", e.message, null)
+                                }
                             }
                         }
                     }
@@ -277,6 +333,11 @@ object KernelChannel {
                             activity.startService(intent)
                         }
                         result.success(true)
+                    }
+                    "consumeLaunchAction" -> {
+                        val action = pendingLaunchAction
+                        pendingLaunchAction = null
+                        result.success(action)
                     }
                     "getStatus" -> result.success(
                         mapOf(
@@ -307,6 +368,25 @@ object KernelChannel {
                                     false
                                 },
                         )
+                    }
+                    "selectOutbound" -> {
+                        val groupTag = call.argument<String>("groupTag")
+                        val outboundTag = call.argument<String>("outboundTag")
+                        val handler = KernelActions.selectOutbound
+                        if (groupTag == null || outboundTag == null ||
+                            handler == null
+                        ) {
+                            result.success(false)
+                        } else {
+                            selectExecutor.execute {
+                                val ok = try {
+                                    handler(groupTag, outboundTag)
+                                } catch (e: Exception) {
+                                    false
+                                }
+                                mainHandler.post { result.success(ok) }
+                            }
+                        }
                     }
                     "syncPlatformSettings" -> {
                         BootState.syncSettings(

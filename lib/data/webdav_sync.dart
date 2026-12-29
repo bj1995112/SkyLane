@@ -29,6 +29,22 @@ class WebDavException implements Exception {
   String toString() => message;
 }
 
+/// True when [rawUrl] is a plain-http WebDAV target. Backup
+/// encryption is a later batch; until then plain http means the
+/// Basic-auth password and the whole backup (subscription tokens,
+/// node credentials) cross the network readable — and a restore
+/// can be tampered with in transit — so the UI must warn hard and
+/// ask for explicit confirmation before any http transfer.
+bool webDavUrlIsPlainHttp(String rawUrl) =>
+    Uri.tryParse(rawUrl.trim())?.scheme.toLowerCase() == 'http';
+
+/// Strong-warning copy shown inline and in the confirmation
+/// dialog before any plain-http WebDAV transfer.
+const String webDavPlainHttpWarning = '当前 WebDAV 地址是 http 明文：用户名密码、备份里的订阅链接与'
+    '节点凭据都会以明文传输，同一网络或中间环节可窃听；从云端恢复时'
+    '内容也可能被篡改。强烈建议改用 https 地址；仅在完全可信的'
+    '局域网内才考虑继续。';
+
 /// Resolves the backup file URL for a user-entered WebDAV [rawUrl].
 /// Throws [WebDavException] when the URL is not usable.
 Uri webDavFileUri(String rawUrl) {
@@ -200,6 +216,11 @@ const int backupVersion = 1;
 /// the file is sensitive and the UI warns accordingly.
 String buildBackupJson(StoredState state, {DateTime? exportedAt}) {
   final Map<String, dynamic> stateJson = state.toJson();
+  // Local recovery aids stay local: the pre-restore snapshot is
+  // a whole second copy of the state (local secrets included)
+  // and subscription rollbacks duplicate old node credentials.
+  stateJson.remove('preRestoreSnapshot');
+  stateJson.remove('subscriptionRollbacks');
   final Object? settings = stateJson['settings'];
   if (settings is Map) {
     settings['webdavPassword'] = '';
@@ -244,6 +265,9 @@ StoredState parseBackupJson(String text) {
   }
   if (decoded is! Map) {
     throw WebDavException('备份文件格式不正确，无法恢复');
+  }
+  if (decoded['kind'] == 'skylane-backup-encrypted') {
+    throw WebDavException('这是口令加密的备份，请先输入口令解密再恢复');
   }
   final Map<String, dynamic> root =
       decoded.map((k, v) => MapEntry<String, dynamic>(k.toString(), v));
@@ -340,6 +364,7 @@ void _validateBackupSections(Map<String, dynamic> doc) {
     'metaBySubscriptionId',
     'nodeLatencies',
     'importedProfileBases',
+    'nodeOverrides',
   ]) {
     final Object? value = doc[key];
     if (value == null) continue;

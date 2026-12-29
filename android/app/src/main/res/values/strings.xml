@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qs_tile_label">SkyLane</string>
+    <string name="shortcut_toggle_short">连接/断开</string>
+    <string name="shortcut_toggle_long">一键连接或断开 SkyLane</string>
+    <string name="shortcut_insights_short">洞察</string>
+    <string name="shortcut_insights_long">打开 SkyLane 洞察</string>
+    <string name="shortcut_tools_short">工具</string>
+    <string name="shortcut_tools_long">打开 SkyLane 工具与诊断</string>
+</resources>

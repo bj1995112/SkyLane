@@ -203,9 +203,13 @@ void main() {
       e.setNodes(<ProxyNode>[node('hk1')]);
       await connectRunning(e);
       e.setNodes(<ProxyNode>[node('hk1', port: 8443)]);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(startCalls, 2);
-      expect(e.lastReloadReceipt.state, ReloadReceiptState.accepted);
+      // Reload is async (sanitize + compile + hand-off); a fixed
+      // delay flakes under parallel test load, so wait for the
+      // observable outcome instead.
+      await waitFor(() => startCalls == 2, 'reload dispatched');
+      await waitFor(
+          () => e.lastReloadReceipt.state == ReloadReceiptState.accepted,
+          'reload accepted');
       e.debugIngestKernelEvent(const KernelLogEvent('info', '[core] 配置已应用', 0));
       expect(e.lastReloadReceipt.state, ReloadReceiptState.applied);
     });

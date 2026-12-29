@@ -18,8 +18,10 @@ class SkyLaneVpnService : VpnService() {
         private const val TAG = "SkyLaneVpnService"
         const val ACTION_START = "com.skylane.app.action.START"
         const val ACTION_STOP = "com.skylane.app.action.STOP"
-        const val EXTRA_CONFIG_JSON = "configJson"
+        const val EXTRA_CONFIG_TOKEN = "configToken"
         const val EXTRA_PROFILE_NAME = "profileName"
+        const val EXTRA_EXIT_NAME = "exitName"
+        const val EXTRA_MODE_LABEL = "modeLabel"
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

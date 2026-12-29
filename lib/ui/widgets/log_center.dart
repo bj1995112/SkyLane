@@ -220,8 +220,8 @@ class _LogCenterBodyState extends State<LogCenterBody> {
   Color _levelColor(BuildContext context, EngineLogEntry e) {
     if (e.isRoutineConnectionError) return context.palette.textMuted;
     return switch (e.level) {
-      'error' => AppColors.danger,
-      'warn' => AppColors.warning,
+      'error' => context.palette.danger,
+      'warn' => context.palette.warning,
       _ => context.palette.textSecondary,
     };
   }
@@ -427,21 +427,21 @@ class _LogCenterBodyState extends State<LogCenterBody> {
               _summaryChip(
                 '错误',
                 errors,
-                AppColors.danger,
+                context.palette.danger,
                 selected: _level == '错误',
                 onTap: () => setState(() => _level = '错误'),
               ),
               _summaryChip(
                 '警告',
                 warns,
-                AppColors.warning,
+                context.palette.warning,
                 selected: _level == '警告',
                 onTap: () => setState(() => _level = '警告'),
               ),
               _summaryChip(
                 '连接事件',
                 connections,
-                AppColors.accentMint,
+                context.palette.success,
                 selected: _category == '连接',
                 onTap: () => setState(() => _category = '连接'),
               ),
@@ -649,7 +649,7 @@ class _LogCenterBodyState extends State<LogCenterBody> {
             icon: const Icon(Icons.delete_outline, size: 17),
             label: Text(context.tr(_filterActive ? '清除筛选出的日志' : '清除全部日志')),
             style: TextButton.styleFrom(
-              foregroundColor: AppColors.danger,
+              foregroundColor: context.palette.danger,
               minimumSize: const Size(0, 44),
               padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
             ),

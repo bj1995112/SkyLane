@@ -43,7 +43,7 @@ flutter build apk --release --target-platform android-arm64 \
 
 ## 规则集锁文件
 
-`tool/rulesets.lock.json` 固定每个内置规则集的 tag、URL、大小与 SHA-256。CI 下载后逐个校验，漂移即失败；CI 缓存规则集：有锁文件时 key 含锁文件哈希长期缓存；无锁文件时按 ISO 周滚动缓存、跨周自动重新下载；tag 发布不走缓存永远现下载。命中时只做 `--verify-only` 校验、不联网。
+`tool/rulesets.lock.json` 固定每个内置规则集的 tag、URL、大小与 SHA-256（已于 2026-12-29 用 `--update-lock --primary-only` 真实下载生成，55 条）。CI 下载后逐个校验，漂移即失败；锁文件缺失或不合法 CI 直接失败，不再警告后打包未钉 SHA 的规则集。CI 缓存规则集：key 含锁文件哈希、只认精确命中（无前缀回退）；tag 发布不走缓存永远现下载。命中时只做 `--verify-only` 校验、不联网。
 
 上游规则集更新频繁，锁文件漂移失败是预期信号：确认是正常上游更新后刷新并同批提交：
 
@@ -52,7 +52,7 @@ flutter build apk --release --target-platform android-arm64 \
 dart run tool/bundle_rulesets.dart --update-lock --primary-only
 ```
 
-首次生成同理。CI 的 symbols artifact 里含生成的 `manifest.json`，其 `sets` 与锁文件同构，也可直接提交为 `tool/rulesets.lock.json`（但字节可能来自镜像，正式锁仍建议用上面的命令生成）。
+首次生成同理（已完成，见上）。CI 的 symbols artifact 里含生成的 `manifest.json`，其 `sets` 与锁文件同构，也可直接提交为 `tool/rulesets.lock.json`（但字节可能来自镜像，正式锁仍建议用上面的命令生成）。
 
 ## 版本号与发版
 
@@ -62,7 +62,7 @@ dart run tool/bundle_rulesets.dart --update-lock --primary-only
 
 1. 改 `pubspec.yaml` 版本（`+N` 必须递增），同步 `AppConfig`，攒齐改动一次推送 `main`，确认 CI 绿。
 2. 打 tag 并推送：`git tag vX.Y.Z && git push origin vX.Y.Z`。tag 必须与 pubspec 的 versionName 一致，否则 CI 在 test job 就失败。
-3. CI 构建并校验 APK 后自动创建 GitHub Release，资产为 `SkyLane-vX.Y.Z-arm64-release.apk` 与同名 `.sha256` 文件。应用内「检查更新」读 `bj1995112/SkyLane` 的 `releases/latest` 并优先挑含 arm64+release 的 APK 资产，所以正式版不要改资产命名、不要标 prerelease。
+3. CI 构建并校验 APK 后自动创建 GitHub Release，资产为 `SkyLane-vX.Y.Z-arm64-release.apk` 与同名 `.sha256` 文件。应用内「检查更新」读 `bj1995112/SkyLane` 的 `releases/latest` 并优先挑含 arm64+release 的 APK 资产；判新以 Release 说明里的 `versionCode` 为准（缺失时回退 versionName 比较），下载后用资产 `digest` / `.sha256` 文件校验 SHA-256，不符或无校验信息拒绝安装。所以正式版不要改资产命名、不要标 prerelease，说明里的 `versionCode N` 与 SHA-256 不要删改。
 4. 发布后编辑 Release 说明，补中文更新摘要。自动生成的说明中文在前、只含事实项；英文提交列表如需附上，放在中文段之后，不要把英文列表放进中文段。
 
 带 `-` 后缀的 tag（如 `v0.1.0-beta.1`）会发布为 prerelease，`releases/latest` 不会把它推给应用内更新，适合内测。
@@ -93,8 +93,8 @@ keystore 本体同样切勿提交到仓库（`.gitignore` 已排除 `*.keystore`
 三个 job：
 
 1. **test（硬门禁）**：钉版 Flutter、`pub get --enforce-lockfile`、版本号单一来源校验、`flutter analyze --no-fatal-infos`（error/warning 挡出包，info 只报告）、`tool/` 的 Python 单测、`flutter test`（排除硬编码本地字体/路径的截图与 golden 测试）。不过不出包。
-2. **build**：JDK 17、钉版 Flutter、校验 Gradle wrapper 版本、按 内核版本+NDK+Go+构建脚本哈希 缓存或自构建 libbox、打包内置规则集（锁校验/缓存）、按签名策略构建 arm64 APK，然后用 `apksigner verify` 与 `aapt dump badging/xmltree` 校验签名、包名、版本、arm64 原生库与 `allowBackup=false`，生成 APK 构成报告（`tool/apk_report.py`，进 Step Summary）。
-3. **release**（仅 tag）：单独持有 `contents: write`，下载 build 的 artifact、复核 SHA-256 后发布 GitHub Release。
+2. **build**：JDK 17、钉版 Flutter、校验 Gradle wrapper 版本、按 内核版本+NDK+Go+构建脚本哈希 缓存或自构建 libbox、打包内置规则集（锁校验/缓存）、按签名策略构建 arm64 APK，然后用 `apksigner verify` 与 `aapt dump badging/xmltree/permissions` 断言签名（release-signed 不得是 Android Debug 证书）、包名、版本、arm64 原生库、`allowBackup=false`、非 debuggable、minSdk=24、必备权限齐全且无意外危险权限，并校验内置规则集 manifest/.srs 真的进了包且与锁文件条数一致，生成 APK 构成报告（`tool/apk_report.py`，进 Step Summary）。
+3. **release**（仅 tag）：单独持有 `contents: write`，下载 build 的 artifact，断言 tag 与 versionName 一致、dist 里恰有 1 个 APK、复核 SHA-256 且 `.sha256` 文件与 Release 说明里的 versionCode/SHA 自检通过后发布 GitHub Release。
 
 构建速度约定：Gradle 开 `org.gradle.caching`+`parallel`（`android/gradle.properties`），CI 把依赖缓存（按构建脚本哈希）与 build cache（滚动 key，每次保存新一份）拆开缓存；libbox AAR、Flutter SDK、pub 包、规则集（见上）各自缓存；测试门禁 `--concurrency=4`；APK artifact 免压缩上传。改缓存 key 时注意 actions/cache 不可变：内容随源码变的缓存必须滚动 key，否则永远恢复旧货。
 
@@ -107,7 +107,7 @@ keystore 本体同样切勿提交到仓库（`.gitignore` 已排除 `*.keystore`
 
 - 所有第三方 action 按完整 commit SHA 钉版并带版本注释，由 `.github/dependabot.yml` 每周提更新 PR；不要改回 `@v4` 这类浮动 tag。注意 `subosito/flutter-action` 内部仍按 tag 调用 `actions/cache`，这是上游实现，仓库侧无法钉住。
 - Flutter / Go / NDK / Gradle wrapper / sing-box 内核全部钉版，升级改工作流 `env` 并验证后再推。JDK 只钉到 Temurin 17 大版本，补丁版随 setup-java 浮动。
-- `pubspec.lock` 必须提交，CI 用 `--enforce-lockfile` 强制锁定依赖。
+- `pubspec.lock` 必须提交，CI 用 `--enforce-lockfile` 强制锁定依赖；缺失直接失败，不浮动解析。
 
 ## 签名策略与 CI Secrets
 
@@ -148,7 +148,7 @@ base64 -i skylane-release.keystore | tr -d '\n' > skylane-release.keystore.base6
 ## 数据备份与权限面（与构建相关的约定）
 
 - `AndroidManifest.xml` 设 `android:allowBackup="false"`：应用数据含订阅令牌、节点密码、WebDAV 凭据与内核配置，禁止云备份/设备迁移带走。换机靠应用内 WebDAV 备份或重新导入。CI 会校验此属性真的进了 APK。
-- 权限只声明代码真正申请/使用的：`NEARBY_WIFI_DEVICES` 原生层从未申请，已移除；将来改走它读 SSID 时与运行时申请代码同批恢复。`POST_NOTIFICATIONS` 已声明，但运行时申请尚未实现（原生/Dart 待办），未授权时前台服务通知可能不在通知栏展示。
+- 权限只声明代码真正申请/使用的：`NEARBY_WIFI_DEVICES` 原生层从未申请，已移除；将来改走它读 SSID 时与运行时申请代码同批恢复。`POST_NOTIFICATIONS` 已声明且运行时申请已实现（连接前申请一次，见 `KernelChannel.requestNotificationPermission`）；用户拒绝时前台服务通知可能不在通知栏展示，隧道本身不受影响。
 
 ## 常见问题
 

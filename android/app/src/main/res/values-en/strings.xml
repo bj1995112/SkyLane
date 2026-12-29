@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="qs_tile_label">SkyLane</string>
+    <string name="shortcut_toggle_short">Connect/Disconnect</string>
+    <string name="shortcut_toggle_long">Toggle SkyLane connection</string>
+    <string name="shortcut_insights_short">Insights</string>
+    <string name="shortcut_insights_long">Open SkyLane Insights</string>
+    <string name="shortcut_tools_short">Tools</string>
+    <string name="shortcut_tools_long">Open SkyLane Tools &amp; diagnostics</string>
+</resources>

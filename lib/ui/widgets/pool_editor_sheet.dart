@@ -37,6 +37,8 @@ class PoolEditorNode {
     required this.protocolLabel,
     required this.sourceName,
     this.latencyLabel = '',
+    this.sourceId = kManualSourceId,
+    this.protocolWire = '',
   });
 
   final String id;
@@ -49,6 +51,13 @@ class PoolEditorNode {
   /// Owning subscription name (or 手动添加）, for 按订阅 grouping.
   final String sourceName;
   final String latencyLabel;
+
+  /// Owning subscription id ([kManualSourceId] for manual
+  /// nodes), for the 来源 dynamic condition.
+  final String sourceId;
+
+  /// [ProxyProtocol.wireName], for the 协议 dynamic condition.
+  final String protocolWire;
 
   String get regionName => regionNameOf(regionCode == '--' ? null : regionCode);
 }
@@ -72,8 +81,12 @@ const List<(SelectorType, String, String)> poolSelectorModes =
   (SelectorType.manual, '手动', '固定使用下方指定的节点'),
   (SelectorType.auto, '自动', '定期测速，选延迟最低的节点'),
   (SelectorType.smart, '智能', '更频繁测速，延迟接近时不频繁切换'),
-  (SelectorType.failover, '故障转移', '优先第一个健康节点，失效时快速切换'),
-  (SelectorType.loadBalance, '负载均衡', '在池内节点之间分摊连接（urltest 近似）'),
+  // sing-box has no ordered-failover or load-balancing outbound:
+  // both compile to urltest (frequent probing). Say so plainly
+  // instead of promising first-healthy ordering / connection
+  // spreading the kernel does not do.
+  (SelectorType.failover, '故障转移', '频繁测速选当前最优，失效时快速切换（urltest 近似，非按顺序转移）'),
+  (SelectorType.loadBalance, '负载均衡', '频繁测速选当前最优（urltest 近似，内核无真负载均衡，不分摊连接）'),
 ];
 
 String poolSelectorLabel(SelectorType type) => poolSelectorModes
@@ -145,6 +158,14 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
   late bool _includeDirect;
   late bool _includeReject;
   late final Set<String> _regions;
+  late final Set<String> _sources;
+  late final Set<String> _protocols;
+  late final TextEditingController _nameIncludeController;
+  late final TextEditingController _nameExcludeController;
+  late final TextEditingController _multiplierController;
+  late final TextEditingController _urltestUrlController;
+  late final TextEditingController _urltestIntervalController;
+  late final TextEditingController _urltestToleranceController;
   late final Set<String> _picked;
   late final Set<String> _excluded;
   String? _manualNodeId;
@@ -169,13 +190,32 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
       for (final String r in old?.regionFilter ?? const <String>[])
         r.toUpperCase(),
     };
-    final Set<String> known = widget.nodes.map((n) => n.id).toSet();
-    _picked = <String>{
-      ...(old?.nodeIds ?? widget.initialPickedIds).where(known.contains),
-    };
-    _excluded = <String>{
-      ...(old?.excludedNodeIds ?? const <String>[]).where(known.contains),
-    };
+    _sources = <String>{...?old?.sourceSubscriptionIds};
+    _protocols = <String>{...?old?.protocolFilter};
+    _nameIncludeController =
+        TextEditingController(text: old?.nameKeywords.join(', ') ?? '');
+    _nameExcludeController =
+        TextEditingController(text: old?.nameExcludeKeywords.join(', ') ?? '');
+    _multiplierController = TextEditingController(
+      text: old?.excludeMultiplierAbove == null
+          ? ''
+          : _trimNumber(old!.excludeMultiplierAbove!),
+    );
+    _urltestUrlController = TextEditingController(text: old?.urltestUrl ?? '');
+    _urltestIntervalController = TextEditingController(
+      text: old?.urltestIntervalSeconds?.toString() ?? '',
+    );
+    _urltestToleranceController = TextEditingController(
+      text: old?.urltestToleranceMs?.toString() ?? '',
+    );
+    // Keep ids that are not in the current node list (node
+    // temporarily gone after a subscription update, or the caller
+    // passed a subset): filtering them out here silently dropped
+    // pool members / exclusions on every save, even a rename-only
+    // edit. Unknown ids simply do not render as rows; they stay
+    // in the saved definition and revive if the node returns.
+    _picked = <String>{...(old?.nodeIds ?? widget.initialPickedIds)};
+    _excluded = <String>{...(old?.excludedNodeIds ?? const <String>[])};
     _manualNodeId = old?.selectedNodeId;
     _nameDirty = old != null || widget.initialName.isNotEmpty;
     _nameController = TextEditingController(
@@ -189,8 +229,23 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
   void dispose() {
     _nameController.dispose();
     _searchController.dispose();
+    _nameIncludeController.dispose();
+    _nameExcludeController.dispose();
+    _multiplierController.dispose();
+    _urltestUrlController.dispose();
+    _urltestIntervalController.dispose();
+    _urltestToleranceController.dispose();
     super.dispose();
   }
+
+  static String _trimNumber(double v) =>
+      v == v.roundToDouble() ? '${v.toInt()}' : '$v';
+
+  static List<String> _splitKeywords(String text) => text
+      .split(RegExp(r'[,，]'))
+      .map((String k) => k.trim())
+      .where((String k) => k.isNotEmpty)
+      .toList();
 
   String _generatedName() {
     if (_includeAll) return '全部节点';
@@ -223,8 +278,44 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     return Map<String, int>.fromEntries(entries);
   }
 
-  bool _coveredDynamically(PoolEditorNode node) =>
-      _includeAll || _regions.contains(node.regionCode);
+  /// The dynamic definition currently shown in the editor, as a
+  /// probe pool so membership preview uses the exact compiler
+  /// matcher ([poolDynamicMatches]).
+  ExitPool get _dynamicProbe => ExitPool(
+        id: 'pool-editor-probe',
+        name: '',
+        regionFilter: _regions.toList(),
+        sourceSubscriptionIds: _sources.toList(),
+        protocolFilter: _protocols.toList(),
+        nameKeywords: _splitKeywords(_nameIncludeController.text),
+        nameExcludeKeywords: _splitKeywords(_nameExcludeController.text),
+        excludeMultiplierAbove:
+            double.tryParse(_multiplierController.text.trim()),
+        includeAll: _includeAll,
+      );
+
+  bool get _hasConditions =>
+      _sources.isNotEmpty ||
+      _protocols.isNotEmpty ||
+      _nameIncludeController.text.trim().isNotEmpty ||
+      _nameExcludeController.text.trim().isNotEmpty ||
+      _multiplierController.text.trim().isNotEmpty;
+
+  bool _coveredDynamically(PoolEditorNode node) {
+    if (!_includeAll && _regions.isEmpty && !_hasConditions) return false;
+    return poolDynamicMatches(
+      _dynamicProbe,
+      ProxyNode(
+        id: node.id,
+        name: node.name,
+        protocol: ProxyProtocol.fromWire(node.protocolWire),
+        server: '',
+        port: 0,
+        region: node.regionCode == '--' ? null : node.regionCode,
+        subscriptionId: node.sourceId == kManualSourceId ? null : node.sourceId,
+      ),
+    );
+  }
 
   /// Effective membership — mirrors the compiler exactly.
   bool _isMember(PoolEditorNode node) =>
@@ -236,6 +327,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
   bool get _hasMembershipDefinition =>
       _includeAll ||
       _regions.isNotEmpty ||
+      _hasConditions ||
       _picked.isNotEmpty ||
       _includeDirect ||
       _includeReject;
@@ -315,10 +407,36 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
       return '至少勾选一个节点，或选择全部 / 地区动态纳入';
     }
     if (_memberCount == 0 &&
+        _picked.isEmpty &&
         !_includeDirect &&
         !_includeReject &&
         widget.nodes.isNotEmpty) {
       return '当前没有可用成员：勾选的节点都被排除了';
+    }
+    final String multiplier = _multiplierController.text.trim();
+    if (multiplier.isNotEmpty &&
+        (double.tryParse(multiplier) == null ||
+            double.parse(multiplier) <= 0)) {
+      return '排除倍率填一个正数，如 2 表示排除 2 倍以上节点';
+    }
+    final String probeUrl = _urltestUrlController.text.trim();
+    if (probeUrl.isNotEmpty) {
+      final Uri? uri = Uri.tryParse(probeUrl);
+      if (uri == null ||
+          (uri.scheme != 'http' && uri.scheme != 'https') ||
+          uri.host.isEmpty) {
+        return '测速 URL 需是 http(s):// 开头的完整地址';
+      }
+    }
+    final String interval = _urltestIntervalController.text.trim();
+    if (interval.isNotEmpty &&
+        (int.tryParse(interval) == null || int.parse(interval) < 10)) {
+      return '测速间隔至少 10 秒';
+    }
+    final String tolerance = _urltestToleranceController.text.trim();
+    if (tolerance.isNotEmpty &&
+        (int.tryParse(tolerance) == null || int.parse(tolerance) < 0)) {
+      return '测速容差填非负毫秒数';
     }
     return null;
   }
@@ -336,7 +454,13 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
         : (_manualNodeId == kDirectMemberId && _includeDirect) ||
                 (_manualNodeId == kRejectMemberId && _includeReject)
             ? _manualNodeId
-            : members.any((n) => n.id == _manualNodeId)
+            : members.any((n) => n.id == _manualNodeId) ||
+                    (_manualNodeId != null &&
+                        _picked.contains(_manualNodeId) &&
+                        !_excluded.contains(_manualNodeId))
+                // Second arm: the pinned node is a preserved member
+                // missing from the current node list; keep the pin
+                // instead of silently re-pinning to the first row.
                 ? _manualNodeId
                 : (members.isEmpty ? null : members.first.id);
     Navigator.of(context).pop(
@@ -347,19 +471,44 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           // Chain pools keep their ordered hops untouched; the
           // chain editor owns membership for them.
           nodeIds: _isChain ? List<String>.of(old!.nodeIds) : _picked.toList(),
-          regionFilter: _isChain
-              ? List<String>.of(old!.regionFilter)
-              : (_includeAll ? <String>[] : _regions.toList()),
+          regionFilter: _regions.toList(),
           excludedNodeIds: _isChain
               ? List<String>.of(old!.excludedNodeIds)
               : _excluded.toList(),
           chainNodeIds:
               _isChain ? List<String>.of(old!.chainNodeIds) : const <String>[],
+          sourceSubscriptionIds: _isChain
+              ? List<String>.of(old!.sourceSubscriptionIds)
+              : _sources.toList(),
+          protocolFilter: _isChain
+              ? List<String>.of(old!.protocolFilter)
+              : _protocols.toList(),
+          nameKeywords: _isChain
+              ? List<String>.of(old!.nameKeywords)
+              : _splitKeywords(_nameIncludeController.text),
+          nameExcludeKeywords: _isChain
+              ? List<String>.of(old!.nameExcludeKeywords)
+              : _splitKeywords(_nameExcludeController.text),
+          excludeMultiplierAbove: _isChain
+              ? old!.excludeMultiplierAbove
+              : double.tryParse(_multiplierController.text.trim()),
           includeAll: _isChain ? old!.includeAll : _includeAll,
           includeDirect: _isChain ? old!.includeDirect : _includeDirect,
           includeReject: _isChain ? old!.includeReject : _includeReject,
           selectorType: _isChain ? old!.selectorType : _selector,
           selectedNodeId: selected,
+          sourceSubscriptionId: old?.sourceSubscriptionId,
+          urltestUrl: _isChain
+              ? old!.urltestUrl
+              : (_urltestUrlController.text.trim().isEmpty
+                  ? null
+                  : _urltestUrlController.text.trim()),
+          urltestIntervalSeconds: _isChain
+              ? old!.urltestIntervalSeconds
+              : int.tryParse(_urltestIntervalController.text.trim()),
+          urltestToleranceMs: _isChain
+              ? old!.urltestToleranceMs
+              : int.tryParse(_urltestToleranceController.text.trim()),
         ),
       ),
     );
@@ -378,7 +527,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           ),
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(true),
-            style: TextButton.styleFrom(foregroundColor: AppColors.danger),
+            style:
+                TextButton.styleFrom(foregroundColor: context.palette.danger),
             child: const Text('删除'),
           ),
         ],
@@ -465,7 +615,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                             Text(
                               '已有同名出口池，保存后会有两个「$name」',
                               style: AppText.of(context)
-                                  .caption(AppColors.warning),
+                                  .caption(context.palette.warning),
                             ),
                           ],
                           const SizedBox(height: AppSpacing.md),
@@ -558,6 +708,151 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                                 ),
                               ],
                             ),
+                            const SizedBox(height: AppSpacing.md),
+                            Text('动态条件（可选，与地区同时满足）',
+                                style: AppText.of(context).caption()),
+                            const SizedBox(height: AppSpacing.sm),
+                            Wrap(
+                              spacing: AppSpacing.sm,
+                              runSpacing: AppSpacing.sm,
+                              children: <Widget>[
+                                for (final (String, String) src
+                                    in _sourceOptions())
+                                  _dynamicChip(
+                                    label: '来源 · ${src.$2}',
+                                    selected: _sources.contains(src.$1),
+                                    onTap: () => setState(() {
+                                      if (!_sources.remove(src.$1)) {
+                                        _sources.add(src.$1);
+                                      }
+                                      _error = null;
+                                    }),
+                                  ),
+                                for (final (String, String) proto
+                                    in _protocolOptions())
+                                  _dynamicChip(
+                                    label: proto.$2,
+                                    selected: _protocols.contains(proto.$1),
+                                    onTap: () => setState(() {
+                                      if (!_protocols.remove(proto.$1)) {
+                                        _protocols.add(proto.$1);
+                                      }
+                                      _error = null;
+                                    }),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: AppSpacing.sm),
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey<String>(
+                                        'pool-editor-name-include'),
+                                    controller: _nameIncludeController,
+                                    onChanged: (_) =>
+                                        setState(() => _error = null),
+                                    decoration: skyInputDecoration(
+                                      context,
+                                      label: '名称包含',
+                                      hint: '逗号分隔，任一命中',
+                                      icon: Icons.text_fields,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: AppSpacing.sm),
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey<String>(
+                                        'pool-editor-name-exclude'),
+                                    controller: _nameExcludeController,
+                                    onChanged: (_) =>
+                                        setState(() => _error = null),
+                                    decoration: skyInputDecoration(
+                                      context,
+                                      label: '名称排除',
+                                      hint: '逗号分隔',
+                                      icon: Icons.block_outlined,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: AppSpacing.sm),
+                                Expanded(
+                                  child: TextField(
+                                    key: const ValueKey<String>(
+                                        'pool-editor-multiplier'),
+                                    controller: _multiplierController,
+                                    keyboardType:
+                                        const TextInputType.numberWithOptions(
+                                            decimal: true),
+                                    onChanged: (_) =>
+                                        setState(() => _error = null),
+                                    decoration: skyInputDecoration(
+                                      context,
+                                      label: '排除倍率 >',
+                                      hint: '如 2',
+                                      icon: Icons.close,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_selector != SelectorType.manual) ...<Widget>[
+                              const SizedBox(height: AppSpacing.md),
+                              Text('本池测速（urltest，留空跟随全局）',
+                                  style: AppText.of(context).caption()),
+                              const SizedBox(height: AppSpacing.sm),
+                              TextField(
+                                key: const ValueKey<String>(
+                                    'pool-editor-urltest-url'),
+                                controller: _urltestUrlController,
+                                onChanged: (_) => setState(() => _error = null),
+                                decoration: skyInputDecoration(
+                                  context,
+                                  label: '测速 URL',
+                                  hint: 'https://www.gstatic.com/generate_204',
+                                  icon: Icons.speed_outlined,
+                                ),
+                              ),
+                              const SizedBox(height: AppSpacing.sm),
+                              Row(
+                                children: <Widget>[
+                                  Expanded(
+                                    child: TextField(
+                                      key: const ValueKey<String>(
+                                          'pool-editor-urltest-interval'),
+                                      controller: _urltestIntervalController,
+                                      keyboardType: TextInputType.number,
+                                      onChanged: (_) =>
+                                          setState(() => _error = null),
+                                      decoration: skyInputDecoration(
+                                        context,
+                                        label: '间隔（秒）',
+                                        hint: '如 300',
+                                        icon: Icons.timer_outlined,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: AppSpacing.sm),
+                                  Expanded(
+                                    child: TextField(
+                                      key: const ValueKey<String>(
+                                          'pool-editor-urltest-tolerance'),
+                                      controller: _urltestToleranceController,
+                                      keyboardType: TextInputType.number,
+                                      onChanged: (_) =>
+                                          setState(() => _error = null),
+                                      decoration: skyInputDecoration(
+                                        context,
+                                        label: '容差（毫秒）',
+                                        hint: '如 50',
+                                        icon: Icons.tune_outlined,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
                             const SizedBox(height: AppSpacing.sm),
                             Text(
                               '保存后池内 $_memberCount 个节点'
@@ -685,7 +980,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                   if (_error != null) ...<Widget>[
                     Text(
                       _error!,
-                      style: AppText.of(context).bodySmall(AppColors.danger),
+                      style:
+                          AppText.of(context).bodySmall(context.palette.danger),
                     ),
                     const SizedBox(height: AppSpacing.sm),
                   ],
@@ -695,7 +991,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                         TextButton(
                           onPressed: _confirmDelete,
                           style: TextButton.styleFrom(
-                            foregroundColor: AppColors.danger,
+                            foregroundColor: context.palette.danger,
                           ),
                           child: const Text('删除'),
                         ),
@@ -715,6 +1011,30 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
         ),
       ),
     );
+  }
+
+  /// (sourceId, sourceName) pairs present in the node list,
+  /// plus any stored source with no current nodes (so editing
+  /// never silently drops the condition).
+  List<(String, String)> _sourceOptions() {
+    final Map<String, String> byId = <String, String>{
+      for (final String id in _sources)
+        id: id == kManualSourceId ? '手动添加' : '已删除订阅',
+    };
+    for (final PoolEditorNode n in widget.nodes) {
+      byId[n.sourceId] = n.sourceName;
+    }
+    return byId.entries.map((e) => (e.key, e.value)).toList();
+  }
+
+  List<(String, String)> _protocolOptions() {
+    final Map<String, String> byWire = <String, String>{
+      for (final String w in _protocols) w: w,
+    };
+    for (final PoolEditorNode n in widget.nodes) {
+      if (n.protocolWire.isNotEmpty) byWire[n.protocolWire] = n.protocolLabel;
+    }
+    return byWire.entries.map((e) => (e.key, e.value)).toList();
   }
 
   Widget _dynamicChip({

@@ -22,6 +22,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -685,6 +686,7 @@ class EngineController extends ChangeNotifier {
       o.httpInboundPort,
       o.rulesetCacheDirectory,
       o.nodeDomainResolverDirectDoh,
+      o.interruptExistConnections,
       // Platform-only (boot receiver), not a CompileOptions field.
       _app?.settings.autoConnectOnBoot,
     ]);
@@ -803,6 +805,7 @@ class EngineController extends ChangeNotifier {
       httpInboundPort: s.httpInboundPort,
       rulesetCacheDirectory: _store.rulesetDirectory,
       nodeDomainResolverDirectDoh: s.nodeDomainResolverDirectDoh,
+      interruptExistConnections: s.interruptExistConnections,
     );
   }
 
@@ -917,15 +920,13 @@ class EngineController extends ChangeNotifier {
       final ProxyNode? node = byId[id];
       if (node != null && usable(node) && seen.add(id)) out.add(node);
     }
-    final Set<String> regions =
-        pool.regionFilter.map((r) => r.toUpperCase()).toSet();
-    for (final ProxyNode node in _nodes) {
-      if (!usable(node) || seen.contains(node.id)) continue;
-      if (pool.includeAll ||
-          (node.region != null &&
-              regions.contains(node.region!.toUpperCase()))) {
-        seen.add(node.id);
-        out.add(node);
+    if (pool.hasDynamicMembership) {
+      for (final ProxyNode node in _nodes) {
+        if (!usable(node) || seen.contains(node.id)) continue;
+        if (poolDynamicMatches(pool, node)) {
+          seen.add(node.id);
+          out.add(node);
+        }
       }
     }
     return out;
@@ -1390,6 +1391,7 @@ class EngineController extends ChangeNotifier {
           return ref.copyWith(
             path: oldRef.path,
             version: oldRef.version,
+            contentHash: oldRef.contentHash,
             updatedAt: oldRef.updatedAt,
             sizeBytes: oldRef.sizeBytes,
             lastSource: oldRef.lastSource,
@@ -1435,11 +1437,50 @@ class EngineController extends ChangeNotifier {
   /// Edit how [poolId] picks its node: auto (urltest) / manual
   /// (selector with [selectedNodeId]) / failover / loadBalance.
   /// Applies to every policy bound to the pool.
+  ///
+  /// A manual→manual node switch while running goes through
+  /// libbox selectOutbound (live switch, no config reload, no
+  /// TUN rebuild) when the compiled structure is unchanged:
+  /// the pool was already a manual selector, no bound policy
+  /// had its own cloned selector group, and the target is a
+  /// current member. Any failure falls back to the hot reload,
+  /// so the kernel never silently keeps the old exit.
   void setPoolSelector(
     String poolId, {
     required SelectorType selectorType,
     String? selectedNodeId,
   }) {
+    final ExitPool? oldPool = _profile.poolById(poolId);
+    ({String groupTag, String outboundTag})? liveSwitch;
+    if (connected &&
+        !_reloadInFlight &&
+        selectorType == SelectorType.manual &&
+        selectedNodeId != null &&
+        selectedNodeId != kRejectMemberId &&
+        oldPool != null &&
+        oldPool.selectorType == SelectorType.manual &&
+        oldPool.chainNodeIds.isEmpty &&
+        _profile.policies.where((FlowPolicy p) => p.poolId == poolId).every(
+            (FlowPolicy p) =>
+                p.selectorType == SelectorType.manual &&
+                p.chainPoolId == null &&
+                (p.selectedNodeId == null ||
+                    p.selectedNodeId == oldPool.selectedNodeId))) {
+      final tags = compileTags(
+        _profile,
+        _nodes,
+        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{},
+      );
+      final String? groupTag = tags.poolTags[poolId];
+      final String? outboundTag = selectedNodeId == kDirectMemberId
+          ? (oldPool.includeDirect ? kDirectTag : null)
+          : (poolMembers(oldPool).any((ProxyNode n) => n.id == selectedNodeId)
+              ? tags.nodeTags[selectedNodeId]
+              : null);
+      if (groupTag != null && outboundTag != null) {
+        liveSwitch = (groupTag: groupTag, outboundTag: outboundTag);
+      }
+    }
     _profile = _profile.copyWith(
       pools: _profile.pools
           .map((pool) => pool.id == poolId
@@ -1461,7 +1502,39 @@ class EngineController extends ChangeNotifier {
     );
     notifyListeners();
     _persist();
-    _reloadIfRunning();
+    final ({String groupTag, String outboundTag})? live = liveSwitch;
+    if (live == null) {
+      _reloadIfRunning();
+      return;
+    }
+    // Optimistic selection for the UI; the kernel's group report
+    // confirms (or corrects) it right after.
+    _groupSelections[live.groupTag] = live.outboundTag;
+    notifyListeners();
+    unawaited(() async {
+      bool ok = false;
+      try {
+        ok = await KernelChannel.selectOutbound(
+          live.groupTag,
+          live.outboundTag,
+        ).timeout(const Duration(seconds: 5));
+      } catch (_) {
+        ok = false;
+      }
+      if (ok) {
+        _log('info', '已活切换出口（${live.groupTag} → ${live.outboundTag}）');
+        return;
+      }
+      // Safe degradation: full hot reload with the new selection,
+      // unless the user has already switched again / disconnected
+      // (then that newer intent owns the kernel state).
+      if (!connected) return;
+      if (_profile.poolById(poolId)?.selectedNodeId != selectedNodeId) {
+        return;
+      }
+      _log('warn', '活切换出口失败，改走配置热重载');
+      _reloadIfRunning();
+    }());
   }
 
   /// Enables/disables every policy bound to [poolId] (代理页分组
@@ -2145,6 +2218,7 @@ class EngineController extends ChangeNotifier {
           url: url,
           path: old?.path,
           version: old?.version,
+          contentHash: old?.contentHash,
           updatedAt: old?.updatedAt,
           sizeBytes: old?.sizeBytes,
           lastSource: old?.lastSource,
@@ -2344,7 +2418,12 @@ class EngineController extends ChangeNotifier {
         if (result.status != BundledInstallStatus.current) fresh++;
         return ref.copyWith(
           path: result.path,
-          version: result.entry.sha256,
+          // Bundled bytes have no upstream stamp; the manifest
+          // hash binds the content instead. Storing it as the
+          // version made every update check claim a new version
+          // (HEAD ETag never equals a content hash).
+          clearVersion: true,
+          contentHash: result.entry.sha256,
           updatedAt: result.generatedAt ?? ref.updatedAt,
           sizeBytes: result.entry.sizeBytes,
         );
@@ -3348,6 +3427,39 @@ class EngineController extends ChangeNotifier {
   /// Returns true only when the kernel accepted the start request;
   /// the running state itself arrives via events. A manual connect
   /// refills the self-heal budget.
+  /// Mode label for the native notification / QS tile:
+  /// 直连 / 全局 for the preset profiles, 规则 · 方案名 otherwise.
+  String get notificationModeLabel => switch (_profile.id) {
+        'preset-direct' => '直连',
+        'preset-global' => '全局',
+        _ => '规则 · ${_profile.name}',
+      };
+
+  /// Current-exit label for the native notification / QS tile:
+  /// the pinned node of the primary pool, 直连/拦截 for the
+  /// sentinel members, or 自动选择（池名） for auto pools (the
+  /// kernel picks; never guess a node name here).
+  String get notificationExitLabel {
+    if (_profile.finalDirect) return '直连';
+    ExitPool? pool;
+    for (final ExitPool candidate in _profile.pools) {
+      if (candidate.id == _profile.finalPoolId) pool = candidate;
+    }
+    pool ??=
+        _profile.pools.where((ExitPool e) => e.id == 'pool-proxy').firstOrNull;
+    pool ??= _profile.pools.firstOrNull;
+    if (pool == null) return '直连';
+    final String? selected = pool.selectedNodeId;
+    if (pool.selectorType == SelectorType.manual && selected != null) {
+      if (selected == kDirectMemberId) return '直连';
+      if (selected == kRejectMemberId) return '拦截';
+      for (final ProxyNode node in _nodes) {
+        if (node.id == selected) return node.name;
+      }
+    }
+    return '自动选择（${pool.name}）';
+  }
+
   Future<bool> connect() => _connectInternal(manual: true);
 
   Future<bool> _connectInternal({required bool manual}) {
@@ -3435,6 +3547,8 @@ class EngineController extends ChangeNotifier {
       final accepted = await KernelChannel.start(
         compiled.json!,
         profileName: _profile.name,
+        exitName: notificationExitLabel,
+        modeLabel: notificationModeLabel,
       ).timeout(const Duration(seconds: 15));
       if (cancelled()) {
         unawaited(KernelChannel.stop().catchError((Object e) {
@@ -3626,7 +3740,9 @@ class EngineController extends ChangeNotifier {
       at: _clock(),
       message: message,
     );
-    notifyListeners();
+    // An in-flight reload can land after dispose; recording the
+    // receipt is harmless, notifying a disposed notifier is not.
+    if (!_disposed) notifyListeners();
   }
 
   /// Mark a queued/pending reload as requested so the UI has a
@@ -3942,9 +4058,12 @@ class EngineController extends ChangeNotifier {
             continue;
           }
           _reloadDispatchedGeneration = generation;
-          final bool accepted =
-              await KernelChannel.start(compiled.json!, profileName: sceneName)
-                  .timeout(_reloadStartTimeout);
+          final bool accepted = await KernelChannel.start(
+            compiled.json!,
+            profileName: sceneName,
+            exitName: notificationExitLabel,
+            modeLabel: notificationModeLabel,
+          ).timeout(_reloadStartTimeout);
           // The native marker can beat this reply and already
           // resolve the receipt to applied/rolledBack; the late
           // accepted/rejected must not overwrite that terminal
@@ -3988,8 +4107,8 @@ class EngineController extends ChangeNotifier {
       } finally {
         _reloadInFlight = false;
       }
-      notifyListeners();
-      if (rerunQueued) _reloadIfRunning();
+      if (!_disposed) notifyListeners();
+      if (rerunQueued && !_disposed) _reloadIfRunning();
     }());
   }
 
@@ -4076,7 +4195,8 @@ class EngineController extends ChangeNotifier {
     if (!connected || _probingCurrentExit || _profile.pools.isEmpty) return;
     _probingCurrentExit = true;
     try {
-      final tags = compileTags(_profile, _nodes);
+      final tags = compileTags(_profile, _nodes,
+          detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
       // Manual / chain exit pools are selectors — no urltest
       // group to trigger; probing them only logged failures.
       final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
@@ -4180,7 +4300,9 @@ class EngineController extends ChangeNotifier {
   String? kernelSelectedNodeId(ExitPool pool) {
     final String? selectedTag = kernelSelectedTag(pool);
     if (selectedTag == null) return null;
-    return compileTags(_profile, _nodes).tagToNodeId[selectedTag];
+    return compileTags(_profile, _nodes,
+            detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{})
+        .tagToNodeId[selectedTag];
   }
 
   /// Raw outbound tag the kernel currently selects for [pool],
@@ -4188,7 +4310,8 @@ class EngineController extends ChangeNotifier {
   /// represent (`direct` for a DIRECT member, `<pool>链路N` for
   /// a chain pool's last hop). Null before any kernel report.
   String? kernelSelectedTag(ExitPool pool) {
-    final tags = compileTags(_profile, _nodes);
+    final tags = compileTags(_profile, _nodes,
+        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
     final String? poolTag = tags.poolTags[pool.id];
     if (poolTag == null) return null;
     final String? selectedTag = _groupSelections[poolTag];
@@ -4198,7 +4321,8 @@ class EngineController extends ChangeNotifier {
   final List<void Function()> _groupsWaiters = <void Function()>[];
 
   void _onGroups(List<KernelGroup> groups) {
-    final tags = compileTags(_profile, _nodes);
+    final tags = compileTags(_profile, _nodes,
+        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
     final Map<String, String> nodeIdByTag = tags.tagToNodeId;
     final Map<String, ({int? ms, String? error})> changed =
         <String, ({int? ms, String? error})>{};
@@ -4265,7 +4389,8 @@ class EngineController extends ChangeNotifier {
   }
 
   Future<Map<String, int?>> _urlTestRound(Duration timeout) async {
-    final tags = compileTags(_profile, _nodes);
+    final tags = compileTags(_profile, _nodes,
+        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
     // Only members of real urltest pools get a report. Manual /
     // chain pools compile to selectors and nodes outside every
     // auto pool are never probed by the kernel: absent from the
@@ -5480,7 +5605,10 @@ class EngineController extends ChangeNotifier {
       format: inspection.format,
       updateIntervalHours: existing?.updateIntervalHours ?? 168,
       downloadDetour: existing?.downloadDetour,
-      version: existing?.version,
+      // Stamp of the response that served these bytes (never
+      // the previous copy's), hash binds the stored content.
+      version: downloaded.stamp,
+      contentHash: sha256.convert(stored).toString(),
       updatedAt: DateTime.now(),
       enabled: true,
       sizeBytes: stored.length,
@@ -5556,7 +5684,7 @@ class EngineController extends ChangeNotifier {
   /// the preset updater); while connected and the setting is on it
   /// tries the local mixed inbound first, then direct. Reports the
   /// serving host. Throws a human-readable [StateError].
-  Future<({List<int> bytes, String host})> _downloadRulesetBytes(
+  Future<({List<int> bytes, String host, String? stamp})> _downloadRulesetBytes(
     String url,
   ) async {
     try {
@@ -5568,7 +5696,7 @@ class EngineController extends ChangeNotifier {
           await inspectRulesetBytesAsync(bytes, urlHint: url);
         },
       );
-      return (bytes: result.bytes, host: result.host);
+      return (bytes: result.bytes, host: result.host, stamp: result.stamp);
     } on StateError catch (e) {
       throw StateError('下载失败：${e.message}');
     }

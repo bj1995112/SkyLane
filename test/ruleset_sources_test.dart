@@ -161,14 +161,25 @@ void main() {
       final config = compileConfig(profile, <ProxyNode>[node]);
       final route = config['route'] as Map<String, dynamic>;
       final rules = (route['rules'] as List).cast<Map<String, dynamic>>();
-      // sniff, hijack-dns x2 (protocol + port 53), DoT 853
-      // reject, private, then custom rules.
-      expect(rules[3]['port'], <int>[853]);
-      expect(rules[3]['action'], 'reject');
-      expect(rules[5]['domain_suffix'], <String>['example.com']);
-      expect(rules[5]['outbound'], 'direct');
-      expect(rules[6]['ip_cidr'], <String>['1.2.3.4/32']);
-      expect(rules[6]['action'], 'reject');
+      // sniff, auth_user probe rules, hijack-dns x2 (protocol +
+      // port 53), DoT 853 reject, private, then custom rules.
+      // Locate by predicate: probe-rule count varies with pools.
+      final dot = rules.firstWhere(
+        (r) => r['port'] is List && (r['port'] as List).contains(853),
+      );
+      expect(dot['action'], 'reject');
+      final customDomain = rules.firstWhere(
+        (r) => r['domain_suffix'] is List &&
+            (r['domain_suffix'] as List).contains('example.com'),
+      );
+      expect(customDomain['outbound'], 'direct');
+      final customIp = rules.firstWhere(
+        (r) => r['ip_cidr'] is List &&
+            (r['ip_cidr'] as List).contains('1.2.3.4/32'),
+      );
+      expect(customIp['action'], 'reject');
+      // Custom rules still come after the DoT reject.
+      expect(rules.indexOf(customDomain), greaterThan(rules.indexOf(dot)));
       final sets = (route['rule_set'] as List).cast<Map<String, dynamic>>();
       final cn = sets.firstWhere((s) => s['tag'] == 'geosite-cn');
       expect(cn['url'], contains('cdn.statically.io'));

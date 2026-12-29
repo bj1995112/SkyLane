@@ -185,20 +185,50 @@ void main() {
         nodeIds: <String>['a', 'b'],
         chainNodeIds: <String>['a', 'b'],
       );
-      final Map<String, dynamic> config = compileConfig(
-        _profileWith(pool),
-        <ProxyNode>[
-          _node('a'),
-          _node('b'),
-          _node('x', name: '链池链路1'),
-        ],
-      );
+      final List<ProxyNode> nodes = <ProxyNode>[
+        _node('a'),
+        _node('b'),
+        _node('x', name: '链池链路1'),
+      ];
 
+      // Unreferenced-node pruning: x is in no pool/chain/detour, so
+      // it never compiles into an outbound and cannot claim the
+      // clone's tag — the clone keeps the plain tag, unsuffixed.
+      final Map<String, dynamic> pruned = compileConfig(
+        _profileWith(pool),
+        nodes,
+      );
+      final List<dynamic> prunedTags = _outbounds(pruned)
+          .map((Map<dynamic, dynamic> o) => o['tag'])
+          .toList();
+      expect(prunedTags.toSet().length, prunedTags.length);
+      expect(
+        _outbounds(pruned)
+            .where((Map<dynamic, dynamic> o) => o['server'] == 'x.example.com'),
+        isEmpty,
+      );
+      expect(_byTag(pruned, '链池')['default'], '链池链路2');
+      expect(_byTag(pruned, '链池链路2')['detour'], '链池链路1');
+      expect(_byTag(pruned, '链池链路1')['server'], 'a.example.com');
+
+      // Referenced collision: once x joins a pool its outbound is
+      // emitted under its own name, so the clone tag is suffixed
+      // and references point at the claimed (suffixed) tag.
+      final RoutingProfile profile = RoutingProfile(
+        id: 'p1',
+        name: 'test',
+        pools: <ExitPool>[
+          pool,
+          ExitPool(id: 'other', name: '其他池', nodeIds: <String>['x']),
+        ],
+        finalPoolId: pool.id,
+      );
+      final Map<String, dynamic> config = compileConfig(profile, nodes);
       final List<dynamic> tags = _outbounds(config)
           .map((Map<dynamic, dynamic> o) => o['tag'])
           .toList();
       expect(tags.toSet().length, tags.length);
-      // References point at the claimed (suffixed) clone tags.
+      expect(_byTag(config, '链池链路1')['server'], 'x.example.com');
       expect(_byTag(config, '链池')['default'], '链池链路2');
       expect(_byTag(config, '链池链路2')['detour'], '链池链路1 #2');
       expect(_byTag(config, '链池链路1 #2')['server'], 'a.example.com');
@@ -212,8 +242,8 @@ void main() {
       final FlowPolicy policy = FlowPolicy(
         id: 'pol1',
         name: '流媒体',
-        flowClass: FlowClass(
-            id: 'c1', name: '流媒体', domainSuffixes: ['netflix.com']),
+        flowClass:
+            FlowClass(id: 'c1', name: '流媒体', domainSuffixes: ['netflix.com']),
         poolId: 'exit',
         chainPoolId: 'front',
         logHits: false,
@@ -234,8 +264,7 @@ void main() {
       final List<dynamic> rules =
           (config['route'] as Map)['rules'] as List<dynamic>;
       expect(
-        rules.any((r) =>
-            r is Map && r['outbound'] == '流媒体二跳'),
+        rules.any((r) => r is Map && r['outbound'] == '流媒体二跳'),
         isTrue,
       );
       final FlowPolicy round = FlowPolicy.fromJson(policy.toJson());

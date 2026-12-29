@@ -6,6 +6,7 @@ library;
 
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/compiler.dart';
@@ -332,7 +333,7 @@ void main() {
       expect(info.apk?.size, 20);
     });
 
-    test('download streams to file and verifies size', () async {
+    test('download streams to file and verifies size and SHA-256', () async {
       final HttpServer server =
           await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => server.close(force: true));
@@ -352,6 +353,8 @@ void main() {
           name: 'skylane-arm64-release.apk',
           url: 'http://127.0.0.1:${server.port}/app.apk',
           size: payload.length,
+          // Download is fail-closed without a checksum now.
+          sha256Digest: sha256.convert(payload).toString(),
         ),
         dir,
         onProgress: (double? fraction, int received) => lastFraction = fraction,

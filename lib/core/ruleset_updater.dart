@@ -15,6 +15,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' show sha256;
+
 import 'custom_ruleset.dart' show inspectRulesetBytesAsync;
 import 'local_proxy_client.dart';
 import 'models.dart';
@@ -74,7 +76,11 @@ abstract class RulesetUpdater {
       throw StateError('规则集「${ref.displayName ?? ref.tag}」校验失败：'
           '下载到的内容不是有效的规则集');
     }
-    return atomicReplace(ref, bytes, version: result.remoteVersion);
+    // No version stamp: check()'s HEAD stamp may come from a
+    // different mirror than the GET bytes, so binding it to
+    // this content would lie. HttpRulesetUpdater passes the
+    // GET response's own stamp instead.
+    return atomicReplace(ref, bytes);
   }
 }
 
@@ -190,7 +196,14 @@ class LocalRulesetUpdater extends RulesetUpdater {
     await temp.rename(target.path);
     return storedRef.copyWith(
       path: target.path,
-      version: version ?? ref.version,
+      // The stamp describes exactly these bytes or is absent:
+      // never inherit the previous copy's stamp, which would
+      // make check() skip a real upstream change (or claim one
+      // that never landed). contentHash binds the record to the
+      // stored bytes for cache validation.
+      version: version,
+      clearVersion: version == null,
+      contentHash: sha256.convert(inspection.storedBytes).toString(),
       updatedAt: DateTime.now(),
       sizeBytes: inspection.sizeBytes,
       lastSource: source ?? ref.lastSource,
@@ -226,6 +239,20 @@ class LocalRulesetUpdater extends RulesetUpdater {
     }
     try {
       final List<int> bytes = await file.readAsBytes();
+      // Content binding: a file replaced under the same path
+      // (partial sync, another set's bytes, manual tampering)
+      // parses fine yet is not the copy the version stamp
+      // describes. Reject it so repair re-downloads.
+      final String? expectedHash = ref.contentHash;
+      if (expectedHash != null &&
+          expectedHash.isNotEmpty &&
+          sha256.convert(bytes).toString() != expectedHash) {
+        return RulesetCacheCheck(
+          ref: ref,
+          health: RulesetCacheHealth.corrupt,
+          error: '缓存内容与记录的校验值不符，已视为损坏',
+        );
+      }
       final inspection =
           await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
       if (inspection.format != ref.format) {
@@ -459,7 +486,8 @@ Future<T> _hedgedRace<T>(
 /// because direct is the default route. [validate] may reject the
 /// bytes (throwing [FormatException]) to make the race continue to
 /// the next mirror instead of accepting a stale/error page.
-Future<({List<int> bytes, String host, bool viaProxy})> downloadBytesRacing(
+Future<({List<int> bytes, String host, bool viaProxy, String? stamp})>
+    downloadBytesRacing(
   String url, {
   int proxyPort = 0,
   Duration timeout = const Duration(seconds: 30),
@@ -487,7 +515,8 @@ Future<({List<int> bytes, String host, bool viaProxy})> downloadBytesRacing(
     for (var round = 1; round <= rounds; round++) {
       roundsTried++;
       try {
-        final result = await _hedgedRace<({List<int> bytes, String host})>(
+        final result =
+            await _hedgedRace<({List<int> bytes, String host, String? stamp})>(
           candidates,
           (uri, register) => _downloadOnce(
             uri,
@@ -503,7 +532,12 @@ Future<({List<int> bytes, String host, bool viaProxy})> downloadBytesRacing(
           ),
           hedgeDelay: hedgeDelay,
         );
-        return (bytes: result.bytes, host: result.host, viaProxy: viaProxy);
+        return (
+          bytes: result.bytes,
+          host: result.host,
+          viaProxy: viaProxy,
+          stamp: result.stamp,
+        );
       } on List<_AttemptFailure> catch (e) {
         failures = e;
       }
@@ -525,7 +559,7 @@ Future<({List<int> bytes, String host, bool viaProxy})> downloadBytesRacing(
   ));
 }
 
-Future<({List<int> bytes, String host})> _downloadOnce(
+Future<({List<int> bytes, String host, String? stamp})> _downloadOnce(
   Uri uri, {
   required void Function(HttpClient) register,
   required bool viaProxy,
@@ -558,6 +592,10 @@ Future<({List<int> bytes, String host})> _downloadOnce(
             response.statusCode >= 500,
       );
     }
+    // Stamp of the response actually serving these bytes, so the
+    // stored version describes this content even when a mirror
+    // won the race (a HEAD stamp from another mirror may not).
+    final String? stamp = _responseStamp(response);
     final total = response.contentLength > 0 ? response.contentLength : null;
     final builder = BytesBuilder(copy: false);
     await for (final chunk in response.timeout(timeout)) {
@@ -579,7 +617,7 @@ Future<({List<int> bytes, String host})> _downloadOnce(
     } on FormatException catch (e) {
       throw _AttemptFailure('下载到的内容不是规则集：${e.message}', retryable: true);
     }
-    return (bytes: bytes, host: uri.host);
+    return (bytes: bytes, host: uri.host, stamp: stamp);
   } on _AttemptFailure {
     rethrow;
   } catch (e) {
@@ -587,6 +625,15 @@ Future<({List<int> bytes, String host})> _downloadOnce(
   } finally {
     client.close(force: true);
   }
+}
+
+/// ETag (unquoted) or Last-Modified of [response], or null.
+String? _responseStamp(HttpClientResponse response) {
+  final String? etag = response.headers.value(HttpHeaders.etagHeader);
+  if (etag != null && etag.isNotEmpty) {
+    return etag.replaceAll('"', '').trim();
+  }
+  return response.headers.value(HttpHeaders.lastModifiedHeader);
 }
 
 /// Plain-Chinese reason for an HTTP failure status.
@@ -691,13 +738,7 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
   List<Uri> _candidateUris(RuleSetRef ref) =>
       _candidatesFor(_uriFor(ref).toString()).map(Uri.parse).toList();
 
-  String? _stampOf(HttpClientResponse response) {
-    final etag = response.headers.value(HttpHeaders.etagHeader);
-    if (etag != null && etag.isNotEmpty) {
-      return etag.replaceAll('"', '').trim();
-    }
-    return response.headers.value(HttpHeaders.lastModifiedHeader);
-  }
+  String? _stampOf(HttpClientResponse response) => _responseStamp(response);
 
   @override
   Future<RulesetUpdateCheck> check(RuleSetRef ref) async {
@@ -748,7 +789,22 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
           },
           hedgeDelay: hedgeDelay,
         );
-        final hasUpdate = !hasLocal || (stamp != null && stamp != ref.version);
+        // Both stamps known: compare them. Either side unknown
+        // (bundled copy, stamp-less server): fall back to cache
+        // age, otherwise every check would claim an update and
+        // re-download identical bytes forever.
+        final bool hasUpdate;
+        if (!hasLocal) {
+          hasUpdate = true;
+        } else if (stamp != null && ref.version != null) {
+          hasUpdate = stamp != ref.version;
+        } else if (ref.updateIntervalHours <= 0) {
+          hasUpdate = false;
+        } else {
+          final Duration age =
+              DateTime.now().difference(await local.lastModified());
+          hasUpdate = age.inHours >= ref.updateIntervalHours;
+        }
         return RulesetUpdateCheck(
           ref: ref,
           hasUpdate: hasUpdate,
@@ -774,7 +830,8 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
 
   /// Download racing primary + mirrors; reports serving host and
   /// whether the proxy route served it.
-  Future<({List<int> bytes, String source, bool viaProxy})> downloadWithSource(
+  Future<({List<int> bytes, String source, bool viaProxy, String? stamp})>
+      downloadWithSource(
     RuleSetRef ref, {
     void Function(int receivedBytes, int? totalBytes)? onProgress,
   }) async {
@@ -803,6 +860,7 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
         bytes: result.bytes,
         source: result.host,
         viaProxy: result.viaProxy,
+        stamp: result.stamp,
       );
     } on StateError catch (e) {
       throw StateError('规则集「${ref.displayName ?? ref.tag}」下载失败：${e.message}');
@@ -825,7 +883,9 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
     return atomicReplace(
       ref,
       downloaded.bytes,
-      version: result.remoteVersion ?? ref.version,
+      // GET response's own stamp only: the HEAD stamp may be
+      // from a different mirror serving different bytes.
+      version: downloaded.stamp,
       source: downloaded.source,
     );
   }
@@ -880,6 +940,7 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
         } else {
           try {
             final before = ref.version;
+            final beforeHash = ref.contentHash;
             final after = await update(
               ref,
               force: force,
@@ -890,7 +951,10 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
             );
             results[index] = RulesetUpdateResult(
               ref: after,
-              updated: force || after.version != before || ref.path == null,
+              updated: force ||
+                  after.version != before ||
+                  after.contentHash != beforeHash ||
+                  ref.path == null,
             );
           } catch (e) {
             final message =

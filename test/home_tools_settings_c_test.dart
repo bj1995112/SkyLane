@@ -49,7 +49,8 @@ void main() {
     await tester.pump();
     expect(find.text('内核高级'), findsOneWidget);
     expect(find.text('测速与省电'), findsNothing);
-    expect(find.text('Clash API 兼容'), findsOneWidget);
+    // Row-level search result + the force-expanded row itself.
+    expect(find.text('Clash API 兼容'), findsNWidgets(2));
 
     // Clearing search restores all groups.
     await tester.enterText(find.byType(TextField).first, '');

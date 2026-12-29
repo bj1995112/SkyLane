@@ -2,10 +2,12 @@
 
 状态：`android/` 标准脚手架已生成并合并内核代码（2026-12-28，
 Flutter 3.50.4 模板，包名 com.skylane.app，minSdk 24，
-kernel/nokernel 条件 sourceSets）；完整版工作流已含 libbox
-自构建段（本地 `.github/workflows/build-apk.yml`，待浏览器替换
-仓库精简版）；本地无 Android SDK 未编译验证，未真机验证。
-核实日期：2026-12-28。
+kernel/nokernel 条件 sourceSets）；完整版工作流
+`.github/workflows/build-apk.yml` 已在仓库运行（含 libbox
+自构建段）；CI 已多次出包，用户已真机确认连接成功、流量真实
+上报（2026-12-29）。签名 Secrets 尚未设置，现有包为 debug
+签名、无正式 Release（见 docs/BUILDING.md）。
+核实日期：2026-12-29。
 
 无内核包约定：libbox.aar 缺失时编译 nokernel 占位实现，
 `start` 返回 `core_unavailable` 错误、状态推送 error、
@@ -40,7 +42,7 @@ CI 中 libbox 构建失败则整包失败，不静默出无内核包。
 - build tags 由 `experimental/libbox/ffi.json` 决定，
   不要手写/硬编码 tags，升级版本时以该文件为准。
 
-参考命令（CI 中执行，见 `tool/fetch_libbox.sh` 草案）：
+参考命令（CI 中执行，见 `tool/fetch_libbox.sh`）：
 
 ```bash
 git clone --depth 1 --branch v1.15.0-beta.6 https://github.com/SagerNet/sing-box.git
@@ -122,7 +124,7 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
 | `prepareVpn` | — | `bool` | 调 `VpnService.prepare()`；已授权立即返回 true，未授权拉起系统授权页并挂起等待 `onActivityResult`：允许返回 true（Dart 侧自动继续启动，只需点一次连接），取消返回 false |
-| `start` | `configJson: String`, `profileName: String?` | `bool` | 写配置、启动前台 VpnService 并 `startOrReloadService`；已运行时等价于 reload |
+| `start` | `configJson: String`, `profileName: String?` | `bool` | 配置先落 filesDir 待启动文件、Intent 只带 token（避开 Binder ~1MB 上限），服务消费文件后 `startOrReloadService`；已运行时等价于 reload。启停清理在跨实例共享的串行队列上执行，停止的 closeService 中断不排队 |
 | `stop` | — | `bool` | `closeService`、关 TUN、停前台服务 |
 | `getStatus` | — | `Map` | `{state, sinceEpochMs, coreVersion, profileName}`，state ∈ `stopped/starting/running/stopping/error` |
 | `getCoreVersion` | — | `String` | `Libbox.version()`；AAR 缺失时返回 `"unavailable"` |
@@ -130,6 +132,7 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 | `getDeviceState` | — | `Map` | 自动化信号 `{ssid?, wifiConnected, charging, batteryLevel?}`；SSID 在 Android 10+ 无精确定位权限时为 null |
 | `requestLocationPermission` | — | `bool` | 请求精确定位权限（仅为读 Wi-Fi SSID 匹配自动化规则）；挂起等待 `onRequestPermissionsResult` |
 | `urlTestGroup` | `groupTag: String` | `bool` | 触发某出站组（池 tag）的 urltest 扫描；结果经 `groups` 事件上报。内核未运行返回 false |
+| `selectOutbound` | `groupTag: String`, `outboundTag: String` | `bool` | libbox `CommandClient.SelectOutbound` 活切换手动 selector 当前项，不重载配置；仅 manual 池、目标为成员时 Dart 侧才走此路，失败自动回退热重载。内核未运行返回 false |
 | `syncPlatformSettings` | `autoConnectOnBoot: bool`, `killSwitchEnabled: bool` | — | 把开机自连等设置同步到平台 prefs（BootState），BootReceiver 无 Dart 侧也可读 |
 | `installApk` | `path: String` | `String` | FileProvider 把下载的更新 APK 交系统安装器；未授「安装未知应用」时打开系统设置并回 `permission`，成功回 `installing` |
 
@@ -166,31 +169,33 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
   需精确定位或附近 Wi-Fi 权限，设置页「分应用与 Wi-Fi」可授权
   并显示当前 SSID。
 
-## 4. 合并进 CI 前的风险点
+## 4. CI 与真机验证状态（原合并前风险点）
 
 1. **脚手架完整性**（已解决）：`android/` 由 `flutter create`
    生成并合并内核代码，自带 Gradle wrapper 二进制；提交后 CI
    不再补脚手架。注意快照推送须包含 `gradle-wrapper.jar` 与
    mipmap PNG 等二进制文件。
 2. **libbox API 签名漂移**：`PlatformInterface` 方法集随版本增减
-   （如 LocalDNSTransport、WIFI 状态、系统证书等）。Kotlin 桩按
-   1.13/1.14 形态手写，接入时必须对着实际 AAR 的 `classes.jar`
-   逐方法核对，缺实现会编译失败——这是预期的第一道校验。
-3. **构建时长与缓存**：gomobile 全量构建 libbox 耗时显著（四 ABI
-   更甚）。CI 应只构建 arm64（与出包 ABI 一致）、按
-   `SING_BOX_VERSION` + 工具链版本做 Actions cache，命中时跳过。
+   （如 LocalDNSTransport、WIFI 状态、系统证书等）。服务层已移植
+   官方 sing-box-for-android 最新版并按随包 beta.6 API 子集适配；
+   升内核时仍须对着实际 AAR 的 `classes.jar` 逐方法核对，缺实现
+   会编译失败——这是预期的第一道校验。
+3. **构建时长与缓存**：全量构建 libbox 耗时显著。CI 已只构建
+   arm64（与出包 ABI 一致）、按 `SING_BOX_VERSION` + NDK + Go +
+   构建脚本哈希做 Actions cache，命中时跳过。
 4. **NDK/Go 版本锁定**：NDK r28、JDK 17、Go 以 `go.mod` 为准；
    runner 预置环境变量（如 `ANDROID_NDK_HOME` 指向其它版本）
    可能覆盖锁定值，脚本中显式 export 并打印版本。
-5. **minSdk**：主变体 libbox 要求 minSdk 23/24（随版本），
-   Flutter 模板默认 minSdk 可能更低，合并时在
-   `android/app/build.gradle.kts` 显式设 `minSdk = 24`。
+5. **minSdk**：主变体 libbox 要求 minSdk 24，
+   `android/app/build.gradle.kts` 已显式设 `minSdk = 24`，CI 断言
+   APK 的 sdkVersion 为 24。
 6. **签名回退**：`key.properties` 存在才用自有签名，否则 debug；
    逻辑已并入 `android/app/build.gradle.kts`，
    与完整版工作流的 Secrets 段对齐，设好 Secrets 即启用。
-7. **真机验证清单**：VPN 授权弹窗、TUN 建立、protect 防回环、
-   断网/切网重连、`onRevoke`、前台通知、每应用代理、DNS 泄漏
-   检查——模拟器只能验一部分，必须真机过一遍再发正式包。
+7. **真机验证清单**：VPN 授权与连接成功已真机确认；正式发包前
+   仍须真机过一遍 TUN 建立、protect 防回环、断网/切网重连、
+   `onRevoke`、前台通知、每应用代理、DNS 泄漏检查与 R8 包的
+   连接/扫码/开机自连。
 
 ## Config 兼容性验证（sing-box 1.15）
 

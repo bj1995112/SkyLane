@@ -16,6 +16,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:yaml/yaml.dart';
 
 import 'models.dart';
@@ -1150,6 +1151,38 @@ ProxyNode _parseVlessOrTrojan(String link, ProxyProtocol protocol) {
   );
 }
 
+/// Normalises a hysteria port-hopping spec (`443,8443`,
+/// `20000-30000`, `20000-30000,40000-50000`, already-colonised
+/// `20000:30000`) into sing-box `server_ports` ranges. Each
+/// comma-separated entry becomes its own `start:end` range; a
+/// lone port becomes `port:port`. Invalid entries are dropped.
+/// (The old share-link conversion joined the whole list with
+/// colons, turning `443,8443,9443` into the unparseable single
+/// range `443:8443:9443` and breaking kernel start.)
+List<String> normalizeServerPorts(Iterable<String> specs) {
+  final List<String> out = <String>[];
+  for (final String spec in specs) {
+    for (final String raw in spec.split(',')) {
+      final String entry = raw.trim();
+      final RegExpMatch? range =
+          RegExp(r'^(\d+)\s*[-:]\s*(\d+)$').firstMatch(entry);
+      if (range != null) {
+        final int start = int.parse(range.group(1)!);
+        final int end = int.parse(range.group(2)!);
+        if (start >= 1 && end >= start && end <= 65535) {
+          out.add('$start:$end');
+        }
+        continue;
+      }
+      final int? single = int.tryParse(entry);
+      if (single != null && single >= 1 && single <= 65535) {
+        out.add('$single:$single');
+      }
+    }
+  }
+  return out;
+}
+
 ProxyNode _parseHysteria2(String link) {
   // hysteria2://password@host:port/?sni=&insecure=1&obfs=salamander&
   //             obfs-password=&up=&down=#name
@@ -1182,9 +1215,12 @@ ProxyNode _parseHysteria2(String link) {
   if (rangeMatch != null && !hostPort.startsWith('[')) {
     server = rangeMatch.group(1)!;
     port = int.parse(rangeMatch.group(2)!);
-    // sing-box server_ports wants ranges like "20000:30000".
-    final tail = rangeMatch.group(3)!.replaceAll('-', ':');
-    options['serverPorts'] = <String>['$port:$tail'.replaceAll(',', ':')];
+    // Rebuild the full spec (`443,8443` / `20000-30000,40000-50000`)
+    // and normalise per entry; joining with colons produced
+    // invalid multi-colon ranges for port lists.
+    final String spec = hostPort.substring(server.length + 1);
+    final List<String> ports = normalizeServerPorts(<String>[spec]);
+    if (ports.isNotEmpty) options['serverPorts'] = ports;
   } else {
     final pair = _splitHostPort(hostPort);
     server = pair.$1;
@@ -1209,6 +1245,13 @@ ProxyNode _parseHysteria2(String link) {
   }
   if ((query['dialer-proxy'] ?? '').isNotEmpty) {
     options['dialerProxy'] = query['dialer-proxy'];
+  }
+  // Official hysteria2 URI form carries hopping ports as
+  // ?mport=20000-30000 (or a comma list) instead of in the host.
+  final String mport = query['mport'] ?? query['ports'] ?? '';
+  if (mport.isNotEmpty && options['serverPorts'] == null) {
+    final List<String> ports = normalizeServerPorts(<String>[mport]);
+    if (ports.isNotEmpty) options['serverPorts'] = ports;
   }
 
   return _node(
@@ -2027,10 +2070,8 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
       if (up != null) options['upMbps'] = up;
       if (down != null) options['downMbps'] = down;
       if (s('ports').isNotEmpty) {
-        options['serverPorts'] = s('ports')
-            .split(',')
-            .map((e) => e.trim().replaceAll('-', ':'))
-            .toList();
+        final List<String> ports = normalizeServerPorts(<String>[s('ports')]);
+        if (ports.isNotEmpty) options['serverPorts'] = ports;
       }
       break;
     case ProxyProtocol.hysteria:
@@ -2463,8 +2504,10 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
         options['obfsPassword'] = (obfs['password'] ?? '').toString();
       }
       if (m['server_ports'] is List) {
-        options['serverPorts'] =
-            (m['server_ports'] as List).map((e) => e.toString()).toList();
+        final List<String> ports = normalizeServerPorts(
+          (m['server_ports'] as List).map((e) => e.toString()),
+        );
+        if (ports.isNotEmpty) options['serverPorts'] = ports;
       }
       break;
     case ProxyProtocol.hysteria:
@@ -2790,6 +2833,70 @@ class _PolicyMapper {
   final Map<String, SelectorType> _selectorByPoolId = <String, SelectorType>{};
   final Map<String, RuleSetRef> _ruleSets = <String, RuleSetRef>{};
 
+  /// Occurrence counts for content-derived policy/class ids:
+  /// identical rules keep distinct ids (`-2`, `-3`, ...) while
+  /// every other rule's id is independent of its position.
+  final Map<String, int> _stableIdCounts = <String, int>{};
+
+  String _dedupeStableId(String base) {
+    final int count = (_stableIdCounts[base] ?? 0) + 1;
+    _stableIdCounts[base] = count;
+    return count == 1 ? base : '$base-$count';
+  }
+
+  /// Canonical form of a flow class for id derivation: condition
+  /// content only (no id/name, list order normalised), so the
+  /// same rule re-imported at a different position — or with
+  /// its conditions listed in another order — hashes identically.
+  String _canonicalClass(FlowClass flowClass) {
+    final Map<String, dynamic> json = flowClass.toJson()
+      ..remove('id')
+      ..remove('name');
+    final List<String> keys = json.keys.toList()..sort();
+    return keys.map((String key) {
+      final Object? value = json[key];
+      if (value is List) {
+        final List<String> items = value.map((Object? e) => '$e').toList()
+          ..sort();
+        return '$key=[${items.join(',')}]';
+      }
+      return '$key=$value';
+    }).join('|');
+  }
+
+  /// Stable id for an imported policy, derived from its match
+  /// conditions + action + target pool instead of its index in
+  /// the source file. Re-importing an updated subscription used
+  /// to renumber every policy after the first inserted/removed
+  /// rule, orphaning user bindings (enabled state, pool
+  /// overrides, hit history) keyed by policy id. Compaction
+  /// keeps the first rule's id, so appending rules to a merged
+  /// run also preserves identity.
+  String _stablePolicyId(
+    FlowClass flowClass,
+    FlowAction action,
+    String? poolId,
+  ) {
+    final String material = <String>[
+      _canonicalClass(flowClass),
+      action.type.name,
+      action.rejectMethod ?? '',
+      poolId ?? '',
+    ].join('||');
+    final String hash =
+        sha256.convert(utf8.encode(material)).toString().substring(0, 16);
+    return _dedupeStableId('imported-policy-$hash');
+  }
+
+  /// Stable class id matching [_stablePolicyId]'s derivation.
+  String _stableClassId(FlowClass flowClass) {
+    final String hash = sha256
+        .convert(utf8.encode(_canonicalClass(flowClass)))
+        .toString()
+        .substring(0, 16);
+    return _dedupeStableId('imported-class-$hash');
+  }
+
   void _warn(String message) {
     if (_warned.add(message)) warnings.add(message);
   }
@@ -2867,12 +2974,22 @@ class _PolicyMapper {
           regionFilter: List<String>.of(old.regionFilter),
           excludedNodeIds: List<String>.of(old.excludedNodeIds),
           chainNodeIds: List<String>.of(pool.chainNodeIds),
+          // Local dynamic conditions / urltest tuning are user
+          // edits on this pool; an update must not wipe them.
+          sourceSubscriptionIds: List<String>.of(old.sourceSubscriptionIds),
+          protocolFilter: List<String>.of(old.protocolFilter),
+          nameKeywords: List<String>.of(old.nameKeywords),
+          nameExcludeKeywords: List<String>.of(old.nameExcludeKeywords),
+          excludeMultiplierAbove: old.excludeMultiplierAbove,
           includeAll: pool.includeAll,
           includeDirect: pool.includeDirect,
           includeReject: pool.includeReject,
           selectorType: pool.selectorType,
           selectedNodeId: pool.selectedNodeId,
           sourceSubscriptionId: sourceSubscriptionId,
+          urltestUrl: old.urltestUrl,
+          urltestIntervalSeconds: old.urltestIntervalSeconds,
+          urltestToleranceMs: old.urltestToleranceMs,
         );
         usedNames.add(old.name);
         continue;
@@ -2898,7 +3015,14 @@ class _PolicyMapper {
           id: id,
           name: name,
           nodeIds: List<String>.of(pool.nodeIds),
+          regionFilter: List<String>.of(pool.regionFilter),
+          excludedNodeIds: List<String>.of(pool.excludedNodeIds),
           chainNodeIds: List<String>.of(pool.chainNodeIds),
+          sourceSubscriptionIds: List<String>.of(pool.sourceSubscriptionIds),
+          protocolFilter: List<String>.of(pool.protocolFilter),
+          nameKeywords: List<String>.of(pool.nameKeywords),
+          nameExcludeKeywords: List<String>.of(pool.nameExcludeKeywords),
+          excludeMultiplierAbove: pool.excludeMultiplierAbove,
           includeAll: pool.includeAll,
           includeDirect: pool.includeDirect,
           includeReject: pool.includeReject,
@@ -3315,7 +3439,7 @@ class _PolicyMapper {
           !pool.includeAll &&
           !pool.includeDirect &&
           !pool.includeReject &&
-          pool.regionFilter.isEmpty) {
+          !pool.hasDynamicMembership) {
         _warn('规则目标「$trimmed」是空策略组（无可用成员），相关规则已跳过');
         return null;
       }
@@ -3356,7 +3480,7 @@ class _PolicyMapper {
     final resolved = _resolveTarget(target);
     if (resolved == null) return null;
     return FlowPolicy(
-      id: 'imported-policy-$index',
+      id: _stablePolicyId(flowClass, resolved.$1, resolved.$2),
       name: name,
       flowClass: flowClass,
       action: resolved.$1,
@@ -3941,7 +4065,11 @@ class _PolicyMapper {
       if (parts.isEmpty) continue;
       final String type = parts[0].toUpperCase();
       final int index = i + 1;
-      final String classId = 'imported-class-$index';
+      // Content-derived, not positional: see _stablePolicyId.
+      final String classId = _dedupeStableId(
+        'imported-class-'
+        '${sha256.convert(utf8.encode(rawRule)).toString().substring(0, 16)}',
+      );
 
       if (type == 'MATCH' || type == 'FINAL') {
         // MATCH is terminal in Clash semantics: rules after it
@@ -3966,10 +4094,12 @@ class _PolicyMapper {
             } else if (resolved.$1.type == FlowActionType.reject) {
               // MATCH,REJECT(-DROP): reject-all final via a
               // catch-all policy, method preserved.
+              final FlowClass matchClass =
+                  FlowClass(id: classId, name: rawRule);
               policies.add(FlowPolicy(
-                id: 'imported-policy-$index',
+                id: _stablePolicyId(matchClass, resolved.$1, null),
                 name: rawRule,
-                flowClass: FlowClass(id: classId, name: rawRule),
+                flowClass: matchClass,
                 action: resolved.$1,
               ));
             } else {
@@ -4284,15 +4414,27 @@ class _PolicyMapper {
         }
         // Single-field AND classes aggregate like OR ones; keep
         // logic or so consecutive same-target rules can merge.
-        final FlowClass normalized =
+        final FlowClass logicNormalized =
             flowClass.conditionCount <= 1 && !flowClass.invert
                 ? flowClass.copyWith(logic: FlowLogic.or)
                 : flowClass;
+        // Content-derived class id (the builders above still
+        // stamp positional ids on sub-classes).
+        final FlowClass normalized =
+            logicNormalized.copyWith(id: _stableClassId(logicNormalized));
         final bool catchAll = normalized.isCatchAll && !normalized.invert;
         if (actionName == 'reject') {
           policies.add(
             FlowPolicy(
-              id: 'imported-policy-$index',
+              id: _stablePolicyId(
+                normalized,
+                FlowAction.reject(
+                  method: (rule['method'] ?? '').toString() == 'drop'
+                      ? 'drop'
+                      : null,
+                ),
+                null,
+              ),
               name: '规则 $index',
               flowClass: normalized,
               action: FlowAction.reject(
@@ -4304,7 +4446,7 @@ class _PolicyMapper {
         } else if (actionName == 'hijack-dns') {
           policies.add(
             FlowPolicy(
-              id: 'imported-policy-$index',
+              id: _stablePolicyId(normalized, const FlowAction.dns(), null),
               name: '规则 $index',
               flowClass: normalized,
               action: const FlowAction.dns(),
@@ -4328,7 +4470,7 @@ class _PolicyMapper {
                 finalPoolId = null;
               } else if (resolved.$1.type == FlowActionType.reject) {
                 policies.add(FlowPolicy(
-                  id: 'imported-policy-$index',
+                  id: _stablePolicyId(normalized, resolved.$1, null),
                   name: '规则 $index',
                   flowClass: normalized,
                   action: resolved.$1,

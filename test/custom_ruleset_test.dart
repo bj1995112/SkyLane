@@ -177,7 +177,11 @@ payload:
       final stored =
           jsonDecode(utf8.decode(result.storedBytes)) as Map<String, dynamic>;
       expect(stored['version'], 1);
-      final rule = (stored['rules'] as List).single as Map<String, dynamic>;
+      // One rule per matcher field (OR across rules); merge for
+      // field assertions.
+      final rule = <String, dynamic>{
+        for (final r in stored['rules'] as List) ...(r as Map<String, dynamic>),
+      };
       expect(
           rule['domain_suffix'],
           containsAll(<String>[
@@ -207,7 +211,11 @@ DOMAIN-SUFFIX,example.com
       expect(result.entryCount, 4);
       final stored =
           jsonDecode(utf8.decode(result.storedBytes)) as Map<String, dynamic>;
-      final rule = (stored['rules'] as List).single as Map<String, dynamic>;
+      // One rule per matcher field (OR across rules); merge for
+      // field assertions.
+      final rule = <String, dynamic>{
+        for (final r in stored['rules'] as List) ...(r as Map<String, dynamic>),
+      };
       expect(rule['ip_cidr'],
           containsAll(<String>['1.2.3.4/32', '10.0.0.0/8', '2001:db8::1/128']));
     });

@@ -51,13 +51,22 @@ class BootReceiver : BroadcastReceiver() {
             notifyManual(context, "VPN 授权已失效，打开 SkyLane 重新授权后可开机自连")
             return
         }
-        val config = BootState.savedConfig(context) ?: return
+        // No config in the Intent (Binder size limit): with no
+        // pending-config token the service resumes the
+        // last-known-good config file itself.
         val serviceIntent = Intent(context, SkyLaneVpnService::class.java)
             .setAction(SkyLaneVpnService.ACTION_START)
-            .putExtra(SkyLaneVpnService.EXTRA_CONFIG_JSON, config)
             .putExtra(
                 SkyLaneVpnService.EXTRA_PROFILE_NAME,
                 BootState.profileName(context),
+            )
+            .putExtra(
+                SkyLaneVpnService.EXTRA_EXIT_NAME,
+                BootState.exitName(context),
+            )
+            .putExtra(
+                SkyLaneVpnService.EXTRA_MODE_LABEL,
+                BootState.modeLabel(context),
             )
         try {
             KernelState.state = "starting"

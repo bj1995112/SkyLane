@@ -52,9 +52,17 @@ class BoxService(
         fun onDebugMessage(message: String)
     }
 
-    private var commandServer: CommandServer? = null
-    private var setupDone = false
+    // Written on the core queue, read by the stop/watchdog
+    // interrupt threads and the idle executor: volatile so an
+    // interrupt never misses a just-created server.
+    @Volatile private var commandServer: CommandServer? = null
+    @Volatile private var setupDone = false
     private var idleReceiverRegistered = false
+
+    // Serializes setup + server creation only. The blocking
+    // startOrReloadService call and closeService() stay outside
+    // it: close must interrupt a hung start, not queue behind it.
+    private val setupLock = Any()
 
     // Doze idle transitions are serialized off the broadcast
     // thread: pause()/wake() block into Go.
@@ -87,6 +95,13 @@ class BoxService(
     /** Idempotent libbox setup (official setupLibbox equivalent). */
     fun ensureSetup() {
         if (setupDone) return
+        synchronized(setupLock) {
+            if (setupDone) return
+            ensureSetupLocked()
+        }
+    }
+
+    private fun ensureSetupLocked() {
         val working = File(context.filesDir, "libbox").apply { mkdirs() }
         val temp = File(context.cacheDir, "libbox").apply { mkdirs() }
         setup(
@@ -119,12 +134,14 @@ class BoxService(
      */
     fun startOrReload(configJson: String) {
         ensureSetup()
-        val server = commandServer ?: checkNotNull(
-            newCommandServer(this, platformInterface),
-        ).also {
-            it.start()
-            commandServer = it
-            registerIdleReceiver()
+        val server = synchronized(setupLock) {
+            commandServer ?: checkNotNull(
+                newCommandServer(this, platformInterface),
+            ).also {
+                it.start()
+                commandServer = it
+                registerIdleReceiver()
+            }
         }
         server.startOrReloadService(
             configJson,

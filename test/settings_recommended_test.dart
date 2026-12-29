@@ -1,5 +1,6 @@
-/// 设置页推荐收敛：顶部「一键全部推荐」一次应用全部组（一次确认、
-/// 一次撤销），组头只留小字「恢复推荐」。每组恢复 (main settings + DNS
+/// 设置页推荐收敛：顶部「一键全部推荐」一次应用全部组（diff 预览
+/// 确认后一次应用、一次撤销），组头只留小字「恢复推荐」+ 偏离
+/// 标记。每组恢复 (main settings + DNS
 /// drawer sub-groups) applies that group's recommended defaults
 /// through the real save paths, dangerous switches only turn
 /// off, secrets/lists survive, and the snackbar undo restores
@@ -24,6 +25,12 @@ Future<void> _tapRecommended(WidgetTester tester, String group) async {
   await tester.ensureVisible(button);
   await tester.pump();
   await tester.tap(button);
+  await tester.pumpAndSettle();
+  // Diff preview first: nothing applies until confirmed.
+  final Finder confirm =
+      find.byKey(const ValueKey<String>('recommended-confirm'));
+  expect(confirm, findsOneWidget, reason: '$group diff 预览');
+  await tester.tap(confirm);
   await tester.pump();
   // Applied confirmation with undo is shown; let it expire so it
   // cannot cover the next group's button.
@@ -225,6 +232,9 @@ void main() {
     await tester.ensureVisible(_recommended('TLS'));
     await tester.pump();
     await tester.tap(_recommended('TLS'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+        find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(controller.settings.tlsSkipVerify, isFalse);
     expect(controller.settings.tlsFingerprint, '');
@@ -243,6 +253,9 @@ void main() {
     await tester.ensureVisible(_recommended('TUN'));
     await tester.pump();
     await tester.tap(_recommended('TUN'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+        find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(engine.profile.tunEnabled, isTrue);
     expect(engine.profile.mixedPort, 7890);
@@ -325,6 +338,9 @@ void main() {
     await tester.ensureVisible(_recommended('DNS 高级'));
     await tester.pump();
     await tester.tap(_recommended('DNS 高级'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+        find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(s.dnsReverseMapping, isFalse);
     expect(s.dnsOptimisticCache, isFalse);
@@ -385,6 +401,11 @@ void main() {
     expect(find.text('一键推荐'), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey<String>('recommended-all')));
+    await tester.pumpAndSettle();
+    // Aggregated diff preview across groups before applying.
+    expect(find.textContaining('TUN MTU：1500 → 9000'), findsOneWidget);
+    await tester.tap(
+        find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(find.textContaining('「全部设置」已应用推荐设置'), findsOneWidget);
     expect(s.verboseCoreLogs, isFalse);

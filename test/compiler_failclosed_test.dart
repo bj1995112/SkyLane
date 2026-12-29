@@ -194,6 +194,17 @@ void main() {
   group('validateCompileInputs precheck', () {
     test('empty uuid / password, bad CIDR, dangling references', () {
       final RoutingProfile profile = _profile(
+        // Bad nodes are chain hops (referenced): unreferenced or
+        // isolatable bad nodes are pruned with a warning instead
+        // of erroring, covered by structure_batch_test.
+        pools: <ExitPool>[
+          ExitPool(
+            id: 'good',
+            name: 'GoodPool',
+            nodeIds: <String>['bad-uuid', 'bad-uuid2', 'no-pw'],
+            chainNodeIds: <String>['bad-uuid', 'bad-uuid2', 'no-pw'],
+          ),
+        ],
         policies: <FlowPolicy>[
           FlowPolicy(
             id: 'pol',
@@ -327,7 +338,14 @@ void main() {
 
     test('global front detour lands on shadowtls companion', () {
       final Map<String, dynamic> config = compileConfig(
-        _profile(),
+        // ss1 must be a pool member: unreferenced nodes are
+        // pruned from the config entirely.
+        _profile(
+          pools: <ExitPool>[
+            ExitPool(id: 'good', name: 'GoodPool', nodeIds: <String>['ss1']),
+          ],
+          policies: <FlowPolicy>[],
+        ),
         <ProxyNode>[ssNode('ss1'), _node('n1')],
         detourByNodeId: <String, String>{'ss1': 'n1'},
       );

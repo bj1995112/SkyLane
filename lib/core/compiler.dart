@@ -127,6 +127,7 @@ class CompileOptions {
     this.httpInboundPort = 0,
     this.rulesetCacheDirectory = '',
     this.nodeDomainResolverDirectDoh = false,
+    this.interruptExistConnections = false,
   });
 
   /// TUN stack preference (`gvisor` / `system` / `mixed`).
@@ -322,6 +323,15 @@ class CompileOptions {
   /// needs its address before any proxy exists.
   final bool nodeDomainResolverDirectDoh;
 
+  /// `interrupt_exist_connections` on every selector/urltest
+  /// group: when the selected outbound changes (manual live
+  /// switch via libbox selectOutbound, or a urltest re-pick),
+  /// existing connections through the old exit are torn down so
+  /// traffic moves immediately instead of draining on the old
+  /// node. Off (default) keeps long-lived connections pinned to
+  /// the exit they started on.
+  final bool interruptExistConnections;
+
   String get _urltestInterval => '${urltestIntervalMinutes.clamp(1, 60)}m';
   int get _urltestTolerance => urltestToleranceMs.clamp(0, 1000).toInt();
 
@@ -429,6 +439,227 @@ String policyOutboundTagLabel(RoutingProfile profile, FlowPolicy policy) {
   }
 }
 
+/// Credential problems that make the kernel reject [node]'s
+/// outbound (empty/malformed UUID, missing password, ...).
+/// Shared by [validateCompileInputs] (errors for nodes that will
+/// actually compile) and the node selection below (isolation of
+/// broken members). The ss method-missing case is a warning in
+/// validation, not a kernel rejection, so it is not listed here.
+List<({String code, String message})> _nodeCredentialProblems(
+  ProxyNode node,
+) {
+  final List<({String code, String message})> problems =
+      <({String code, String message})>[];
+  final String label = node.name.trim().isEmpty ? node.id : node.name;
+  void add(String code, String message) =>
+      problems.add((code: code, message: message));
+  if (node.server.trim().isEmpty) {
+    add('node_server_empty', '节点「$label」缺少服务器地址');
+  }
+  if (node.port < 1 || node.port > 65535) {
+    add('node_port_invalid', '节点「$label」端口 ${node.port} 不合法');
+  }
+  switch (node.protocol) {
+    case ProxyProtocol.vmess:
+    case ProxyProtocol.vless:
+    case ProxyProtocol.tuic:
+      final String uuid = (node.uuid ?? '').trim();
+      if (uuid.isEmpty) {
+        add('node_uuid_empty', '节点「$label」缺少 UUID');
+      } else if (!_uuidPattern.hasMatch(uuid)) {
+        add('node_uuid_invalid', '节点「$label」的 UUID 格式不合法');
+      }
+      if (node.protocol == ProxyProtocol.tuic &&
+          (node.password ?? '').isEmpty) {
+        add('node_password_empty', '节点「$label」缺少密码');
+      }
+    case ProxyProtocol.shadowsocks:
+    case ProxyProtocol.trojan:
+    case ProxyProtocol.hysteria2:
+    case ProxyProtocol.anytls:
+      if ((node.password ?? '').isEmpty) {
+        add('node_password_empty', '节点「$label」缺少密码');
+      }
+    case ProxyProtocol.wireguard:
+      if ((node.optionString('privateKey') ?? '').isEmpty ||
+          (node.optionString('peerPublicKey') ?? '').isEmpty) {
+        add('node_wireguard_key_missing', '节点「$label」缺少 WireGuard 密钥');
+      }
+      final Object? local = node.options['localAddress'];
+      if (local is List) {
+        for (final Object? addr in local) {
+          if (!isValidCidr('$addr', allowBareIp: true)) {
+            add('node_wireguard_address_invalid', '节点「$label」的本地地址 $addr 不合法');
+          }
+        }
+      }
+    case ProxyProtocol.socks:
+    case ProxyProtocol.http:
+    case ProxyProtocol.hysteria:
+    case ProxyProtocol.unknown:
+      break;
+  }
+  // ShadowTLS plugin options without a handshake host would
+  // silently compile to a plain outbound (the ShadowTLS layer
+  // dropped without a word).
+  final bool hasShadowTls = node.options.containsKey('shadowTlsPassword') ||
+      node.options.containsKey('shadowTlsVersion') ||
+      node.options.containsKey('shadowTlsHost');
+  if (hasShadowTls &&
+      (node.optionString('shadowTlsHost') ?? '').trim().isEmpty) {
+    add('node_shadowtls_host_missing',
+        '节点「$label」带 ShadowTLS 插件但缺少握手域名，已拒绝按普通节点启动');
+  }
+  return problems;
+}
+
+/// Member nodes of [pool] among [usable], mirroring
+/// [_Compiler._poolMembers] (explicit ids first, dynamic
+/// membership appended, exclusions honoured, identity-keyed).
+List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
+  final Set<String> excluded = pool.excludedNodeIds.toSet();
+  final List<ProxyNode> members = <ProxyNode>[];
+  final Set<ProxyNode> seen = <ProxyNode>{};
+  void add(ProxyNode node) {
+    if (!excluded.contains(node.id) && seen.add(node)) members.add(node);
+  }
+
+  final Map<String, List<ProxyNode>> byId = <String, List<ProxyNode>>{};
+  for (final ProxyNode node in usable) {
+    byId.putIfAbsent(node.id, () => <ProxyNode>[]).add(node);
+  }
+  for (final String id in pool.nodeIds) {
+    for (final ProxyNode node in byId[id] ?? const <ProxyNode>[]) {
+      add(node);
+    }
+  }
+  if (pool.hasDynamicMembership) {
+    for (final ProxyNode node in usable) {
+      if (poolDynamicMatches(pool, node)) add(node);
+    }
+  }
+  return members;
+}
+
+/// Which usable nodes actually compile into outbounds.
+///
+/// Pruning: a node no pool/chain/detour references never reaches
+/// the config. It used to compile anyway, so one broken node in
+/// a big subscription (never selected, in no pool) made the
+/// kernel reject the whole config — and every unused node
+/// bloated the config handed to the service.
+///
+/// Isolation: a credential-broken node whose only role is pool
+/// membership is dropped from the group (with a warning) when
+/// the pool keeps another exit, instead of poisoning the whole
+/// start. A broken node the user pinned (manual selection),
+/// a chain hop, or a detour front is kept so validation reports
+/// it as the error it is — silently rerouting around those
+/// would change where traffic exits. Likewise a pool whose
+/// members are all broken keeps them, so the error names the
+/// broken nodes instead of a mysteriously empty pool.
+({
+  List<ProxyNode> kept,
+  List<ProxyNode> isolated,
+  List<ProxyNode> prunedInvalid,
+}) _selectCompiledNodes(
+  RoutingProfile profile,
+  List<ProxyNode> usable,
+  Map<String, String> detourByNodeId,
+) {
+  final Map<ExitPool, List<ProxyNode>> membersOf = <ExitPool, List<ProxyNode>>{
+    for (final ExitPool pool in profile.pools)
+      pool: _poolMemberNodes(pool, usable),
+  };
+  final Set<ProxyNode> referenced = <ProxyNode>{
+    for (final List<ProxyNode> members in membersOf.values) ...members,
+  };
+  // Chain hops: first usable copy per id wins the clone (the
+  // compiler's hop lookup is id-based).
+  final Set<ProxyNode> chainHops = <ProxyNode>{};
+  final Map<String, ProxyNode> firstById = <String, ProxyNode>{};
+  for (final ProxyNode node in usable) {
+    firstById.putIfAbsent(node.id, () => node);
+  }
+  for (final ExitPool pool in profile.pools) {
+    for (final String id in pool.chainNodeIds) {
+      final ProxyNode? hop = firstById[id];
+      if (hop != null && hop.protocol != ProxyProtocol.wireguard) {
+        chainHops.add(hop);
+        referenced.add(hop);
+      }
+    }
+  }
+  // Detour fronts of referenced nodes (transitively): the front
+  // outbound must exist or the detour dangles.
+  final Set<ProxyNode> detourFronts = <ProxyNode>{};
+  final List<ProxyNode> queue = referenced.toList();
+  while (queue.isNotEmpty) {
+    final ProxyNode node = queue.removeLast();
+    final String? frontId = detourByNodeId[node.id];
+    if (frontId == null || frontId == node.id) continue;
+    final ProxyNode? front = firstById[frontId];
+    if (front == null || front.protocol == ProxyProtocol.wireguard) {
+      continue;
+    }
+    if (detourFronts.add(front) && referenced.add(front)) {
+      queue.add(front);
+    }
+  }
+  // Manual pins: pool-level and policy-level selections.
+  final Set<String> pinnedIds = <String>{
+    for (final ExitPool pool in profile.pools)
+      if (pool.selectorType == SelectorType.manual &&
+          pool.selectedNodeId != null)
+        pool.selectedNodeId!,
+    for (final FlowPolicy policy in profile.policies)
+      if (policy.selectorType == SelectorType.manual &&
+          policy.selectedNodeId != null)
+        policy.selectedNodeId!,
+  };
+  bool invalid(ProxyNode node) => _nodeCredentialProblems(node).isNotEmpty;
+  final Set<ProxyNode> isolated = <ProxyNode>{
+    for (final ProxyNode node in referenced)
+      if (invalid(node) &&
+          !chainHops.contains(node) &&
+          !detourFronts.contains(node) &&
+          !pinnedIds.contains(node.id))
+        node,
+  };
+  // A pool left with no exit at all by isolation keeps its
+  // broken members so validation can name them.
+  for (final ExitPool pool in profile.pools) {
+    final List<ProxyNode> members = membersOf[pool]!;
+    if (members.isEmpty) continue;
+    final bool hasChain = pool.chainNodeIds.any((String id) {
+      final ProxyNode? hop = firstById[id];
+      return hop != null && hop.protocol != ProxyProtocol.wireguard;
+    });
+    final bool rejectPinned = pool.includeReject &&
+        pool.selectorType == SelectorType.manual &&
+        pool.selectedNodeId == kRejectMemberId;
+    if (hasChain || pool.includeDirect || rejectPinned) continue;
+    if (members.every(isolated.contains)) {
+      isolated.removeAll(members);
+    }
+  }
+  final List<ProxyNode> kept = <ProxyNode>[
+    for (final ProxyNode node in usable)
+      if (referenced.contains(node) && !isolated.contains(node)) node,
+  ];
+  return (
+    kept: kept,
+    isolated: <ProxyNode>[
+      for (final ProxyNode node in usable)
+        if (isolated.contains(node)) node,
+    ],
+    prunedInvalid: <ProxyNode>[
+      for (final ProxyNode node in usable)
+        if (!referenced.contains(node) && invalid(node)) node,
+    ],
+  );
+}
+
 /// Outbound tags the compiler will assign: pool id -> tag and
 /// node id -> tag, using the same claim order as [compileConfig]
 /// (direct reserved, pools first, then nodes). The engine uses this
@@ -439,8 +670,9 @@ String policyOutboundTagLabel(RoutingProfile profile, FlowPolicy policy) {
   Map<String, String> tagToNodeId,
 }) compileTags(
   RoutingProfile profile,
-  List<ProxyNode> nodes,
-) {
+  List<ProxyNode> nodes, {
+  Map<String, String> detourByNodeId = const <String, String>{},
+}) {
   final used = <String>{kDirectTag};
   String claim(String wanted, String fallback) {
     var base = wanted.trim();
@@ -459,14 +691,15 @@ String policyOutboundTagLabel(RoutingProfile profile, FlowPolicy policy) {
   };
   final nodeTags = <String, String>{};
   final tagToNodeId = <String, String>{};
-  for (final node in nodes) {
-    if (node.protocol == ProxyProtocol.unknown) continue;
-    // Info pseudo-nodes （剩余流量/到期/官网…) are not exits: no tag,
-    // so urltest sweeps never wait on them either.
-    if (node.isInfoNode) continue;
-    // xhttp nodes never compile (see ProxyNode.isXhttpNode): no
-    // tag, so pools / urltest sweeps never wait on them either.
-    if (node.isXhttpNode) continue;
+  // Same selection as the compiler: unreferenced nodes are
+  // pruned and broken non-pinned members isolated, so they get
+  // no tag and urltest sweeps never wait on them.
+  final List<ProxyNode> kept = _selectCompiledNodes(
+    profile,
+    nodes.where((ProxyNode n) => n.isUsableExit).toList(),
+    detourByNodeId,
+  ).kept;
+  for (final node in kept) {
     // No de-duplication: a repeated node id (same node listed by
     // two subscriptions) still gets its own tag/outbound, mirroring
     // compileConfig. nodeTags keeps the first tag per id;
@@ -488,8 +721,13 @@ String policyOutboundTagLabel(RoutingProfile profile, FlowPolicy policy) {
 /// claimed after chain clones); their interval reports still
 /// land via group events, they are just not sweep-triggered.
 Set<String> urltestPoolIds(RoutingProfile profile, List<ProxyNode> nodes) {
-  final List<ProxyNode> usable =
-      nodes.where((ProxyNode n) => n.isUsableExit).toList();
+  // Kept nodes only: a pool whose members were all isolated as
+  // broken compiles to an empty selector, not a urltest group.
+  final List<ProxyNode> usable = _selectCompiledNodes(
+    profile,
+    nodes.where((ProxyNode n) => n.isUsableExit).toList(),
+    const <String, String>{},
+  ).kept;
   final Map<String, ProxyNode> byId = <String, ProxyNode>{
     for (final ProxyNode n in usable) n.id: n,
   };
@@ -507,23 +745,19 @@ Set<String> urltestPoolIds(RoutingProfile profile, List<ProxyNode> nodes) {
   return out;
 }
 
-/// Usable member ids of [pool] (explicit ∪ include-all ∪ region,
+/// Usable member ids of [pool] (explicit ∪ dynamic conditions,
 /// minus excluded) — shared by [urltestPoolIds] / [dnsEffectiveState].
 Set<String> _poolMemberIds(
   ExitPool pool,
   List<ProxyNode> usable,
   Map<String, ProxyNode> byId,
 ) {
-  final Set<String> regions =
-      pool.regionFilter.map((String r) => r.toUpperCase()).toSet();
   return <String>{
     for (final String id in pool.nodeIds)
       if (byId.containsKey(id)) id,
-    if (pool.includeAll)
-      for (final ProxyNode n in usable) n.id,
-    if (regions.isNotEmpty)
+    if (pool.hasDynamicMembership)
       for (final ProxyNode n in usable)
-        if (n.region != null && regions.contains(n.region!.toUpperCase())) n.id,
+        if (poolDynamicMatches(pool, n)) n.id,
   }..removeAll(pool.excludedNodeIds);
 }
 
@@ -577,8 +811,13 @@ String effectiveDnsStrategy(String strategy, String ipv6Mode) =>
   };
   final bool hasDirectTags =
       declared.contains('geosite-cn') || declared.contains('geosite-private');
-  final List<ProxyNode> usable =
-      nodes.where((ProxyNode n) => n.isUsableExit).toList();
+  // Kept nodes only, mirroring the compiler: broken members that
+  // get isolated do not make the final pool "usable" for DNS.
+  final List<ProxyNode> usable = _selectCompiledNodes(
+    profile,
+    nodes.where((ProxyNode n) => n.isUsableExit).toList(),
+    const <String, String>{},
+  ).kept;
   final Map<String, ProxyNode> byId = <String, ProxyNode>{
     for (final ProxyNode n in usable) n.id: n,
   };
@@ -761,9 +1000,15 @@ List<CompileIssue> validateCompileInputs(
 
   final List<ProxyNode> usable =
       nodes.where((ProxyNode n) => n.isUsableExit).toList();
-  final Set<String> usableIds = usable.map((ProxyNode n) => n.id).toSet();
+  // Same selection the compiler applies: only kept nodes can
+  // block the start. Broken unreferenced nodes are pruned and
+  // broken non-pinned members isolated, both as warnings — one
+  // bad node in a subscription must not take the tunnel down.
+  final selection = _selectCompiledNodes(profile, usable, detourByNodeId);
+  final List<ProxyNode> kept = selection.kept;
+  final Set<String> usableIds = kept.map((ProxyNode n) => n.id).toSet();
   final Map<String, ProxyNode> byId = <String, ProxyNode>{
-    for (final ProxyNode n in usable) n.id: n,
+    for (final ProxyNode n in kept) n.id: n,
   };
 
   // -- per-app include must allow something -------------------------------
@@ -776,77 +1021,34 @@ List<CompileIssue> validateCompileInputs(
   }
 
   // -- node credentials (the kernel validates every outbound) -------------
-  for (final ProxyNode node in usable) {
-    final String label = node.name.trim().isEmpty ? node.id : node.name;
-    if (node.server.trim().isEmpty) {
-      error('node_server_empty', '节点「$label」缺少服务器地址', node.id);
+  for (final ProxyNode node in kept) {
+    for (final problem in _nodeCredentialProblems(node)) {
+      error(problem.code, problem.message, node.id);
     }
-    if (node.port < 1 || node.port > 65535) {
-      error('node_port_invalid', '节点「$label」端口 ${node.port} 不合法', node.id);
+    if (node.protocol == ProxyProtocol.shadowsocks &&
+        (node.method ?? '').trim().isEmpty) {
+      final String label = node.name.trim().isEmpty ? node.id : node.name;
+      warn('node_method_missing', '节点「$label」未指定加密方式，将使用 aes-256-gcm', node.id);
     }
-    switch (node.protocol) {
-      case ProxyProtocol.vmess:
-      case ProxyProtocol.vless:
-      case ProxyProtocol.tuic:
-        final String uuid = (node.uuid ?? '').trim();
-        if (uuid.isEmpty) {
-          error('node_uuid_empty', '节点「$label」缺少 UUID', node.id);
-        } else if (!_uuidPattern.hasMatch(uuid)) {
-          error('node_uuid_invalid', '节点「$label」的 UUID 格式不合法', node.id);
-        }
-        if (node.protocol == ProxyProtocol.tuic &&
-            (node.password ?? '').isEmpty) {
-          error('node_password_empty', '节点「$label」缺少密码', node.id);
-        }
-        break;
-      case ProxyProtocol.shadowsocks:
-        if ((node.password ?? '').isEmpty) {
-          error('node_password_empty', '节点「$label」缺少密码', node.id);
-        }
-        if ((node.method ?? '').trim().isEmpty) {
-          warn('node_method_missing', '节点「$label」未指定加密方式，将使用 aes-256-gcm',
-              node.id);
-        }
-        break;
-      case ProxyProtocol.trojan:
-      case ProxyProtocol.hysteria2:
-      case ProxyProtocol.anytls:
-        if ((node.password ?? '').isEmpty) {
-          error('node_password_empty', '节点「$label」缺少密码', node.id);
-        }
-        break;
-      case ProxyProtocol.wireguard:
-        if ((node.optionString('privateKey') ?? '').isEmpty ||
-            (node.optionString('peerPublicKey') ?? '').isEmpty) {
-          error('node_wireguard_key_missing', '节点「$label」缺少 WireGuard 密钥',
-              node.id);
-        }
-        final Object? local = node.options['localAddress'];
-        if (local is List) {
-          for (final Object? addr in local) {
-            if (!isValidCidr('$addr', allowBareIp: true)) {
-              error('node_wireguard_address_invalid',
-                  '节点「$label」的本地地址 $addr 不合法', node.id);
-            }
-          }
-        }
-        break;
-      case ProxyProtocol.socks:
-      case ProxyProtocol.http:
-      case ProxyProtocol.hysteria:
-      case ProxyProtocol.unknown:
-        break;
-    }
-    // ShadowTLS plugin options without a handshake host would
-    // silently compile to a plain outbound.
-    final bool hasShadowTls = node.options.containsKey('shadowTlsPassword') ||
-        node.options.containsKey('shadowTlsVersion') ||
-        node.options.containsKey('shadowTlsHost');
-    if (hasShadowTls &&
-        (node.optionString('shadowTlsHost') ?? '').trim().isEmpty) {
-      error('node_shadowtls_host_missing',
-          '节点「$label」带 ShadowTLS 插件但缺少握手域名，已拒绝按普通节点启动', node.id);
-    }
+  }
+  if (selection.isolated.isNotEmpty) {
+    final String names = selection.isolated
+        .take(3)
+        .map((ProxyNode n) => n.name.trim().isEmpty ? n.id : n.name)
+        .join('、');
+    warn(
+      'node_isolated_invalid',
+      '${selection.isolated.length} 个参数不完整的节点已隔离出出口池'
+          '（$names${selection.isolated.length > 3 ? ' 等' : ''}），'
+          '其余节点正常启动；补齐参数后自动恢复',
+    );
+  }
+  if (selection.prunedInvalid.isNotEmpty) {
+    warn(
+      'node_unused_invalid_pruned',
+      '${selection.prunedInvalid.length} 个未被任何出口池引用的'
+          '参数不完整节点未写入内核配置，不影响启动',
+    );
   }
 
   // -- detour references ----------------------------------------------------
@@ -886,16 +1088,9 @@ List<CompileIssue> validateCompileInputs(
         .any((String id) => byId[id] != null && member(byId[id]!))) {
       return true;
     }
-    if (pool.includeAll && usable.any(member)) return true;
-    if (pool.regionFilter.isNotEmpty) {
-      final Set<String> regions =
-          pool.regionFilter.map((String r) => r.toUpperCase()).toSet();
-      if (usable.any((ProxyNode n) =>
-          member(n) &&
-          n.region != null &&
-          regions.contains(n.region!.toUpperCase()))) {
-        return true;
-      }
+    if (pool.hasDynamicMembership &&
+        kept.any((ProxyNode n) => member(n) && poolDynamicMatches(pool, n))) {
+      return true;
     }
     if (pool.includeDirect) return true;
     return pool.includeReject &&
@@ -909,7 +1104,11 @@ List<CompileIssue> validateCompileInputs(
       error('pool_id_duplicate', '出口池 id 重复：${pool.id}', pool.id);
     }
     for (final String id in pool.chainNodeIds) {
-      final ProxyNode? hop = byId[id];
+      // Look in all usable nodes, not just kept: a WireGuard hop
+      // is pruned from the config but must warn as WireGuard,
+      // not as missing.
+      final ProxyNode? hop =
+          usable.where((ProxyNode n) => n.id == id).firstOrNull;
       if (hop == null) {
         warn('chain_hop_missing', '代理链「${pool.name}」的跳板节点不存在，将跳过', pool.id);
       } else if (hop.protocol == ProxyProtocol.wireguard) {
@@ -920,6 +1119,16 @@ List<CompileIssue> validateCompileInputs(
     if (!poolHasExit(pool)) {
       warn('empty_exit_pool', '出口池「${pool.name}」没有可用节点，命中它的流量将被拒绝（不会直连）',
           pool.id);
+    }
+    final String? probeUrl = pool.urltestUrl?.trim();
+    if (probeUrl != null && probeUrl.isNotEmpty) {
+      final Uri? uri = Uri.tryParse(probeUrl);
+      if (uri == null ||
+          (uri.scheme != 'http' && uri.scheme != 'https') ||
+          uri.host.isEmpty) {
+        warn('pool_urltest_url_invalid',
+            '出口池「${pool.name}」的测速 URL 不合法，将使用默认测速地址', pool.id);
+      }
     }
   }
   if (!profile.finalDirect) {
@@ -1043,9 +1252,22 @@ class _Compiler {
     List<ProxyNode> nodes,
     this.detourByNodeId,
     this.options,
-  )   : nodes = _usableNodes(nodes),
+  )   : _selection = _selectCompiledNodes(
+          profile,
+          _usableNodes(nodes),
+          detourByNodeId,
+        ),
         _xhttpExcluded =
             nodes.where((ProxyNode n) => n.isXhttpNode && !n.isInfoNode).length;
+
+  /// Prune/isolate selection (see [_selectCompiledNodes]):
+  /// [nodes] is only the kept set, so unreferenced and isolated
+  /// broken nodes never reach an outbound.
+  final ({
+    List<ProxyNode> kept,
+    List<ProxyNode> isolated,
+    List<ProxyNode> prunedInvalid,
+  }) _selection;
 
   /// Global settings (stack/MTU/TLS/LAN/per-app/...).
   final CompileOptions options;
@@ -1054,7 +1276,7 @@ class _Compiler {
   final Map<String, String> detourByNodeId;
 
   final RoutingProfile profile;
-  final List<ProxyNode> nodes;
+  List<ProxyNode> get nodes => _selection.kept;
 
   /// Strategy every emitted resolver uses (see
   /// [effectiveDnsStrategy]).
@@ -1123,20 +1345,13 @@ class _Compiler {
   /// ids / identical endpoints all keep their own outbound (tags
   /// are claimed per node object, see [_nodeTags]).
   static List<ProxyNode> _usableNodes(List<ProxyNode> input) {
-    final out = <ProxyNode>[];
-    for (final n in input) {
-      if (n.protocol == ProxyProtocol.unknown) continue;
-      // Info pseudo-nodes never compile to outbounds / pool members
-      // (a manual pool pinned to one falls back to its first real
-      // member, since the pinned tag is absent from memberTags).
-      if (n.isInfoNode) continue;
-      // xhttp excluded from pools/outbounds entirely (fail-closed
-      // empty pool beats a bare-TCP fake exit); warning is
-      // collected in _collectWarnings.
-      if (n.isXhttpNode) continue;
-      out.add(n);
-    }
-    return out;
+    // Unknown-protocol / info pseudo-nodes / xhttp never compile
+    // to outbounds or pool members (a manual pool pinned to one
+    // falls back to its first real member, since the pinned tag
+    // is absent from memberTags) — unless the local overlay
+    // force-marked an info node usable. xhttp stays excluded
+    // even then: the kernel cannot dial it at all.
+    return input.where((ProxyNode n) => n.isUsableExit).toList();
   }
 
   Map<String, dynamic> compile() {
@@ -1235,6 +1450,25 @@ class _Compiler {
       _warn('node_xhttp_unsupported',
           '$_xhttpExcluded 个 xhttp 节点 sing-box 内核不支持，已排除出出口池（参数保留，可导出到其他客户端）');
     }
+    if (_selection.isolated.isNotEmpty) {
+      final String names = _selection.isolated
+          .take(3)
+          .map((ProxyNode n) => n.name.trim().isEmpty ? n.id : n.name)
+          .join('、');
+      _warn(
+        'node_isolated_invalid',
+        '${_selection.isolated.length} 个参数不完整的节点已隔离出出口池'
+            '（$names${_selection.isolated.length > 3 ? ' 等' : ''}），'
+            '其余节点正常启动；补齐参数后自动恢复',
+      );
+    }
+    if (_selection.prunedInvalid.isNotEmpty) {
+      _warn(
+        'node_unused_invalid_pruned',
+        '${_selection.prunedInvalid.length} 个未被任何出口池引用的'
+            '参数不完整节点未写入内核配置，不影响启动',
+      );
+    }
     for (final ExitPool pool in profile.pools) {
       if (!_poolUsable(pool)) {
         _warn('empty_exit_pool', '出口池「${pool.name}」没有可用节点，命中它的流量将被拒绝（不会直连）',
@@ -1309,13 +1543,9 @@ class _Compiler {
         add(node);
       }
     }
-    if (pool.includeAll || pool.regionFilter.isNotEmpty) {
-      final Set<String> regions =
-          pool.regionFilter.map((r) => r.toUpperCase()).toSet();
+    if (pool.hasDynamicMembership) {
       for (final ProxyNode node in nodes) {
-        final bool byRegion =
-            node.region != null && regions.contains(node.region!.toUpperCase());
-        if (pool.includeAll || byRegion) add(node);
+        if (poolDynamicMatches(pool, node)) add(node);
       }
     }
     return members;
@@ -1364,7 +1594,7 @@ class _Compiler {
           'tag': _poolTags[pool.id]!,
           'outbounds': <String>[chainTags.last],
           'default': chainTags.last,
-          'interrupt_exist_connections': false,
+          'interrupt_exist_connections': options.interruptExistConnections,
         };
       }
 
@@ -1383,7 +1613,7 @@ class _Compiler {
           'tag': tag,
           'outbounds': <String>[kDirectTag],
           'default': kDirectTag,
-          'interrupt_exist_connections': false,
+          'interrupt_exist_connections': options.interruptExistConnections,
         };
       }
       final List<String> memberTags = members;
@@ -1403,33 +1633,73 @@ class _Compiler {
             'tag': tag,
             'outbounds': memberTags,
             'default': defaultTag,
-            'interrupt_exist_connections': false,
+            'interrupt_exist_connections': options.interruptExistConnections,
           };
         case SelectorType.auto:
-          return _urltest(tag, memberTags,
-              interval: options._urltestInterval,
-              tolerance: options._urltestTolerance);
         case SelectorType.smart:
-          // 智能真差异化：间隔减半（下限 1 分钟）更快发现变差的
-          // 节点，容差至少 100ms 避免在延迟接近的出口间来回跳。
-          return _urltest(tag, memberTags,
-              interval: options._smartUrltestInterval,
-              tolerance: options._smartUrltestTolerance);
         case SelectorType.failover:
-          // Approximation: sing-box has no ordered-failover outbound.
-          // Frequent probing + zero tolerance keeps traffic on the best
-          // node and moves it quickly when that node dies.
-          return _urltest(tag, memberTags,
-              interval: options._failoverInterval, tolerance: 0);
         case SelectorType.loadBalance:
-          // Approximation: sing-box has no load-balancing outbound;
-          // urltest is the closest native behaviour. Revisit if the
-          // bundled core gains a balancer.
-          return _urltest(tag, memberTags,
-              interval: options._failoverInterval,
-              tolerance: options._urltestTolerance);
+          // Mode defaults (smart: half interval, tolerance >=100ms;
+          // failover/load-balance: frequent probing, failover
+          // tolerance 0 — sing-box has no ordered-failover or
+          // load-balancing outbound, urltest is the approximation)
+          // live in _urltestParams, with per-pool overrides on top.
+          return _poolUrltest(tag, memberTags, pool, selector);
       }
     }).toList();
+  }
+
+  /// Default urltest probe URL (204 No Content, tiny response).
+  static const String defaultUrltestUrl =
+      'https://www.gstatic.com/generate_204';
+
+  /// Effective urltest parameters for [pool] under [selector]:
+  /// the selector-mode defaults, overridden per-field by the
+  /// pool's own urltest settings （每池 urltest 参数） when set.
+  /// An invalid pool URL falls back to the default (validation
+  /// warns); interval/tolerance clamp to sane bounds.
+  ({String url, String interval, int tolerance}) _urltestParams(
+    ExitPool pool,
+    SelectorType selector,
+  ) {
+    final (String interval, int tolerance) = switch (selector) {
+      SelectorType.smart => (
+          options._smartUrltestInterval,
+          options._smartUrltestTolerance
+        ),
+      SelectorType.failover => (options._failoverInterval, 0),
+      SelectorType.loadBalance => (
+          options._failoverInterval,
+          options._urltestTolerance
+        ),
+      _ => (options._urltestInterval, options._urltestTolerance),
+    };
+    final String? rawUrl = pool.urltestUrl?.trim();
+    final Uri? uri = rawUrl == null ? null : Uri.tryParse(rawUrl);
+    final bool urlOk = uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+    final int? seconds = pool.urltestIntervalSeconds;
+    return (
+      url: urlOk ? rawUrl! : defaultUrltestUrl,
+      interval: seconds == null
+          ? interval
+          : _formatUrltestInterval(seconds.clamp(10, 86400).toInt()),
+      tolerance: pool.urltestToleranceMs == null
+          ? tolerance
+          : pool.urltestToleranceMs!.clamp(0, 1000).toInt(),
+    );
+  }
+
+  static String _formatUrltestInterval(int seconds) {
+    final int h = seconds ~/ 3600;
+    final int m = (seconds % 3600) ~/ 60;
+    final int sec = seconds % 60;
+    return <String>[
+      if (h > 0) '${h}h',
+      if (m > 0) '${m}m',
+      if (sec > 0 || (h == 0 && m == 0)) '${sec}s',
+    ].join();
   }
 
   Map<String, dynamic> _urltest(
@@ -1437,17 +1707,34 @@ class _Compiler {
     List<String> memberTags, {
     required String interval,
     required int tolerance,
+    String url = defaultUrltestUrl,
   }) {
     return <String, dynamic>{
       'type': 'urltest',
       'tag': tag,
       'outbounds': memberTags,
-      'url': 'https://www.gstatic.com/generate_204',
+      'url': url,
       'interval': interval,
       'tolerance': tolerance,
       'idle_timeout': '30m',
-      'interrupt_exist_connections': false,
+      'interrupt_exist_connections': options.interruptExistConnections,
     };
+  }
+
+  /// Urltest outbound for [pool] under [selector] with the
+  /// pool's per-pool parameters applied.
+  Map<String, dynamic> _poolUrltest(
+    String tag,
+    List<String> memberTags,
+    ExitPool pool,
+    SelectorType selector,
+  ) {
+    final ({String url, String interval, int tolerance}) params =
+        _urltestParams(pool, selector);
+    return _urltest(tag, memberTags,
+        interval: params.interval,
+        tolerance: params.tolerance,
+        url: params.url);
   }
 
   // -- proxy chains -----------------------------------------------------------
@@ -1597,24 +1884,16 @@ class _Compiler {
                 : (selected != null && memberTags.contains(_tagOfId(selected)))
                     ? _tagOfId(selected)!
                     : memberTags.first,
-            'interrupt_exist_connections': false,
+            'interrupt_exist_connections': options.interruptExistConnections,
           });
         case SelectorType.auto:
-          outbounds.add(_urltest(tag, memberTags,
-              interval: options._urltestInterval,
-              tolerance: options._urltestTolerance));
         case SelectorType.smart:
-          // 与池出口一致的智能差异化（间隔减半、容差至少 100ms）。
-          outbounds.add(_urltest(tag, memberTags,
-              interval: options._smartUrltestInterval,
-              tolerance: options._smartUrltestTolerance));
         case SelectorType.failover:
-          outbounds.add(_urltest(tag, memberTags,
-              interval: options._failoverInterval, tolerance: 0));
         case SelectorType.loadBalance:
-          outbounds.add(_urltest(tag, memberTags,
-              interval: options._failoverInterval,
-              tolerance: options._urltestTolerance));
+          // Same mode defaults + per-pool overrides as the pool
+          // outbound itself.
+          outbounds
+              .add(_poolUrltest(tag, memberTags, pool, policy.selectorType));
       }
     }
     return outbounds;
@@ -1652,7 +1931,7 @@ class _Compiler {
         'outbounds': cloneTags,
         'default':
             selectedIndex >= 0 ? cloneTags[selectedIndex] : cloneTags.first,
-        'interrupt_exist_connections': false,
+        'interrupt_exist_connections': options.interruptExistConnections,
       });
     }
     return outbounds;
@@ -1774,8 +2053,34 @@ class _Compiler {
         }
         final serverPorts = node.options['serverPorts'];
         if (serverPorts is List && serverPorts.isNotEmpty) {
-          base['server_ports'] = serverPorts.map((e) => e.toString()).toList();
-          // server_port is ignored by sing-box when server_ports is set.
+          // Sanitise stored values: nodes imported before the
+          // port-list fix may carry invalid multi-colon ranges
+          // (`443:8443:9443`) that make the kernel refuse to
+          // start. Keep only well-formed ranges (a lone port
+          // becomes `port:port`); if none survive, omit
+          // server_ports so server_port is used instead.
+          final List<String> validPorts = <String>[];
+          for (final Object? raw in serverPorts) {
+            final String entry = raw.toString().trim();
+            final RegExpMatch? range =
+                RegExp(r'^(\d+):(\d+)$').firstMatch(entry);
+            if (range != null) {
+              final int start = int.parse(range.group(1)!);
+              final int end = int.parse(range.group(2)!);
+              if (start >= 1 && end >= start && end <= 65535) {
+                validPorts.add('$start:$end');
+              }
+              continue;
+            }
+            final int? single = int.tryParse(entry);
+            if (single != null && single >= 1 && single <= 65535) {
+              validPorts.add('$single:$single');
+            }
+          }
+          if (validPorts.isNotEmpty) {
+            base['server_ports'] = validPorts;
+            // server_port is ignored by sing-box when server_ports is set.
+          }
         }
         // TLS is required for hysteria2.
         base['tls'] = _tls(node, force: true);
@@ -2585,9 +2890,25 @@ class _Compiler {
         'no_drop': true,
       });
     }
+    // geosite-private (LAN / intranet names beyond the suffixes
+    // above) gets the same local-resolver treatment, placed
+    // before ads-reject, the AAAA guard and every FakeIP /
+    // respect-rules rule, and independent of dnsRespectRules.
+    // It used to be bundled with geosite-cn into the dns-direct
+    // rule below: with respect-rules off, private names fell
+    // through to FakeIP / dns-remote (leaking LAN naming and
+    // never resolving), and with it on they were probed against
+    // the domestic DoH and could be claimed by the ads / AAAA
+    // rules first.
+    if (declaredTags.contains('geosite-private')) {
+      rules.add(<String, dynamic>{
+        'rule_set': variantsOf('geosite-private'),
+        'action': 'route',
+        'server': 'dns-local',
+      });
+    }
     final directTags = <String>[
       if (declaredTags.contains('geosite-cn')) 'geosite-cn',
-      if (declaredTags.contains('geosite-private')) 'geosite-private',
     ];
 
     // Ads: refuse at DNS level too (cheap, stops trackers early).
@@ -2640,7 +2961,8 @@ class _Compiler {
       });
     }
 
-    // CN + private names resolve directly for correct CDN answers.
+    // CN names resolve directly for correct CDN answers
+    // (private names already routed to dns-local above).
     if (options.dnsRespectRules && directTags.isNotEmpty) {
       rules.add(<String, dynamic>{
         'rule_set': <String>[

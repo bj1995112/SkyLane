@@ -13,6 +13,7 @@ import '../../app/l10n.dart';
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
+import '../../data/backup_crypto.dart';
 import '../../data/local_backup.dart';
 import '../../data/node_probe.dart';
 import '../../data/webdav_sync.dart';
@@ -124,7 +125,6 @@ class _ToolsPageState extends State<ToolsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final profile = _engine.profile;
     final int enabledRules =
         _settings.automationRules.where((AutomationRule r) => r.enabled).length;
     return ListView(
@@ -194,22 +194,6 @@ class _ToolsPageState extends State<ToolsPage> {
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
-              icon: Icons.dns_outlined,
-              color: AppColors.catGreenStrong,
-              title: 'DNS 设置',
-              subtitle:
-                  '境外 ${normalizeDohServerHost(profile.dns.remoteServer)} · '
-                  '国内 ${normalizeDohServerHost(profile.dns.directServer)} · '
-                  'FakeIP ${profile.dns.fakeIpEnabled ? '开' : '关'}',
-              // Single DNS editing surface (settings_page drawer);
-              // this row is only the entry.
-              onTap: () => showDnsSettingsDrawer(
-                context,
-                engine: _engine,
-                controller: _controller,
-              ),
-            ),
-            SkyRow(
               icon: Icons.auto_mode_outlined,
               color: AppColors.catViolet,
               title: '自动化',
@@ -245,7 +229,7 @@ class _ToolsPageState extends State<ToolsPage> {
               icon: Icons.settings_outlined,
               color: AppColors.catSlate,
               title: '设置',
-              subtitle: '连接、TUN、防泄漏、TLS 与更新',
+              subtitle: '连接、TUN、DNS、防泄漏、TLS 与更新',
               onTap: () => showSettingsDrawer(
                 context,
                 engine: _engine,
@@ -258,6 +242,7 @@ class _ToolsPageState extends State<ToolsPage> {
               title: '语言',
               subtitle: 'English 为 Beta，未译文案回退中文 · 切换立即生效',
               options: const <(String, String)>[
+                ('system', '跟随系统'),
                 ('zh-Hans', '简体中文'),
                 ('en', 'English (Beta)'),
               ],
@@ -1146,7 +1131,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
           const SizedBox(height: AppSpacing.md),
           Text(
             _error!,
-            style: AppText.of(context).bodySmall(AppColors.danger),
+            style: AppText.of(context).bodySmall(context.palette.danger),
           ),
         ],
         const SizedBox(height: AppSpacing.lg),
@@ -1470,7 +1455,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
       trailing = Text(
         result.failureLabel!,
         style: AppText.of(context).bodySmall(
-          result.unsupported ? null : AppColors.danger,
+          result.unsupported ? null : context.palette.danger,
         ),
       );
     } else if (stored != null && stored.ok) {
@@ -1478,7 +1463,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
     } else if (stored != null) {
       trailing = Text(
         stored.failureLabel!,
-        style: AppText.of(context).bodySmall(AppColors.danger),
+        style: AppText.of(context).bodySmall(context.palette.danger),
       );
     } else if (_running) {
       trailing = Text('等待中', style: AppText.of(context).caption());
@@ -1525,7 +1510,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
         '$ms ms',
         style: AppText.of(context).mono(
           size: 13,
-          color: AppColors.latencyColor(ms),
+          color: context.palette.latencyColor(ms),
           weight: FontWeight.w700,
         ),
       );
@@ -1556,6 +1541,11 @@ class _AccountDrawerState extends State<_AccountDrawer> {
   late final TextEditingController _passwordController =
       TextEditingController(text: widget.controller.settings.webdavPassword);
 
+  /// Backup passphrase （口令加密）: session-only, never persisted.
+  /// Non-empty = exports / WebDAV backups are encrypted with it;
+  /// restoring an encrypted backup prompts for it separately.
+  final TextEditingController _passphraseController = TextEditingController();
+
   bool _showPassword = false;
   bool _busy = false;
   String? _status;
@@ -1585,6 +1575,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
     _urlController.dispose();
     _userController.dispose();
     _passwordController.dispose();
+    _passphraseController.dispose();
     super.dispose();
   }
 
@@ -1656,7 +1647,8 @@ class _AccountDrawerState extends State<_AccountDrawer> {
         content: Text(
           '$sourceDesc包含 ${backupSummary(restored)}。\n\n'
           '恢复会覆盖本机现有的订阅、节点、策略与设置'
-          '（WebDAV 地址与密码保留本机的）。此操作不可撤销。',
+          '（WebDAV 地址与密码保留本机的）。'
+          '恢复前会自动快照本机现状，恢复后可在本页回滚。',
         ),
         actions: <Widget>[
           TextButton(
@@ -1673,6 +1665,56 @@ class _AccountDrawerState extends State<_AccountDrawer> {
     return confirmed == true;
   }
 
+  /// Encrypts [json] when a backup passphrase is typed
+  /// (background isolate: PBKDF2 must not freeze the UI).
+  Future<String> _maybeEncryptBackup(String json) async {
+    final String passphrase = _passphraseController.text;
+    return passphrase.isEmpty ? json : encryptBackupJsonAsync(json, passphrase);
+  }
+
+  bool get _encrypting => _passphraseController.text.isNotEmpty;
+
+  /// Parses a backup, prompting for the passphrase first when
+  /// the file is encrypted. Throws [WebDavException] on cancel /
+  /// wrong passphrase / damage, like the plain parser.
+  Future<StoredState> _parseBackupMaybeEncrypted(String text) async {
+    if (!isEncryptedBackup(text)) return parseBackupJson(text);
+    final TextEditingController controller = TextEditingController();
+    final String? passphrase = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: const Text('输入备份口令'),
+        content: TextField(
+          key: const ValueKey<String>('backup-passphrase-input'),
+          controller: controller,
+          obscureText: true,
+          autocorrect: false,
+          decoration: skyInputDecoration(
+            context,
+            label: '备份口令',
+            hint: '导出时设置的口令',
+            icon: Icons.lock_outline,
+          ),
+          onSubmitted: (String v) => Navigator.of(dialogContext).pop(v),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('解密恢复'),
+          ),
+        ],
+      ),
+    );
+    if (passphrase == null) {
+      throw WebDavException('已取消恢复');
+    }
+    return parseBackupJson(await decryptBackupJsonAsync(text, passphrase));
+  }
+
   /// 本地备份导出：同一备份信封经 SAF 写到用户选的位置。文件含
   /// 订阅链接与节点凭据（WebDAV 密码等本地密钥已剔除），导出前
   /// 先明示。无 SAF 通道的平台兜底写应用文档目录并复制路径。
@@ -1686,7 +1728,8 @@ class _AccountDrawerState extends State<_AccountDrawer> {
         content: Text(
           '备份包含 $summary，以及策略、自动化规则与设置。\n\n'
           '文件里有订阅链接与节点凭据（WebDAV 密码不会写进去），'
-          '请存到可信位置，不要随手转发。',
+          '请存到可信位置，不要随手转发。'
+          '${_encrypting ? '\n\n已填写备份口令：文件将口令加密，忘记口令无法恢复。' : ''}',
         ),
         actions: <Widget>[
           TextButton(
@@ -1702,7 +1745,8 @@ class _AccountDrawerState extends State<_AccountDrawer> {
     );
     if (!mounted || confirmed != true) return;
     await _run(() async {
-      final String json = buildBackupJson(widget.controller.state);
+      final String json =
+          await _maybeEncryptBackup(buildBackupJson(widget.controller.state));
       final String name = localBackupFileName(DateTime.now());
       try {
         final String? saved =
@@ -1740,7 +1784,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
       if (picked.content.length > localBackupMaxBytes) {
         throw WebDavException('备份文件过大（超过 64 MB），无法恢复');
       }
-      restored = parseBackupJson(picked.content);
+      restored = await _parseBackupMaybeEncrypted(picked.content);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -1774,23 +1818,58 @@ class _AccountDrawerState extends State<_AccountDrawer> {
     });
   }
 
-  Future<void> _testConnection() => _run(() async {
-        final WebDavClient client = _client();
-        final String result = await client.testConnection();
-        return '$result（备份文件：${client.fileUri.pathSegments.last}）';
-      });
+  /// Plain-http gate: no WebDAV transfer (test / backup / restore)
+  /// over http without an explicit strong-warning confirmation.
+  /// https (and invalid URLs, which fail later with their own
+  /// message) pass straight through.
+  Future<bool> _confirmPlainHttpIfNeeded() async {
+    if (!webDavUrlIsPlainHttp(_urlController.text)) return true;
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_outlined),
+        title: const Text('http 明文传输警告'),
+        content: const Text('$webDavPlainHttpWarning\n\n确定仍要继续吗？'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('取消，改用 https'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('我知道风险，仍要继续'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
 
-  Future<void> _backup() => _run(() async {
-        final WebDavClient client = _client();
-        final String json = buildBackupJson(widget.controller.state);
-        await client.upload(json);
-        final String summary = backupSummary(widget.controller.state);
-        _recordSync('备份成功：$summary');
-        return '备份成功：$summary 已上传到云端';
-      });
+  Future<void> _testConnection() async {
+    if (!await _confirmPlainHttpIfNeeded() || !mounted) return;
+    await _run(() async {
+      final WebDavClient client = _client();
+      final String result = await client.testConnection();
+      return '$result（备份文件：${client.fileUri.pathSegments.last}）';
+    });
+  }
+
+  Future<void> _backup() async {
+    if (!await _confirmPlainHttpIfNeeded() || !mounted) return;
+    await _run(() async {
+      final WebDavClient client = _client();
+      final String json =
+          await _maybeEncryptBackup(buildBackupJson(widget.controller.state));
+      await client.upload(json);
+      final String summary = backupSummary(widget.controller.state);
+      _recordSync('备份成功：$summary');
+      return '备份成功：$summary 已上传到云端';
+    });
+  }
 
   Future<void> _restore() async {
     if (_busy) return;
+    if (!await _confirmPlainHttpIfNeeded() || !mounted) return;
     final WebDavClient client;
     final String text;
     final StoredState restored;
@@ -1802,7 +1881,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
     try {
       client = _client();
       text = await client.download();
-      restored = parseBackupJson(text);
+      restored = await _parseBackupMaybeEncrypted(text);
     } catch (e) {
       if (mounted) {
         setState(() {
@@ -1834,8 +1913,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
 
   @override
   Widget build(BuildContext context) {
-    final bool isHttp =
-        _urlController.text.trim().toLowerCase().startsWith('http://');
+    final bool isHttp = webDavUrlIsPlainHttp(_urlController.text);
     final String lastSync = _settings.webdavLastSyncAt.isEmpty
         ? '尚未同步过'
         : '上次同步 ${_ToolsPageState._shortSyncTime(_settings.webdavLastSyncAt)}'
@@ -1893,6 +1971,43 @@ class _AccountDrawerState extends State<_AccountDrawer> {
                 ],
               ),
             ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+              child: TextField(
+                key: const ValueKey<String>('backup-passphrase'),
+                controller: _passphraseController,
+                obscureText: true,
+                autocorrect: false,
+                style: AppText.of(context).body(),
+                decoration: skyInputDecoration(
+                  context,
+                  label: '备份口令（可选，填了则加密导出/云备份）',
+                  hint: '留空不加密；口令不保存，忘记无法恢复',
+                  icon: Icons.lock_outline,
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            if (widget.controller.preRestoreSnapshot != null)
+              SkyRow(
+                icon: Icons.history_outlined,
+                color: AppColors.catTeal,
+                title: '恢复前快照',
+                subtitle: '上次恢复前自动保存的本机状态，可回滚（再次回滚则重做恢复）',
+                trailing: TextButton(
+                  onPressed: _busy
+                      ? null
+                      : () {
+                          final bool ok =
+                              widget.controller.rollbackPreRestoreSnapshot();
+                          setState(() {
+                            _status = ok ? '已回滚到恢复前快照' : '恢复前快照已损坏，无法回滚';
+                            _statusIsError = !ok;
+                          });
+                        },
+                  child: const Text('回滚'),
+                ),
+              ),
             Padding(
               padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
               child: TextField(
@@ -1971,10 +2086,11 @@ class _AccountDrawerState extends State<_AccountDrawer> {
           Text(
             context.pick('有未保存修改，离开输入框会自动保存，也可点「保存目标」。',
                 'Unsaved changes — they save when you leave the field.'),
-            style: AppText.of(context).bodySmall(AppColors.warning).copyWith(
-                  fontSize: AppType.bodyCompact,
-                  fontWeight: FontWeight.w600,
-                ),
+            style:
+                AppText.of(context).bodySmall(context.palette.warning).copyWith(
+                      fontSize: AppType.bodyCompact,
+                      fontWeight: FontWeight.w600,
+                    ),
           ),
         ],
         const SizedBox(height: AppSpacing.md),
@@ -1997,7 +2113,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
             '警告：当前是 http 明文地址，密码与备份内容在传输中可被窃听，'
             '强烈建议改用 https。',
             style: AppText.of(context)
-                .bodySmall(AppColors.danger)
+                .bodySmall(context.palette.danger)
                 .copyWith(fontSize: AppType.bodyCompact),
           ),
         ],
@@ -2006,7 +2122,7 @@ class _AccountDrawerState extends State<_AccountDrawer> {
           Text(
             _status!,
             style: AppText.of(context)
-                .bodySmall(_statusIsError ? AppColors.danger : null)
+                .bodySmall(_statusIsError ? context.palette.danger : null)
                 .copyWith(fontSize: AppType.bodyCompact),
           ),
         ],
@@ -2353,7 +2469,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
                 _kernelStateLabel,
                 style: AppText.of(context).bodySmall(
                   _engine.connected
-                      ? AppColors.success
+                      ? context.palette.success
                       : context.palette.textMuted,
                 ),
               ),

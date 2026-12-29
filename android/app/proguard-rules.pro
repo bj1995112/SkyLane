@@ -3,8 +3,11 @@
 # into Java/Kotlin by name through JNI, and our Kotlin code implements
 # libbox interfaces. Renaming/removing any of these breaks the kernel
 # at runtime, so keep the whole binding surface.
--keep class libbox.** { *; }
--keep interface libbox.** { *; }
+# The bindings live in io.nekohasekai.libbox (see the Kotlin
+# imports); a bare `libbox.**` rule matches nothing and R8 could
+# rename/strip the JNI callback surface in release builds.
+-keep class io.nekohasekai.libbox.** { *; }
+-keep interface io.nekohasekai.libbox.** { *; }
 -keep class go.** { *; }
 # Our own classes: VpnService/BootReceiver are referenced from the
 # manifest, KernelChannel/MainActivity from Flutter, and the kernel

@@ -45,7 +45,25 @@ class SkyLaneApp extends StatefulWidget {
   State<SkyLaneApp> createState() => _SkyLaneAppState();
 }
 
-class _SkyLaneAppState extends State<SkyLaneApp> {
+class _SkyLaneAppState extends State<SkyLaneApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeLocales(List<Locale>? locales) {
+    // 语言=跟随系统时，系统语言变化立即生效。
+    if (mounted) setState(() {});
+  }
+
   @override
   Widget build(BuildContext context) {
     // Rebuild on settings changes so a language switch applies
@@ -53,8 +71,10 @@ class _SkyLaneAppState extends State<SkyLaneApp> {
     return ListenableBuilder(
       listenable: widget.appController,
       builder: (BuildContext context, Widget? _) {
+        // Resolve `system` against the current platform locale;
+        // didChangeLocales rebuilds when the system language flips.
         final String language =
-            SkyLanguage.normalize(widget.appController.settings.language);
+            SkyLanguage.resolve(widget.appController.settings.language);
         // Theme selection applies immediately: AppController
         // notifies on setTheme, and this builder re-reads settings.
         final SkyThemeId themeId = SkyThemeId.parse(

@@ -195,6 +195,7 @@ class AppSettings {
     this.homeAnimationDefaultMigrated = true,
     this.urltestIntervalMinutes = 15,
     this.urltestToleranceMs = 50,
+    this.interruptExistConnections = false,
     this.dnsEcsSubnet = '',
     this.dnsCacheCapacity = 0,
     this.dnsDisableCache = false,
@@ -399,7 +400,8 @@ class AppSettings {
   String lastUpdateCheckAt;
   String lastUpdateCheckResult;
 
-  /// UI language: `zh-Hans` (default) or `en`.
+  /// UI language: `zh-Hans` (default), `en`, or `system`
+  /// (follow the system locale).
   String language;
 
   /// Last DNS drawer segment: `remote` / `direct` / `custom`.
@@ -484,6 +486,12 @@ class AppSettings {
   /// Auto urltest switch tolerance in ms (0 = sensitive).
   /// Recommended 50.
   int urltestToleranceMs;
+
+  /// Interrupt existing connections when a group's selected
+  /// outbound changes (manual live switch / urltest re-pick),
+  /// compiled to `interrupt_exist_connections`. Off keeps
+  /// long-lived connections on the exit they started with.
+  bool interruptExistConnections;
 
   // -- 内核高级特性 (sing-box 1.15, JSON-optional) ------------------
   String dnsEcsSubnet;
@@ -580,6 +588,7 @@ class AppSettings {
         'homeAnimationDefaultMigrated': homeAnimationDefaultMigrated,
         'urltestIntervalMinutes': urltestIntervalMinutes,
         'urltestToleranceMs': urltestToleranceMs,
+        'interruptExistConnections': interruptExistConnections,
         'dnsEcsSubnet': dnsEcsSubnet,
         'dnsCacheCapacity': dnsCacheCapacity,
         'dnsDisableCache': dnsDisableCache,
@@ -692,6 +701,7 @@ class AppSettings {
         urltestIntervalMinutes:
             (json['urltestIntervalMinutes'] as num?)?.toInt() ?? 15,
         urltestToleranceMs: (json['urltestToleranceMs'] as num?)?.toInt() ?? 50,
+        interruptExistConnections: json['interruptExistConnections'] == true,
         dnsEcsSubnet: json['dnsEcsSubnet']?.toString() ?? '',
         dnsCacheCapacity: (json['dnsCacheCapacity'] as num?)?.toInt() ?? 0,
         dnsDisableCache: json['dnsDisableCache'] == true,
@@ -722,7 +732,11 @@ class AppSettings {
         httpInboundPort: (json['httpInboundPort'] as num?)?.toInt() ?? 0,
         lastUpdateCheckAt: json['lastUpdateCheckAt']?.toString() ?? '',
         lastUpdateCheckResult: json['lastUpdateCheckResult']?.toString() ?? '',
-        language: json['language'] == 'en' ? 'en' : 'zh-Hans',
+        language: json['language'] == 'en'
+            ? 'en'
+            : json['language'] == 'system'
+                ? 'system'
+                : 'zh-Hans',
         dnsSegment: json['dnsSegment']?.toString() ?? 'remote',
         dnsRespectRules: json['dnsRespectRules'] != false,
         dnsFallbackFilter: json['dnsFallbackFilter'] is bool
@@ -1199,6 +1213,144 @@ class SubscriptionTemplate {
       );
 }
 
+/// Everything needed to roll one subscription back to before its
+/// last update （订阅更新回滚）: the previous subscription record
+/// plus every piece of state an update can rewrite around it
+/// (active profile, template / merge base, meta, and the node-id
+/// reference maps stale-cleanup prunes). Persisted per
+/// subscription (last update only) so rollback survives a
+/// restart; excluded from backup exports (local recovery aid).
+class SubscriptionRollback {
+  SubscriptionRollback({
+    required this.subscription,
+    required this.capturedAt,
+    this.meta,
+    this.activeProfile,
+    this.template,
+    this.importedBase,
+    List<String>? favoriteNodeIds,
+    Map<String, List<String>>? poolFavoriteNodeIds,
+    Map<String, String>? groupSelections,
+    Map<String, String>? nodeDetours,
+    Map<String, NodeLatency>? nodeLatencies,
+    Map<String, NodeOverride>? nodeOverrides,
+    this.selectedNodeId,
+  })  : favoriteNodeIds = favoriteNodeIds ?? <String>[],
+        poolFavoriteNodeIds = poolFavoriteNodeIds ?? <String, List<String>>{},
+        groupSelections = groupSelections ?? <String, String>{},
+        nodeDetours = nodeDetours ?? <String, String>{},
+        nodeLatencies = nodeLatencies ?? <String, NodeLatency>{},
+        nodeOverrides = nodeOverrides ?? <String, NodeOverride>{};
+
+  final Subscription subscription;
+  final DateTime capturedAt;
+  final SubscriptionMeta? meta;
+  final RoutingProfile? activeProfile;
+  final SubscriptionTemplate? template;
+  final RoutingProfile? importedBase;
+  final List<String> favoriteNodeIds;
+  final Map<String, List<String>> poolFavoriteNodeIds;
+  final Map<String, String> groupSelections;
+  final Map<String, String> nodeDetours;
+  final Map<String, NodeLatency> nodeLatencies;
+  final Map<String, NodeOverride> nodeOverrides;
+  final String? selectedNodeId;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'subscription': subscription.toJson(),
+        'capturedAt': capturedAt.toIso8601String(),
+        if (meta != null) 'meta': meta!.toJson(),
+        if (activeProfile != null) 'activeProfile': activeProfile!.toJson(),
+        if (template != null) 'template': template!.toJson(),
+        if (importedBase != null) 'importedBase': importedBase!.toJson(),
+        'favoriteNodeIds': favoriteNodeIds,
+        'poolFavoriteNodeIds': poolFavoriteNodeIds,
+        'groupSelections': groupSelections,
+        'nodeDetours': nodeDetours,
+        'nodeLatencies': nodeLatencies
+            .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
+        'nodeOverrides': nodeOverrides
+            .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
+        if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
+      };
+
+  factory SubscriptionRollback.fromJson(Map<String, dynamic> json) {
+    Map<String, dynamic> asMap(Object? v) => v is Map
+        ? v.map((k, value) => MapEntry<String, dynamic>(k.toString(), value))
+        : <String, dynamic>{};
+    Map<String, String> asStringMap(Object? v) => asMap(v)
+        .map((k, value) => MapEntry<String, String>(k, value.toString()));
+    return SubscriptionRollback(
+      subscription: Subscription.fromJson(asMap(json['subscription'])),
+      capturedAt: DateTime.tryParse(json['capturedAt']?.toString() ?? '') ??
+          DateTime.now(),
+      meta: json['meta'] is Map
+          ? SubscriptionMeta.fromJson(asMap(json['meta']))
+          : null,
+      activeProfile: json['activeProfile'] is Map
+          ? RoutingProfile.fromJson(asMap(json['activeProfile']))
+          : null,
+      template: json['template'] is Map
+          ? SubscriptionTemplate.fromJson(asMap(json['template']))
+          : null,
+      importedBase: json['importedBase'] is Map
+          ? RoutingProfile.fromJson(asMap(json['importedBase']))
+          : null,
+      favoriteNodeIds: json['favoriteNodeIds'] is List
+          ? (json['favoriteNodeIds'] as List)
+              .map((Object? v) => v.toString())
+              .toList()
+          : <String>[],
+      poolFavoriteNodeIds: asMap(json['poolFavoriteNodeIds']).map(
+        (k, v) => MapEntry<String, List<String>>(
+          k,
+          v is List ? v.map((Object? e) => e.toString()).toList() : <String>[],
+        ),
+      ),
+      groupSelections: asStringMap(json['groupSelections']),
+      nodeDetours: asStringMap(json['nodeDetours']),
+      nodeLatencies: asMap(json['nodeLatencies']).map(
+        (k, v) =>
+            MapEntry<String, NodeLatency>(k, NodeLatency.fromJson(asMap(v))),
+      ),
+      nodeOverrides: asMap(json['nodeOverrides']).map(
+        (k, v) =>
+            MapEntry<String, NodeOverride>(k, NodeOverride.fromJson(asMap(v))),
+      ),
+      selectedNodeId: json['selectedNodeId']?.toString(),
+    );
+  }
+}
+
+/// Automatic snapshot of the whole state taken immediately
+/// before a backup restore overwrites it （恢复前自动快照）, so a
+/// wrong-file restore is one tap to undo. Holds the previous
+/// [StoredState] document (without its own snapshot, to stop
+/// nesting growth); excluded from backup exports.
+class PreRestoreSnapshot {
+  PreRestoreSnapshot({required this.capturedAt, required this.stateJson});
+
+  final DateTime capturedAt;
+  final Map<String, dynamic> stateJson;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'capturedAt': capturedAt.toIso8601String(),
+        'state': stateJson,
+      };
+
+  factory PreRestoreSnapshot.fromJson(Map<String, dynamic> json) =>
+      PreRestoreSnapshot(
+        capturedAt: DateTime.tryParse(json['capturedAt']?.toString() ?? '') ??
+            DateTime.now(),
+        stateJson: json['state'] is Map
+            ? (json['state'] as Map).map(
+                (dynamic k, dynamic v) =>
+                    MapEntry<String, dynamic>(k.toString(), v),
+              )
+            : <String, dynamic>{},
+      );
+}
+
 /// The whole persisted document.
 class StoredState {
   StoredState({
@@ -1218,6 +1370,9 @@ class StoredState {
     Map<String, String>? poolLastAutoSelectors,
     Map<String, List<String>>? poolFavoriteNodeIds,
     Map<String, RoutingProfile>? importedProfileBases,
+    Map<String, NodeOverride>? nodeOverrides,
+    Map<String, SubscriptionRollback>? subscriptionRollbacks,
+    this.preRestoreSnapshot,
     this.manualEnabled = true,
     this.homeCards,
     this.activeProfile,
@@ -1228,6 +1383,9 @@ class StoredState {
         poolFavoriteNodeIds = poolFavoriteNodeIds ?? <String, List<String>>{},
         importedProfileBases =
             importedProfileBases ?? <String, RoutingProfile>{},
+        nodeOverrides = nodeOverrides ?? <String, NodeOverride>{},
+        subscriptionRollbacks =
+            subscriptionRollbacks ?? <String, SubscriptionRollback>{},
         subscriptions = subscriptions ?? <Subscription>[],
         manualNodes = manualNodes ?? <ProxyNode>[],
         metaBySubscriptionId =
@@ -1337,6 +1495,18 @@ class StoredState {
   /// base that lets an update keep user edits three-way.
   final Map<String, RoutingProfile> importedProfileBases;
 
+  /// Node id -> local overlay （别名/地区/强制可用/隐藏）; see
+  /// [NodeOverride]. Survives subscription updates by design.
+  final Map<String, NodeOverride> nodeOverrides;
+
+  /// Subscription id -> pre-update snapshot for rollback (last
+  /// update only). Local recovery aid, not exported in backups.
+  final Map<String, SubscriptionRollback> subscriptionRollbacks;
+
+  /// Whole-state snapshot taken before the last backup restore.
+  /// Local recovery aid, not exported in backups.
+  PreRestoreSnapshot? preRestoreSnapshot;
+
   /// Human-readable load-time notices (migration, salvage,
   /// backup restore, pre-heal archive, future-schema refusal).
   /// Transient, never serialised; the controller surfaces them
@@ -1394,6 +1564,14 @@ class StoredState {
         if (importedProfileBases.isNotEmpty)
           'importedProfileBases': importedProfileBases
               .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
+        if (nodeOverrides.isNotEmpty)
+          'nodeOverrides': nodeOverrides
+              .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
+        if (subscriptionRollbacks.isNotEmpty)
+          'subscriptionRollbacks': subscriptionRollbacks
+              .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
+        if (preRestoreSnapshot != null)
+          'preRestoreSnapshot': preRestoreSnapshot!.toJson(),
         'settings': settings.toJson(),
       };
 
@@ -1471,6 +1649,19 @@ class StoredState {
           RoutingProfile.fromJson(asMap(v)),
         ),
       ),
+      nodeOverrides: asMap(json['nodeOverrides']).map(
+        (k, v) =>
+            MapEntry<String, NodeOverride>(k, NodeOverride.fromJson(asMap(v))),
+      ),
+      subscriptionRollbacks: asMap(json['subscriptionRollbacks']).map(
+        (k, v) => MapEntry<String, SubscriptionRollback>(
+          k,
+          SubscriptionRollback.fromJson(asMap(v)),
+        ),
+      ),
+      preRestoreSnapshot: json['preRestoreSnapshot'] is Map
+          ? PreRestoreSnapshot.fromJson(asMap(json['preRestoreSnapshot']))
+          : null,
       settings: AppSettings.fromJson(asMap(json['settings'])),
     );
   }
@@ -1679,6 +1870,9 @@ class AppStore {
     'subscriptionOrder': '订阅排序',
     'poolSortModes': '池排序方式',
     'poolLastAutoSelectors': '池选择器记录',
+    'nodeOverrides': '节点本地覆盖',
+    'subscriptionRollbacks': '订阅更新回滚快照',
+    'preRestoreSnapshot': '恢复前快照',
     'manualNodes': '手动节点',
     'subscriptions': '订阅与节点',
     'settings': '设置',
@@ -1713,6 +1907,9 @@ class AppStore {
       'subscriptionOrder',
       'poolSortModes',
       'poolLastAutoSelectors',
+      'nodeOverrides',
+      'subscriptionRollbacks',
+      'preRestoreSnapshot',
       'manualNodes',
       'subscriptions',
       'settings',

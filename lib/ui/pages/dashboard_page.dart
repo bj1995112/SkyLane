@@ -353,7 +353,27 @@ class _DashboardPageState extends State<DashboardPage>
   /// 首页动画 setting: `always` (default) repeats forever;
   /// `stopAfter` plays while connecting and for a few seconds
   /// after connecting, then rests so the ring costs no frames.
+  bool _reduceMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool reduce = MediaQuery.disableAnimationsOf(context);
+    if (reduce != _reduceMotion) {
+      _reduceMotion = reduce;
+      _syncPulse();
+    }
+  }
+
   void _syncPulse() {
+    if (_reduceMotion) {
+      // System reduced motion wins over the 首页动画 setting:
+      // the ring rests at its settled state, no repeating pulse.
+      _pulseStopTimer?.cancel();
+      if (_pulse.isAnimating) _pulse.stop();
+      _pulse.value = 0;
+      return;
+    }
     if (!widget.active) {
       // Off-tab: the ring must not burn frames in the stack.
       _pulseStopTimer?.cancel();
@@ -1137,11 +1157,11 @@ class _DashboardPageState extends State<DashboardPage>
                       children: <Widget>[
                         StatusDot(
                           color: connected
-                              ? AppColors.success
+                              ? context.palette.success
                               : (_busy
-                                  ? AppColors.warning
+                                  ? context.palette.warning
                                   : (engine.kernelState == KernelState.error
-                                      ? AppColors.danger
+                                      ? context.palette.danger
                                       : AppColors.neutral)),
                           size: 7,
                         ),
@@ -1226,7 +1246,7 @@ class _DashboardPageState extends State<DashboardPage>
                             vertical: AppSpacing.s1,
                           ),
                           decoration: BoxDecoration(
-                            color: AppColors.danger,
+                            color: context.palette.danger,
                             borderRadius: BorderRadius.circular(AppRadius.pill),
                           ),
                           child: Text(
@@ -1265,19 +1285,20 @@ class _DashboardPageState extends State<DashboardPage>
     return Container(
       padding: const EdgeInsets.all(AppSpacing.cardPadding),
       decoration: BoxDecoration(
-        color: AppColors.danger.withValues(alpha: 0.1),
+        color: context.palette.danger.withValues(alpha: 0.1),
         borderRadius: BorderRadius.circular(AppRadius.card),
-        border: Border.all(color: AppColors.danger.withValues(alpha: 0.4)),
+        border:
+            Border.all(color: context.palette.danger.withValues(alpha: 0.4)),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          const Icon(Icons.error_outline, size: 18, color: AppColors.danger),
+          Icon(Icons.error_outline, size: 18, color: context.palette.danger),
           const SizedBox(width: AppSpacing.sm),
           Expanded(
             child: Text(
               engine.lastError ?? '',
-              style: AppText.of(context).bodySmall(AppColors.danger),
+              style: AppText.of(context).bodySmall(context.palette.danger),
             ),
           ),
         ],
@@ -1307,82 +1328,90 @@ class _DashboardPageState extends State<DashboardPage>
       children: <Widget>[
         Semantics(
           button: true,
-          label: context.tr(connected ? '断开连接' : '连接'),
-          child: GestureDetector(
-            onTap: () => widget.onToggleConnection(),
-            child: RepaintBoundary(
-              child: SizedBox(
-                width: 216,
-                height: 216,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: <Widget>[
-                    // Only the ring repaints per pulse frame; the
-                    // centre disc below (with its blur shadow) is
-                    // a static sibling, not rebuilt by the
-                    // animation.
-                    AnimatedBuilder(
-                      animation: _pulse,
-                      builder: (BuildContext context, Widget? child) {
-                        return CustomPaint(
-                          size: const Size(216, 216),
-                          painter: _RingPainter(
-                            palette: context.palette,
-                            active: connected,
-                            busy: _busy,
-                            pulse: _pulse.value,
-                          ),
-                        );
-                      },
-                    ),
-                    Container(
-                      width: 142,
-                      height: 142,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Color.alphaBlend(
-                          context.palette.surface,
-                          context.palette.backgroundRaised,
-                        ),
-                        border: Border.all(
-                          color: context.palette.borderStrong,
-                        ),
-                        boxShadow: <BoxShadow>[
-                          BoxShadow(
-                            color: context.palette.shadowColor,
-                            blurRadius: 24,
-                            offset: const Offset(0, 10),
-                            spreadRadius: -12,
-                          ),
-                        ],
+          toggled: connected,
+          label: context.pick(
+            connected ? '断开连接' : '连接',
+            connected ? 'Disconnect' : 'Connect',
+          ),
+          hint: subtitle,
+          onTap: () => widget.onToggleConnection(),
+          child: ExcludeSemantics(
+            child: GestureDetector(
+              onTap: () => widget.onToggleConnection(),
+              child: RepaintBoundary(
+                child: SizedBox(
+                  width: 216,
+                  height: 216,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: <Widget>[
+                      // Only the ring repaints per pulse frame; the
+                      // centre disc below (with its blur shadow) is
+                      // a static sibling, not rebuilt by the
+                      // animation.
+                      AnimatedBuilder(
+                        animation: _pulse,
+                        builder: (BuildContext context, Widget? child) {
+                          return CustomPaint(
+                            size: const Size(216, 216),
+                            painter: _RingPainter(
+                              palette: context.palette,
+                              active: connected,
+                              busy: _busy,
+                              pulse: _pulse.value,
+                            ),
+                          );
+                        },
                       ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: <Widget>[
-                          Icon(
-                            Icons.power_settings_new,
-                            size: 34,
-                            color: connected
-                                ? AppColors.success
-                                : (_busy
-                                    ? AppColors.warning
-                                    : context.palette.textMuted),
+                      Container(
+                        width: 142,
+                        height: 142,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Color.alphaBlend(
+                            context.palette.surface,
+                            context.palette.backgroundRaised,
                           ),
-                          const SizedBox(height: AppSpacing.s6),
-                          Text(
-                            _busy
-                                ? (engine.connectStage ??
-                                    context.tr(_stateLabel))
-                                : context.tr(_stateLabel),
-                            style: AppText.of(context).numeric(size: 20),
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
+                          border: Border.all(
+                            color: context.palette.borderStrong,
                           ),
-                        ],
+                          boxShadow: <BoxShadow>[
+                            BoxShadow(
+                              color: context.palette.shadowColor,
+                              blurRadius: 24,
+                              offset: const Offset(0, 10),
+                              spreadRadius: -12,
+                            ),
+                          ],
+                        ),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            Icon(
+                              Icons.power_settings_new,
+                              size: 34,
+                              color: connected
+                                  ? context.palette.success
+                                  : (_busy
+                                      ? context.palette.warning
+                                      : context.palette.textMuted),
+                            ),
+                            const SizedBox(height: AppSpacing.s6),
+                            Text(
+                              _busy
+                                  ? (engine.connectStage ??
+                                      context.tr(_stateLabel))
+                                  : context.tr(_stateLabel),
+                              style: AppText.of(context).numeric(size: 20),
+                              textAlign: TextAlign.center,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -1509,7 +1538,7 @@ class _DashboardPageState extends State<DashboardPage>
                   icon: Icons.arrow_upward,
                   label: context.tr('上传'),
                   bps: connected ? (traffic?.uplinkBps ?? 0) : 0,
-                  color: AppColors.accentMint,
+                  color: context.palette.success,
                 ),
               ),
             ],
@@ -1861,25 +1890,25 @@ class _DashboardPageState extends State<DashboardPage>
                     vertical: AppSpacing.s3,
                   ),
                   decoration: BoxDecoration(
-                    color: AppColors.success.withValues(alpha: 0.13),
+                    color: context.palette.success.withValues(alpha: 0.13),
                     borderRadius: BorderRadius.circular(AppRadius.pill),
                     border: Border.all(
-                      color: AppColors.success.withValues(alpha: 0.45),
+                      color: context.palette.success.withValues(alpha: 0.45),
                     ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      const Icon(
+                      Icon(
                         Icons.route_outlined,
                         size: 12,
-                        color: AppColors.success,
+                        color: context.palette.success,
                       ),
                       const SizedBox(width: AppSpacing.xs),
                       Text(
                         '${pools.length} 条路线',
-                        style: const TextStyle(
-                          color: AppColors.success,
+                        style: TextStyle(
+                          color: context.palette.success,
                           fontSize: AppType.labelLarge,
                           fontWeight: FontWeight.w700,
                         ),
@@ -1962,7 +1991,8 @@ class _DashboardPageState extends State<DashboardPage>
                       ],
                     ],
                     AnimatedSize(
-                      duration: AppMotion.standard,
+                      duration:
+                          AppMotion.effective(context, AppMotion.standard),
                       curve: AppMotion.easeInOut,
                       alignment: Alignment.topCenter,
                       child: !expandable || !_routesExpanded
@@ -2044,7 +2074,8 @@ class _DashboardPageState extends State<DashboardPage>
                           ),
                           icon: AnimatedRotation(
                             turns: _routesExpanded ? 0.5 : 0,
-                            duration: AppMotion.quick,
+                            duration:
+                                AppMotion.effective(context, AppMotion.quick),
                             child: const Icon(Icons.expand_more, size: 18),
                           ),
                           label: Text(
@@ -2138,7 +2169,8 @@ class _DashboardPageState extends State<DashboardPage>
                       '${latencies[exit.id]} ms',
                       style: AppText.of(context).mono(
                         size: 13,
-                        color: AppColors.latencyColor(latencies[exit.id]!),
+                        color:
+                            context.palette.latencyColor(latencies[exit.id]!),
                         weight: FontWeight.w700,
                       ),
                     ),
@@ -2651,7 +2683,7 @@ class _DashboardPageState extends State<DashboardPage>
                 ),
                 icon: AnimatedRotation(
                   turns: _manualExpanded ? 0.5 : 0,
-                  duration: AppMotion.quick,
+                  duration: AppMotion.effective(context, AppMotion.quick),
                   child: const Icon(Icons.expand_more, size: 18),
                 ),
                 label: Text(
@@ -2693,10 +2725,10 @@ class _DashboardPageState extends State<DashboardPage>
           ),
           if (widget.controller.isFavoriteNode(member.id)) ...<Widget>[
             const SizedBox(width: AppSpacing.xs),
-            const Icon(
+            Icon(
               Icons.star,
               size: 14,
-              color: AppColors.warning,
+              color: context.palette.warning,
             ),
           ],
         ],
@@ -2721,15 +2753,15 @@ class _DashboardPageState extends State<DashboardPage>
               size: 13,
               color: latencyMs == null
                   ? context.palette.textMuted
-                  : AppColors.latencyColor(latencyMs),
+                  : context.palette.latencyColor(latencyMs),
               weight: FontWeight.w700,
             ),
           ),
           if (selected) ...<Widget>[
             const SizedBox(width: AppSpacing.s6),
-            const Icon(
+            Icon(
               Icons.check_circle,
-              color: AppColors.success,
+              color: context.palette.success,
               size: 20,
             ),
           ],
@@ -2836,7 +2868,7 @@ class _DashboardPageState extends State<DashboardPage>
           else if (expandable)
             AnimatedRotation(
               turns: _routesExpanded ? 0.5 : 0,
-              duration: AppMotion.quick,
+              duration: AppMotion.effective(context, AppMotion.quick),
               child: Icon(
                 Icons.expand_more,
                 size: 22,
@@ -2872,11 +2904,12 @@ class _DashboardPageState extends State<DashboardPage>
         SelectorType.loadBalance => '负载均衡',
       };
 
-  static Color _selectorColor(SelectorType type) => switch (type) {
+  static Color _selectorColor(BuildContext context, SelectorType type) =>
+      switch (type) {
         SelectorType.manual => AppColors.neutral,
         SelectorType.auto => AppColors.accentBlue,
         SelectorType.smart => AppColors.accentBlue,
-        SelectorType.failover => AppColors.warning,
+        SelectorType.failover => context.palette.warning,
         SelectorType.loadBalance => AppColors.accentViolet,
       };
 
@@ -3000,7 +3033,7 @@ class _DashboardPageState extends State<DashboardPage>
                         Text(
                           '默认出口',
                           style: TextStyle(
-                            color: AppColors.success,
+                            color: context.palette.success,
                             fontSize: AppType.label,
                             fontWeight: FontWeight.w600,
                           ),
@@ -3064,7 +3097,7 @@ class _DashboardPageState extends State<DashboardPage>
     final List<ProxyNode> members = engine.poolMembers(pool);
     final bool isFinal =
         engine.profile.finalPoolId == pool.id && !engine.profile.finalDirect;
-    final Color modeColor = _selectorColor(pool.selectorType);
+    final Color modeColor = _selectorColor(context, pool.selectorType);
     // Pinned pseudo-members and chain pools have no single current
     // node to report latency for; naming them plainly (as the old
     // network-card list did) beats showing a fallback member.
@@ -3134,7 +3167,9 @@ class _DashboardPageState extends State<DashboardPage>
                 : '$ms ms');
     final Color latencyColor = !probed
         ? context.palette.textMuted
-        : (ms == null ? AppColors.danger : AppColors.latencyColor(ms));
+        : (ms == null
+            ? context.palette.danger
+            : context.palette.latencyColor(ms));
 
     return InkWell(
       onTap: () => _showPoolMemberPicker(context, pool),
@@ -3189,7 +3224,7 @@ class _DashboardPageState extends State<DashboardPage>
                           Text(
                             '默认出口',
                             style: TextStyle(
-                              color: AppColors.success,
+                              color: context.palette.success,
                               fontSize: AppType.label,
                               fontWeight: FontWeight.w600,
                             ),
@@ -3279,9 +3314,9 @@ class _DashboardPageState extends State<DashboardPage>
                       '${protocolLabelOf(member.protocol)}${_latencyLabel(member.id)}',
                     ),
                     trailing: manual && member.id == pool.selectedNodeId
-                        ? const Icon(
+                        ? Icon(
                             Icons.check_circle,
-                            color: AppColors.success,
+                            color: context.palette.success,
                             size: 20,
                           )
                         : null,
@@ -3551,13 +3586,13 @@ class _DashboardPageState extends State<DashboardPage>
     final int? ms = _latencyMs[nodeId];
     if (ms == null) {
       return Text(_latencyFailureLabel(nodeId) ?? '未连通',
-          style: AppText.of(context).bodySmall(AppColors.danger));
+          style: AppText.of(context).bodySmall(context.palette.danger));
     }
     return Text(
       '$ms ms',
       style: AppText.of(context).mono(
         size: 14,
-        color: AppColors.latencyColor(ms),
+        color: context.palette.latencyColor(ms),
         weight: FontWeight.w700,
       ),
     );
@@ -3750,7 +3785,7 @@ class _RingPainter extends CustomPainter {
     final List<(double, Color, double)> rings = <(double, Color, double)>[
       (
         maxRadius - 2,
-        (active ? AppColors.success : palette.borderStrong).withValues(
+        (active ? palette.success : palette.borderStrong).withValues(
           alpha: active ? 0.25 + 0.35 * breathe : 0.22,
         ),
         1.5,
@@ -3765,7 +3800,7 @@ class _RingPainter extends CustomPainter {
       (
         maxRadius - 34,
         (busy
-                ? AppColors.warning
+                ? palette.warning
                 : (active ? palette.accentCyan : palette.textMuted))
             .withValues(alpha: (active || busy) ? 0.8 : 0.3),
         2,
@@ -3788,7 +3823,7 @@ class _RingPainter extends CustomPainter {
       canvas.drawCircle(
         center + Offset(math.cos(angle) * r, math.sin(angle) * r),
         4,
-        Paint()..color = busy ? AppColors.warning : palette.primarySolid,
+        Paint()..color = busy ? palette.warning : palette.primarySolid,
       );
     }
   }

@@ -200,12 +200,33 @@ class KernelChannel {
 
   /// 启动（或热重载）内核。[configJson] 为引擎编译出的 sing-box 配置。
   /// 返回值仅表示请求已受理，真实状态经 [events] 回报。
-  static Future<bool> start(String configJson, {String? profileName}) async =>
+  /// [exitName] / [modeLabel] feed the foreground-service
+  /// notification, QS tile subtitle and boot/QS restarts
+  /// (persisted natively alongside the config).
+  static Future<bool> start(
+    String configJson, {
+    String? profileName,
+    String? exitName,
+    String? modeLabel,
+  }) async =>
       await _methods.invokeMethod<bool>('start', {
         'configJson': configJson,
         'profileName': profileName,
+        'exitName': exitName,
+        'modeLabel': modeLabel,
       }) ??
       false;
+
+  /// App-shortcut deep link waiting from MainActivity
+  /// (`insights` / `tools`), consumed once. Null when none or
+  /// on non-Android builds.
+  static Future<String?> consumeLaunchAction() async {
+    try {
+      return await _methods.invokeMethod<String>('consumeLaunchAction');
+    } catch (_) {
+      return null;
+    }
+  }
 
   static Future<bool> stop() async =>
       await _methods.invokeMethod<bool>('stop') ?? false;
@@ -218,6 +239,29 @@ class KernelChannel {
         'groupTag': groupTag,
       }) ??
       false;
+
+  /// Live-switch a selector group to [outboundTag] without a
+  /// config reload (libbox CommandClient.selectOutbound).
+  /// Returns false when the kernel is not running, the group or
+  /// member is unknown, or the platform side does not implement
+  /// it — callers must fall back to a hot reload, never assume
+  /// the switch landed.
+  static Future<bool> selectOutbound(
+    String groupTag,
+    String outboundTag,
+  ) async {
+    try {
+      return await _methods.invokeMethod<bool>('selectOutbound', {
+            'groupTag': groupTag,
+            'outboundTag': outboundTag,
+          }) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
 
   /// Mirror boot-relevant settings into platform prefs so
   /// BootReceiver (which runs without Flutter) can act on them.

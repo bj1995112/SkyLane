@@ -533,7 +533,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                       ),
                       const SizedBox(height: AppSpacing.lg),
                       scopeTile(
-                        color: AppColors.warning,
+                        color: context.palette.warning,
                         title: '全局收藏（应用到全部）',
                         subtitle: '金色星标：每个池都置顶，并出现在「全部 → 全局收藏」',
                         value: global,
@@ -751,7 +751,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                               label: _favoriteScopeLabel(favoriteScope),
                               color: favoriteScope == FavoriteScope.poolOnly
                                   ? AppColors.accentViolet
-                                  : AppColors.warning,
+                                  : context.palette.warning,
                             ),
                           if (node.isInfo || node.isUnsupported)
                             Container(
@@ -761,18 +761,18 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                               ),
                               decoration: BoxDecoration(
                                 color:
-                                    AppColors.warning.withValues(alpha: 0.14),
+                                    context.palette.warning.withValues(alpha: 0.14),
                                 borderRadius:
                                     BorderRadius.circular(AppRadius.pill),
                                 border: Border.all(
                                   color:
-                                      AppColors.warning.withValues(alpha: 0.45),
+                                      context.palette.warning.withValues(alpha: 0.45),
                                 ),
                               ),
                               child: Text(
                                 context.tr(node.isInfo ? '信息' : 'xhttp 不支持'),
                                 style: TextStyle(
-                                  color: AppColors.warning,
+                                  color: context.palette.warning,
                                   fontSize: AppType.label,
                                   fontWeight: FontWeight.w700,
                                 ),
@@ -847,7 +847,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     // 仅本池收藏， gold with a violet dot = both, outline = none.
     final Color starColor = switch (favoriteScope) {
       FavoriteScope.poolOnly => AppColors.accentViolet,
-      FavoriteScope.global || FavoriteScope.both => AppColors.warning,
+      FavoriteScope.global || FavoriteScope.both => context.palette.warning,
       FavoriteScope.none => context.palette.textMuted,
     };
     return Stack(

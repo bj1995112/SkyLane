@@ -149,7 +149,7 @@ class ExitNodeTile extends StatelessWidget {
                               ),
                               const SizedBox(width: AppSpacing.sm),
                               StatusDot(
-                                color: AppColors.scoreColor(node.score),
+                                color: context.palette.scoreColor(node.score),
                                 size: 7,
                               ),
                             ],
@@ -172,15 +172,15 @@ class ExitNodeTile extends StatelessWidget {
                               runSpacing: 4,
                               children: <Widget>[
                                 if (node.isInfo)
-                                  const TagChip(
+                                  TagChip(
                                     label: '信息',
-                                    color: AppColors.warning,
+                                    color: context.palette.warning,
                                   ),
                                 ...node.tags.map(
                                   (String tag) => TagChip(
                                     label: tag,
                                     color: tag == '疑似重复'
-                                        ? AppColors.warning
+                                        ? context.palette.warning
                                         : AppColors.neutral,
                                   ),
                                 ),
@@ -203,7 +203,7 @@ class ExitNodeTile extends StatelessWidget {
                       '延迟',
                       node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
                       'ms',
-                      AppColors.latencyColor(node.latencyMs),
+                      context.palette.latencyColor(node.latencyMs),
                     ),
                     if (wide) ...<Widget>[
                       const SizedBox(width: AppSpacing.lg),
@@ -220,7 +220,7 @@ class ExitNodeTile extends StatelessWidget {
                         '丢包',
                         node.lossPercent.toStringAsFixed(1),
                         '%',
-                        AppColors.lossColor(node.lossPercent),
+                        context.palette.lossColor(node.lossPercent),
                       ),
                     ],
                     if (showScore) ...<Widget>[
@@ -283,7 +283,7 @@ class ExitNodeTile extends StatelessWidget {
   }
 
   Widget _scoreBadge(BuildContext context) {
-    final Color color = AppColors.scoreColor(node.score);
+    final Color color = context.palette.scoreColor(node.score);
     return Container(
       width: 46,
       padding: const EdgeInsets.symmetric(vertical: AppSpacing.s5),
