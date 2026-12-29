@@ -1,0 +1,392 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-29T09:56:26.378482Z",
+  "scope": "default+dustinwin",
+  "sets": [
+    {
+      "tag": "custom-dustin-ads",
+      "file": "geosite-category-ads-all_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/ads.srs",
+      "size": 809377,
+      "sha256": "816f82822bb889dfaf3bdb8cacefb72f9dee47d557eb8effae375da36304fdf2"
+    },
+    {
+      "tag": "custom-dustin-ai",
+      "file": "geosite-openai_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/ai.srs",
+      "size": 2263,
+      "sha256": "14c3250f758c242f5248d1a7fb51fb2f70671b09bad2d1e5d12aec40506c49ae"
+    },
+    {
+      "tag": "custom-dustin-apple-cn",
+      "file": "geosite-apple_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/apple-cn.srs",
+      "size": 2021,
+      "sha256": "8cfd967ec53d6c47e7178dbadc1bc40a7c509a85ada942c3dc3e3950bca61d19"
+    },
+    {
+      "tag": "custom-dustin-cn",
+      "file": "geosite-cn_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/cn.srs",
+      "size": 427344,
+      "sha256": "56faad526591854d3edfa8c5eb9eb8cb7042e9e0b0b036b26ed687362c0b4efc"
+    },
+    {
+      "tag": "custom-dustin-cnip",
+      "file": "geoip-cn_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/cnip.srs",
+      "size": 38728,
+      "sha256": "dfd6a2ba1b5f8e7bfd353b0669f2e6c03c76a9a6b91fd0400f94432241b443d5"
+    },
+    {
+      "tag": "custom-dustin-games",
+      "file": "geosite-category-games_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/games.srs",
+      "size": 8085,
+      "sha256": "9c15261e3f7a6d85dcb26f047796f98eaf26148b8d33df16641eb673650481a0"
+    },
+    {
+      "tag": "custom-dustin-microsoft-cn",
+      "file": "geosite-microsoft_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/microsoft-cn.srs",
+      "size": 1768,
+      "sha256": "a7821a17a8d109d3a9b45d3b12c164fc55f03cfb62894eff6ace5ddf9a9af965"
+    },
+    {
+      "tag": "custom-dustin-netflix",
+      "file": "geosite-netflix_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/netflix.srs",
+      "size": 249,
+      "sha256": "19bf009229f44f9e178d2b22a2583cfea7dfddabc97d6ad174eb11826b9eb339"
+    },
+    {
+      "tag": "custom-dustin-youtube",
+      "file": "geosite-youtube_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/youtube.srs",
+      "size": 1241,
+      "sha256": "ae5379e84474ed95730721097e909c0b1079015d364e3cb02fd35285933e0194"
+    },
+    {
+      "tag": "geoip-cn",
+      "file": "geoip-cn.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+      "size": 36036,
+      "sha256": "d6e50145ad38551756968453daa4477a4b8446870db93d4720fe1a2e5a390592"
+    },
+    {
+      "tag": "geoip-cn@dustinwin",
+      "file": "geoip-cn_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/cnip.srs",
+      "size": 38728,
+      "sha256": "dfd6a2ba1b5f8e7bfd353b0669f2e6c03c76a9a6b91fd0400f94432241b443d5"
+    },
+    {
+      "tag": "geosite-amazon",
+      "file": "geosite-amazon.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-amazon.srs",
+      "size": 2477,
+      "sha256": "498b4f7ca5c7a25e9c49d92f483d1261994d9474df9c6b2f2cb59b5ff89c88b1"
+    },
+    {
+      "tag": "geosite-anthropic",
+      "file": "geosite-anthropic.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-anthropic.srs",
+      "size": 340,
+      "sha256": "0d46edd90f2eed3e33734fbb2b4ec873f6e7829b484f55368e3f9141263254b7"
+    },
+    {
+      "tag": "geosite-anthropic@dustinwin",
+      "file": "geosite-openai_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/ai.srs",
+      "size": 2263,
+      "sha256": "14c3250f758c242f5248d1a7fb51fb2f70671b09bad2d1e5d12aec40506c49ae"
+    },
+    {
+      "tag": "geosite-apple",
+      "file": "geosite-apple.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-apple.srs",
+      "size": 16247,
+      "sha256": "0d066b2f2c18d360116f160e024849e2c9b580081db21c7013f811731e3bf03d"
+    },
+    {
+      "tag": "geosite-apple@dustinwin",
+      "file": "geosite-apple_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/apple-cn.srs",
+      "size": 2021,
+      "sha256": "8cfd967ec53d6c47e7178dbadc1bc40a7c509a85ada942c3dc3e3950bca61d19"
+    },
+    {
+      "tag": "geosite-binance",
+      "file": "geosite-binance.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-binance.srs",
+      "size": 539,
+      "sha256": "2bd9e258d20a8a73a3774b452aaa109d30e7fc5400156f0241ebd36e50b12f82"
+    },
+    {
+      "tag": "geosite-category-ads-all",
+      "file": "geosite-category-ads-all.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
+      "size": 8248,
+      "sha256": "45fbd287f5beec8d3682172577e2b8f0628d6db2716f37cac2cd4c26729eb506"
+    },
+    {
+      "tag": "geosite-category-ads-all@dustinwin",
+      "file": "geosite-category-ads-all_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/ads.srs",
+      "size": 809377,
+      "sha256": "816f82822bb889dfaf3bdb8cacefb72f9dee47d557eb8effae375da36304fdf2"
+    },
+    {
+      "tag": "geosite-category-ai-!cn",
+      "file": "geosite-category-ai-_cn.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ai-!cn.srs",
+      "size": 2684,
+      "sha256": "f8bd4d91b32dad5139e0b365625a7b22ebf728fa6523f5dd25bda8a1c383cd87"
+    },
+    {
+      "tag": "geosite-category-ai-!cn@dustinwin",
+      "file": "geosite-openai_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/ai.srs",
+      "size": 2263,
+      "sha256": "14c3250f758c242f5248d1a7fb51fb2f70671b09bad2d1e5d12aec40506c49ae"
+    },
+    {
+      "tag": "geosite-category-communication",
+      "file": "geosite-category-communication.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-communication.srs",
+      "size": 1617,
+      "sha256": "80f25cd0bcb61548c360d13ad7fcefb3ee27cb41c75d8f02bc3820a40b795fdb"
+    },
+    {
+      "tag": "geosite-category-dev",
+      "file": "geosite-category-dev.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-dev.srs",
+      "size": 6893,
+      "sha256": "3fde6288a2f10e333a51fc540831644f2ea5a079cb7d9a7d3c91bf876bf552b5"
+    },
+    {
+      "tag": "geosite-category-entertainment",
+      "file": "geosite-category-entertainment.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-entertainment.srs",
+      "size": 20289,
+      "sha256": "79428571b44e7b7e369219e02b997cddce4fb9360e4f20103be658993728ad6c"
+    },
+    {
+      "tag": "geosite-category-games",
+      "file": "geosite-category-games.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-games.srs",
+      "size": 11205,
+      "sha256": "5803aabda450fc31c473f1aa597c2038532c63b6450f323fa8922708edd32746"
+    },
+    {
+      "tag": "geosite-category-games@dustinwin",
+      "file": "geosite-category-games_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/games.srs",
+      "size": 8085,
+      "sha256": "9c15261e3f7a6d85dcb26f047796f98eaf26148b8d33df16641eb673650481a0"
+    },
+    {
+      "tag": "geosite-cn",
+      "file": "geosite-cn.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+      "size": 61438,
+      "sha256": "17950a6ad273d8f13db55b1663cfdad8720cb79057adc71690e86bdb43f740e4"
+    },
+    {
+      "tag": "geosite-cn@dustinwin",
+      "file": "geosite-cn_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/cn.srs",
+      "size": 427344,
+      "sha256": "56faad526591854d3edfa8c5eb9eb8cb7042e9e0b0b036b26ed687362c0b4efc"
+    },
+    {
+      "tag": "geosite-discord",
+      "file": "geosite-discord.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-discord.srs",
+      "size": 437,
+      "sha256": "e3cf35c33c86d195d4ad14df1b716b3a57c8659a2968739eae3166e6570fbbd7"
+    },
+    {
+      "tag": "geosite-disney",
+      "file": "geosite-disney.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-disney.srs",
+      "size": 2460,
+      "sha256": "b01c1c77d0c38dd5cbb14ed4c58c16ac53fa5db28519d6f24790cdbe127b2bf7"
+    },
+    {
+      "tag": "geosite-disney@dustinwin",
+      "file": "geosite-disney_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/disney.srs",
+      "size": 2217,
+      "sha256": "740f3745931f8303343f52aaa33cb2aaf1062a14f6841e361c80217c95b1963b"
+    },
+    {
+      "tag": "geosite-facebook",
+      "file": "geosite-facebook.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-facebook.srs",
+      "size": 3454,
+      "sha256": "699a33db5c751c1a7900e4a7c90b1b684e2248f7f709eee9b0f1127dbda258bf"
+    },
+    {
+      "tag": "geosite-github",
+      "file": "geosite-github.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-github.srs",
+      "size": 757,
+      "sha256": "2eae1643f4ed217d199920996cf1ef1b778fe22039967ce87170b775a56fea06"
+    },
+    {
+      "tag": "geosite-google",
+      "file": "geosite-google.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-google.srs",
+      "size": 7980,
+      "sha256": "5140c020359100b7675a9cf5f93c6b5cbcaf840e624c954e3f4a108f1b63614c"
+    },
+    {
+      "tag": "geosite-hbo",
+      "file": "geosite-hbo.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-hbo.srs",
+      "size": 678,
+      "sha256": "911a0c50a77f58acd98ee4752afa27899e88887d151c1cfe1542feddb0729b7c"
+    },
+    {
+      "tag": "geosite-instagram",
+      "file": "geosite-instagram.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-instagram.srs",
+      "size": 801,
+      "sha256": "970c827e1c61245d5b3fc009da4a086398ade905087396fd014763d32bbbc186"
+    },
+    {
+      "tag": "geosite-microsoft",
+      "file": "geosite-microsoft.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-microsoft.srs",
+      "size": 7396,
+      "sha256": "63b650fa5f6a748ed2a6ae9dd4d87e7c850e9cbd754a2a5bbc6ee9317c727e32"
+    },
+    {
+      "tag": "geosite-microsoft@dustinwin",
+      "file": "geosite-microsoft_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/microsoft-cn.srs",
+      "size": 1768,
+      "sha256": "a7821a17a8d109d3a9b45d3b12c164fc55f03cfb62894eff6ace5ddf9a9af965"
+    },
+    {
+      "tag": "geosite-netflix",
+      "file": "geosite-netflix.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-netflix.srs",
+      "size": 362,
+      "sha256": "2ee5056e380a6cd35cbfc8a5142147db3e0b20acc4393ed49a8d1a29e076f652"
+    },
+    {
+      "tag": "geosite-netflix@dustinwin",
+      "file": "geosite-netflix_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/netflix.srs",
+      "size": 249,
+      "sha256": "19bf009229f44f9e178d2b22a2583cfea7dfddabc97d6ad174eb11826b9eb339"
+    },
+    {
+      "tag": "geosite-openai",
+      "file": "geosite-openai.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-openai.srs",
+      "size": 539,
+      "sha256": "eaf6f263dcbb0398bfbbb60b78e7892cb6cc7fc6ed4f36123d81d052cceedf45"
+    },
+    {
+      "tag": "geosite-openai@dustinwin",
+      "file": "geosite-openai_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/ai.srs",
+      "size": 2263,
+      "sha256": "14c3250f758c242f5248d1a7fb51fb2f70671b09bad2d1e5d12aec40506c49ae"
+    },
+    {
+      "tag": "geosite-private",
+      "file": "geosite-private.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-private.srs",
+      "size": 784,
+      "sha256": "43b88d96f4e19d1c96d7fd1433cae948124240c475757cea2dc828b339fb38e1"
+    },
+    {
+      "tag": "geosite-private@dustinwin",
+      "file": "geosite-private_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/private.srs",
+      "size": 811,
+      "sha256": "99062cf4621539aecae9421720bfc8ed9364a9dd47e40bd0006dbca21ac40e02"
+    },
+    {
+      "tag": "geosite-spotify",
+      "file": "geosite-spotify.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-spotify.srs",
+      "size": 418,
+      "sha256": "0e07b59a004a235108f95c8f2120aedf374c307ba7a2e5948d67845bc8182e74"
+    },
+    {
+      "tag": "geosite-spotify@dustinwin",
+      "file": "geosite-spotify_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/spotify.srs",
+      "size": 361,
+      "sha256": "fcb8b834c10d830fc86423d6771370d7304396580db276635632f30504ac14f9"
+    },
+    {
+      "tag": "geosite-steam",
+      "file": "geosite-steam.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-steam.srs",
+      "size": 860,
+      "sha256": "33d52b5765f38beb3018aa17ff1e224bffe498890037e06c159421b56a41ec7d"
+    },
+    {
+      "tag": "geosite-telegram",
+      "file": "geosite-telegram.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-telegram.srs",
+      "size": 280,
+      "sha256": "5c1804de0bb630ca9325746d5f935d5d22f84b64a623d4deb2c17a472a4aa701"
+    },
+    {
+      "tag": "geosite-tiktok",
+      "file": "geosite-tiktok.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-tiktok.srs",
+      "size": 540,
+      "sha256": "eb4f9453df7cb461aeb03bce2a6eb5f72ff3b953b4b67bca805b3b359a6e1b2e"
+    },
+    {
+      "tag": "geosite-tiktok@dustinwin",
+      "file": "geosite-tiktok_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/tiktok.srs",
+      "size": 482,
+      "sha256": "03a1f2d572f146c70dadaf5721b792843f8f5acaa7d5670015ec0364796c9ea6"
+    },
+    {
+      "tag": "geosite-twitch",
+      "file": "geosite-twitch.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-twitch.srs",
+      "size": 446,
+      "sha256": "33a8259749d304de2629b41c597ff8b196b6c14624235fb68f052885ab61f925"
+    },
+    {
+      "tag": "geosite-twitter",
+      "file": "geosite-twitter.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-twitter.srs",
+      "size": 338,
+      "sha256": "c77f67801a7c6293781a7451843d92e85e111d509d496961c225472b1ee2a714"
+    },
+    {
+      "tag": "geosite-whatsapp",
+      "file": "geosite-whatsapp.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-whatsapp.srs",
+      "size": 187,
+      "sha256": "29c0416641f7ed07c11e9fd60a30b72769505aa8c572e7acab3cfa3d2df5b29d"
+    },
+    {
+      "tag": "geosite-youtube",
+      "file": "geosite-youtube.srs",
+      "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-youtube.srs",
+      "size": 1367,
+      "sha256": "e45bc57157d54dd2696bce598fcd3f7068e795928d6fbcd07bb422429feba5c8"
+    },
+    {
+      "tag": "geosite-youtube@dustinwin",
+      "file": "geosite-youtube_dustinwin.srs",
+      "url": "https://raw.githubusercontent.com/DustinWin/ruleset_geodata/sing-box-ruleset/youtube.srs",
+      "size": 1241,
+      "sha256": "ae5379e84474ed95730721097e909c0b1079015d364e3cb02fd35285933e0194"
+    }
+  ]
+}
