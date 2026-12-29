@@ -1,0 +1,17 @@
+# Dependabot：只跟 GitHub Actions 的 SHA 钉版更新。
+# 工作流里所有 action 都按完整 commit SHA 钉版并带版本注释，
+# Dependabot 会提 PR 更新 SHA+注释；合并前看一眼 changelog。
+# pub / gradle 依赖不在此自动更新：Flutter/AGP/Kotlin 升级与
+# 工具链钉版（build-apk.yml env）要一起人工验证。
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci"
