@@ -144,7 +144,8 @@ jobs:
             | grep -vE '(screenshot|app_picker)_test\.dart$')
           echo "Running ${#TESTS[@]} test files:"
           printf '  %s\n' "${TESTS[@]}"
-          flutter test "${TESTS[@]}"
+          # runner 4 核，默认并发只用一半；拉满缩短门禁墙钟。
+          flutter test --concurrency=4 "${TESTS[@]}"
 
   build:
     name: Build arm64 release APK
@@ -184,15 +185,30 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pub-
 
-      - name: Cache Gradle
+      # Gradle 缓存拆两份：依赖/wrapper 按构建脚本哈希精确缓存；
+      # build cache（org.gradle.caching，见 gradle.properties）是
+      # 任务输出、随源码变化，必须用滚动 key（sha）+ restore-keys
+      # 前缀恢复上一份并在 job 结束保存新一份。旧写法把整个
+      # ~/.gradle/caches 按脚本哈希缓存，key 不变时永不更新，
+      # build cache 永远是第一次的旧货。
+      - name: Cache Gradle dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
-            ~/.gradle/caches
+            ~/.gradle/caches/modules-2
+            ~/.gradle/caches/transforms-*
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-deps-${{ hashFiles('android/**/*.gradle', 'android/**/*.gradle.kts', 'android/gradle.properties', 'android/gradle/wrapper/gradle-wrapper.properties', 'pubspec.lock') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-
+            ${{ runner.os }}-gradle-deps-
+
+      - name: Cache Gradle build cache
+        uses: actions/cache@0057852bfaa89a56745c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: ${{ runner.os }}-gradle-buildcache-${{ env.GRADLE_VERSION }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-buildcache-${{ env.GRADLE_VERSION }}-
 
       # wrapper 已随仓库提交，CI 不生成、不改写；缺失或版本与
       # GRADLE_VERSION 不一致直接失败，避免 CI 与本地各用一套。
@@ -305,15 +321,19 @@ jobs:
           fi
 
       # 内置规则集：默认只打包默认源（SagerNet）+ 第二来源
-      # （DustinWin），见 tool/bundle_rulesets.dart。锁文件
-      # tool/rulesets.lock.json 存在时逐个校验 SHA-256 并启用
-      # 缓存（key 含锁文件与目标定义源码）；无锁文件时每次
-      # 下载并警告，生成的 manifest 在 symbols artifact 里，
-      # 可直接提交为首份锁文件。
+      # （DustinWin），见 tool/bundle_rulesets.dart。缓存策略：
+      # - 有锁文件 tool/rulesets.lock.json：key 含锁文件哈希，
+      #   内容钉死、长期缓存，命中只做 SHA 校验不下载。
+      # - 无锁文件：按 ISO 周滚动缓存，同周内命中不重复下载
+      #   44 个文件；跨周 key 变化自动重新下载刷新（应用内
+      #   本来就能一键更新规则集，内置包旧一周可接受）。
+      # - tag 发布不走缓存，永远现下载，保证正式包规则集最新
+      #   （有锁文件时下载后仍逐个校验 SHA、漂移即失败）。
       - name: Check ruleset lock file
         id: ruleset-lock
         shell: bash
         run: |
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
           if [ -f tool/rulesets.lock.json ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
@@ -323,11 +343,13 @@ jobs:
 
       - name: Cache bundled rule-sets
         id: rulesets-cache
-        if: steps.ruleset-lock.outputs.exists == 'true'
+        if: github.ref_type != 'tag'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: assets/rulesets
-          key: ${{ runner.os }}-rulesets-${{ hashFiles('tool/rulesets.lock.json', 'tool/bundle_rulesets.dart', 'lib/core/bundled_rulesets.dart', 'lib/core/ruleset_sources.dart', 'lib/core/custom_ruleset.dart', 'lib/core/presets.dart') }}
+          key: ${{ runner.os }}-rulesets-${{ steps.ruleset-lock.outputs.exists == 'true' && 'locked' || steps.ruleset-lock.outputs.week }}-${{ hashFiles('tool/rulesets.lock.json', 'tool/bundle_rulesets.dart', 'lib/core/bundled_rulesets.dart', 'lib/core/ruleset_sources.dart', 'lib/core/custom_ruleset.dart', 'lib/core/presets.dart') }}
+          restore-keys: |
+            ${{ runner.os }}-rulesets-
 
       - name: Bundle rule-sets into assets
         shell: bash
@@ -509,6 +531,8 @@ jobs:
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
+          # APK 本身已压缩，再压一遍只耗 CPU 不减小体积。
+          compression-level: 0
 
       # R8 mapping + Dart debug-info + 构成报告 + 规则集 manifest：
       # 崩溃栈还原与体积审计用。保留 90 天；正式版发布后应把
