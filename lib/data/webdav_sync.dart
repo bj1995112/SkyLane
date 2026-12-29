@@ -219,15 +219,28 @@ String buildBackupJson(StoredState state, {DateTime? exportedAt}) {
 /// [StoredState] JSON document (no envelope) is also accepted so a
 /// hand-copied state file can be restored. Throws
 /// [WebDavException] with a user-facing reason on anything else.
+///
+/// Corrupt input (truncated file, wrong-typed fields, a section
+/// replaced by a string, …) is rejected whole with a Chinese
+/// reason: [StoredState.fromJson] is deliberately tolerant for
+/// on-disk salvage, but a restore must never silently read a
+/// damaged section as empty and then overwrite the live state
+/// with it. Nothing is applied by the caller unless this returns.
 StoredState parseBackupJson(String text) {
   if (text.length > 64 * 1024 * 1024) {
     throw WebDavException('备份文件过大（超过 64 MB），无法恢复');
   }
+  // A UTF-8 BOM (file re-saved by a Windows editor) is not part
+  // of the JSON document; jsonDecode would reject the whole file.
+  final String source = text.startsWith('\uFEFF') ? text.substring(1) : text;
+  if (source.trim().isEmpty) {
+    throw WebDavException('备份文件为空，无法恢复');
+  }
   final Object? decoded;
   try {
-    decoded = jsonDecode(text);
+    decoded = jsonDecode(source);
   } catch (_) {
-    throw WebDavException('备份文件不是有效的 JSON，无法恢复');
+    throw WebDavException('备份文件已损坏或被截断，不是完整的 JSON，无法恢复');
   }
   if (decoded is! Map) {
     throw WebDavException('备份文件格式不正确，无法恢复');
@@ -239,13 +252,28 @@ StoredState parseBackupJson(String text) {
     if (root['kind'] != backupKind) {
       throw WebDavException('这不是 SkyLane 的备份文件，无法恢复');
     }
-    final int version = (root['version'] as num?)?.toInt() ?? 0;
+    final Object? rawVersion = root['version'];
+    final int version;
+    if (rawVersion == null) {
+      version = 0;
+    } else if (rawVersion is num &&
+        rawVersion == rawVersion.roundToDouble() &&
+        rawVersion >= 0) {
+      version = rawVersion.toInt();
+    } else {
+      throw WebDavException('备份文件版本信息损坏，无法恢复');
+    }
     if (version > backupVersion) {
       throw WebDavException('备份版本（v$version）比当前 App 新，请先升级 App');
     }
     return _stateFromBackupDocument(
       inner.map((k, v) => MapEntry<String, dynamic>(k.toString(), v)),
     );
+  }
+  if (root['kind'] == backupKind) {
+    // Our envelope, but the state payload is missing / not an
+    // object: damaged, not a foreign file.
+    throw WebDavException('备份内容已损坏（缺少状态数据），无法恢复');
   }
   // Bare state document: must at least carry our schema marker.
   if (root.containsKey('schemaVersion') &&
@@ -255,10 +283,92 @@ StoredState parseBackupJson(String text) {
   throw WebDavException('备份文件格式不正确，无法恢复');
 }
 
+/// Top-level section shapes a backup state document must keep.
+/// Only presence is checked here (missing sections keep their
+/// tolerant defaults for old backups); a present section with the
+/// wrong container type means the file is damaged, and reading it
+/// as empty would silently wipe that part of the live state on
+/// restore. Nested model fields stay tolerant as before, except
+/// the hard casts in settings parsing, which [_stateFromBackupDocument]
+/// converts to the same damaged-file refusal.
+void _validateBackupSections(Map<String, dynamic> doc) {
+  Never damaged(String section) =>
+      throw WebDavException('备份内容已损坏（$section 字段类型不正确），无法恢复');
+
+  // Sections holding a list of objects.
+  for (final String key in const <String>[
+    'subscriptions',
+    'manualNodes',
+    'subscriptionTemplates',
+    'userScenarios',
+    'customImportTemplates',
+  ]) {
+    final Object? value = doc[key];
+    if (value == null) continue;
+    if (value is! List || value.any((Object? e) => e is! Map)) {
+      damaged(key);
+    }
+  }
+  // Sections holding a list of strings.
+  for (final String key in const <String>[
+    'favoriteNodeIds',
+    'homeCards',
+    'subscriptionOrder',
+  ]) {
+    final Object? value = doc[key];
+    if (value == null) continue;
+    if (value is! List || value.any((Object? e) => e is! String)) {
+      damaged(key);
+    }
+  }
+  // Sections holding a string -> string map.
+  for (final String key in const <String>[
+    'scopeBySubscriptionId',
+    'groupSelections',
+    'nodeDetours',
+    'poolSortModes',
+    'poolLastAutoSelectors',
+  ]) {
+    final Object? value = doc[key];
+    if (value == null) continue;
+    if (value is! Map || value.values.any((Object? e) => e is! String)) {
+      damaged(key);
+    }
+  }
+  // Sections holding a string -> object map.
+  for (final String key in const <String>[
+    'metaBySubscriptionId',
+    'nodeLatencies',
+    'importedProfileBases',
+  ]) {
+    final Object? value = doc[key];
+    if (value == null) continue;
+    if (value is! Map || value.values.any((Object? e) => e is! Map)) {
+      damaged(key);
+    }
+  }
+  final Object? poolFavorites = doc['poolFavoriteNodeIds'];
+  if (poolFavorites != null &&
+      (poolFavorites is! Map ||
+          poolFavorites.values.any((Object? e) =>
+              e is! List || e.any((Object? id) => id is! String)))) {
+    damaged('poolFavoriteNodeIds');
+  }
+  for (final String key in const <String>['settings', 'activeProfile']) {
+    final Object? value = doc[key];
+    if (value != null && value is! Map) damaged(key);
+  }
+  final Object? manualEnabled = doc['manualEnabled'];
+  if (manualEnabled != null && manualEnabled is! bool) {
+    damaged('manualEnabled');
+  }
+}
+
 /// Schema gate + migration chain for a backup's state
 /// document: older backups migrate up, newer ones are refused
 /// with an upgrade message instead of being half-read.
 StoredState _stateFromBackupDocument(Map<String, dynamic> doc) {
+  _validateBackupSections(doc);
   try {
     final (Map<String, dynamic> migrated, int _) = migrateStoredStateJson(doc);
     return StoredState.fromJson(migrated);
@@ -266,6 +376,15 @@ StoredState _stateFromBackupDocument(Map<String, dynamic> doc) {
     throw WebDavException('$e，请先升级 App 再恢复');
   } on FormatException {
     throw WebDavException('备份文件版本信息损坏，无法恢复');
+  } on WebDavException {
+    rethrow;
+  } catch (e) {
+    // Wrong-typed nested fields surface as TypeError from the
+    // hard casts in settings/model parsing. For a restore that
+    // is a damaged file, not a crash: refuse the whole backup
+    // in Chinese and leave the live state untouched.
+    if (e is OutOfMemoryError) rethrow;
+    throw WebDavException('备份内容已损坏（字段类型不正确），无法恢复');
   }
 }
 

@@ -539,7 +539,23 @@ object KernelChannel {
                 if (bytes.size > 64 * 1024 * 1024) {
                     throw IllegalStateException("文件过大（超过 64 MB）")
                 }
-                val content = String(bytes, Charsets.UTF_8)
+                // 严格 UTF-8 解码：默认 String(bytes, UTF_8) 会把
+                // 损坏字节静默替换成 �，备份 JSON 可能带着被改掉
+                // 的订阅链接/凭据蒙混过关。解不出来就明确报错，
+                // 让用户换文件，而不是恢复一份悄悄变了样的数据。
+                val content = try {
+                    Charsets.UTF_8.newDecoder()
+                        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                        .onUnmappableCharacter(
+                            java.nio.charset.CodingErrorAction.REPORT,
+                        )
+                        .decode(java.nio.ByteBuffer.wrap(bytes))
+                        .toString()
+                } catch (e: java.nio.charset.CharacterCodingException) {
+                    throw IllegalStateException(
+                        "文件不是有效的 UTF-8 文本，可能已损坏或不是备份文件",
+                    )
+                }
                 mainHandler.post {
                     pending.forEach {
                         it.success(mapOf("name" to name, "content" to content))
