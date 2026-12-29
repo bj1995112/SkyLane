@@ -1405,25 +1405,25 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
             horizontal: AppSpacing.cardPadding,
             vertical: AppSpacing.xs,
           ),
-          child: SizedBox(
-            height: nodes.length <= 6 ? nodes.length * 72.0 : 432,
-            child: ListView.builder(
-              itemCount: nodes.length,
-              itemBuilder: (BuildContext context, int index) => RepaintBoundary(
-                child: Column(
+          // Few nodes: natural-height column. A fixed 72px/row
+          // ListView clipped rows whose subtitle wraps (history
+          // summary), hiding later nodes entirely. Many nodes:
+          // capped scrollable list as before.
+          child: nodes.length <= 6
+              ? Column(
                   children: <Widget>[
-                    if (index > 0)
-                      Divider(
-                        height: 1,
-                        indent: 44,
-                        color: context.palette.border,
-                      ),
-                    _nodeRow(context, nodes[index]),
+                    for (int i = 0; i < nodes.length; i++)
+                      _nodeListItem(context, nodes, i),
                   ],
+                )
+              : SizedBox(
+                  height: 432,
+                  child: ListView.builder(
+                    itemCount: nodes.length,
+                    itemBuilder: (BuildContext context, int index) =>
+                        _nodeListItem(context, nodes, index),
+                  ),
                 ),
-              ),
-            ),
-          ),
         ),
         const SizedBox(height: AppSpacing.md),
         Text(
@@ -1442,6 +1442,22 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
       ],
     );
   }
+
+  Widget _nodeListItem(
+          BuildContext context, List<ProxyNode> nodes, int index) =>
+      RepaintBoundary(
+        child: Column(
+          children: <Widget>[
+            if (index > 0)
+              Divider(
+                height: 1,
+                indent: 44,
+                color: context.palette.border,
+              ),
+            _nodeRow(context, nodes[index]),
+          ],
+        ),
+      );
 
   Widget _nodeRow(BuildContext context, ProxyNode node) {
     final ProbeResult? result = _results[node.id];

@@ -642,26 +642,31 @@ class _UnsavedFieldRowState extends State<_UnsavedFieldRow> {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          SizedBox(
-            width: widget.fieldWidth,
-            child: TextField(
-              controller: widget.controller,
-              focusNode: _focusNode,
-              enabled: widget.enabled,
-              obscureText: widget.obscure,
-              keyboardType:
-                  widget.numeric ? TextInputType.number : TextInputType.text,
-              textAlign: TextAlign.right,
-              style: widget.numeric
-                  ? AppText.of(context).mono(size: 14)
-                  : AppText.of(context).body(),
-              decoration: skyOutlineInputDecoration(
-                context,
-                fill: context.palette.background,
-                radius: 12,
-                dense: true,
+          // Flexible (not a fixed SizedBox): SkyRow caps the
+          // trailing slot, and field + save button at natural
+          // width overflowed it by 26px in the DNS drawer.
+          Flexible(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: widget.fieldWidth),
+              child: TextField(
+                controller: widget.controller,
+                focusNode: _focusNode,
+                enabled: widget.enabled,
+                obscureText: widget.obscure,
+                keyboardType:
+                    widget.numeric ? TextInputType.number : TextInputType.text,
+                textAlign: TextAlign.right,
+                style: widget.numeric
+                    ? AppText.of(context).mono(size: 14)
+                    : AppText.of(context).body(),
+                decoration: skyOutlineInputDecoration(
+                  context,
+                  fill: context.palette.background,
+                  radius: 12,
+                  dense: true,
+                ),
+                onSubmitted: (_) => widget.onApply(),
               ),
-              onSubmitted: (_) => widget.onApply(),
             ),
           ),
           IconButton(
