@@ -120,10 +120,20 @@ class SubscriptionFetchException implements Exception {
 class SubscriptionFetcher {
   SubscriptionFetcher({
     this.timeout = const Duration(seconds: 20),
+    this.maxBytes = defaultMaxBytes,
     HttpClient Function()? clientFactory,
   }) : _clientFactory = clientFactory ?? HttpClient.new;
 
+  /// Hard cap on a subscription body. Real payloads (even a
+  /// 9k-rule Clash config) are a few MB; anything past this is
+  /// a wrong URL / error page / hostile endpoint, and buffering
+  /// it unbounded is how the app gets OOM-killed mid-update.
+  static const int defaultMaxBytes = 32 * 1024 * 1024;
+
+  /// Overall deadline for connect + response + body, not a
+  /// per-stage allowance a slow-drip server can stretch forever.
   final Duration timeout;
+  final int maxBytes;
   final HttpClient Function() _clientFactory;
 
   /// Preset User-Agents per request format. Panels dispatch the
@@ -174,9 +184,18 @@ class SubscriptionFetcher {
     if (proxy != null && proxy.isNotEmpty) {
       client.findProxy = (Uri _) => 'PROXY $proxy';
     }
+    final Stopwatch clock = Stopwatch()..start();
+    Duration remaining() {
+      final Duration left = timeout - clock.elapsed;
+      if (left <= Duration.zero) {
+        throw SubscriptionFetchException('订阅拉取超时（${timeout.inSeconds}s）');
+      }
+      return left;
+    }
+
     try {
       final HttpClientRequest request =
-          await client.getUrl(uri).timeout(timeout);
+          await client.getUrl(uri).timeout(remaining());
       request.headers.set(HttpHeaders.acceptHeader, '*/*');
       if (userInfo.isNotEmpty) {
         request.headers.set(
@@ -185,7 +204,7 @@ class SubscriptionFetcher {
         );
       }
       final HttpClientResponse response =
-          await request.close().timeout(timeout);
+          await request.close().timeout(remaining());
       if (response.statusCode < 200 || response.statusCode >= 300) {
         await response.drain<void>().catchError((_) {});
         throw SubscriptionFetchException(
@@ -195,8 +214,51 @@ class SubscriptionFetcher {
               .contains(response.statusCode),
         );
       }
-      final List<int> bytes = await response.fold<List<int>>(
-          <int>[], (acc, chunk) => acc..addAll(chunk)).timeout(timeout);
+      if (response.contentLength > maxBytes) {
+        await response.drain<void>().catchError((_) {});
+        throw SubscriptionFetchException(
+          '订阅内容过大（超过 ${maxBytes ~/ (1024 * 1024)} MB 上限），已拒绝拉取',
+        );
+      }
+      // Stream with the cap enforced as bytes arrive: a lying
+      // or absent Content-Length cannot buffer past the limit,
+      // and the overall deadline bounds a slow-drip body.
+      final List<int> bytes = <int>[];
+      final Completer<void> done = Completer<void>();
+      late final StreamSubscription<List<int>> sub;
+      final Timer deadline = Timer(remaining(), () {
+        if (!done.isCompleted) {
+          done.completeError(
+            SubscriptionFetchException('订阅拉取超时（${timeout.inSeconds}s）'),
+          );
+        }
+        unawaited(sub.cancel());
+      });
+      sub = response.listen(
+        (List<int> chunk) {
+          bytes.addAll(chunk);
+          if (bytes.length > maxBytes && !done.isCompleted) {
+            done.completeError(
+              SubscriptionFetchException(
+                '订阅内容过大（超过 ${maxBytes ~/ (1024 * 1024)} MB 上限），已拒绝拉取',
+              ),
+            );
+            unawaited(sub.cancel());
+          }
+        },
+        onError: (Object e) {
+          if (!done.isCompleted) done.completeError(e);
+        },
+        onDone: () {
+          if (!done.isCompleted) done.complete();
+        },
+        cancelOnError: true,
+      );
+      try {
+        await done.future;
+      } finally {
+        deadline.cancel();
+      }
       final String body = utf8.decode(bytes, allowMalformed: true);
       if (body.trim().isEmpty) {
         throw SubscriptionFetchException(

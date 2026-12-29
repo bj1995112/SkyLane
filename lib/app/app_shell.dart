@@ -101,10 +101,56 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     });
   }
 
+  /// Load-time notices (data migration / salvage / backup
+  /// restore) are shown exactly once per shell lifetime.
+  bool _loadNoticesShown = false;
+
+  void _maybeShowLoadNotices() {
+    if (_loadNoticesShown || !mounted) return;
+    final List<String> notices = _controller.loadNotices;
+    if (notices.isEmpty) return;
+    _loadNoticesShown = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (BuildContext dialogContext) => AlertDialog(
+          title: Text(context.pick('本地数据提示', 'Local data notice')),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                for (final String notice in notices)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Text('• $notice'),
+                  ),
+                Text(
+                  context.pick(
+                    '详情已记录在日志中心。',
+                    'Details are recorded in the log center.',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(context.pick('知道了', 'Got it')),
+            ),
+          ],
+        ),
+      );
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _maybeShowLoadNotices();
       _maybeAutoCheckUpdate();
     });
     _engine.addListener(_onEngineChanged);
@@ -136,6 +182,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
 
   void _onEngineChanged() {
     if (!mounted) return;
+    _maybeShowLoadNotices();
     final int signature = _shellSignature();
     if (signature == _lastShellSignature) return;
     _lastShellSignature = signature;

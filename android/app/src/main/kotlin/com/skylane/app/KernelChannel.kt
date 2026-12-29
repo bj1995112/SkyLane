@@ -293,6 +293,8 @@ object KernelChannel {
                     "getDeviceState" -> result.success(deviceState(activity))
                     "requestLocationPermission" ->
                         requestLocationPermission(activity, result)
+                    "requestNotificationPermission" ->
+                        requestNotificationPermission(activity, result)
                     "urlTestGroup" -> {
                         val tag = call.argument<String>("groupTag")
                         val handler = KernelActions.urlTestGroup
@@ -661,6 +663,52 @@ object KernelChannel {
             grantResults[0] == PackageManager.PERMISSION_GRANTED
         val pending = pendingLocationResults.toList()
         pendingLocationResults.clear()
+        pending.forEach { it.success(granted) }
+    }
+
+    private val pendingNotificationResults = mutableListOf<MethodChannel.Result>()
+    const val NOTIFICATION_REQUEST_CODE = 1005
+
+    /**
+     * Android 13+ (API 33) POST_NOTIFICATIONS 运行时权限：连接前
+     * 由 Dart 侧首次调用。低于 33 或已授权直接回 true；否则挂起
+     * 等 onRequestPermissionsResult。拒绝不阻断连接（前台服务
+     * 仍运行，只是通知不显示）。
+     */
+    private fun requestNotificationPermission(
+        activity: Activity,
+        result: MethodChannel.Result,
+    ) {
+        if (Build.VERSION.SDK_INT < 33) {
+            result.success(true)
+            return
+        }
+        val granted = activity.checkSelfPermission(
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            result.success(true)
+            return
+        }
+        pendingNotificationResults.add(result)
+        try {
+            activity.requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                NOTIFICATION_REQUEST_CODE,
+            )
+        } catch (e: Exception) {
+            pendingNotificationResults.remove(result)
+            result.error("notification_permission_failed", e.message, null)
+        }
+    }
+
+    /** MainActivity.onRequestPermissionsResult 转发到这里。 */
+    fun onNotificationPermissionResult(requestCode: Int, grantResults: IntArray) {
+        if (requestCode != NOTIFICATION_REQUEST_CODE) return
+        val granted = grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        val pending = pendingNotificationResults.toList()
+        pendingNotificationResults.clear()
         pending.forEach { it.success(granted) }
     }
 }

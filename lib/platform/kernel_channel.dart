@@ -165,6 +165,21 @@ class KernelChannel {
   static Future<bool> prepareVpn() async =>
       await _methods.invokeMethod<bool>('prepareVpn') ?? false;
 
+  /// Android 13+ POST_NOTIFICATIONS runtime permission, asked
+  /// before the first connect so the foreground-service
+  /// notification is visible. True when granted (or not needed
+  /// below Android 13), false when denied, null when the
+  /// platform side does not implement it (old build).
+  static Future<bool?> requestNotificationPermission() async {
+    try {
+      return await _methods.invokeMethod<bool>('requestNotificationPermission');
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// 启动（或热重载）内核。[configJson] 为引擎编译出的 sing-box 配置。
   /// 返回值仅表示请求已受理，真实状态经 [events] 回报。
   static Future<bool> start(String configJson, {String? profileName}) async =>

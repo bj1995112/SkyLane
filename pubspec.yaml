@@ -1,6 +1,13 @@
 name: skylane
 description: SkyLane - a visual traffic-routing client powered by sing-box.
 publish_to: "none"
+# 版本号单一事实源：APK versionName/versionCode、发布 tag 与应用内
+# 更新比较都以这里为准。发版流程：改这里（+N 必须递增）→ 同步
+# lib/app/app_config.dart 的 version/buildNumber（CI 用
+# tool/version_check.py 硬校验两者一致）→ 打 tag v<versionName>
+# 推送，CI 校验 tag 与这里一致后才构建并发布 GitHub Release。
+# 应用内检查更新读 bj1995112/SkyLane 的 releases/latest，
+# 所以正式版 Release 不能标 prerelease（带 - 后缀的 tag 会自动标）。
 version: 0.1.0+1
 
 environment:

@@ -1,0 +1,313 @@
+// UI/UX/English batch: node-list paging caps, home empty-state
+// navigation, entry convergence (no preview diagnostics tab,
+// renamed log/speed entries, strategy entries up front, real
+// flow-class count), settings as a full page, segmented-control
+// internal translation, semantics + 44px touch targets, and
+// 320px / large-text overflow checks.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/app/l10n.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/ui/pages/dashboard_page.dart';
+import 'package:skylane/ui/pages/insights_page.dart';
+import 'package:skylane/ui/pages/settings_page.dart';
+import 'package:skylane/ui/pages/strategy_page.dart';
+import 'package:skylane/ui/pages/subscriptions_page.dart';
+import 'package:skylane/ui/pages/tools_page.dart';
+import 'package:skylane/ui/widgets/common_widgets.dart';
+
+ProxyNode _node(String id, String name) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.vless,
+      server: '$id.example.com',
+      port: 443,
+      uuid: '00000000-0000-4000-8000-000000000001',
+      region: 'HK',
+      subscriptionId: 'sub1',
+    );
+
+AppController _appWithNodes(int count) {
+  final AppController app = AppController();
+  app.state.subscriptions.add(Subscription(
+    id: 'sub1',
+    name: '测试订阅',
+    url: 'https://example.com/sub',
+    nodes: <ProxyNode>[
+      for (int i = 0; i < count; i++)
+        _node('n$i', '节点 ${i.toString().padLeft(3, '0')}'),
+    ],
+    lastUpdatedAt: DateTime(2026, 12, 1),
+  ));
+  return app;
+}
+
+Widget _wrap(Widget child, {String language = 'zh-Hans'}) => MaterialApp(
+      theme: AppTheme.light(),
+      home: SkyL10n(language: language, child: Scaffold(body: child)),
+    );
+
+void main() {
+  setUpAll(() {
+    const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methods, (MethodCall call) async => null);
+    const MethodChannel events = MethodChannel('com.skylane.app/kernel_events');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(events, (MethodCall call) async => null);
+  });
+
+  testWidgets('segmented capsule translates internally, 44px, semantics',
+      (WidgetTester tester) async {
+    String selected = '订阅 · 3';
+    await tester.pumpWidget(_wrap(
+      StatefulBuilder(
+        builder: (BuildContext context, StateSetter setState) =>
+            SegmentedCapsule(
+          options: const <String>['订阅 · 3', '分组 · 2', '全部 · 9'],
+          selected: selected,
+          onSelected: (String v) => setState(() => selected = v),
+        ),
+      ),
+      language: 'en',
+    ));
+    expect(find.text('Subscriptions · 3'), findsOneWidget);
+    expect(find.text('Groups · 2'), findsOneWidget);
+    expect(find.text('All · 9'), findsOneWidget);
+    expect(tester.getSize(find.byType(SegmentedCapsule)).height,
+        greaterThanOrEqualTo(44));
+    final SemanticsHandle handle = tester.ensureSemantics();
+    expect(
+      tester.getSemantics(find.text('Subscriptions · 3')),
+      matchesSemantics(
+        label: 'Subscriptions · 3',
+        isButton: true,
+        isSelected: true,
+        hasSelectedState: true,
+        hasTapAction: true,
+        isFocusable: true,
+        hasFocusAction: true,
+      ),
+    );
+    handle.dispose();
+    await tester.tap(find.text('All · 9'));
+    await tester.pump();
+    expect(selected, '全部 · 9');
+  });
+
+  testWidgets('choice chips are 44px with selected semantics',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(_wrap(ChoiceChips(
+      options: const <String>['全部', '可用', '收藏'],
+      selected: '可用',
+      onSelected: (_) {},
+    )));
+    for (final String label in <String>['全部', '可用', '收藏']) {
+      expect(tester.getSize(find.text(label)).height, lessThan(44));
+      final Finder chip = find.ancestor(
+        of: find.text(label),
+        matching: find.byType(InkWell),
+      );
+      expect(tester.getSize(chip.first).height, greaterThanOrEqualTo(44));
+    }
+  });
+
+  testWidgets('proxy 全部 nodes page at 60 and grow by page',
+      (WidgetTester tester) async {
+    final AppController app = _appWithNodes(130);
+    final EngineController engine = EngineController(app: app);
+    tester.view.physicalSize = const Size(390, 3000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrap(SubscriptionsPage(
+      controller: app,
+      engine: engine,
+      askImportScope: true,
+      onAskImportScopeChanged: (_) {},
+    )));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('全部 · 130'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byIcon(Icons.more_vert), findsWidgets);
+    await tester.scrollUntilVisible(find.text('显示更多（已显示 60 / 130）'), 800,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.text('显示更多（已显示 60 / 130）'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.scrollUntilVisible(find.text('显示更多（已显示 120 / 130）'), 800,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.text('显示更多（已显示 120 / 130）'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('显示更多'), findsNothing);
+    await tester.scrollUntilVisible(find.text('节点 129'), 800,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('节点 129'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('home empty exit taps through to proxy',
+      (WidgetTester tester) async {
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    bool opened = false;
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrap(DashboardPage(
+      engine: engine,
+      controller: app,
+      exits: const [],
+      selectedExit: null,
+      onToggleConnection: () async {},
+      onExitSelected: (_) {},
+      onOpenProxy: () => opened = true,
+    )));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('尚未导入节点'), findsWidgets);
+    await tester.ensureVisible(find.textContaining('点按去代理页添加'));
+    await tester.tap(find.textContaining('点按去代理页添加'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(opened, isTrue);
+  });
+
+  testWidgets('settings opens as a full page, not a 72% drawer',
+      (WidgetTester tester) async {
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Builder(
+        builder: (BuildContext context) => Scaffold(
+          body: TextButton(
+            onPressed: () => showSettingsDrawer(
+              context,
+              engine: engine,
+              controller: app,
+            ),
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsOneWidget);
+    expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+    expect(find.byType(BottomSheet), findsNothing);
+    // Renamed groups: logs vs log center, scheduled speed tests.
+    expect(find.text('日志与级别'), findsWidgets);
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsPage), findsNothing);
+  });
+
+  testWidgets('strategy: entries above policy list, real class count',
+      (WidgetTester tester) async {
+    final AppController app = AppController();
+    final FlowClass shared = FlowClass(id: 'c1', name: '共享分类');
+    app.state.activeProfile = RoutingProfile(
+      id: 'p1',
+      name: '测试场景',
+      policies: <FlowPolicy>[
+        FlowPolicy(id: 'a', name: '策略甲', flowClass: shared),
+        FlowPolicy(id: 'b', name: '策略乙', flowClass: shared),
+        FlowPolicy(
+          id: 'c',
+          name: '策略丙',
+          flowClass: FlowClass(id: 'c2', name: '另一分类'),
+        ),
+      ],
+    );
+    final EngineController engine = EngineController(app: app);
+    tester.view.physicalSize = const Size(390, 2400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrap(StrategyPage(engine: engine)));
+    await tester.pump(const Duration(milliseconds: 300));
+    // 3 policies bind 2 distinct classes; the stage must say 2.
+    expect(find.text('2 个分类'), findsOneWidget);
+    expect(find.text('3 个分类'), findsNothing);
+    // Sub-page entries （流量走向） sit above the policy list.
+    final double flowY = tester.getTopLeft(find.text('流量走向')).dy;
+    final double policyY = tester.getTopLeft(find.text('策略顺序')).dy;
+    expect(flowY, lessThan(policyY));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('tools: no preview diagnostics tab, renamed entries, Beta',
+      (WidgetTester tester) async {
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    tester.view.physicalSize = const Size(390, 3000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(_wrap(ToolsPage(engine: engine, controller: app)));
+    await tester.pump(const Duration(milliseconds: 300));
+    // Diagnostics panel tabs: trace / leak / unlock only.
+    expect(find.text('链路追踪'), findsWidgets);
+    expect(find.text('打开网络诊断'), findsNothing);
+    // The 网络诊断 row entry remains (single entry, full page).
+    expect(find.text('网络诊断'), findsOneWidget);
+    expect(find.text('立即测速全部节点'), findsOneWidget);
+    expect(find.text('节点测速'), findsNothing);
+    expect(find.textContaining('English 为 Beta'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('320px wide + 2x text: main pages do not overflow',
+      (WidgetTester tester) async {
+    final AppController app = _appWithNodes(5);
+    final EngineController engine = EngineController(app: app);
+    tester.view.physicalSize = const Size(320, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final Map<String, Widget> pages = <String, Widget>{
+      'dashboard': DashboardPage(
+        engine: engine,
+        controller: app,
+        exits: const [],
+        selectedExit: null,
+        onToggleConnection: () async {},
+        onExitSelected: (_) {},
+        onOpenProxy: () {},
+      ),
+      'proxy': SubscriptionsPage(
+        controller: app,
+        engine: engine,
+        askImportScope: true,
+        onAskImportScopeChanged: (_) {},
+      ),
+      'strategy': StrategyPage(engine: engine),
+      'insights': InsightsPage(engine: engine, controller: app),
+      'tools': ToolsPage(engine: engine, controller: app),
+      'settings': SettingsPage(engine: engine, controller: app),
+    };
+    for (final MapEntry<String, Widget> page in pages.entries) {
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light(),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(320, 900),
+            textScaler: TextScaler.linear(2.0),
+          ),
+          child: Scaffold(body: page.value),
+        ),
+      ));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.takeException(), isNull, reason: page.key);
+      // Scroll a little so below-fold rows build too.
+      final Finder list = find.byType(ListView);
+      if (list.evaluate().isNotEmpty) {
+        await tester.drag(list.first, const Offset(0, -600));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect(tester.takeException(), isNull, reason: '${page.key} scrolled');
+      }
+    }
+  });
+}

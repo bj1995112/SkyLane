@@ -66,8 +66,7 @@ class SimInput {
   /// Addresses IP rules judge: the literal IP, or every resolved
   /// address. Mixed outcomes across addresses stay unknown —
   /// which address a real connection picks is not ours to guess.
-  List<String> get effectiveIps =>
-      ip != null ? <String>[ip!] : resolvedIps;
+  List<String> get effectiveIps => ip != null ? <String>[ip!] : resolvedIps;
 
   SimInput withResolution(List<String> ips, {int? ms, String? error}) =>
       SimInput(
@@ -154,8 +153,7 @@ Future<List<SimOutcome>> simulateBatch(
 }) async {
   final List<SimInput> ready = resolve
       ? await Future.wait(<Future<SimInput>>[
-          for (final SimInput i in inputs)
-            resolveSimInput(i, lookup: lookup),
+          for (final SimInput i in inputs) resolveSimInput(i, lookup: lookup),
         ])
       : inputs;
   return <SimOutcome>[
@@ -233,6 +231,7 @@ class SimOutcome {
     required this.unknownBefore,
     required this.finalOutbound,
     required this.binaryRulesets,
+    this.notes = const <String>[],
   });
 
   final SimInput input;
@@ -258,6 +257,10 @@ class SimOutcome {
   /// simulator did not supply — the UI offers the
   /// update/convert path for these.
   final List<String> binaryRulesets;
+
+  /// Honesty notes that are not tied to one rule (FakeIP
+  /// answers excluded from IP judgement, ...).
+  final List<String> notes;
 
   bool get certain => unknownBefore.isEmpty;
 
@@ -299,6 +302,7 @@ class SimOutcome {
       lines.add('规则集 ${binaryRulesets.join('、')} 缓存缺失/不可读，'
           '去规则集页更新后可确定判定。');
     }
+    lines.addAll(notes);
     return lines;
   }
 
@@ -332,6 +336,38 @@ Future<SimOutcome> simulateCompiledConfig(
     for (final RuleSetRef r in profile.ruleSets) r.tag: r,
   };
 
+  // FakeIP answers are synthetic: judging geoip / ip_cidr /
+  // ip_is_private against 198.18.x.x would invent a definite
+  // verdict (it even looks "private"). Exclude addresses in
+  // the profile's FakeIP ranges (and the benchmark range
+  // generally) from IP judgement; IP rules then stay unknown
+  // unless a real address is also present.
+  final List<String> notes = <String>[];
+  SimInput effectiveInput = input;
+  if (input.domain != null && input.resolvedIps.isNotEmpty) {
+    bool isFake(String addr) =>
+        ipInCidr(addr, profile.dns.fakeIpInet4Range) ||
+        ipInCidr(addr, profile.dns.fakeIpInet6Range) ||
+        ipInCidr(addr, '198.18.0.0/15');
+    final List<String> fake = input.resolvedIps.where(isFake).toList();
+    if (fake.isNotEmpty) {
+      final List<String> real =
+          input.resolvedIps.where((String a) => !isFake(a)).toList();
+      effectiveInput = input.withResolution(
+        real,
+        ms: input.dnsMs,
+        error: real.isEmpty
+            ? '解析结果是 FakeIP（${fake.join('、')}），不是真实地址'
+            : input.dnsError,
+      );
+      notes.add(
+        '解析结果含 FakeIP ${fake.join('、')}：这是内核合成地址，'
+        'geoip/IP 段/私有 IP 规则不按它判定'
+        '${real.isEmpty ? '，相关规则只能给无法判定' : '，只按真实地址 ${real.join('、')} 判定'}。',
+      );
+    }
+  }
+
   final List<SimRuleStep> steps = <SimRuleStep>[];
   final List<SimRuleStep> unknownBefore = <SimRuleStep>[];
   final Set<String> binaryRulesets = <String>{};
@@ -344,7 +380,7 @@ Future<SimOutcome> simulateCompiledConfig(
     final String? action = rule['action']?.toString();
     final bool terminal = _isTerminalAction(action);
     final (RulesetVerdict verdict, String detail) =
-        await _evalRule(rule, input, refsByTag, binaryRulesets);
+        await _evalRule(rule, effectiveInput, refsByTag, binaryRulesets);
     final SimRuleStep step = SimRuleStep(
       index: i,
       rule: rule,
@@ -371,12 +407,13 @@ Future<SimOutcome> simulateCompiledConfig(
   }
 
   return SimOutcome(
-    input: input,
+    input: effectiveInput,
     steps: steps,
     hit: hit,
     unknownBefore: unknownBefore,
     finalOutbound: finalOutbound,
     binaryRulesets: binaryRulesets.toList(),
+    notes: notes,
   );
 }
 
@@ -421,6 +458,12 @@ Future<(RulesetVerdict, String)> _evalRule(
   // sing-box): recurse over children with mode and/or.
   final Object? nested = rule['rules'];
   if (nested is List && nested.isNotEmpty) {
+    if (rule['mode'] != 'and' && rule['mode'] != 'or') {
+      return (
+        RulesetVerdict.unknown,
+        '逻辑规则模式「${rule['mode']}」模拟器无法判定',
+      );
+    }
     final bool isAnd = rule['mode'] == 'and';
     RulesetVerdict combined = isAnd ? RulesetVerdict.hit : RulesetVerdict.miss;
     final List<String> details = <String>[];
@@ -520,8 +563,7 @@ Future<(RulesetVerdict, String)> _evalRule(
     final List<String> cidrs = _strings(rule['ip_cidr']);
     if (cidrs.isNotEmpty) {
       if (ips.isEmpty) {
-        group(RulesetVerdict.unknown, '',
-            'IP 段条件需解析后 IP，域名未解析成功无法判定');
+        group(RulesetVerdict.unknown, '', 'IP 段条件需解析后 IP，域名未解析成功无法判定');
       } else {
         final List<bool> perIp = <bool>[
           for (final String addr in ips)
@@ -616,20 +658,61 @@ Future<(RulesetVerdict, String)> _evalRule(
   stringGroup('package_name', input.packageName, '应用包名', '应用条件，未输入包名无法判定');
   stringGroup('process_name', input.processName, '进程', '进程条件，未输入进程名无法判定');
 
-  // Fields a simulator input can never supply.
+  // Fields a simulator input can never supply. Presence is
+  // what counts (source_ip_is_private is a bool, ports are
+  // numbers): checking string values would miss them and
+  // invent a definite verdict.
+  bool present(String field) {
+    final Object? v = rule[field];
+    return v != null && !(v is List && v.isEmpty) && v != '';
+  }
+
   for (final (String field, String label) in const <(String, String)>[
     ('process_path', '进程路径'),
+    ('process_path_regex', '进程路径正则'),
+    ('package_name_regex', '应用包名正则'),
     ('wifi_ssid', 'Wi-Fi SSID'),
+    ('wifi_bssid', 'Wi-Fi BSSID'),
     ('source_ip_cidr', '源 IP 段'),
+    ('source_geoip', '源 GeoIP'),
     ('source_port', '源端口'),
     ('source_port_range', '源端口范围'),
     ('source_ip_is_private', '源私有 IP'),
     ('inbound', '入站'),
     ('auth_user', '认证用户'),
     ('clash_mode', 'Clash 模式'),
+    ('query_type', 'DNS 查询类型'),
+    ('network_type', '网络类型'),
+    ('network_is_expensive', '计费网络'),
+    ('network_is_constrained', '受限网络'),
+    ('rule_set_ip_cidr_match_source', '规则集源 IP 匹配'),
   ]) {
-    if (rule[field] != null && _strings(rule[field]).isNotEmpty) {
+    if (present(field)) {
       group(RulesetVerdict.unknown, '', '$label 条件模拟输入无法提供');
+    }
+  }
+  // Any other field we do not model is unknown, never ignored:
+  // ignoring it could turn a conditional rule into a catch-all
+  // definite hit.
+  const Set<String> knownFields = <String>{
+    'action', 'outbound', 'invert', 'mode', 'rules', 'method',
+    'no_drop', 'domain', 'domain_suffix', 'domain_keyword',
+    'domain_regex', 'ip_cidr', 'ip_is_private', 'port',
+    'port_range', 'network', 'protocol', 'package_name',
+    'process_name', 'rule_set', 'process_path',
+    'process_path_regex', 'package_name_regex', 'wifi_ssid',
+    'wifi_bssid', 'source_ip_cidr', 'source_geoip',
+    'source_port', 'source_port_range', 'source_ip_is_private',
+    'inbound', 'auth_user', 'clash_mode', 'query_type',
+    'network_type', 'network_is_expensive',
+    'network_is_constrained', 'rule_set_ip_cidr_match_source',
+    // Non-matcher action options the compiler emits.
+    'sniffer', 'timeout', 'server', 'strategy', 'disable_cache',
+    'rewrite_ttl', 'client_subnet',
+  };
+  for (final String field in rule.keys) {
+    if (!knownFields.contains(field) && present(field)) {
+      group(RulesetVerdict.unknown, '', '未知条件字段 $field 模拟器无法判定');
     }
   }
 
@@ -654,8 +737,7 @@ Future<(RulesetVerdict, String)> _evalRule(
             await matchTargetInCachedRuleset(ref, domain: domain, ip: ip)
           else
             for (final String addr in ips)
-              await matchTargetInCachedRuleset(ref,
-                  domain: domain, ip: addr),
+              await matchTargetInCachedRuleset(ref, domain: domain, ip: addr),
         ];
         final DomainVerdict v = perTarget.length == 1
             ? perTarget.single

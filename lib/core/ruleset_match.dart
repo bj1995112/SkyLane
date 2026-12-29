@@ -219,6 +219,9 @@ const List<String> _nonDomainFields = <String>[
   final Object? nested = rule['rules'];
   if (nested is List && nested.isNotEmpty) {
     // Logical rule: mode and/or over child rules.
+    if (rule['mode'] != 'and' && rule['mode'] != 'or') {
+      return (RulesetVerdict.unknown, null);
+    }
     final bool isAnd = rule['mode'] == 'and';
     RulesetVerdict combined = isAnd ? RulesetVerdict.hit : RulesetVerdict.miss;
     String? hitDetail;
@@ -261,9 +264,30 @@ const List<String> _nonDomainFields = <String>[
       return (RulesetVerdict.unknown, null);
     }
   }
-  final bool hasNonDomain = _nonDomainFields.any(
-    (String f) => rule[f] != null && _stringValues(rule[f]).isNotEmpty,
-  );
+  bool present(String f) {
+    final Object? v = rule[f];
+    return v != null && !(v is List && v.isEmpty) && v != '';
+  }
+
+  // Fields we do not model (or cannot decide from domain/IP)
+  // make the rule unknown, never a guessed hit/miss. Presence
+  // counts, not string values: source_ip_is_private is a bool.
+  const Set<String> knownFields = <String>{
+    'type',
+    'mode',
+    'rules',
+    'invert',
+    'domain',
+    'domain_suffix',
+    'domain_keyword',
+    'domain_regex',
+    'ip_cidr',
+    'ip_is_private',
+  };
+  final bool hasNonDomain = _nonDomainFields.any(present) ||
+      rule.keys.any(
+        (Object? k) => !knownFields.contains(k.toString()) && present('$k'),
+      );
   // Within one default rule every present field group must match
   // (AND across groups, OR inside a group). A group whose input
   // was not supplied (domain fields with a bare IP, IP fields

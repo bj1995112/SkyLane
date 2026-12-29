@@ -310,7 +310,7 @@ void main() {
     expect(find.text('urltest 测试间隔'), findsOneWidget);
     expect(find.text('urltest 切换容差'), findsOneWidget);
     expect(find.text('Unified delay'), findsOneWidget);
-    expect(find.text('当前出口测速'), findsOneWidget);
+    expect(find.text('当前出口定时测速'), findsOneWidget);
 
     // A single-item tweak flips the preset to 自定义.
     await tester.tap(find.text('50ms · 推荐'));

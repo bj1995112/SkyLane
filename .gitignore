@@ -6,6 +6,9 @@
 key.properties
 **/key.properties
 *.key
+# keystore 的 base64 文本与本体同等敏感
+*.keystore.base64*
+*.jks.base64*
 .env
 .env.*
 !.env.example
@@ -70,3 +73,5 @@ Desktop.ini
 # ---- 内置规则集（CI 构建时生成，不入库）----
 assets/rulesets/*.srs
 assets/rulesets/manifest.json
+# 注意：tool/rulesets.lock.json 是锁文件，必须入库，不要忽略。
+# 它固定内置规则集的 tag/URL/SHA-256，CI 下载后逐个校验。

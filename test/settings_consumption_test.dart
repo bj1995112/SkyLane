@@ -142,8 +142,10 @@ void main() {
     });
 
     test('leak guards: sniff/dns/ipv6/webrtc/dns-respect switches', () {
+      // blockQuic off here: QUIC guard forces sniff on (its
+      // protocol rule could never match otherwise).
       final Map<String, dynamic> config = compileConfig(
-        recommendedProfile(),
+        recommendedProfile().copyWith(blockQuic: false),
         nodes,
         options: const CompileOptions(
           sniffEnabled: false,

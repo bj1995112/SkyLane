@@ -181,13 +181,13 @@ void main() {
     expect(find.text('近 7 天日均'), findsOneWidget);
     expect(find.text('峰值日（近 30 天）'), findsOneWidget);
 
-    // Destinations collapse to 8 with an expand-all affordance.
+    // Destinations page at 8; 显示更多 grows the cap by a page.
     await tester.scrollUntilVisible(find.text('host0.example.com'), -300,
         scrollable: find.byType(Scrollable).first);
     expect(find.text('host9.example.com'), findsNothing);
-    await tester.scrollUntilVisible(find.text('展开全部 10 条'), 300,
+    await tester.scrollUntilVisible(find.text('显示更多（已显示 8 / 10）'), 300,
         scrollable: find.byType(Scrollable).first);
-    await tester.tap(find.text('展开全部 10 条'));
+    await tester.tap(find.text('显示更多（已显示 8 / 10）'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('host9.example.com'), findsOneWidget);
 

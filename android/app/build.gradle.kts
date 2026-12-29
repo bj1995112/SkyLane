@@ -8,12 +8,26 @@ plugins {
 
 // 签名：android/key.properties 存在才用自有签名，否则回退 debug。
 // key.properties 字段为 Flutter 官方约定（storeFile/storePassword/
-// keyAlias/keyPassword），由完整版工作流从 Secrets 生成，不入库。
+// keyAlias/keyPassword），由 CI 从 Secrets 生成，不入库。
+// fail-closed：文件存在但字段缺失/为空或 storeFile 不存在时直接
+// 构建失败，绝不静默降级 debug 签名（CI 的 tag 发布还另外要求
+// Secrets 齐全，见 .github/workflows/build-apk.yml）。
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 val hasReleaseSigning = keystorePropertiesFile.exists()
 if (hasReleaseSigning) {
     keystoreProperties.load(keystorePropertiesFile.inputStream())
+    for (field in listOf("storeFile", "storePassword", "keyAlias", "keyPassword")) {
+        val value = keystoreProperties.getProperty(field)
+        require(!value.isNullOrBlank()) {
+            "android/key.properties 缺少 $field；补齐全部四个字段，" +
+                "或删除该文件走 debug 签名（不可用于正式发布）。"
+        }
+    }
+    require(file(keystoreProperties.getProperty("storeFile")).exists()) {
+        "android/key.properties 的 storeFile 指向的文件不存在：" +
+            keystoreProperties.getProperty("storeFile")
+    }
 }
 
 // libbox 内核条件编译：android/app/libs/libbox.aar 由 CI 的
@@ -41,6 +55,10 @@ android {
         // 不用 flutter.minSdkVersion 默认值。
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
+        // 版本号单一事实源是 pubspec.yaml 的 version: X.Y.Z+N；
+        // flutter.versionName/versionCode 即由此派生，不要在这里
+        // 写死版本号（CI 用 tool/version_check.py 校验 tag 与
+        // AppConfig 都与 pubspec 一致）。
         versionCode = flutter.versionCode
         versionName = flutter.versionName
         // 只出 arm64，与 CI 构建目标一致；如需多 ABI 再放开。

@@ -1125,6 +1125,7 @@ class SubscriptionTemplate {
     required this.profile,
     this.scope = 'nodesAndStrategy',
     this.updatedAt,
+    this.baseProfile,
   });
 
   /// Stable id, also used as the snapshot profile id so the
@@ -1140,8 +1141,16 @@ class SubscriptionTemplate {
   /// nodesAndTemplate.
   String scope;
 
-  /// Strategy snapshot mapped from the subscription payload.
+  /// Strategy snapshot shown/applied from the template list.
+  /// After an update this is the three-way-merged profile (user
+  /// edits kept), not the raw provider payload.
   RoutingProfile profile;
+
+  /// The profile exactly as last imported from the provider —
+  /// the merge base for the next update's three-way merge.
+  /// Null on records saved before snapshots existed; the first
+  /// update after that treats [profile] as the base.
+  RoutingProfile? baseProfile;
   DateTime? updatedAt;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -1150,6 +1159,7 @@ class SubscriptionTemplate {
         'name': name,
         'scope': scope,
         'profile': profile.toJson(),
+        if (baseProfile != null) 'baseProfile': baseProfile!.toJson(),
         if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
       };
 
@@ -1167,6 +1177,14 @@ class SubscriptionTemplate {
                 )
               : <String, dynamic>{},
         ),
+        baseProfile: json['baseProfile'] is Map
+            ? RoutingProfile.fromJson(
+                (json['baseProfile'] as Map).map(
+                  (dynamic k, dynamic v) =>
+                      MapEntry<String, dynamic>(k.toString(), v),
+                ),
+              )
+            : null,
         updatedAt: DateTime.tryParse(json['updatedAt']?.toString() ?? ''),
       );
 }
@@ -1189,6 +1207,7 @@ class StoredState {
     Map<String, String>? poolSortModes,
     Map<String, String>? poolLastAutoSelectors,
     Map<String, List<String>>? poolFavoriteNodeIds,
+    Map<String, RoutingProfile>? importedProfileBases,
     this.manualEnabled = true,
     this.homeCards,
     this.activeProfile,
@@ -1197,6 +1216,8 @@ class StoredState {
         poolSortModes = poolSortModes ?? <String, String>{},
         poolLastAutoSelectors = poolLastAutoSelectors ?? <String, String>{},
         poolFavoriteNodeIds = poolFavoriteNodeIds ?? <String, List<String>>{},
+        importedProfileBases =
+            importedProfileBases ?? <String, RoutingProfile>{},
         subscriptions = subscriptions ?? <Subscription>[],
         manualNodes = manualNodes ?? <ProxyNode>[],
         metaBySubscriptionId =
@@ -1213,7 +1234,13 @@ class StoredState {
             customImportTemplates ?? <CustomImportTemplate>[],
         settings = settings ?? AppSettings();
 
-  static const int schemaVersion = 1;
+  /// Current on-disk schema. History:
+  ///  - (absent/0) pre-versioning documents;
+  ///  - 1: first versioned document;
+  ///  - 2: imported-profile merge bases + pool source markers.
+  /// [migrateStoredStateJson] walks older documents up this
+  /// chain; anything newer is refused untouched (see AppStore).
+  static const int schemaVersion = 2;
 
   final List<Subscription> subscriptions;
 
@@ -1295,6 +1322,33 @@ class StoredState {
   /// the huge legacy document does not come back next launch.
   int healedPolicyCount = 0;
 
+  /// Subscription id -> profile exactly as last imported from
+  /// that subscription (any strategy/pools scope): the merge
+  /// base that lets an update keep user edits three-way.
+  final Map<String, RoutingProfile> importedProfileBases;
+
+  /// Human-readable load-time notices (migration, salvage,
+  /// backup restore, pre-heal archive, future-schema refusal).
+  /// Transient, never serialised; the controller surfaces them
+  /// so a lossy load is never silent.
+  final List<String> loadNotices = <String>[];
+
+  /// Sections dropped by load-time salvage, in drop order.
+  final List<String> salvagedSections = <String>[];
+
+  /// Schema version the document was migrated from, when it was
+  /// older than [schemaVersion].
+  int? migratedFromVersion;
+
+  /// Archive file (name only) holding the pre-heal original
+  /// when load-time heal had to truncate an oversized profile.
+  String? healArchiveName;
+
+  /// Non-null when the on-disk document is from a newer schema
+  /// and must not be overwritten by this build. AppStore.save
+  /// refuses while this is set on the loaded state.
+  String? loadBlockedReason;
+
   List<ProxyNode> get allNodes => <ProxyNode>[
         for (final Subscription s in subscriptions) ...s.nodes,
         ...manualNodes,
@@ -1327,6 +1381,9 @@ class StoredState {
           'poolLastAutoSelectors': poolLastAutoSelectors,
         if (poolFavoriteNodeIds.isNotEmpty)
           'poolFavoriteNodeIds': poolFavoriteNodeIds,
+        if (importedProfileBases.isNotEmpty)
+          'importedProfileBases': importedProfileBases
+              .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
         'settings': settings.toJson(),
       };
 
@@ -1398,12 +1455,109 @@ class StoredState {
           v is List ? v.map((Object? e) => e.toString()).toList() : <String>[],
         ),
       ),
+      importedProfileBases: asMap(json['importedProfileBases']).map(
+        (k, v) => MapEntry<String, RoutingProfile>(
+          k,
+          RoutingProfile.fromJson(asMap(v)),
+        ),
+      ),
       settings: AppSettings.fromJson(asMap(json['settings'])),
     );
   }
 }
 
-/// Reads/writes [StoredState] as one JSON file.
+/// The on-disk document is newer than this build understands.
+/// It must be left exactly as found: loading it as empty and
+/// saving would destroy data a newer build wrote.
+class FutureSchemaException implements Exception {
+  FutureSchemaException(this.version);
+  final int version;
+  @override
+  String toString() =>
+      '数据文件版本 v$version 比当前 App 支持的 v${StoredState.schemaVersion} 新';
+}
+
+/// Walks a stored document up the schema chain to
+/// [StoredState.schemaVersion], one version at a time so every
+/// step stays small and testable. Returns the migrated document
+/// and the version it came from. Throws [FutureSchemaException]
+/// for newer documents and [FormatException] for a version field
+/// that is not a non-negative integer.
+(Map<String, dynamic>, int) migrateStoredStateJson(
+  Map<String, dynamic> json,
+) {
+  final Object? raw = json['schemaVersion'];
+  final int from;
+  if (raw == null) {
+    from = 0;
+  } else if (raw is num && raw == raw.roundToDouble() && raw >= 0) {
+    from = raw.toInt();
+  } else {
+    throw const FormatException('schemaVersion 不是有效版本号');
+  }
+  if (from > StoredState.schemaVersion) {
+    throw FutureSchemaException(from);
+  }
+  Map<String, dynamic> doc = Map<String, dynamic>.of(json);
+  int version = from;
+  while (version < StoredState.schemaVersion) {
+    doc = switch (version) {
+      0 => _migrateV0ToV1(doc),
+      1 => _migrateV1ToV2(doc),
+      _ => throw StateError('no migration from schema v$version'),
+    };
+    version++;
+    doc['schemaVersion'] = version;
+  }
+  return (doc, from);
+}
+
+/// v0 (pre-versioning) -> v1: every container the v1 reader
+/// expects exists, so a partial legacy document cannot be
+/// mistaken for a corrupt one section by section.
+Map<String, dynamic> _migrateV0ToV1(Map<String, dynamic> doc) {
+  final Map<String, dynamic> out = Map<String, dynamic>.of(doc);
+  for (final String key in const <String>[
+    'subscriptions',
+    'manualNodes',
+    'subscriptionTemplates',
+    'userScenarios',
+    'customImportTemplates',
+    'favoriteNodeIds',
+  ]) {
+    if (out[key] is! List) out[key] = <dynamic>[];
+  }
+  for (final String key in const <String>[
+    'metaBySubscriptionId',
+    'scopeBySubscriptionId',
+    'groupSelections',
+    'nodeLatencies',
+    'nodeDetours',
+    'settings',
+  ]) {
+    if (out[key] is! Map) out[key] = <String, dynamic>{};
+  }
+  return out;
+}
+
+/// v1 -> v2: imported-profile merge bases start empty (the next
+/// strategy update snapshots its incoming profile as the base;
+/// until then the template profile doubles as base), and pools
+/// gain an optional source marker (absent = user/built-in pool).
+Map<String, dynamic> _migrateV1ToV2(Map<String, dynamic> doc) {
+  final Map<String, dynamic> out = Map<String, dynamic>.of(doc);
+  if (out['importedProfileBases'] is! Map) {
+    out['importedProfileBases'] = <String, dynamic>{};
+  }
+  return out;
+}
+
+/// Reads/writes [StoredState] as one JSON file, with two
+/// rotating backup generations (`<file>.bak.1`, `<file>.bak.2`)
+/// refreshed on every save. Load falls back main -> bak.1 ->
+/// bak.2 when a file is missing or unparseable, salvages by
+/// section when only part of a document is broken, and refuses
+/// (without touching the file) documents from a newer schema.
 class AppStore {
   AppStore({Directory? directory, this.fileName = 'skylane_state.json'})
       : _directory = directory;
@@ -1411,12 +1565,20 @@ class AppStore {
   final Directory? _directory;
   final String fileName;
 
+  /// Set when load met a future-schema document: every later
+  /// save through this store is refused so a downgrade can
+  /// never overwrite newer data with an empty state.
+  bool _futureSchemaBlocked = false;
+
   Future<File> _file() async {
     final Directory dir =
         _directory ?? await getApplicationDocumentsDirectory();
     if (!await dir.exists()) await dir.create(recursive: true);
     return File('${dir.path}/$fileName');
   }
+
+  File _backupFile(File file, int generation) =>
+      File('${file.path}.bak.$generation');
 
   int _rawPolicyCount(Map<String, dynamic> json) {
     int countOf(Object? profile) =>
@@ -1432,92 +1594,294 @@ class AppStore {
       if (list is List) {
         for (final Object? entry in list) {
           total += entry is Map ? countOf(entry['profile'] ?? entry) : 0;
+          total += entry is Map ? countOf(entry['baseProfile']) : 0;
         }
+      }
+    }
+    final Object? bases = json['importedProfileBases'];
+    if (bases is Map) {
+      for (final Object? profile in bases.values) {
+        total += countOf(profile);
       }
     }
     return total;
   }
 
+  /// Largest single-profile policy count in the raw document;
+  /// heal truncates per profile at 2000, so this is the number
+  /// that decides whether truncation (not just compaction) ran.
+  int _maxRawProfilePolicies(Map<String, dynamic> json) {
+    int countOf(Object? profile) =>
+        profile is Map && profile['policies'] is List
+            ? (profile['policies'] as List).length
+            : 0;
+    int max = countOf(json['activeProfile']);
+    void consider(Object? profile) {
+      final int n = countOf(profile);
+      if (n > max) max = n;
+    }
+
+    for (final String key in const <String>[
+      'subscriptionTemplates',
+      'userScenarios',
+    ]) {
+      final Object? list = json[key];
+      if (list is List) {
+        for (final Object? entry in list) {
+          if (entry is Map) {
+            consider(entry['profile'] ?? entry);
+            consider(entry['baseProfile']);
+          }
+        }
+      }
+    }
+    final Object? bases = json['importedProfileBases'];
+    if (bases is Map) bases.values.forEach(consider);
+    return max;
+  }
+
   int _statePolicyCount(StoredState state) =>
       (state.activeProfile?.policies.length ?? 0) +
-      state.subscriptionTemplates
-          .fold<int>(0, (int a, t) => a + t.profile.policies.length) +
-      state.userScenarios.fold<int>(0, (int a, p) => a + p.policies.length);
+      state.subscriptionTemplates.fold<int>(
+          0,
+          (int a, t) =>
+              a +
+              t.profile.policies.length +
+              (t.baseProfile?.policies.length ?? 0)) +
+      state.userScenarios.fold<int>(0, (int a, p) => a + p.policies.length) +
+      state.importedProfileBases.values
+          .fold<int>(0, (int a, p) => a + p.policies.length);
+
+  static const Map<String, String> _sectionLabels = <String, String>{
+    'activeProfile': '当前策略',
+    'subscriptionTemplates': '订阅策略模板',
+    'importedProfileBases': '策略合并快照',
+    'userScenarios': '我的场景',
+    'nodeLatencies': '测速记录',
+    'groupSelections': '分组选择',
+    'nodeDetours': '链式代理',
+    'poolFavoriteNodeIds': '池内收藏',
+    'favoriteNodeIds': '收藏节点',
+    'customImportTemplates': '自定义导入模板',
+    'metaBySubscriptionId': '订阅状态',
+    'scopeBySubscriptionId': '导入方式记录',
+    'homeCards': '首页卡片',
+    'subscriptionOrder': '订阅排序',
+    'poolSortModes': '池排序方式',
+    'poolLastAutoSelectors': '池选择器记录',
+    'manualNodes': '手动节点',
+    'subscriptions': '订阅与节点',
+    'settings': '设置',
+  };
 
   /// Corrupt-data fallback by section: a broken profile/template
   /// section must not take subscriptions and settings down with
   /// it (that was the unopenable-app failure mode). Sections are
-  /// dropped in order of expendability until the rest parses.
+  /// dropped cumulatively in order of expendability until the
+  /// rest parses; what was dropped is reported on the state so
+  /// the loss is visible, never silent.
   StoredState _fromJsonSalvaging(Map<String, dynamic> json) {
     try {
       return StoredState.fromJson(json);
     } catch (_) {
       // Fall through to section salvage.
     }
-    const List<List<String>> dropSets = <List<String>>[
-      <String>['activeProfile'],
-      <String>['activeProfile', 'subscriptionTemplates'],
-      <String>['activeProfile', 'subscriptionTemplates', 'userScenarios'],
-      <String>[
-        'activeProfile',
-        'subscriptionTemplates',
-        'userScenarios',
-        'nodeLatencies',
-        'groupSelections',
-        'nodeDetours',
-      ],
+    const List<String> expendable = <String>[
+      'activeProfile',
+      'subscriptionTemplates',
+      'importedProfileBases',
+      'userScenarios',
+      'nodeLatencies',
+      'groupSelections',
+      'nodeDetours',
+      'poolFavoriteNodeIds',
+      'favoriteNodeIds',
+      'customImportTemplates',
+      'metaBySubscriptionId',
+      'scopeBySubscriptionId',
+      'homeCards',
+      'subscriptionOrder',
+      'poolSortModes',
+      'poolLastAutoSelectors',
+      'manualNodes',
+      'subscriptions',
+      'settings',
     ];
-    for (final List<String> drop in dropSets) {
+    StoredState? tryDropping(List<String> dropped) {
       try {
         final Map<String, dynamic> copy = Map<String, dynamic>.of(json)
-          ..removeWhere((String k, dynamic v) => drop.contains(k));
-        return StoredState.fromJson(copy);
+          ..removeWhere((String k, dynamic v) => dropped.contains(k));
+        final StoredState state = StoredState.fromJson(copy);
+        state.salvagedSections.addAll(dropped);
+        state.loadNotices.add(
+          '本地数据有损坏，已舍弃无法读取的部分：'
+          '${dropped.map((String s) => _sectionLabels[s] ?? s).join('、')}；'
+          '其余数据已保留',
+        );
+        return state;
       } catch (_) {
-        continue;
+        return null;
       }
     }
-    // Last resort: keep only settings if they parse.
-    try {
-      return StoredState.fromJson(<String, dynamic>{
-        'settings': json['settings'],
-      });
-    } catch (_) {
-      return StoredState();
+
+    final List<String> present = <String>[
+      for (final String section in expendable)
+        if (json.containsKey(section)) section,
+    ];
+    // First try dropping each section alone: one broken
+    // section (say settings) must not take every section
+    // before it in expendability order down with it.
+    for (final String section in present) {
+      final StoredState? state = tryDropping(<String>[section]);
+      if (state != null) return state;
     }
+    // Then cumulative drops for multi-section corruption.
+    final List<String> dropped = <String>[];
+    for (final String section in present) {
+      dropped.add(section);
+      final StoredState? state = tryDropping(List<String>.of(dropped));
+      if (state != null) return state;
+    }
+    final StoredState empty = StoredState();
+    empty.salvagedSections.addAll(dropped);
+    empty.loadNotices.add('本地数据损坏且无法恢复任何部分，已按全新状态启动；原文件已留档');
+    return empty;
   }
 
-  /// Returns an empty state on first run or unreadable/corrupt file
-  /// (the corrupt file is kept aside as `.bak` for forensics).
+  /// Parses one candidate file. Returns null when the file is
+  /// absent/empty/not a JSON object (caller tries the next
+  /// generation); throws [FutureSchemaException] untouched.
+  Future<StoredState?> _loadCandidate(File file) async {
+    if (!await file.exists()) return null;
+    final String text = await file.readAsString();
+    if (text.trim().isEmpty) return null;
+    final Object? decoded = jsonDecode(text);
+    if (decoded is! Map) return null;
+    final Map<String, dynamic> raw =
+        decoded.map((k, v) => MapEntry<String, dynamic>(k.toString(), v));
+    final (Map<String, dynamic> json, int fromVersion) =
+        migrateStoredStateJson(raw);
+    final StoredState state = _fromJsonSalvaging(json);
+    if (fromVersion < StoredState.schemaVersion) {
+      state.migratedFromVersion = fromVersion;
+      state.loadNotices.add(
+        '本地数据已从 v$fromVersion 迁移到 v${StoredState.schemaVersion}',
+      );
+    }
+    state.healedPolicyCount = _rawPolicyCount(json) - _statePolicyCount(state);
+    if (state.healedPolicyCount < 0) state.healedPolicyCount = 0;
+    // Heal truncation (>2000 policies in one profile) is lossy:
+    // archive the original document first and say so, instead of
+    // letting the controller persist the truncated state over
+    // the only copy.
+    if (_maxRawProfilePolicies(json) > 2000) {
+      try {
+        final File archive = File('${file.path}.pre-heal.json');
+        if (!await archive.exists()) {
+          await file.copy(archive.path);
+        }
+        state.healArchiveName = archive.uri.pathSegments.last;
+        state.loadNotices.add(
+          '检测到超大策略（单方案超过 2000 条），已压缩以便打开；'
+          '原始数据已存档为 ${state.healArchiveName}，重新导入订阅可恢复完整策略',
+        );
+      } catch (_) {
+        state.loadNotices.add(
+          '检测到超大策略（单方案超过 2000 条），已压缩以便打开；原始数据存档失败',
+        );
+      }
+    }
+    return state;
+  }
+
+  /// Loads the state: main file, then backup generations when
+  /// the main file is missing/corrupt. A future-schema document
+  /// is refused as-is (empty state + notice + save block) so it
+  /// survives until a newer build reads it. First run (no file
+  /// at all) returns an empty state with no notices.
   Future<StoredState> load() async {
     final File file = await _file();
-    if (!await file.exists()) return StoredState();
-    try {
-      final String text = await file.readAsString();
-      if (text.trim().isEmpty) return StoredState();
-      final Object? decoded = jsonDecode(text);
-      if (decoded is! Map) return StoredState();
-      final Map<String, dynamic> json =
-          decoded.map((k, v) => MapEntry<String, dynamic>(k.toString(), v));
-      final StoredState state = _fromJsonSalvaging(json);
-      state.healedPolicyCount =
-          _rawPolicyCount(json) - _statePolicyCount(state);
-      if (state.healedPolicyCount < 0) state.healedPolicyCount = 0;
-      return state;
-    } catch (_) {
+    final List<(File, String?)> candidates = <(File, String?)>[
+      (file, null),
+      (_backupFile(file, 1), '主数据文件不可读，已从上一代备份恢复'),
+      (_backupFile(file, 2), '主数据与上一代备份均不可读，已从更早一代备份恢复'),
+      (File('${file.path}.bak'), '已从旧版留档文件恢复数据'),
+    ];
+    bool sawAnyFile = false;
+    for (final (File candidate, String? notice) in candidates) {
       try {
-        await file.rename('${file.path}.bak');
+        if (await candidate.exists()) sawAnyFile = true;
+        final StoredState? state = await _loadCandidate(candidate);
+        if (state == null) continue;
+        if (notice != null) state.loadNotices.insert(0, notice);
+        return state;
+      } on FutureSchemaException catch (e) {
+        _futureSchemaBlocked = true;
+        final StoredState blocked = StoredState()
+          ..loadBlockedReason = e.toString();
+        blocked.loadNotices.add(
+          '$e，请升级 App 后再打开；为保护数据，本版本不会覆盖原文件',
+        );
+        return blocked;
+      } catch (_) {
+        continue; // corrupt candidate: try the next generation
+      }
+    }
+    if (sawAnyFile) {
+      // Everything on disk is unreadable: keep the main file
+      // aside for forensics instead of overwriting it silently.
+      try {
+        final String stamp = DateTime.now().millisecondsSinceEpoch.toString();
+        await file.rename('${file.path}.corrupt-$stamp');
       } catch (_) {
         // Best effort only.
       }
-      return StoredState();
+      final StoredState empty = StoredState();
+      empty.loadNotices.add('本地数据损坏且备份也不可读，已按全新状态启动；损坏文件已留档');
+      return empty;
     }
+    return StoredState();
   }
 
-  /// Atomic save: write to a sibling tmp file, then rename over.
-  Future<void> save(StoredState state) async {
+  /// Atomic save with two-generation rotation: the previous
+  /// main file becomes `.bak.1`, the old `.bak.1` becomes
+  /// `.bak.2`, then the new document renames over main. A crash
+  /// between rotation and rename leaves main missing but
+  /// `.bak.1` intact, which load recovers from.
+  Future<void> save(StoredState state) => saveEncoded(
+        jsonEncode(state.toJson()),
+        blockedReason: state.loadBlockedReason,
+      );
+
+  /// [save] for a document encoded at mutation time, so queued
+  /// saves persist the state as of their own mutation instead
+  /// of whatever the shared object holds when they run.
+  Future<void> saveEncoded(String encoded, {String? blockedReason}) async {
+    if (_futureSchemaBlocked || blockedReason != null) {
+      throw StateError(
+        blockedReason ?? '数据文件来自更新版本，已拒绝覆盖以保护数据',
+      );
+    }
     final File file = await _file();
-    final File tmp = File('${file.path}.tmp');
-    await tmp.writeAsString(jsonEncode(state.toJson()), flush: true);
-    await tmp.rename(file.path);
+    final File tmp =
+        File('${file.path}.tmp-$pid-${DateTime.now().microsecondsSinceEpoch}');
+    await tmp.writeAsString(encoded, flush: true);
+    try {
+      final File bak1 = _backupFile(file, 1);
+      final File bak2 = _backupFile(file, 2);
+      if (await bak1.exists()) {
+        if (await bak2.exists()) await bak2.delete();
+        await bak1.rename(bak2.path);
+      }
+      if (await file.exists()) {
+        await file.rename(bak1.path);
+      }
+      await tmp.rename(file.path);
+    } catch (_) {
+      try {
+        if (await tmp.exists()) await tmp.delete();
+      } catch (_) {}
+      rethrow;
+    }
   }
 }

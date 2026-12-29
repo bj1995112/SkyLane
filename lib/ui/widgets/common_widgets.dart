@@ -192,39 +192,45 @@ class ChoiceChips extends StatelessWidget {
       runSpacing: AppSpacing.sm,
       children: options.map((String option) {
         final bool isSelected = option == selected;
-        return Material(
-          color: isSelected
-              ? AppColors.accent.withValues(alpha: 0.16)
-              : context.palette.surfaceMuted,
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-          child: InkWell(
-            onTap: () => onSelected(option),
+        return Semantics(
+          button: true,
+          selected: isSelected,
+          child: Material(
+            color: isSelected
+                ? AppColors.accent.withValues(alpha: 0.16)
+                : context.palette.surfaceMuted,
             borderRadius: BorderRadius.circular(AppRadius.pill),
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.md,
-                vertical: AppSpacing.s7,
-              ),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                border: Border.all(
-                  color: isSelected
-                      ? AppColors.accent.withValues(alpha: 0.6)
-                      : context.palette.border,
+            child: InkWell(
+              onTap: () => onSelected(option),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md,
+                  vertical: AppSpacing.s7,
                 ),
-              ),
-              child: Text(
-                context.tr(option),
-                style: AppText.of(context)
-                    .bodySmall(
-                      isSelected
-                          ? context.palette.textPrimary
-                          : context.palette.textSecondary,
-                    )
-                    .copyWith(
-                      fontWeight:
-                          isSelected ? FontWeight.w600 : FontWeight.w400,
-                    ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  border: Border.all(
+                    color: isSelected
+                        ? AppColors.accent.withValues(alpha: 0.6)
+                        : context.palette.border,
+                  ),
+                ),
+                child: Text(
+                  context.tr(option),
+                  style: AppText.of(context)
+                      .bodySmall(
+                        isSelected
+                            ? context.palette.textPrimary
+                            : context.palette.textSecondary,
+                      )
+                      .copyWith(
+                        fontWeight:
+                            isSelected ? FontWeight.w600 : FontWeight.w400,
+                      ),
+                ),
               ),
             ),
           ),
@@ -293,7 +299,7 @@ class TagChip extends StatelessWidget {
         border: Border.all(color: color.withValues(alpha: 0.4)),
       ),
       child: Text(
-        label,
+        context.tr(label),
         style: mono
             ? AppText.of(context)
                 .mono(size: 10.5, color: color, weight: FontWeight.w700)
@@ -409,7 +415,7 @@ class SkyPrimaryButton extends StatelessWidget {
     final Color foreground = enabled ? AppColors.white : palette.textMuted;
     return SizedBox(
       width: expand ? double.infinity : null,
-      height: height,
+      height: height < 44 ? 44 : height,
       child: DecoratedBox(
         decoration: BoxDecoration(
           gradient: enabled ? palette.primaryGradient : null,
@@ -448,7 +454,7 @@ class SkyPrimaryButton extends StatelessWidget {
                   ],
                   Flexible(
                     child: Text(
-                      label,
+                      context.tr(label),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -514,7 +520,7 @@ class SkyEmptyState extends StatelessWidget {
           ),
           const SizedBox(height: AppSpacing.lg),
           Text(
-            title,
+            context.tr(title),
             textAlign: TextAlign.center,
             style: AppText.of(context).sectionTitle().copyWith(
                   fontSize: AppType.subtitle,
@@ -525,7 +531,7 @@ class SkyEmptyState extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
             child: Text(
-              subtitle,
+              context.tr(subtitle),
               textAlign: TextAlign.center,
               style: AppText.of(context)
                   .bodySmall()
@@ -577,6 +583,9 @@ String formatKb(double kilobytes) {
 
 /// Segmented control with a solid capsule marking the selection
 /// (black capsule on the light theme, light capsule on dark).
+/// Options are translated internally via [SkyL10n.tr]; a trailing
+/// count suffix (`订阅 · 3`) keeps its number and translates only
+/// the label part, so callers keep passing Chinese keys.
 class SegmentedCapsule extends StatelessWidget {
   const SegmentedCapsule({
     super.key,
@@ -589,6 +598,17 @@ class SegmentedCapsule extends StatelessWidget {
   final String selected;
   final ValueChanged<String> onSelected;
 
+  String _labelOf(BuildContext context, String option) {
+    final int sep = option.lastIndexOf(' · ');
+    if (sep > 0) {
+      final String suffix = option.substring(sep + 3);
+      if (int.tryParse(suffix) != null) {
+        return '${context.tr(option.substring(0, sep))} · $suffix';
+      }
+    }
+    return context.tr(option);
+  }
+
   @override
   Widget build(BuildContext context) {
     return Container(
@@ -600,34 +620,46 @@ class SegmentedCapsule extends StatelessWidget {
       child: Row(
         children: options.map((String option) {
           final bool isSelected = option == selected;
+          final String label = _labelOf(context, option);
           return Expanded(
-            child: Material(
-              color: isSelected
-                  ? context.palette.capsuleSelected
-                  : AppColors.transparent,
-              borderRadius: BorderRadius.circular(AppRadius.segButton),
-              child: InkWell(
-                onTap: () => onSelected(option),
+            child: Semantics(
+              button: true,
+              selected: isSelected,
+              child: Material(
+                color: isSelected
+                    ? context.palette.capsuleSelected
+                    : AppColors.transparent,
                 borderRadius: BorderRadius.circular(AppRadius.segButton),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.s10),
-                  child: Text(
-                    option,
-                    textAlign: TextAlign.center,
-                    style: AppText.of(context)
-                        .body(
-                      isSelected
-                          ? context.palette.capsuleSelectedText
-                          : context.palette.textSecondary,
-                    )
-                        .copyWith(
-                      fontSize: AppType.bodyCompact,
-                      fontWeight: FontWeight.w600,
-                      // Segment counts stay tabular so they do not
-                      // shift width when the numbers change.
-                      fontFeatures: const <FontFeature>[
-                        FontFeature.tabularFigures(),
-                      ],
+                child: InkWell(
+                  onTap: () => onSelected(option),
+                  borderRadius: BorderRadius.circular(AppRadius.segButton),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.xs,
+                      vertical: AppSpacing.s10,
+                    ),
+                    child: Text(
+                      label,
+                      textAlign: TextAlign.center,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.of(context)
+                          .body(
+                        isSelected
+                            ? context.palette.capsuleSelectedText
+                            : context.palette.textSecondary,
+                      )
+                          .copyWith(
+                        fontSize: AppType.bodyCompact,
+                        fontWeight: FontWeight.w600,
+                        // Segment counts stay tabular so they do not
+                        // shift width when the numbers change.
+                        fontFeatures: const <FontFeature>[
+                          FontFeature.tabularFigures(),
+                        ],
+                      ),
                     ),
                   ),
                 ),

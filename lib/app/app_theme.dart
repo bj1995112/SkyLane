@@ -151,7 +151,10 @@ class SkyPalette extends ThemeExtension<SkyPalette> {
     border: Color(0x143C2814),
     borderStrong: Color(0x243C2814),
     textPrimary: Color(0xFF231B14),
-    textSecondary: Color(0xFF7A6B5C),
+    // Darkened from #7A6B5C: bodySmall/caption on surfaceMuted
+    // (#EFE8DC) was 4.22:1, below WCAG AA; #6E5F50 is 5.05:1
+    // there and 5.51:1 on the cream canvas.
+    textSecondary: Color(0xFF6E5F50),
     textMuted: Color(0xFF6B5D4F),
     capsuleSelected: Color(0xFF231B14),
     capsuleSelectedText: Color(0xFFF6F2EA),
@@ -679,7 +682,7 @@ class AppType {
   static const double micro = 10;
   static const double labelSmall = 10.5;
   static const double label = 11;
-  static const double caption = 11.5;
+  static const double caption = 12;
   static const double labelLarge = 12;
   static const double bodySmall = 12.5;
   static const double bodyCompact = 13;

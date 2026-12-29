@@ -276,6 +276,42 @@ final RegExp _infoNodePattern = RegExp(
   caseSensitive: false,
 );
 
+/// Why [node] cannot be used as an exit for lack of credentials,
+/// or null when its credential set is complete. Info pseudo-nodes
+/// are exempt (providers give them dummy endpoints); socks/http
+/// may legitimately be unauthenticated. Parsers reject nodes this
+/// flags instead of importing an exit that can only fail — or,
+/// worse, compile into an unauthenticated outbound.
+String? nodeCredentialError(ProxyNode node) {
+  if (node.isInfoNode) return null;
+  bool blank(String? v) => v == null || v.trim().isEmpty;
+  return switch (node.protocol) {
+    ProxyProtocol.shadowsocks => blank(node.method)
+        ? 'shadowsocks 缺少加密方式'
+        : blank(node.password)
+            ? 'shadowsocks 缺少密码'
+            : null,
+    ProxyProtocol.vmess => blank(node.uuid) ? 'vmess 缺少 UUID' : null,
+    ProxyProtocol.vless => blank(node.uuid) ? 'vless 缺少 UUID' : null,
+    ProxyProtocol.trojan => blank(node.password) ? 'trojan 缺少密码' : null,
+    ProxyProtocol.hysteria2 => blank(node.password) ? 'hysteria2 缺少密码' : null,
+    ProxyProtocol.anytls => blank(node.password) ? 'anytls 缺少密码' : null,
+    ProxyProtocol.tuic => blank(node.uuid)
+        ? 'tuic 缺少 UUID'
+        : blank(node.password)
+            ? 'tuic 缺少密码'
+            : null,
+    ProxyProtocol.wireguard => blank(node.optionString('privateKey')) &&
+            blank(node.optionString('authKey'))
+        ? 'wireguard 缺少私钥'
+        : blank(node.optionString('peerPublicKey')) &&
+                blank(node.optionString('authKey'))
+            ? 'wireguard 缺少对端公钥'
+            : null,
+    _ => null,
+  };
+}
+
 /// How a subscription import treats routing info bundled with the nodes.
 ///
 /// When a subscription carries policy groups / rules in addition to
@@ -856,6 +892,7 @@ class ExitPool {
     this.includeReject = false,
     this.selectorType = SelectorType.auto,
     this.selectedNodeId,
+    this.sourceSubscriptionId,
   })  : nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[],
         excludedNodeIds = excludedNodeIds ?? <String>[],
@@ -902,6 +939,13 @@ class ExitPool {
   final SelectorType selectorType;
   final String? selectedNodeId;
 
+  /// Subscription this pool was imported from (nodes+pools /
+  /// full-strategy imports), null for built-in and user-made
+  /// pools. A re-import/update from the same subscription
+  /// replaces its pools in place instead of appending suffixed
+  /// duplicates every time.
+  final String? sourceSubscriptionId;
+
   ExitPool copyWith({
     String? name,
     List<String>? nodeIds,
@@ -914,6 +958,8 @@ class ExitPool {
     SelectorType? selectorType,
     String? selectedNodeId,
     bool clearSelectedNodeId = false,
+    String? sourceSubscriptionId,
+    bool clearSourceSubscriptionId = false,
   }) {
     return ExitPool(
       id: id,
@@ -928,6 +974,9 @@ class ExitPool {
       selectorType: selectorType ?? this.selectorType,
       selectedNodeId:
           clearSelectedNodeId ? null : (selectedNodeId ?? this.selectedNodeId),
+      sourceSubscriptionId: clearSourceSubscriptionId
+          ? null
+          : (sourceSubscriptionId ?? this.sourceSubscriptionId),
     );
   }
 
@@ -946,6 +995,8 @@ class ExitPool {
         if (includeReject) 'includeReject': true,
         'selectorType': selectorType.name,
         if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
+        if (sourceSubscriptionId != null)
+          'sourceSubscriptionId': sourceSubscriptionId,
       };
 
   factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
@@ -960,6 +1011,7 @@ class ExitPool {
         includeReject: _bool(json['includeReject']),
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
+        sourceSubscriptionId: _strOrNull(json['sourceSubscriptionId']),
       );
 }
 
@@ -1750,26 +1802,37 @@ class RoutingProfile {
 /// (de-duplicated, order preserved). Exact domains already covered
 /// by a suffix and suffixes covered by a parent suffix are pruned,
 /// which is semantics-preserving inside one OR class.
-FlowClass mergeFlowClassesOr(FlowClass a, FlowClass b, {String? name}) {
-  List<String> union(List<String> x, List<String> y) {
+FlowClass mergeFlowClassesOr(FlowClass a, FlowClass b, {String? name}) =>
+    _mergeFlowClassesOrAll(<FlowClass>[a, b], name: name);
+
+/// Batch OR-merge: one pass with sets, so healing a 9k-policy
+/// profile stays linear instead of re-unioning a growing list
+/// on every policy (O(n^2) allocations froze load).
+FlowClass _mergeFlowClassesOrAll(List<FlowClass> classes, {String? name}) {
+  List<String> unionAll(List<String> Function(FlowClass) pick) {
     final Set<String> seen = <String>{};
     return <String>[
-      for (final String v in <String>[...x, ...y])
-        if (seen.add(v)) v,
+      for (final FlowClass c in classes)
+        for (final String v in pick(c))
+          if (seen.add(v)) v,
     ];
   }
 
-  List<int> unionInt(List<int> x, List<int> y) {
+  List<int> unionIntAll(List<int> Function(FlowClass) pick) {
     final Set<int> seen = <int>{};
     return <int>[
-      for (final int v in <int>[...x, ...y])
-        if (seen.add(v)) v,
+      for (final FlowClass c in classes)
+        for (final int v in pick(c))
+          if (seen.add(v)) v,
     ];
   }
 
-  List<String> suffixes = union(a.domainSuffixes, b.domainSuffixes)
+  final FlowClass a = classes.first;
+  List<String> suffixes = unionAll((FlowClass c) => c.domainSuffixes)
       .map((String e) => e.toLowerCase())
       .toList();
+  // Lower-casing can create duplicates the raw union kept.
+  suffixes = suffixes.toSet().toList();
   final Set<String> suffixSet = suffixes.toSet();
   bool coveredBySuffix(String domain, {required bool strict}) {
     final List<String> labels = domain.toLowerCase().split('.');
@@ -1784,30 +1847,34 @@ FlowClass mergeFlowClassesOr(FlowClass a, FlowClass b, {String? name}) {
       if (!coveredBySuffix(s, strict: true)) s,
   ];
   final List<String> domains = <String>[
-    for (final String d in union(a.domains, b.domains))
+    for (final String d in unionAll((FlowClass c) => c.domains))
       if (!coveredBySuffix(d, strict: false)) d,
   ];
+  bool? ipIsPrivate;
+  for (final FlowClass c in classes) {
+    ipIsPrivate ??= c.ipIsPrivate;
+  }
 
   return FlowClass(
     id: a.id,
     name: name ?? a.name,
     domains: domains,
     domainSuffixes: suffixes,
-    domainKeywords: union(a.domainKeywords, b.domainKeywords),
-    domainRegexes: union(a.domainRegexes, b.domainRegexes),
-    ipCidrs: union(a.ipCidrs, b.ipCidrs),
-    ports: unionInt(a.ports, b.ports),
-    portRanges: union(a.portRanges, b.portRanges),
-    processNames: union(a.processNames, b.processNames),
-    processPaths: union(a.processPaths, b.processPaths),
-    packageNames: union(a.packageNames, b.packageNames),
-    protocols: union(a.protocols, b.protocols),
-    networks: union(a.networks, b.networks),
-    ruleSetTags: union(a.ruleSetTags, b.ruleSetTags),
-    wifiSsids: union(a.wifiSsids, b.wifiSsids),
-    sourceIpCidrs: union(a.sourceIpCidrs, b.sourceIpCidrs),
-    sourcePorts: unionInt(a.sourcePorts, b.sourcePorts),
-    ipIsPrivate: a.ipIsPrivate ?? b.ipIsPrivate,
+    domainKeywords: unionAll((FlowClass c) => c.domainKeywords),
+    domainRegexes: unionAll((FlowClass c) => c.domainRegexes),
+    ipCidrs: unionAll((FlowClass c) => c.ipCidrs),
+    ports: unionIntAll((FlowClass c) => c.ports),
+    portRanges: unionAll((FlowClass c) => c.portRanges),
+    processNames: unionAll((FlowClass c) => c.processNames),
+    processPaths: unionAll((FlowClass c) => c.processPaths),
+    packageNames: unionAll((FlowClass c) => c.packageNames),
+    protocols: unionAll((FlowClass c) => c.protocols),
+    networks: unionAll((FlowClass c) => c.networks),
+    ruleSetTags: unionAll((FlowClass c) => c.ruleSetTags),
+    wifiSsids: unionAll((FlowClass c) => c.wifiSsids),
+    sourceIpCidrs: unionAll((FlowClass c) => c.sourceIpCidrs),
+    sourcePorts: unionIntAll((FlowClass c) => c.sourcePorts),
+    ipIsPrivate: ipIsPrivate,
     logic: FlowLogic.or,
   );
 }
@@ -1851,21 +1918,43 @@ List<FlowPolicy> compactConsecutivePolicies(
   int threshold = 0,
 }) {
   if (policies.length < 2 || policies.length <= threshold) return policies;
-  final List<FlowPolicy> out = <FlowPolicy>[];
-  final List<int> runCounts = <int>[];
+  // Collect runs first, then batch-merge each run once:
+  // incremental pairwise merging is O(n^2) on a 9k-rule import.
+  final List<List<FlowPolicy>> runs = <List<FlowPolicy>>[];
   for (final FlowPolicy policy in policies) {
-    if (out.isNotEmpty && _samePolicyTarget(out.last, policy)) {
-      final FlowPolicy prev = out.last;
-      out[out.length - 1] = prev.copyWith(
-        flowClass: mergeFlowClassesOr(prev.flowClass, policy.flowClass),
-      );
-      runCounts[runCounts.length - 1]++;
+    bool joinsRun = false;
+    if (runs.isNotEmpty && _samePolicyTarget(runs.last.last, policy)) {
+      // ip_is_private true and false cannot share one OR class,
+      // even with nulls in between.
+      bool? effective;
+      for (final FlowPolicy p in runs.last) {
+        effective ??= p.flowClass.ipIsPrivate;
+      }
+      joinsRun = effective == null ||
+          policy.flowClass.ipIsPrivate == null ||
+          effective == policy.flowClass.ipIsPrivate;
+    }
+    if (joinsRun) {
+      runs.last.add(policy);
     } else {
-      out.add(policy);
-      runCounts.add(1);
+      runs.add(<FlowPolicy>[policy]);
     }
   }
-  if (out.length == policies.length) return policies;
+  if (runs.length == policies.length) return policies;
+  final List<FlowPolicy> out = <FlowPolicy>[
+    for (final List<FlowPolicy> run in runs)
+      if (run.length == 1)
+        run.first
+      else
+        run.first.copyWith(
+          flowClass: _mergeFlowClassesOrAll(
+            <FlowClass>[for (final FlowPolicy p in run) p.flowClass],
+          ),
+        ),
+  ];
+  final List<int> runCounts = <int>[
+    for (final List<FlowPolicy> run in runs) run.length,
+  ];
   return <FlowPolicy>[
     for (int i = 0; i < out.length; i++)
       if (runCounts[i] > 1)
@@ -1916,6 +2005,7 @@ List<FlowPolicy> healOversizedPolicies(List<FlowPolicy> policies) {
   if (healed.length > softCap) {
     final List<FlowPolicy> merged = <FlowPolicy>[];
     final Map<String, int> indexByKey = <String, int>{};
+    final Map<int, List<FlowClass>> classesByIndex = <int, List<FlowClass>>{};
     for (final FlowPolicy policy in healed) {
       final bool mergeable = policy.flowClass.logic == FlowLogic.or &&
           !policy.flowClass.invert &&
@@ -1941,14 +2031,20 @@ List<FlowPolicy> healOversizedPolicies(List<FlowPolicy> policies) {
       final int? at = indexByKey[key];
       if (at == null) {
         indexByKey[key] = merged.length;
+        classesByIndex[merged.length] = <FlowClass>[policy.flowClass];
         merged.add(policy);
       } else {
-        final FlowPolicy prev = merged[at];
-        merged[at] = prev.copyWith(
-          flowClass: mergeFlowClassesOr(prev.flowClass, policy.flowClass),
-        );
+        classesByIndex[at]!.add(policy.flowClass);
       }
     }
+    // Batch-merge each target group once (linear, not O(n^2)).
+    classesByIndex.forEach((int at, List<FlowClass> classes) {
+      if (classes.length > 1) {
+        merged[at] = merged[at].copyWith(
+          flowClass: _mergeFlowClassesOrAll(classes),
+        );
+      }
+    });
     healed = merged;
   }
   if (healed.length > hardCap) {

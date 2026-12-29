@@ -182,3 +182,79 @@ String mirrorUrlFor(String url) {
   final candidates = mirrorCandidatesFor(url);
   return candidates.length > 1 ? candidates[1] : url;
 }
+
+// ---------------------------------------------------------------------------
+// Tag / cache-path safety
+// ---------------------------------------------------------------------------
+
+/// Characters allowed verbatim in a rule-set cache file name.
+/// Preset / variant tags (`geosite-cn@metacubex`, `category-ai-!cn`)
+/// stay unchanged; anything else (path separators above all) is
+/// replaced, so a hostile imported tag such as `../../etc/x` can
+/// never traverse out of the cache directory when it is turned
+/// into a file name.
+final RegExp _safeTagChars = RegExp(r'[^A-Za-z0-9._@!+-]');
+
+/// Whether [tag] can be used as a cache file base name as-is.
+bool isSafeRulesetTag(String tag) =>
+    tag.isNotEmpty &&
+    tag != '.' &&
+    tag != '..' &&
+    !tag.startsWith('.') &&
+    !_safeTagChars.hasMatch(tag);
+
+/// Deterministic cache file base name for [tag] (no extension).
+///
+/// Safe tags pass through unchanged, so existing caches and the
+/// bundled installer keep matching. Unsafe tags are whitelist-
+/// sanitized and suffixed with a short hash of the original, so
+/// two distinct hostile tags (`a/b` vs `a_b`) cannot collide onto
+/// one cache file.
+String sanitizeRulesetTagForFile(String tag) {
+  if (isSafeRulesetTag(tag)) return tag;
+  var cleaned = tag.replaceAll(_safeTagChars, '_');
+  cleaned = cleaned.replaceAll(RegExp(r'^\.+'), '');
+  if (cleaned.isEmpty || cleaned == '.' || cleaned == '..') {
+    cleaned = 'ruleset';
+  }
+  // FNV-1a 32-bit over the original tag: stable across runs and
+  // platforms, unlike String.hashCode.
+  var hash = 0x811c9dc5;
+  for (final unit in tag.codeUnits) {
+    hash ^= unit;
+    hash = (hash * 0x01000193) & 0xffffffff;
+  }
+  return '$cleaned-${hash.toRadixString(16).padLeft(8, '0')}';
+}
+
+/// Normalizes a POSIX-style path for containment checks: collapses
+/// `.` / `..` segments and duplicate separators without touching
+/// the filesystem (no symlink resolution — cache dirs are
+/// app-private, and the check guards imported path strings).
+String normalizeRulesetPath(String path) {
+  final bool absolute = path.startsWith('/');
+  final List<String> out = <String>[];
+  for (final String segment in path.split('/')) {
+    if (segment.isEmpty || segment == '.') continue;
+    if (segment == '..') {
+      if (out.isNotEmpty && out.last != '..') {
+        out.removeLast();
+      } else if (!absolute) {
+        out.add('..');
+      }
+      continue;
+    }
+    out.add(segment);
+  }
+  final String joined = out.join('/');
+  return absolute ? '/$joined' : joined;
+}
+
+/// True when [path] names a file strictly inside [directory]
+/// (after normalization, so `dir/../secret` is outside).
+bool isPathInsideDirectory(String path, String directory) {
+  final String dir = normalizeRulesetPath(directory);
+  final String file = normalizeRulesetPath(path);
+  if (dir.isEmpty || file.isEmpty || file == dir) return false;
+  return file.startsWith('$dir/');
+}

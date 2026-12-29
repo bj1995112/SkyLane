@@ -52,7 +52,7 @@ class _RecommendedButton extends StatelessWidget {
     return TextButton(
       key: ValueKey<String>('recommended-$group'),
       style: TextButton.styleFrom(
-        minimumSize: const Size(0, 40),
+        minimumSize: const Size(0, 44),
         padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
         foregroundColor: context.palette.textMuted,
         textStyle: AppText.of(context)
@@ -270,48 +270,50 @@ class SkyRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Widget row = Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-      child: Row(
-        children: <Widget>[
-          SkyIconTile(icon: icon, color: color),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  context.tr(title),
-                  style: AppText.of(context)
-                      .body()
-                      .copyWith(fontWeight: FontWeight.w600),
-                ),
-                if (subtitle != null) ...<Widget>[
-                  const SizedBox(height: AppSpacing.s1),
+    final Widget row = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+        child: Row(
+          children: <Widget>[
+            SkyIconTile(icon: icon, color: color),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
                   Text(
-                    context.tr(subtitle!),
+                    context.tr(title),
                     style: AppText.of(context)
-                        .bodySmall()
-                        .copyWith(fontSize: AppType.bodyCompact, height: 1.35),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+                        .body()
+                        .copyWith(fontWeight: FontWeight.w600),
                   ),
+                  if (subtitle != null) ...<Widget>[
+                    const SizedBox(height: AppSpacing.s1),
+                    Text(
+                      context.tr(subtitle!),
+                      style: AppText.of(context).bodySmall().copyWith(
+                          fontSize: AppType.bodyCompact, height: 1.35),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-          if (trailing != null) ...<Widget>[
-            const SizedBox(width: AppSpacing.sm),
-            trailing!,
-          ] else if (onTap != null) ...<Widget>[
-            const SizedBox(width: AppSpacing.sm),
-            Icon(
-              Icons.chevron_right,
-              size: 20,
-              color: context.palette.textMuted,
-            ),
+            if (trailing != null) ...<Widget>[
+              const SizedBox(width: AppSpacing.sm),
+              trailing!,
+            ] else if (onTap != null) ...<Widget>[
+              const SizedBox(width: AppSpacing.sm),
+              Icon(
+                Icons.chevron_right,
+                size: 20,
+                color: context.palette.textMuted,
+              ),
+            ],
           ],
-        ],
+        ),
       ),
     );
     if (onTap == null) return row;
@@ -421,7 +423,7 @@ class SkySwitchRow extends StatelessWidget {
 /// a [value] outside the list falls back to the first option so the
 /// dropdown never asserts on stale persisted data. The whole row
 /// opens the menu (not just the trailing value), and the trailing
-/// control is at least 40px tall.
+/// control is at least 44px tall.
 class SkyDropdownRow extends StatelessWidget {
   const SkyDropdownRow({
     super.key,
@@ -487,7 +489,7 @@ class SkyDropdownRow extends StatelessWidget {
             ),
         ],
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 132, minHeight: 40),
+          constraints: const BoxConstraints(maxWidth: 132, minHeight: 44),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             mainAxisAlignment: MainAxisAlignment.end,
@@ -637,7 +639,7 @@ class _UnsavedFieldRowState extends State<_UnsavedFieldRow> {
           ),
           IconButton(
             tooltip: context.tr('保存'),
-            constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
             onPressed: widget.enabled ? widget.onApply : null,
             icon: Icon(
               dirty ? Icons.save_outlined : Icons.check_circle_outline,
@@ -739,30 +741,51 @@ Future<void> showSkyDrawer(
   );
 }
 
-/// Opens the settings drawer (the tools tab entry point).
+/// Opens settings as a full page (the tools tab entry point).
+/// Settings used to be a 72%-height drawer, so every nested
+/// surface inside it （日志中心 / 分应用选择 / DNS…) stacked a
+/// second drawer on the first; a pushed page gives settings the
+/// full screen and nested sheets a single level. The name is
+/// kept for existing callers.
 Future<void> showSettingsDrawer(
   BuildContext context, {
   required EngineController engine,
   required AppController controller,
 }) {
-  return showSkyDrawer(
-    context,
-    title: '设置',
-    subtitle: '省电、防泄漏与内核参数 · 连接中修改即时生效',
-    child: _SettingsContent(engine: engine, controller: controller),
+  return Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (BuildContext routeContext) => Scaffold(
+        backgroundColor: routeContext.palette.background,
+        appBar: AppBar(
+          backgroundColor: routeContext.palette.background,
+          foregroundColor: routeContext.palette.textPrimary,
+          elevation: 0,
+          title: Text(routeContext.tr('设置')),
+        ),
+        body: SettingsPage(
+          engine: engine,
+          controller: controller,
+          showTitle: false,
+        ),
+      ),
+    ),
   );
 }
 
-/// Full-page variant kept for any non-drawer entry; same content.
+/// Full-page settings; same content wherever it is hosted.
+/// [showTitle] is false when an AppBar already carries the
+/// 设置 title, so the page does not repeat it.
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
     super.key,
     required this.engine,
     required this.controller,
+    this.showTitle = true,
   });
 
   final EngineController engine;
   final AppController controller;
+  final bool showTitle;
 
   @override
   Widget build(BuildContext context) {
@@ -774,11 +797,18 @@ class SettingsPage extends StatelessWidget {
         AppSpacing.pageBottom,
       ),
       children: <Widget>[
-        const PageHeader(
-          number: '05',
-          title: '设置',
-          subtitle: '省电、防泄漏与内核参数 · 连接中修改即时生效',
-        ),
+        if (showTitle)
+          const PageHeader(
+            number: '05',
+            title: '设置',
+            subtitle: '省电、防泄漏与内核参数 · 连接中修改即时生效',
+          )
+        else
+          Text(
+            context.tr('省电、防泄漏与内核参数 · 连接中修改即时生效'),
+            style: AppText.of(context).bodySmall(),
+          ),
+        const SizedBox(height: AppSpacing.md),
         _SettingsContent(engine: engine, controller: controller),
       ],
     );
@@ -843,7 +873,7 @@ class _SettingsContentState extends State<_SettingsContent>
     '防泄漏',
     '内核',
     '内核高级',
-    '日志',
+    '日志与级别',
     'TLS',
     '更新',
     '订阅与关于',
@@ -1047,7 +1077,7 @@ class _SettingsContentState extends State<_SettingsContent>
     '防泄漏',
     '内核',
     '内核高级',
-    '日志',
+    '日志与级别',
     'TLS',
     '更新',
     '订阅与关于',
@@ -1310,7 +1340,7 @@ class _SettingsContentState extends State<_SettingsContent>
             _showUndone();
           });
         }
-      case '日志':
+      case '日志与级别':
         {
           final bool verbose = _settings.verboseCoreLogs;
           final String logLevel = _profile.logLevel;
@@ -1481,7 +1511,7 @@ class _SettingsContentState extends State<_SettingsContent>
         'dns 高级 缓存 clash api multiplex brutal tls 分片 入站 socks http 端口 超时',
         _kernelAdvancedGroup
       ),
-      ('日志', '日志 log 级别 详细 导出', _logGroup),
+      ('日志与级别', '日志 log 级别 详细 导出 日志中心', _logGroup),
       ('TLS', 'tls 证书 验证 指纹 fingerprint', _tlsGroup),
       ('更新', '更新 检查 规则集 下载 安装 自动', _updateGroup),
       ('订阅与关于', '订阅 导入 范围 关于 版本', _aboutGroup),
@@ -1520,7 +1550,7 @@ class _SettingsContentState extends State<_SettingsContent>
                       : IconButton(
                           tooltip: context.tr('清除搜索'),
                           constraints:
-                              const BoxConstraints(minWidth: 40, minHeight: 40),
+                              const BoxConstraints(minWidth: 44, minHeight: 44),
                           icon: const Icon(Icons.close, size: 18),
                           onPressed: () => setState(() {
                             _searchQuery = '';
@@ -1534,7 +1564,7 @@ class _SettingsContentState extends State<_SettingsContent>
             const SizedBox(width: AppSpacing.sm),
             TextButton(
               style: TextButton.styleFrom(
-                minimumSize: const Size(0, 40),
+                minimumSize: const Size(0, 44),
                 padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
               ),
               onPressed: () => setState(() {
@@ -1660,12 +1690,12 @@ class _SettingsContentState extends State<_SettingsContent>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Text(title,
+          Text(context.tr(title),
               style: AppText.of(context)
                   .body()
                   .copyWith(fontWeight: FontWeight.w600)),
           const SizedBox(height: AppSpacing.s1),
-          Text(subtitle,
+          Text(context.tr(subtitle),
               style: AppText.of(context)
                   .bodySmall()
                   .copyWith(fontSize: AppType.bodyCompact, height: 1.35)),
@@ -1676,7 +1706,9 @@ class _SettingsContentState extends State<_SettingsContent>
             children: <Widget>[
               for (final (String v, String label) in options)
                 ChoiceChip(
-                  label: Text(v == recommended ? '$label · 推荐' : label),
+                  label: Text(v == recommended
+                      ? '${context.tr(label)} · ${context.pick('推荐', 'Recommended')}'
+                      : context.tr(label)),
                   selected: value == v,
                   onSelected: enabled ? (_) => onChanged(v) : null,
                 ),
@@ -1736,7 +1768,7 @@ class _SettingsContentState extends State<_SettingsContent>
     // 高级折叠的十个单项：四套测速调度在前，省电项在后。
     final List<Widget> advancedItems = <Widget>[
       _chipRow(
-        title: '当前出口测速',
+        title: '当前出口定时测速',
         subtitle: '「打开时」只在连接后、切换出口和回到 App 时测；'
             '定时测能更快看到延迟变化，但会反复唤醒网络',
         options: const <(String, String)>[
@@ -1751,7 +1783,7 @@ class _SettingsContentState extends State<_SettingsContent>
             _save((AppSettings s) => s.exitProbeTiming = v),
       ),
       _chipRow(
-        title: '全部节点测速',
+        title: '全部节点定时测速',
         subtitle: '「手动」只在你点测速时测全部节点；节点越多，'
             '定时测越费电',
         options: const <(String, String)>[

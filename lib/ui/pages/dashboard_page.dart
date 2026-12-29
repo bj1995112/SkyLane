@@ -22,6 +22,7 @@ import '../widgets/log_center.dart';
 import '../widgets/network_card.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
+import 'subscriptions_page.dart';
 
 /// 首页 — 连接开关、模式分段、流量与会话、当前出口与网络。
 ///
@@ -40,6 +41,7 @@ class DashboardPage extends StatefulWidget {
     required this.selectedExit,
     required this.onToggleConnection,
     required this.onExitSelected,
+    this.onOpenProxy,
     this.active = true,
   });
 
@@ -54,6 +56,12 @@ class DashboardPage extends StatefulWidget {
   final ExitNode? selectedExit;
   final Future<void> Function() onToggleConnection;
   final ValueChanged<ExitNode> onExitSelected;
+
+  /// Switches to the proxy tab (shell-provided when wired). The
+  /// empty-exit state taps through to it; without it the same
+  /// proxy page is pushed as a full page so the entry is never
+  /// a dead end.
+  final VoidCallback? onOpenProxy;
 
   /// False while another tab is in front (the shell keeps this
   /// page mounted in an IndexedStack). Pauses the ring pulse and
@@ -938,7 +946,10 @@ class _DashboardPageState extends State<DashboardPage>
               crossAxisAlignment: CrossAxisAlignment.center,
               children: <Widget>[
                 ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: narrow ? 140 : 190),
+                  // 320px + large text: title, capsule and the
+                  // two 44px buttons must share ~280px, so the
+                  // title cap shrinks and the capsule flexes.
+                  constraints: BoxConstraints(maxWidth: narrow ? 96 : 190),
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
@@ -954,39 +965,43 @@ class _DashboardPageState extends State<DashboardPage>
                     ),
                   ),
                 ),
-                const Spacer(),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.s10, vertical: AppSpacing.s6),
-                  decoration: BoxDecoration(
-                    color: context.palette.surface,
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                    border: Border.all(color: context.palette.border),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      StatusDot(
-                        color: connected
-                            ? AppColors.success
-                            : (_busy
-                                ? AppColors.warning
-                                : (engine.kernelState == KernelState.error
-                                    ? AppColors.danger
-                                    : AppColors.neutral)),
-                        size: 7,
-                      ),
-                      const SizedBox(width: AppSpacing.s6),
-                      Text(
-                        narrow
-                            ? context.tr(_stateLabel)
-                            : '${context.tr(_stateLabel)} · $inbound',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppText.of(context)
-                            .caption(context.palette.textPrimary),
-                      ),
-                    ],
+                const SizedBox(width: AppSpacing.sm),
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.s10, vertical: AppSpacing.s6),
+                    decoration: BoxDecoration(
+                      color: context.palette.surface,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      border: Border.all(color: context.palette.border),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        StatusDot(
+                          color: connected
+                              ? AppColors.success
+                              : (_busy
+                                  ? AppColors.warning
+                                  : (engine.kernelState == KernelState.error
+                                      ? AppColors.danger
+                                      : AppColors.neutral)),
+                          size: 7,
+                        ),
+                        const SizedBox(width: AppSpacing.s6),
+                        Flexible(
+                          child: Text(
+                            narrow
+                                ? context.tr(_stateLabel)
+                                : '${context.tr(_stateLabel)} · $inbound',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.of(context)
+                                .caption(context.palette.textPrimary),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(width: AppSpacing.sm),
@@ -1002,8 +1017,8 @@ class _DashboardPageState extends State<DashboardPage>
                       onTap: () =>
                           setState(() => _editingCards = !_editingCards),
                       child: SizedBox(
-                        width: 40,
-                        height: 40,
+                        width: 44,
+                        height: 44,
                         child: Icon(
                           _editingCards
                               ? Icons.check
@@ -1036,8 +1051,8 @@ class _DashboardPageState extends State<DashboardPage>
                             initialLevel: errors > 0 ? '错误' : '全部级别',
                           ),
                           child: const SizedBox(
-                            width: 40,
-                            height: 40,
+                            width: 44,
+                            height: 44,
                             child: Icon(Icons.notifications_none_outlined,
                                 size: 20),
                           ),
@@ -1075,7 +1090,10 @@ class _DashboardPageState extends State<DashboardPage>
             Text(
               '${context.pick('版本', 'Version')} ${AppConfig.versionLabel}'
               '${engine.kernelVersion != null ? ' · ${context.pick('内核', 'Core')} ${engine.kernelVersion}' : ''}'
-              ' · $inbound',
+              // Inbound (TUN / mixed port) already sits in the
+              // status capsule; only repeat it here when the
+              // narrow capsule drops it.
+              '${narrow ? ' · $inbound' : ''}',
               style: AppText.of(context).caption(),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -1382,8 +1400,7 @@ class _DashboardPageState extends State<DashboardPage>
               Expanded(
                 child: ValueListenableBuilder<int>(
                   valueListenable: _durationSeconds,
-                  builder:
-                      (BuildContext context, int seconds, Widget? child) {
+                  builder: (BuildContext context, int seconds, Widget? child) {
                     return _sessionStat(
                       context,
                       label: '连接时长',
@@ -1471,8 +1488,8 @@ class _DashboardPageState extends State<DashboardPage>
                   children: <Widget>[
                     Container(
                       height: 6 + 36 * (day.totalBytes / maxBytes),
-                      margin: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.s3),
+                      margin:
+                          const EdgeInsets.symmetric(horizontal: AppSpacing.s3),
                       decoration: BoxDecoration(
                         color: day.day == week.last.day
                             ? AppColors.accent
@@ -1712,7 +1729,7 @@ class _DashboardPageState extends State<DashboardPage>
                     widget.exits.isEmpty ? null : () => _showSpeedTest(context),
                 style: TextButton.styleFrom(
                   foregroundColor: AppColors.accentBlue,
-                  minimumSize: const Size(0, 40),
+                  minimumSize: const Size(0, 44),
                   padding:
                       const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1847,7 +1864,7 @@ class _DashboardPageState extends State<DashboardPage>
                             () => _routesExpanded = !_routesExpanded,
                           ),
                           style: TextButton.styleFrom(
-                            minimumSize: const Size(0, 40),
+                            minimumSize: const Size(0, 44),
                             padding: const EdgeInsets.symmetric(
                                 horizontal: AppSpacing.sm),
                             tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1885,8 +1902,7 @@ class _DashboardPageState extends State<DashboardPage>
     // Current exit already shows above with its latency; the
     // fastest list is for switching, so exclude it.
     final List<ExitNode> measured = allMeasured
-        .where((ExitNode e) =>
-            e.id != (excludeId ?? widget.selectedExit?.id))
+        .where((ExitNode e) => e.id != (excludeId ?? widget.selectedExit?.id))
         .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2447,7 +2463,7 @@ class _DashboardPageState extends State<DashboardPage>
                 onPressed: () =>
                     setState(() => _manualExpanded = !_manualExpanded),
                 style: TextButton.styleFrom(
-                  minimumSize: const Size(0, 40),
+                  minimumSize: const Size(0, 44),
                   padding:
                       const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
                   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -2559,7 +2575,33 @@ class _DashboardPageState extends State<DashboardPage>
         : ' · $ms ms';
   }
 
+  void _openProxy(BuildContext context) {
+    if (widget.onOpenProxy != null) {
+      widget.onOpenProxy!();
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (BuildContext routeContext) => Scaffold(
+          appBar: AppBar(
+            backgroundColor: routeContext.palette.background,
+            foregroundColor: routeContext.palette.textPrimary,
+            elevation: 0,
+            title: Text(routeContext.tr('代理')),
+          ),
+          body: SubscriptionsPage(
+            controller: widget.controller,
+            engine: engine,
+            askImportScope: widget.controller.settings.askImportScope,
+            onAskImportScopeChanged: widget.controller.setAskImportScope,
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _emptyExit(BuildContext context, {required bool expandable}) {
+    final bool noNodes = widget.exits.isEmpty;
     final Widget row = ConstrainedBox(
       constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
       child: Row(
@@ -2583,19 +2625,34 @@ class _DashboardPageState extends State<DashboardPage>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  '尚未导入节点',
+                  context.tr('尚未导入节点'),
                   style: AppText.of(context)
                       .body(context.palette.textPrimary)
                       .copyWith(fontWeight: FontWeight.w700),
                 ),
                 Text(
-                  '到「代理」页添加订阅或手动节点后，这里会显示当前出口。',
+                  context.tr('到「代理」页添加订阅或手动节点后，这里会显示当前出口。'),
                   style: AppText.of(context).bodySmall(),
                 ),
+                if (noNodes) ...<Widget>[
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    context.pick('点按去代理页添加 →', 'Tap to add on the Proxy tab →'),
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.primarySolid)
+                        .copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ],
               ],
             ),
           ),
-          if (expandable)
+          if (noNodes)
+            Icon(
+              Icons.chevron_right,
+              size: 22,
+              color: context.palette.textMuted,
+            )
+          else if (expandable)
             AnimatedRotation(
               turns: _routesExpanded ? 0.5 : 0,
               duration: AppMotion.quick,
@@ -2608,6 +2665,16 @@ class _DashboardPageState extends State<DashboardPage>
         ],
       ),
     );
+    if (noNodes) {
+      return Semantics(
+        button: true,
+        child: InkWell(
+          onTap: () => _openProxy(context),
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
+          child: row,
+        ),
+      );
+    }
     if (!expandable) return row;
     return InkWell(
       onTap: () => setState(() => _routesExpanded = !_routesExpanded),
@@ -2979,7 +3046,7 @@ class _DashboardPageState extends State<DashboardPage>
     if (widget.exits.isEmpty) {
       _showSheet(
         context,
-        title: context.tr('节点测速'),
+        title: context.tr('立即测速全部节点'),
         children: const <Widget>[
           _SheetEmpty(
             icon: Icons.speed_outlined,
@@ -3034,7 +3101,7 @@ class _DashboardPageState extends State<DashboardPage>
                         children: <Widget>[
                           Expanded(
                             child: Text(
-                              context.tr('节点测速'),
+                              context.tr('立即测速全部节点'),
                               style: AppText.of(
                                 context,
                               ).pageTitle().copyWith(fontSize: AppType.metric),

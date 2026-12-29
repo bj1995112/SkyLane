@@ -93,13 +93,23 @@ Future<ProbeResult> probeNode(
 /// their results are still returned. Returns node id -> result
 /// for every node actually probed.
 Future<Map<String, ProbeResult>> probeNodes(
-  List<ProxyNode> nodes, {
+  List<ProxyNode> input, {
   int concurrency = 8,
   Duration timeout = const Duration(seconds: 5),
   void Function(int done, int total)? onProgress,
   void Function(ProxyNode node, ProbeResult result)? onResult,
   bool Function()? isCancelled,
 }) async {
+  // Same-id copies (a node present in several pools / duplicated
+  // by a subscription refresh) must be probed once: results are
+  // keyed by id, so a second copy would race the first and could
+  // overwrite a good measurement with its own timeout. First
+  // occurrence wins, matching pool membership order.
+  final Set<String> seenIds = <String>{};
+  final List<ProxyNode> nodes = <ProxyNode>[
+    for (final ProxyNode node in input)
+      if (seenIds.add(node.id)) node,
+  ];
   final Map<String, ProbeResult> results = <String, ProbeResult>{};
   int index = 0;
   int done = 0;
@@ -119,4 +129,34 @@ Future<Map<String, ProbeResult>> probeNodes(
     for (int i = 0; i < workers; i++) worker(),
   ]);
   return results;
+}
+
+/// Data-plane health probe for the local mixed inbound: TCP
+/// connect + SOCKS5 greeting (VER=5, one method: no-auth). A
+/// listening-but-wedged kernel that accepts TCP yet never answers
+/// the greeting is exactly the failure this catches, which a bare
+/// connect check would call healthy. Returns true only on a
+/// well-formed greeting reply (VER=5). Never throws.
+Future<bool> probeMixedPort(
+  int port, {
+  String host = '127.0.0.1',
+  Duration timeout = const Duration(seconds: 3),
+
+  /// Injectable connector (tests); defaults to [Socket.connect].
+  Future<Socket> Function(String host, int port, {Duration? timeout})?
+      connector,
+}) async {
+  if (port <= 0 || port > 65535) return false;
+  Socket? socket;
+  try {
+    socket = await (connector ?? Socket.connect)(host, port, timeout: timeout);
+    socket.add(const <int>[0x05, 0x01, 0x00]);
+    await socket.flush().timeout(timeout);
+    final List<int> reply = await socket.first.timeout(timeout);
+    return reply.length >= 2 && reply[0] == 0x05;
+  } catch (_) {
+    return false;
+  } finally {
+    socket?.destroy();
+  }
 }

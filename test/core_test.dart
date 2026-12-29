@@ -365,7 +365,10 @@ rules:
       // Hard-coded-resolver apps: hijack by port too.
       expect(rules[2]['action'], 'hijack-dns');
       expect(rules[2]['port'], <int>[53]);
-      expect(rules[3]['ip_is_private'], isTrue);
+      // Private DNS (DoT) cannot be hijacked: rejected.
+      expect(rules[3]['action'], 'reject');
+      expect(rules[3]['port'], <int>[853]);
+      expect(rules[4]['ip_is_private'], isTrue);
 
       int indexOfRuleSet(String tag) => rules.indexWhere(
             (r) =>
@@ -527,13 +530,21 @@ rules:
       expect(clone['default'], 'JP 01');
     });
 
-    test('empty pool falls back to direct, config still valid', () {
-      final config = compileConfig(recommendedProfile(), const []);
+    test('empty pool fails closed: reject, never silent direct', () {
+      final result = compileConfigWithWarnings(recommendedProfile(), const []);
+      final config = result.config;
       final outbounds =
           (config['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
       final pool = outbounds.firstWhere((o) => o['tag'] == 'Proxy');
+      // Placeholder selector (not urltest: no fake direct latency),
+      // but route rules reject before traffic can reach it.
+      expect(pool['type'], 'selector');
       expect(pool['outbounds'], <String>['direct']);
       expect((config['route'] as Map)['final'], 'Proxy');
+      final rules = ((config['route'] as Map)['rules'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      expect(rules.last['action'], 'reject');
+      expect(result.warnings.map((w) => w.code), contains('final_pool_empty'));
     });
 
     test('region-filtered pool only contains matching nodes', () {

@@ -185,8 +185,28 @@ Future<BundledInstallResult> _installOne(
   AssetBytesLoader loadAsset, {
   DateTime? generatedAt,
 }) async {
-  final target = File('${dir.path}/${entry.tag}.srs');
-  final metaFile = File('${dir.path}/${entry.tag}.bundled.json');
+  // Manifest contents are build artifacts, but treat them as
+  // untrusted anyway: the cache file name is the sanitized tag
+  // (same rule as LocalRulesetUpdater.localPathFor, so adoption
+  // still matches), and the asset file must be a plain basename.
+  final String safeTag = sanitizeRulesetTagForFile(entry.tag);
+  final target = File('${dir.path}/$safeTag.srs');
+  final metaFile = File('${dir.path}/$safeTag.bundled.json');
+  final bool assetNameSafe = entry.file.isNotEmpty &&
+      !entry.file.contains('/') &&
+      !entry.file.contains('\\') &&
+      entry.file != '.' &&
+      entry.file != '..';
+  if (!assetNameSafe ||
+      !isPathInsideDirectory(target.path, dir.path) ||
+      !isPathInsideDirectory(metaFile.path, dir.path)) {
+    return BundledInstallResult(
+      entry: entry,
+      status: BundledInstallStatus.failed,
+      path: target.path,
+      generatedAt: generatedAt,
+    );
+  }
 
   Future<String?> readMetaSha() async {
     try {

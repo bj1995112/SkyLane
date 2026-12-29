@@ -169,10 +169,13 @@ void main() {
     test('unmappable rules become warnings, not silent drops', () {
       final result = parseSubscription(clashWithPolicies);
       final outcome = applyImportMode(result, ImportMode.nodesAndPolicies);
-      // YAML rule-providers now map to downloadable rule sets; only
-      // the USER-AGENT rule remains unmappable.
-      expect(outcome.warnings.length, 1);
+      // YAML rule-providers now map to downloadable rule sets.
+      // USER-AGENT is unmappable, and the IP-CIDR no-resolve
+      // option has no faithful sing-box equivalent, so both
+      // are reported instead of silently dropped/approximated.
+      expect(outcome.warnings.length, 2);
       expect(outcome.warnings.join('\n'), contains('USER-AGENT'));
+      expect(outcome.warnings.join('\n'), contains('no-resolve'));
     });
 
     test('subscription remembers last import mode', () {
@@ -195,14 +198,31 @@ void main() {
   });
 
   group('ruleset updater skeleton', () {
-    test('verify accepts SRS magic, rejects garbage', () async {
+    test('verify accepts valid SRS, rejects garbage', () async {
       final updater = LocalRulesetUpdater(directoryPath: '/tmp/skylane-test');
       const ref = RuleSetRef(
         tag: 'geosite-cn',
         url: 'https://example.com/geosite-cn.srs',
       );
       expect(
-        await updater.verify(ref, <int>[0x53, 0x52, 0x53, 0x01, 0x00]),
+        await updater.verify(ref, <int>[
+          83,
+          82,
+          83,
+          1,
+          120,
+          156,
+          99,
+          100,
+          248,
+          207,
+          0,
+          0,
+          2,
+          6,
+          1,
+          1
+        ]),
         isTrue,
       );
       expect(await updater.verify(ref, <int>[1, 2, 3]), isFalse);

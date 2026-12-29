@@ -157,10 +157,9 @@ void main() {
     });
   });
 
-  testWidgets('diagnostics panel: four tabs switch panels', (tester) async {
+  testWidgets('diagnostics panel: three tabs switch panels', (tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
-    var networkOpened = false;
     tester.view.physicalSize = const Size(780, 2600);
     tester.view.devicePixelRatio = 2.0;
     addTearDown(tester.view.reset);
@@ -173,7 +172,6 @@ void main() {
               DiagnosticsPanel(
                 engine: engine,
                 controller: controller,
-                onOpenNetwork: () => networkOpened = true,
               ),
             ],
           ),
@@ -197,12 +195,10 @@ void main() {
     expect(find.text('UNLOCK'), findsOneWidget);
     expect(find.textContaining('可达不等于内容解锁'), findsOneWidget);
 
-    await tester.tap(find.text('网络诊断').first);
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('DIAGNOSE'), findsOneWidget);
-    await tester.tap(find.text('打开网络诊断'));
-    await tester.pump(const Duration(milliseconds: 300));
-    expect(networkOpened, isTrue);
+    // 网络诊断 is no longer a preview-only tab; its entry is
+    // the tools-page row straight to the full page.
+    expect(find.text('网络诊断'), findsNothing);
+    expect(find.text('打开网络诊断'), findsNothing);
   });
 
   group('latency stats', () {
@@ -540,7 +536,6 @@ void main() {
               DiagnosticsPanel(
                 engine: engine,
                 controller: controller,
-                onOpenNetwork: () {},
               ),
             ],
           ),
@@ -623,7 +618,6 @@ void main() {
               DiagnosticsPanel(
                 engine: engine,
                 controller: controller,
-                onOpenNetwork: () {},
               ),
             ],
           ),

@@ -229,14 +229,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     await _tapText(tester, '设置', last: false);
     await _shot(tester, 'settings');
-    // Settings is a bottom drawer now: tap the barrier to close it.
-    await tester.tapAt(const Offset(195, 60));
+    // Settings is a full page now: go back via the app bar.
+    await tester.tap(find.byIcon(Icons.arrow_back));
     await tester.pump(const Duration(milliseconds: 500));
-    // 网络检测 row now sits below the diagnostics panel; enter via
-    // the 网络诊断 tab instead (same page). Scroll back to the top
-    // first so the tab row is built again.
+    // 网络诊断 entry is the row under the diagnostics panel
+    // (the preview-only tab is gone).
     await tester.drag(find.byType(ListView).first, const Offset(0, 1600));
     await tester.pump(const Duration(milliseconds: 500));
+    await tester.ensureVisible(find.text('网络诊断').first);
+    await tester.pump(const Duration(milliseconds: 300));
     await _tapText(tester, '网络诊断', last: false);
     await _shot(tester, 'network');
   });

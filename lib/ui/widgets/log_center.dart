@@ -332,7 +332,7 @@ class _LogCenterBodyState extends State<LogCenterBody> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
-          constraints: const BoxConstraints(minHeight: 40),
+          constraints: const BoxConstraints(minHeight: 44),
           padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.s10, vertical: AppSpacing.s5),
           decoration: BoxDecoration(
@@ -410,10 +410,10 @@ class _LogCenterBodyState extends State<LogCenterBody> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        // One horizontally scrollable row: five 40px chips in a
+        // One horizontally scrollable row: five chips in a
         // Wrap would eat two rows of the sheet.
         SizedBox(
-          height: 40,
+          height: 44,
           child: ListView(
             scrollDirection: Axis.horizontal,
             children: <Widget>[
@@ -471,7 +471,7 @@ class _LogCenterBodyState extends State<LogCenterBody> {
                 : IconButton(
                     tooltip: context.tr('清除搜索'),
                     constraints:
-                        const BoxConstraints(minWidth: 40, minHeight: 40),
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
                     icon: const Icon(Icons.close, size: 18),
                     onPressed: () => setState(() {
                       _query = '';
@@ -535,7 +535,7 @@ class _LogCenterBodyState extends State<LogCenterBody> {
                           }
                         },
                         child: Container(
-                          constraints: const BoxConstraints(minHeight: 40),
+                          constraints: const BoxConstraints(minHeight: 44),
                           alignment: Alignment.centerLeft,
                           padding: const EdgeInsets.symmetric(
                               vertical: AppSpacing.xs),

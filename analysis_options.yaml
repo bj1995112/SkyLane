@@ -2,6 +2,11 @@
 # Deliberately self-contained: no flutter_lints package dependency, so CI
 # never fails on a missing lint package. Only core analyzer diagnostics
 # plus a small set of built-in lint rules we know the codebase satisfies.
+# CI runs `flutter analyze --no-fatal-infos` as a hard gate: errors and
+# warnings fail the build (and block the APK job); info-level hints
+# (e.g. deprecated_member_use during SDK migrations) are reported but
+# do not block. Adding a lint rule here therefore needs the tree to
+# satisfy it first, or every build goes red.
 analyzer:
   exclude:
     - "**/*.g.dart"

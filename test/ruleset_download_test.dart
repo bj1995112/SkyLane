@@ -6,7 +6,25 @@ import 'package:skylane/core/bundled_rulesets.dart';
 import 'package:skylane/core/ruleset_updater.dart';
 import 'package:skylane/data/app_store.dart';
 
-const List<int> _srs = <int>[0x53, 0x52, 0x53, 0x01, 1, 2, 3];
+// Minimal structurally-valid .srs (one empty default rule).
+const List<int> _srs = <int>[
+  83,
+  82,
+  83,
+  1,
+  120,
+  156,
+  99,
+  100,
+  248,
+  207,
+  0,
+  0,
+  2,
+  6,
+  1,
+  1
+];
 
 Future<HttpServer> _server(
   FutureOr<void> Function(HttpRequest req) handler,

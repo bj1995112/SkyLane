@@ -22,7 +22,28 @@ class DailyTraffic {
   int uplinkBytes;
   int downlinkBytes;
 
+  /// Monotonic counter bumped by [add]; lets the engine tell
+  /// "accounting changed since last persist" without encoding or
+  /// comparing the whole bucket map.
+  int revision = 0;
+
   int get totalBytes => uplinkBytes + downlinkBytes;
+
+  /// Accumulate one positive delta pair (kernel counters only
+  /// grow within a session; negative deltas are restart resets
+  /// and are ignored here as well as by the caller).
+  void add({int uplink = 0, int downlink = 0}) {
+    var changed = false;
+    if (uplink > 0) {
+      uplinkBytes += uplink;
+      changed = true;
+    }
+    if (downlink > 0) {
+      downlinkBytes += downlink;
+      changed = true;
+    }
+    if (changed) revision++;
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'uplinkBytes': uplinkBytes,

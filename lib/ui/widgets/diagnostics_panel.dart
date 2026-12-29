@@ -1,5 +1,7 @@
-/// 工具页顶部诊断区：四图标（链路追踪 / 泄漏检测 / 网络诊断 /
-/// 解锁检测）+ 选中面板，形态借鉴参考截图，功能全部自写真实：
+/// 工具页顶部诊断区：三图标（链路追踪 / 泄漏检测 / 解锁检测）
+/// + 选中面板，形态借鉴参考截图，功能全部自写真实。网络诊断
+/// 不再占一个纯预告 tab（点开只是「打开网络诊断」按钮），入口
+/// 收敛到工具页「诊断」分组的网络诊断行直达全页：
 ///
 /// - 链路追踪：真实 DNS 解析计时 + 按实际编译规则判定
 ///   （复用 match_simulator）+ 出口节点直连握手计时；路径一跳
@@ -7,7 +9,6 @@
 /// - 泄漏检测：经本地混合端口 vs 不经混合端口的出口 IP / DNS
 ///   解析器出口 / IPv6 出口对比；WebRTC 原生无法实测，只报
 ///   防泄漏开关状态。
-/// - 网络诊断：现有网络检测页入口（网卡/DNS/连通性）。
 /// - 解锁检测：服务 HTTP 可达性（可达/不可达+耗时，可达 ≠ 解锁，明示）；
 ///   站点与候选域名同源于 net_diagnostics 的单一注册表。
 library;
@@ -18,6 +19,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
+import '../../app/l10n.dart';
 import '../../core/compiler.dart';
 import '../../core/match_simulator.dart';
 import '../../core/models.dart';
@@ -26,7 +28,7 @@ import '../../data/net_diagnostics.dart';
 import '../../data/node_probe.dart';
 import 'common_widgets.dart';
 
-enum _DiagTab { trace, leak, network, unlock }
+enum _DiagTab { trace, leak, unlock }
 
 /// Candidate-domain input shared by 链路追踪 / 网络诊断 /
 /// 匹配模拟: candidates live inside the field behind a dropdown
@@ -309,15 +311,10 @@ class DiagnosticsPanel extends StatefulWidget {
     super.key,
     required this.engine,
     required this.controller,
-    required this.onOpenNetwork,
   });
 
   final EngineController engine;
   final AppController controller;
-
-  /// Opens the existing 网络检测 page （网络诊断 tab keeps that
-  /// functionality instead of duplicating it).
-  final VoidCallback onOpenNetwork;
 
   @override
   State<DiagnosticsPanel> createState() => _DiagnosticsPanelState();
@@ -393,7 +390,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                 in <(_DiagTab, IconData, String)>[
               (_DiagTab.trace, Icons.route_outlined, '链路追踪'),
               (_DiagTab.leak, Icons.water_drop_outlined, '泄漏检测'),
-              (_DiagTab.network, Icons.monitor_heart_outlined, '网络诊断'),
               (_DiagTab.unlock, Icons.lock_open_outlined, '解锁检测'),
             ])
               Expanded(child: _tabButton(tab, icon, label)),
@@ -436,7 +432,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
             child: switch (_tab) {
               _DiagTab.trace => _tracePanel(context),
               _DiagTab.leak => _leakPanel(context),
-              _DiagTab.network => _networkPanel(context),
               _DiagTab.unlock => _unlockPanel(context),
             },
           ),
@@ -451,7 +446,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     return Semantics(
       button: true,
       selected: selected,
-      label: label,
+      label: context.tr(label),
       child: InkWell(
         onTap: () => setState(() => _tab = tab),
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
@@ -488,7 +483,9 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
             ),
             const SizedBox(height: AppSpacing.s6),
             Text(
-              label,
+              context.tr(label),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: AppType.bodyCompact,
                 fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
@@ -1165,29 +1162,8 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
   }
 
   // -------------------------------------------------------------------------
-  // 网络诊断 / 解锁检测
+  // 解锁检测
   // -------------------------------------------------------------------------
-
-  Widget _networkPanel(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _panelHeader('网络诊断', 'DIAGNOSE'),
-        const SizedBox(height: AppSpacing.sm),
-        Text(
-          '一键全面诊断：连接、DNS、出口 IP、延迟丢包、规则命中与泄漏，问题定位带修复入口。',
-          style: AppText.of(context).bodySmall(),
-        ),
-        const SizedBox(height: AppSpacing.md),
-        _emptyHint(
-          Icons.monitor_heart_outlined,
-          '连接、DNS、出口 IP、延迟抖动丢包、规则命中、泄漏汇总，问题逐项定位并给修复入口，可复制诊断报告。',
-        ),
-        const SizedBox(height: AppSpacing.md),
-        SkyPrimaryButton(label: '打开网络诊断', onPressed: widget.onOpenNetwork),
-      ],
-    );
-  }
 
   Widget _unlockPanel(BuildContext context) {
     final int mixedPort = _engine.profile.mixedPort;
@@ -1355,7 +1331,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         SizedBox(
-          height: 36,
+          height: 44,
           child: Row(
             children: <Widget>[
               Text(category,
@@ -1368,7 +1344,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               if (hidden.isNotEmpty)
                 TextButton(
                   style: TextButton.styleFrom(
-                    minimumSize: const Size(0, 32),
+                    minimumSize: const Size(0, 44),
                     padding:
                         const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -1419,7 +1395,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     final Color resultColor =
         reachable ? context.palette.success : context.palette.warning;
     return SizedBox(
-      height: 40,
+      height: 44,
       child: Row(
         children: <Widget>[
           Expanded(
@@ -1468,7 +1444,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               icon: const Icon(Icons.delete_outline, size: 18),
               tooltip: '删除自定义检测',
               padding: EdgeInsets.zero,
-              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
+              constraints: const BoxConstraints.tightFor(width: 44, height: 44),
               onPressed: onDelete,
             ),
           SizedBox(

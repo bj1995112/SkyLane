@@ -15,10 +15,11 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'custom_ruleset.dart'
-    show inspectRulesetBytesAsync;
+import 'custom_ruleset.dart' show inspectRulesetBytesAsync;
 import 'models.dart';
-import 'ruleset_sources.dart' show mirrorCandidatesFor;
+import 'ruleset_sources.dart'
+    show isPathInsideDirectory, mirrorCandidatesFor, sanitizeRulesetTagForFile;
+import 'srs_ruleset.dart' show SrsRuleSet;
 
 /// Result of checking whether a rule-set has a newer version upstream.
 class RulesetUpdateCheck {
@@ -88,12 +89,29 @@ class LocalRulesetUpdater extends RulesetUpdater {
 
   /// Cache file for [ref]: `.srs` for binary sets, `.json` for
   /// source sets (including YAML / text lists converted on store).
+  /// The tag is whitelist-sanitized for the file name, so an
+  /// imported tag like `../../x` can never escape [directoryPath].
   String localPathFor(RuleSetRef ref) =>
-      '$directoryPath/${ref.tag}.${ref.format == 'binary' ? 'srs' : 'json'}';
+      '$directoryPath/${sanitizeRulesetTagForFile(ref.tag)}'
+      '.${ref.format == 'binary' ? 'srs' : 'json'}';
+
+  /// The on-disk cache path to trust for [ref]: its recorded
+  /// [RuleSetRef.path] only when it lies inside [directoryPath]
+  /// (imported profiles can carry arbitrary paths), otherwise
+  /// the canonical [localPathFor].
+  String trustedCachePathFor(RuleSetRef ref) {
+    final String? path = ref.path;
+    if (path != null &&
+        path.isNotEmpty &&
+        isPathInsideDirectory(path, directoryPath)) {
+      return path;
+    }
+    return localPathFor(ref);
+  }
 
   @override
   Future<RulesetUpdateCheck> check(RuleSetRef ref) async {
-    final file = File(ref.path ?? localPathFor(ref));
+    final file = File(trustedCachePathFor(ref));
     if (!await file.exists()) {
       return RulesetUpdateCheck(
         ref: ref,
@@ -126,7 +144,14 @@ class LocalRulesetUpdater extends RulesetUpdater {
   @override
   Future<bool> verify(RuleSetRef ref, List<int> bytes) async {
     try {
-      await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
+      final inspection =
+          await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
+      // .srs magic alone is not enough: a truncated/corrupt
+      // binary passes the magic check but makes the kernel
+      // refuse to start. Parse the whole structure.
+      if (inspection.format == 'binary') {
+        SrsRuleSet.parse(inspection.storedBytes);
+      }
       return true;
     } on FormatException {
       return false;
@@ -144,10 +169,20 @@ class LocalRulesetUpdater extends RulesetUpdater {
     // text lists are stored as source JSON, and the inspected
     // format decides the cache extension. A FormatException here
     // leaves the previous copy untouched.
-    final inspection =
-        await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
+    final inspection = await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
+    if (inspection.format == 'binary') {
+      // Full structural parse before replacing the working copy:
+      // magic-only validation let corrupt .srs caches through to
+      // the kernel, which then refused to start.
+      SrsRuleSet.parse(inspection.storedBytes);
+    }
     final storedRef = ref.copyWith(format: inspection.format);
     final target = File(localPathFor(storedRef));
+    // Defence in depth: the sanitized name already guarantees
+    // this, but never write outside the cache directory.
+    if (!isPathInsideDirectory(target.path, directoryPath)) {
+      throw StateError('规则集「${ref.tag}」缓存路径不合法，已拒绝写入');
+    }
     await target.parent.create(recursive: true);
     final temp = File('${target.path}.tmp');
     await temp.writeAsBytes(inspection.storedBytes, flush: true);
@@ -163,6 +198,158 @@ class LocalRulesetUpdater extends RulesetUpdater {
       clearLastError: true,
     );
   }
+
+  /// Validates the cached copy for [ref] without downloading:
+  /// containment, existence, and a full parse in its recorded
+  /// format. The engine runs this before compiling a local path
+  /// into the kernel config.
+  Future<RulesetCacheCheck> checkCached(RuleSetRef ref) async {
+    final String? path = ref.path;
+    if (path == null || path.isEmpty) {
+      return RulesetCacheCheck(ref: ref, health: RulesetCacheHealth.noPath);
+    }
+    if (!isPathInsideDirectory(path, directoryPath)) {
+      return RulesetCacheCheck(
+        ref: ref,
+        health: RulesetCacheHealth.outsideCacheDir,
+        error: '本地路径不在规则集缓存目录内',
+      );
+    }
+    final File file = File(path);
+    if (!await file.exists()) {
+      return RulesetCacheCheck(
+        ref: ref,
+        health: RulesetCacheHealth.missing,
+        error: '缓存文件不存在',
+      );
+    }
+    try {
+      final List<int> bytes = await file.readAsBytes();
+      final inspection =
+          await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
+      if (inspection.format != ref.format) {
+        return RulesetCacheCheck(
+          ref: ref,
+          health: RulesetCacheHealth.corrupt,
+          error: '缓存格式与记录不符（记录 ${ref.format}，实际 '
+              '${inspection.format}）',
+        );
+      }
+      if (inspection.format == 'binary') {
+        SrsRuleSet.parse(inspection.storedBytes);
+      }
+      return RulesetCacheCheck(ref: ref, health: RulesetCacheHealth.ok);
+    } on FormatException catch (e) {
+      return RulesetCacheCheck(
+        ref: ref,
+        health: RulesetCacheHealth.corrupt,
+        error: e.message,
+      );
+    } catch (e) {
+      return RulesetCacheCheck(
+        ref: ref,
+        health: RulesetCacheHealth.corrupt,
+        error: '缓存文件不可读：$e',
+      );
+    }
+  }
+
+  /// Clears an unusable cache record: returns [ref] with path /
+  /// version / size dropped (so the compiler falls back to the
+  /// remote URL and the next update re-downloads) and deletes
+  /// the file when — and only when — it lies inside the cache
+  /// directory. A healthy ref is returned unchanged.
+  Future<RuleSetRef> clearUnusableCache(RuleSetRef ref) async {
+    final RulesetCacheCheck check = await checkCached(ref);
+    if (check.usable || check.health == RulesetCacheHealth.noPath) {
+      return ref;
+    }
+    final String? path = ref.path;
+    if (path != null &&
+        path.isNotEmpty &&
+        isPathInsideDirectory(path, directoryPath)) {
+      try {
+        await File(path).delete();
+      } catch (_) {
+        // Already gone / locked: clearing the record is what
+        // unblocks startup; the file is overwritten on download.
+      }
+    }
+    return ref.copyWith(
+      clearCache: true,
+      lastError: '本地缓存不可用（${check.error ?? check.health.name}），'
+          '已清除，等待重新下载',
+    );
+  }
+}
+
+/// Health of a rule-set's on-disk cache copy.
+enum RulesetCacheHealth {
+  /// Cached file exists inside the cache dir and parses.
+  ok,
+
+  /// No local path recorded (never downloaded / already cleared).
+  noPath,
+
+  /// Recorded path points outside the cache directory (imported
+  /// profile): must be dropped, never read or deleted.
+  outsideCacheDir,
+
+  /// Recorded path is inside the cache dir but the file is gone.
+  missing,
+
+  /// File exists but does not parse as its recorded format:
+  /// handing it to the kernel would block startup.
+  corrupt,
+}
+
+class RulesetCacheCheck {
+  const RulesetCacheCheck({
+    required this.ref,
+    required this.health,
+    this.error,
+  });
+
+  final RuleSetRef ref;
+  final RulesetCacheHealth health;
+  final String? error;
+
+  bool get usable => health == RulesetCacheHealth.ok;
+}
+
+/// Drops everything an imported rule-set reference must not
+/// carry into this install: the local [RuleSetRef.path] (another
+/// device's / a hostile profile's file), version stamps and
+/// cache metadata. Tag/url/format survive; the set re-downloads
+/// into this install's cache directory. Import lanes should run
+/// every externally-sourced ref through this.
+RuleSetRef sanitizeImportedRulesetRef(RuleSetRef ref) {
+  return RuleSetRef(
+    tag: ref.tag,
+    url: ref.url,
+    format: ref.format == 'source' ? 'source' : 'binary',
+    updateIntervalHours: ref.updateIntervalHours,
+    enabled: ref.enabled,
+    sourceId: ref.sourceId,
+    displayName: ref.displayName,
+    myRecommended: ref.myRecommended,
+  );
+}
+
+/// Merges batch [results] into [current] by tag, preserving
+/// [current]'s order and any refs added/removed while the
+/// download ran (results for vanished tags are dropped, never
+/// resurrected). Pure: the engine persists the returned list.
+List<RuleSetRef> mergeRulesetResults(
+  List<RuleSetRef> current,
+  List<RulesetUpdateResult> results,
+) {
+  final Map<String, RuleSetRef> byTag = <String, RuleSetRef>{
+    for (final RulesetUpdateResult r in results) r.ref.tag: r.ref,
+  };
+  return <RuleSetRef>[
+    for (final RuleSetRef ref in current) byTag[ref.tag] ?? ref,
+  ];
 }
 
 /// Outcome of updating one rule-set in a batch.
@@ -518,7 +705,7 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
         message: '本地规则集，无远程源',
       );
     }
-    final local = File(ref.path ?? localPathFor(ref));
+    final local = File(trustedCachePathFor(ref));
     final hasLocal = await local.exists();
     // HEAD race over the same mirrors: one blocked host must not
     // serialise 30s timeouts before the update even starts.
@@ -599,7 +786,11 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
         userAgent: userAgent,
         candidatesFor: _candidatesFor,
         validate: (bytes) async {
-          await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
+          final inspection =
+              await inspectRulesetBytesAsync(bytes, urlHint: ref.url);
+          if (inspection.format == 'binary') {
+            SrsRuleSet.parse(inspection.storedBytes);
+          }
         },
         onProgress: onProgress,
         sleeper: _sleeper,
@@ -623,9 +814,9 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
   }) async {
     if (!ref.isRemote) return ref;
     final result = await check(ref);
-    final local = File(ref.path ?? localPathFor(ref));
+    final local = File(trustedCachePathFor(ref));
     if (!force && !result.hasUpdate && await local.exists()) {
-      return ref.path == null ? ref.copyWith(path: local.path) : ref;
+      return ref.path == local.path ? ref : ref.copyWith(path: local.path);
     }
     final downloaded = await downloadWithSource(ref, onProgress: onProgress);
     return atomicReplace(
@@ -636,12 +827,31 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
     );
   }
 
+  /// Repairs a broken cache copy: validates it, clears the
+  /// record (deleting only inside the cache dir) when unusable,
+  /// then force re-downloads when the set is remote. A healthy
+  /// cache is returned untouched; a local-only set with a broken
+  /// cache comes back cleared with [RuleSetRef.lastError] set.
+  Future<RuleSetRef> repairAndRedownload(RuleSetRef ref) async {
+    final RulesetCacheCheck check = await checkCached(ref);
+    if (check.usable) return ref;
+    final RuleSetRef cleared = await clearUnusableCache(ref);
+    if (!cleared.isRemote) return cleared;
+    return update(cleared, force: true);
+  }
+
   /// Batch update with per-set failure isolation and progress.
   ///
   /// Runs [concurrency] downloads in parallel: sequential updates
   /// meant one blocked mirror multiplied by every set, which could
   /// stall first connect for many minutes. Result order matches
   /// [refs]. [onDownloadProgress] reports per-set byte progress.
+  ///
+  /// [onMerged] fires once, after every download settled, with
+  /// the results already merged into [refs] via
+  /// [mergeRulesetResults] — the engine persists that list and
+  /// hot-reloads, instead of merging ad hoc at each call site
+  /// (which lost updates when a download outlived its budget).
   Future<List<RulesetUpdateResult>> updateAll(
     List<RuleSetRef> refs, {
     bool force = false,
@@ -649,6 +859,10 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
     void Function(int done, int total, String tag)? onProgress,
     void Function(String tag, int receivedBytes, int? totalBytes)?
         onDownloadProgress,
+    void Function(
+      List<RulesetUpdateResult> results,
+      List<RuleSetRef> mergedRefs,
+    )? onMerged,
   }) async {
     final results = List<RulesetUpdateResult?>.filled(refs.length, null);
     var next = 0;
@@ -692,6 +906,9 @@ class HttpRulesetUpdater extends LocalRulesetUpdater {
 
     final workers = concurrency.clamp(1, refs.isEmpty ? 1 : refs.length);
     await Future.wait(List.generate(workers, (_) => worker()));
-    return results.cast<RulesetUpdateResult>();
+    final List<RulesetUpdateResult> settled =
+        results.cast<RulesetUpdateResult>();
+    onMerged?.call(settled, mergeRulesetResults(refs, settled));
+    return settled;
   }
 }

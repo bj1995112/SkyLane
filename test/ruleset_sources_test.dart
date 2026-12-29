@@ -85,7 +85,24 @@ void main() {
       good.listen((req) {
         req.response.headers.set(HttpHeaders.etagHeader, '"v2"');
         if (req.method == 'GET') {
-          req.response.add(<int>[0x53, 0x52, 0x53, 0x01, 1, 2, 3]);
+          req.response.add(<int>[
+            83,
+            82,
+            83,
+            1,
+            120,
+            156,
+            99,
+            100,
+            248,
+            207,
+            0,
+            0,
+            2,
+            6,
+            1,
+            1
+          ]);
         }
         req.response.close();
       });
@@ -109,7 +126,7 @@ void main() {
         onProgress: (done, total, tag) => progress.add(done),
       );
       expect(results.single.error, isNull);
-      expect(results.single.ref.sizeBytes, 7);
+      expect(results.single.ref.sizeBytes, 16);
       expect(results.single.ref.lastSource, '127.0.0.1');
       expect(progress, contains(1));
     });
@@ -143,12 +160,14 @@ void main() {
       final config = compileConfig(profile, <ProxyNode>[node]);
       final route = config['route'] as Map<String, dynamic>;
       final rules = (route['rules'] as List).cast<Map<String, dynamic>>();
-      // sniff, hijack-dns x2 (protocol + port 53), private, then
-      // custom rules.
-      expect(rules[4]['domain_suffix'], <String>['example.com']);
-      expect(rules[4]['outbound'], 'direct');
-      expect(rules[5]['ip_cidr'], <String>['1.2.3.4/32']);
-      expect(rules[5]['action'], 'reject');
+      // sniff, hijack-dns x2 (protocol + port 53), DoT 853
+      // reject, private, then custom rules.
+      expect(rules[3]['port'], <int>[853]);
+      expect(rules[3]['action'], 'reject');
+      expect(rules[5]['domain_suffix'], <String>['example.com']);
+      expect(rules[5]['outbound'], 'direct');
+      expect(rules[6]['ip_cidr'], <String>['1.2.3.4/32']);
+      expect(rules[6]['action'], 'reject');
       final sets = (route['rule_set'] as List).cast<Map<String, dynamic>>();
       final cn = sets.firstWhere((s) => s['tag'] == 'geosite-cn');
       expect(cn['url'], contains('cdn.statically.io'));
@@ -277,8 +296,8 @@ void main() {
       );
       // Exactly one source remains (old sequential disable hit the
       // at-least-one guard and left two enabled).
-      expect(engine.profile.enabledRulesetSources,
-          <String>[RulesetSource.custom]);
+      expect(
+          engine.profile.enabledRulesetSources, <String>[RulesetSource.custom]);
       expect(engine.sourceSelection(RulesetSource.custom),
           (selected: 2, total: 2));
       expect(

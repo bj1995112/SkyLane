@@ -32,8 +32,8 @@ import 'settings_page.dart';
 /// backup/restore and the in-app automation engine are wired for
 /// real; their limits (plain-text password storage, no background
 /// execution) are stated inside their drawers instead of hidden.
-/// Settings live in a bottom drawer, per the observed layout;
-/// language switches between Simplified Chinese and English.
+/// Settings open as a full page; language switches between
+/// Simplified Chinese and English (Beta).
 class ToolsPage extends StatefulWidget {
   const ToolsPage({
     super.key,
@@ -144,11 +144,6 @@ class _ToolsPageState extends State<ToolsPage> {
           child: DiagnosticsPanel(
             engine: _engine,
             controller: _controller,
-            onOpenNetwork: () => _pushPage(NetworkPage(
-              engine: _engine,
-              controller: _controller,
-              onOpenProxy: widget.onOpenProxy,
-            )),
           ),
         ),
         const SkyGroupTitle('诊断'),
@@ -170,7 +165,7 @@ class _ToolsPageState extends State<ToolsPage> {
             SkyRow(
               icon: Icons.speed_outlined,
               color: AppColors.catOrange,
-              title: '节点测速',
+              title: '立即测速全部节点',
               subtitle: _engine.nodes.isEmpty
                   ? '暂无节点，导入订阅后可测速'
                   : _engine.connected
@@ -178,7 +173,7 @@ class _ToolsPageState extends State<ToolsPage> {
                       : '直连 TCP 建连耗时 · 共 ${_engine.nodes.length} 个节点',
               onTap: () => showSkyDrawer(
                 context,
-                title: '节点测速',
+                title: '立即测速全部节点',
                 subtitle: _engine.connected
                     ? '已连接：内核经每个节点请求测速地址的真实延迟（urltest）'
                     : '未连接：直连每个节点地址的 TCP 建连耗时，'
@@ -287,10 +282,10 @@ class _ToolsPageState extends State<ToolsPage> {
               icon: Icons.translate_outlined,
               color: AppColors.catBlue,
               title: '语言',
-              subtitle: '切换立即生效',
+              subtitle: 'English 为 Beta，未译文案回退中文 · 切换立即生效',
               options: const <(String, String)>[
                 ('zh-Hans', '简体中文'),
-                ('en', 'English'),
+                ('en', 'English (Beta)'),
               ],
               value: SkyLanguage.normalize(_settings.language),
               onChanged: (String v) => _controller.setLanguage(v),

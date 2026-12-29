@@ -834,15 +834,17 @@ class _StrategyPageState extends State<StrategyPage> {
       case '匹配模拟':
         return <Widget>[_simulatorCard(showHeader: false)];
       default:
-        // Overview: scene card, then the policy list itself (the
-        // page's main job, visible on the first screen), then the
-        // traffic-flow chain and entry rows below.
+        // Overview: scene card, then the sub-page entries
+        // (traffic-flow chain + pills) up front — they used to
+        // sit below the whole policy list, so reaching 规则集 /
+        // 流分类 / 出口池 meant scrolling past every policy.
+        // The policy list follows, then the simulator entry.
         return <Widget>[
           _sceneCard(),
           const SizedBox(height: AppSpacing.s20),
-          _policyCardStream(),
-          const SizedBox(height: AppSpacing.xl),
           _trafficFlowCard(),
+          const SizedBox(height: AppSpacing.xl),
+          _policyCardStream(),
           const SizedBox(height: AppSpacing.xl),
           _bottomEntries(),
         ];
@@ -916,7 +918,9 @@ class _StrategyPageState extends State<StrategyPage> {
         InkWell(
           onTap: () => _goTo('总览'),
           borderRadius: BorderRadius.circular(AppRadius.sm),
-          child: Padding(
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.centerLeft,
             padding: const EdgeInsets.symmetric(
                 vertical: AppSpacing.xs, horizontal: AppSpacing.xxs),
             child: Row(
@@ -967,6 +971,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: onAction,
                   borderRadius: BorderRadius.circular(AppRadius.pill),
                   child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
                     padding: const EdgeInsets.symmetric(
                         horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
                     decoration: BoxDecoration(
@@ -1084,11 +1089,13 @@ class _StrategyPageState extends State<StrategyPage> {
         Expanded(
           child: Text(
             title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
             style: AppText.of(context).sectionTitle().copyWith(
                 fontSize: AppType.section, fontWeight: FontWeight.w700),
           ),
         ),
-        if (trailing != null) trailing,
+        if (trailing != null) Flexible(child: trailing),
       ],
     );
   }
@@ -1178,30 +1185,38 @@ class _StrategyPageState extends State<StrategyPage> {
         children: <Widget>[
           Row(
             children: <Widget>[
-              Text(
-                context.pick('当前场景', 'Current scene'),
-                style: TextStyle(
-                  color: AppColors.white.withValues(alpha: 0.78),
-                  fontSize: AppType.labelLarge,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 1.2,
+              Flexible(
+                child: Text(
+                  context.pick('当前场景', 'Current scene'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.white.withValues(alpha: 0.78),
+                    fontSize: AppType.labelLarge,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 1.2,
+                  ),
                 ),
               ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
-                decoration: BoxDecoration(
-                  color: AppColors.white.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                ),
-                child: Text(
-                  context.pick('QUIC 拦截${_profile.blockQuic ? '开' : '关'}',
-                      'QUIC block ${_profile.blockQuic ? 'on' : 'off'}'),
-                  style: const TextStyle(
-                    color: AppColors.white,
-                    fontSize: AppType.label,
-                    fontWeight: FontWeight.w600,
+              const SizedBox(width: AppSpacing.sm),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
+                  decoration: BoxDecoration(
+                    color: AppColors.white.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                  child: Text(
+                    context.pick('QUIC 拦截${_profile.blockQuic ? '开' : '关'}',
+                        'QUIC block ${_profile.blockQuic ? 'on' : 'off'}'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: AppColors.white,
+                      fontSize: AppType.label,
+                      fontWeight: FontWeight.w600,
+                    ),
                   ),
                 ),
               ),
@@ -1303,7 +1318,9 @@ class _StrategyPageState extends State<StrategyPage> {
       ),
       (
         '流分类',
-        '${_profile.policies.length} 个分类',
+        // Distinct classes, not the policy count: several
+        // policies can bind the same flow class.
+        '${_profile.policies.map((p) => p.flowClass.id).toSet().length} 个分类',
         '引用规则集 $enabledRules/${_profile.ruleSets.length} 套 · 按特征归组',
         Icons.hub_outlined,
         AppColors.catIndigo,
@@ -1341,9 +1358,9 @@ class _StrategyPageState extends State<StrategyPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          _cardHeader('流量走向',
+          _cardHeader(context.tr('流量走向'),
               trailing: Text(
-                '自上而下 · 首中即停',
+                context.tr('自上而下 · 首中即停'),
                 style: AppText.of(context).caption(),
               )),
           const SizedBox(height: AppSpacing.lg),
@@ -1363,6 +1380,7 @@ class _StrategyPageState extends State<StrategyPage> {
                     onTap: () => _goTo(label),
                     borderRadius: BorderRadius.circular(AppRadius.pill),
                     child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
                       padding: const EdgeInsets.symmetric(
                           horizontal: AppSpacing.md, vertical: AppSpacing.sm),
                       decoration: BoxDecoration(
@@ -1375,19 +1393,27 @@ class _StrategyPageState extends State<StrategyPage> {
                           Icon(icon,
                               size: 15, color: context.palette.primarySolid),
                           const SizedBox(width: AppSpacing.s6),
-                          Text(
-                            label,
-                            style: AppText.of(context)
-                                .bodySmall(context.palette.textPrimary)
-                                .copyWith(
-                                    fontSize: AppType.labelLarge,
-                                    fontWeight: FontWeight.w700),
+                          Flexible(
+                            child: Text(
+                              context.tr(label),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.of(context)
+                                  .bodySmall(context.palette.textPrimary)
+                                  .copyWith(
+                                      fontSize: AppType.labelLarge,
+                                      fontWeight: FontWeight.w700),
+                            ),
                           ),
                           const SizedBox(width: AppSpacing.s5),
-                          Text(sub,
-                              style: AppText.of(context)
-                                  .caption()
-                                  .copyWith(fontSize: AppType.label)),
+                          Flexible(
+                            child: Text(sub,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.of(context)
+                                    .caption()
+                                    .copyWith(fontSize: AppType.label)),
+                          ),
                         ],
                       ),
                     ),
@@ -1455,30 +1481,38 @@ class _StrategyPageState extends State<StrategyPage> {
               children: <Widget>[
                 Row(
                   children: <Widget>[
-                    Text(
-                      title,
-                      style: AppText.of(context).body().copyWith(
-                          fontSize: AppType.bodyStrong,
-                          fontWeight: FontWeight.w800),
+                    Flexible(
+                      child: Text(
+                        context.tr(title),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(context).body().copyWith(
+                            fontSize: AppType.bodyStrong,
+                            fontWeight: FontWeight.w800),
+                      ),
                     ),
                     const SizedBox(width: AppSpacing.sm),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.sm, vertical: AppSpacing.s3),
-                      decoration: BoxDecoration(
-                        color: color.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                      ),
-                      child: Text(
-                        count,
-                        style: TextStyle(
-                          color: color,
-                          fontSize: AppType.label,
-                          fontWeight: FontWeight.w700,
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.sm, vertical: AppSpacing.s3),
+                        decoration: BoxDecoration(
+                          color: color.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                        ),
+                        child: Text(
+                          count,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: color,
+                            fontSize: AppType.label,
+                            fontWeight: FontWeight.w700,
+                          ),
                         ),
                       ),
                     ),
-                    const Spacer(),
+                    const SizedBox(width: AppSpacing.xs),
                     if (page != null)
                       Icon(Icons.chevron_right,
                           size: 19, color: context.palette.textMuted),
@@ -1486,7 +1520,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
                 const SizedBox(height: AppSpacing.s3),
                 Text(
-                  detail,
+                  context.tr(detail),
                   style: AppText.of(context)
                       .bodySmall(context.palette.textSecondary)
                       .copyWith(fontSize: AppType.labelLarge),
@@ -1793,13 +1827,13 @@ class _StrategyPageState extends State<StrategyPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
                       Text(
-                        title,
+                        context.tr(title),
                         style: AppText.of(context)
                             .body()
                             .copyWith(fontWeight: FontWeight.w700),
                       ),
                       Text(
-                        sub,
+                        context.tr(sub),
                         style: AppText.of(context)
                             .bodySmall(context.palette.textSecondary),
                       ),
@@ -1844,12 +1878,12 @@ class _StrategyPageState extends State<StrategyPage> {
           children: <Widget>[
             _iconTile(icon, context.palette.primarySolid, size: 48),
             const SizedBox(height: AppSpacing.md),
-            Text(title,
+            Text(context.tr(title),
                 style: AppText.of(context)
                     .body()
                     .copyWith(fontWeight: FontWeight.w700)),
             const SizedBox(height: AppSpacing.xs),
-            Text(subtitle,
+            Text(context.tr(subtitle),
                 textAlign: TextAlign.center,
                 style: AppText.of(context).caption()),
             if (actionLabel != null && onAction != null) ...<Widget>[
@@ -4627,9 +4661,7 @@ class _StrategyPageState extends State<StrategyPage> {
     _engine.applyProfile(_profile.copyWith(policies: policies));
     showSkySnackBar(
       context,
-      _engine.connected
-          ? '已更新并热重载，产生新流量后诊断会刷新'
-          : '已保存，连接后生效',
+      _engine.connected ? '已更新并热重载，产生新流量后诊断会刷新' : '已保存，连接后生效',
     );
   }
 
@@ -4643,8 +4675,8 @@ class _StrategyPageState extends State<StrategyPage> {
               d.kind == PolicyDiagnosisKind.sharedHit,
           '零命中' => d.kind == PolicyDiagnosisKind.zero ||
               d.kind == PolicyDiagnosisKind.sharedZero,
-          '需关注' => d.needsAttention ||
-              d.kind == PolicyDiagnosisKind.unverifiable,
+          '需关注' =>
+            d.needsAttention || d.kind == PolicyDiagnosisKind.unverifiable,
           _ => true,
         };
     int countOf(String filter) {
@@ -4799,24 +4831,19 @@ class _StrategyPageState extends State<StrategyPage> {
                           shown[i].kind == PolicyDiagnosisKind.logHitsOff ||
                           shown[i].kind == PolicyDiagnosisKind.zero ||
                           shown[i].kind == PolicyDiagnosisKind.sharedZero ||
-                          shown[i].kind ==
-                              PolicyDiagnosisKind.unverifiable)
+                          shown[i].kind == PolicyDiagnosisKind.unverifiable)
                         Wrap(
                           spacing: AppSpacing.xs,
                           children: <Widget>[
-                            if (shown[i].kind ==
-                                PolicyDiagnosisKind.disabled)
+                            if (shown[i].kind == PolicyDiagnosisKind.disabled)
                               TextButton(
-                                onPressed: () => _diagFixPolicy(
-                                    shown[i].policy,
+                                onPressed: () => _diagFixPolicy(shown[i].policy,
                                     enabled: true),
                                 child: const Text('启用这条策略'),
                               ),
-                            if (shown[i].kind ==
-                                PolicyDiagnosisKind.logHitsOff)
+                            if (shown[i].kind == PolicyDiagnosisKind.logHitsOff)
                               TextButton(
-                                onPressed: () => _diagFixPolicy(
-                                    shown[i].policy,
+                                onPressed: () => _diagFixPolicy(shown[i].policy,
                                     logHits: true),
                                 child: const Text('开启记录命中'),
                               ),
@@ -4986,11 +5013,13 @@ class _StrategyPageState extends State<StrategyPage> {
       child: InkWell(
         onTap: onPressed,
         borderRadius: BorderRadius.circular(AppRadius.lg),
-        child: Padding(
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.s26, vertical: AppSpacing.s14),
           child: Text(
-            label,
+            context.tr(label),
             style: TextStyle(
               color: context.palette.capsuleSelectedText,
               fontSize: AppType.title,
@@ -5014,11 +5043,13 @@ class _StrategyPageState extends State<StrategyPage> {
         child: InkWell(
           onTap: onPressed,
           borderRadius: BorderRadius.circular(AppRadius.button),
-          child: Padding(
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.center,
             padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.lg, vertical: AppSpacing.s11),
             child: Text(
-              label,
+              context.tr(label),
               style: const TextStyle(
                 color: AppColors.white,
                 fontSize: AppType.bodyRelaxed,

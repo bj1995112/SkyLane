@@ -9,7 +9,8 @@ import 'package:flutter/foundation.dart';
 
 import '../core/models.dart';
 import '../core/parsers.dart';
-import '../core/presets.dart' show defaultProfile;
+import '../core/presets.dart' show defaultProfile, mergeImportedProfile;
+import '../core/ruleset_updater.dart' show sanitizeImportedRulesetRef;
 import 'app_store.dart';
 import 'home_cards.dart';
 import 'node_probe.dart';
@@ -109,6 +110,15 @@ class DeletedSubscriptionSnapshot {
 /// pool alone, [both] is the two combined.
 enum FavoriteScope { none, global, poolOnly, both }
 
+/// Staged import result; see AppController._stageScopeOutcome.
+typedef _StagedImport = ({
+  List<ProxyNode> nodes,
+  List<String> warnings,
+  int parsedCount,
+  int skippedCount,
+  RoutingProfile? incomingProfile,
+});
+
 class AppController extends ChangeNotifier {
   AppController({AppStore? store, SubscriptionFetcher? fetcher})
       : _store = store ?? AppStore(),
@@ -121,8 +131,36 @@ class AppController extends ChangeNotifier {
   bool _loaded = false;
   Future<void> _saveChain = Future<void>.value();
 
+  /// Optional log sink wired by the engine controller so data-layer
+  /// failures (save errors, subscription auto-update crashes) land
+  /// in the in-app log instead of being swallowed. Null in tests /
+  /// standalone use.
+  void Function(String level, String message)? onLog;
+
+  void _log(String level, String message) => onLog?.call(level, message);
+
+  /// Monotonic mutation counter, bumped on every [_persist].
+  /// Listeners (the engine) compare revisions instead of encoding
+  /// whole documents to JSON just to ask "did anything change".
+  int _stateRevision = 0;
+  int get stateRevision => _stateRevision;
+
+  /// Bumped only when the active profile object is replaced (the
+  /// identity check in [_persist] catches every assignment site,
+  /// including import remaps and backup restores). In-place list
+  /// mutation of a profile is not a supported edit path: editors
+  /// always go through copyWith/clone + [setActiveProfile].
+  int _profileRevision = 0;
+  int get profileRevision => _profileRevision;
+  RoutingProfile? _lastPersistedProfile;
+
   StoredState get state => _state;
   bool get loaded => _loaded;
+
+  /// Load-time notices (migration / salvage / backup restore /
+  /// pre-heal archive / future-schema refusal) for the UI to
+  /// surface once; empty on a clean load.
+  List<String> get loadNotices => List<String>.unmodifiable(_state.loadNotices);
   AppSettings get settings => _state.settings;
   List<Subscription> get subscriptions => _state.subscriptions;
 
@@ -152,11 +190,22 @@ class AppController extends ChangeNotifier {
       List<RoutingProfile>.unmodifiable(_state.userScenarios);
 
   /// Saves [profile] as a user scene (replacing a same-id scene).
+  /// The snapshot is a deep clone: later edits to the active
+  /// profile never leak into the saved scene.
   void saveUserScenario(RoutingProfile profile) {
     _state.userScenarios.removeWhere((p) => p.id == profile.id);
     _state.userScenarios.insert(0, profile.clone());
     _persist();
     notifyListeners();
+  }
+
+  /// [saveUserScenario] that completes only once the snapshot
+  /// is actually written to disk (the coalesced save queue has
+  /// flushed), so "已保存场景" is never claimed for a snapshot
+  /// that only exists in memory.
+  Future<void> saveUserScenarioDurable(RoutingProfile profile) async {
+    saveUserScenario(profile);
+    await flushSaves();
   }
 
   void deleteUserScenario(String scenarioId) {
@@ -280,20 +329,66 @@ class AppController extends ChangeNotifier {
   Future<void> load() async {
     _state = await _store.load();
     _loaded = true;
-    // Self-heal: oversized legacy profiles were aggregated while
-    // loading; persist the healed document once so the huge
-    // original does not return (and re-freeze) next launch.
-    if (_state.healedPolicyCount > 0) {
-      _state.healedPolicyCount = 0;
+    for (final String notice in _state.loadNotices) {
+      _log('warn', notice);
+    }
+    // Persist once after a lossy/migrating load (heal, salvage,
+    // schema migration, backup restore) so the repaired
+    // document replaces the broken one — the original is in
+    // the rotating backups / pre-heal archive. Never persist
+    // over a future-schema document.
+    final bool repaired = _state.healedPolicyCount > 0 ||
+        _state.salvagedSections.isNotEmpty ||
+        _state.migratedFromVersion != null;
+    _state.healedPolicyCount = 0;
+    if (repaired && _state.loadBlockedReason == null) {
       _persist();
     } else {
       notifyListeners();
     }
-    startAutoUpdateScheduler();
+    if (_state.loadBlockedReason == null) {
+      startAutoUpdateScheduler();
+    }
   }
 
   Timer? _autoUpdateTimer;
   final Set<String> _autoUpdating = <String>{};
+
+  /// Per-subscription generation, bumped on delete / restore /
+  /// clear-all. An update captures it at start; if it changed
+  /// by commit time the subscription the update was for no
+  /// longer exists (or is a restored incarnation) and the
+  /// update aborts without touching state.
+  final Map<String, int> _subscriptionGenerations = <String, int>{};
+
+  int _generationOf(String subscriptionId) =>
+      _subscriptionGenerations[subscriptionId] ?? 0;
+
+  void _bumpGeneration(String subscriptionId) {
+    _subscriptionGenerations[subscriptionId] =
+        _generationOf(subscriptionId) + 1;
+  }
+
+  /// Subscriptions with an update in flight (manual or auto),
+  /// with start times so a wedged marker can expire instead
+  /// of blocking auto-update forever.
+  final Map<String, DateTime> _updateInFlightSince = <String, DateTime>{};
+
+  static const Duration _updateInFlightExpiry = Duration(minutes: 15);
+
+  bool _isUpdateInFlight(String subscriptionId, {DateTime? now}) {
+    final DateTime? since = _updateInFlightSince[subscriptionId];
+    if (since == null) return false;
+    if ((now ?? DateTime.now()).difference(since) > _updateInFlightExpiry) {
+      // Fetch/parse are time-bounded well below this; a marker
+      // this old is wedged, not working. Clear it so auto
+      // update is not stuck for the process lifetime.
+      _updateInFlightSince.remove(subscriptionId);
+      _autoUpdating.remove(subscriptionId);
+      return false;
+    }
+    return true;
+  }
 
   /// Real scheduler for per-subscription auto-update: checks on
   /// load and every 5 minutes while the process lives. A source is
@@ -315,7 +410,7 @@ class AppController extends ChangeNotifier {
     // 更新 on the card still works while disabled).
     if (!metaOf(sub.id).enabled) return false;
     if (sub.updateIntervalHours <= 0 || sub.url.trim().isEmpty) return false;
-    if (_autoUpdating.contains(sub.id)) return false;
+    if (_isUpdateInFlight(sub.id, now: now)) return false;
     final DateTime at = now ?? DateTime.now();
     final Duration interval = Duration(hours: sub.updateIntervalHours);
     final DateTime? last = sub.lastUpdatedAt;
@@ -344,8 +439,9 @@ class AppController extends ChangeNotifier {
           scope: rememberedScope(sub.id) ?? ImportScopeNames.nodesOnly,
         );
         done++;
-      } catch (_) {
+      } catch (e) {
         // lastError already recorded; next tick retries after backoff.
+        _log('warn', '订阅自动更新失败（${sub.name}）：$e');
       } finally {
         _autoUpdating.remove(sub.id);
       }
@@ -367,7 +463,7 @@ class AppController extends ChangeNotifier {
         skipped++;
         continue;
       }
-      if (_autoUpdating.contains(sub.id)) continue;
+      if (_isUpdateInFlight(sub.id)) continue;
       _autoUpdating.add(sub.id);
       try {
         await updateSubscription(
@@ -375,8 +471,9 @@ class AppController extends ChangeNotifier {
           scope: rememberedScope(sub.id) ?? ImportScopeNames.nodesOnly,
         );
         ok++;
-      } catch (_) {
+      } catch (e) {
         failed++;
+        _log('warn', '订阅更新失败（${sub.name}）：$e');
       } finally {
         _autoUpdating.remove(sub.id);
       }
@@ -395,7 +492,11 @@ class AppController extends ChangeNotifier {
     _state.manualNodes.clear();
     _state.metaBySubscriptionId.clear();
     _state.scopeBySubscriptionId.clear();
+    for (final Subscription s in _state.subscriptions) {
+      _bumpGeneration(s.id);
+    }
     _state.subscriptionTemplates.clear();
+    _state.importedProfileBases.clear();
     _state.subscriptionOrder.clear();
     _state.manualEnabled = true;
     _state.activeProfile = defaultProfile();
@@ -411,16 +512,41 @@ class AppController extends ChangeNotifier {
 
   /// Serialised, fire-and-forget persistence; errors are swallowed so
   /// a disk hiccup never crashes the UI (next mutation retries).
+  bool _saveScheduled = false;
+
   void _persist() {
-    final StoredState snapshot = _state;
-    _saveChain = _saveChain.then((_) => _store.save(snapshot)).catchError(
-          (Object _) {},
+    _stateRevision++;
+    if (!identical(_state.activeProfile, _lastPersistedProfile)) {
+      _lastPersistedProfile = _state.activeProfile;
+      _profileRevision++;
+    }
+    // Coalesce save bursts: several mutations in one synchronous
+    // turn (import + remap + latency record) queue a single disk
+    // write of the final state instead of one full-document encode
+    // per mutation. Saves still serialise on [_saveChain], and
+    // [flushSaves] waits for the coalesced write too. Listeners
+    // are notified synchronously as before.
+    if (!_saveScheduled) {
+      _saveScheduled = true;
+      scheduleMicrotask(() {
+        _saveScheduled = false;
+        final StoredState snapshot = _state;
+        _saveChain = _saveChain.then((_) => _store.save(snapshot)).catchError(
+          (Object e) {
+            _log('warn', '本地状态保存失败（下次修改会重试）：$e');
+          },
         );
+      });
+    }
     notifyListeners();
   }
 
   /// Test hook: waits for queued saves to flush.
-  Future<void> flushSaves() => _saveChain;
+  Future<void> flushSaves() async {
+    // Let a coalesced save scheduled this turn join the chain.
+    await Future<void>.microtask(() {});
+    await _saveChain;
+  }
 
   // ------------------------------------------------------------------
   // Settings / selections
@@ -430,6 +556,14 @@ class AppController extends ChangeNotifier {
   /// it. The locally configured WebDAV target is kept when the
   /// backup carries no password (backups never contain one), so
   /// restoring does not lock the user out of their own sync target.
+  /// External profile (subscription strategy / backup file):
+  /// rule-set refs lose any local cache path / version stamps
+  /// from the exporting install and re-download into ours.
+  static RoutingProfile _sanitizeImportedProfile(RoutingProfile profile) =>
+      profile.copyWith(
+        ruleSets: profile.ruleSets.map(sanitizeImportedRulesetRef).toList(),
+      );
+
   void replaceState(StoredState restored) {
     final AppSettings local = _state.settings;
     final AppSettings incoming = restored.settings;
@@ -438,6 +572,34 @@ class AppController extends ChangeNotifier {
         ..webdavUrl = local.webdavUrl
         ..webdavUsername = local.webdavUsername
         ..webdavPassword = local.webdavPassword;
+    }
+    // A backup file is external input even when it came from
+    // this user's other device: its rule-set cache paths do not
+    // exist here and must not reach the kernel.
+    if (restored.activeProfile != null) {
+      restored.activeProfile =
+          _sanitizeImportedProfile(restored.activeProfile!);
+    }
+    for (int i = 0; i < restored.userScenarios.length; i++) {
+      restored.userScenarios[i] =
+          _sanitizeImportedProfile(restored.userScenarios[i]);
+    }
+    for (int i = 0; i < restored.subscriptionTemplates.length; i++) {
+      final SubscriptionTemplate t = restored.subscriptionTemplates[i];
+      restored.subscriptionTemplates[i] = SubscriptionTemplate(
+        id: t.id,
+        subscriptionId: t.subscriptionId,
+        name: t.name,
+        scope: t.scope,
+        profile: _sanitizeImportedProfile(t.profile),
+        baseProfile:
+            t.baseProfile == null ? null : _sanitizeImportedProfile(t.baseProfile!),
+        updatedAt: t.updatedAt,
+      );
+    }
+    for (final String key in restored.importedProfileBases.keys.toList()) {
+      restored.importedProfileBases[key] =
+          _sanitizeImportedProfile(restored.importedProfileBases[key]!);
     }
     _state = restored;
     _persist();
@@ -596,13 +758,37 @@ class AppController extends ChangeNotifier {
           error: r.error,
         ));
       }
-      _state.nodeLatencies[id] = NodeLatency(
-        latencyMs: r.ms,
-        checkedAt: now,
-        source: source,
-        error: r.error,
-        history: history,
-      );
+      // A timeout is absence of evidence, not evidence of death:
+      // it must not overwrite a still-fresh good measurement
+      // (one congested sweep used to blank every node's latency).
+      // The timeout still lands in history; the headline value
+      // keeps its original checkedAt so its age stays honest.
+      // Non-timeout failures (refused / unreachable) are real
+      // evidence and do overwrite, as does a timeout once the
+      // good value is over an hour old.
+      final bool timeoutFailure =
+          r.ms == null && (r.error?.contains('超时') ?? false);
+      if (timeoutFailure &&
+          previous != null &&
+          previous.ok &&
+          previous.checkedAt != null &&
+          now.difference(previous.checkedAt!) < const Duration(hours: 1)) {
+        _state.nodeLatencies[id] = NodeLatency(
+          latencyMs: previous.latencyMs,
+          checkedAt: previous.checkedAt,
+          source: previous.source,
+          error: null,
+          history: history,
+        );
+      } else {
+        _state.nodeLatencies[id] = NodeLatency(
+          latencyMs: r.ms,
+          checkedAt: now,
+          source: source,
+          error: r.error,
+          history: history,
+        );
+      }
     });
     _persist();
   }
@@ -716,12 +902,73 @@ class AppController extends ChangeNotifier {
         _ => ImportMode.nodesAndPolicies,
       };
 
-  /// Applies parse + scope to produce the nodes/profile actually kept.
-  /// Returns (nodes, warnings, parsedCount, skippedCount,
-  /// profileReplaced). Nodes are kept in full (no de-dupe); only
-  /// same names / colliding ids are uniquified, and a replaced
-  /// profile's node references are remapped to the uniquified ids.
-  (List<ProxyNode>, List<String>, int, int, bool) _applyScope(
+  /// One staged import: everything computed, nothing committed.
+  /// [incomingProfile] is the mapped profile when the scope
+  /// replaces strategy/pools, null for nodes-only. Staging is
+  /// pure — a failure anywhere before commit (parse timeout,
+  /// deletion race, empty payload) leaves state untouched,
+  /// which is what makes import/update transactional.
+  // (nodes, warnings, parsedCount, skippedCount, incomingProfile)
+  _StagedImport _stageScopeOutcome(
+    ParseResult parsed,
+    String scope,
+    String profileName,
+    ImportOutcome outcome, {
+    String? subscriptionId,
+  }) {
+    final List<ProxyNode> kept = keepAllImportedNodes(outcome.nodes);
+    final bool profileReplaced =
+        scope != ImportScopeNames.nodesOnly && parsed.hasRoutingInfo;
+    RoutingProfile? incoming;
+    if (profileReplaced) {
+      // nodesAndPools keeps the local profile (only pools are
+      // imported), so its rule-set cache paths are ours and stay.
+      // Every other scope's profile is provider-supplied: strip
+      // foreign rule-set cache paths before it can be committed
+      // as active profile / template / merge base.
+      final RoutingProfile externalProfile =
+          scope == ImportScopeNames.nodesAndPools
+              ? outcome.profile
+              : _sanitizeImportedProfile(outcome.profile);
+      incoming = _remapProfileNodeIds(
+        externalProfile,
+        <String, String>{
+          for (int i = 0; i < outcome.nodes.length; i++)
+            outcome.nodes[i].id: kept[i].id,
+        },
+      );
+      if (subscriptionId != null && scope != ImportScopeNames.nodesAndPools) {
+        // Stamp a stable per-subscription identity so the
+        // template list can recognise the applied template.
+        incoming = incoming.copyWith(
+          id: 'sub-template-$subscriptionId',
+          name: profileName,
+        );
+      }
+    }
+    final int xhttpCount = kept
+        .where((ProxyNode n) => n.optionString('transportType') == 'xhttp')
+        .length;
+    final List<String> warnings = <String>[
+      ...parsed.notices,
+      ...parsed.errors,
+      ...outcome.warnings,
+      if (scope == ImportScopeNames.nodesAndTemplate && !parsed.hasRoutingInfo)
+        '该订阅未检测到路由模板，已按仅节点导入',
+      if (xhttpCount > 0)
+        '$xhttpCount 个节点使用 xhttp 传输：参数已完整保留，'
+            '当前内核传输层可能不支持，连接失败时请换节点',
+    ];
+    return (
+      nodes: kept,
+      warnings: warnings,
+      parsedCount: outcome.nodes.length,
+      skippedCount: parsed.errors.length,
+      incomingProfile: incoming,
+    );
+  }
+
+  _StagedImport _stageScope(
     ParseResult parsed,
     String scope,
     String profileName, {
@@ -732,8 +979,9 @@ class AppController extends ChangeNotifier {
       _modeOf(scope),
       presetProfile: _state.activeProfile,
       profileName: profileName,
+      sourceSubscriptionId: subscriptionId,
     );
-    return _applyScopeOutcome(
+    return _stageScopeOutcome(
       parsed,
       scope,
       profileName,
@@ -745,7 +993,7 @@ class AppController extends ChangeNotifier {
   /// Async twin: large rule lists map in a background isolate
   /// with progress, so importing a 9k-rule Clash config does not
   /// freeze the UI.
-  Future<(List<ProxyNode>, List<String>, int, int, bool)> _applyScopeAsync(
+  Future<_StagedImport> _stageScopeAsync(
     ParseResult parsed,
     String scope,
     String profileName, {
@@ -758,8 +1006,9 @@ class AppController extends ChangeNotifier {
       presetProfile: _state.activeProfile,
       profileName: profileName,
       onProgress: onProgress,
+      sourceSubscriptionId: subscriptionId,
     );
-    return _applyScopeOutcome(
+    return _stageScopeOutcome(
       parsed,
       scope,
       profileName,
@@ -768,83 +1017,100 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  (List<ProxyNode>, List<String>, int, int, bool) _applyScopeOutcome(
-    ParseResult parsed,
-    String scope,
-    String profileName,
-    ImportOutcome outcome, {
-    String? subscriptionId,
-  }) {
-    final List<ProxyNode> kept = keepAllImportedNodes(outcome.nodes);
-    // Nodes-only keeps the current profile; strategy/template replace
-    // it with the mapped one.
-    final bool profileReplaced =
-        scope != ImportScopeNames.nodesOnly && parsed.hasRoutingInfo;
-    if (profileReplaced) {
-      RoutingProfile profile = _remapProfileNodeIds(
-        outcome.profile,
-        <String, String>{
-          for (int i = 0; i < outcome.nodes.length; i++)
-            outcome.nodes[i].id: kept[i].id,
-        },
-      );
-      if (subscriptionId != null && scope != ImportScopeNames.nodesAndPools) {
-        // Stamp a stable per-subscription identity so the template
-        // list can recognise the applied template, and capture /
-        // refresh the subscription template record shown there.
-        final String templateId = 'sub-template-$subscriptionId';
-        final Map<String, dynamic> json = profile.toJson()
-          ..['id'] = templateId
-          ..['name'] = profileName;
-        profile = RoutingProfile.fromJson(json);
-        _upsertSubscriptionTemplate(
-          templateId: templateId,
-          subscriptionId: subscriptionId,
-          name: profileName,
-          scope: scope,
-          profile: profile.clone(),
-        );
-      }
-      _state.activeProfile = profile;
-    }
-    final List<String> warnings = <String>[
-      ...parsed.notices,
-      ...parsed.errors,
-      ...outcome.warnings,
-      if (scope == ImportScopeNames.nodesAndTemplate && !parsed.hasRoutingInfo)
-        '该订阅未检测到路由模板，已按仅节点导入',
-    ];
-    return (
-      kept,
-      warnings,
-      outcome.nodes.length,
-      parsed.errors.length,
-      profileReplaced,
-    );
-  }
-
-  void _upsertSubscriptionTemplate({
-    required String templateId,
-    required String subscriptionId,
-    required String name,
+  /// Commits a staged profile as part of the import/update
+  /// transaction. Strategy/template scopes three-way merge
+  /// against the last imported snapshot so user edits survive
+  /// an update; the pure incoming profile becomes the new
+  /// snapshot/base. Returns merge notes for the report.
+  List<String> _commitStagedProfile(
+    _StagedImport staged, {
     required String scope,
-    required RoutingProfile profile,
+    required String profileName,
+    String? subscriptionId,
+    Map<String, String> idRemap = const <String, String>{},
   }) {
-    final int index = _state.subscriptionTemplates
-        .indexWhere((t) => t.subscriptionId == subscriptionId);
+    final RoutingProfile? stagedProfile = staged.incomingProfile;
+    if (stagedProfile == null) return const <String>[];
+    final RoutingProfile incoming =
+        _remapProfileNodeIds(stagedProfile, idRemap);
+    if (subscriptionId == null || scope == ImportScopeNames.nodesAndPools) {
+      _state.activeProfile = incoming;
+      return const <String>[];
+    }
+    final String templateId = 'sub-template-$subscriptionId';
+    final SubscriptionTemplate? existing = templateOf(subscriptionId);
+    final RoutingProfile? base = _state.importedProfileBases[subscriptionId] ??
+        existing?.baseProfile ??
+        existing?.profile;
+    RoutingProfile merged = incoming;
+    List<String> notes = const <String>[];
+    if (base != null) {
+      final RoutingProfile? current = _state.activeProfile?.id == templateId
+          ? _state.activeProfile
+          : (existing?.profile ?? _state.activeProfile);
+      if (current != null) {
+        final merge = mergeImportedProfile(
+          base: base,
+          current: current,
+          incoming: incoming,
+        );
+        merged = merge.profile;
+        notes = merge.notes;
+      }
+    }
+    _state.activeProfile = merged;
+    _state.importedProfileBases[subscriptionId] = incoming.clone();
     final SubscriptionTemplate record = SubscriptionTemplate(
       id: templateId,
       subscriptionId: subscriptionId,
-      name: name,
+      name: profileName,
       scope: scope,
-      profile: profile,
+      profile: merged.clone(),
+      baseProfile: incoming.clone(),
       updatedAt: DateTime.now(),
     );
+    final int index = _state.subscriptionTemplates
+        .indexWhere((t) => t.subscriptionId == subscriptionId);
     if (index >= 0) {
       _state.subscriptionTemplates[index] = record;
     } else {
       _state.subscriptionTemplates.insert(0, record);
     }
+    return notes;
+  }
+
+  /// Resolves `dialer-proxy` / `detour` references (by node
+  /// name or id) among all current nodes into chain-proxy
+  /// detours. [resetNodeIds] are nodes whose previous detour
+  /// this import supersedes. Unresolvable/ambiguous references
+  /// warn instead of guessing.
+  List<String> _applyDialerProxies(
+    List<ProxyNode> nodes, {
+    Set<String> resetNodeIds = const <String>{},
+  }) {
+    for (final String id in resetNodeIds) {
+      _state.nodeDetours.remove(id);
+    }
+    final List<String> warnings = <String>[];
+    for (final ProxyNode node in nodes) {
+      final String? dialer = node.optionString('dialerProxy');
+      if (dialer == null || dialer.isEmpty) continue;
+      final List<ProxyNode> candidates = <ProxyNode>[
+        for (final ProxyNode n in allNodes)
+          if (n.id != node.id && (n.name == dialer || n.id == dialer)) n,
+      ];
+      if (candidates.isEmpty) {
+        warnings.add('节点「${node.name}」的 dialer-proxy「$dialer」未找到对应节点，链式代理未生效');
+        continue;
+      }
+      if (candidates.length > 1) {
+        warnings.add(
+          '节点「${node.name}」的 dialer-proxy「$dialer」有 ${candidates.length} 个同名节点，已用第一个',
+        );
+      }
+      _state.nodeDetours[node.id] = candidates.first.id;
+    }
+    return warnings;
   }
 
   List<ProxyNode> _tagSubscription(
@@ -1028,7 +1294,7 @@ class AppController extends ChangeNotifier {
   }) async {
     final (String id, String displayName) =
         _commitIdentity(url, name, fetched, replaceSubscriptionId);
-    final applied = await _applyScopeAsync(
+    final applied = await _stageScopeAsync(
       parsed,
       scope,
       displayName,
@@ -1083,7 +1349,7 @@ class AppController extends ChangeNotifier {
     bool fetchViaProxy = false,
     bool rememberChoice = true,
     String? replaceSubscriptionId,
-    (List<ProxyNode>, List<String>, int, int, bool)? preApplied,
+    _StagedImport? preApplied,
     String? precomputedId,
   }) {
     final int replaceIndex = replaceSubscriptionId == null
@@ -1097,14 +1363,20 @@ class AppController extends ChangeNotifier {
             _commitIdentity(url, name, fetched, replaceSubscriptionId).$2
           )
         : _commitIdentity(url, name, fetched, replaceSubscriptionId);
-    final (
-      List<ProxyNode> nodes,
-      List<String> warnings,
-      int parsedCount,
-      int skippedCount,
-      bool profileReplaced,
-    ) = preApplied ??
-        _applyScope(parsed, scope, displayName, subscriptionId: id);
+    // Transaction: everything above staging is pure; the
+    // first state mutation happens only after the payload is
+    // known usable, and profile/template/meta/scope commit
+    // together below with a single persist.
+    if (parsed.nodes.isEmpty && !parsed.hasRoutingInfo) {
+      throw SubscriptionFetchException(
+        '导入失败：未解析到节点'
+        '${parsed.errors.isEmpty ? '' : '（${sanitizeParseError(parsed.errors.first)}）'}',
+      );
+    }
+    final _StagedImport staged = preApplied ??
+        _stageScope(parsed, scope, displayName, subscriptionId: id);
+    final List<ProxyNode> nodes = staged.nodes;
+    final List<String> warnings = List<String>.of(staged.warnings);
     // Ids must also be unique against nodes already on device
     // (manual / other subscriptions), not just within this batch.
     final (List<ProxyNode> uniqueNodes, Map<String, String> idRemap) =
@@ -1115,7 +1387,6 @@ class AppController extends ChangeNotifier {
           if (!replacedNodes.contains(n)) n.id,
       },
     );
-    if (profileReplaced) _remapReplacedProfile(id, idRemap);
     // Provider-suggested refresh interval wins over the generic
     // daily default, but never over an explicit user choice / off.
     final int? providerInterval = fetched.profileUpdateIntervalHours;
@@ -1153,6 +1424,17 @@ class AppController extends ChangeNotifier {
     );
     _applyFetchedMeta(meta, fetched);
     _state.metaBySubscriptionId[id] = meta;
+    warnings.addAll(_commitStagedProfile(
+      staged,
+      scope: scope,
+      profileName: displayName,
+      subscriptionId: id,
+      idRemap: idRemap,
+    ));
+    warnings.addAll(_applyDialerProxies(
+      _tagSubscription(uniqueNodes, id),
+      resetNodeIds: <String>{for (final ProxyNode n in replacedNodes) n.id},
+    ));
     _rememberScope(
       scope,
       subscriptionId: id,
@@ -1165,8 +1447,8 @@ class AppController extends ChangeNotifier {
       warnings: warnings,
       formatLabel: formatLabelOf(parsed.format),
       containsStrategy: parsed.hasRoutingInfo,
-      parsedNodeCount: parsedCount,
-      skippedCount: skippedCount,
+      parsedNodeCount: staged.parsedCount,
+      skippedCount: staged.skippedCount,
     );
   }
 
@@ -1192,7 +1474,7 @@ class AppController extends ChangeNotifier {
     return _finishTextImport(
       parsed,
       scope,
-      _applyScope(parsed, scope, '手动导入'),
+      _stageScope(parsed, scope, '手动导入'),
       rememberChoice: rememberChoice,
     );
   }
@@ -1216,7 +1498,7 @@ class AppController extends ChangeNotifier {
           onProgress: onProgress,
         );
     if (parsed.nodes.isEmpty) return null;
-    final applied = await _applyScopeAsync(
+    final applied = await _stageScopeAsync(
       parsed,
       scope,
       '手动导入',
@@ -1233,16 +1515,13 @@ class AppController extends ChangeNotifier {
   ImportReport? _finishTextImport(
     ParseResult parsed,
     String scope,
-    (List<ProxyNode>, List<String>, int, int, bool) applied, {
+    _StagedImport staged, {
     required bool rememberChoice,
   }) {
-    final (
-      List<ProxyNode> nodes,
-      List<String> warnings,
-      int parsedCount,
-      int skippedCount,
-      bool _,
-    ) = applied;
+    final List<ProxyNode> nodes = staged.nodes;
+    final List<String> warnings = List<String>.of(staged.warnings);
+    final int parsedCount = staged.parsedCount;
+    final int skippedCount = staged.skippedCount;
     // No de-duplication, against the batch or existing manual
     // nodes: every pasted node is added. Names / ids are only
     // uniquified against existing manual nodes so id-keyed stores
@@ -1253,6 +1532,8 @@ class AppController extends ChangeNotifier {
     final Set<String> usedIds = <String>{
       for (final ProxyNode n in allNodes) n.id,
     };
+    final List<ProxyNode> added = <ProxyNode>[];
+    final Map<String, String> idRemap = <String, String>{};
     for (final ProxyNode n in nodes) {
       String name = n.name;
       if (!usedNames.add(name)) {
@@ -1270,7 +1551,8 @@ class AppController extends ChangeNotifier {
         }
         id = '$id-$suffix';
       }
-      _state.manualNodes.add((id == n.id && name == n.name)
+      idRemap[n.id] = id;
+      final ProxyNode addedNode = (id == n.id && name == n.name)
           ? n
           : ProxyNode(
               id: id,
@@ -1285,8 +1567,17 @@ class AppController extends ChangeNotifier {
               tags: List<String>.of(n.tags),
               subscriptionId: n.subscriptionId,
               options: Map<String, dynamic>.of(n.options),
-            ));
+            );
+      added.add(addedNode);
+      _state.manualNodes.add(addedNode);
     }
+    warnings.addAll(_commitStagedProfile(
+      staged,
+      scope: scope,
+      profileName: '手动导入',
+      idRemap: idRemap,
+    ));
+    warnings.addAll(_applyDialerProxies(added));
     if (rememberChoice && parsed.hasRoutingInfo) {
       _rememberScope(scope);
     }
@@ -1329,6 +1620,11 @@ class AppController extends ChangeNotifier {
     required String scope,
     ImportProgress? onProgress,
   }) async {
+    if (_isUpdateInFlight(subscription.id)) {
+      throw SubscriptionFetchException('该订阅正在更新中，请稍候');
+    }
+    _updateInFlightSince[subscription.id] = DateTime.now();
+    final int generation = _generationOf(subscription.id);
     final SubscriptionMeta meta = metaOf(subscription.id);
     try {
       CustomImportTemplate? customTemplate;
@@ -1349,27 +1645,29 @@ class AppController extends ChangeNotifier {
       if (parsed.nodes.isEmpty) {
         throw SubscriptionFetchException(
           '更新失败：未解析到节点'
-          '${parsed.errors.isEmpty ? '' : '（${parsed.errors.first}）'}',
+          '${parsed.errors.isEmpty ? '' : '（${sanitizeParseError(parsed.errors.first)}）'}',
         );
       }
-      final (
-        List<ProxyNode> parsedNodes,
-        List<String> warnings,
-        int parsedCount,
-        int skippedCount,
-        bool profileReplaced,
-      ) = await _applyScopeAsync(
+      // Staging is pure: nothing has mutated yet, so a delete
+      // racing the fetch/parse can still abort cleanly below.
+      final _StagedImport staged = await _stageScopeAsync(
         parsed,
         scope,
         subscription.name,
         subscriptionId: subscription.id,
         onProgress: onProgress,
       );
+      final List<ProxyNode> parsedNodes = staged.nodes;
+      final List<String> warnings = List<String>.of(staged.warnings);
       final int index =
           _state.subscriptions.indexWhere((s) => s.id == subscription.id);
-      if (index < 0) {
-        throw SubscriptionFetchException('订阅已被删除');
+      if (index < 0 || _generationOf(subscription.id) != generation) {
+        throw SubscriptionFetchException('订阅已被删除，更新已取消');
       }
+      // Commit against the current record, not the possibly
+      // stale object captured at start (rename/interval edits
+      // made during the fetch survive).
+      final Subscription current = _state.subscriptions[index];
       final List<ProxyNode> previousNodes = _state.subscriptions[index].nodes;
       // Carry ids over for nodes that are still the same endpoint
       // (parser ids hash name@server:port, so a rename or an
@@ -1389,8 +1687,7 @@ class AppController extends ChangeNotifier {
           for (final ProxyNode n in _state.manualNodes) n.id,
         },
       );
-      if (profileReplaced) _remapReplacedProfile(subscription.id, idRemap);
-      _state.subscriptions[index] = subscription.copyWith(
+      _state.subscriptions[index] = current.copyWith(
         nodes: _tagSubscription(nodes, subscription.id),
         lastUpdatedAt: DateTime.now(),
         userAgent: fetched.usedCustomUserAgent ? fetched.userAgentUsed : null,
@@ -1418,6 +1715,20 @@ class AppController extends ChangeNotifier {
           if (!survivingIds.contains(n.id)) n.id,
       };
       final int staleCleaned = _cleanStaleNodeReferences(removedIds);
+      warnings.addAll(_commitStagedProfile(
+        staged,
+        scope: scope,
+        profileName: current.name,
+        subscriptionId: subscription.id,
+        idRemap: idRemap,
+      ));
+      warnings.addAll(_applyDialerProxies(
+        _tagSubscription(nodes, subscription.id),
+        resetNodeIds: <String>{
+          for (final ProxyNode n in previousNodes) n.id,
+          for (final ProxyNode n in nodes) n.id,
+        },
+      ));
       // An update re-applies the remembered choice; it is not a new
       // choice and must not move the global last-choice default.
       _rememberScope(scope, subscriptionId: subscription.id, global: false);
@@ -1428,15 +1739,23 @@ class AppController extends ChangeNotifier {
         warnings: warnings,
         formatLabel: formatLabelOf(parsed.format),
         containsStrategy: parsed.hasRoutingInfo,
-        parsedNodeCount: parsedCount,
-        skippedCount: skippedCount,
+        parsedNodeCount: staged.parsedCount,
+        skippedCount: staged.skippedCount,
         previousNodeCount: previousNodes.length,
         staleReferencesCleaned: staleCleaned,
       );
     } catch (e) {
-      meta.lastError = e.toString();
-      _persist();
+      // Only record the failure when this subscription still
+      // exists as the same incarnation; a deleted subscription
+      // must not get meta/profile resurrected by a late error.
+      if (_generationOf(subscription.id) == generation &&
+          _state.subscriptions.any((s) => s.id == subscription.id)) {
+        meta.lastError = sanitizeParseError(e.toString());
+        _persist();
+      }
       rethrow;
+    } finally {
+      _updateInFlightSince.remove(subscription.id);
     }
   }
 
@@ -1538,24 +1857,6 @@ class AppController extends ChangeNotifier {
             ));
     }
     return (out, remap);
-  }
-
-  /// Remaps node references in a profile that _applyScope just
-  /// installed (active profile + captured subscription template)
-  /// after node ids were uniquified / reconciled.
-  void _remapReplacedProfile(
-    String subscriptionId,
-    Map<String, String> remap,
-  ) {
-    if (remap.entries.every((e) => e.key == e.value)) return;
-    final RoutingProfile? active = _state.activeProfile;
-    if (active != null) {
-      _state.activeProfile = _remapProfileNodeIds(active, remap);
-    }
-    final SubscriptionTemplate? template = templateOf(subscriptionId);
-    if (template != null) {
-      template.profile = _remapProfileNodeIds(template.profile, remap);
-    }
   }
 
   RoutingProfile _remapProfileNodeIds(
@@ -1726,6 +2027,9 @@ class AppController extends ChangeNotifier {
     if (_state.subscriptions.any((s) => s.id == snap.subscription.id)) {
       return;
     }
+    // A restored subscription is a new incarnation: an update
+    // started before the deletion must not land on it.
+    _bumpGeneration(snap.subscription.id);
     final int at = snap.index.clamp(0, _state.subscriptions.length);
     _state.subscriptions.insert(at, snap.subscription);
     if (snap.meta != null) {
@@ -1806,9 +2110,15 @@ class AppController extends ChangeNotifier {
       for (final Subscription s in _state.subscriptions)
         if (s.id == subscriptionId) ...s.nodes,
     ];
+    // Invalidate any update still in flight for this
+    // subscription: it will abort at commit instead of
+    // resurrecting nodes/profile/meta after the deletion.
+    _bumpGeneration(subscriptionId);
+    _autoUpdateAttemptAt.remove(subscriptionId);
     _state.subscriptions.removeWhere((s) => s.id == subscriptionId);
     _state.metaBySubscriptionId.remove(subscriptionId);
     _state.scopeBySubscriptionId.remove(subscriptionId);
+    _state.importedProfileBases.remove(subscriptionId);
     _state.subscriptionTemplates
         .removeWhere((t) => t.subscriptionId == subscriptionId);
     if (_state.activeProfile?.id == 'sub-template-$subscriptionId') {

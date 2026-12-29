@@ -266,10 +266,10 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 300));
-    // 节点测速 row sits below the diagnostics panel; scroll it in.
-    await tester.ensureVisible(find.text('节点测速').first);
+    // 立即测速全部节点 row sits below the diagnostics panel; scroll it in.
+    await tester.ensureVisible(find.text('立即测速全部节点').first);
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(find.text('节点测速').first);
+    await tester.tap(find.text('立即测速全部节点').first);
     await tester.pump(const Duration(milliseconds: 500));
 
     // Stored value + freshness + history summary, no run needed.

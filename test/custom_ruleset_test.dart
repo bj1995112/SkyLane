@@ -391,14 +391,14 @@ DOMAIN-SUFFIX,example.com
     test('atomicReplace rejects junk without touching the old copy', () async {
       final updater = LocalRulesetUpdater(directoryPath: tempDir.path);
       const ref = RuleSetRef(tag: 'a', url: 'https://x/a.srs');
-      final good =
-          await updater.atomicReplace(ref, <int>[0x53, 0x52, 0x53, 0x01, 9, 9]);
+      final good = await updater.atomicReplace(ref,
+          <int>[83, 82, 83, 1, 120, 156, 99, 100, 248, 207, 0, 0, 2, 6, 1, 1]);
       await expectLater(
         updater.atomicReplace(good, utf8.encode('<html>err</html>')),
         throwsA(isA<FormatException>()),
       );
       expect(await File(good.path!).readAsBytes(),
-          <int>[0x53, 0x52, 0x53, 0x01, 9, 9]);
+          <int>[83, 82, 83, 1, 120, 156, 99, 100, 248, 207, 0, 0, 2, 6, 1, 1]);
     });
 
     test('404 download error is human-readable and lands in lastError',

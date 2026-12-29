@@ -56,7 +56,11 @@ abstract class EngineStateStore {
 }
 
 class FileEngineStateStore implements EngineStateStore {
-  FileEngineStateStore(this.directoryPath);
+  FileEngineStateStore(this.directoryPath, {this.onError});
+
+  /// Corrupt/unreadable state reports here (engine log) instead
+  /// of vanishing; startup still falls back to presets.
+  void Function(String level, String message)? onError;
 
   /// App-private directory (application support dir on device).
   final String directoryPath;
@@ -74,8 +78,9 @@ class FileEngineStateStore implements EngineStateStore {
       if (decoded is Map) {
         return decoded.map((k, v) => MapEntry(k.toString(), v));
       }
-    } catch (_) {
+    } catch (e) {
       // Corrupt state must never brick startup; fall back to presets.
+      onError?.call('warn', '引擎状态文件读取失败，已回退默认方案：$e');
     }
     return null;
   }
@@ -304,7 +309,6 @@ class ActiveConnection {
   String get host => domain.isNotEmpty ? domain : destination;
 }
 
-
 /// One destination accumulated over the whole connection session:
 /// byte deltas keep counting after individual connections close,
 /// so 热门目的地 is a session ranking, not just the live set.
@@ -405,6 +409,61 @@ class _HitsAccumulator {
 }
 
 // ---------------------------------------------------------------------------
+// Reload receipt / self-heal / health shapes
+// ---------------------------------------------------------------------------
+
+/// Dart-side view of one hot-reload hand-off. [accepted] only means
+/// the platform took the config; [applied] / [rolledBack] arrive
+/// via kernel log/state markers from the native side
+/// （配置已应用 / 配置已回滚， or the English equivalents). If
+/// neither marker lands within the ack timeout the receipt ends
+/// [timedOut] instead of silently claiming success.
+enum ReloadReceiptState {
+  idle,
+  accepted,
+  applied,
+  rolledBack,
+  rejected,
+  preflightFailed,
+  timedOut,
+}
+
+class ReloadReceipt {
+  const ReloadReceipt({
+    required this.state,
+    required this.generation,
+    required this.at,
+    this.message,
+  });
+
+  final ReloadReceiptState state;
+
+  /// Reload generation this receipt belongs to; markers for an
+  /// older generation never resolve a newer receipt.
+  final int generation;
+  final DateTime at;
+  final String? message;
+
+  bool get isPending => state == ReloadReceiptState.accepted;
+}
+
+/// Crash self-heal lifecycle. [exhausted] means the restart budget
+/// was spent inside its window: the engine stops retrying and
+/// surfaces a notification-grade error until the user reconnects
+/// manually (which refills the budget).
+enum SelfHealState { idle, scheduled, recovering, exhausted }
+
+/// Optional compiler-side preflight hook: given the compiled
+/// config map, return human-readable problems (empty = pass).
+/// When the compiler grows its own validator it can be injected
+/// here; until then the engine's local structural checks run.
+typedef ConfigPreflight = List<String> Function(Map<String, dynamic> config);
+
+/// Injectable data-plane probe (tests); defaults to the SOCKS5
+/// greeting probe against the mixed inbound.
+typedef DataPlaneProbe = Future<bool> Function(int mixedPort);
+
+// ---------------------------------------------------------------------------
 // Controller
 // ---------------------------------------------------------------------------
 
@@ -423,19 +482,57 @@ class EngineController extends ChangeNotifier {
     AssetBytesLoader? bundledAssetLoader,
     DateTime Function()? clock,
     DeviceStateFetcher? deviceStateFetcher,
+    this.reloadAckTimeout = const Duration(seconds: 20),
+    this.selfHealBackoff = const <Duration>[
+      Duration(seconds: 5),
+      Duration(seconds: 15),
+      Duration(seconds: 30),
+      Duration(seconds: 60),
+      Duration(seconds: 120),
+    ],
+    this.selfHealStablePeriod = const Duration(minutes: 5),
+    this.healthProbeInterval = const Duration(seconds: 30),
+    this.healthFailureThreshold = 3,
+    ConfigPreflight? configPreflight,
+    DataPlaneProbe? dataPlaneProbe,
   })  : _app = app,
         _store = store ?? MemoryEngineStateStore(),
         _clock = clock ?? DateTime.now,
         _deviceStateFetcher = deviceStateFetcher,
+        _configPreflight = configPreflight,
+        _dataPlaneProbe = dataPlaneProbe,
         _bundledAssetLoader = bundledAssetLoader ?? _rootBundleLoader {
     _profile = migrateLegacyProfile(
         _app?.state.activeProfile?.clone() ?? defaultProfile());
     if (_app != null) {
       _nodes = List<ProxyNode>.of(_app.visibleNodes);
+      _nodesFingerprint = _computeNodesFingerprint();
+      _seenProfileRevision = _app.profileRevision;
+      _app.onLog = _log;
       _app.addListener(_syncFromApp);
     }
+    final EngineStateStore storeRef = _store;
+    if (storeRef is FileEngineStateStore) storeRef.onError ??= _log;
     _subscribeEvents();
   }
+
+  /// How long an accepted reload may stay unacknowledged before
+  /// its receipt is marked timed out.
+  final Duration reloadAckTimeout;
+
+  /// Restart delays for crash self-heal; its length is the budget
+  /// (attempts per unstable episode). A run that survives
+  /// [selfHealStablePeriod] refills the budget.
+  final List<Duration> selfHealBackoff;
+  final Duration selfHealStablePeriod;
+
+  /// Mixed-port data-plane probe cadence while running, and how
+  /// many consecutive failures mark the data plane degraded.
+  final Duration healthProbeInterval;
+  final int healthFailureThreshold;
+
+  final ConfigPreflight? _configPreflight;
+  final DataPlaneProbe? _dataPlaneProbe;
 
   final AppController? _app;
   final EngineStateStore _store;
@@ -464,82 +561,132 @@ class EngineController extends ChangeNotifier {
   final Duration rulesetBudget;
   bool _writingToApp = false;
 
-  String _settingsFingerprint = '';
+  int? _settingsFingerprint;
 
-  /// Fingerprint of the settings the compiler/platform consume;
-  /// a change hot-reloads a running kernel and re-syncs boot prefs.
-  String _computeSettingsFingerprint() {
-    final AppSettings? s = _app?.settings;
-    if (s == null) return '';
-    return jsonEncode(<Object?>[
-      s.tunStack,
-      s.tunMtu,
-      s.killSwitchEnabled,
-      s.sniffEnabled,
-      s.dnsLeakProtection,
-      s.ipv6LeakProtection,
-      s.webrtcLeakProtection,
-      s.dnsRespectRules,
-      s.dnsFallbackFilter,
-      // DNS advanced (merged into the DNS settings drawer): these
-      // are compiler-consumed, so changing them must hot-reload.
-      s.dnsEcsSubnet,
-      s.dnsCacheCapacity,
-      s.dnsDisableCache,
-      s.dnsDisableExpire,
-      s.dnsReverseMapping,
-      s.dnsOptimisticCache,
-      s.dnsQueryTimeoutSeconds,
-      s.cacheStoreDns,
-      s.tlsSkipVerify,
-      s.tlsFingerprint,
-      s.lanShareEnabled,
-      s.lanPort,
-      s.lanAuthEnabled,
-      s.lanUsername,
-      s.lanPassword,
-      s.perAppMode,
-      s.perAppPackages,
-      s.autoConnectOnBoot,
-      s.verboseCoreLogs,
-      s.urltestIntervalMinutes,
-      s.urltestToleranceMs,
-      s.failoverCheckIntervalSeconds,
-      s.ipv6Mode,
-      // Kernel-advanced fields: every CompileOptions input must be
-      // here, otherwise editing it while connected silently waits
-      // for the next connect despite the UI saying 热重载.
-      s.dnsEcsSubnet,
-      s.dnsCacheCapacity,
-      s.dnsDisableCache,
-      s.dnsDisableExpire,
-      s.dnsReverseMapping,
-      s.dnsOptimisticCache,
-      s.dnsQueryTimeoutSeconds,
-      s.cacheFileEnabled,
-      s.cacheStoreDns,
-      s.clashApiEnabled,
-      s.clashApiPort,
-      s.clashApiSecret,
-      s.multiplexEnabled,
-      s.multiplexProtocol,
-      s.brutalUpMbps,
-      s.brutalDownMbps,
-      s.tcpFastOpen,
-      s.udpFragment,
-      s.connectTimeoutSeconds,
-      s.networkStrategy,
-      s.sniffTimeoutMs,
-      s.tlsFragment,
-      s.socksInboundPort,
-      s.httpInboundPort,
+  /// Fingerprint of everything the compiler/platform consume,
+  /// derived from the [CompileOptions] actually handed to the
+  /// compiler (plus the platform-only boot flag) instead of a
+  /// hand-maintained settings list that drifted and duplicated
+  /// entries. Every CompileOptions field must appear below; a
+  /// guard test parses compiler.dart and fails when a new field
+  /// is not fingerprinted here.
+  int _computeSettingsFingerprint() {
+    final CompileOptions o = compileOptions;
+    return Object.hashAll(<Object?>[
+      o.tunStack,
+      o.tunMtu,
+      o.killSwitch,
+      o.sniffEnabled,
+      o.dnsLeakProtection,
+      o.ipv6LeakProtection,
+      o.ipv6Mode,
+      o.webrtcLeakProtection,
+      o.dnsRespectRules,
+      o.dnsFallbackFilter,
+      o.tlsSkipVerify,
+      o.tlsFingerprint,
+      o.lanShareEnabled,
+      o.lanPort,
+      o.lanAuthEnabled,
+      o.lanUsername,
+      o.lanPassword,
+      o.perAppMode,
+      Object.hashAll(o.perAppPackages),
+      o.verboseCoreLogs,
+      o.urltestIntervalMinutes,
+      o.urltestToleranceMs,
+      o.failoverCheckIntervalSeconds,
+      o.dnsEcsSubnet,
+      o.dnsCacheCapacity,
+      o.dnsDisableCache,
+      o.dnsDisableExpire,
+      o.dnsReverseMapping,
+      o.dnsOptimisticCache,
+      o.dnsQueryTimeoutSeconds,
+      o.cacheFileEnabled,
+      o.cacheStoreDns,
+      o.clashApiEnabled,
+      o.clashApiPort,
+      o.clashApiSecret,
+      o.multiplexEnabled,
+      o.multiplexProtocol,
+      o.brutalUpMbps,
+      o.brutalDownMbps,
+      o.tcpFastOpen,
+      o.udpFragment,
+      o.connectTimeoutSeconds,
+      o.networkStrategy,
+      o.sniffTimeoutMs,
+      o.tlsFragment,
+      o.socksInboundPort,
+      o.httpInboundPort,
+      o.rulesetCacheDirectory,
+      o.nodeDomainResolverDirectDoh,
+      // Platform-only (boot receiver), not a CompileOptions field.
+      _app?.settings.autoConnectOnBoot,
     ]);
+  }
+
+  /// Fingerprint of the node set + chain detours as compiled.
+  /// Node edits used to sync silently: a subscription refresh
+  /// while connected never reached the running kernel until the
+  /// next manual reconnect. Now any compile-relevant node or
+  /// detour change hot-reloads (or queues behind a start).
+  int? _nodesFingerprint;
+
+  int _computeNodesFingerprint() {
+    final Map<String, String> detours =
+        _app?.state.nodeDetours ?? const <String, String>{};
+    final List<String> detourKeys = detours.keys.toList()..sort();
+    return Object.hashAll(<Object?>[
+      for (final ProxyNode n in _nodes)
+        Object.hashAll(<Object?>[
+          n.id,
+          n.name,
+          n.protocol,
+          n.server,
+          n.port,
+          n.password,
+          n.uuid,
+          n.method,
+          n.region,
+          Object.hashAll(n.tags),
+          n.subscriptionId,
+          _stableOptionsHash(n.options),
+        ]),
+      for (final String k in detourKeys) Object.hash(k, detours[k]),
+    ]);
+  }
+
+  /// Order-insensitive shallow hash of node options (parsers may
+  /// rebuild the map in a different insertion order for the same
+  /// node; that must not look like a node change).
+  static int _stableOptionsHash(Map<String, dynamic> options) {
+    final List<String> keys = options.keys.toList()..sort();
+    return Object.hashAll(<Object?>[
+      for (final String k in keys) Object.hash(k, _stableValueHash(options[k])),
+    ]);
+  }
+
+  static int _stableValueHash(Object? value) {
+    if (value is Map) {
+      final List<String> keys = value.keys.map((k) => '$k').toList()..sort();
+      return Object.hashAll(<Object?>[
+        for (final String k in keys) Object.hash(k, _stableValueHash(value[k])),
+      ]);
+    }
+    if (value is List) {
+      return Object.hashAll(value.map(_stableValueHash));
+    }
+    return value.hashCode;
   }
 
   /// Global settings as compiler options (defaults when no app).
   CompileOptions get compileOptions {
     final AppSettings? s = _app?.settings;
-    if (s == null) return const CompileOptions();
+    if (s == null) {
+      return CompileOptions(rulesetCacheDirectory: _store.rulesetDirectory);
+    }
     return CompileOptions(
       tunStack: s.tunStack,
       tunMtu: s.tunMtu,
@@ -591,6 +738,7 @@ class EngineController extends ChangeNotifier {
       tlsFragment: s.tlsFragment,
       socksInboundPort: s.socksInboundPort,
       httpInboundPort: s.httpInboundPort,
+      rulesetCacheDirectory: _store.rulesetDirectory,
     );
   }
 
@@ -603,23 +751,45 @@ class EngineController extends ChangeNotifier {
     ));
   }
 
+  /// Last [AppController.profileRevision] this engine has seen
+  /// (its own writes included); replaces the old double-JSON
+  /// encode-and-compare of the whole profile on every notify.
+  int _seenProfileRevision = 0;
+  int _seenStateRevision = -1;
+
   void _syncFromApp() {
     if (_writingToApp || _app == null) return;
+    // Duplicate notifies for one mutation (persist + explicit
+    // notify) must not re-run fingerprint/automation sync.
+    if (_app.stateRevision == _seenStateRevision) {
+      notifyListeners();
+      return;
+    }
+    _seenStateRevision = _app.stateRevision;
     _nodes = List<ProxyNode>.of(_app.visibleNodes);
     _syncAutomationRules();
     _restartProbeTimers();
-    final String fingerprint = _computeSettingsFingerprint();
+    final int fingerprint = _computeSettingsFingerprint();
     if (fingerprint != _settingsFingerprint) {
-      final bool first = _settingsFingerprint.isEmpty;
+      final bool first = _settingsFingerprint == null;
       _settingsFingerprint = fingerprint;
       _syncPlatformSettings();
       if (!first) _reloadIfRunning();
     }
-    final RoutingProfile? incoming = _app.state.activeProfile;
-    if (incoming != null &&
-        jsonEncode(incoming.toJson()) != jsonEncode(_profile.toJson())) {
-      _profile = _mergePresetAdditions(migrateLegacyProfile(incoming.clone()));
-      _reloadIfRunning();
+    final int nodesFingerprint = _computeNodesFingerprint();
+    if (nodesFingerprint != _nodesFingerprint) {
+      final bool first = _nodesFingerprint == null;
+      _nodesFingerprint = nodesFingerprint;
+      if (!first) _reloadIfRunning();
+    }
+    if (_app.profileRevision != _seenProfileRevision) {
+      _seenProfileRevision = _app.profileRevision;
+      final RoutingProfile? incoming = _app.state.activeProfile;
+      if (incoming != null) {
+        _profile =
+            _mergePresetAdditions(migrateLegacyProfile(incoming.clone()));
+        _reloadIfRunning();
+      }
     }
     notifyListeners();
   }
@@ -629,6 +799,8 @@ class EngineController extends ChangeNotifier {
     _writingToApp = true;
     try {
       _app.setActiveProfile(_profile.clone());
+      _seenProfileRevision = _app.profileRevision;
+      _seenStateRevision = _app.stateRevision;
     } finally {
       _writingToApp = false;
     }
@@ -649,8 +821,12 @@ class EngineController extends ChangeNotifier {
   /// Fed by the subscription/data layer whenever nodes change.
   void setNodes(List<ProxyNode> nodes) {
     _nodes = List<ProxyNode>.of(nodes);
+    final int fingerprint = _computeNodesFingerprint();
+    final bool changed = fingerprint != _nodesFingerprint;
+    _nodesFingerprint = fingerprint;
     notifyListeners();
     _persist();
+    if (changed) _reloadIfRunning();
   }
 
   /// Nodes that actually land in [pool] (same membership rules as the
@@ -1900,6 +2076,9 @@ class EngineController extends ChangeNotifier {
           '内置规则集已就绪（$changed 个${fresh > 0 ? '，新解压 $fresh 个' : ''}），无需下载');
       _persist();
       notifyListeners();
+      // Sets that just became local must reach a running kernel
+      // (one coalesced reload for the whole batch).
+      if (fresh > 0) _reloadIfRunning();
     }
   }
 
@@ -1913,19 +2092,104 @@ class EngineController extends ChangeNotifier {
     // Bundled copies first: with them installed, the download below
     // only fills gaps (other sources, custom sets) and never blocks.
     await _installBundledRulesets();
+    // Short per-request timeout for the connect path: the primary
+    // raw.githubusercontent host is often unreachable direct, and
+    // waiting 30s per candidate per set is what made first connect
+    // look hung. Mirrors get their chance within the budget.
+    // Not connected yet, so this is the direct mirror race: a
+    // blocked raw host only costs one hedge delay per set.
+    final updater = HttpRulesetUpdater(
+      directoryPath: _store.rulesetDirectory,
+      timeout: const Duration(seconds: 8),
+      hedgeDelay: const Duration(milliseconds: 500),
+      maxRounds: 1,
+    );
+
+    // Validate every enabled cached set before compiling it into
+    // the kernel (full parse via checkCached, not just magic):
+    // a corrupt/missing/outside-cache copy is repaired by
+    // clearing the record and re-downloading (repairAndRedownload),
+    // in parallel and bounded by the same connect budget. A set
+    // that still cannot be repaired comes back cleared, so
+    // _profileForCompile drops it for this run instead of the
+    // kernel dying on a bad local path.
+    final List<RuleSetRef> cachedRefs = _profile.ruleSets
+        .where(
+            (RuleSetRef r) => r.enabled && r.path != null && r.path!.isNotEmpty)
+        .toList();
+    if (cachedRefs.isNotEmpty) {
+      final List<RulesetCacheCheck> checks = await Future.wait(
+        cachedRefs.map(updater.checkCached),
+      );
+      final List<RuleSetRef> broken = <RuleSetRef>[
+        for (final RulesetCacheCheck check in checks)
+          if (!check.usable) check.ref,
+      ];
+      if (broken.isNotEmpty) {
+        _setStage('修复规则集缓存 ${broken.length} 个');
+        for (final RuleSetRef ref in broken) {
+          _log('warn', '规则集缓存已损坏或不可用，正在修复：${ref.tag}');
+        }
+        Future<RuleSetRef> repair(RuleSetRef ref) async {
+          try {
+            return await updater.repairAndRedownload(ref);
+          } catch (e) {
+            _log('warn', '规则集缓存修复失败，本次连接先跳过：${ref.tag}（$e）');
+            return ref.copyWith(
+              clearCache: true,
+              lastError: '本地缓存损坏且重新下载失败，已清除',
+            );
+          }
+        }
+
+        final Future<List<RuleSetRef>> repairs =
+            Future.wait(broken.map(repair));
+        List<RuleSetRef>? repaired;
+        try {
+          repaired = await repairs.timeout(rulesetBudget);
+        } on TimeoutException {
+          _log('warn', '规则集缓存修复超过 ${rulesetBudget.inSeconds} 秒，先启动内核，修复后台继续');
+          // Late repairs still land in the cache directory; adopt
+          // their refs when they finish (and reload once if the
+          // kernel is already up without them).
+          unawaited(repairs.then((List<RuleSetRef> refs) {
+            _adoptRepairedRuleSets(refs);
+          }).catchError((Object e) {
+            _log('warn', '规则集缓存后台修复失败：$e');
+          }));
+          // Compile without the broken paths meanwhile.
+          repaired = <RuleSetRef>[
+            for (final RuleSetRef ref in broken)
+              ref.copyWith(
+                clearCache: true,
+                lastError: '本地缓存损坏，修复中',
+              ),
+          ];
+        }
+        _adoptRepairedRuleSets(repaired, reloadIfRunning: false);
+      }
+    }
+
     // Adopt cache files already on disk (e.g. a background download
     // from a previous connect finished after the budget expired).
+    // checkCached fully parses the candidate: a truncated leftover
+    // must not be adopted and handed to the kernel.
     var adopted = false;
     final adoptedSets = <RuleSetRef>[];
     for (final ref in _profile.ruleSets) {
       if (ref.enabled &&
           ref.isRemote &&
           (ref.path == null || ref.path!.isEmpty)) {
-        final cached = File('${_store.rulesetDirectory}/${ref.tag}.srs');
-        if (await cached.exists() && await cached.length() > 4) {
-          adoptedSets.add(ref.copyWith(path: cached.path));
+        final RuleSetRef candidate =
+            ref.copyWith(path: updater.localPathFor(ref));
+        final RulesetCacheCheck check = await updater.checkCached(candidate);
+        if (check.usable) {
+          adoptedSets.add(candidate);
           adopted = true;
           continue;
+        }
+        if (check.health == RulesetCacheHealth.corrupt) {
+          _log('warn', '规则集缓存文件损坏，已忽略：${ref.tag}');
         }
       }
       adoptedSets.add(ref);
@@ -1941,18 +2205,10 @@ class EngineController extends ChangeNotifier {
         .toList();
     if (missing.isEmpty) return;
     _setStage('下载规则集 0/${missing.length}');
-    // Short per-request timeout for the connect path: the primary
-    // raw.githubusercontent host is often unreachable direct, and
-    // waiting 30s per candidate per set is what made first connect
-    // look hung. Mirrors get their chance within the budget.
-    // Not connected yet, so this is the direct mirror race: a
-    // blocked raw host only costs one hedge delay per set.
-    final updater = HttpRulesetUpdater(
-      directoryPath: _store.rulesetDirectory,
-      timeout: const Duration(seconds: 8),
-      hedgeDelay: const Duration(milliseconds: 500),
-      maxRounds: 1,
-    );
+    // onMerged fires once after the whole batch settles (even
+    // past the budget): merge into the *current* profile by tag
+    // (preserving edits/additions made while downloading) and
+    // hot-reload exactly once for the batch.
     final download = updater.updateAll(
       missing,
       concurrency: 8,
@@ -1961,29 +2217,75 @@ class EngineController extends ChangeNotifier {
           _setStage('下载规则集 $done/$total');
         }
       },
+      onMerged: (results, mergedRefs) {
+        final Map<String, RuleSetRef> byTag = <String, RuleSetRef>{
+          for (final RuleSetRef ref in mergedRefs) ref.tag: ref,
+        };
+        final int newlyCached = _profile.ruleSets
+            .where((ref) =>
+                (ref.path == null || ref.path!.isEmpty) &&
+                (byTag[ref.tag]?.path?.isNotEmpty ?? false))
+            .length;
+        _profile = _profile.copyWith(
+          ruleSets:
+              _profile.ruleSets.map((ref) => byTag[ref.tag] ?? ref).toList(),
+        );
+        final failed = results.where((r) => r.error != null).length;
+        if (failed > 0) {
+          _log('warn', '$failed 个规则集下载失败，本次连接先跳过它们');
+        }
+        _persist();
+        notifyListeners();
+        // Reload only when the running/starting kernel compiled
+        // without these sets. Still in _ensureRuleSetsCached
+        // (config not yet compiled) they are picked up by the
+        // imminent compile, so no extra reload is queued.
+        if (newlyCached > 0 && (connected || _startingConfigCompiled)) {
+          _log('info', '$newlyCached 个规则集下载完成，热重载生效');
+          _reloadIfRunning();
+        }
+      },
     );
-    // Merge results whenever they land, even past the budget.
-    unawaited(download.then((results) {
-      final byTag = <String, RuleSetRef>{
-        for (final r in results) r.ref.tag: r.ref,
-      };
-      _profile = _profile.copyWith(
-        ruleSets:
-            _profile.ruleSets.map((ref) => byTag[ref.tag] ?? ref).toList(),
-      );
-      final failed = results.where((r) => r.error != null).length;
-      if (failed > 0) {
-        _log('warn', '$failed 个规则集下载失败，本次连接先跳过它们');
-      }
-      _persist();
-      notifyListeners();
-    }).catchError((Object e) {
+    unawaited(download.catchError((Object e) {
       _log('warn', '规则集预下载失败，本次连接先跳过远程集：$e');
+      return <RulesetUpdateResult>[];
     }));
     try {
       await download.timeout(rulesetBudget);
     } on TimeoutException {
       _log('warn', '规则集预下载超过 ${rulesetBudget.inSeconds} 秒，先启动内核，未缓存的集后台继续下载');
+    }
+  }
+
+  /// True once the in-flight connect has compiled its config:
+  /// rule-sets landing after that point need a hot-reload, sets
+  /// landing before it are already in the compiled config.
+  bool _startingConfigCompiled = false;
+
+  /// Merge repaired rule-set refs into the current profile by
+  /// tag, persist, and (for late background repairs) reload once
+  /// when a set became usable again while the kernel is running.
+  void _adoptRepairedRuleSets(
+    List<RuleSetRef> repaired, {
+    bool reloadIfRunning = true,
+  }) {
+    if (repaired.isEmpty) return;
+    final Map<String, RuleSetRef> byTag = <String, RuleSetRef>{
+      for (final RuleSetRef ref in repaired) ref.tag: ref,
+    };
+    final int restored = _profile.ruleSets
+        .where((RuleSetRef ref) =>
+            (ref.path == null || ref.path!.isEmpty) &&
+            (byTag[ref.tag]?.path?.isNotEmpty ?? false))
+        .length;
+    _profile = _profile.copyWith(
+      ruleSets: _profile.ruleSets.map((ref) => byTag[ref.tag] ?? ref).toList(),
+    );
+    _persist();
+    notifyListeners();
+    if (reloadIfRunning && restored > 0 && connected) {
+      _log('info', '$restored 个规则集缓存已修复，热重载生效');
+      _reloadIfRunning();
     }
   }
 
@@ -2207,6 +2509,18 @@ class EngineController extends ChangeNotifier {
   String? _lastError;
   String? get lastError => _lastError;
 
+  /// POST_NOTIFICATIONS is requested once per process, before
+  /// the first connect (Android 13+); see _connectOnce.
+  bool _notificationPermissionRequested = false;
+
+  /// Warnings from the most recent compile (validateCompileInputs
+  /// + compileConfigWithWarnings): fail-closed degradations the
+  /// UI/log should surface. Empty when the last compile was clean.
+  List<CompileIssue> _lastCompileWarnings = const <CompileIssue>[];
+  List<CompileIssue> get lastCompileWarnings =>
+      List<CompileIssue>.unmodifiable(_lastCompileWarnings);
+  String _lastCompileWarningSignature = '';
+
   String _coreVersion = 'unavailable';
   String get coreVersion => _coreVersion;
 
@@ -2228,13 +2542,14 @@ class EngineController extends ChangeNotifier {
     try {
       _eventSub = KernelChannel.events.listen(
         _onKernelEvent,
-        onError: (Object _) {
-          // Event channel missing (kernel not merged): stay silent,
-          // connect() reports the error explicitly.
+        onError: (Object e) {
+          // Event channel missing (kernel not merged): connect()
+          // reports the error explicitly, but keep a trace.
+          _log('warn', '内核事件通道不可用：$e');
         },
       );
-    } catch (_) {
-      // Same as above.
+    } catch (e) {
+      _log('warn', '内核事件通道订阅失败：$e');
     }
   }
 
@@ -2244,13 +2559,16 @@ class EngineController extends ChangeNotifier {
   void _onKernelEvent(KernelEvent event) {
     switch (event) {
       case KernelStateEvent(:final state, :final message):
+        final KernelState previousState = _kernelState;
         _kernelState = state;
         _kernelAvailable = true;
+        if (message != null) _resolveReloadMarker(message);
         if (state == KernelState.running) {
           _connectedSince ??= DateTime.now();
           _lastError = null;
           _connectStage = null;
           _cancelWatchdog();
+          _onKernelRunning();
           if (_app?.settings.exitProbeTiming == 'onOpen') {
             unawaited(_probeCurrentExit());
           }
@@ -2258,6 +2576,7 @@ class EngineController extends ChangeNotifier {
         if (state == KernelState.stopped || state == KernelState.error) {
           _connectStage = null;
           _cancelWatchdog();
+          _onKernelDown(previousState, state, message);
         }
         if (state == KernelState.stopped) {
           _connectedSince = null;
@@ -2274,8 +2593,10 @@ class EngineController extends ChangeNotifier {
           _log(state == KernelState.error ? 'error' : 'info', message);
         }
         if (state == KernelState.stopped) {
-          // Flush per-day/lifetime totals before the process can die.
-          _persist();
+          // Flush per-day/lifetime totals before the process can
+          // die. Engine bookkeeping only: a stop must not rewrite
+          // the profile / whole app state.
+          _persistEngineState();
         }
         // Connection-state trigger for automation rules.
         final AutomationEngine? automation = _automation;
@@ -2291,6 +2612,7 @@ class EngineController extends ChangeNotifier {
       case KernelGroupsEvent(:final groups):
         _onGroups(groups);
       case KernelLogEvent(:final level, :final message, :final epochMs):
+        _resolveReloadMarker(message);
         // DEBUG/TRACE core lines stay out of the UI log unless
         // verbose logs are explicitly on: at debug level the core
         // emits hundreds of lines a minute and every one used to
@@ -2343,9 +2665,236 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Incremented on disconnect/cancel so an in-flight [connect]
-  /// aborts at its next await instead of starting after cancel.
+  /// Lifecycle generation token: bumped by every start/stop
+  /// transition. In-flight work (connect awaits, watchdog, heal
+  /// timers, health probes) captures it and aborts when stale, so
+  /// a superseded start can never orphan a kernel and an old
+  /// self-heal timer can never hijack a newer session.
   int _connectGeneration = 0;
+  int get lifecycleGeneration => _connectGeneration;
+
+  /// Serialises start/stop transitions: a stop requested while a
+  /// start is still handing off runs after it settles (the start
+  /// itself aborts early via the generation token), instead of
+  /// racing native calls into a wedged half-started kernel.
+  Future<void> _lifecycleTail = Future<void>.value();
+  int _lifecyclePending = 0;
+
+  Future<T> _enqueueLifecycle<T>(Future<T> Function() op) {
+    _lifecyclePending++;
+    final Future<T> result = _lifecycleTail.then((_) => op());
+    _lifecycleTail = result.then<void>(
+      (_) {},
+      onError: (Object e) => _log('warn', '连接状态机操作失败：$e'),
+    );
+    unawaited(result.then<void>((_) => _lifecyclePending--,
+        onError: (Object _) => _lifecyclePending--));
+    return result;
+  }
+
+  /// True between an accepted start and a user disconnect: the
+  /// intent self-heal restores after a crash. Cleared by user
+  /// stop, VPN denial, preflight failure and budget exhaustion.
+  bool _wantConnected = false;
+
+  // -- crash self-heal -------------------------------------------------------
+
+  SelfHealState _selfHealState = SelfHealState.idle;
+  SelfHealState get selfHealState => _selfHealState;
+
+  /// Restarts already consumed in the current unstable episode.
+  int _selfHealAttempts = 0;
+  int get selfHealAttempts => _selfHealAttempts;
+  int get selfHealBudget => selfHealBackoff.length;
+
+  Timer? _selfHealTimer;
+  Timer? _stableTimer;
+
+  void _cancelSelfHeal() {
+    _selfHealTimer?.cancel();
+    _selfHealTimer = null;
+    if (_selfHealState == SelfHealState.scheduled) {
+      _selfHealState = SelfHealState.idle;
+    }
+  }
+
+  void _resetSelfHealBudget() {
+    _cancelSelfHeal();
+    _selfHealAttempts = 0;
+    _selfHealState = SelfHealState.idle;
+  }
+
+  /// Kernel reached running: arm the stability timer (a run that
+  /// survives [selfHealStablePeriod] refills the heal budget —
+  /// deliberately long, so crash-looping every minute still
+  /// exhausts instead of resetting forever), start data-plane
+  /// health probing, and flush edits queued during start.
+  int _runningArmedGeneration = -1;
+
+  void _onKernelRunning() {
+    final int generation = _connectGeneration;
+    if (_runningArmedGeneration == generation &&
+        (_stableTimer?.isActive ?? false)) {
+      return; // duplicate running event for the same session
+    }
+    _runningArmedGeneration = generation;
+    _stableTimer?.cancel();
+    _stableTimer = Timer(selfHealStablePeriod, () {
+      if (generation != _connectGeneration || !connected) return;
+      if (_selfHealAttempts > 0) {
+        _log('info', '内核已稳定运行 ${selfHealStablePeriod.inMinutes} 分钟，自愈预算已恢复');
+      }
+      _selfHealAttempts = 0;
+      if (_selfHealState != SelfHealState.exhausted) {
+        _selfHealState = SelfHealState.idle;
+      }
+    });
+    _startHealthProbe(generation);
+    if (_pendingReloadAfterStart) {
+      _pendingReloadAfterStart = false;
+      _log('info', '启动期间的配置编辑已排队，内核就绪后补发热重载');
+      _reloadIfRunning();
+    }
+  }
+
+  /// Kernel went down. An unexpected down (crash) while the user
+  /// wants to be connected schedules a budgeted restart; a user
+  /// stop arrives via stopping / cleared intent and never heals.
+  void _onKernelDown(KernelState previous, KernelState state, String? message) {
+    _stableTimer?.cancel();
+    _runningArmedGeneration = -1;
+    _stopHealthProbe();
+    if (_reloadReceipt.isPending) {
+      _setReloadReceipt(
+          ReloadReceiptState.rolledBack, message ?? '内核在热重载后退出，已回滚到上一配置');
+    }
+    final bool unexpected = _wantConnected &&
+        (previous == KernelState.running || previous == KernelState.starting);
+    if (unexpected) {
+      _scheduleSelfHeal(
+          state == KernelState.error ? (message ?? '内核异常退出') : '内核意外停止');
+    }
+  }
+
+  void _scheduleSelfHeal(String reason) {
+    if (_selfHealTimer?.isActive ?? false) return; // already counting
+    if (_selfHealAttempts >= selfHealBackoff.length) {
+      _selfHealState = SelfHealState.exhausted;
+      _wantConnected = false;
+      _lastError = '内核反复崩溃，自愈预算已用完（${selfHealBackoff.length} 次），'
+          '已停止自动重启；请检查配置后手动连接。';
+      _log('error', '崩溃自愈触顶：$reason。$_lastError');
+      notifyListeners();
+      return;
+    }
+    final Duration delay = selfHealBackoff[_selfHealAttempts];
+    _selfHealAttempts++; // consume at schedule time, not on success
+    _selfHealState = SelfHealState.scheduled;
+    final int generation = _connectGeneration;
+    _log(
+        'warn',
+        '内核崩溃（$reason），${delay.inSeconds} 秒后自动重启'
+            '（第 $_selfHealAttempts/${selfHealBackoff.length} 次）');
+    _selfHealTimer = Timer(delay, () {
+      _selfHealTimer = null;
+      // Stale timer (user stopped / manually reconnected since):
+      // never hijack the newer session.
+      if (generation != _connectGeneration ||
+          !_wantConnected ||
+          busy ||
+          connected) {
+        if (_selfHealState == SelfHealState.scheduled) {
+          _selfHealState = SelfHealState.idle;
+        }
+        return;
+      }
+      _selfHealState = SelfHealState.recovering;
+      unawaited(_connectInternal(manual: false));
+    });
+    notifyListeners();
+  }
+
+  // -- data-plane health probe ------------------------------------------------
+
+  Timer? _healthTimer;
+  int _healthConsecutiveFailures = 0;
+  int get healthConsecutiveFailures => _healthConsecutiveFailures;
+  DateTime? _lastHealthOkAt;
+  DateTime? get lastHealthOkAt => _lastHealthOkAt;
+  bool _dataPlaneDegraded = false;
+  bool get dataPlaneDegraded => _dataPlaneDegraded;
+  bool _healthSwitchAttempted = false;
+
+  void _startHealthProbe(int generation) {
+    _stopHealthProbe();
+    if (_profile.mixedPort <= 0) return;
+    _healthTimer = Timer.periodic(healthProbeInterval, (_) {
+      unawaited(_healthProbeTick(generation));
+    });
+  }
+
+  void _stopHealthProbe() {
+    _healthTimer?.cancel();
+    _healthTimer = null;
+  }
+
+  Future<void> _healthProbeTick(int generation) async {
+    if (generation != _connectGeneration || !connected) return;
+    final int port = _profile.mixedPort;
+    if (port <= 0) return;
+    bool ok;
+    try {
+      ok = await (_dataPlaneProbe?.call(port) ?? probeMixedPort(port));
+    } catch (e) {
+      _log('warn', '数据面健康探针异常：$e');
+      ok = false;
+    }
+    if (generation != _connectGeneration || !connected) return;
+    if (ok) {
+      if (_dataPlaneDegraded) {
+        _log('info', '数据面健康探针恢复正常（混合端口 $port）');
+      }
+      _healthConsecutiveFailures = 0;
+      _dataPlaneDegraded = false;
+      _healthSwitchAttempted = false;
+      _lastHealthOkAt = _clock();
+      return;
+    }
+    _healthConsecutiveFailures++;
+    _log('warn', '数据面健康探针失败（混合端口 $port，连续 $_healthConsecutiveFailures 次）');
+    if (_healthConsecutiveFailures < healthFailureThreshold) return;
+    if (!_dataPlaneDegraded) {
+      _dataPlaneDegraded = true;
+      _lastError = '数据面无响应：混合端口 $port 连续 '
+          '$_healthConsecutiveFailures 次探针失败，正在尝试切换出口。';
+      _log('error', _lastError!);
+      notifyListeners();
+    }
+    if (!_healthSwitchAttempted) {
+      // First remedy: force a urltest sweep so auto pools switch
+      // away from a dead exit before blaming the kernel itself.
+      _healthSwitchAttempted = true;
+      unawaited(_probeCurrentExit());
+    } else if (_healthConsecutiveFailures >= healthFailureThreshold * 2 &&
+        _wantConnected) {
+      // Still dead after a switch attempt: treat as a wedged
+      // kernel and spend self-heal budget on a restart.
+      _log('error', '数据面持续无响应，触发内核自愈重启');
+      _healthConsecutiveFailures = 0;
+      _dataPlaneDegraded = false;
+      _healthSwitchAttempted = false;
+      _stopHealthProbe();
+      _stableTimer?.cancel();
+      _runningArmedGeneration = -1;
+      _kernelState = KernelState.error;
+      unawaited(KernelChannel.stop().catchError((Object e) {
+        _log('warn', '自愈重启前停止内核失败：$e');
+        return false;
+      }));
+      _scheduleSelfHeal('数据面探针持续失败');
+      notifyListeners();
+    }
+  }
 
   Timer? _startWatchdog;
 
@@ -2361,6 +2910,7 @@ class EngineController extends ChangeNotifier {
   void _armStartWatchdog(int generation) {
     _cancelWatchdog();
     final deadline = DateTime.now().add(startTimeout);
+    var pollFailuresLogged = false;
     _startWatchdog = Timer.periodic(const Duration(seconds: 2), (timer) {
       if (generation != _connectGeneration ||
           _kernelState != KernelState.starting) {
@@ -2384,8 +2934,11 @@ class EngineController extends ChangeNotifier {
             ));
             return;
           }
-        } catch (_) {
-          // Poll failures are covered by the deadline below.
+        } catch (e) {
+          if (!pollFailuresLogged) {
+            pollFailuresLogged = true;
+            _log('warn', '启动看门狗状态轮询失败（将按超时处理）：$e');
+          }
         }
         if (DateTime.now().isAfter(deadline) &&
             generation == _connectGeneration &&
@@ -2397,7 +2950,11 @@ class EngineController extends ChangeNotifier {
               '请到设置 → 日志中心查看，或重启 App 后重试。';
           _log('error', _lastError!);
           notifyListeners();
-          unawaited(KernelChannel.stop().catchError((Object _) => false));
+          unawaited(KernelChannel.stop().catchError((Object e) {
+            _log('warn', '启动超时后停止内核失败：$e');
+            return false;
+          }));
+          if (_wantConnected) _scheduleSelfHeal('内核启动超时');
         }
       }());
     });
@@ -2405,9 +2962,24 @@ class EngineController extends ChangeNotifier {
 
   /// Compile the current profile and hand it to the kernel.
   /// Returns true only when the kernel accepted the start request;
-  /// the running state itself arrives via events.
-  Future<bool> connect() async {
-    if (busy || connected) return connected;
+  /// the running state itself arrives via events. A manual connect
+  /// refills the self-heal budget.
+  Future<bool> connect() => _connectInternal(manual: true);
+
+  Future<bool> _connectInternal({required bool manual}) {
+    if (busy || connected) return Future<bool>.value(connected);
+    if (manual) _resetSelfHealBudget();
+    final int tokenAtCall = _connectGeneration;
+    return _enqueueLifecycle<bool>(() async {
+      // Superseded while queued (a stop landed after this call):
+      // do not start an orphan kernel behind the user's back.
+      if (tokenAtCall != _connectGeneration) return false;
+      if (busy || connected) return connected;
+      return _connectOnce();
+    });
+  }
+
+  Future<bool> _connectOnce() async {
     final needsProxy = !_profile.finalDirect ||
         _profile.policies.any(
           (p) => p.enabled && p.action.type == FlowActionType.route,
@@ -2423,10 +2995,23 @@ class EngineController extends ChangeNotifier {
     final generation = ++_connectGeneration;
     bool cancelled() => generation != _connectGeneration;
     _kernelState = KernelState.starting;
+    _startingConfigCompiled = false;
     _lastError = null;
     _setStage('准备 VPN 授权');
 
     try {
+      // Android 13+ notification permission, asked once before
+      // the first connect so the foreground-service notification
+      // is actually visible. Denial never blocks connecting.
+      if (!_notificationPermissionRequested) {
+        _notificationPermissionRequested = true;
+        final bool? granted =
+            await KernelChannel.requestNotificationPermission();
+        if (cancelled()) return false;
+        if (granted == false) {
+          _log('warn', '通知权限未授予：连接通知可能不显示，可在系统设置中开启');
+        }
+      }
       // VPN permission first: the system dialog must appear
       // immediately, not after minutes of rule-set downloads.
       // prepareVpn waits for the user's decision in the system
@@ -2436,6 +3021,7 @@ class EngineController extends ChangeNotifier {
       final prepared = await KernelChannel.prepareVpn();
       if (cancelled()) return false;
       if (!prepared) {
+        _wantConnected = false;
         _kernelState = KernelState.stopped;
         _connectStage = null;
         _lastError = 'VPN 授权已取消，未连接。';
@@ -2446,17 +3032,31 @@ class EngineController extends ChangeNotifier {
       await _ensureRuleSetsCached();
       if (cancelled()) return false;
       _setStage('编译配置');
-      final config = compileConfig(_profileForCompile(), _nodes,
-          detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{},
-          options: compileOptions);
-      final configJson = jsonEncode(config);
+      await _sanitizeRulesetPaths();
+      if (cancelled()) return false;
+      final ({String? json, List<String> problems}) compiled =
+          _compileChecked();
+      if (compiled.json == null) {
+        // Bad config never touches the kernel.
+        _wantConnected = false;
+        _kernelState = KernelState.error;
+        _connectStage = null;
+        _lastError = '配置预检未通过，未启动内核：${compiled.problems.join('；')}';
+        _log('error', _lastError!);
+        notifyListeners();
+        return false;
+      }
+      _startingConfigCompiled = true;
       _setStage('启动内核');
       final accepted = await KernelChannel.start(
-        configJson,
+        compiled.json!,
         profileName: _profile.name,
       ).timeout(const Duration(seconds: 15));
       if (cancelled()) {
-        unawaited(KernelChannel.stop().catchError((Object _) => false));
+        unawaited(KernelChannel.stop().catchError((Object e) {
+          _log('warn', '取消启动后停止内核失败：$e');
+          return false;
+        }));
         return false;
       }
       _kernelAvailable = true;
@@ -2467,6 +3067,10 @@ class EngineController extends ChangeNotifier {
         _log('error', _lastError!);
         notifyListeners();
         return false;
+      }
+      _wantConnected = true;
+      if (_selfHealState == SelfHealState.recovering) {
+        _selfHealState = SelfHealState.idle;
       }
       _log('info', '内核启动请求已受理（方案：${_profile.name}），等待内核就绪');
       _armStartWatchdog(generation);
@@ -2483,6 +3087,7 @@ class EngineController extends ChangeNotifier {
     } on MissingPluginException {
       if (cancelled()) return false;
       _kernelAvailable = false;
+      _wantConnected = false;
       _kernelState = KernelState.error;
       _connectStage = null;
       _lastError = '内核未集成：当前构建不含 sing-box 内核（libbox），'
@@ -2510,28 +3115,59 @@ class EngineController extends ChangeNotifier {
   }
 
   Future<void> disconnect() async {
-    if (_kernelState == KernelState.stopped) return;
-    // Cancel any in-flight connect (pre-download / waiting for the
-    // kernel) so tapping again during "启动中" actually stops it.
+    if (_kernelState == KernelState.stopped && _lifecyclePending == 0) {
+      return;
+    }
+    // Preempt immediately: bump the token so an in-flight start
+    // aborts at its next await, cancel heal/health, then serialise
+    // the actual stop behind the start's settle.
     _connectGeneration++;
+    _wantConnected = false;
+    _cancelSelfHeal();
+    _stableTimer?.cancel();
+    _stopHealthProbe();
     _cancelWatchdog();
     _connectStage = null;
-    _kernelState = KernelState.stopping;
+    _pendingReloadAfterStart = false;
+    if (_kernelState == KernelState.starting ||
+        _kernelState == KernelState.running) {
+      _kernelState = KernelState.stopping;
+    }
     notifyListeners();
+    final Future<void> stop = _enqueueLifecycle<void>(_disconnectOnce);
+    try {
+      // A start wedged in the VPN dialog must not wedge the stop
+      // forever: after the grace period force the stop anyway
+      // (the queued stop later re-runs idempotently, and the
+      // stale start's own cancel path stops any orphan).
+      await stop.timeout(const Duration(seconds: 12));
+    } on TimeoutException {
+      _log('warn', '停止排队超时，直接向内核发出停止');
+      unawaited(KernelChannel.stop().catchError((Object e) {
+        _log('warn', '强制停止内核失败：$e');
+        return false;
+      }));
+    }
+  }
+
+  Future<void> _disconnectOnce() async {
     try {
       await KernelChannel.stop().timeout(const Duration(seconds: 10));
       _kernelState = KernelState.stopped;
       _connectedSince = null;
-    } on MissingPluginException {
+    } on MissingPluginException catch (e) {
+      _log('warn', '断开时内核通道不存在，按已停止处理：$e');
       _kernelAvailable = false;
       _kernelState = KernelState.stopped;
       _connectedSince = null;
     } on TimeoutException {
       _kernelState = KernelState.error;
       _lastError = '断开超时：内核无响应，请重启 App。';
+      _log('error', _lastError!);
     } catch (e) {
       _kernelState = KernelState.error;
       _lastError = '断开失败：$e';
+      _log('error', _lastError!);
     }
     notifyListeners();
   }
@@ -2549,11 +3185,17 @@ class EngineController extends ChangeNotifier {
       if (status.state == KernelState.running) {
         _connectedSince ??=
             DateTime.fromMillisecondsSinceEpoch(status.sinceEpochMs);
+        // Adopted a kernel started outside this session (boot
+        // recovery): treat as wanted so a crash self-heals.
+        _wantConnected = true;
+        _onKernelRunning();
       }
-    } on MissingPluginException {
+    } on MissingPluginException catch (e) {
+      _log('warn', '内核信息查询失败（内核未集成）：$e');
       _kernelAvailable = false;
       _coreVersion = 'unavailable';
-    } catch (_) {
+    } catch (e) {
+      _log('warn', '内核信息查询失败：$e');
       _kernelAvailable = false;
     }
     notifyListeners();
@@ -2562,14 +3204,283 @@ class EngineController extends ChangeNotifier {
   bool _reloadInFlight = false;
   bool _reloadQueued = false;
 
-  /// Hot-reload the running kernel after a profile edit. Coalesced:
-  /// a switch made while a reload is still being handed to the
-  /// platform queues one more pass with the latest profile instead
-  /// of racing a second start the native guard would drop (the
-  /// scene then never reached the kernel). Failures land in
-  /// [lastError] / logs; success is only claimed once the platform
-  /// accepted the config.
+  /// Edits made while the kernel is still starting: coalesced
+  /// here and flushed as one reload when running arrives, instead
+  /// of being dropped (the start compiled the pre-edit profile).
+  bool _pendingReloadAfterStart = false;
+  bool get pendingReloadAfterStart => _pendingReloadAfterStart;
+
+  int _reloadGeneration = 0;
+  ReloadReceipt _reloadReceipt = ReloadReceipt(
+    state: ReloadReceiptState.idle,
+    generation: 0,
+    at: DateTime.fromMillisecondsSinceEpoch(0),
+  );
+  ReloadReceipt get lastReloadReceipt => _reloadReceipt;
+  Timer? _reloadAckTimer;
+
+  void _setReloadReceipt(ReloadReceiptState state, [String? message]) {
+    _reloadAckTimer?.cancel();
+    _reloadAckTimer = null;
+    _reloadReceipt = ReloadReceipt(
+      state: state,
+      generation: _reloadGeneration,
+      at: _clock(),
+      message: message,
+    );
+    notifyListeners();
+  }
+
+  /// Native applied/rolled-back markers (log or state message).
+  /// Only resolves a pending receipt; stale markers with no
+  /// reload in flight are ignored.
+  void _resolveReloadMarker(String message) {
+    if (!_reloadReceipt.isPending) return;
+    final String m = message.toLowerCase();
+    if (message.contains('配置已回滚') ||
+        m.contains('reload rolled back') ||
+        m.contains('config rolled back')) {
+      _lastError = '配置热重载失败，内核已回滚到上一配置';
+      _log('error', _lastError!);
+      _setReloadReceipt(ReloadReceiptState.rolledBack, message);
+    } else if (message.contains('配置已应用') ||
+        message.contains('热重载已生效') ||
+        m.contains('reload applied') ||
+        m.contains('config applied')) {
+      _log('info', '配置热重载已生效');
+      _setReloadReceipt(ReloadReceiptState.applied, message);
+    }
+  }
+
+  void _armReloadAckTimeout(int generation) {
+    _reloadAckTimer?.cancel();
+    _reloadAckTimer = Timer(reloadAckTimeout, () {
+      if (_reloadGeneration != generation || !_reloadReceipt.isPending) {
+        return;
+      }
+      _log(
+          'warn',
+          '配置热重载已受理但 ${reloadAckTimeout.inSeconds} 秒内未收到生效回执，'
+              '请留意实际出口是否已切换');
+      _setReloadReceipt(ReloadReceiptState.timedOut,
+          '等待生效回执超时（${reloadAckTimeout.inSeconds} 秒）');
+    });
+  }
+
+  /// Validate + compile + preflight. Returns the JSON only when
+  /// validation has no errors and the compiled config passes;
+  /// a failing config must never reach a running kernel (it
+  /// would take the working tunnel down with it). Warnings are
+  /// recorded in [lastCompileWarnings] and logged once per
+  /// distinct warning set.
+  ({String? json, List<String> problems}) _compileChecked() {
+    final Map<String, String> detours =
+        _app?.state.nodeDetours ?? const <String, String>{};
+    final CompileOptions options = compileOptions;
+    // Pre-start validation against the real profile (errors block
+    // start / hot-reload before the kernel is touched), then
+    // compile the run profile (uncached remote sets disabled)
+    // with warnings. Warnings land in state + log, de-duplicated
+    // by signature so repeated reloads do not spam the log.
+    final List<CompileIssue> issues = validateCompileInputs(
+      _profile,
+      _nodes,
+      detourByNodeId: detours,
+      options: options,
+    );
+    final CompileResult result = compileConfigWithWarnings(
+      _profileForCompile(),
+      _nodes,
+      detourByNodeId: detours,
+      options: options,
+    );
+    final Set<String> seenWarnings = <String>{};
+    final List<CompileIssue> warnings = <CompileIssue>[
+      for (final CompileIssue issue in <CompileIssue>[
+        ...issues.where((CompileIssue i) => !i.isError),
+        ...result.warnings,
+      ])
+        if (seenWarnings.add('${issue.code}|${issue.subjectId ?? ''}')) issue,
+    ];
+    _lastCompileWarnings = warnings;
+    final String signature = warnings
+        .map((CompileIssue i) => '${i.code}|${i.subjectId ?? ''}|${i.message}')
+        .join('\n');
+    if (signature != _lastCompileWarningSignature) {
+      _lastCompileWarningSignature = signature;
+      for (final CompileIssue warning in warnings) {
+        _log('warn', '配置警告：${warning.message}');
+      }
+    }
+    final List<String> problems = <String>[
+      for (final CompileIssue issue in issues)
+        if (issue.isError) issue.message,
+      ...validateCompiledConfig(result.config),
+      ...?_configPreflight?.call(result.config),
+    ];
+    if (problems.isNotEmpty) return (json: null, problems: problems);
+    return (json: jsonEncode(result.config), problems: const <String>[]);
+  }
+
+  /// Local structural preflight for a compiled sing-box config:
+  /// the failures that make the kernel reject (or crash on) a
+  /// config — duplicate/empty tags, dangling detour/final/DNS
+  /// references, detour cycles, clashing inbound ports, local
+  /// rule-sets without a path. Pure and synchronous; the compiler
+  /// may later supply a deeper validator via [ConfigPreflight].
+  @visibleForTesting
+  static List<String> validateCompiledConfig(Map<String, dynamic> config) {
+    final List<String> problems = <String>[];
+    List<Map<String, dynamic>> mapsOf(Object? raw) => raw is List
+        ? raw
+            .whereType<Map>()
+            .map((e) => e.map((k, v) => MapEntry(k.toString(), v)))
+            .toList()
+        : <Map<String, dynamic>>[];
+
+    final List<Map<String, dynamic>> outbounds = mapsOf(config['outbounds']);
+    final List<Map<String, dynamic>> endpoints = mapsOf(config['endpoints']);
+    if (outbounds.isEmpty && endpoints.isEmpty) {
+      problems.add('配置没有任何出口（outbounds 为空）');
+    }
+    final Set<String> tags = <String>{};
+    final Map<String, String> detourOf = <String, String>{};
+    for (final Map<String, dynamic> outbound in <Map<String, dynamic>>[
+      ...outbounds,
+      ...endpoints,
+    ]) {
+      final String tag = '${outbound['tag'] ?? ''}';
+      if (tag.isEmpty) {
+        problems.add('存在无 tag 的出口');
+        continue;
+      }
+      if (!tags.add(tag)) problems.add('出口 tag 重复：$tag');
+      final Object? detour = outbound['detour'];
+      if (detour is String && detour.isNotEmpty) detourOf[tag] = detour;
+      final Object? members = outbound['outbounds'];
+      if (members is List && members.isEmpty) {
+        problems.add('出口组 $tag 没有成员');
+      }
+    }
+    detourOf.forEach((String tag, String detour) {
+      if (detour == tag) {
+        problems.add('出口 $tag 的 detour 指向自己');
+      } else if (!tags.contains(detour)) {
+        problems.add('出口 $tag 的 detour 指向不存在的 $detour');
+      }
+    });
+    // Detour cycles would loop the kernel dialer.
+    for (final String start in detourOf.keys) {
+      final Set<String> seen = <String>{start};
+      String? cursor = detourOf[start];
+      while (cursor != null) {
+        if (!seen.add(cursor)) {
+          problems.add('detour 链存在环（涉及 $start）');
+          break;
+        }
+        cursor = detourOf[cursor];
+      }
+    }
+    final Map<String, dynamic> route =
+        config['route'] is Map ? mapsOf(<Object?>[config['route']]).first : {};
+    final Object? finalTag = route['final'];
+    if (finalTag is String && finalTag.isNotEmpty && !tags.contains(finalTag)) {
+      problems.add('route.final 指向不存在的出口 $finalTag');
+    }
+    final Set<String> ruleSetTags = <String>{};
+    for (final Map<String, dynamic> ref in mapsOf(route['rule_set'])) {
+      final String tag = '${ref['tag'] ?? ''}';
+      if (tag.isEmpty || !ruleSetTags.add(tag)) {
+        problems.add('规则集 tag 为空或重复：$tag');
+      }
+      if (ref['type'] == 'local' && ('${ref['path'] ?? ''}').isEmpty) {
+        problems.add('本地规则集 $tag 缺少 path');
+      }
+    }
+    final Set<int> inboundPorts = <int>{};
+    for (final Map<String, dynamic> inbound in mapsOf(config['inbounds'])) {
+      final Object? port = inbound['listen_port'];
+      if (port is num) {
+        final int p = port.toInt();
+        if (p < 1 || p > 65535) {
+          problems.add('入站 ${inbound['tag']} 端口不合法：$p');
+        } else if (!inboundPorts.add(p)) {
+          problems.add('入站端口冲突：$p');
+        }
+      }
+    }
+    final Map<String, dynamic> dns =
+        config['dns'] is Map ? mapsOf(<Object?>[config['dns']]).first : {};
+    final Set<String> dnsTags = <String>{
+      for (final Map<String, dynamic> server in mapsOf(dns['servers']))
+        '${server['tag'] ?? ''}',
+    };
+    final Object? dnsFinal = dns['final'];
+    if (dnsFinal is String &&
+        dnsFinal.isNotEmpty &&
+        !dnsTags.contains(dnsFinal)) {
+      problems.add('dns.final 指向不存在的 DNS 服务器 $dnsFinal');
+    }
+    return problems;
+  }
+
+  /// Verify cached rule-set files before compiling: a missing or
+  /// corrupt (.srs magic mismatch) cache path is cleared so the
+  /// set falls back to remote/skipped instead of handing the
+  /// kernel a path that kills it on load. Returns how many paths
+  /// were cleared.
+  Future<int> _sanitizeRulesetPaths() async {
+    var cleared = 0;
+    final List<RuleSetRef> next = <RuleSetRef>[];
+    for (final RuleSetRef ref in _profile.ruleSets) {
+      final String? path = ref.path;
+      if (path == null || path.isEmpty) {
+        next.add(ref);
+        continue;
+      }
+      var ok = false;
+      try {
+        final File file = File(path);
+        if (await file.exists() && await file.length() > 4) {
+          final List<int> head = await file.openRead(0, 4).first;
+          // .srs magic "SRS" + version byte; source-format sets
+          // (json/text) only need to be non-empty.
+          ok = ref.format != 'binary' ||
+              (head.length >= 3 &&
+                  head[0] == 0x53 &&
+                  head[1] == 0x52 &&
+                  head[2] == 0x53);
+        }
+      } catch (e) {
+        _log('warn', '规则集缓存校验失败（${ref.tag}）：$e');
+      }
+      if (ok) {
+        next.add(ref);
+      } else {
+        cleared++;
+        _log('warn', '规则集缓存已损坏或丢失，已清除本地路径：${ref.tag}');
+        next.add(ref.copyWith(clearCache: true, lastError: '本地缓存损坏，已清除'));
+      }
+    }
+    if (cleared > 0) {
+      _profile = _profile.copyWith(ruleSets: next);
+      _persist();
+      notifyListeners();
+    }
+    return cleared;
+  }
+
+  /// Hot-reload the running kernel after an edit. Coalesced:
+  /// edits during a reload queue one more pass with the latest
+  /// profile; edits during start queue behind the start and flush
+  /// on running. The receipt distinguishes accepted / applied /
+  /// rolled-back / timed-out; preflight failure never touches
+  /// the running kernel.
   void _reloadIfRunning() {
+    if (_kernelState == KernelState.starting) {
+      _pendingReloadAfterStart = true;
+      return;
+    }
     if (!connected) return;
     if (_reloadInFlight) {
       _reloadQueued = true;
@@ -2580,24 +3491,35 @@ class EngineController extends ChangeNotifier {
       try {
         do {
           _reloadQueued = false;
+          final int generation = ++_reloadGeneration;
           final String sceneName = _profile.name;
-          final configJson = jsonEncode(compileConfig(
-              _profileForCompile(), _nodes,
-              detourByNodeId:
-                  _app?.state.nodeDetours ?? const <String, String>{},
-              options: compileOptions));
+          await _sanitizeRulesetPaths();
+          if (!connected) break;
+          final ({String? json, List<String> problems}) compiled =
+              _compileChecked();
+          if (compiled.json == null) {
+            _lastError = '配置预检未通过，运行中的内核未受影响：${compiled.problems.join('；')}';
+            _log('error', _lastError!);
+            _setReloadReceipt(ReloadReceiptState.preflightFailed, _lastError);
+            break;
+          }
           final bool accepted =
-              await KernelChannel.start(configJson, profileName: sceneName);
+              await KernelChannel.start(compiled.json!, profileName: sceneName)
+                  .timeout(const Duration(seconds: 15));
           if (accepted) {
-            _log('info', '配置已热重载（$sceneName）');
+            _log('info', '配置热重载已受理（$sceneName），等待内核生效回执');
+            _setReloadReceipt(ReloadReceiptState.accepted, sceneName);
+            _armReloadAckTimeout(generation);
           } else {
             _lastError = '配置热重载未被内核受理（$sceneName）';
             _log('error', _lastError!);
+            _setReloadReceipt(ReloadReceiptState.rejected, _lastError);
           }
         } while (_reloadQueued && connected);
       } catch (e) {
         _lastError = '配置热重载失败：$e';
         _log('error', _lastError!);
+        _setReloadReceipt(ReloadReceiptState.rejected, _lastError);
       } finally {
         _reloadInFlight = false;
       }
@@ -2692,7 +3614,10 @@ class EngineController extends ChangeNotifier {
       final String? tag = tags.poolTags[_profile.finalPoolId] ??
           (tags.poolTags.isEmpty ? null : tags.poolTags.values.first);
       if (tag != null) {
-        await KernelChannel.urlTestGroup(tag).catchError((Object _) => false);
+        await KernelChannel.urlTestGroup(tag).catchError((Object e) {
+          _log('warn', '出口测速触发失败（$tag）：$e');
+          return false;
+        });
       }
     } finally {
       _probingCurrentExit = false;
@@ -2714,8 +3639,10 @@ class EngineController extends ChangeNotifier {
         final Map<String, ProbeResult> results = await probeNodes(targets);
         _app?.recordProbeResults(results);
       }
-    } catch (_) {
-      // Scheduled probing must never surface as an app error.
+    } catch (e) {
+      // Scheduled probing must never surface as an app error,
+      // but it must leave a trace.
+      _log('warn', '定时测速失败：$e');
     } finally {
       _probingAllNodes = false;
     }
@@ -2892,8 +3819,10 @@ class EngineController extends ChangeNotifier {
     _groupsWaiters.add(check);
     try {
       for (final String poolTag in tags.poolTags.values) {
-        unawaited(KernelChannel.urlTestGroup(poolTag)
-            .catchError((Object _) => false));
+        unawaited(KernelChannel.urlTestGroup(poolTag).catchError((Object e) {
+          _log('warn', '经代理测速触发失败（$poolTag）：$e');
+          return false;
+        }));
       }
       check();
       await done.future.timeout(timeout, onTimeout: () {});
@@ -2961,9 +3890,10 @@ class EngineController extends ChangeNotifier {
         _cpuPercent = stats.cpuPercent;
         notifyListeners();
       }
-    } catch (_) {
+    } catch (e) {
       // No native side (tests / other platforms): CPU stays null
       // and the UI shows it as still sampling, never a fake 0.
+      _log('warn', '系统状态查询失败：$e');
     }
   }
 
@@ -3005,17 +3935,18 @@ class EngineController extends ChangeNotifier {
           day,
           () => DailyTraffic(day: day),
         );
-        if (upDelta > 0) bucket.uplinkBytes += upDelta;
-        if (downDelta > 0) bucket.downlinkBytes += downDelta;
+        bucket.add(uplink: upDelta, downlink: downDelta);
         // Traffic events arrive ~1/s while connected; persist the
-        // totals at most every 30 s (plus on stop, see state events).
+        // totals at most every 30 s (plus on stop, see state
+        // events). Accounting persists engine bookkeeping ONLY:
+        // it must not rewrite the profile / whole app state.
         final DateTime now = _clock();
         if (_lastTrafficPersistAt == null ||
             now.difference(_lastTrafficPersistAt!) >=
                 const Duration(seconds: 30)) {
           _lastTrafficPersistAt = now;
           pruneDailyTraffic(_dailyTraffic, now: now);
-          _persist();
+          _persistEngineState();
         }
       }
     }
@@ -3101,14 +4032,14 @@ class EngineController extends ChangeNotifier {
     final DateTime? last = _lastLogPersistAt;
     if (last == null || now.difference(last) >= const Duration(seconds: 5)) {
       _lastLogPersistAt = now;
-      _persist();
+      _persistEngineState();
       return;
     }
     // Flush the tail of the burst once the window opens.
     _logPersistTimer ??= Timer(const Duration(seconds: 5), () {
       _logPersistTimer = null;
       _lastLogPersistAt = DateTime.now();
-      if (!_disposed) _persist();
+      if (!_disposed) _persistEngineState();
     });
   }
 
@@ -3179,7 +4110,9 @@ class EngineController extends ChangeNotifier {
     if (dest.isEmpty) return '';
     if (dest.startsWith('[')) {
       final int end = dest.indexOf(']');
-      return end > 0 ? dest.substring(1, end).toLowerCase() : dest.toLowerCase();
+      return end > 0
+          ? dest.substring(1, end).toLowerCase()
+          : dest.toLowerCase();
     }
     final List<String> parts = dest.split(':');
     if (parts.length == 2 && int.tryParse(parts[1]) != null) {
@@ -3261,8 +4194,9 @@ class EngineController extends ChangeNotifier {
                 ? event.outboundType
                 : (closing?.outboundType ?? ''),
             rule: event.rule.isNotEmpty ? event.rule : (closing?.rule ?? ''),
-            network:
-                event.network.isNotEmpty ? event.network : (closing?.network ?? ''),
+            network: event.network.isNotEmpty
+                ? event.network
+                : (closing?.network ?? ''),
             uplinkBytes: (closing?.uplinkBytes ?? 0) +
                 (event.uplinkDelta > 0 ? event.uplinkDelta : 0),
             downlinkBytes: (closing?.downlinkBytes ?? 0) +
@@ -3405,7 +4339,7 @@ class EngineController extends ChangeNotifier {
     }
     final int removed = before - _logs.length;
     if (removed > 0) {
-      _persist();
+      _persistEngineState();
       notifyListeners();
     }
     return removed;
@@ -3502,9 +4436,17 @@ class EngineController extends ChangeNotifier {
       if (regular.isNotEmpty) {
         final updater = _rulesetUpdater();
         var lastProgressBucket = -1;
+        // onMerged is the single merge point for the batch: the
+        // merged refs are adopted below (after custom sets) and
+        // the whole update hot-reloads exactly once at the end,
+        // never once per set / per lane.
+        List<RuleSetRef>? mergedRegularRefs;
         final regularResults = await updater.updateAll(
           regular,
           force: force,
+          onMerged: (results, mergedRefs) {
+            mergedRegularRefs = mergedRefs;
+          },
           onProgress: (done, total, tag) {
             _rulesetProgress = (done, targets.length, tag);
             _rulesetStatus = '正在更新规则集 $done/${targets.length}（$tag）';
@@ -3523,11 +4465,19 @@ class EngineController extends ChangeNotifier {
             _notifyRulesetProgress();
           },
         );
-        for (final r in regularResults) {
+        final Map<String, RulesetUpdateResult> regularByTag =
+            <String, RulesetUpdateResult>{
+          for (final RulesetUpdateResult r in regularResults) r.ref.tag: r,
+        };
+        for (final RuleSetRef mergedRef
+            in mergedRegularRefs ?? regularResults.map((r) => r.ref)) {
+          final RulesetUpdateResult? r = regularByTag[mergedRef.tag];
+          if (r == null) continue;
           results.add(RulesetUpdateResult(
             ref: r.error == null
-                ? r.ref.copyWith(clearLastError: true)
-                : r.ref.copyWith(lastError: _humanizeRulesetError(r.error!)),
+                ? mergedRef.copyWith(clearLastError: true)
+                : mergedRef.copyWith(
+                    lastError: _humanizeRulesetError(r.error!)),
             updated: r.updated,
             error: r.error,
           ));
@@ -3568,7 +4518,11 @@ class EngineController extends ChangeNotifier {
       _log(failed == 0 ? 'info' : 'warn', _rulesetStatus!);
       lastRulesetResults = results;
       _persist();
-      _reloadIfRunning();
+      // One reload for the whole batch, and only when something
+      // actually changed (or a corrupt cache path was cleared):
+      // a no-op update must not bounce the running kernel.
+      final int cleared = await _sanitizeRulesetPaths();
+      if (updated > 0 || cleared > 0) _reloadIfRunning();
       return _rulesetStatus!;
     } catch (e) {
       _rulesetStatus = '规则集更新失败：${_humanizeRulesetError(e)}';
@@ -3626,6 +4580,9 @@ class EngineController extends ChangeNotifier {
       _replaceRuleSetRef(ref.copyWith(lastError: reason));
       _rulesetStatus = '$label 更新失败：$reason';
       _persist();
+      // If the failure left a corrupt cache behind, clear its
+      // path and reload once without it.
+      if (await _sanitizeRulesetPaths() > 0) _reloadIfRunning();
       return _rulesetStatus!;
     } finally {
       _updatingRuleSets = false;
@@ -3832,7 +4789,8 @@ class EngineController extends ChangeNotifier {
         return null;
       }
       return normalized;
-    } catch (_) {
+    } catch (e) {
+      _log('warn', '规则集链接解析失败（$raw）：$e');
       return null;
     }
   }
@@ -4196,8 +5154,9 @@ class EngineController extends ChangeNotifier {
                   ),
                 ));
         }
-      } catch (_) {
+      } catch (e) {
         // Keep preset defaults on any shape mismatch.
+        _log('warn', '引擎状态恢复失败，已回退默认方案：$e');
       }
     }
     _profile = _mergePresetAdditions(_profile);
@@ -4283,38 +5242,77 @@ class EngineController extends ChangeNotifier {
     await updateRuleSets(force: false);
   }
 
+  /// Profile edit persist: profile write-back + engine state.
   void _persist() {
     _writeProfileToApp();
-    unawaited(_store.save(<String, dynamic>{
-      'version': 1,
-      'activePresetId': _profile.id,
-      if (_app == null) 'profile': _profile.toJson(),
-      if (_app == null) 'nodes': _nodes.map((n) => n.toJson()).toList(),
-      'totalUplinkBytes': _totalUplinkBytes,
-      'totalDownlinkBytes': _totalDownlinkBytes,
-      'dailyTraffic': _dailyTraffic.map(
-        (String day, DailyTraffic t) =>
-            MapEntry<String, dynamic>(day, t.toJson()),
-      ),
-      'logs': _logs
-          .skip(_logs.length > 100 ? _logs.length - 100 : 0)
-          .map((e) => e.toJson())
-          .toList(),
-    }).catchError((Object _) {}));
+    _persistEngineState();
+  }
+
+  bool _enginePersistScheduled = false;
+  DateTime? _lastPersistErrorLogAt;
+
+  /// Engine bookkeeping only (traffic totals / logs / preset id),
+  /// debounced by microtask coalescing: a burst of edits in one
+  /// turn writes the state file once with the final snapshot.
+  /// Traffic accounting and log flushing use this directly so
+  /// they never rewrite the profile or the whole app document.
+  void _persistEngineState() {
+    if (_enginePersistScheduled) return;
+    _enginePersistScheduled = true;
+    scheduleMicrotask(_flushEnginePersist);
+  }
+
+  void _flushEnginePersist() {
+    if (!_enginePersistScheduled) return;
+    _enginePersistScheduled = false;
+    {
+      unawaited(_store.save(<String, dynamic>{
+        'version': 1,
+        'activePresetId': _profile.id,
+        if (_app == null) 'profile': _profile.toJson(),
+        if (_app == null) 'nodes': _nodes.map((n) => n.toJson()).toList(),
+        'totalUplinkBytes': _totalUplinkBytes,
+        'totalDownlinkBytes': _totalDownlinkBytes,
+        'dailyTraffic': _dailyTraffic.map(
+          (String day, DailyTraffic t) =>
+              MapEntry<String, dynamic>(day, t.toJson()),
+        ),
+        'logs': _logs
+            .skip(_logs.length > 100 ? _logs.length - 100 : 0)
+            .map((e) => e.toJson())
+            .toList(),
+      }).catchError((Object e) {
+        // Log at most once a minute: _log itself schedules a
+        // throttled persist, and a dead disk must not loop.
+        final DateTime now = DateTime.now();
+        if (_lastPersistErrorLogAt == null ||
+            now.difference(_lastPersistErrorLogAt!) >=
+                const Duration(minutes: 1)) {
+          _lastPersistErrorLogAt = now;
+          _log('warn', '引擎状态保存失败：$e');
+        }
+      }));
+    }
   }
 
   bool _disposed = false;
 
   @override
   void dispose() {
+    _flushEnginePersist();
     _disposed = true;
     _maintenanceTimer?.cancel();
     _exitProbeTimer?.cancel();
     _allNodesProbeTimer?.cancel();
     _logNotifyTimer?.cancel();
     _logPersistTimer?.cancel();
+    _selfHealTimer?.cancel();
+    _stableTimer?.cancel();
+    _healthTimer?.cancel();
+    _reloadAckTimer?.cancel();
     _automation?.stop();
     _cancelWatchdog();
+    if (_app?.onLog == _log) _app?.onLog = null;
     _app?.removeListener(_syncFromApp);
     unawaited(_eventSub?.cancel());
     super.dispose();

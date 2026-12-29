@@ -86,6 +86,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         // as the in-flight start returns.
         @Volatile private var pendingConfig: String? = null
         @Volatile private var pendingProfileName: String? = null
+        @Volatile private var pendingIsReload: Boolean = false
 
         // Explicit user/system stop suppresses crash self-healing;
         // cleared on every fresh start request. Shared across
@@ -200,11 +201,22 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     }
 
     /** Foreground promotion on main thread; core start on executor. */
-    private fun startWithConfig(config: String, isRollback: Boolean = false) {
+    private fun startWithConfig(
+        config: String,
+        isRollback: Boolean = false,
+        forceReload: Boolean = false,
+    ) {
+        // A start while already running is a hot reload: its
+        // success/failure must emit the 配置已应用 / 配置已回滚
+        // marker the Dart engine's reload receipt waits for. A
+        // config queued behind a reload keeps that classification
+        // even though state has since moved to starting/error.
+        val isReload = forceReload || state == "running"
         if (startGuard.get()) {
             // Queue instead of dropping: the newest scene wins.
             pendingConfig = config
             pendingProfileName = profileName
+            pendingIsReload = isReload || lastRunningConfig != null
             stageLog("start queued: start already in progress")
             return
         }
@@ -218,7 +230,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         } else {
             startForeground(NOTIFICATION_ID, buildNotification())
         }
-        coreExecutor.execute { startCore(config, isRollback) }
+        coreExecutor.execute { startCore(config, isRollback, isReload) }
     }
 
     override fun onRevoke() {
@@ -247,7 +259,11 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     }
 
     /** Runs on [coreExecutor]; may block while sing-box starts. */
-    private fun startCore(configJson: String, isRollback: Boolean = false) {
+    private fun startCore(
+        configJson: String,
+        isRollback: Boolean = false,
+        isReload: Boolean = false,
+    ) {
         if (!startGuard.compareAndSet(false, true)) {
             stageLog("startCore ignored: start already in progress")
             return
@@ -307,6 +323,16 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                 "running",
                 if (isRollback) "新配置启动失败，已回滚到上次可用配置" else "内核已启动",
             )
+            // Reload receipt markers for the Dart engine (log
+            // channel; _resolveReloadMarker). Rollback success is
+            // the rolled-back receipt even when the failing config
+            // was a reload; plain reload success is applied.
+            when {
+                isRollback ->
+                    KernelEvents.emitLog("error", "[reload] 配置已回滚到上次可用配置")
+                isReload ->
+                    KernelEvents.emitLog("info", "[reload] 配置已应用")
+            }
             // Stable for 60s: crash-restart budget resets, so an
             // isolated crash hours later still self-heals.
             healExecutor.schedule({
@@ -331,8 +357,10 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         // so rollback / queued configs can start immediately.
         val queued = pendingConfig
         val queuedName = pendingProfileName
+        val queuedIsReload = pendingIsReload
         pendingConfig = null
         pendingProfileName = null
+        pendingIsReload = false
         when {
             userStopRequested.get() -> {
                 if (failure != null) {
@@ -346,9 +374,10 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                 // newest intent; it wins over rollback.
                 profileName = queuedName
                 stageLog("applying queued config")
-                startWithConfig(queued)
+                startWithConfig(queued, forceReload = queuedIsReload)
             }
-            failure != null -> handleStartFailure(configJson, isRollback, failure!!)
+            failure != null ->
+                handleStartFailure(configJson, isRollback, failure!!, isReload)
         }
     }
 
@@ -364,6 +393,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         configJson: String,
         isRollback: Boolean,
         failure: Throwable,
+        isReload: Boolean = false,
     ) {
         val good = BootState.savedConfig(this)
         if (!isRollback && good != null && good != configJson) {
@@ -376,6 +406,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         scheduleAutoRestart(
             configJson,
             "内核启动失败（${failure.message ?: failure.javaClass.simpleName}）",
+            isReload,
         )
     }
 
@@ -386,7 +417,11 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
      * unexpectedly while running. Exhaustion surfaces [reason]
      * as the final error instead of looping forever.
      */
-    private fun scheduleAutoRestart(configJson: String, reason: String) {
+    private fun scheduleAutoRestart(
+        configJson: String,
+        reason: String,
+        isReload: Boolean = false,
+    ) {
         if (userStopRequested.get()) return
         val delayMs = BootState.consumeRestartAttempt(this)
         if (delayMs == null) {
@@ -404,7 +439,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             try { boxService.closeService() } catch (_: Throwable) {}
             try { tunFd?.close() } catch (_: Exception) {}
             tunFd = null
-            startWithConfig(configJson)
+            startWithConfig(configJson, forceReload = isReload)
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
@@ -567,12 +602,27 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             // in exclude/off mode do we addDisallowedApplication(self).
             val includePackages = options.includePackage
                 .filter { it != packageName }
+            var allowedCount = 0
             for (pkg in includePackages) {
                 try {
                     builder.addAllowedApplication(pkg)
+                    allowedCount++
                 } catch (e: Exception) {
                     Log.w(TAG, "addAllowedApplication($pkg) failed", e)
                 }
+            }
+            // Fail closed: include mode was requested (raw list
+            // non-empty) but filtering (only self selected) or
+            // addAllowedApplication failures (uninstalled apps,
+            // the compiler's empty-include sentinel) left nothing
+            // allowed. Establishing now would proxy every app —
+            // the opposite of include mode — so refuse to start.
+            if (options.includePackage.isNotEmpty() && allowedCount == 0) {
+                error(
+                    "per-app include mode has no usable application " +
+                        "(selected apps are uninstalled or empty); " +
+                        "refusing to start instead of proxying all apps",
+                )
             }
             if (includePackages.isEmpty()) {
                 for (pkg in options.excludePackage) {

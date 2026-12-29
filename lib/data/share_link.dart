@@ -20,36 +20,92 @@ String shareLinkOf(ProxyNode node) {
     return '?${p.entries.map((MapEntry<String, String> e) => '${e.key}=${Uri.encodeQueryComponent(e.value)}').join('&')}';
   }
 
+  String alpn() {
+    final Object? raw = node.options['alpn'];
+    return raw is List ? raw.map((Object? e) => '$e').join(',') : '';
+  }
+
+  String headersJson(String key) {
+    final Object? raw = node.options[key];
+    if (raw is Map && raw.isNotEmpty) {
+      return jsonEncode(<String, String>{
+        for (final MapEntry<dynamic, dynamic> e in raw.entries)
+          e.key.toString(): e.value.toString(),
+      });
+    }
+    return '';
+  }
+
+  // Transport query params shared by vless/trojan: ws/grpc/
+  // httpupgrade carry path+host, xhttp carries its own fields.
+  Map<String, String> transportParams() {
+    final String type = opt('transportType');
+    if (type == 'xhttp') {
+      return <String, String>{
+        'type': 'xhttp',
+        'path': opt('xhttpPath'),
+        'host': opt('xhttpHost'),
+        'mode': opt('xhttpMode'),
+        'extra': opt('xhttpExtra'),
+        'headers': headersJson('xhttpHeaders'),
+      };
+    }
+    return <String, String>{
+      'type': type,
+      'path': opt('wsPath'),
+      'host': opt('wsHost'),
+      'serviceName': opt('grpcServiceName'),
+      'headers': headersJson('wsHeaders'),
+    };
+  }
+
   switch (node.protocol) {
     case ProxyProtocol.shadowsocks:
       final String userInfo = base64Url
           .encode(utf8.encode('${node.method ?? ''}:${node.password ?? ''}'))
           .replaceAll('=', '');
       return 'ss://$userInfo@$authority'
-          '${query(<String, String>{'plugin': opt('plugin')})}#$name';
+          '${query(<String, String>{
+            'plugin': opt('plugin').isEmpty
+                ? ''
+                : (opt('pluginOpts').isEmpty
+                    ? opt('plugin')
+                    : '${opt('plugin')};${opt('pluginOpts')}'),
+          })}#$name';
     case ProxyProtocol.trojan:
       return 'trojan://${Uri.encodeComponent(node.password ?? '')}@$authority'
           '${query(<String, String>{
             'sni': opt('sni'),
             'allowInsecure': node.optionBool('insecure') ? '1' : '',
-            'type': opt('transportType'),
-            'path': opt('wsPath'),
-            'host': opt('wsHost'),
+            'alpn': alpn(),
+            'fp': opt('fingerprint'),
+            'pinSHA256': opt('certPinSha256'),
+            ...transportParams(),
           })}#$name';
     case ProxyProtocol.vless:
+      // Reality nodes imported from Clash/sing-box carry the
+      // public key but no `security` option: derive it, or the
+      // exported link silently loses REALITY entirely.
+      final String security = opt('security').isNotEmpty
+          ? opt('security')
+          : (opt('realityPublicKey').isNotEmpty
+              ? 'reality'
+              : (node.optionBool('tls') ? 'tls' : 'none'));
       return 'vless://${node.uuid ?? ''}@$authority'
           '${query(<String, String>{
             'encryption': 'none',
-            'security': opt('security'),
+            'security': security,
             'sni': opt('sni'),
             'fp': opt('fingerprint'),
             'pbk': opt('realityPublicKey'),
             'sid': opt('realityShortId'),
+            'spx': opt('realitySpiderX'),
             'flow': opt('flow'),
-            'type': opt('transportType'),
-            'path': opt('wsPath'),
-            'host': opt('wsHost'),
-            'serviceName': opt('grpcServiceName'),
+            'alpn': alpn(),
+            'allowInsecure': node.optionBool('insecure') ? '1' : '',
+            'pinSHA256': opt('certPinSha256'),
+            'packetEncoding': opt('packetEncoding'),
+            ...transportParams(),
           })}#$name';
     case ProxyProtocol.vmess:
       final Map<String, dynamic> payload = <String, dynamic>{
@@ -62,10 +118,14 @@ String shareLinkOf(ProxyNode node) {
         'scy': opt('security').isEmpty ? 'auto' : opt('security'),
         'net': opt('transportType').isEmpty ? 'tcp' : opt('transportType'),
         'type': 'none',
-        'host': opt('wsHost'),
-        'path': opt('wsPath'),
+        'host': opt('wsHost').isNotEmpty ? opt('wsHost') : opt('httpHost'),
+        'path': opt('transportType') == 'grpc'
+            ? opt('grpcServiceName')
+            : (opt('wsPath').isNotEmpty ? opt('wsPath') : opt('httpPath')),
         'tls': node.optionBool('tls') ? 'tls' : '',
         'sni': opt('sni'),
+        'fp': opt('fingerprint'),
+        'alpn': alpn(),
       };
       return 'vmess://${base64.encode(utf8.encode(jsonEncode(payload)))}';
     case ProxyProtocol.hysteria2:
@@ -75,6 +135,8 @@ String shareLinkOf(ProxyNode node) {
             'insecure': node.optionBool('insecure') ? '1' : '',
             'obfs': opt('obfsType'),
             'obfs-password': opt('obfsPassword'),
+            'alpn': alpn(),
+            'pinSHA256': opt('certPinSha256'),
           })}#$name';
     case ProxyProtocol.tuic:
       return 'tuic://${node.uuid ?? ''}:${Uri.encodeComponent(node.password ?? '')}@$authority'
@@ -83,6 +145,8 @@ String shareLinkOf(ProxyNode node) {
             'congestion_control': opt('congestionControl'),
             'udp_relay_mode': opt('udpRelayMode'),
             'allow_insecure': node.optionBool('insecure') ? '1' : '',
+            'alpn': alpn(),
+            'pinSHA256': opt('certPinSha256'),
           })}#$name';
     case ProxyProtocol.socks:
     case ProxyProtocol.http:
@@ -99,6 +163,8 @@ String shareLinkOf(ProxyNode node) {
           '${query(<String, String>{
             'sni': opt('sni'),
             'insecure': node.optionBool('insecure') ? '1' : '',
+            'alpn': alpn(),
+            'pinSHA256': opt('certPinSha256'),
           })}#$name';
     case ProxyProtocol.hysteria:
       return 'hysteria://$authority'

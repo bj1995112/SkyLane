@@ -32,5 +32,7 @@ class MainActivity : FlutterActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         // 定位权限（读 Wi-Fi 名称供自动化匹配）结果回复挂起调用。
         KernelChannel.onLocationPermissionResult(requestCode, grantResults)
+        // 通知权限（Android 13+，连接前申请）结果回复挂起调用。
+        KernelChannel.onNotificationPermissionResult(requestCode, grantResults)
     }
 }

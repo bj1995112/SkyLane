@@ -110,7 +110,7 @@ void main() {
 
   test('custom rule beats policies, in compiled order', () async {
     final SimOutcome out =
-        await _sim(const SimInput(domain: 'special.example.com'));
+        await _sim(const SimInput(domain: 'special.example.com', port: 443));
     expect(out.hit, isNotNull);
     expect(out.hit!.rule['domain_suffix'], <String>['special.example.com']);
     // Sniff + ip_is_private precede it in compiled order; a bare
@@ -122,7 +122,7 @@ void main() {
   });
 
   test('private IP hits compiled ip_is_private direct rule', () async {
-    final SimOutcome out = await _sim(const SimInput(ip: '192.168.1.1'));
+    final SimOutcome out = await _sim(const SimInput(ip: '192.168.1.1', port: 443));
     expect(out.hit!.rule['ip_is_private'], isTrue);
     expect(out.outboundTag, 'direct');
     expect(out.certain, isTrue);
@@ -226,6 +226,7 @@ void _realisticTests() {
   test('resolved public IP decides private rule definitely', () async {
     final SimOutcome out = await _sim(const SimInput(
       domain: 'special.example.com',
+      port: 443,
       resolvedIps: <String>['8.8.8.8'],
       dnsMs: 12,
     ));
@@ -246,6 +247,7 @@ void _realisticTests() {
   test('mixed private/public answers stay candidate', () async {
     final SimOutcome out = await _sim(const SimInput(
       domain: 'special.example.com',
+      port: 443,
       resolvedIps: <String>['192.168.1.9', '8.8.8.8'],
     ));
     expect(out.certain, isFalse);
@@ -275,7 +277,7 @@ void _realisticTests() {
     final List<SimOutcome> outs = await simulateBatch(
       config,
       profile,
-      parseSimBatch('special.example.com\nwww.bilibili.com'),
+      parseSimBatch('special.example.com:443\nwww.bilibili.com:443'),
       lookup: (String host) async =>
           <InternetAddress>[InternetAddress('8.8.8.8')],
     );

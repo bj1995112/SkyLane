@@ -3,6 +3,9 @@
     <!-- VPN 前台服务与通知 -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Android 13+ 通知为运行时权限：声明只是前提，还必须在运行时
+         申请（当前原生层尚未申请，属 Kotlin/Dart 路待办）；未授权时
+         前台服务通知可能不在通知栏展示，但隧道本身不受影响。 -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 网络状态监测（切网重连、接口变化）与订阅拉取 -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -12,13 +15,13 @@
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- 读取当前 Wi-Fi 名称（SSID）供自动化规则匹配：Android 10+ 要求
          精确定位权限才返回真实 SSID。仅在用户使用 Wi-Fi 自动化规则时
-         运行时申请，不采集/上报位置。 -->
+         运行时申请（KernelChannel.requestLocationPermission），
+         不采集/上报位置。
+         不声明 NEARBY_WIFI_DEVICES：原生层从未运行时申请它，声明了
+         只是多一个危险权限面；若将来改走 Android 13+ 的
+         NEARBY_WIFI_DEVICES（neverForLocation）读 SSID，必须与运行时
+         申请代码同批恢复声明，并评估给精确定位加 maxSdkVersion。 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
-    <!-- Android 13+ 读取 Wi-Fi SSID 的替代权限（neverForLocation：
-         只读网络名不推断位置）；与精确定位二选一授权即可。 -->
-    <uses-permission
-        android:name="android.permission.NEARBY_WIFI_DEVICES"
-        android:usesPermissionFlags="neverForLocation" />
     <!-- 开机自连（BootReceiver 读 BootState 保存的最后配置） -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- 检查更新后下载 APK 并拉起系统安装器（FileProvider） -->
@@ -31,12 +34,21 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- 无相机设备也可安装，扫码页会提示改用手动粘贴 -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <!-- 定位只用于读 SSID，无 GPS/定位硬件的设备也可安装 -->
+    <uses-feature android:name="android.hardware.location" android:required="false" />
 
+    <!-- allowBackup=false：应用数据含订阅链接令牌、节点密码、WebDAV
+         凭据与内核配置（skylane_state.json / engine_state.json），
+         禁止云备份与设备间迁移带走这些文件。代价是换机/重装不自动
+         恢复数据，用户用应用内 WebDAV 备份或重新导入订阅。
+         不要改回 true 或加 fullBackupContent 放行个别文件，除非先
+         把敏感字段拆出状态文件并逐文件审计。 -->
     <application
         android:label="SkyLane"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round">
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:allowBackup="false">
         <activity
             android:name=".MainActivity"
             android:exported="true"

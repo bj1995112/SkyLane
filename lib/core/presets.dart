@@ -13,6 +13,7 @@ library;
 import 'dart:convert';
 
 import 'models.dart';
+import 'ruleset_updater.dart' show sanitizeImportedRulesetRef;
 
 /// URL template for SagerNet geosite rule-sets.
 String geositeUrl(String category) =>
@@ -1120,5 +1121,232 @@ TemplateImport parseTemplateExport(String text) {
   if (profile.policies.isEmpty) {
     throw const FormatException('模板不含策略');
   }
-  return (profile: profile, nodes: nodes);
+  // Template text is external input: rule-set refs must not
+  // smuggle a local cache path from the exporting install.
+  final RoutingProfile sanitized = profile.copyWith(
+    ruleSets: profile.ruleSets.map(sanitizeImportedRulesetRef).toList(),
+  );
+  return (profile: sanitized, nodes: nodes);
+}
+
+// ---------------------------------------------------------------------------
+// Three-way merge for subscription strategy updates
+// ---------------------------------------------------------------------------
+
+/// Outcome of [mergeImportedProfile]: the merged profile plus
+/// human-readable notes for every place both sides changed the
+/// same thing (the user's version won) so the update report can
+/// say what was kept instead of silently overwriting edits.
+typedef ImportedProfileMerge = ({RoutingProfile profile, List<String> notes});
+
+bool _sameJson(Object? a, Object? b) => jsonEncode(a) == jsonEncode(b);
+
+/// Three-way merge of a subscription strategy update.
+///
+/// [base] is the profile as last imported (the snapshot taken at
+/// import/update time), [current] is what the user has now
+/// (possibly edited), [incoming] is the newly mapped profile.
+/// Per pool / policy / rule-set / custom rule (by id/tag) and per
+/// scalar setting:
+///  - only incoming changed  -> take incoming;
+///  - only the user changed  -> keep the user's version
+///    (including deletions and additions);
+///  - both changed the same entry differently -> keep the
+///    user's version and note the conflict;
+///  - both made the same change -> that change.
+/// Policy order follows incoming unless only the user reordered.
+/// User-added entries keep their relative position as far as the
+/// incoming order allows. This is deliberately entry-granular:
+/// field-level merging inside one edited policy would invent
+/// combinations neither side chose.
+ImportedProfileMerge mergeImportedProfile({
+  required RoutingProfile base,
+  required RoutingProfile current,
+  required RoutingProfile incoming,
+}) {
+  final List<String> notes = <String>[];
+
+  List<T> mergeList<T>(
+    List<T> baseList,
+    List<T> currentList,
+    List<T> incomingList,
+    String Function(T) idOf,
+    Object? Function(T) jsonOf,
+    String label,
+    String Function(T) nameOf,
+  ) {
+    final Map<String, T> baseById = <String, T>{
+      for (final T e in baseList) idOf(e): e,
+    };
+    final Map<String, T> currentById = <String, T>{
+      for (final T e in currentList) idOf(e): e,
+    };
+    final Set<String> incomingIds = <String>{
+      for (final T e in incomingList) idOf(e),
+    };
+    final List<T> out = <T>[];
+    for (final T inc in incomingList) {
+      final String id = idOf(inc);
+      final T? bas = baseById[id];
+      final T? cur = currentById[id];
+      if (bas == null) {
+        // New from the provider (or user-added with a colliding
+        // id): incoming wins only when the user has no such entry.
+        if (cur != null && !_sameJson(jsonOf(cur), jsonOf(inc))) {
+          notes.add('$label「${nameOf(cur)}」与订阅新增同名条目冲突，已保留你的版本');
+          out.add(cur);
+        } else {
+          out.add(inc);
+        }
+        continue;
+      }
+      if (cur == null) {
+        // User deleted it. Stay deleted unless the provider also
+        // changed it, in which case deletion still wins (the user
+        // said no) but the change is reported.
+        if (!_sameJson(jsonOf(bas), jsonOf(inc))) {
+          notes.add('订阅更新了你已删除的$label「${nameOf(inc)}」，仍保持删除');
+        }
+        continue;
+      }
+      final bool userChanged = !_sameJson(jsonOf(cur), jsonOf(bas));
+      final bool providerChanged = !_sameJson(jsonOf(inc), jsonOf(bas));
+      if (!userChanged) {
+        out.add(inc);
+      } else if (!providerChanged || _sameJson(jsonOf(cur), jsonOf(inc))) {
+        out.add(cur);
+      } else {
+        notes.add('$label「${nameOf(cur)}」你和订阅都改过，已保留你的版本');
+        out.add(cur);
+      }
+    }
+    // Entries the provider dropped: keep only user edits/additions.
+    for (int i = 0; i < currentList.length; i++) {
+      final T cur = currentList[i];
+      final String id = idOf(cur);
+      if (incomingIds.contains(id)) continue;
+      final T? bas = baseById[id];
+      if (bas != null && _sameJson(jsonOf(cur), jsonOf(bas))) {
+        continue; // provider removed an untouched entry
+      }
+      if (bas != null) {
+        notes.add('订阅移除了$label「${nameOf(cur)}」，但你改过它，已保留');
+      }
+      // User-added (or kept) entry: restore near its old position.
+      final int at = i.clamp(0, out.length);
+      out.insert(at, cur);
+    }
+    return out;
+  }
+
+  final List<ExitPool> pools = mergeList<ExitPool>(
+    base.pools,
+    current.pools,
+    incoming.pools,
+    (ExitPool p) => p.id,
+    (ExitPool p) => p.toJson(),
+    '出口池',
+    (ExitPool p) => p.name,
+  );
+  List<FlowPolicy> policies = mergeList<FlowPolicy>(
+    base.policies,
+    current.policies,
+    incoming.policies,
+    (FlowPolicy p) => p.id,
+    (FlowPolicy p) => p.toJson(),
+    '策略',
+    (FlowPolicy p) => p.name,
+  );
+  // Order: if only the user reordered (incoming order == base
+  // order for the surviving ids), honour the user's order.
+  List<String> orderOf(List<FlowPolicy> ps, Set<String> keep) => <String>[
+        for (final FlowPolicy p in ps)
+          if (keep.contains(p.id)) p.id,
+      ];
+  final Set<String> surviving = <String>{
+    for (final FlowPolicy p in policies) p.id,
+  };
+  final List<String> baseOrder = orderOf(base.policies, surviving);
+  final List<String> incomingOrder = orderOf(incoming.policies, surviving);
+  final List<String> currentOrder = orderOf(current.policies, surviving);
+  if (_sameJson(baseOrder, incomingOrder) &&
+      !_sameJson(baseOrder, currentOrder) &&
+      currentOrder.length == surviving.length) {
+    final Map<String, FlowPolicy> byId = <String, FlowPolicy>{
+      for (final FlowPolicy p in policies) p.id: p,
+    };
+    policies = <FlowPolicy>[
+      for (final String id in currentOrder) byId[id]!,
+    ];
+  } else if (!_sameJson(baseOrder, incomingOrder) &&
+      !_sameJson(baseOrder, currentOrder) &&
+      !_sameJson(incomingOrder, currentOrder)) {
+    notes.add('策略顺序你和订阅都改过，已按订阅的新顺序');
+  }
+
+  final List<RuleSetRef> ruleSets = mergeList<RuleSetRef>(
+    base.ruleSets,
+    current.ruleSets,
+    incoming.ruleSets,
+    (RuleSetRef r) => r.tag,
+    (RuleSetRef r) => r.toJson(),
+    '规则集',
+    (RuleSetRef r) => r.displayName ?? r.tag,
+  );
+  final List<CustomRule> customRules = mergeList<CustomRule>(
+    base.customRules,
+    current.customRules,
+    incoming.customRules,
+    (CustomRule r) => r.id,
+    (CustomRule r) => r.toJson(),
+    '自定义规则',
+    (CustomRule r) => r.value,
+  );
+
+  T scalar<T>(T bas, T cur, T inc, String label) {
+    if (_sameJson(cur, bas)) return inc;
+    if (_sameJson(inc, bas) || _sameJson(cur, inc)) return cur;
+    notes.add('$label你和订阅都改过，已保留你的设置');
+    return cur;
+  }
+
+  // Built directly (not copyWith) so a scalar the user cleared
+  // to null stays cleared.
+  final RoutingProfile merged = RoutingProfile(
+    id: incoming.id,
+    name: incoming.name,
+    description: scalar(
+        base.description, current.description, incoming.description, '方案说明'),
+    policies: policies,
+    pools: pools,
+    ruleSets: ruleSets,
+    customRules: customRules,
+    dns: DnsSettings.fromJson(scalar<Map<String, dynamic>>(
+      base.dns.toJson(),
+      current.dns.toJson(),
+      incoming.dns.toJson(),
+      'DNS 设置',
+    )),
+    finalPoolId: scalar(
+        base.finalPoolId, current.finalPoolId, incoming.finalPoolId, '兜底出口池'),
+    finalDirect: scalar(
+        base.finalDirect, current.finalDirect, incoming.finalDirect, '兜底直连'),
+    blockQuic: scalar(
+        base.blockQuic, current.blockQuic, incoming.blockQuic, 'QUIC 拦截'),
+    tunEnabled: scalar(
+        base.tunEnabled, current.tunEnabled, incoming.tunEnabled, 'TUN 开关'),
+    mixedPort:
+        scalar(base.mixedPort, current.mixedPort, incoming.mixedPort, '混合端口'),
+    clashApiEnabled: incoming.clashApiEnabled,
+    clashApiPort: incoming.clashApiPort,
+    logLevel:
+        scalar(base.logLevel, current.logLevel, incoming.logLevel, '日志级别'),
+    rulesetSource: current.rulesetSource,
+    enabledRulesetSources: current.enabledRulesetSources,
+    customRulesetTemplate: current.customRulesetTemplate,
+    // User wiring stashes are local state, never provider data.
+    preservedPolicyBindings: current.preservedPolicyBindings,
+    preservedFinalPoolId: current.preservedFinalPoolId,
+  );
+  return (profile: merged, notes: notes);
 }

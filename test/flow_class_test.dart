@@ -39,15 +39,33 @@ void main() {
       domainSuffixes: const <String>['claude.ai'],
       ports: const <int>[993],
     )));
+    // Built-in rules also carry ports (53 hijack-dns, 853 DoT
+    // reject), so match this policy's exact conditions instead
+    // of any port rule.
     final List<Map<String, dynamic>> mine = rules
         .where((Map<String, dynamic> r) =>
-            r.containsKey('rule_set') ||
-            r.containsKey('domain_suffix') ||
-            // port 53 is the DNS hijack rule, not this policy.
-            (r.containsKey('port') && r['action'] != 'hijack-dns'))
+            (r['rule_set'] as List?)?.contains('geosite-openai') == true ||
+            (r['domain_suffix'] as List?)?.contains('claude.ai') == true ||
+            (r['port'] as List?)?.contains(993) == true)
         .toList();
     expect(mine, hasLength(3));
     expect(mine.every((Map<String, dynamic> r) => r.length <= 3), isTrue);
+    // Each OR group is its own rule: no rule combines two groups.
+    expect(
+      mine.every((Map<String, dynamic> r) =>
+          <String>['rule_set', 'domain_suffix', 'port']
+              .where(r.containsKey)
+              .length ==
+          1),
+      isTrue,
+    );
+    // The built-in DoT block is still there, separate from the policy.
+    expect(
+      rules.any((Map<String, dynamic> r) =>
+          (r['port'] as List?)?.contains(853) == true &&
+          r['action'] == 'reject'),
+      isTrue,
+    );
   });
 
   test('AND logic keeps one combined rule', () {

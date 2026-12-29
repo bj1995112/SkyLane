@@ -220,6 +220,9 @@ String buildBackupJson(StoredState state, {DateTime? exportedAt}) {
 /// hand-copied state file can be restored. Throws
 /// [WebDavException] with a user-facing reason on anything else.
 StoredState parseBackupJson(String text) {
+  if (text.length > 64 * 1024 * 1024) {
+    throw WebDavException('备份文件过大（超过 64 MB），无法恢复');
+  }
   final Object? decoded;
   try {
     decoded = jsonDecode(text);
@@ -240,16 +243,30 @@ StoredState parseBackupJson(String text) {
     if (version > backupVersion) {
       throw WebDavException('备份版本（v$version）比当前 App 新，请先升级 App');
     }
-    return StoredState.fromJson(
+    return _stateFromBackupDocument(
       inner.map((k, v) => MapEntry<String, dynamic>(k.toString(), v)),
     );
   }
   // Bare state document: must at least carry our schema marker.
   if (root.containsKey('schemaVersion') &&
       (root.containsKey('subscriptions') || root.containsKey('settings'))) {
-    return StoredState.fromJson(root);
+    return _stateFromBackupDocument(root);
   }
   throw WebDavException('备份文件格式不正确，无法恢复');
+}
+
+/// Schema gate + migration chain for a backup's state
+/// document: older backups migrate up, newer ones are refused
+/// with an upgrade message instead of being half-read.
+StoredState _stateFromBackupDocument(Map<String, dynamic> doc) {
+  try {
+    final (Map<String, dynamic> migrated, int _) = migrateStoredStateJson(doc);
+    return StoredState.fromJson(migrated);
+  } on FutureSchemaException catch (e) {
+    throw WebDavException('$e，请先升级 App 再恢复');
+  } on FormatException {
+    throw WebDavException('备份文件版本信息损坏，无法恢复');
+  }
 }
 
 /// Short summary of a parsed backup for the restore confirmation.

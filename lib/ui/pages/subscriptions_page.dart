@@ -104,6 +104,34 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// 全部 segment filter capsule: 全部 / 可用 / 收藏.
   String _nodeFilter = '全部';
 
+  /// Node-list paging: subscriptions can carry thousands of
+  /// nodes; rendering every row at once janks the tab. Lists
+  /// render one page and grow by a page per 显示更多 tap.
+  static const int _nodePageSize = 60;
+  int _allNodesCap = _nodePageSize;
+  final Map<String, int> _groupCaps = <String, int>{};
+
+  Widget _showMoreRow(int shown, int total, VoidCallback onMore) {
+    if (shown >= total) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.md),
+      child: Center(
+        child: TextButton.icon(
+          onPressed: onMore,
+          style: TextButton.styleFrom(
+            minimumSize: const Size(0, 44),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
+          ),
+          icon: const Icon(Icons.expand_more, size: 18),
+          label: Text(context.pick(
+            '显示更多（已显示 $shown / $total）',
+            'Show more ($shown / $total shown)',
+          )),
+        ),
+      ),
+    );
+  }
+
   Map<String, ImportScope> get _scopeBySourceId =>
       widget.controller.state.scopeBySubscriptionId
           .map((k, v) => MapEntry<String, ImportScope>(k, _scopeFromName(v)));
@@ -2351,7 +2379,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         _headerIconButton(
           context,
-          tooltip: '测速全部节点',
+          tooltip: context.tr('测速全部节点'),
           onTap: _speedTesting ? null : _speedTestAll,
           child: _speedTesting
               ? const SizedBox(
@@ -2368,7 +2396,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         const SizedBox(width: AppSpacing.sm),
         _headerIconButton(
           context,
-          tooltip: '搜索节点、分组与订阅',
+          tooltip: context.tr('搜索节点、分组与订阅'),
           onTap: _openSearch,
           child: Icon(
             Icons.search,
@@ -2378,7 +2406,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         const SizedBox(width: AppSpacing.sm),
         Tooltip(
-          message: '添加订阅',
+          message: context.tr('添加订阅'),
           child: Material(
             color: context.palette.capsuleSelected,
             shape: const CircleBorder(),
@@ -2475,7 +2503,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ),
           const SizedBox(height: AppSpacing.lg),
           Text(
-            title,
+            context.tr(title),
             textAlign: TextAlign.center,
             style: AppText.of(context).sectionTitle().copyWith(
                   fontSize: AppType.subtitle,
@@ -2486,7 +2514,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xl),
             child: Text(
-              subtitle,
+              context.tr(subtitle),
               textAlign: TextAlign.center,
               style: AppText.of(
                 context,
@@ -2827,19 +2855,28 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   .copyWith(fontSize: AppType.bodyCompact),
             ),
             const SizedBox(height: AppSpacing.sm),
-            Row(
+            // Wrap, not Row: at 320px / large text the switch,
+            // label and two actions overflow a single row.
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: AppSpacing.sm,
               children: <Widget>[
-                Switch(
-                  value: source.enabled,
-                  onChanged: (bool value) => _setSourceEnabled(source, value),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Switch(
+                      value: source.enabled,
+                      onChanged: (bool value) =>
+                          _setSourceEnabled(source, value),
+                    ),
+                    Text(
+                      context.tr(source.enabled ? '已启用' : '已停用'),
+                      style: AppText.of(context)
+                          .bodySmall()
+                          .copyWith(fontSize: AppType.bodyCompact),
+                    ),
+                  ],
                 ),
-                Text(
-                  source.enabled ? '已启用' : '已停用',
-                  style: AppText.of(context)
-                      .bodySmall()
-                      .copyWith(fontSize: AppType.bodyCompact),
-                ),
-                const Spacer(),
                 // Manual speed test / update stay available while
                 // disabled; only auto / 全部更新 skip it.
                 TextButton.icon(
@@ -2947,6 +2984,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.pill),
         child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          alignment: Alignment.center,
           padding: EdgeInsets.symmetric(
             horizontal: expand ? AppSpacing.s6 : AppSpacing.s14,
             vertical: AppSpacing.s9,
@@ -2964,7 +3003,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 Icon(icon, size: 16, color: context.palette.primarySolid),
                 const SizedBox(width: AppSpacing.s5),
                 Text(
-                  label,
+                  context.tr(label),
                   maxLines: 1,
                   style: AppText.of(context)
                       .bodySmall(context.palette.textPrimary)
@@ -3005,7 +3044,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
       child: Text(
-        '$count 节点',
+        context.pick('$count 节点', '$count nodes'),
         style: AppText.of(
           context,
         ).caption(AppColors.success).copyWith(fontWeight: FontWeight.w700),
@@ -3083,7 +3122,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ),
           if (expanded) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
-            for (int i = 0; i < nodes.length; i++) ...<Widget>[
+            for (int i = 0;
+                i <
+                    (nodes.length < (_groupCaps['ungrouped'] ?? _nodePageSize)
+                        ? nodes.length
+                        : (_groupCaps['ungrouped'] ?? _nodePageSize));
+                i++) ...<Widget>[
               _nodeRow(
                 nodes[i],
                 selected: nodes[i].id == _selectedNodeId,
@@ -3103,6 +3147,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               ),
               if (i != nodes.length - 1) const SizedBox(height: AppSpacing.sm),
             ],
+            _showMoreRow(
+              nodes.length < (_groupCaps['ungrouped'] ?? _nodePageSize)
+                  ? nodes.length
+                  : (_groupCaps['ungrouped'] ?? _nodePageSize),
+              nodes.length,
+              () => setState(() => _groupCaps['ungrouped'] =
+                  (_groupCaps['ungrouped'] ?? _nodePageSize) + _nodePageSize),
+            ),
           ],
         ],
       ),
@@ -3323,13 +3375,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               Text('组内暂无节点，点「编辑成员」添加。', style: AppText.of(context).caption())
             else ...<Widget>[
               TextField(
-                onChanged: (String v) =>
-                    setState(() => _poolQuery[group.id] = v),
+                onChanged: (String v) => setState(() {
+                  _poolQuery[group.id] = v;
+                  _groupCaps.remove(group.id);
+                }),
                 style: AppText.of(context).body(),
                 decoration: skyInputDecoration(
                   context,
-                  label: '搜索组内节点',
-                  hint: '名称、地区、协议或订阅',
+                  label: context.tr('搜索组内节点'),
+                  hint: context.tr('名称、地区、协议或订阅'),
                   icon: Icons.search,
                 ),
               ),
@@ -3366,9 +3420,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       style: AppText.of(context).caption(),
                     );
                   }
+                  final int cap = _groupCaps[group.id] ?? _nodePageSize;
+                  final int shown = members.length < cap ? members.length : cap;
                   return Column(
                     children: <Widget>[
-                      for (int i = 0; i < members.length; i++) ...<Widget>[
+                      for (int i = 0; i < shown; i++) ...<Widget>[
                         _groupMemberRow(
                           group,
                           members[i],
@@ -3378,6 +3434,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         if (i != members.length - 1)
                           const SizedBox(height: AppSpacing.sm),
                       ],
+                      _showMoreRow(shown, members.length, () {
+                        setState(
+                            () => _groupCaps[group.id] = cap + _nodePageSize);
+                      }),
                     ],
                   );
                 },
@@ -3709,22 +3769,28 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return <Widget>[
       TextField(
         controller: _queryController,
-        onChanged: (String value) => setState(() => _query = value),
+        onChanged: (String value) => setState(() {
+          _query = value;
+          _allNodesCap = _nodePageSize;
+        }),
         style: AppText.of(context).body(),
         decoration: skyInputDecoration(
           context,
-          label: '搜索节点',
-          hint: '名称、地区、协议或订阅',
+          label: context.tr('搜索节点'),
+          hint: context.tr('名称、地区、协议或订阅'),
           icon: Icons.search,
         ).copyWith(
           suffixIcon: _query.isEmpty
               ? null
               : IconButton(
-                  tooltip: '清除搜索',
+                  tooltip: context.tr('清除搜索'),
                   icon: const Icon(Icons.close, size: 18),
                   onPressed: () {
                     _queryController.clear();
-                    setState(() => _query = '');
+                    setState(() {
+                      _query = '';
+                      _allNodesCap = _nodePageSize;
+                    });
                   },
                 ),
         ),
@@ -3738,23 +3804,29 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               child: _FilterCapsule(
                 label: filter,
                 selected: _nodeFilter == filter,
-                onTap: () => setState(() => _nodeFilter = filter),
+                onTap: () => setState(() {
+                  _nodeFilter = filter;
+                  _allNodesCap = _nodePageSize;
+                }),
               ),
             ),
           const Spacer(),
           // Sort stays one compact capsule on the filter row
           // (speed test lives on the header bolt button).
           PopupMenuButton<String>(
-            tooltip: '排序方式',
+            tooltip: context.tr('排序方式'),
             initialValue: _sortMode,
-            onSelected: (String value) => setState(() => _sortMode = value),
+            onSelected: (String value) => setState(() {
+              _sortMode = value;
+              _allNodesCap = _nodePageSize;
+            }),
             itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
               for (final String mode in const <String>['延迟评分', '延迟', '名称'])
                 PopupMenuItem<String>(
                   value: mode,
                   child: Row(
                     children: <Widget>[
-                      Expanded(child: Text(mode)),
+                      Expanded(child: Text(context.tr(mode))),
                       if (mode == _sortMode)
                         Icon(
                           Icons.check,
@@ -3766,6 +3838,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
             ],
             child: Container(
+              constraints: const BoxConstraints(minHeight: 44),
               padding: const EdgeInsets.symmetric(
                   horizontal: AppSpacing.md, vertical: AppSpacing.sm),
               decoration: BoxDecoration(
@@ -3783,7 +3856,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   ),
                   const SizedBox(width: AppSpacing.xs),
                   Text(
-                    _sortMode,
+                    context.tr(_sortMode),
                     style: AppText.of(context)
                         .bodySmall(context.palette.textSecondary)
                         .copyWith(fontWeight: FontWeight.w600),
@@ -3816,7 +3889,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           actionLabel: '清除搜索',
           onAction: () {
             _queryController.clear();
-            setState(() => _query = '');
+            setState(() {
+              _query = '';
+              _allNodesCap = _nodePageSize;
+            });
           },
         )
       else if (nodes.isEmpty && _nodeFilter == '收藏')
@@ -3826,7 +3902,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           subtitle: '点节点左上角星标或长按选择「全局收藏」，会在全部池置顶并出现在这里；'
               '仅本池收藏只在对应池内置顶，不出现在这里。',
           actionLabel: '查看全部节点',
-          onAction: () => setState(() => _nodeFilter = '全部'),
+          onAction: () => setState(() {
+            _nodeFilter = '全部';
+            _allNodesCap = _nodePageSize;
+          }),
         )
       else if (nodes.isEmpty && _nodeFilter == '可用')
         _emptyState(
@@ -3836,8 +3915,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           actionLabel: _speedTesting ? '测速中…' : '立即测速',
           onAction: _speedTesting ? null : _speedTestAll,
         )
-      else
-        for (int i = 0; i < nodes.length; i++) ...<Widget>[
+      else ...<Widget>[
+        for (int i = 0;
+            i < (nodes.length < _allNodesCap ? nodes.length : _allNodesCap);
+            i++) ...<Widget>[
           _nodeRow(
             nodes[i],
             selected: nodes[i].id == _selectedNodeId,
@@ -3857,6 +3938,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ),
           if (i != nodes.length - 1) const SizedBox(height: AppSpacing.sm),
         ],
+        _showMoreRow(
+          nodes.length < _allNodesCap ? nodes.length : _allNodesCap,
+          nodes.length,
+          () => setState(() => _allNodesCap += _nodePageSize),
+        ),
+      ],
     ];
   }
 
@@ -3873,128 +3960,155 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final String? detourId = _detourByNodeId[node.id];
     // Info pseudo-nodes are marked, dimmed and not selectable /
     // long-pressable (no speed test, share or detour for them).
-    final Widget row = Material(
-      color: selected && !node.isInfo
-          ? AppColors.accentViolet.withValues(alpha: 0.10)
-          : context.palette.surface,
-      borderRadius: BorderRadius.circular(AppRadius.innerCard),
-      child: InkWell(
-        onTap: node.isInfo
-            ? () => showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口')
-            : onTap,
-        onLongPress: node.isInfo ? null : () => _nodeMenu(node),
+    final Widget row = Semantics(
+      button: !node.isInfo,
+      selected: selected && !node.isInfo,
+      child: Material(
+        color: selected && !node.isInfo
+            ? AppColors.accentViolet.withValues(alpha: 0.10)
+            : context.palette.surface,
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
-          padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.s14, vertical: AppSpacing.s10),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.innerCard),
-            border: Border.all(
-              color: selected
-                  ? AppColors.accentViolet.withValues(alpha: 0.45)
-                  : context.palette.border,
+        child: InkWell(
+          onTap: node.isInfo
+              ? () => showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口')
+              : onTap,
+          onLongPress: node.isInfo ? null : () => _nodeMenu(node),
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.s14, vertical: AppSpacing.s10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.innerCard),
+              border: Border.all(
+                color: selected
+                    ? AppColors.accentViolet.withValues(alpha: 0.45)
+                    : context.palette.border,
+              ),
             ),
-          ),
-          child: Row(
-            children: <Widget>[
-              RegionBadge(code: node.regionCode, size: AppSpacing.iconTile),
-              const SizedBox(width: AppSpacing.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    // Name owns its line (up to two lines); the
-                    // info badge no longer squeezes it from the
-                    // side, it wraps with the protocol line below.
-                    Text(
-                      node.name,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context).body().copyWith(
-                            fontSize: AppType.title,
-                            fontWeight: FontWeight.w700,
+            child: Row(
+              children: <Widget>[
+                RegionBadge(code: node.regionCode, size: AppSpacing.iconTile),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      // Name owns its line (up to two lines); the
+                      // info badge no longer squeezes it from the
+                      // side, it wraps with the protocol line below.
+                      Text(
+                        node.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(context).body().copyWith(
+                              fontSize: AppType.title,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                      const SizedBox(height: AppSpacing.xxs),
+                      Wrap(
+                        spacing: AppSpacing.s6,
+                        runSpacing: AppSpacing.xs,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
+                          // Scope label next to the protocol; the
+                          // star itself sits at the card's top-left
+                          // corner so it never squeezes the name.
+                          if (!node.isInfo &&
+                              favoriteScope != null &&
+                              favoriteScope != FavoriteScope.none)
+                            TagChip(
+                              label: _favoriteScopeLabel(favoriteScope),
+                              color: favoriteScope == FavoriteScope.poolOnly
+                                  ? AppColors.accentViolet
+                                  : AppColors.warning,
+                            ),
+                          if (node.isInfo)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.s6,
+                                vertical: AppSpacing.s1,
+                              ),
+                              decoration: BoxDecoration(
+                                color:
+                                    AppColors.warning.withValues(alpha: 0.14),
+                                borderRadius:
+                                    BorderRadius.circular(AppRadius.pill),
+                                border: Border.all(
+                                  color:
+                                      AppColors.warning.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Text(
+                                context.tr('信息'),
+                                style: TextStyle(
+                                  color: AppColors.warning,
+                                  fontSize: AppType.label,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          Text(
+                            node.isInfo
+                                ? context.tr('订阅信息 · 不是可用出口')
+                                : '${node.protocol}'
+                                    '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.of(
+                              context,
+                            )
+                                .bodySmall()
+                                .copyWith(fontSize: AppType.bodyCompact),
                           ),
-                    ),
-                    const SizedBox(height: AppSpacing.xxs),
-                    Wrap(
-                      spacing: AppSpacing.s6,
-                      runSpacing: AppSpacing.xs,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: <Widget>[
-                        // Scope label next to the protocol; the
-                        // star itself sits at the card's top-left
-                        // corner so it never squeezes the name.
-                        if (!node.isInfo &&
-                            favoriteScope != null &&
-                            favoriteScope != FavoriteScope.none)
-                          TagChip(
-                            label: _favoriteScopeLabel(favoriteScope),
-                            color: favoriteScope == FavoriteScope.poolOnly
-                                ? AppColors.accentViolet
-                                : AppColors.warning,
-                          ),
-                        if (node.isInfo)
+                          // Latency capsule rides the protocol
+                          // line so the ⋯ button on the right
+                          // never squeezes the node name.
                           Container(
                             padding: const EdgeInsets.symmetric(
-                              horizontal: AppSpacing.s6,
-                              vertical: AppSpacing.s1,
-                            ),
+                                horizontal: AppSpacing.s9,
+                                vertical: AppSpacing.xs),
                             decoration: BoxDecoration(
-                              color: AppColors.warning.withValues(alpha: 0.14),
+                              color: context.palette.surfaceMuted,
                               borderRadius:
                                   BorderRadius.circular(AppRadius.pill),
-                              border: Border.all(
-                                color:
-                                    AppColors.warning.withValues(alpha: 0.45),
-                              ),
                             ),
-                            child: const Text(
-                              '信息',
-                              style: TextStyle(
-                                color: AppColors.warning,
-                                fontSize: AppType.label,
-                                fontWeight: FontWeight.w700,
+                            child: Text(
+                              node.isInfo
+                                  ? context.tr('信息')
+                                  : node.latencyLabel,
+                              style: AppText.of(context).mono(
+                                size: 11.5,
+                                color: node.isInfo || node.latencyMs <= 0
+                                    ? context.palette.textMuted
+                                    : context.palette.textPrimary,
+                                weight: FontWeight.w600,
                               ),
                             ),
                           ),
-                        Text(
-                          node.isInfo
-                              ? '订阅信息 · 不是可用出口'
-                              : '${node.protocol}'
-                                  '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.of(
-                            context,
-                          ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.s9, vertical: AppSpacing.xs),
-                decoration: BoxDecoration(
-                  color: context.palette.surfaceMuted,
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                ),
-                child: Text(
-                  node.isInfo ? '信息' : node.latencyLabel,
-                  style: AppText.of(context).mono(
-                    size: 11.5,
-                    color: node.isInfo || node.latencyMs <= 0
-                        ? context.palette.textMuted
-                        : context.palette.textPrimary,
-                    weight: FontWeight.w600,
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-              ),
-            ],
+                const SizedBox(width: AppSpacing.sm),
+                if (!node.isInfo)
+                  IconButton(
+                    tooltip: context.tr('节点操作'),
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      Icons.more_vert,
+                      size: 20,
+                      color: context.palette.textMuted,
+                    ),
+                    onPressed: () => _nodeMenu(node),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -4014,48 +4128,66 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       children: <Widget>[
         row,
         Positioned(
-          left: -6,
-          top: -6,
+          // 44px hit area; the visible 24px badge stays pinned
+          // to the card's top-left corner (centred in the target
+          // offset so its corner position is unchanged).
+          left: -16,
+          top: -16,
           child: Tooltip(
             message: favoriteScope == FavoriteScope.none
-                ? '收藏（选作用域）'
-                : '${_favoriteScopeLabel(favoriteScope)} · 点按改作用域',
-            child: Material(
-              color: context.palette.surface,
-              shape: CircleBorder(
-                side: BorderSide(color: context.palette.border),
-              ),
-              elevation: 1,
-              child: InkWell(
-                customBorder: const CircleBorder(),
-                onTap: onFavoriteTap,
-                child: SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: <Widget>[
-                      Icon(
-                        favoriteScope == FavoriteScope.none
-                            ? Icons.star_border
-                            : Icons.star,
-                        size: 15,
-                        color: starColor,
-                      ),
-                      if (favoriteScope == FavoriteScope.both)
-                        Positioned(
-                          right: 2,
-                          bottom: 2,
-                          child: Container(
-                            width: 7,
-                            height: 7,
-                            decoration: const BoxDecoration(
-                              color: AppColors.accentViolet,
-                              shape: BoxShape.circle,
-                            ),
+                ? context.tr('收藏（选作用域）')
+                : '${context.tr(_favoriteScopeLabel(favoriteScope))} · '
+                    '${context.pick('点按改作用域', 'tap to change scope')}',
+            child: Semantics(
+              button: true,
+              label: context.tr('收藏（选作用域）'),
+              child: Material(
+                color: AppColors.transparent,
+                shape: const CircleBorder(),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onFavoriteTap,
+                  child: SizedBox(
+                    width: 44,
+                    height: 44,
+                    child: Center(
+                      child: Material(
+                        color: context.palette.surface,
+                        shape: CircleBorder(
+                          side: BorderSide(color: context.palette.border),
+                        ),
+                        elevation: 1,
+                        child: SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: <Widget>[
+                              Icon(
+                                favoriteScope == FavoriteScope.none
+                                    ? Icons.star_border
+                                    : Icons.star,
+                                size: 15,
+                                color: starColor,
+                              ),
+                              if (favoriteScope == FavoriteScope.both)
+                                Positioned(
+                                  right: 2,
+                                  bottom: 2,
+                                  child: Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: const BoxDecoration(
+                                      color: AppColors.accentViolet,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ),
                         ),
-                    ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -4082,11 +4214,13 @@ class _BlackCapsuleButton extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.pill),
-        child: Padding(
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.s28, vertical: AppSpacing.s13),
           child: Text(
-            label,
+            context.tr(label),
             style: TextStyle(
               color: context.palette.capsuleSelectedText,
               fontSize: AppType.title,
@@ -4113,34 +4247,40 @@ class _FilterCapsule extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: selected
-          ? context.palette.capsuleSelected
-          : context.palette.surfaceMuted,
-      borderRadius: BorderRadius.circular(AppRadius.pill),
-      child: InkWell(
-        onTap: onTap,
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected
+            ? context.palette.capsuleSelected
+            : context.palette.surfaceMuted,
         borderRadius: BorderRadius.circular(AppRadius.pill),
-        child: Container(
-          padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-            border: Border.all(
-              color: selected
-                  ? context.palette.capsuleSelected
-                  : context.palette.border,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              border: Border.all(
+                color: selected
+                    ? context.palette.capsuleSelected
+                    : context.palette.border,
+              ),
             ),
-          ),
-          child: Text(
-            label,
-            style: AppText.of(context)
-                .bodySmall(
-                  selected
-                      ? context.palette.capsuleSelectedText
-                      : context.palette.textSecondary,
-                )
-                .copyWith(fontWeight: FontWeight.w600),
+            child: Text(
+              context.tr(label),
+              style: AppText.of(context)
+                  .bodySmall(
+                    selected
+                        ? context.palette.capsuleSelectedText
+                        : context.palette.textSecondary,
+                  )
+                  .copyWith(fontWeight: FontWeight.w600),
+            ),
           ),
         ),
       ),
@@ -4291,7 +4431,7 @@ class _AddSheet extends StatelessWidget {
                 ),
                 const SizedBox(height: AppSpacing.sm),
                 Text(
-                  entry.label,
+                  context.tr(entry.label),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppText.of(
@@ -4300,7 +4440,7 @@ class _AddSheet extends StatelessWidget {
                 ),
                 const SizedBox(height: AppSpacing.xxs),
                 Text(
-                  entry.subtitle,
+                  context.tr(entry.subtitle),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
@@ -4339,7 +4479,7 @@ class _AddSheet extends StatelessWidget {
               const SizedBox(width: AppSpacing.sm),
               Flexible(
                 child: Text(
-                  entry.label,
+                  context.tr(entry.label),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: AppText.of(
@@ -4414,14 +4554,14 @@ class _SheetScaffold extends StatelessWidget {
                   const _SheetHandle(),
                   const SizedBox(height: AppSpacing.lg),
                   Text(
-                    title,
+                    context.tr(title),
                     style: AppText.of(
                       context,
                     ).pageTitle().copyWith(fontSize: AppType.metricLarge),
                   ),
                   const SizedBox(height: AppSpacing.xs),
                   Text(
-                    subtitle,
+                    context.tr(subtitle),
                     style: AppText.of(
                       context,
                     ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
@@ -4431,9 +4571,11 @@ class _SheetScaffold extends StatelessWidget {
                   const SizedBox(height: AppSpacing.sm),
                   Center(
                     child: TextButton(
+                      style:
+                          TextButton.styleFrom(minimumSize: const Size(0, 44)),
                       onPressed: () => Navigator.of(context).pop(),
                       child: Text(
-                        cancelLabel,
+                        context.tr(cancelLabel),
                         style: AppText.of(
                           context,
                         ).body(context.palette.textSecondary),

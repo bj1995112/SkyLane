@@ -96,12 +96,19 @@ void main() {
       expect(loaded.settings.askImportScope, isFalse);
     });
 
-    test('corrupt file falls back to empty and is kept as .bak', () async {
+    test('corrupt file falls back to empty and is archived', () async {
       final File file = File('${dir.path}/skylane_state.json');
       await file.writeAsString('{not json');
       final StoredState loaded = await AppStore(directory: dir).load();
       expect(loaded.subscriptions, isEmpty);
-      expect(await File('${file.path}.bak').exists(), isTrue);
+      expect(loaded.loadNotices.join(), contains('损坏'));
+      // The unreadable original is kept aside, not overwritten.
+      final List<FileSystemEntity> archived = dir
+          .listSync()
+          .where((FileSystemEntity e) => e.path.contains('.corrupt-'))
+          .toList();
+      expect(archived, hasLength(1));
+      expect(await File(archived.single.path).readAsString(), '{not json');
     });
   });
 

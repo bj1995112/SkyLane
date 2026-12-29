@@ -75,136 +75,141 @@ class ExitNodeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: selected
-          ? AppColors.accent.withValues(alpha: 0.09)
-          : context.palette.surfaceMuted,
-      borderRadius: BorderRadius.circular(AppRadius.innerCard),
-      child: InkWell(
-        onTap: onTap,
+    return Semantics(
+      button: onTap != null,
+      selected: selected,
+      child: Material(
+        color: selected
+            ? AppColors.accent.withValues(alpha: 0.09)
+            : context.palette.surfaceMuted,
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
-          padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.cardPadding,
-            vertical: AppSpacing.md,
-          ),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.innerCard),
-            border: Border.all(
-              color: selected
-                  ? AppColors.accent.withValues(alpha: 0.55)
-                  : context.palette.border,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.cardPadding,
+              vertical: AppSpacing.md,
             ),
-          ),
-          child: LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              final bool wide = constraints.maxWidth >= 560;
-              return Row(
-                children: <Widget>[
-                  RegionBadge(code: node.regionCode),
-                  const SizedBox(width: AppSpacing.md),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Row(
-                          children: <Widget>[
-                            Flexible(
-                              child: Text(
-                                node.name,
-                                style: AppText.of(context).body().copyWith(
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                            const SizedBox(width: AppSpacing.sm),
-                            StatusDot(
-                              color: AppColors.scoreColor(node.score),
-                              size: 7,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: AppSpacing.xxs),
-                        Text(
-                          node.city.isEmpty
-                              ? '${node.regionName} · ${node.sourceName}'
-                              : '${node.regionName} · ${node.city} · ${node.sourceName}',
-                          style: AppText.of(context)
-                              .bodySmall()
-                              .copyWith(fontSize: AppType.bodyCompact),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        if (node.isInfo || node.tags.isNotEmpty) ...<Widget>[
-                          const SizedBox(height: AppSpacing.s5),
-                          Wrap(
-                            spacing: 5,
-                            runSpacing: 4,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.innerCard),
+              border: Border.all(
+                color: selected
+                    ? AppColors.accent.withValues(alpha: 0.55)
+                    : context.palette.border,
+              ),
+            ),
+            child: LayoutBuilder(
+              builder: (BuildContext context, BoxConstraints constraints) {
+                final bool wide = constraints.maxWidth >= 560;
+                return Row(
+                  children: <Widget>[
+                    RegionBadge(code: node.regionCode),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Row(
                             children: <Widget>[
-                              if (node.isInfo)
-                                const TagChip(
-                                  label: '信息',
-                                  color: AppColors.warning,
+                              Flexible(
+                                child: Text(
+                                  node.name,
+                                  style: AppText.of(context).body().copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                              ...node.tags.map(
-                                (String tag) => TagChip(
-                                  label: tag,
-                                  color: tag == '疑似重复'
-                                      ? AppColors.warning
-                                      : AppColors.neutral,
-                                ),
+                              ),
+                              const SizedBox(width: AppSpacing.sm),
+                              StatusDot(
+                                color: AppColors.scoreColor(node.score),
+                                size: 7,
                               ),
                             ],
                           ),
+                          const SizedBox(height: AppSpacing.xxs),
+                          Text(
+                            node.city.isEmpty
+                                ? '${node.regionName} · ${node.sourceName}'
+                                : '${node.regionName} · ${node.city} · ${node.sourceName}',
+                            style: AppText.of(context)
+                                .bodySmall()
+                                .copyWith(fontSize: AppType.bodyCompact),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          if (node.isInfo || node.tags.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: AppSpacing.s5),
+                            Wrap(
+                              spacing: 5,
+                              runSpacing: 4,
+                              children: <Widget>[
+                                if (node.isInfo)
+                                  const TagChip(
+                                    label: '信息',
+                                    color: AppColors.warning,
+                                  ),
+                                ...node.tags.map(
+                                  (String tag) => TagChip(
+                                    label: tag,
+                                    color: tag == '疑似重复'
+                                        ? AppColors.warning
+                                        : AppColors.neutral,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: AppSpacing.md),
-                  TagChip(label: node.protocol, mono: true),
-                  const SizedBox(width: AppSpacing.lg),
-                  _metric(
-                    context,
-                    '延迟',
-                    node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
-                    'ms',
-                    AppColors.latencyColor(node.latencyMs),
-                  ),
-                  if (wide) ...<Widget>[
+                    const SizedBox(width: AppSpacing.md),
+                    TagChip(label: node.protocol, mono: true),
                     const SizedBox(width: AppSpacing.lg),
                     _metric(
                       context,
-                      '抖动',
-                      '${node.jitterMs}',
+                      '延迟',
+                      node.latencyMs <= 0 ? '-' : '${node.latencyMs}',
                       'ms',
-                      context.palette.textSecondary,
+                      AppColors.latencyColor(node.latencyMs),
                     ),
-                    const SizedBox(width: AppSpacing.lg),
-                    _metric(
-                      context,
-                      '丢包',
-                      node.lossPercent.toStringAsFixed(1),
-                      '%',
-                      AppColors.lossColor(node.lossPercent),
+                    if (wide) ...<Widget>[
+                      const SizedBox(width: AppSpacing.lg),
+                      _metric(
+                        context,
+                        '抖动',
+                        '${node.jitterMs}',
+                        'ms',
+                        context.palette.textSecondary,
+                      ),
+                      const SizedBox(width: AppSpacing.lg),
+                      _metric(
+                        context,
+                        '丢包',
+                        node.lossPercent.toStringAsFixed(1),
+                        '%',
+                        AppColors.lossColor(node.lossPercent),
+                      ),
+                    ],
+                    if (showScore) ...<Widget>[
+                      const SizedBox(width: AppSpacing.lg),
+                      _scoreBadge(context),
+                    ],
+                    const SizedBox(width: AppSpacing.sm),
+                    Icon(
+                      selected
+                          ? Icons.check_circle
+                          : Icons.radio_button_unchecked,
+                      size: 20,
+                      color: selected
+                          ? AppColors.accent
+                          : context.palette.textMuted,
                     ),
                   ],
-                  if (showScore) ...<Widget>[
-                    const SizedBox(width: AppSpacing.lg),
-                    _scoreBadge(context),
-                  ],
-                  const SizedBox(width: AppSpacing.sm),
-                  Icon(
-                    selected
-                        ? Icons.check_circle
-                        : Icons.radio_button_unchecked,
-                    size: 20,
-                    color:
-                        selected ? AppColors.accent : context.palette.textMuted,
-                  ),
-                ],
-              );
-            },
+                );
+              },
+            ),
           ),
         ),
       ),

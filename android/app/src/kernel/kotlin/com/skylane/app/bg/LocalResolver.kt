@@ -97,7 +97,12 @@ class LocalResolver(
                     override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
                         if (!continuation.isActive) return
                         if (rcode == 0) {
-                            val addresses = answer.mapNotNull { it.hostAddress }
+                            // Strip IPv6 zone ids (fe80::1%wlan0): libbox/Go
+                            // cannot dial scoped addresses, same rule as
+                            // PlatformInterfaceWrapper.getInterfaces.
+                            val addresses = answer.mapNotNull {
+                                it.hostAddress?.substringBefore('%')
+                            }
                             continuation.resume(
                                 LocalDNSLookupResult(
                                     addresses = addresses,
@@ -154,7 +159,9 @@ class LocalResolver(
             Dispatchers.IO.asExecutor().execute {
                 if (!continuation.isActive) return@execute
                 try {
-                    val addresses = net.getAllByName(domain).mapNotNull { it.hostAddress }
+                    val addresses = net.getAllByName(domain).mapNotNull {
+                        it.hostAddress?.substringBefore('%')
+                    }
                     if (continuation.isActive) {
                         continuation.resume(
                             LocalDNSLookupResult(

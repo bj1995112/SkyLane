@@ -186,7 +186,7 @@ void main() {
     s.verboseCoreLogs = true;
     engine.setProfile(engine.profile.copyWith(logLevel: 'trace'));
     await tester.pump();
-    await _tapRecommended(tester, '日志');
+    await _tapRecommended(tester, '日志与级别');
     expect(s.verboseCoreLogs, isFalse);
     expect(engine.profile.logLevel, 'info');
 

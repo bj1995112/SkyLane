@@ -177,7 +177,8 @@ rules:
       expect(
         rules.any((r) =>
             (r as Map)['action'] == 'reject' &&
-            (r['domain_suffix'] as List).contains('ads.example.com')),
+            ((r['domain_suffix'] as List?) ?? const <dynamic>[])
+                .contains('ads.example.com')),
         isTrue,
       );
     });

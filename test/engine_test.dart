@@ -559,7 +559,24 @@ void main() {
       if (await tempDir.exists()) await tempDir.delete(recursive: true);
     });
 
-    final srsBytes = <int>[0x53, 0x52, 0x53, 0x01, 1, 2, 3, 4];
+    final srsBytes = <int>[
+      83,
+      82,
+      83,
+      1,
+      120,
+      156,
+      99,
+      100,
+      248,
+      207,
+      0,
+      0,
+      2,
+      6,
+      1,
+      1
+    ];
 
     test('verify accepts SRS magic, rejects junk', () async {
       final updater = LocalRulesetUpdater(directoryPath: tempDir.path);

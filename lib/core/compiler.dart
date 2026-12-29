@@ -7,14 +7,68 @@
 /// feature sing-box does not have natively are marked with comments.
 library;
 
+import 'dart:convert' show base64;
+
 import 'models.dart';
-import 'ruleset_sources.dart' show mirrorUrlFor;
+import 'ruleset_sources.dart'
+    show isPathInsideDirectory, isSafeRulesetTag, mirrorUrlFor;
 
 /// Well-known outbound tags emitted by the compiler.
 const String kDirectTag = 'direct';
 const String kTunInTag = 'tun-in';
 const String kMixedInTag = 'mixed-in';
 const String kLanInTag = 'lan-in';
+
+/// Emitted as the sole `include_package` when per-app include
+/// mode has no usable package. It is not a real package, so
+/// openTun's addAllowedApplication fails for every entry and the
+/// VPN service refuses to start (fail closed) instead of falling
+/// back to proxying all apps.
+const String kPerAppIncludeEmptySentinel = 'com.skylane.invalid.no-package';
+
+final RegExp _packageNamePattern =
+    RegExp(r'^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$');
+
+/// Android applicationId syntax (dot-separated identifiers).
+bool isValidPackageName(String pkg) => _packageNamePattern.hasMatch(pkg);
+
+/// Severity of a [CompileIssue]. Errors must block starting the
+/// kernel; warnings describe fail-closed degradation the user
+/// should see (traffic rejected rather than leaked).
+enum CompileIssueSeverity { error, warning }
+
+/// One structured precheck / compile diagnostic. [code] is a
+/// stable machine-readable id, [message] is user-facing Chinese,
+/// [subjectId] is the pool / policy / node / rule-set tag at
+/// fault when there is one.
+class CompileIssue {
+  const CompileIssue({
+    required this.severity,
+    required this.code,
+    required this.message,
+    this.subjectId,
+  });
+
+  final CompileIssueSeverity severity;
+  final String code;
+  final String message;
+  final String? subjectId;
+
+  bool get isError => severity == CompileIssueSeverity.error;
+
+  @override
+  String toString() => 'CompileIssue(${severity.name}, $code, $message)';
+}
+
+/// [compileConfigWithWarnings] result: the sing-box config plus
+/// every fail-closed degradation applied while compiling it
+/// (empty pools rejected, shadow-tls layers preserved, ...).
+class CompileResult {
+  const CompileResult({required this.config, required this.warnings});
+
+  final Map<String, dynamic> config;
+  final List<CompileIssue> warnings;
+}
 
 /// Global settings consumed by the compiler (settings page switches).
 ///
@@ -70,6 +124,8 @@ class CompileOptions {
     this.tlsFragment = '',
     this.socksInboundPort = 0,
     this.httpInboundPort = 0,
+    this.rulesetCacheDirectory = '',
+    this.nodeDomainResolverDirectDoh = false,
   });
 
   /// TUN stack preference (`gvisor` / `system` / `mixed`).
@@ -146,7 +202,11 @@ class CompileOptions {
   /// `exclude` (these apps bypass TUN). Compiled to the TUN
   /// inbound's `include_package` / `exclude_package`, which libbox
   /// hands to `VpnService.Builder.addAllowed/DisallowedApplication`
-  /// in openTun. An empty package list compiles to no restriction.
+  /// in openTun. Include mode with no usable package fails closed:
+  /// it compiles to [kPerAppIncludeEmptySentinel] so openTun
+  /// refuses to start instead of silently proxying every app
+  /// (the exact opposite of the user's intent); [validateCompileInputs]
+  /// reports it as an error before that.
   final String perAppMode;
   final List<String> perAppPackages;
 
@@ -240,6 +300,27 @@ class CompileOptions {
   /// Extra loopback HTTP inbound; 0 off.
   final int httpInboundPort;
 
+  /// App-private rule-set cache directory. When set, a rule-set's
+  /// local [RuleSetRef.path] is only honoured inside this
+  /// directory: an imported profile pointing the kernel at an
+  /// arbitrary file (`/data/.../secret.srs`, `../../x`) has its
+  /// path dropped and falls back to the remote URL (or the set is
+  /// omitted when it has none). Empty = not wired yet, legacy
+  /// behaviour (path trusted); the engine should always pass it.
+  final String rulesetCacheDirectory;
+
+  /// Resolve outbound server domains through the direct DoH
+  /// resolver (`dns-direct`, encrypted, direct) instead of the
+  /// platform local resolver (`dns-local`, plaintext to the
+  /// network's resolver). Off by default: local resolution is the
+  /// bootstrap path that cannot deadlock on a blocked DoH host,
+  /// and a domestic DoH answer for a foreign node domain can be
+  /// polluted. On trades bootstrap robustness for not exposing
+  /// node domains to the local network in plaintext. The proxied
+  /// resolver is never an option here: dialing the first node
+  /// needs its address before any proxy exists.
+  final bool nodeDomainResolverDirectDoh;
+
   String get _urltestInterval => '${urltestIntervalMinutes.clamp(1, 60)}m';
   int get _urltestTolerance => urltestToleranceMs.clamp(0, 1000).toInt();
 
@@ -288,7 +369,10 @@ class CompileOptions {
 
   int get effectiveMtu => tunMtu.clamp(576, 9000).toInt();
 
-  /// De-duplicated, trimmed package names for the active mode.
+  /// De-duplicated, trimmed, syntactically valid package names
+  /// for the active mode. Invalid entries (whitespace, path
+  /// separators, no dot) are dropped here so the include-empty
+  /// fail-closed check sees the same list openTun would.
   List<String> get effectivePerAppPackages {
     if (perAppMode != 'include' && perAppMode != 'exclude') {
       return const <String>[];
@@ -296,9 +380,15 @@ class CompileOptions {
     final seen = <String>{};
     return <String>[
       for (final pkg in perAppPackages)
-        if (pkg.trim().isNotEmpty && seen.add(pkg.trim())) pkg.trim(),
+        if (isValidPackageName(pkg.trim()) && seen.add(pkg.trim())) pkg.trim(),
     ];
   }
+
+  /// Include mode is on but filtering left nothing to allow:
+  /// starting would either proxy everything (fail open) or
+  /// nothing. The engine must refuse to start.
+  bool get perAppIncludeEmpty =>
+      perAppMode == 'include' && effectivePerAppPackages.isEmpty;
 }
 
 /// Outbound tags the compiler will assign: pool id -> tag and
@@ -350,8 +440,11 @@ class CompileOptions {
 /// Compiles [profile] against the currently known [nodes].
 ///
 /// Pure function: same input, same output map (JSON-encodable). Unknown
-/// node ids in pools are ignored; a pool that resolves to zero nodes
-/// falls back to `direct` so the generated config always starts.
+/// node ids in pools are ignored; a pool that resolves to zero usable
+/// exits fails closed — policies bound to it reject, an empty final
+/// pool rejects unmatched traffic, and foreign DNS is refused rather
+/// than resolved direct. Use [compileConfigWithWarnings] to surface
+/// those degradations, and [validateCompileInputs] before starting.
 ///
 /// A pool with [ExitPool.chainNodeIds] compiles to a proxy chain:
 /// one cloned outbound per usable hop (`<poolTag>链路1..N`), each
@@ -365,8 +458,393 @@ Map<String, dynamic> compileConfig(
   Map<String, String> detourByNodeId = const <String, String>{},
   CompileOptions options = const CompileOptions(),
 }) {
+  return compileConfigWithWarnings(
+    profile,
+    nodes,
+    detourByNodeId: detourByNodeId,
+    options: options,
+  ).config;
+}
+
+/// [compileConfig] plus structured warnings for every fail-closed
+/// degradation (empty exit pool, dropped detour, untrusted
+/// rule-set path, ...). The engine should log / surface these
+/// instead of the old silent fallbacks.
+CompileResult compileConfigWithWarnings(
+  RoutingProfile profile,
+  List<ProxyNode> nodes, {
+  Map<String, String> detourByNodeId = const <String, String>{},
+  CompileOptions options = const CompileOptions(),
+}) {
   final compiler = _Compiler(profile, nodes, detourByNodeId, options);
-  return compiler.compile();
+  final config = compiler.compile();
+  return CompileResult(config: config, warnings: compiler.warnings);
+}
+
+/// Whether [value] is a valid IPv4 or IPv6 address literal.
+bool isValidIpAddress(String value) {
+  final String v = value.trim();
+  if (v.contains(':')) return _isValidIpv6(v);
+  final List<String> parts = v.split('.');
+  if (parts.length != 4) return false;
+  for (final String part in parts) {
+    if (part.isEmpty || part.length > 3) return false;
+    if (part.length > 1 && part.startsWith('0')) return false;
+    final int? n = int.tryParse(part);
+    if (n == null || n < 0 || n > 255 || part != '$n') return false;
+  }
+  return true;
+}
+
+bool _isValidIpv6(String v) {
+  if (v.contains('%')) return false; // zone ids are not routable CIDRs
+  String addr = v;
+  // Embedded IPv4 tail (::ffff:1.2.3.4) counts as two groups.
+  int embeddedGroups = 0;
+  if (addr.contains('.')) {
+    final int cut = addr.lastIndexOf(':');
+    if (cut < 0 || !isValidIpAddress(addr.substring(cut + 1))) return false;
+    embeddedGroups = 2;
+    addr = addr.substring(0, cut);
+    if (addr.endsWith(':')) addr = '$addr:';
+  }
+  final int doubleColon = addr.indexOf('::');
+  if (doubleColon >= 0 && addr.indexOf('::', doubleColon + 2) >= 0) {
+    return false;
+  }
+  final List<String> groups = addr.split(':');
+  int count = embeddedGroups;
+  for (final String group in groups) {
+    if (group.isEmpty) continue; // part of ::
+    if (group.length > 4 || !RegExp(r'^[0-9a-fA-F]+$').hasMatch(group)) {
+      return false;
+    }
+    count++;
+  }
+  if (doubleColon >= 0) return count < 8;
+  return count == 8 && !addr.startsWith(':') && !addr.endsWith(':');
+}
+
+/// Whether [value] is a valid CIDR (`addr/prefix`); a bare IP is
+/// accepted only when [allowBareIp] (custom rules gain /32|/128
+/// at compile time, flow classes must carry the prefix).
+bool isValidCidr(String value, {bool allowBareIp = false}) {
+  final String v = value.trim();
+  final int slash = v.lastIndexOf('/');
+  if (slash < 0) return allowBareIp && isValidIpAddress(v);
+  final String addr = v.substring(0, slash);
+  final int? prefix = int.tryParse(v.substring(slash + 1));
+  if (prefix == null || !isValidIpAddress(addr)) return false;
+  return prefix >= 0 && prefix <= (addr.contains(':') ? 128 : 32);
+}
+
+final RegExp _uuidPattern = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+  r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
+
+/// Pure pre-start validation for the engine: same inputs as
+/// [compileConfig], no I/O, no mutation. Errors (empty/malformed
+/// credentials the kernel would reject, illegal CIDRs, dangling
+/// pool/rule-set references, per-app include with nothing to
+/// allow) must block starting; warnings flag fail-closed
+/// degradation that still starts (empty pool → reject).
+List<CompileIssue> validateCompileInputs(
+  RoutingProfile profile,
+  List<ProxyNode> nodes, {
+  Map<String, String> detourByNodeId = const <String, String>{},
+  CompileOptions options = const CompileOptions(),
+}) {
+  final List<CompileIssue> issues = <CompileIssue>[];
+  void error(String code, String message, [String? subjectId]) =>
+      issues.add(CompileIssue(
+        severity: CompileIssueSeverity.error,
+        code: code,
+        message: message,
+        subjectId: subjectId,
+      ));
+  void warn(String code, String message, [String? subjectId]) =>
+      issues.add(CompileIssue(
+        severity: CompileIssueSeverity.warning,
+        code: code,
+        message: message,
+        subjectId: subjectId,
+      ));
+
+  final List<ProxyNode> usable = nodes
+      .where(
+          (ProxyNode n) => n.protocol != ProxyProtocol.unknown && !n.isInfoNode)
+      .toList();
+  final Set<String> usableIds = usable.map((ProxyNode n) => n.id).toSet();
+  final Map<String, ProxyNode> byId = <String, ProxyNode>{
+    for (final ProxyNode n in usable) n.id: n,
+  };
+
+  // -- per-app include must allow something -------------------------------
+  if (options.perAppIncludeEmpty) {
+    error(
+      'per_app_include_empty',
+      '分应用代理为「仅代理所选应用」，但没有可用的应用包名，'
+          '为避免变成代理全部应用，已拒绝启动，请先选择应用',
+    );
+  }
+
+  // -- node credentials (the kernel validates every outbound) -------------
+  for (final ProxyNode node in usable) {
+    final String label = node.name.trim().isEmpty ? node.id : node.name;
+    if (node.server.trim().isEmpty) {
+      error('node_server_empty', '节点「$label」缺少服务器地址', node.id);
+    }
+    if (node.port < 1 || node.port > 65535) {
+      error('node_port_invalid', '节点「$label」端口 ${node.port} 不合法', node.id);
+    }
+    switch (node.protocol) {
+      case ProxyProtocol.vmess:
+      case ProxyProtocol.vless:
+      case ProxyProtocol.tuic:
+        final String uuid = (node.uuid ?? '').trim();
+        if (uuid.isEmpty) {
+          error('node_uuid_empty', '节点「$label」缺少 UUID', node.id);
+        } else if (!_uuidPattern.hasMatch(uuid)) {
+          error('node_uuid_invalid', '节点「$label」的 UUID 格式不合法', node.id);
+        }
+        if (node.protocol == ProxyProtocol.tuic &&
+            (node.password ?? '').isEmpty) {
+          error('node_password_empty', '节点「$label」缺少密码', node.id);
+        }
+        break;
+      case ProxyProtocol.shadowsocks:
+        if ((node.password ?? '').isEmpty) {
+          error('node_password_empty', '节点「$label」缺少密码', node.id);
+        }
+        if ((node.method ?? '').trim().isEmpty) {
+          warn('node_method_missing', '节点「$label」未指定加密方式，将使用 aes-256-gcm',
+              node.id);
+        }
+        break;
+      case ProxyProtocol.trojan:
+      case ProxyProtocol.hysteria2:
+      case ProxyProtocol.anytls:
+        if ((node.password ?? '').isEmpty) {
+          error('node_password_empty', '节点「$label」缺少密码', node.id);
+        }
+        break;
+      case ProxyProtocol.wireguard:
+        if ((node.optionString('privateKey') ?? '').isEmpty ||
+            (node.optionString('peerPublicKey') ?? '').isEmpty) {
+          error('node_wireguard_key_missing', '节点「$label」缺少 WireGuard 密钥',
+              node.id);
+        }
+        final Object? local = node.options['localAddress'];
+        if (local is List) {
+          for (final Object? addr in local) {
+            if (!isValidCidr('$addr', allowBareIp: true)) {
+              error('node_wireguard_address_invalid',
+                  '节点「$label」的本地地址 $addr 不合法', node.id);
+            }
+          }
+        }
+        break;
+      case ProxyProtocol.socks:
+      case ProxyProtocol.http:
+      case ProxyProtocol.hysteria:
+      case ProxyProtocol.unknown:
+        break;
+    }
+    // ShadowTLS plugin options without a handshake host would
+    // silently compile to a plain outbound.
+    final bool hasShadowTls = node.options.containsKey('shadowTlsPassword') ||
+        node.options.containsKey('shadowTlsVersion') ||
+        node.options.containsKey('shadowTlsHost');
+    if (hasShadowTls &&
+        (node.optionString('shadowTlsHost') ?? '').trim().isEmpty) {
+      error('node_shadowtls_host_missing',
+          '节点「$label」带 ShadowTLS 插件但缺少握手域名，已拒绝按普通节点启动', node.id);
+    }
+  }
+
+  // -- detour references ----------------------------------------------------
+  for (final MapEntry<String, String> entry in detourByNodeId.entries) {
+    if (!usableIds.contains(entry.key)) continue;
+    final ProxyNode? front = byId[entry.value];
+    if (front == null || front.protocol == ProxyProtocol.wireguard) {
+      warn(
+          'detour_front_missing', '节点的前置节点不存在或为 WireGuard，前置链路将被忽略', entry.key);
+      continue;
+    }
+    final Set<String> seen = <String>{entry.key};
+    String? cursor = entry.value;
+    bool cycle = false;
+    while (cursor != null) {
+      if (!seen.add(cursor)) {
+        cycle = true;
+        break;
+      }
+      cursor = detourByNodeId[cursor];
+    }
+    if (cycle) {
+      warn('detour_cycle', '前置链路存在环路，该链路将被忽略', entry.key);
+    }
+  }
+
+  // -- pools ------------------------------------------------------------------
+  bool poolHasExit(ExitPool pool) {
+    final bool chainUsable = pool.chainNodeIds.any((String id) {
+      final ProxyNode? hop = byId[id];
+      return hop != null && hop.protocol != ProxyProtocol.wireguard;
+    });
+    if (chainUsable) return true;
+    final Set<String> excluded = pool.excludedNodeIds.toSet();
+    bool member(ProxyNode n) => !excluded.contains(n.id);
+    if (pool.nodeIds
+        .any((String id) => byId[id] != null && member(byId[id]!))) {
+      return true;
+    }
+    if (pool.includeAll && usable.any(member)) return true;
+    if (pool.regionFilter.isNotEmpty) {
+      final Set<String> regions =
+          pool.regionFilter.map((String r) => r.toUpperCase()).toSet();
+      if (usable.any((ProxyNode n) =>
+          member(n) &&
+          n.region != null &&
+          regions.contains(n.region!.toUpperCase()))) {
+        return true;
+      }
+    }
+    if (pool.includeDirect) return true;
+    return pool.includeReject &&
+        pool.selectorType == SelectorType.manual &&
+        pool.selectedNodeId == kRejectMemberId;
+  }
+
+  final Set<String> poolIds = <String>{};
+  for (final ExitPool pool in profile.pools) {
+    if (!poolIds.add(pool.id)) {
+      error('pool_id_duplicate', '出口池 id 重复：${pool.id}', pool.id);
+    }
+    for (final String id in pool.chainNodeIds) {
+      final ProxyNode? hop = byId[id];
+      if (hop == null) {
+        warn('chain_hop_missing', '代理链「${pool.name}」的跳板节点不存在，将跳过', pool.id);
+      } else if (hop.protocol == ProxyProtocol.wireguard) {
+        warn('chain_hop_wireguard', '代理链「${pool.name}」的跳板为 WireGuard，无法串联，将跳过',
+            pool.id);
+      }
+    }
+    if (!poolHasExit(pool)) {
+      warn('empty_exit_pool', '出口池「${pool.name}」没有可用节点，命中它的流量将被拒绝（不会直连）',
+          pool.id);
+    }
+  }
+  if (!profile.finalDirect) {
+    final ExitPool? finalPool = profile.poolById(profile.finalPoolId);
+    if (profile.finalPoolId != null && finalPool == null) {
+      error('final_pool_missing', '默认出口池不存在：${profile.finalPoolId}');
+    } else if (finalPool == null && profile.pools.isEmpty) {
+      warn('empty_exit_pool', '没有任何出口池，未匹配流量将被拒绝（不会直连）');
+    } else if (finalPool != null && !poolHasExit(finalPool)) {
+      warn(
+          'final_pool_empty',
+          '默认出口池「${finalPool.name}」没有可用节点，未匹配流量与境外 DNS '
+              '将被拒绝（不会直连）',
+          finalPool.id);
+    }
+  }
+
+  // -- rule-sets ---------------------------------------------------------------
+  final Set<String> declaredLogical = <String>{};
+  final Set<String> declaredTags = <String>{};
+  for (final RuleSetRef ref in profile.ruleSets) {
+    if (!declaredTags.add(ref.tag)) {
+      error('ruleset_tag_duplicate', '规则集 tag 重复：${ref.tag}', ref.tag);
+    }
+    if (ref.enabled) declaredLogical.add(ref.logicalTag);
+    if (!isSafeRulesetTag(ref.tag)) {
+      warn('ruleset_tag_sanitized', '规则集 tag「${ref.tag}」含不安全字符，落盘时将被净化',
+          ref.tag);
+    }
+    final String? path = ref.path;
+    if (path != null && path.isNotEmpty) {
+      if (options.rulesetCacheDirectory.isEmpty) {
+        warn('ruleset_path_unverified', '规则集「${ref.tag}」使用本地路径，但未提供缓存目录校验',
+            ref.tag);
+      } else if (!isPathInsideDirectory(path, options.rulesetCacheDirectory)) {
+        warn('ruleset_path_outside_cache', '规则集「${ref.tag}」的本地路径不在缓存目录内，将被丢弃',
+            ref.tag);
+      }
+    }
+    if (ref.enabled && !ref.isRemote && (path == null || path.isEmpty)) {
+      error('ruleset_source_missing', '规则集「${ref.tag}」既无远程地址也无本地文件', ref.tag);
+    }
+    if (ref.format != 'binary' && ref.format != 'source') {
+      error('ruleset_format_invalid', '规则集「${ref.tag}」格式 ${ref.format} 不受支持',
+          ref.tag);
+    }
+  }
+
+  // -- policies / custom rules --------------------------------------------------
+  for (final FlowPolicy policy in profile.policies) {
+    if (!policy.enabled) continue;
+    final FlowClass c = policy.flowClass;
+    for (final String cidr in <String>[...c.ipCidrs, ...c.sourceIpCidrs]) {
+      if (!isValidCidr(cidr)) {
+        error('policy_cidr_invalid', '策略「${policy.name}」的 CIDR $cidr 不合法',
+            policy.id);
+      }
+    }
+    for (final int port in <int>[...c.ports, ...c.sourcePorts]) {
+      if (port < 1 || port > 65535) {
+        error('policy_port_invalid', '策略「${policy.name}」的端口 $port 不合法',
+            policy.id);
+      }
+    }
+    for (final String tag in c.ruleSetTags) {
+      if (!declaredLogical.contains(tag)) {
+        warn('policy_ruleset_missing', '策略「${policy.name}」引用的规则集 $tag 未启用或不存在',
+            policy.id);
+      }
+    }
+    if (policy.action.type == FlowActionType.route) {
+      if (policy.poolId == null || profile.poolById(policy.poolId) == null) {
+        warn('policy_pool_missing', '策略「${policy.name}」的出口池不存在，命中流量将被拒绝（不会直连）',
+            policy.id);
+      }
+      if (policy.chainPoolId != null &&
+          profile.poolById(policy.chainPoolId) == null) {
+        warn('policy_chain_pool_missing', '策略「${policy.name}」的前置池不存在，命中流量将被拒绝',
+            policy.id);
+      }
+      if (policy.fallbackPoolId != null &&
+          profile.poolById(policy.fallbackPoolId) == null) {
+        warn('policy_fallback_pool_missing', '策略「${policy.name}」的兜底池不存在',
+            policy.id);
+      }
+    }
+  }
+  for (final CustomRule rule in profile.customRules) {
+    if (!rule.enabled || rule.value.trim().isEmpty) continue;
+    if (rule.isIp && !isValidCidr(rule.value, allowBareIp: true)) {
+      error('custom_rule_cidr_invalid', '自定义规则「${rule.value}」不是合法的 IP/CIDR',
+          rule.id);
+    }
+  }
+
+  // -- DNS -----------------------------------------------------------------------
+  if (profile.dns.remoteServer.trim().isEmpty ||
+      profile.dns.directServer.trim().isEmpty) {
+    error('dns_server_empty', 'DNS 服务器地址不能为空');
+  }
+  if (profile.dns.fakeIpEnabled) {
+    if (!isValidCidr(profile.dns.fakeIpInet4Range) ||
+        !isValidCidr(profile.dns.fakeIpInet6Range)) {
+      error('dns_fakeip_range_invalid', 'FakeIP 地址段不合法');
+    }
+  }
+  if (options.dnsEcsSubnet.trim().isNotEmpty &&
+      !isValidCidr(options.dnsEcsSubnet, allowBareIp: true)) {
+    warn('dns_ecs_invalid', 'ECS 子网不合法，将被忽略');
+  }
+  return issues;
 }
 
 class _Compiler {
@@ -417,6 +895,30 @@ class _Compiler {
   /// pool id -> cloned outbound tag per hop, parallel to [_chainHops].
   final Map<String, List<String>> _chainTagsCache = <String, List<String>>{};
 
+  /// Fail-closed degradations applied by this compile, de-duplicated
+  /// by code+subject (see [compileConfigWithWarnings]).
+  final List<CompileIssue> warnings = <CompileIssue>[];
+  final Set<String> _warnedKeys = <String>{};
+
+  void _warn(String code, String message, [String? subjectId]) {
+    if (!_warnedKeys.add('$code|${subjectId ?? ''}')) return;
+    warnings.add(CompileIssue(
+      severity: CompileIssueSeverity.warning,
+      code: code,
+      message: message,
+      subjectId: subjectId,
+    ));
+  }
+
+  /// Node object -> shared shadowtls companion tag (plain outbound).
+  final Map<ProxyNode, String> _shadowTlsTags = <ProxyNode, String>{};
+
+  /// Extra shadowtls companions cloned for chain/detour contexts,
+  /// each detouring through that context's front outbound so the
+  /// ShadowTLS layer is never silently overwritten.
+  final List<Map<String, dynamic>> _extraShadowTlsOutbounds =
+      <Map<String, dynamic>>[];
+
   /// Nodes that compile to outbounds. No de-duplication: repeated
   /// ids / identical endpoints all keep their own outbound (tags
   /// are claimed per node object, see [_nodeTags]).
@@ -435,6 +937,7 @@ class _Compiler {
 
   Map<String, dynamic> compile() {
     _assignTags();
+    _collectWarnings();
     final outbounds = <Map<String, dynamic>>[
       ..._poolOutbounds(),
       ..._chainOutbounds(),
@@ -444,6 +947,7 @@ class _Compiler {
           .where((n) => n.protocol != ProxyProtocol.wireguard)
           .map(_nodeOutbound),
       ..._shadowTlsOutbounds(),
+      ..._extraShadowTlsOutbounds,
       <String, dynamic>{
         'type': 'direct',
         'tag': kDirectTag,
@@ -506,13 +1010,71 @@ class _Compiler {
     for (final node in nodes) {
       _nodeTags[node] = _claimTag(node.name, node.id);
     }
+    // ShadowTLS companions claim tags too (per node object, so a
+    // duplicate-id node with a different server never silently
+    // reuses the first node's companion).
+    for (final node in nodes) {
+      final String? host = node.optionString('shadowTlsHost');
+      if (host != null && host.trim().isNotEmpty) {
+        _shadowTlsTags[node] =
+            _claimTag('shadowtls-${node.id}', 'shadowtls-${node.id}');
+      }
+    }
   }
+
+  /// Warnings that do not depend on emission order.
+  void _collectWarnings() {
+    if (options.perAppIncludeEmpty) {
+      _warn('per_app_include_empty', '分应用代理为「仅代理所选应用」但没有可用应用，已拒绝启动（不会代理全部应用）');
+    }
+    for (final ExitPool pool in profile.pools) {
+      if (!_poolUsable(pool)) {
+        _warn('empty_exit_pool', '出口池「${pool.name}」没有可用节点，命中它的流量将被拒绝（不会直连）',
+            pool.id);
+      }
+    }
+    if (!profile.finalDirect && !_finalUsable) {
+      _warn('final_pool_empty', '默认出口没有可用节点，未匹配流量与境外 DNS 将被拒绝（不会直连）',
+          _finalPool?.id);
+    }
+    for (final ProxyNode node in nodes) {
+      final bool hasShadowTls = node.options.containsKey('shadowTlsPassword') ||
+          node.options.containsKey('shadowTlsVersion') ||
+          node.options.containsKey('shadowTlsHost');
+      if (hasShadowTls && !_shadowTlsTags.containsKey(node)) {
+        _warn('node_shadowtls_host_missing',
+            '节点「${node.name}」带 ShadowTLS 插件但缺少握手域名', node.id);
+      }
+    }
+  }
+
+  /// Pool that [route.final] points at, or null for final-direct /
+  /// no pools. A dangling finalPoolId falls back to the first
+  /// pool for tag purposes (precheck reports it as an error).
+  ExitPool? get _finalPool {
+    if (profile.finalDirect) return null;
+    return profile.poolById(profile.finalPoolId) ??
+        (profile.pools.isNotEmpty ? profile.pools.first : null);
+  }
+
+  /// True when unmatched traffic has a real exit: explicit final
+  /// direct, or a final pool with usable members / DIRECT member.
+  /// A REJECT-pinned final pool is usable-as-reject, not as exit.
+  bool get _finalUsable {
+    if (profile.finalDirect) return true;
+    final ExitPool? pool = _finalPool;
+    return pool != null && _poolUsable(pool) && !_poolRejects(pool);
+  }
+
+  /// True when unmatched traffic must be rejected: no exit at
+  /// all, or the final pool is pinned to REJECT.
+  bool get _finalRejects =>
+      !profile.finalDirect && (!_finalUsable || _poolRejects(_finalPool));
 
   String get _finalTag {
     if (profile.finalDirect) return kDirectTag;
-    final pool = profile.poolById(profile.finalPoolId);
+    final ExitPool? pool = _finalPool;
     if (pool != null) return _poolTags[pool.id]!;
-    if (profile.pools.isNotEmpty) return _poolTags[profile.pools.first.id]!;
     return kDirectTag;
   }
 
@@ -559,8 +1121,15 @@ class _Compiler {
         if (pool.includeDirect) kDirectTag,
       ];
 
+  /// A pool can carry traffic (or deliberately reject it) when it
+  /// has members, a DIRECT member, usable chain hops, or is
+  /// pinned to its REJECT member. An unpinned REJECT member alone
+  /// is not an exit: the pool is empty and fails closed.
   bool _poolUsable(ExitPool pool) =>
-      _poolMembers(pool).isNotEmpty || pool.includeDirect || pool.includeReject;
+      _poolMembers(pool).isNotEmpty ||
+      pool.includeDirect ||
+      _chainHops(pool).isNotEmpty ||
+      _poolRejects(pool);
 
   /// True when [pool] is a manual group currently pinned to its
   /// REJECT member: policies routing to it reject instead.
@@ -591,10 +1160,26 @@ class _Compiler {
         };
       }
 
-      final List<String> memberTags =
-          _memberTags(pool).isEmpty ? <String>[kDirectTag] : _memberTags(pool);
+      final List<String> members = _memberTags(pool);
+      final String tag = _poolTags[pool.id]!;
+      if (members.isEmpty) {
+        // Empty pool placeholder: sing-box selectors need a
+        // non-empty member list, but this outbound must never
+        // carry traffic — route rules reject before reaching it
+        // (see _applyAction / _finalRejects), DNS never detours
+        // to it, and it is a selector, not urltest, so latency
+        // sweeps cannot report a fake direct measurement as this
+        // pool's exit latency.
+        return <String, dynamic>{
+          'type': 'selector',
+          'tag': tag,
+          'outbounds': <String>[kDirectTag],
+          'default': kDirectTag,
+          'interrupt_exist_connections': false,
+        };
+      }
+      final List<String> memberTags = members;
       final selector = pool.selectorType;
-      final tag = _poolTags[pool.id]!;
 
       switch (selector) {
         case SelectorType.manual:
@@ -678,6 +1263,13 @@ class _Compiler {
         if (!seen.add(id)) continue;
         final ProxyNode? node = byId[id];
         if (node == null || node.protocol == ProxyProtocol.wireguard) {
+          _warn(
+            node == null ? 'chain_hop_missing' : 'chain_hop_wireguard',
+            node == null
+                ? '代理链「${pool.name}」的跳板节点不存在，已跳过'
+                : '代理链「${pool.name}」的跳板为 WireGuard，无法串联，已跳过',
+            pool.id,
+          );
           continue;
         }
         hops.add(node);
@@ -711,10 +1303,11 @@ class _Compiler {
       if (hops.isEmpty) continue;
       final List<String> tags = _chainTags(pool);
       for (int i = 0; i < hops.length; i++) {
-        final Map<String, dynamic> outbound =
-            _buildNodeOutbound(hops[i], tags[i]);
-        if (i > 0) outbound['detour'] = tags[i - 1];
-        outbounds.add(outbound);
+        outbounds.add(_buildNodeOutbound(
+          hops[i],
+          tags[i],
+          frontTag: i > 0 ? tags[i - 1] : null,
+        ));
       }
     }
     return outbounds;
@@ -733,7 +1326,15 @@ class _Compiler {
     }
     final ExitPool? pool = profile.poolById(policy.poolId);
     final ExitPool? chain = profile.poolById(policy.chainPoolId);
-    if (pool == null || chain == null) return null;
+    // An empty / REJECT-pinned chain pool cannot front anything:
+    // _applyAction rejects instead of detouring through the
+    // placeholder (which would silently go direct).
+    if (pool == null ||
+        chain == null ||
+        !_poolUsable(chain) ||
+        _poolRejects(chain)) {
+      return null;
+    }
     final List<ProxyNode> members = _poolMembers(pool)
         .where((n) => n.protocol != ProxyProtocol.wireguard)
         .toList();
@@ -754,7 +1355,10 @@ class _Compiler {
       return null;
     }
     final ExitPool? pool = profile.poolById(policy.poolId);
-    if (pool == null || !_poolUsable(pool)) return null;
+    // Selector clones group member tags; a chain-only pool has
+    // none to clone, and an empty pool must reject, not clone a
+    // direct placeholder group.
+    if (pool == null || _memberTags(pool).isEmpty) return null;
     final bool sameMode = policy.selectorType == pool.selectorType &&
         (policy.selectorType != SelectorType.manual ||
             policy.selectedNodeId == null ||
@@ -823,10 +1427,11 @@ class _Compiler {
         final String cloneTag =
             _claimTag('$tag·${members[i].name}', '$tag·${i + 1}');
         cloneTags.add(cloneTag);
-        final Map<String, dynamic> outbound =
-            _buildNodeOutbound(members[i], cloneTag);
-        outbound['detour'] = chainTag;
-        outbounds.add(outbound);
+        outbounds.add(_buildNodeOutbound(
+          members[i],
+          cloneTag,
+          frontTag: chainTag,
+        ));
       }
       // Honour a manual pick on the policy: default to that
       // member's clone instead of always the first.
@@ -848,17 +1453,25 @@ class _Compiler {
   // -- node outbounds ---------------------------------------------------------
 
   Map<String, dynamic> _nodeOutbound(ProxyNode node) {
-    final Map<String, dynamic> base =
-        _buildNodeOutbound(node, _nodeTags[node]!);
-    final String? detourTag = _detourTagFor(node);
-    if (detourTag != null) base['detour'] = detourTag;
-    return base;
+    return _buildNodeOutbound(
+      node,
+      _nodeTags[node]!,
+      frontTag: _detourTagFor(node),
+    );
   }
 
-  /// A node's outbound under an explicit [tag], without any
-  /// detour; callers add `detour` themselves (global chain for
-  /// the node's own outbound, previous hop for a chain clone).
-  Map<String, dynamic> _buildNodeOutbound(ProxyNode node, String tag) {
+  /// A node's outbound under an explicit [tag]. [frontTag] is the
+  /// outbound this node dials through (global front node, previous
+  /// chain hop, policy chain pool). For a ShadowTLS node the
+  /// detour lands on a cloned shadowtls companion, never on the
+  /// inner outbound itself: `inner -> shadowtls -> front`, so
+  /// chaining can no longer silently strip the ShadowTLS layer
+  /// by overwriting `detour`.
+  Map<String, dynamic> _buildNodeOutbound(
+    ProxyNode node,
+    String tag, {
+    String? frontTag,
+  }) {
     final base = <String, dynamic>{
       'type': node.protocol.wireName,
       'tag': tag,
@@ -963,6 +1576,19 @@ class _Compiler {
         break; // filtered out in _usableNodes
     }
     _applyDialFields(base, node);
+    final String? stTag = _shadowTlsTags[node];
+    if (stTag != null) {
+      if (frontTag == null) {
+        base['detour'] = stTag;
+      } else {
+        final String cloneTag = _claimTag('$tag·shadowtls', '$tag·shadowtls');
+        _extraShadowTlsOutbounds
+            .add(_shadowTlsOutbound(node, cloneTag, detour: frontTag));
+        base['detour'] = cloneTag;
+      }
+    } else if (frontTag != null) {
+      base['detour'] = frontTag;
+    }
     return base;
   }
 
@@ -1004,50 +1630,44 @@ class _Compiler {
           },
       };
     }
-    // ShadowTLS is a detour layer under an inner outbound (Clash
-    // ss plugin shadow-tls), never a standalone exit: route this
-    // outbound through its shadowtls companion (see
-    // _shadowTlsOutbounds). An explicit chain detour set by the
-    // caller afterwards wins.
-    final String? stTag = _shadowTlsTag(node);
-    if (stTag != null) base['detour'] = stTag;
+    // ShadowTLS detour wiring lives in _buildNodeOutbound, which
+    // knows the front outbound and must not lose either layer.
   }
 
-  String? _shadowTlsTag(ProxyNode node) {
-    final String? host = node.optionString('shadowTlsHost');
-    if (host == null || host.isEmpty) return null;
-    return 'shadowtls-${node.id}';
-  }
-
-  /// One shadowtls outbound per node carrying shadow-tls plugin
-  /// options. Outbound form per official docs: server/port of the
-  /// ShadowTLS server, version, password, tls.server_name = the
-  /// handshake (masquerade) host.
-  List<Map<String, dynamic>> _shadowTlsOutbounds() {
-    final seen = <String>{};
-    final out = <Map<String, dynamic>>[];
-    for (final node in nodes) {
-      final String? tag = _shadowTlsTag(node);
-      if (tag == null || !seen.add(tag)) continue;
-      out.add(<String, dynamic>{
-        'type': 'shadowtls',
-        'tag': tag,
-        'server': node.server,
-        'server_port': node.port,
-        'version': node.optionInt('shadowTlsVersion') ?? 3,
-        if ((node.optionString('shadowTlsPassword') ?? '').isNotEmpty)
-          'password': node.optionString('shadowTlsPassword'),
-        'tls': <String, dynamic>{
+  Map<String, dynamic> _shadowTlsOutbound(
+    ProxyNode node,
+    String tag, {
+    String? detour,
+  }) {
+    return <String, dynamic>{
+      'type': 'shadowtls',
+      'tag': tag,
+      'server': node.server,
+      'server_port': node.port,
+      'version': node.optionInt('shadowTlsVersion') ?? 3,
+      if ((node.optionString('shadowTlsPassword') ?? '').isNotEmpty)
+        'password': node.optionString('shadowTlsPassword'),
+      if (detour != null) 'detour': detour,
+      'tls': <String, dynamic>{
+        'enabled': true,
+        'server_name': node.optionString('shadowTlsHost'),
+        'utls': <String, dynamic>{
           'enabled': true,
-          'server_name': node.optionString('shadowTlsHost'),
-          'utls': <String, dynamic>{
-            'enabled': true,
-            'fingerprint': node.optionString('fingerprint') ?? 'chrome',
-          },
+          'fingerprint': node.optionString('fingerprint') ?? 'chrome',
         },
-      });
-    }
-    return out;
+      },
+    };
+  }
+
+  /// One shared shadowtls outbound per node carrying shadow-tls
+  /// plugin options (plain, unchained context). Outbound form per
+  /// official docs: server/port of the ShadowTLS server, version,
+  /// password, tls.server_name = the handshake (masquerade) host.
+  List<Map<String, dynamic>> _shadowTlsOutbounds() {
+    return <Map<String, dynamic>>[
+      for (final MapEntry<ProxyNode, String> entry in _shadowTlsTags.entries)
+        _shadowTlsOutbound(entry.key, entry.value),
+    ];
   }
 
   /// Front-node tag for a chained node, or null when unset, the
@@ -1060,12 +1680,17 @@ class _Compiler {
     final Set<String> seen = <String>{node.id};
     String? cursor = frontId;
     while (cursor != null) {
-      if (!seen.add(cursor)) return null; // cycle
+      if (!seen.add(cursor)) {
+        _warn('detour_cycle', '节点「${node.name}」的前置链路存在环路，已忽略', node.id);
+        return null;
+      }
       cursor = detourByNodeId[cursor];
     }
     final ProxyNode? front =
         nodes.where((ProxyNode n) => n.id == frontId).firstOrNull;
     if (front == null || front.protocol == ProxyProtocol.wireguard) {
+      _warn('detour_front_missing', '节点「${node.name}」的前置节点不存在或为 WireGuard，已忽略',
+          node.id);
       return null;
     }
     return _nodeTags[front];
@@ -1121,7 +1746,10 @@ class _Compiler {
     List<String>? defaultAlpn,
   }) {
     final realityKey = node.optionString('realityPublicKey');
-    final enabled = force || node.optionBool('tls') || realityKey != null;
+    final bool echWanted = node.optionBool('echEnabled') ||
+        (node.optionString('echConfig') ?? '').trim().isNotEmpty;
+    final enabled =
+        force || node.optionBool('tls') || realityKey != null || echWanted;
     if (!enabled) return null;
 
     final tls = <String, dynamic>{
@@ -1167,23 +1795,206 @@ class _Compiler {
         'public_key': realityKey,
         'short_id': node.optionString('realityShortId') ?? '',
       };
+      // Xray's spiderX probe path has no sing-box equivalent;
+      // '/' is the common default and stays silent.
+      final String spiderX = (node.optionString('realitySpiderX') ?? '').trim();
+      if (spiderX.isNotEmpty && spiderX != '/') {
+        _warn(
+          'node_reality_spiderx_unsupported',
+          '节点「${node.name}」的 REALITY spiderX 探测路径 sing-box 内核不支持，已忽略',
+          node.id,
+        );
+      }
     }
+    _applyTlsPinsAndEch(tls, node, isReality: realityKey != null);
     return tls;
   }
 
+  /// Certificate pinning + ECH (sing-box 1.15 TLS fields).
+  ///
+  /// Pin encoding decides the field: 64-char hex (the form
+  /// `openssl -fingerprint` / Clash `fingerprint` uses) is a
+  /// whole-certificate SHA-256 -> `certificate_sha256` (base64);
+  /// a base64 32-byte value (sing-box
+  /// `certificate_public_key_sha256`, Hysteria2 `pinSHA256`) is a
+  /// public-key/SPKI pin -> `certificate_public_key_sha256`.
+  /// Anything else is dropped with a warning: one malformed pin
+  /// would make the kernel reject the whole config.
+  void _applyTlsPinsAndEch(
+    Map<String, dynamic> tls,
+    ProxyNode node, {
+    required bool isReality,
+  }) {
+    final List<String> pins = <String>[
+      if ((node.optionString('certPinSha256') ?? '').trim().isNotEmpty)
+        node.optionString('certPinSha256')!.trim(),
+      if (node.options['certPinSha256List'] is List)
+        for (final Object? e in node.options['certPinSha256List'] as List)
+          if ('$e'.trim().isNotEmpty) '$e'.trim(),
+    ];
+    final String? certificate = node.optionString('tlsCertificate');
+    if (certificate != null && certificate.trim().isNotEmpty) {
+      tls['certificate'] = certificate
+          .trim()
+          .split('\n')
+          .map((String l) => l.trim())
+          .where((String l) => l.isNotEmpty)
+          .toList();
+    }
+    if (pins.isNotEmpty) {
+      if (isReality) {
+        _warn(
+          'node_cert_pin_ignored_reality',
+          '节点「${node.name}」为 REALITY，证书指纹固定不适用，已忽略',
+          node.id,
+        );
+      } else if (tls.containsKey('certificate')) {
+        _warn(
+          'node_cert_pin_ignored_certificate',
+          '节点「${node.name}」同时带证书与指纹固定，上游二者冲突，已保留证书、忽略指纹',
+          node.id,
+        );
+      } else {
+        final List<String> certPins = <String>[];
+        final List<String> keyPins = <String>[];
+        for (final String pin in pins) {
+          final String hex = pin.replaceAll(RegExp(r'[:\s-]'), '');
+          if (RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(hex)) {
+            final List<int> bytes = <int>[
+              for (int i = 0; i < 64; i += 2)
+                int.parse(hex.substring(i, i + 2), radix: 16),
+            ];
+            certPins.add(base64.encode(bytes));
+            continue;
+          }
+          try {
+            final List<int> decoded = base64.decode(pin);
+            if (decoded.length == 32) {
+              keyPins.add(base64.encode(decoded));
+              continue;
+            }
+          } catch (_) {
+            // fall through to the invalid-pin warning
+          }
+          _warn(
+            'node_cert_pin_invalid',
+            '节点「${node.name}」的证书指纹格式无法识别，已忽略（将按系统信任链校验）',
+            node.id,
+          );
+        }
+        if (certPins.isNotEmpty) tls['certificate_sha256'] = certPins;
+        if (keyPins.isNotEmpty) {
+          tls['certificate_public_key_sha256'] = keyPins;
+        }
+      }
+    }
+
+    final bool echEnabled = node.optionBool('echEnabled');
+    final String echConfig = (node.optionString('echConfig') ?? '').trim();
+    if (!echEnabled && echConfig.isEmpty) return;
+    if (isReality) {
+      _warn(
+        'node_ech_ignored_reality',
+        '节点「${node.name}」为 REALITY，ECH 不适用，已忽略',
+        node.id,
+      );
+      return;
+    }
+    final Map<String, dynamic> ech = <String, dynamic>{'enabled': true};
+    if (echConfig.isNotEmpty) {
+      final List<String>? pem = _echConfigPemLines(echConfig);
+      if (pem == null) {
+        _warn(
+          'node_ech_config_invalid',
+          '节点「${node.name}」的 ECH 配置无法识别，已忽略 ECH',
+          node.id,
+        );
+        return;
+      }
+      ech['config'] = pem;
+    }
+    final String? queryName = node.optionString('echQueryServerName');
+    if (queryName != null && queryName.trim().isNotEmpty) {
+      ech['query_server_name'] = queryName.trim();
+    }
+    tls['ech'] = ech;
+  }
+
+  /// Normalizes an ECH config to sing-box PEM lines. Accepts a
+  /// PEM block as-is, or a bare base64 ECHConfigList (mihomo
+  /// `ech-opts.config` form: uint16 length + 0xfe0d version),
+  /// which is wrapped in an `ECH CONFIGS` PEM block. Null when
+  /// neither shape validates.
+  List<String>? _echConfigPemLines(String raw) {
+    final String trimmed = raw.trim();
+    if (trimmed.contains('BEGIN') && trimmed.toUpperCase().contains('ECH')) {
+      return trimmed
+          .split('\n')
+          .map((String l) => l.trim())
+          .where((String l) => l.isNotEmpty)
+          .toList();
+    }
+    try {
+      final List<int> bytes =
+          base64.decode(trimmed.replaceAll(RegExp(r'\s'), ''));
+      if (bytes.length < 4) return null;
+      final int declared = (bytes[0] << 8) | bytes[1];
+      if (declared != bytes.length - 2) return null;
+      if (bytes[2] != 0xfe || bytes[3] != 0x0d) return null;
+      final String encoded = base64.encode(bytes);
+      return <String>[
+        '-----BEGIN ECH CONFIGS-----',
+        for (int i = 0; i < encoded.length; i += 64)
+          encoded.substring(
+              i, i + 64 > encoded.length ? encoded.length : i + 64),
+        '-----END ECH CONFIGS-----',
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Header map from a node option (`wsHeaders` / `httpHeaders`),
+  /// stringified; empty when absent or not a map.
+  static Map<String, dynamic> _headersOf(ProxyNode node, String key) {
+    final Object? raw = node.options[key];
+    if (raw is! Map) return <String, dynamic>{};
+    return <String, dynamic>{
+      for (final MapEntry<dynamic, dynamic> e in raw.entries)
+        if ('${e.key}'.trim().isNotEmpty && '${e.value}'.isNotEmpty)
+          '${e.key}': '${e.value}',
+    };
+  }
+
   /// Builds the V2Ray `transport` object, or null for plain TCP.
+  ///
+  /// sing-box 1.15 transports: http / ws / quic / grpc /
+  /// httpupgrade. xhttp (Xray splithttp) and unknown preserved
+  /// transports have no upstream equivalent: emitting them would
+  /// make the kernel reject the whole config, so they compile
+  /// without a transport and warn loudly (the node will likely
+  /// fail to connect; it never silently becomes direct).
   Map<String, dynamic>? _transport(ProxyNode node) {
     final type = (node.optionString('transportType') ?? 'tcp').toLowerCase();
     switch (type) {
       case 'ws':
       case 'websocket':
-        final headers = <String, dynamic>{};
+        final headers = _headersOf(node, 'wsHeaders');
         final host = node.optionString('wsHost');
-        if (host != null) headers['Host'] = host;
+        if (host != null &&
+            !headers.keys.any((String k) => k.toLowerCase() == 'host')) {
+          headers['Host'] = host;
+        }
+        final int? maxEarlyData = node.optionInt('wsMaxEarlyData');
+        final String? earlyDataHeader = node.optionString('wsEarlyDataHeader');
         return <String, dynamic>{
           'type': 'ws',
           'path': node.optionString('wsPath') ?? '/',
           if (headers.isNotEmpty) 'headers': headers,
+          if (maxEarlyData != null && maxEarlyData > 0)
+            'max_early_data': maxEarlyData,
+          if (earlyDataHeader != null && earlyDataHeader.isNotEmpty)
+            'early_data_header_name': earlyDataHeader,
         };
       case 'grpc':
         return <String, dynamic>{
@@ -1192,26 +2003,56 @@ class _Compiler {
         };
       case 'http':
       case 'h2':
-        final host = node.optionString('httpHost');
+        final Object? hostsRaw = node.options['httpHosts'];
+        final List<String> hosts = hostsRaw is List
+            ? hostsRaw
+                .map((Object? e) => '$e'.trim())
+                .where((String e) => e.isNotEmpty)
+                .toList()
+            : <String>[
+                if (node.optionString('httpHost') != null)
+                  node.optionString('httpHost')!,
+              ];
+        final headers = _headersOf(node, 'httpHeaders');
         return <String, dynamic>{
           'type': 'http',
-          if (host != null) 'host': <String>[host],
+          if (hosts.isNotEmpty) 'host': hosts,
           'path': node.optionString('httpPath') ?? '/',
+          if (headers.isNotEmpty) 'headers': headers,
         };
       case 'httpupgrade':
+        final headers = _headersOf(node, 'wsHeaders');
         return <String, dynamic>{
           'type': 'httpupgrade',
           if (node.optionString('wsHost') != null)
             'host': node.optionString('wsHost'),
           'path': node.optionString('wsPath') ?? '/',
+          if (headers.isNotEmpty) 'headers': headers,
         };
       case 'quic':
         return <String, dynamic>{'type': 'quic'};
+      case 'xhttp':
+      case 'splithttp':
+        _warn(
+          'node_xhttp_unsupported',
+          '节点「${node.name}」使用 xhttp 传输，sing-box 内核不支持，已按无传输层编译，该节点大概率无法连接，请换节点',
+          node.id,
+        );
+        return null;
+      case 'tcp':
+      case 'raw':
+      case 'none':
+      case '':
+        return null;
       default:
-        return null; // tcp / raw / none
+        _warn(
+          'node_transport_unsupported',
+          '节点「${node.name}」的传输类型 $type sing-box 内核不支持，已按无传输层编译，该节点大概率无法连接',
+          node.id,
+        );
+        return null;
     }
   }
-
   // -- DNS --------------------------------------------------------------------
 
   Map<String, dynamic> _dns() {
@@ -1226,13 +2067,12 @@ class _Compiler {
     // ("missing domain resolver for domain server address") —
     // route.default_domain_resolver does not cover DNS servers.
     // Bootstrap both DoH hostnames through platform local DNS.
-    Map<String, dynamic>? dohResolver(String host) =>
-        _isIpLiteral(host)
-            ? null
-            : <String, dynamic>{
-                'server': 'dns-local',
-                'strategy': dns.strategy,
-              };
+    Map<String, dynamic>? dohResolver(String host) => _isIpLiteral(host)
+        ? null
+        : <String, dynamic>{
+            'server': 'dns-local',
+            'strategy': dns.strategy,
+          };
     final servers = <Map<String, dynamic>>[
       <String, dynamic>{
         'type': 'https',
@@ -1244,8 +2084,11 @@ class _Compiler {
         // Foreign names resolve through the proxy to avoid pollution.
         // No detour when final is direct: sing-box fatals at runtime
         // ("detour to an empty direct outbound makes no sense") even
-        // though `sing-box check` accepts it.
-        if (_finalTag != kDirectTag) 'detour': _finalTag,
+        // though `sing-box check` accepts it. No detour either when
+        // the final pool is empty: detouring to its placeholder
+        // would resolve foreign names direct (leak); the trailing
+        // DNS reject rule below refuses them instead.
+        if (!profile.finalDirect && _finalUsable) 'detour': _finalTag,
       },
       <String, dynamic>{
         'type': 'https',
@@ -1276,12 +2119,9 @@ class _Compiler {
         },
     ];
 
-    final declaredTags = profile.ruleSets
-        .where((r) => r.enabled)
-        .map((r) => r.logicalTag)
-        .toSet();
-    List<String> variantsOf(String logical) => profile.ruleSets
-        .where((r) => r.enabled && r.logicalTag == logical)
+    final declaredTags = _declaredRuleSets.map((r) => r.logicalTag).toSet();
+    List<String> variantsOf(String logical) => _declaredRuleSets
+        .where((r) => r.logicalTag == logical)
         .map((r) => r.tag)
         .toList();
     final rules = <Map<String, dynamic>>[];
@@ -1357,7 +2197,8 @@ class _Compiler {
     if (options.dnsRespectRules &&
         options.dnsFallbackFilter &&
         geoipCnVariants.isNotEmpty &&
-        _finalTag != kDirectTag) {
+        !profile.finalDirect &&
+        _finalUsable) {
       rules.add(<String, dynamic>{
         'query_type': <String>['A'],
         'action': 'evaluate',
@@ -1383,6 +2224,15 @@ class _Compiler {
         'action': 'route',
         'server': 'dns-fake',
       });
+    }
+
+    // Fail closed with no exit: CN/private names above still
+    // resolve direct (their traffic routes direct), FakeIP
+    // A/AAAA never leak, and everything else (incl. HTTPS/SVCB
+    // qtypes FakeIP does not claim) is refused instead of being
+    // sent to dns-remote without a proxy detour.
+    if (_finalRejects) {
+      rules.add(<String, dynamic>{'action': 'reject'});
     }
 
     return <String, dynamic>{
@@ -1465,8 +2315,12 @@ class _Compiler {
           'mtu': options.effectiveMtu,
           // Per-app proxy; libbox passes these to openTun, which
           // maps them to addAllowed/DisallowedApplication.
-          if (perApp.isNotEmpty && options.perAppMode == 'include')
-            'include_package': perApp,
+          // Include with nothing usable emits the sentinel so
+          // openTun refuses to start (fail closed) instead of
+          // omitting the restriction and proxying every app.
+          if (options.perAppMode == 'include')
+            'include_package':
+                perApp.isEmpty ? <String>[kPerAppIncludeEmptySentinel] : perApp,
           if (perApp.isNotEmpty && options.perAppMode == 'exclude')
             'exclude_package': perApp,
         },
@@ -1519,9 +2373,14 @@ class _Compiler {
   Map<String, dynamic> _route() {
     final rules = <Map<String, dynamic>>[
       // Protocol sniffing first so domain rules can match IP
-      // traffic. WebRTC guard needs STUN detection, so it forces
-      // sniffing on even when the sniff switch is off.
-      if (options.sniffEnabled || options.webrtcLeakProtection)
+      // traffic. WebRTC guard needs STUN detection and the QUIC
+      // guard needs QUIC detection, so both force sniffing on
+      // even when the sniff switch is off — otherwise their
+      // protocol rules could never match and would silently
+      // do nothing.
+      if (options.sniffEnabled ||
+          options.webrtcLeakProtection ||
+          profile.blockQuic)
         <String, dynamic>{
           'action': 'sniff',
           if (options.sniffTimeoutMs > 0)
@@ -1546,6 +2405,20 @@ class _Compiler {
         <String, dynamic>{
           'port': <int>[53],
           'action': 'hijack-dns',
+        },
+        // DNS-over-TLS (Android Private DNS / hard-coded DoT):
+        // port 853 cannot be hijacked into the DNS module, and
+        // letting it through — direct or via proxy — hands name
+        // resolution to a resolver outside the routing policy.
+        // Reject before the private-IP direct rule below so a
+        // LAN DoT server cannot claim it either; clients fall
+        // back to the TUN DNS address. (Hard-coded DoH on 443 is
+        // indistinguishable from HTTPS and cannot be blocked
+        // generically.)
+        <String, dynamic>{
+          'port': <int>[853],
+          'action': 'reject',
+          'method': 'default',
         },
       ],
       // IPv6 block mode: v6 enters TUN (address above) and is
@@ -1623,9 +2496,10 @@ class _Compiler {
     emitQuicGuard();
 
     // route.final cannot reject; a final group pinned to REJECT
-    // becomes a trailing match-all reject rule instead.
-    if (_poolRejects(profile.poolById(profile.finalPoolId)) &&
-        !profile.finalDirect) {
+    // — or an empty final pool with no exit at all — becomes a
+    // trailing match-all reject rule instead of leaking direct
+    // through the placeholder selector.
+    if (_finalRejects) {
       rules.add(<String, dynamic>{
         'action': 'reject',
         'method': 'default',
@@ -1634,18 +2508,21 @@ class _Compiler {
 
     return <String, dynamic>{
       'rules': rules,
-      'rule_set':
-          profile.ruleSets.where((r) => r.enabled).map(_ruleSet).toList(),
+      'rule_set': _declaredRuleSets.map(_ruleSet).toList(),
       'final': _finalTag,
       'auto_detect_interface': true,
       if (const <String>{'default', 'hybrid', 'fallback'}
           .contains(options.networkStrategy))
         'default_network_strategy': options.networkStrategy,
-      // Resolve outbound server domains via platform local DNS:
-      // direct DoH needs a working default interface first, which
-      // is exactly what startup is still establishing.
+      // Resolve outbound server domains via platform local DNS
+      // by default: direct DoH needs a working default interface
+      // first, which is exactly what startup is still
+      // establishing. The direct-DoH option trades that bootstrap
+      // robustness for encrypted node-domain resolution (see
+      // CompileOptions.nodeDomainResolverDirectDoh).
       'default_domain_resolver': <String, dynamic>{
-        'server': 'dns-local',
+        'server':
+            options.nodeDomainResolverDirectDoh ? 'dns-direct' : 'dns-local',
         'strategy': profile.dns.strategy,
       },
     };
@@ -1681,9 +2558,18 @@ class _Compiler {
         out['method'] = 'default';
         break;
       case FlowActionType.route:
+        // Custom "proxy" rule with no usable final exit rejects
+        // instead of routing to the empty-pool placeholder.
+        if (_finalRejects) {
+          out['action'] = 'reject';
+          out['method'] = 'default';
+        } else {
+          out['action'] = 'route';
+          out['outbound'] = _finalTag;
+        }
+        break;
       case FlowActionType.dns:
-        out['action'] = 'route';
-        out['outbound'] = _finalTag;
+        out['action'] = 'hijack-dns';
         break;
     }
     return out;
@@ -1722,8 +2608,8 @@ class _Compiler {
           'rule_set',
           <String>[
             for (final tag in c.ruleSetTags)
-              for (final r in profile.ruleSets)
-                if (r.enabled && r.logicalTag == tag) r.tag,
+              for (final r in _declaredRuleSets)
+                if (r.logicalTag == tag) r.tag,
           ],
         ),
     ]..removeWhere(
@@ -1749,11 +2635,17 @@ class _Compiler {
     ];
   }
 
-  String _fallbackTagOf(FlowPolicy policy) {
+  /// Explicit per-policy fallback exit tag, or null when the
+  /// policy configured none / it is itself unusable. There is
+  /// deliberately no implicit fallback to the global final or to
+  /// direct: an empty pool without an explicit fallback rejects.
+  String? _explicitFallbackTagOf(FlowPolicy policy) {
     if (policy.fallbackDirect) return kDirectTag;
     final ExitPool? fb = profile.poolById(policy.fallbackPoolId);
-    if (fb != null && _poolMembers(fb).isNotEmpty) return _poolTags[fb.id]!;
-    return _finalTag;
+    if (fb != null && _poolUsable(fb) && !_poolRejects(fb)) {
+      return _poolTags[fb.id]!;
+    }
+    return null;
   }
 
   void _applyAction(Map<String, dynamic> rule, FlowPolicy policy) {
@@ -1767,15 +2659,38 @@ class _Compiler {
           rule['method'] = 'default';
           break;
         }
-        rule['action'] = 'route';
-        // Per-policy fallback: pool missing/empty routes to this
-        // policy's own fallback (direct or another pool), else the
-        // global final. Never silently the global value dressed as
-        // a per-policy field.
         final bool poolUsable = pool != null && _poolUsable(pool);
-        rule['outbound'] = _policyChainTag(policy) ??
-            _policySelectorTag(policy) ??
-            (poolUsable ? _poolTags[pool.id] : _fallbackTagOf(policy));
+        final String? chainTag = _policyChainTag(policy);
+        final bool chainRequested =
+            policy.chainPoolId != null && policy.chainPoolId != policy.poolId;
+        if (poolUsable && (!chainRequested || chainTag != null)) {
+          rule['action'] = 'route';
+          rule['outbound'] =
+              chainTag ?? _policySelectorTag(policy) ?? _poolTags[pool.id]!;
+          break;
+        }
+        // Fail closed: pool missing/empty, or its chain front is
+        // missing/empty. Only an explicitly configured fallback
+        // (direct or another usable pool) may carry the traffic;
+        // otherwise reject — never silently direct, never
+        // silently the global final.
+        final String? fallback = _explicitFallbackTagOf(policy);
+        _warn(
+          chainRequested && poolUsable
+              ? 'policy_chain_pool_empty'
+              : 'policy_pool_empty',
+          fallback == null
+              ? '策略「${policy.name}」的出口池没有可用节点，命中流量将被拒绝（不会直连）'
+              : '策略「${policy.name}」的出口池没有可用节点，已按其显式兜底出口走',
+          policy.id,
+        );
+        if (fallback == null) {
+          rule['action'] = 'reject';
+          rule['method'] = 'default';
+        } else {
+          rule['action'] = 'route';
+          rule['outbound'] = fallback;
+        }
         break;
       case FlowActionType.direct:
         rule['action'] = 'route';
@@ -1797,13 +2712,57 @@ class _Compiler {
     }
   }
 
+  /// Whether [ref]'s local path may be handed to the kernel.
+  /// With a cache directory wired, only paths inside it count —
+  /// an imported profile must not point the kernel at arbitrary
+  /// files. Without one (legacy callers) the path is trusted.
+  bool _rulesetPathTrusted(RuleSetRef ref) {
+    final String? path = ref.path;
+    if (path == null || path.isEmpty) return false;
+    if (options.rulesetCacheDirectory.isEmpty) return true;
+    return isPathInsideDirectory(path, options.rulesetCacheDirectory);
+  }
+
+  /// Enabled rule-sets actually declared in the config. A
+  /// local-only set whose path is untrusted is omitted entirely
+  /// (and policy/DNS references to it expand to nothing) rather
+  /// than emitting a path the kernel would read outside the
+  /// cache directory.
+  List<RuleSetRef> get _declaredRuleSets => profile.ruleSets
+      .where(
+          (RuleSetRef r) => r.enabled && (r.isRemote || _rulesetPathTrusted(r)))
+      .toList();
+
   /// http_client for a remote rule-set. Proxy detour inline;
   /// direct cannot be an (empty) detour — that is fatal
   /// ("detour to an empty direct outbound") and omitting
   /// http_client is fatal too (implicit default client), so
   /// direct downloads reference a top-level explicit client.
   Map<String, dynamic> _ruleSetHttpClient(RuleSetRef ref) {
-    final detour = ref.downloadDetour ?? _finalTag;
+    String? detour = ref.downloadDetour;
+    if (detour == null) {
+      // Default: through the final exit when it is a real proxy
+      // exit. Final-direct / empty final downloads direct — a
+      // rule-set CDN fetch is bootstrap traffic, but it is
+      // warned about, never silent, when an exit was expected.
+      if (!profile.finalDirect && _finalUsable) {
+        detour = _finalTag;
+      } else {
+        if (!profile.finalDirect) {
+          _warn('ruleset_download_direct', '规则集「${ref.tag}」因默认出口无可用节点将直连下载',
+              ref.tag);
+        }
+        detour = kDirectTag;
+      }
+    }
+    if (detour != kDirectTag && !_isUsableOutboundTag(detour)) {
+      // Unknown tag (kernel would refuse to start) or an empty
+      // pool's placeholder (would silently download direct):
+      // say so and use the explicit direct client.
+      _warn('ruleset_download_detour_invalid',
+          '规则集「${ref.tag}」的下载出口 $detour 不存在或无可用节点，已改直连下载', ref.tag);
+      detour = kDirectTag;
+    }
     if (detour == kDirectTag) {
       _needsDirectHttpClient = true;
       return <String, dynamic>{'tag': 'ruleset-direct'};
@@ -1811,11 +2770,27 @@ class _Compiler {
     return <String, dynamic>{'detour': detour};
   }
 
+  bool _isUsableOutboundTag(String tag) {
+    if (tag == kDirectTag) return true;
+    for (final ExitPool pool in profile.pools) {
+      if (_poolTags[pool.id] == tag) {
+        return _poolUsable(pool) && !_poolRejects(pool);
+      }
+    }
+    return _nodeTags.values.contains(tag);
+  }
+
   Map<String, dynamic> _ruleSet(RuleSetRef ref) {
     // A locally cached copy (filled by the ruleset updater) wins over
     // the remote reference: the core then starts offline and never
     // blocks on a download. The URL stays on the model for updates.
-    if (ref.path != null && ref.path!.isNotEmpty) {
+    // An untrusted path (outside the cache directory) is dropped
+    // and the remote form is used instead.
+    if (ref.path != null && ref.path!.isNotEmpty && !_rulesetPathTrusted(ref)) {
+      _warn('ruleset_path_outside_cache', '规则集「${ref.tag}」的本地路径不在缓存目录内，已丢弃',
+          ref.tag);
+    }
+    if (_rulesetPathTrusted(ref)) {
       return <String, dynamic>{
         'type': 'local',
         'tag': ref.tag,
