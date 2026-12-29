@@ -8,7 +8,7 @@ import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
-import '../../core/compiler.dart' show dnsEffectiveState;
+import '../../core/compiler.dart' show dnsEffectiveState, isValidCidr;
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
@@ -3582,6 +3582,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
           final int cacheCapacity = s.dnsCacheCapacity;
           final String ecsSubnet = s.dnsEcsSubnet;
           final int queryTimeout = s.dnsQueryTimeoutSeconds;
+          final bool nodeDomainDirectDoh = s.nodeDomainResolverDirectDoh;
           _save((AppSettings v) {
             v.dnsReverseMapping = false;
             v.dnsOptimisticCache = false;
@@ -3591,6 +3592,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
             v.dnsCacheCapacity = 0;
             v.dnsEcsSubnet = '';
             v.dnsQueryTimeoutSeconds = 0;
+            v.nodeDomainResolverDirectDoh = false;
           });
           _syncDnsControllers();
           _notifyRecommended(group, () {
@@ -3603,6 +3605,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               v.dnsCacheCapacity = cacheCapacity;
               v.dnsEcsSubnet = ecsSubnet;
               v.dnsQueryTimeoutSeconds = queryTimeout;
+              v.nodeDomainResolverDirectDoh = nodeDomainDirectDoh;
             });
             _syncDnsControllers();
             _showUndone();
@@ -3900,7 +3903,8 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               color: AppColors.catTeal,
               title: 'FakeIP',
               subtitle: '虚拟 IP 占位解析结果 · 网段 '
-                  '${_dns.fakeIpInet4Range} / ${_dns.fakeIpInet6Range}',
+                  '${_dns.fakeIpInet4Range} / ${_dns.fakeIpInet6Range}'
+                  '${_settings.ipv6Mode == 'tunnel' ? '' : ' · IPv6 ${_settings.ipv6Mode == 'block' ? '拦截' : '直连'}时 AAAA 不发 FakeIP'}',
               value: _dns.fakeIpEnabled,
               onChanged: (bool v) => _applyDns(_dns.copyWith(fakeIpEnabled: v)),
             ),
@@ -3943,7 +3947,9 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               '关时不探，未分类的国内域名可能跟境外域名一样走代理。'
               '自动 = 隐私场景关、其他场景（含日常）开；手动开/关后跨场景保持，选回自动恢复场景默认。'
               '「遵循路由规则」关闭、未启用 geoip-cn、直连场景或默认出口无可用节点时回退过滤不生效，行内会标注。'
-              '保存口径：服务器 / 解析策略 / FakeIP 随场景保存；遵循路由规则、回退过滤、泄漏防护与高级是全局开关，不随场景切换。',
+              '探测最多等 2 秒，超时按境外域名走代理，不会卡住解析。'
+              '保存口径：服务器 / 解析策略 / FakeIP 存在当前方案里，切换内置场景时保留不覆盖，应用「我的场景」/导入模板时按其保存值；遵循路由规则、回退过滤、泄漏防护与高级是全局开关，不随场景切换。'
+              '.local / .lan / .home.arpa 始终走本地解析，不进 FakeIP 与代理 DNS。',
             ),
           ],
         ),
@@ -3993,7 +3999,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               icon: Icons.tune_outlined,
               color: AppColors.catSlate,
               title: 'DNS 高级选项',
-              subtitle: '反向映射、缓存、ECS、查询超时 · 热重载',
+              subtitle: '反向映射、缓存、ECS、查询超时、节点域名解析 · 热重载',
               trailing: Icon(
                 _advancedExpanded ? Icons.expand_less : Icons.expand_more,
                 size: 20,
@@ -4079,18 +4085,19 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
                 icon: Icons.travel_explore_outlined,
                 color: AppColors.catTeal,
                 title: 'ECS 子网（client_subnet）',
-                subtitle: 'IP 或网段，如 1.2.3.0/24 · 留空关闭',
+                subtitle:
+                    'IP 或网段，如 1.2.3.0/24 · 留空关闭 · 警告：会把该网段发给 DNS 服务器，可能暴露大致位置/网络，勿填真实精确网段',
                 controller: _ecsController,
                 savedValue: _settings.dnsEcsSubnet,
                 onApply: () {
                   final String v = _ecsController.text.trim();
-                  if (v.isNotEmpty &&
-                      InternetAddress.tryParse(v.split('/').first) == null) {
+                  if (v.isNotEmpty && !isValidCidr(v, allowBareIp: true)) {
                     showSkySnackBar(context, 'ECS 需为有效 IP 或网段，未保存');
                     return;
                   }
                   _save((AppSettings s) => s.dnsEcsSubnet = v);
-                  showSkySnackBar(context, 'ECS 已保存');
+                  showSkySnackBar(
+                      context, v.isEmpty ? 'ECS 已关闭' : 'ECS 已保存：将发送给 DNS 服务器');
                 },
               ),
               _textRow(
@@ -4103,6 +4110,16 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
                 onApply: () => _save((AppSettings s) =>
                     s.dnsQueryTimeoutSeconds =
                         int.tryParse(_timeoutController.text.trim()) ?? 0),
+              ),
+              SkySwitchRow(
+                icon: Icons.travel_explore_outlined,
+                color: AppColors.catOrange,
+                title: '节点域名用国内 DoH 解析',
+                subtitle: '默认关：节点域名走本地解析（启动最稳）。开启后经国内 DoH 加密解析，'
+                    '本地网络看不到节点域名明文；但 DoH 不可达或答案被污染时节点可能连不上 · 热重载',
+                value: _settings.nodeDomainResolverDirectDoh,
+                onChanged: (bool v) =>
+                    _save((AppSettings s) => s.nodeDomainResolverDirectDoh = v),
               ),
             ],
           ],

@@ -911,6 +911,15 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                                 "downlinkDelta" to down,
                                 "outbound" to conn.outbound,
                                 "outboundType" to conn.outboundType,
+                                // Outbound chain final→outward
+                                // ([node, pool]): conn.outbound alone
+                                // is the selected node, so without
+                                // the chain Dart cannot attribute a
+                                // hit to the pool/policy that routed
+                                // it (every proxied policy read as
+                                // zero-hit). Chain head (last) is
+                                // the route rule's outbound tag.
+                                "chain" to conn.chainList,
                                 "rule" to conn.rule,
                                 "domain" to conn.domain,
                                 "destination" to conn.destination,

@@ -382,6 +382,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       case 2:
         return StrategyPage(
           engine: _engine,
+          controller: _controller,
           sourceNameOf: _sourceNameOf,
           simDomain: _simDomain,
           simRequestId: _simRequestId,

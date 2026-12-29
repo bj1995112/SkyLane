@@ -202,6 +202,7 @@ class AppSettings {
     this.dnsReverseMapping = false,
     this.dnsOptimisticCache = false,
     this.dnsQueryTimeoutSeconds = 0,
+    this.nodeDomainResolverDirectDoh = false,
     this.cacheFileEnabled = true,
     this.cacheStoreDns = false,
     this.clashApiEnabled = false,
@@ -492,6 +493,12 @@ class AppSettings {
   bool dnsReverseMapping;
   bool dnsOptimisticCache;
   int dnsQueryTimeoutSeconds;
+
+  /// Resolve node server domains via the domestic DoH resolver
+  /// instead of the platform local resolver. Default off (local
+  /// bootstrap cannot deadlock on a blocked DoH host); see
+  /// CompileOptions.nodeDomainResolverDirectDoh.
+  bool nodeDomainResolverDirectDoh;
   bool cacheFileEnabled;
   bool cacheStoreDns;
   bool clashApiEnabled;
@@ -580,6 +587,7 @@ class AppSettings {
         'dnsReverseMapping': dnsReverseMapping,
         'dnsOptimisticCache': dnsOptimisticCache,
         'dnsQueryTimeoutSeconds': dnsQueryTimeoutSeconds,
+        'nodeDomainResolverDirectDoh': nodeDomainResolverDirectDoh,
         'cacheFileEnabled': cacheFileEnabled,
         'cacheStoreDns': cacheStoreDns,
         'clashApiEnabled': clashApiEnabled,
@@ -692,6 +700,8 @@ class AppSettings {
         dnsOptimisticCache: json['dnsOptimisticCache'] == true,
         dnsQueryTimeoutSeconds:
             (json['dnsQueryTimeoutSeconds'] as num?)?.toInt() ?? 0,
+        nodeDomainResolverDirectDoh:
+            json['nodeDomainResolverDirectDoh'] == true,
         cacheFileEnabled: json['cacheFileEnabled'] != false,
         cacheStoreDns: json['cacheStoreDns'] == true,
         clashApiEnabled: json['clashApiEnabled'] == true,

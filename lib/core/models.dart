@@ -1425,9 +1425,16 @@ const List<(String, String)> kRemoteDohPresets = <(String, String)>[
 /// Domestic DoH presets: only hosts that truly serve DoH.
 /// Plain UDP/53 public-DNS IPs are not DoH endpoints and must
 /// never be offered (or emitted) as `type: https` servers.
+/// 114DNS and Baidu public DNS are deliberately absent: neither
+/// offers a usable public DoH endpoint, so inventing a preset for
+/// them would only break direct resolution. 360's endpoint applies
+/// its security filtering; OneDNS uses its unfiltered ("pure")
+/// endpoint so the preset does not silently change answer policy.
 const List<(String, String)> kDirectDohPresets = <(String, String)>[
   ('dns.alidns.com', '阿里 DoH'),
   ('doh.pub', '腾讯 DoH'),
+  ('doh.360.cn', '360 DoH'),
+  ('doh-pure.onedns.net', 'OneDNS 纯净 DoH'),
 ];
 
 /// Maps a well-known plain-DNS IP (the old, broken presets/default)
@@ -1437,6 +1444,14 @@ String normalizeDohServerHost(String host) =>
     switch (host.trim().toLowerCase()) {
       '223.5.5.5' || '223.6.6.6' => 'dns.alidns.com',
       '119.29.29.29' => 'doh.pub',
+      // 360 Secure DNS plain-DNS addresses (carrier-specific pairs).
+      '101.226.4.6' ||
+      '218.30.118.6' ||
+      '123.125.81.6' ||
+      '140.207.198.6' =>
+        'doh.360.cn',
+      // OneDNS unfiltered plain-DNS addresses.
+      '117.50.10.10' || '52.80.52.52' => 'doh-pure.onedns.net',
       _ => host.trim(),
     };
 
@@ -1514,7 +1529,16 @@ class DnsSettings {
         directServer: normalizeDohServerHost(
             _str(json['directServer'], kDefaultDirectDnsServer)),
         directPath: _str(json['directPath'], '/dns-query'),
-        strategy: _str(json['strategy'], 'prefer_ipv4'),
+        // Whitelist: an imported/hand-edited strategy the kernel
+        // does not know would reject the whole config at start.
+        strategy: const <String>{
+          'prefer_ipv4',
+          'prefer_ipv6',
+          'ipv4_only',
+          'ipv6_only',
+        }.contains(json['strategy'])
+            ? json['strategy'] as String
+            : 'prefer_ipv4',
         fakeIpEnabled: _bool(json['fakeIpEnabled'], true),
         fakeIpInet4Range: _str(json['fakeIpInet4Range'], '198.18.0.0/15'),
         fakeIpInet6Range: _str(json['fakeIpInet6Range'], 'fc00::/18'),

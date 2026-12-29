@@ -115,16 +115,30 @@ class MemoryEngineStateStore implements EngineStateStore {
 // ---------------------------------------------------------------------------
 
 /// One throughput sample for the dashboard chart (Mbps).
+///
+/// Rates are sanitised on construction: libbox reports signed
+/// per-second diffs, and a kernel restart / counter reset makes
+/// the diff hugely negative for one sample. A negative (or
+/// non-finite) rate is not a real measurement, so it reads as 0
+/// here — otherwise it entered the history verbatim and the
+/// sparkline mapped it far below its card (the downward spike
+/// drawn through the whole home page).
 class TrafficPoint {
-  const TrafficPoint({
+  TrafficPoint({
     required this.at,
-    required this.downloadMbps,
-    required this.uploadMbps,
-  });
+    required double downloadMbps,
+    required double uploadMbps,
+  })  : downloadMbps = sanitizeRateMbps(downloadMbps),
+        uploadMbps = sanitizeRateMbps(uploadMbps);
 
   final DateTime at;
   final double downloadMbps;
   final double uploadMbps;
+
+  /// A throughput rate is finite and non-negative; anything else
+  /// (counter-reset diff, NaN, infinity) is 0.
+  static double sanitizeRateMbps(double value) =>
+      value.isFinite && value > 0 ? value : 0;
 }
 
 class EngineLogEntry {
@@ -254,6 +268,13 @@ class InsightsSnapshot {
 
 /// Per-outbound hit aggregate from real connection events
 /// (CommandConnections): new-connection count + byte deltas.
+///
+/// [outbound] is the route head (chain last: pool name /
+/// `<policy>出口` / `<policy>二跳` / direct) — the tag the matched
+/// rule pointed at. The kernel's own `outbound` field is the final
+/// selected node, kept in [finalOutbound]; keying hits by that made
+/// every proxied policy look zero-hit because no policy compiles to
+/// a node name.
 class OutboundHits {
   const OutboundHits({
     required this.outbound,
@@ -262,9 +283,18 @@ class OutboundHits {
     required this.connections,
     required this.uplinkBytes,
     required this.downlinkBytes,
+    this.finalOutbound = '',
+    this.chain = const <String>[],
   });
 
+  /// Route head tag (see class doc).
   final String outbound;
+
+  /// Final selected outbound (node tag / direct), as reported.
+  final String finalOutbound;
+
+  /// Full chain final→outward, when reported.
+  final List<String> chain;
   final String outboundType;
   final String rule;
   final int connections;
@@ -290,11 +320,14 @@ class ActiveConnection {
     required this.uplinkBytes,
     required this.downlinkBytes,
     required this.since,
+    this.chain = const <String>[],
   });
 
   final String id;
   final String domain;
   final String destination;
+
+  /// Final selected outbound (node tag / direct).
   final String outbound;
   final String outboundType;
   final String rule;
@@ -302,6 +335,12 @@ class ActiveConnection {
   final int uplinkBytes;
   final int downlinkBytes;
   final DateTime since;
+
+  /// Outbound chain final→outward; last is the route head.
+  final List<String> chain;
+
+  /// Tag the matched route rule pointed at (pool / policy exit).
+  String get routeOutbound => chain.isNotEmpty ? chain.last : outbound;
 
   int get totalBytes => uplinkBytes + downlinkBytes;
 
@@ -356,6 +395,7 @@ class ClosedConnection {
     required this.downlinkBytes,
     required this.since,
     required this.closedAt,
+    this.chain = const <String>[],
   });
 
   final String id;
@@ -369,6 +409,11 @@ class ClosedConnection {
   final int downlinkBytes;
   final DateTime since;
   final DateTime closedAt;
+
+  /// Outbound chain final→outward; last is the route head.
+  final List<String> chain;
+
+  String get routeOutbound => chain.isNotEmpty ? chain.last : outbound;
 
   int get totalBytes => uplinkBytes + downlinkBytes;
   String get host => domain.isNotEmpty ? domain : destination;
@@ -391,6 +436,7 @@ class _ActiveConnectionAcc {
   String domain = '';
   String destination = '';
   String outbound = '';
+  List<String> chain = const <String>[];
   String outboundType = '';
   String rule = '';
   String network = '';
@@ -399,8 +445,15 @@ class _ActiveConnectionAcc {
 }
 
 class _HitsAccumulator {
-  _HitsAccumulator(this.outbound, this.outboundType, this.rule);
+  _HitsAccumulator(this.outbound, this.finalOutbound, this.chain,
+      this.outboundType, this.rule);
+
+  /// Route head tag.
   final String outbound;
+
+  /// Final selected outbound (node tag).
+  final String finalOutbound;
+  final List<String> chain;
   final String outboundType;
   final String rule;
   int connections = 0;
@@ -412,7 +465,9 @@ class _HitsAccumulator {
 // Reload receipt / self-heal / health shapes
 // ---------------------------------------------------------------------------
 
-/// Dart-side view of one hot-reload hand-off. [accepted] only means
+/// Dart-side view of one hot-reload hand-off. [requested] means a
+/// reload pass was scheduled/queued (the UI must never sit in
+/// "热重载中" without a receipt behind it); [accepted] only means
 /// the platform took the config; [applied] / [rolledBack] arrive
 /// via kernel log/state markers from the native side
 /// （配置已应用 / 配置已回滚， or the English equivalents). If
@@ -420,6 +475,7 @@ class _HitsAccumulator {
 /// [timedOut] instead of silently claiming success.
 enum ReloadReceiptState {
   idle,
+  requested,
   accepted,
   applied,
   rolledBack,
@@ -444,7 +500,9 @@ class ReloadReceipt {
   final DateTime at;
   final String? message;
 
-  bool get isPending => state == ReloadReceiptState.accepted;
+  bool get isPending =>
+      state == ReloadReceiptState.requested ||
+      state == ReloadReceiptState.accepted;
 }
 
 /// Crash self-heal lifecycle. [exhausted] means the restart budget
@@ -744,6 +802,7 @@ class EngineController extends ChangeNotifier {
       socksInboundPort: s.socksInboundPort,
       httpInboundPort: s.httpInboundPort,
       rulesetCacheDirectory: _store.rulesetDirectory,
+      nodeDomainResolverDirectDoh: s.nodeDomainResolverDirectDoh,
     );
   }
 
@@ -1229,41 +1288,58 @@ class EngineController extends ChangeNotifier {
       }
     }
 
-    final Set<String> nextTags = next.ruleSets.map((r) => r.tag).toSet();
+    final Set<String> nextLogicalTags =
+        next.ruleSets.map((r) => r.logicalTag).toSet();
     final Set<String> preservedTags = <String>{
       for (final FlowPolicy policy in preservedPolicies)
         ...policy.flowClass.ruleSetTags,
     };
+    // Rebuild per-source variants for the target scene from the
+    // sources the user actually enabled. The old code only rewrote
+    // each template ref's URL to the primary source while keeping
+    // the base tag + sagernet sourceId and every scene enabled
+    // flag: with DustinWin selected, unsupported categories stayed
+    // "enabled" pointing at SagerNet (then vanished on the next
+    // load-time rebuild), multi-source variants were dropped, and
+    // bundled adoption missed because tag and URL disagreed.
+    // User-added single sets and sets a preserved custom policy
+    // references ride along; cache copies carry over by tag+URL
+    // (or same URL under a variant tag — identical bytes).
+    final List<RuleSetRef> sceneRuleSets = mergeUserAssets
+        ? _rebuildVariants(
+            <RuleSetRef>[
+              ...next.ruleSets,
+              ...old.ruleSets.where((RuleSetRef r) =>
+                  !nextLogicalTags.contains(r.logicalTag) &&
+                  (r.sourceId == 'custom-single' ||
+                      preservedTags.contains(r.logicalTag))),
+            ],
+            old.enabledRulesetSources,
+            customTemplate: old.customRulesetTemplate,
+          )
+        : next.ruleSets;
+    final List<RuleSetRef> carriedRuleSets =
+        sceneRuleSets.map((RuleSetRef ref) {
+      if (ref.path != null && ref.path!.isNotEmpty) return ref;
+      for (final RuleSetRef oldRef in old.ruleSets) {
+        if (oldRef.path == null || oldRef.path!.isEmpty) continue;
+        if ((oldRef.tag == ref.tag && oldRef.url == ref.url) ||
+            (ref.url != null && oldRef.url == ref.url)) {
+          return ref.copyWith(
+            path: oldRef.path,
+            version: oldRef.version,
+            updatedAt: oldRef.updatedAt,
+            sizeBytes: oldRef.sizeBytes,
+            lastSource: oldRef.lastSource,
+          );
+        }
+      }
+      return ref;
+    }).toList();
     _profile = next.copyWith(
       pools: pools,
       policies: <FlowPolicy>[...preservedPolicies, ...policies],
-      // Keep locally cached rule-set copies across preset switches.
-      ruleSets: next.ruleSets.map((ref) {
-        final sourced = rulesetUrlFor(
-          old.rulesetSource,
-          ref.tag,
-          customTemplate: old.customRulesetTemplate,
-        );
-        var out = sourced == null ? ref : ref.copyWith(url: sourced);
-        for (final oldRef in old.ruleSets) {
-          if (oldRef.tag == ref.tag && oldRef.path != null) {
-            out = out.copyWith(
-              path: oldRef.path,
-              version: oldRef.version,
-              updatedAt: oldRef.updatedAt,
-              sizeBytes: oldRef.sizeBytes,
-              lastSource: oldRef.lastSource,
-            );
-          }
-        }
-        return out;
-      }).toList()
-        // User-added single sets survive preset switches too, as
-        // do sets a preserved custom policy still references.
-        ..addAll(old.ruleSets.where((r) =>
-            !nextTags.contains(r.tag) &&
-            (r.sourceId == 'custom-single' ||
-                preservedTags.contains(r.logicalTag)))),
+      ruleSets: carriedRuleSets,
       finalPoolId: finalPoolId,
       finalDirect: next.finalDirect,
       // DNS is a user setting edited in the single DNS drawer,
@@ -1286,6 +1362,10 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
     _persist();
     _reloadIfRunning();
+    // The new scene's sets may not be cached yet (极简→日常 while
+    // connected): adopt bundled/disk copies and download the rest
+    // so the hot-reloaded config actually contains them.
+    _backfillRuleSetCache();
   }
 
   /// Edit how [poolId] picks its node: auto (urltest) / manual
@@ -1330,9 +1410,16 @@ class EngineController extends ChangeNotifier {
               : policy)
           .toList(),
     );
+    if (enabled) {
+      _profile = _withRuleSetsEnabled(_profile, <String>{
+        for (final FlowPolicy p in _profile.policies)
+          if (p.poolId == poolId) ...p.flowClass.ruleSetTags,
+      });
+    }
     notifyListeners();
     _persist();
     _reloadIfRunning();
+    if (enabled) _backfillRuleSetCache();
   }
 
   /// External config inputs changed (e.g. node detours stored in
@@ -1351,6 +1438,8 @@ class EngineController extends ChangeNotifier {
     _persist();
     notifyListeners();
     _reloadIfRunning();
+    // Newly enabled but uncached: compile would drop it silently.
+    if (enabled) _backfillRuleSetCache();
   }
 
   /// One-tap recommended plan for the current scene (enabled
@@ -1515,11 +1604,48 @@ class EngineController extends ChangeNotifier {
   }
 
   /// Applies an edited profile wholesale (strategy page editors).
+  /// Enables rule-sets referenced by [tags] in [profile] (every
+  /// source variant). Enabling a policy whose sets stayed disabled
+  /// compiled the policy away silently — several edit paths
+  /// (diagnosis fix, class editor, undo) bypassed setPolicyEnabled,
+  /// which was the only place that kept them in sync.
+  RoutingProfile _withRuleSetsEnabled(
+    RoutingProfile profile,
+    Set<String> tags,
+  ) {
+    if (tags.isEmpty) return profile;
+    return profile.copyWith(
+      ruleSets: profile.ruleSets
+          .map((RuleSetRef r) => tags.contains(r.logicalTag) && !r.enabled
+              ? r.copyWith(enabled: true)
+              : r)
+          .toList(),
+    );
+  }
+
   void applyProfile(RoutingProfile profile) {
-    _profile = profile;
+    // Policies that just became enabled (or gained rule-set tags)
+    // pull their sets on with them; a set the user deliberately
+    // disabled under an already-enabled policy stays disabled.
+    final Map<String, FlowPolicy> oldById = <String, FlowPolicy>{
+      for (final FlowPolicy p in _profile.policies) p.id: p,
+    };
+    final Set<String> pullOn = <String>{};
+    for (final FlowPolicy p in profile.policies) {
+      if (!p.enabled) continue;
+      final FlowPolicy? old = oldById[p.id];
+      if (old == null || !old.enabled) {
+        pullOn.addAll(p.flowClass.ruleSetTags);
+      } else {
+        pullOn.addAll(p.flowClass.ruleSetTags
+            .where((String t) => !old.flowClass.ruleSetTags.contains(t)));
+      }
+    }
+    _profile = _withRuleSetsEnabled(profile, pullOn);
     _persist();
     notifyListeners();
     _reloadIfRunning();
+    if (pullOn.isNotEmpty) _backfillRuleSetCache();
   }
 
   void updatePolicy(
@@ -1547,9 +1673,13 @@ class EngineController extends ChangeNotifier {
               : p)
           .toList(),
     );
+    if (ruleSetTags != null) {
+      _profile = _withRuleSetsEnabled(_profile, ruleSetTags.toSet());
+    }
     _persist();
     notifyListeners();
     _reloadIfRunning();
+    if (ruleSetTags != null) _backfillRuleSetCache();
   }
 
   void deletePolicy(String policyId) {
@@ -1591,10 +1721,14 @@ class EngineController extends ChangeNotifier {
     } else {
       policies.add(policy);
     }
-    _profile = _profile.copyWith(policies: policies);
+    _profile = _withRuleSetsEnabled(
+      _profile.copyWith(policies: policies),
+      flowClass.ruleSetTags.toSet(),
+    );
     _persist();
     notifyListeners();
     _reloadIfRunning();
+    _backfillRuleSetCache();
   }
 
   void updateFlowClass(
@@ -1613,9 +1747,13 @@ class EngineController extends ChangeNotifier {
         );
       }).toList(),
     );
+    if (flowClass != null) {
+      _profile = _withRuleSetsEnabled(_profile, flowClass.ruleSetTags.toSet());
+    }
     _persist();
     notifyListeners();
     _reloadIfRunning();
+    if (flowClass != null) _backfillRuleSetCache();
   }
 
   void reorderPolicies(List<String> orderedIds) {
@@ -1699,6 +1837,7 @@ class EngineController extends ChangeNotifier {
     _persist();
     notifyListeners();
     _reloadIfRunning();
+    if (ref.enabled) _backfillRuleSetCache();
   }
 
   /// Delete a rule-set. [tag] may be a logical tag: every variant
@@ -2010,6 +2149,7 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
     _persist();
     _reloadIfRunning();
+    if (enabled) _backfillRuleSetCache();
   }
 
   /// Replace the profile wholesale (imported strategy, data layer).
@@ -2049,6 +2189,14 @@ class EngineController extends ChangeNotifier {
     final byTag = <String, BundledInstallResult>{
       for (final r in results) r.entry.tag: r,
     };
+    // Same upstream bytes under another tag (a base tag whose URL
+    // was re-sourced to DustinWin after a scene switch, a variant
+    // tag, a custom set sharing the category URL): adopt by URL so
+    // the bundled copy is not missed just because the tag shape
+    // changed. Content is identical by construction (same URL).
+    final byUrl = <String, BundledInstallResult>{
+      for (final r in results) r.entry.url: r,
+    };
     var changed = 0;
     var fresh = 0;
     _profile = _profile.copyWith(
@@ -2060,7 +2208,9 @@ class EngineController extends ChangeNotifier {
         // Without this, enabling a second source silently lost
         // the bundled CN sets and domestic direct vanished until
         // a download happened to succeed.
-        final result = byTag[ref.tag] ?? byTag[ref.logicalTag];
+        final result = byTag[ref.tag] ??
+            byTag[ref.logicalTag] ??
+            (ref.url == null ? null : byUrl[ref.url]);
         // Only refs still pointing at the bundled upstream URL adopt
         // it; other sources / custom templates keep their own path.
         if (result == null || !result.usable || ref.url != result.entry.url) {
@@ -2087,8 +2237,13 @@ class EngineController extends ChangeNotifier {
       _persist();
       notifyListeners();
       // Sets that just became local must reach a running kernel
-      // (one coalesced reload for the whole batch).
-      if (fresh > 0) _reloadIfRunning();
+      // (one coalesced reload for the whole batch). This includes
+      // refs that only now adopted an already-extracted copy —
+      // e.g. switching 极简→日常 while connected, where the new
+      // scene's refs start path-less and the running config was
+      // compiled without them. Reloading only on fresh extraction
+      // left those policies silently uncompiled until reconnect.
+      if (connected) _reloadIfRunning();
     }
   }
 
@@ -2098,7 +2253,44 @@ class EngineController extends ChangeNotifier {
   /// mirror must never stall connecting. Failures never block
   /// connecting either: [_profileForCompile] drops still-uncached
   /// remote sets so the kernel starts without them.
-  Future<void> _ensureRuleSetsCached() async {
+  Future<void>? _ensureInFlight;
+  bool _ensureInFlightDownloads = false;
+
+  /// Fire-and-forget cache backfill after an edit that enabled
+  /// policies/rule-sets (scene switch, policy toggle, class edit):
+  /// bundled/disk adoption always, network download only while
+  /// connected (a disconnected edit must not spend traffic; the
+  /// connect path backfills within its budget). Without this, a
+  /// scene switched while connected compiled without its
+  /// not-yet-cached sets and most categories never matched.
+  void _backfillRuleSetCache() {
+    final bool missing = _profile.ruleSets.any((RuleSetRef r) =>
+        r.enabled && r.isRemote && (r.path == null || r.path!.isEmpty));
+    if (!missing) return;
+    unawaited(
+        _ensureRuleSetsCached(allowDownload: connected).catchError((Object e) {
+      _log('warn', '规则集缓存补齐失败：$e');
+    }));
+  }
+
+  Future<void> _ensureRuleSetsCached({bool allowDownload = true}) {
+    final Future<void>? inFlight = _ensureInFlight;
+    if (inFlight != null) {
+      if (!allowDownload || _ensureInFlightDownloads) return inFlight;
+      // A no-download pass is running but this caller (connect)
+      // needs downloads too: chain a full pass after it.
+      return inFlight.then((_) => _ensureRuleSetsCached());
+    }
+    _ensureInFlightDownloads = allowDownload;
+    return _ensureInFlight =
+        _ensureRuleSetsCachedOnce(allowDownload: allowDownload)
+            .whenComplete(() {
+      _ensureInFlight = null;
+      _ensureInFlightDownloads = false;
+    });
+  }
+
+  Future<void> _ensureRuleSetsCachedOnce({bool allowDownload = true}) async {
     // Bundled copies first: with them installed, the download below
     // only fills gaps (other sources, custom sets) and never blocks.
     await _installBundledRulesets();
@@ -2135,7 +2327,21 @@ class EngineController extends ChangeNotifier {
         for (final RulesetCacheCheck check in checks)
           if (!check.usable) check.ref,
       ];
-      if (broken.isNotEmpty) {
+      if (broken.isNotEmpty && !allowDownload) {
+        // No network behind a disconnected edit: clear the broken
+        // records so diagnosis/compile stay honest; connect (or a
+        // manual update) re-downloads them.
+        _adoptRepairedRuleSets(
+          <RuleSetRef>[
+            for (final RuleSetRef ref in broken)
+              ref.copyWith(
+                clearCache: true,
+                lastError: '本地缓存损坏，连接时重新下载',
+              ),
+          ],
+          reloadIfRunning: false,
+        );
+      } else if (broken.isNotEmpty) {
         _setStage('修复规则集缓存 ${broken.length} 个');
         for (final RuleSetRef ref in broken) {
           _log('warn', '规则集缓存已损坏或不可用，正在修复：${ref.tag}');
@@ -2207,6 +2413,9 @@ class EngineController extends ChangeNotifier {
     if (adopted) {
       _profile = _profile.copyWith(ruleSets: adoptedSets);
       _persist();
+      // Adopted after a scene/policy edit while running: the live
+      // config was compiled without these sets, reload once.
+      if (connected) _reloadIfRunning();
     }
 
     final missing = _profile.ruleSets
@@ -2214,6 +2423,12 @@ class EngineController extends ChangeNotifier {
             r.enabled && r.isRemote && (r.path == null || r.path!.isEmpty))
         .toList();
     if (missing.isEmpty) return;
+    if (!allowDownload) {
+      // Bundled/disk adoption above already ran; the rest waits
+      // for connect (or a manual update) instead of downloading
+      // behind a disconnected edit.
+      return;
+    }
     _setStage('下载规则集 0/${missing.length}');
     // onMerged fires once after the whole batch settles (even
     // past the budget): merge into the *current* profile by tag
@@ -2302,22 +2517,30 @@ class EngineController extends ChangeNotifier {
   /// Profile as compiled: enabled remote sets without a local cache
   /// are disabled for this run so a download failure cannot prevent
   /// the kernel from starting (they retry next connect / update).
+  String _warnedUncachedSignature = '';
+
   RoutingProfile _profileForCompile() {
-    final uncached = _profile.ruleSets.any(
-        (r) => r.enabled && r.isRemote && (r.path == null || r.path!.isEmpty));
-    if (!uncached) return _profile;
-    // Never silently lose domestic direct: if every variant of
-    // geosite-cn / geoip-cn is uncached, those policies compile
-    // away and CN traffic goes to the proxy with no hint why.
-    for (final logical in const <String>['geosite-cn', 'geoip-cn']) {
-      final variants = _profile.ruleSets
-          .where((r) => r.enabled && r.logicalTag == logical)
-          .toList();
-      if (variants.isNotEmpty &&
-          variants.every(
-              (r) => r.isRemote && (r.path == null || r.path!.isEmpty))) {
-        _log('warn', '$logical 规则集未缓存，本次连接国内直连不完整；请在策略页更新规则集后重连');
-      }
+    final List<RuleSetRef> dropped = _profile.ruleSets
+        .where((r) =>
+            r.enabled && r.isRemote && (r.path == null || r.path!.isEmpty))
+        .toList();
+    if (dropped.isEmpty) {
+      _warnedUncachedSignature = '';
+      return _profile;
+    }
+    // Never silently lose categories: every dropped set is named
+    // (once per distinct set, compile runs on every edit/simulate)
+    // so "模板启用了却命中不了" has a visible cause in the log and
+    // in hit diagnosis instead of looking like a routing mystery.
+    final String signature = dropped.map((RuleSetRef r) => r.tag).join(',');
+    if (signature != _warnedUncachedSignature) {
+      _warnedUncachedSignature = signature;
+      _log(
+          'warn',
+          '${dropped.length} 个已启用规则集无本地副本，本次编译先跳过'
+              '（引用它们的策略不会命中）：'
+              '${dropped.map((RuleSetRef r) => r.tag).join('、')}。'
+              '正在后台补齐，完成后自动热重载；也可去规则集页手动更新');
     }
     return _profile.copyWith(
       ruleSets: _profile.ruleSets
@@ -2762,8 +2985,20 @@ class EngineController extends ChangeNotifier {
 
   void _onKernelRunning() {
     final int generation = _connectGeneration;
+    // A hot-reload cycle (starting -> running) does not bump the
+    // connect generation, so its running event looks like a
+    // duplicate of the session's first one. Edits queued during
+    // that starting window must still flush here — returning
+    // early used to drop them silently, leaving the UI banner in
+    // "热重载中，等内核受理…" forever with no reload ever sent.
+    final bool flushPending = _pendingReloadAfterStart;
+    if (flushPending) _pendingReloadAfterStart = false;
     if (_runningArmedGeneration == generation &&
         (_stableTimer?.isActive ?? false)) {
+      if (flushPending) {
+        _log('info', '启动期间的配置编辑已排队，内核就绪后补发热重载');
+        _reloadIfRunning();
+      }
       return; // duplicate running event for the same session
     }
     _runningArmedGeneration = generation;
@@ -2779,8 +3014,7 @@ class EngineController extends ChangeNotifier {
       }
     });
     _startHealthProbe(generation);
-    if (_pendingReloadAfterStart) {
-      _pendingReloadAfterStart = false;
+    if (flushPending) {
       _log('info', '启动期间的配置编辑已排队，内核就绪后补发热重载');
       _reloadIfRunning();
     }
@@ -3248,6 +3482,20 @@ class EngineController extends ChangeNotifier {
   ReloadReceipt get lastReloadReceipt => _reloadReceipt;
   Timer? _reloadAckTimer;
 
+  /// Max wait for the platform to accept one reload hand-off;
+  /// also the extra budget a [ReloadReceiptState.requested]
+  /// receipt gets on top of [reloadAckTimeout] before it times
+  /// out (sanitize + compile + this hand-off precede the ack).
+  static const Duration _reloadStartTimeout = Duration(seconds: 15);
+
+  /// Generation whose config has actually been handed to
+  /// [KernelChannel.start]. A native applied/rolled-back marker
+  /// may beat the method-channel reply back to Dart; it resolves
+  /// the receipt only once its generation was dispatched, so a
+  /// stale marker from the previous reload cannot fake-apply a
+  /// pass that is still compiling.
+  int _reloadDispatchedGeneration = -1;
+
   void _setReloadReceipt(ReloadReceiptState state, [String? message]) {
     _reloadAckTimer?.cancel();
     _reloadAckTimer = null;
@@ -3260,11 +3508,27 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Mark a queued/pending reload as requested so the UI has a
+  /// pending receipt (with an ack timeout behind it) instead of
+  /// an indefinite "热重载中" with nothing to resolve it. Never
+  /// downgrades an already-accepted receipt.
+  void _markReloadRequested() {
+    if (_reloadReceipt.isPending) return;
+    _setReloadReceipt(ReloadReceiptState.requested, _profile.name);
+    _armReloadAckTimeout(_reloadGeneration,
+        after: reloadAckTimeout + _reloadStartTimeout);
+  }
+
   /// Native applied/rolled-back markers (log or state message).
-  /// Only resolves a pending receipt; stale markers with no
-  /// reload in flight are ignored.
+  /// Only resolves a pending receipt whose config was already
+  /// dispatched (or accepted); stale markers with no reload in
+  /// flight are ignored.
   void _resolveReloadMarker(String message) {
     if (!_reloadReceipt.isPending) return;
+    if (_reloadReceipt.state == ReloadReceiptState.requested &&
+        _reloadDispatchedGeneration != _reloadReceipt.generation) {
+      return;
+    }
     final String m = message.toLowerCase();
     if (message.contains('配置已回滚') ||
         m.contains('reload rolled back') ||
@@ -3281,18 +3545,19 @@ class EngineController extends ChangeNotifier {
     }
   }
 
-  void _armReloadAckTimeout(int generation) {
+  void _armReloadAckTimeout(int generation, {Duration? after}) {
+    final Duration budget = after ?? reloadAckTimeout;
     _reloadAckTimer?.cancel();
-    _reloadAckTimer = Timer(reloadAckTimeout, () {
+    _reloadAckTimer = Timer(budget, () {
       if (_reloadGeneration != generation || !_reloadReceipt.isPending) {
         return;
       }
       _log(
           'warn',
-          '配置热重载已受理但 ${reloadAckTimeout.inSeconds} 秒内未收到生效回执，'
+          '配置热重载 ${budget.inSeconds} 秒内未收到生效回执，'
               '请留意实际出口是否已切换');
-      _setReloadReceipt(ReloadReceiptState.timedOut,
-          '等待生效回执超时（${reloadAckTimeout.inSeconds} 秒）');
+      _setReloadReceipt(
+          ReloadReceiptState.timedOut, '等待生效回执超时（${budget.inSeconds} 秒）');
     });
   }
 
@@ -3508,34 +3773,66 @@ class EngineController extends ChangeNotifier {
   void _reloadIfRunning() {
     if (_kernelState == KernelState.starting) {
       _pendingReloadAfterStart = true;
+      _markReloadRequested();
       return;
     }
     if (!connected) return;
     if (_reloadInFlight) {
       _reloadQueued = true;
+      _markReloadRequested();
       return;
     }
     _reloadInFlight = true;
     unawaited(() async {
+      var rerunQueued = false;
       try {
         do {
           _reloadQueued = false;
           final int generation = ++_reloadGeneration;
           final String sceneName = _profile.name;
+          // Pending receipt from pass start: sanitize/compile can
+          // take a while, and the UI banner keys off this receipt
+          // instead of scanning log text for an outcome line.
+          _setReloadReceipt(ReloadReceiptState.requested, sceneName);
+          _armReloadAckTimeout(generation,
+              after: reloadAckTimeout + _reloadStartTimeout);
           await _sanitizeRulesetPaths();
-          if (!connected) break;
+          if (!connected) {
+            // Never break silently: a starting kernel flushes
+            // this edit on running; a stopped/errored one ends
+            // the receipt so the banner cannot hang in 热重载中.
+            if (_kernelState == KernelState.starting) {
+              _pendingReloadAfterStart = true;
+            } else {
+              _lastError = '内核已停止，配置热重载未执行（$sceneName）';
+              _log('warn', _lastError!);
+              _setReloadReceipt(ReloadReceiptState.rejected, _lastError);
+            }
+            break;
+          }
           final ({String? json, List<String> problems}) compiled =
               _compileChecked();
           if (compiled.json == null) {
             _lastError = '配置预检未通过，运行中的内核未受影响：${compiled.problems.join('；')}';
             _log('error', _lastError!);
             _setReloadReceipt(ReloadReceiptState.preflightFailed, _lastError);
-            break;
+            // A queued newer edit may pass preflight; let the
+            // loop condition decide instead of dropping it.
+            continue;
           }
+          _reloadDispatchedGeneration = generation;
           final bool accepted =
               await KernelChannel.start(compiled.json!, profileName: sceneName)
-                  .timeout(const Duration(seconds: 15));
-          if (accepted) {
+                  .timeout(_reloadStartTimeout);
+          // The native marker can beat this reply and already
+          // resolve the receipt to applied/rolledBack; the late
+          // accepted/rejected must not overwrite that terminal
+          // state back into a pending one nobody resolves.
+          final bool markerResolved = _reloadReceipt.generation == generation &&
+              !_reloadReceipt.isPending;
+          if (markerResolved) {
+            // Terminal receipt already recorded by the marker.
+          } else if (accepted) {
             _log('info', '配置热重载已受理（$sceneName），等待内核生效回执');
             _setReloadReceipt(ReloadReceiptState.accepted, sceneName);
             _armReloadAckTimeout(generation);
@@ -3545,14 +3842,33 @@ class EngineController extends ChangeNotifier {
             _setReloadReceipt(ReloadReceiptState.rejected, _lastError);
           }
         } while (_reloadQueued && connected);
+        if (_reloadQueued) {
+          // Queued edit, but the kernel left `running` (the
+          // accepted reload itself flips it to starting): hand
+          // the edit to the pending-after-start flush instead of
+          // dropping it with the loop exit.
+          _reloadQueued = false;
+          if (connected) {
+            rerunQueued = true;
+          } else if (_kernelState == KernelState.starting) {
+            _pendingReloadAfterStart = true;
+          } else if (!_reloadReceipt.isPending) {
+            _lastError = '内核已停止，排队的配置热重载未执行';
+            _log('warn', _lastError!);
+            _setReloadReceipt(ReloadReceiptState.rejected, _lastError);
+          }
+        }
       } catch (e) {
-        _lastError = '配置热重载失败：$e';
-        _log('error', _lastError!);
-        _setReloadReceipt(ReloadReceiptState.rejected, _lastError);
+        if (_reloadReceipt.isPending) {
+          _lastError = '配置热重载失败：$e';
+          _log('error', _lastError!);
+          _setReloadReceipt(ReloadReceiptState.rejected, _lastError);
+        }
       } finally {
         _reloadInFlight = false;
       }
       notifyListeners();
+      if (rerunQueued) _reloadIfRunning();
     }());
   }
 
@@ -3992,10 +4308,13 @@ class EngineController extends ChangeNotifier {
     _lastTraffic = stats;
     if (stats.cpuPercent != null) _cpuPercent = stats.cpuPercent;
     if (!_trafficSampleDue()) return;
+    // Bps are signed diffs from the kernel; clamp the counter-reset
+    // negative spike to 0 before it can reach any chart.
     _trafficHistory.add(TrafficPoint(
       at: _clock(),
-      downloadMbps: stats.downlinkBps * 8 / 1000000,
-      uploadMbps: stats.uplinkBps * 8 / 1000000,
+      downloadMbps:
+          (stats.downlinkBps > 0 ? stats.downlinkBps : 0) * 8 / 1000000,
+      uploadMbps: (stats.uplinkBps > 0 ? stats.uplinkBps : 0) * 8 / 1000000,
     ));
     if (_trafficHistory.length > _maxTrafficPoints) {
       _trafficHistory.removeRange(
@@ -4178,6 +4497,7 @@ class EngineController extends ChangeNotifier {
               uplinkBytes: e.value.uplinkBytes,
               downlinkBytes: e.value.downlinkBytes,
               since: e.value.since,
+              chain: e.value.chain,
             ))
         .toList()
       ..sort((a, b) {
@@ -4192,6 +4512,8 @@ class EngineController extends ChangeNotifier {
     final list = _hits.values
         .map((a) => OutboundHits(
               outbound: a.outbound,
+              finalOutbound: a.finalOutbound,
+              chain: a.chain,
               outboundType: a.outboundType,
               rule: a.rule,
               connections: a.connections,
@@ -4242,6 +4564,9 @@ class EngineController extends ChangeNotifier {
                 (event.downlinkDelta > 0 ? event.downlinkDelta : 0),
             since: closing?.since ?? _clock(),
             closedAt: _clock(),
+            chain: event.chain.isNotEmpty
+                ? event.chain
+                : (closing?.chain ?? const <String>[]),
           ));
           while (_closedConnections.length > 500) {
             _closedConnections.removeAt(0);
@@ -4256,6 +4581,7 @@ class EngineController extends ChangeNotifier {
             acc.destination = event.destination;
           }
           if (event.outbound.isNotEmpty) acc.outbound = event.outbound;
+          if (event.chain.isNotEmpty) acc.chain = event.chain;
           if (event.outboundType.isNotEmpty) {
             acc.outboundType = event.outboundType;
           }
@@ -4320,9 +4646,13 @@ class EngineController extends ChangeNotifier {
           if (event.downlinkDelta > 0) {
             dest.downlinkBytes += event.downlinkDelta;
           }
-          if (event.outbound.isNotEmpty &&
-              !dest.outbounds.contains(event.outbound)) {
-            dest.outbounds.add(event.outbound);
+          for (final String tag in <String>[
+            event.routeOutbound,
+            event.outbound,
+          ]) {
+            if (tag.isNotEmpty && !dest.outbounds.contains(tag)) {
+              dest.outbounds.add(tag);
+            }
           }
           dest.lastActiveAt = _clock();
           // Bound memory: evict the quietest destination past cap.
@@ -4341,20 +4671,27 @@ class EngineController extends ChangeNotifier {
           }
         }
       }
-      final outbound = event.outbound.isEmpty ? '未知出口' : event.outbound;
-      // Respect per-policy 记录命中: skip when every policy bound
-      // to this outbound (pool name or `<policy>二跳`) opted out.
-      final List<FlowPolicy> bound = _profile.policies.where((pol) {
-        final ExitPool? pool = _profile.poolById(pol.poolId);
-        return outbound == pool?.name || outbound == '${pol.name}二跳';
-      }).toList();
+      // Attribute by route head (chain last), not the final node:
+      // event.outbound is the selected node, which no policy
+      // compiles to, so keying by it made every proxied policy
+      // read zero-hit and the 记录命中 opt-out never matched.
+      final String head =
+          event.routeOutbound.isEmpty ? '未知出口' : event.routeOutbound;
+      // Respect per-policy 记录命中: skip when every policy whose
+      // compiled route outbound is this head opted out. The final
+      // fallback sharing the head does not rescue recording: the
+      // opt-out is about this exit's statistics.
+      final List<FlowPolicy> bound = _profile.policies
+          .where((pol) => policyOutboundTagLabel(_profile, pol) == head)
+          .toList();
       if (bound.isNotEmpty && bound.every((pol) => !pol.logHits)) {
         continue;
       }
-      final key = '$outbound\u0000${event.rule}';
+      final key = '$head\u0000${event.outbound}\u0000${event.rule}';
       final acc = _hits.putIfAbsent(
         key,
-        () => _HitsAccumulator(outbound, event.outboundType, event.rule),
+        () => _HitsAccumulator(
+            head, event.outbound, event.chain, event.outboundType, event.rule),
       );
       if (event.isNew) acc.connections++;
       if (event.uplinkDelta > 0) acc.uplinkBytes += event.uplinkDelta;

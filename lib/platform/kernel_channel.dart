@@ -54,6 +54,14 @@ class TrafficStats {
 /// One libbox connection event (CommandConnections subscription).
 /// [type]: 0=new, 1=update, 2=closed. Deltas are bytes since the
 /// previous event for this connection.
+///
+/// [outbound] is the *final* outbound (the selected node), not the
+/// route rule's outbound: a connection routed to the AI池 urltest
+/// group reports the node it picked. [chain] is the outbound chain
+/// final→outward (`[node, AI池]`), so the route head — the tag the
+/// matched rule pointed at — is `chain.last`. Hit attribution must
+/// use the head; comparing [outbound] to pool names made every
+/// proxied policy look zero-hit.
 class KernelConnectionEvent {
   const KernelConnectionEvent({
     required this.type,
@@ -66,6 +74,7 @@ class KernelConnectionEvent {
     required this.domain,
     required this.destination,
     required this.network,
+    this.chain = const <String>[],
   });
 
   final int type;
@@ -78,6 +87,15 @@ class KernelConnectionEvent {
   final String domain;
   final String destination;
   final String network;
+
+  /// Outbound chain final→outward; last element is the route head
+  /// (pool / `<policy>出口` / `<policy>二跳` / direct). Empty on
+  /// events from older native builds.
+  final List<String> chain;
+
+  /// Tag the matched route rule pointed at (chain head), falling
+  /// back to [outbound] when no chain was reported.
+  String get routeOutbound => chain.isNotEmpty ? chain.last : outbound;
 
   bool get isNew => type == 0;
   bool get isClosed => type == 2;
@@ -273,13 +291,22 @@ class KernelChannel {
     return _parseTraffic(map);
   }
 
+  // Totals, rates and connection counts cannot be negative.
+  // libbox rates are signed per-second diffs: a kernel restart /
+  // counter reset reports one hugely negative sample, which used
+  // to reach the dashboard chart and spike far below its card.
+  static int _nonNegativeInt(Object? value) {
+    final int v = (value as num?)?.toInt() ?? 0;
+    return v > 0 ? v : 0;
+  }
+
   static TrafficStats _parseTraffic(Map<String, Object?>? map) => TrafficStats(
-        uplinkBytes: (map?['uplinkBytes'] as num?)?.toInt() ?? 0,
-        downlinkBytes: (map?['downlinkBytes'] as num?)?.toInt() ?? 0,
-        uplinkBps: (map?['uplinkBps'] as num?)?.toInt() ?? 0,
-        downlinkBps: (map?['downlinkBps'] as num?)?.toInt() ?? 0,
-        connectionsIn: (map?['connectionsIn'] as num?)?.toInt() ?? 0,
-        connectionsOut: (map?['connectionsOut'] as num?)?.toInt() ?? 0,
+        uplinkBytes: _nonNegativeInt(map?['uplinkBytes']),
+        downlinkBytes: _nonNegativeInt(map?['downlinkBytes']),
+        uplinkBps: _nonNegativeInt(map?['uplinkBps']),
+        downlinkBps: _nonNegativeInt(map?['downlinkBps']),
+        connectionsIn: _nonNegativeInt(map?['connectionsIn']),
+        connectionsOut: _nonNegativeInt(map?['connectionsOut']),
         cpuPercent: switch ((map?['cpuPercent'] as num?)?.toDouble()) {
           final double v when v >= 0 => v,
           _ => null,
@@ -298,6 +325,10 @@ class KernelChannel {
         domain: map['domain'] as String? ?? '',
         destination: map['destination'] as String? ?? '',
         network: map['network'] as String? ?? '',
+        chain: (map['chain'] as List? ?? const <Object?>[])
+            .map((Object? e) => e.toString())
+            .where((String e) => e.isNotEmpty)
+            .toList(),
       );
 
   /// SAF 文件选择：返回 (文件名, 文本内容)，用户取消返回 null。

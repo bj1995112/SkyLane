@@ -22,6 +22,7 @@ import '../widgets/log_center.dart';
 import '../widgets/network_card.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
+import '../widgets/traffic_sparkline.dart';
 import 'subscriptions_page.dart';
 
 /// 首页 — 连接开关、模式分段、流量与会话、当前出口与网络。
@@ -646,6 +647,18 @@ class _DashboardPageState extends State<DashboardPage>
       identityHashCode(widget.onExitSelected),
       identityHashCode(widget.exits),
       identityHashCode(engine.profile),
+      Object.hashAll(engine.profile.policies.map(
+        (FlowPolicy policy) => Object.hash(
+          policy.id,
+          policy.enabled,
+          policy.action.type,
+          policy.poolId,
+          policy.name,
+          policy.flowClass.packageNames.length,
+        ),
+      )),
+      engine.profile.finalDirect,
+      engine.profile.finalPoolId,
       _latencyGeneration,
       _probeOverlay.length,
       kernelKey,
@@ -701,7 +714,6 @@ class _DashboardPageState extends State<DashboardPage>
         HomeCards.network => NetworkCard(
             connected: connected,
             proxyPort: connected ? engine.profile.mixedPort : 0,
-            poolExits: _poolExitInfos(),
             // Kernel selections included: an auto pool switching
             // nodes inside the kernel must re-measure instead of
             // leaving the previous exit IP on screen. Policy
@@ -1401,7 +1413,7 @@ class _DashboardPageState extends State<DashboardPage>
                   )
                 : RepaintBoundary(
                     child: CustomPaint(
-                      painter: _SparklinePainter(
+                      painter: TrafficSparklinePainter(
                         points: history,
                         palette: context.palette,
                         dimmed: !connected,
@@ -1885,6 +1897,14 @@ class _DashboardPageState extends State<DashboardPage>
                                       color: context.palette.border,
                                     ),
                                   _routeRow(context, pools[i]),
+                                ],
+                                if (_directRouteInUse) ...<Widget>[
+                                  Divider(
+                                    height: 1,
+                                    indent: 14,
+                                    color: context.palette.border,
+                                  ),
+                                  _directRouteRow(context),
                                 ],
                               ],
                             ),
@@ -2765,154 +2785,201 @@ class _DashboardPageState extends State<DashboardPage>
     return null;
   }
 
-  /// Every exit actually in use, for the network card's
-  /// per-pool list: pools bound by enabled route policies plus
-  /// the final (default) pool, in profile order, plus a 直连
-  /// pseudo-exit when unmatched traffic or enabled direct
-  /// policies bypass the proxy. Unreferenced pools are omitted
-  /// — they carry no app's traffic. Current node per pool uses
-  /// the same truth as the exit card (manual pin / kernel
-  /// report / labelled prediction), never a silent guess.
-  List<PoolExitInfo> _poolExitInfos() {
-    final RoutingProfile profile = engine.profile;
-    final Map<String, List<FlowPolicy>> bound = <String, List<FlowPolicy>>{};
-    final List<FlowPolicy> directPolicies = <FlowPolicy>[];
-    for (final FlowPolicy policy in profile.policies) {
-      if (!policy.enabled) continue;
-      switch (policy.action.type) {
-        case FlowActionType.route:
-          if (policy.poolId != null) {
-            bound.putIfAbsent(policy.poolId!, () => <FlowPolicy>[]).add(policy);
-          }
-        case FlowActionType.direct:
-          directPolicies.add(policy);
-        case FlowActionType.block:
-        case FlowActionType.reject:
-        case FlowActionType.dns:
-          break;
-      }
-    }
-    final String? finalPoolId =
-        profile.finalDirect ? null : profile.finalPoolId;
-    String usageOf(List<FlowPolicy> policies, {bool isFinal = false}) {
-      final List<String> parts = <String>[
-        if (isFinal) '默认出口（未匹配流量）',
-        if (policies.isNotEmpty)
-          policies.take(3).map((FlowPolicy p) => p.name).join('、') +
-              (policies.length > 3 ? ' 等 ${policies.length} 项策略' : ''),
-      ];
-      final int appRules = policies.fold<int>(
-        0,
-        (int sum, FlowPolicy p) => sum + p.flowClass.packageNames.length,
-      );
-      if (appRules > 0) parts.add('含 $appRules 个应用规则');
-      return parts.join(' · ');
-    }
-
-    final List<PoolExitInfo> out = <PoolExitInfo>[];
-    for (final ExitPool pool in profile.pools) {
-      final List<FlowPolicy> policies = bound[pool.id] ?? const <FlowPolicy>[];
-      final bool isFinal = pool.id == finalPoolId;
-      if (policies.isEmpty && !isFinal) continue;
-      final List<ProxyNode> members = engine.poolMembers(pool);
-      final String usage = usageOf(policies, isFinal: isFinal);
-      if (pool.selectorType == SelectorType.manual &&
-          pool.selectedNodeId == kRejectMemberId) {
-        out.add(PoolExitInfo(
-          poolName: pool.name,
-          modeLabel: _selectorLabel(pool.selectorType),
-          nodeLabel: '拦截（不放行）',
-          basisLabel: '手动固定',
-          usageLabel: usage,
-          isFinal: isFinal,
-        ));
-        continue;
-      }
-      if (pool.selectorType == SelectorType.manual &&
-          pool.selectedNodeId == kDirectMemberId) {
-        out.add(PoolExitInfo(
-          poolName: pool.name,
-          modeLabel: _selectorLabel(pool.selectorType),
-          nodeLabel: '直连',
-          basisLabel: '手动固定 · 不经代理',
-          usageLabel: usage,
-          isFinal: isFinal,
-          isDirect: true,
-        ));
-        continue;
-      }
-      if (pool.isChain) {
-        // Chain pool exit is its last usable hop; the kernel
-        // reports the clone tag, not a node id, so resolve the
-        // hop order directly instead of showing 自动选择.
-        ProxyNode? lastHop;
-        for (final String hopId in pool.chainNodeIds.reversed) {
-          for (final ProxyNode member in members) {
-            if (member.id == hopId) {
-              lastHop = member;
-              break;
-            }
-          }
-          if (lastHop != null) break;
-        }
-        out.add(PoolExitInfo(
-          poolName: pool.name,
-          modeLabel: '代理链',
-          nodeLabel: lastHop?.name ?? '暂无可用跳板',
-          basisLabel: lastHop == null
-              ? '命中流量将被拒绝'
-              : '代理链末跳 · ${regionNameOf(lastHop.region)} · '
-                  '${protocolLabelOf(lastHop.protocol)}',
-          usageLabel: usage,
-          isFinal: isFinal,
-        ));
-        continue;
-      }
-      final ({ProxyNode? node, String basis}) current =
-          _currentExitOf(pool, members);
-      out.add(PoolExitInfo(
-        poolName: pool.name,
-        modeLabel: _selectorLabel(pool.selectorType),
-        nodeLabel:
-            current.node?.name ?? (members.isEmpty ? '暂无成员节点' : '由内核自动选择'),
-        basisLabel: current.node == null
-            ? (members.isEmpty ? '命中流量将被拒绝（不会直连）' : current.basis)
-            : '${current.basis} · ${regionNameOf(current.node!.region)} · '
-                '${protocolLabelOf(current.node!.protocol)}',
-        usageLabel: usage,
-        isFinal: isFinal,
-      ));
-    }
-    if (profile.finalDirect || directPolicies.isNotEmpty) {
-      out.add(PoolExitInfo(
-        poolName: '直连',
-        modeLabel: '直连',
-        nodeLabel: '本机网络直接出站',
-        basisLabel: '不经代理',
-        usageLabel: usageOf(
-          directPolicies,
-          isFinal: profile.finalDirect,
-        ),
-        isFinal: profile.finalDirect,
-        isDirect: true,
-      ));
-    }
-    return out;
+  /// Which enabled policies route via [pool], for the route
+  /// row's usage line: policy names (first three) + app-rule
+  /// count. Empty when nothing binds the pool — the row then
+  /// says so, instead of the old network-card list silently
+  /// omitting idle pools while this list showed them unmarked.
+  /// The 默认出口 chip already covers the final pool, so it is
+  /// not repeated here.
+  String _poolUsageLabel(ExitPool pool) {
+    final List<FlowPolicy> bound = <FlowPolicy>[
+      for (final FlowPolicy policy in engine.profile.policies)
+        if (policy.enabled &&
+            policy.action.type == FlowActionType.route &&
+            policy.poolId == pool.id)
+          policy,
+    ];
+    if (bound.isEmpty) return '';
+    final int appRules = bound.fold<int>(
+      0,
+      (int sum, FlowPolicy policy) =>
+          sum + policy.flowClass.packageNames.length,
+    );
+    return <String>[
+      bound.take(3).map((FlowPolicy policy) => policy.name).join('、') +
+          (bound.length > 3 ? ' 等 ${bound.length} 项策略' : ''),
+      if (appRules > 0) '含 $appRules 个应用规则',
+    ].join(' · ');
   }
 
-  /// One expanded route row per exit pool: indigo bar, blue bold pool
-  /// name, selector mode, current node, protocol · member count and a
-  /// mono latency (or 未测速) on the right. Tapping opens that pool's
-  /// member picker.
+  /// Direct pseudo-route is in use when unmatched traffic falls
+  /// back to direct or an enabled policy routes direct. Shown
+  /// once, at the end of the expanded route list — the network
+  /// card used to carry this row in its duplicate pool list.
+  bool get _directRouteInUse =>
+      engine.profile.finalDirect ||
+      engine.profile.policies.any(
+        (FlowPolicy policy) =>
+            policy.enabled && policy.action.type == FlowActionType.direct,
+      );
+
+  String get _directUsageLabel {
+    final List<FlowPolicy> direct = <FlowPolicy>[
+      for (final FlowPolicy policy in engine.profile.policies)
+        if (policy.enabled && policy.action.type == FlowActionType.direct)
+          policy,
+    ];
+    final int appRules = direct.fold<int>(
+      0,
+      (int sum, FlowPolicy policy) =>
+          sum + policy.flowClass.packageNames.length,
+    );
+    return <String>[
+      if (engine.profile.finalDirect) '默认出口（未匹配流量）',
+      if (direct.isNotEmpty)
+        direct.take(3).map((FlowPolicy policy) => policy.name).join('、') +
+            (direct.length > 3 ? ' 等 ${direct.length} 项策略' : ''),
+      if (appRules > 0) '含 $appRules 个应用规则',
+    ].join(' · ');
+  }
+
+  /// Non-tappable 直连 row closing the route list (nothing to
+  /// switch: direct has no members to pick).
+  Widget _directRouteRow(BuildContext context) {
+    final String usage = _directUsageLabel;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+            vertical: AppSpacing.s6, horizontal: AppSpacing.xxs),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 4,
+              height: 48,
+              decoration: BoxDecoration(
+                color: context.palette.textMuted,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.s10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Text(
+                        '直连',
+                        style: AppText.of(context)
+                            .body(context.palette.textPrimary)
+                            .copyWith(
+                              fontWeight: FontWeight.w700,
+                              fontSize: AppType.title,
+                            ),
+                      ),
+                      const SizedBox(width: AppSpacing.s6),
+                      _routeModeChip(context, '直连', AppColors.neutral),
+                      if (engine.profile.finalDirect) ...<Widget>[
+                        const SizedBox(width: AppSpacing.s6),
+                        Text(
+                          '默认出口',
+                          style: TextStyle(
+                            color: AppColors.success,
+                            fontSize: AppType.label,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.xxs),
+                  Text(
+                    '本机网络直接出站 · 不经代理',
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textPrimary),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  if (usage.isNotEmpty)
+                    Text(
+                      usage,
+                      style: AppText.of(context).caption(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _routeModeChip(BuildContext context, String label, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.s6,
+        vertical: AppSpacing.s1,
+      ),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.13),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: AppType.label,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  /// One expanded route row per exit pool — the home screen's only
+  /// per-pool list (the network card's duplicate read-only list was
+  /// removed; its usage / direct / chain facts merged in here):
+  /// indigo bar, blue bold pool name, selector mode, current node,
+  /// protocol · member count · policy usage and a mono latency
+  /// (or 未测速) on the right. Tapping opens that pool's member
+  /// picker.
   Widget _routeRow(BuildContext context, ExitPool pool) {
     final List<ProxyNode> members = engine.poolMembers(pool);
-    final ProxyNode? current = _routeDisplayNode(pool, members);
     final bool isFinal =
         engine.profile.finalPoolId == pool.id && !engine.profile.finalDirect;
     final Color modeColor = _selectorColor(pool.selectorType);
+    // Pinned pseudo-members and chain pools have no single current
+    // node to report latency for; naming them plainly (as the old
+    // network-card list did) beats showing a fallback member.
+    final bool pinnedReject = pool.selectorType == SelectorType.manual &&
+        pool.selectedNodeId == kRejectMemberId;
+    final bool pinnedDirect = pool.selectorType == SelectorType.manual &&
+        pool.selectedNodeId == kDirectMemberId;
+    ProxyNode? chainLastHop;
+    if (pool.isChain) {
+      for (final String hopId in pool.chainNodeIds.reversed) {
+        for (final ProxyNode member in members) {
+          if (member.id == hopId) chainLastHop = member;
+        }
+        if (chainLastHop != null) break;
+      }
+    }
+    final ProxyNode? current = (pinnedReject || pinnedDirect)
+        ? null
+        : chainLastHop ?? _routeDisplayNode(pool, members);
 
     final String nodeLine;
-    if (members.isEmpty) {
+    if (pinnedReject) {
+      nodeLine = '拦截（不放行）';
+    } else if (pinnedDirect) {
+      nodeLine = '直连 · 不经代理';
+    } else if (pool.isChain) {
+      nodeLine =
+          chainLastHop == null ? '暂无可用跳板' : '代理链末跳 · ${chainLastHop.name}';
+    } else if (members.isEmpty) {
       nodeLine = '暂无成员节点';
     } else if (pool.selectorType == SelectorType.manual) {
       nodeLine = current!.name;
@@ -2935,13 +3002,22 @@ class _DashboardPageState extends State<DashboardPage>
               : '多协议');
       protocolLine = '$protocol · ${members.length} 个成员';
     }
+    final String usage = _poolUsageLabel(pool);
+    final String detailLine = <String>[
+      protocolLine,
+      if (usage.isNotEmpty) usage else if (!isFinal) '暂无策略使用',
+    ].join(' · ');
 
     final Map<String, int?> latencies = _latencyMs;
     final int? ms = current == null ? null : latencies[current.id];
     final bool probed = current != null && latencies.containsKey(current.id);
-    final String latencyText = !probed
-        ? '未测速'
-        : (ms == null ? (_latencyFailureLabel(current.id) ?? '未连通') : '$ms ms');
+    final String latencyText = (pinnedReject || pinnedDirect)
+        ? '—'
+        : !probed
+            ? '未测速'
+            : (ms == null
+                ? (_latencyFailureLabel(current.id) ?? '未连通')
+                : '$ms ms');
     final Color latencyColor = !probed
         ? context.palette.textMuted
         : (ms == null ? AppColors.danger : AppColors.latencyColor(ms));
@@ -2987,23 +3063,12 @@ class _DashboardPageState extends State<DashboardPage>
                           ),
                         ),
                         const SizedBox(width: AppSpacing.s6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.s6,
-                            vertical: AppSpacing.s1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: modeColor.withValues(alpha: 0.13),
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                          ),
-                          child: Text(
-                            _selectorLabel(pool.selectorType),
-                            style: TextStyle(
-                              color: modeColor,
-                              fontSize: AppType.label,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
+                        _routeModeChip(
+                          context,
+                          pool.isChain
+                              ? '代理链'
+                              : _selectorLabel(pool.selectorType),
+                          modeColor,
                         ),
                         if (isFinal) ...<Widget>[
                           const SizedBox(width: AppSpacing.s6),
@@ -3028,7 +3093,7 @@ class _DashboardPageState extends State<DashboardPage>
                       overflow: TextOverflow.ellipsis,
                     ),
                     Text(
-                      protocolLine,
+                      detailLine,
                       style: AppText.of(context).caption(),
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -3619,88 +3684,6 @@ class _RingPainter extends CustomPainter {
       oldDelegate.active != active ||
       oldDelegate.busy != busy ||
       oldDelegate.pulse != pulse ||
-      oldDelegate.palette != palette;
-}
-
-/// Download (filled) + upload (line) sparkline from kernel samples.
-class _SparklinePainter extends CustomPainter {
-  const _SparklinePainter({
-    required this.points,
-    required this.palette,
-    required this.dimmed,
-  });
-
-  final List<TrafficPoint> points;
-  final SkyPalette palette;
-  final bool dimmed;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    double maxValue = 0.1;
-    for (final TrafficPoint p in points) {
-      maxValue = math.max(maxValue, math.max(p.downloadMbps, p.uploadMbps));
-    }
-    // Baseline grid.
-    final Paint grid = Paint()
-      ..color = palette.border
-      ..strokeWidth = 1;
-    for (int i = 0; i <= 2; i++) {
-      final double y = size.height * i / 2;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-
-    List<Offset> series(double Function(TrafficPoint) pick) {
-      return <Offset>[
-        for (int i = 0; i < points.length; i++)
-          Offset(
-            size.width * i / (points.length - 1),
-            size.height - (pick(points[i]) / maxValue) * (size.height - 6) - 2,
-          ),
-      ];
-    }
-
-    final double alpha = dimmed ? 0.35 : 1;
-    final List<Offset> down = series((TrafficPoint p) => p.downloadMbps);
-    final Path downPath = Path()..moveTo(down.first.dx, down.first.dy);
-    for (final Offset o in down.skip(1)) {
-      downPath.lineTo(o.dx, o.dy);
-    }
-    final Path fill = Path.from(downPath)
-      ..lineTo(size.width, size.height)
-      ..lineTo(0, size.height)
-      ..close();
-    canvas.drawPath(
-      fill,
-      Paint()..color = AppColors.accent.withValues(alpha: 0.16 * alpha),
-    );
-    canvas.drawPath(
-      downPath,
-      Paint()
-        ..color = AppColors.accent.withValues(alpha: alpha)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..strokeJoin = StrokeJoin.round,
-    );
-
-    final List<Offset> up = series((TrafficPoint p) => p.uploadMbps);
-    final Path upPath = Path()..moveTo(up.first.dx, up.first.dy);
-    for (final Offset o in up.skip(1)) {
-      upPath.lineTo(o.dx, o.dy);
-    }
-    canvas.drawPath(
-      upPath,
-      Paint()
-        ..color = AppColors.accentMint.withValues(alpha: alpha)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
-        ..strokeJoin = StrokeJoin.round,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _SparklinePainter oldDelegate) =>
-      oldDelegate.points != points ||
-      oldDelegate.dimmed != dimmed ||
       oldDelegate.palette != palette;
 }
 

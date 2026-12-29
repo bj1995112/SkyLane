@@ -274,7 +274,8 @@ void main() {
       ..cacheStoreDns = true
       ..dnsCacheCapacity = 4096
       ..dnsEcsSubnet = '1.2.3.0/24'
-      ..dnsQueryTimeoutSeconds = 3;
+      ..dnsQueryTimeoutSeconds = 3
+      ..nodeDomainResolverDirectDoh = true;
     final EngineController engine =
         EngineController(app: controller, store: MemoryEngineStateStore());
     addTearDown(engine.dispose);
@@ -333,6 +334,7 @@ void main() {
     expect(s.dnsCacheCapacity, 0);
     expect(s.dnsEcsSubnet, '');
     expect(s.dnsQueryTimeoutSeconds, 0);
+    expect(s.nodeDomainResolverDirectDoh, isFalse);
 
     // Let the snackbar finish sliding in before tapping undo.
     await tester.pumpAndSettle();
@@ -345,6 +347,7 @@ void main() {
     expect(s.dnsCacheCapacity, 4096);
     expect(s.dnsEcsSubnet, '1.2.3.0/24');
     expect(s.dnsQueryTimeoutSeconds, 3);
+    expect(s.nodeDomainResolverDirectDoh, isTrue);
   });
 
   testWidgets('顶部一键全部推荐一次应用全部组，一次撤销全恢复', (tester) async {

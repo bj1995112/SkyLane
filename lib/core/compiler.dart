@@ -391,6 +391,43 @@ class CompileOptions {
       perAppMode == 'include' && effectivePerAppPackages.isEmpty;
 }
 
+/// Route-outbound tag a policy's rule points at, as the kernel
+/// reports it at the head (last element) of a connection's chain:
+/// pool name for a plain route policy, `<policy>出口` when the
+/// policy's selector differs from its pool's (compiler clones a
+/// group), `<policy>二跳` for a chained policy, `direct` for direct
+/// policies, and '' for reject/DNS (no outbound is reported).
+///
+/// This is the *head* tag, not the final node: libbox connection
+/// events carry the final outbound (the selected node) in
+/// `outbound` and the full chain final→outward in `chainList`, so
+/// hit attribution must compare against the chain head. Comparing
+/// against `outbound` directly made every proxied policy look
+/// zero-hit. Name collisions claimed with a ` #2` suffix by the
+/// compiler are not reproduced here (callers that care strip the
+/// suffix, as the insights pool lookup already does).
+String policyOutboundTagLabel(RoutingProfile profile, FlowPolicy policy) {
+  switch (policy.action.type) {
+    case FlowActionType.direct:
+      return kDirectTag;
+    case FlowActionType.reject:
+    case FlowActionType.block:
+    case FlowActionType.dns:
+      return '';
+    case FlowActionType.route:
+      if (policy.chainPoolId != null && policy.chainPoolId != policy.poolId) {
+        return '${policy.name}二跳';
+      }
+      final ExitPool? pool = profile.poolById(policy.poolId);
+      if (pool == null) return '';
+      final bool sameMode = policy.selectorType == pool.selectorType &&
+          (policy.selectorType != SelectorType.manual ||
+              policy.selectedNodeId == null ||
+              policy.selectedNodeId == pool.selectedNodeId);
+      return sameMode ? pool.name : '${policy.name}出口';
+  }
+}
+
 /// Outbound tags the compiler will assign: pool id -> tag and
 /// node id -> tag, using the same claim order as [compileConfig]
 /// (direct reserved, pools first, then nodes). The engine uses this
@@ -489,6 +526,26 @@ Set<String> _poolMemberIds(
   }..removeAll(pool.excludedNodeIds);
 }
 
+/// The DNS strategy actually emitted: IPv6-block mode forces
+/// ipv4_only, and an unknown imported value falls back to
+/// prefer_ipv4 instead of making the kernel reject the config.
+/// Every resolver the compiler emits (dns.strategy, the direct
+/// outbound, route.default_domain_resolver, the DoH servers'
+/// bootstrap domain_resolver) must use this one value — a
+/// resolver left on the raw profile strategy would resolve v6
+/// answers that IPv6-block then rejects at route time.
+String effectiveDnsStrategy(String strategy, String ipv6Mode) =>
+    ipv6Mode == 'block'
+        ? 'ipv4_only'
+        : const <String>{
+            'prefer_ipv4',
+            'prefer_ipv6',
+            'ipv4_only',
+            'ipv6_only',
+          }.contains(strategy)
+            ? strategy
+            : 'prefer_ipv4';
+
 /// What the DNS settings actually do in the compiled config for
 /// [profile], so the drawer can label switches that are on but
 /// inert in the current scene instead of implying they work.
@@ -563,7 +620,7 @@ Set<String> _poolMemberIds(
     fallbackBlockedReason: blocked,
     remoteDirect: profile.finalDirect,
     remoteRejected: !profile.finalDirect && !finalUsable,
-    effectiveStrategy: ipv6Mode == 'block' ? 'ipv4_only' : profile.dns.strategy,
+    effectiveStrategy: effectiveDnsStrategy(profile.dns.strategy, ipv6Mode),
   );
 }
 
@@ -963,8 +1020,12 @@ List<CompileIssue> validateCompileInputs(
     error('dns_server_empty', 'DNS 服务器地址不能为空');
   }
   if (profile.dns.fakeIpEnabled) {
+    // Family must match the field too: a v6 CIDR in inet4_range
+    // (or vice versa) is a valid CIDR yet the kernel rejects it.
     if (!isValidCidr(profile.dns.fakeIpInet4Range) ||
-        !isValidCidr(profile.dns.fakeIpInet6Range)) {
+        profile.dns.fakeIpInet4Range.contains(':') ||
+        !isValidCidr(profile.dns.fakeIpInet6Range) ||
+        !profile.dns.fakeIpInet6Range.contains(':')) {
       error('dns_fakeip_range_invalid', 'FakeIP 地址段不合法');
     }
   }
@@ -993,6 +1054,11 @@ class _Compiler {
 
   final RoutingProfile profile;
   final List<ProxyNode> nodes;
+
+  /// Strategy every emitted resolver uses (see
+  /// [effectiveDnsStrategy]).
+  String get _dnsStrategy =>
+      effectiveDnsStrategy(profile.dns.strategy, options.effectiveIpv6Mode);
 
   /// xhttp nodes dropped before compile (aggregated warning).
   final int _xhttpExcluded;
@@ -1094,7 +1160,7 @@ class _Compiler {
         // dialing an unreachable v6 on v4-only Wi-Fi.
         'domain_resolver': <String, dynamic>{
           'server': 'dns-direct',
-          'strategy': profile.dns.strategy,
+          'strategy': _dnsStrategy,
         },
       },
       // No block/dns outbounds: removed in sing-box 1.13. Blocking is
@@ -2395,7 +2461,7 @@ class _Compiler {
         ? null
         : <String, dynamic>{
             'server': 'dns-local',
-            'strategy': dns.strategy,
+            'strategy': _dnsStrategy,
           };
     final servers = <Map<String, dynamic>>[
       <String, dynamic>{
@@ -2449,6 +2515,21 @@ class _Compiler {
         .map((r) => r.tag)
         .toList();
     final rules = <Map<String, dynamic>>[];
+    // Private / LAN suffixes always resolve through the platform
+    // local resolver: they must never get a FakeIP, be probed
+    // against the domestic DoH, or be sent to the proxied remote
+    // resolver (a router/NAS name is meaningless there and would
+    // leak the LAN naming). First rule, independent of
+    // respect-rules and of the final exit, so LAN names still
+    // resolve in the fail-closed no-exit state. (.local via the
+    // platform resolver is best-effort: Android's DnsResolver is
+    // not a full mDNS client, but local is the only resolver that
+    // can answer these at all.)
+    rules.add(<String, dynamic>{
+      'domain_suffix': <String>['local', 'lan', 'home.arpa'],
+      'action': 'route',
+      'server': 'dns-local',
+    });
     final directTags = <String>[
       if (declaredTags.contains('geosite-cn')) 'geosite-cn',
       if (declaredTags.contains('geosite-private')) 'geosite-private',
@@ -2475,15 +2556,32 @@ class _Compiler {
     // applies prefer_ipv4. Without FakeIP, refuse AAAA so apps
     // fall back to A.
     final bool preferV4 =
-        dns.strategy == 'prefer_ipv4' || dns.strategy == 'ipv4_only';
-    if (preferV4 && directTags.isNotEmpty) {
+        _dnsStrategy == 'prefer_ipv4' || _dnsStrategy == 'ipv4_only';
+    // A FakeIP AAAA answer is only dialable when IPv6 actually
+    // enters the TUN (tunnel mode). In direct mode there is no v6
+    // TUN route, so the synthetic address is unreachable; in
+    // block mode v6 is rejected at route time. Both must refuse
+    // AAAA (apps fall back to A) instead of handing out a fake v6.
+    final bool fakeIpAaaa =
+        dns.fakeIpEnabled && options.effectiveIpv6Mode == 'tunnel';
+    if (options.effectiveIpv6Mode == 'block') {
+      // Explicit refusal, not just ipv4_only strategy: an AAAA
+      // query hijacked into the kernel gets a definite empty
+      // answer instead of depending on strategy filtering, and
+      // never reaches FakeIP / dns-remote. Private suffixes
+      // above still resolve locally first.
+      rules.add(<String, dynamic>{
+        'query_type': <String>['AAAA'],
+        'action': 'reject',
+      });
+    } else if (preferV4 && directTags.isNotEmpty) {
       rules.add(<String, dynamic>{
         'rule_set': <String>[
           for (final t in directTags) ...variantsOf(t),
         ],
         'query_type': <String>['AAAA'],
-        'action': dns.fakeIpEnabled ? 'route' : 'reject',
-        if (dns.fakeIpEnabled) 'server': 'dns-fake',
+        'action': fakeIpAaaa ? 'route' : 'reject',
+        if (fakeIpAaaa) 'server': 'dns-fake',
       });
     }
 
@@ -2523,28 +2621,46 @@ class _Compiler {
         geoipCnVariants.isNotEmpty &&
         !profile.finalDirect &&
         _finalUsable) {
+      // The probe is speculative classification, not the answer
+      // the app waits for: cap it at 2s (per-rule `timeout`,
+      // 1.14+, overrides dns.timeout) so a slow domestic DoH
+      // cannot serially stall every unclassified name for the
+      // full 10s query timeout. On probe timeout the name simply
+      // falls through to FakeIP / dns-remote like a foreign one.
+      // A user query timeout below the cap still wins.
+      final int probeTimeoutSeconds = options.dnsQueryTimeoutSeconds > 0 &&
+              options.dnsQueryTimeoutSeconds < 2
+          ? options.dnsQueryTimeoutSeconds
+          : 2;
+      final String probeTimeout = '${probeTimeoutSeconds}s';
       rules.add(<String, dynamic>{
         'query_type': <String>['A'],
         'action': 'evaluate',
         'server': 'dns-direct',
+        'timeout': probeTimeout,
       });
       rules.add(<String, dynamic>{
         'match_response': true,
         'ip_is_private': true,
         'action': 'route',
         'server': 'dns-direct',
+        'timeout': probeTimeout,
       });
       rules.add(<String, dynamic>{
         'match_response': true,
         'rule_set': geoipCnVariants,
         'action': 'route',
         'server': 'dns-direct',
+        'timeout': probeTimeout,
       });
     }
 
     if (dns.fakeIpEnabled) {
       rules.add(<String, dynamic>{
-        'query_type': <String>['A', 'AAAA'],
+        // AAAA only in IPv6-tunnel mode (see fakeIpAaaa above);
+        // direct/block AAAA was refused or falls through to the
+        // real remote answer, never a synthetic v6.
+        'query_type': fakeIpAaaa ? <String>['A', 'AAAA'] : <String>['A'],
         'action': 'route',
         'server': 'dns-fake',
       });
@@ -2563,8 +2679,7 @@ class _Compiler {
       'servers': servers,
       'rules': rules,
       'final': 'dns-remote',
-      'strategy':
-          options.effectiveIpv6Mode == 'block' ? 'ipv4_only' : dns.strategy,
+      'strategy': _dnsStrategy,
       if (options.dnsDisableCache) 'disable_cache': true,
       if (options.dnsDisableExpire) 'disable_expire': true,
       if (options.dnsCacheCapacity >= 1024)
@@ -2847,7 +2962,7 @@ class _Compiler {
       'default_domain_resolver': <String, dynamic>{
         'server':
             options.nodeDomainResolverDirectDoh ? 'dns-direct' : 'dns-local',
-        'strategy': profile.dns.strategy,
+        'strategy': _dnsStrategy,
       },
     };
   }
@@ -3197,20 +3312,6 @@ class _Compiler {
 
   /// ECS value must be an IP or prefix; anything else is dropped
   /// rather than emitted (upstream would reject the config).
-  bool _validEcs(String raw) {
-    final String v = raw.trim();
-    if (v.isEmpty) return false;
-    final String addr = v.split('/').first;
-    final bool v4 = RegExp(r'^(\d{1,3}\.){3}\d{1,3}$').hasMatch(addr);
-    final bool v6 =
-        addr.contains(':') && RegExp(r'^[0-9a-fA-F:]+$').hasMatch(addr);
-    if (!v4 && !v6) return false;
-    if (v.contains('/')) {
-      final int? bits = int.tryParse(v.split('/').last);
-      if (bits == null || bits < 0 || bits > (v4 ? 32 : 128)) {
-        return false;
-      }
-    }
-    return true;
-  }
+  bool _validEcs(String raw) =>
+      raw.trim().isNotEmpty && isValidCidr(raw, allowBareIp: true);
 }

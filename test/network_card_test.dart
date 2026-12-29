@@ -134,8 +134,11 @@ void main() {
     expect(const ExitIpDetail(ip: 'not-an-ip').ipVersion, isNull);
   });
 
-  testWidgets('multi-pool exits listed with mode, node and usage',
-      (tester) async {
+  // Per-pool exits are listed once, on the 当前出口 card's route
+  // list; the network card must not repeat them (user feedback:
+  // two 6-pool lists on one screen). It shows the measured IP
+  // only, labelled as the probe route's exit.
+  testWidgets('measured IP only, no per-pool exit list', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
@@ -144,31 +147,6 @@ void main() {
             child: NetworkCard(
               connected: true,
               proxyPort: 7890,
-              poolExits: const <PoolExitInfo>[
-                PoolExitInfo(
-                  poolName: 'Proxy',
-                  modeLabel: '自动',
-                  nodeLabel: '日本高速01',
-                  basisLabel: '内核当前选择 · 日本 · VLESS',
-                  usageLabel: '默认出口（未匹配流量）',
-                  isFinal: true,
-                ),
-                PoolExitInfo(
-                  poolName: 'AI',
-                  modeLabel: '手动',
-                  nodeLabel: '美国高速02',
-                  basisLabel: '手动固定 · 美国 · Trojan',
-                  usageLabel: 'AI 服务 · 含 2 个应用规则',
-                ),
-                PoolExitInfo(
-                  poolName: '直连',
-                  modeLabel: '直连',
-                  nodeLabel: '本机网络直接出站',
-                  basisLabel: '不经代理',
-                  usageLabel: '国内直连',
-                  isDirect: true,
-                ),
-              ],
               fetcher: () async => NetworkSnapshot(
                 exit: const ExitIpDetail(ip: '2001:db8::9', source: 'test'),
                 fetchedAt: DateTime(2026, 12, 29, 14, 41, 5),
@@ -180,53 +158,12 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(find.textContaining('共 3 个在用出口'), findsOneWidget);
-    expect(find.textContaining('检测域名所走路线'), findsOneWidget);
     expect(find.text('2001:db8::9'), findsOneWidget);
     expect(find.text('IPv6'), findsOneWidget);
     expect(find.textContaining('更新于 14:41:05'), findsOneWidget);
-    expect(find.text('各池当前出口'), findsOneWidget);
-    expect(find.text('Proxy'), findsOneWidget);
-    expect(find.text('日本高速01'), findsOneWidget);
-    expect(find.textContaining('内核当前选择'), findsOneWidget);
-    expect(find.text('AI'), findsOneWidget);
-    expect(find.text('美国高速02'), findsOneWidget);
-    expect(find.textContaining('含 2 个应用规则'), findsOneWidget);
-    expect(find.text('直连'), findsWidgets);
-    expect(find.textContaining('只代表检测域名命中的路线'), findsOneWidget);
-  });
-
-  testWidgets('pool rows capped at six until expanded', (tester) async {
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: AppTheme.light(),
-        home: Scaffold(
-          body: SingleChildScrollView(
-            child: NetworkCard(
-              connected: true,
-              poolExits: <PoolExitInfo>[
-                for (int i = 1; i <= 8; i++)
-                  PoolExitInfo(
-                    poolName: '池$i',
-                    modeLabel: '自动',
-                    nodeLabel: '节点$i',
-                  ),
-              ],
-              fetcher: () async => const NetworkSnapshot(
-                exit: ExitIpDetail(ip: '1.2.3.4', source: 'test'),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump();
-    expect(find.text('池6'), findsOneWidget);
-    expect(find.text('池7'), findsNothing);
-    await tester.tap(find.text('展开全部 8 个出口'));
-    await tester.pump();
-    expect(find.text('池8'), findsOneWidget);
-    expect(find.text('IPv4'), findsOneWidget);
+    expect(find.textContaining('检测请求实际走的出口'), findsOneWidget);
+    expect(find.text('各池当前出口'), findsNothing);
+    expect(find.textContaining('在用出口'), findsNothing);
+    expect(find.textContaining('展开全部'), findsNothing);
   });
 }

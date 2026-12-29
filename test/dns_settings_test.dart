@@ -43,20 +43,40 @@ void main() {
       ]) {
         expect(ipv4.hasMatch(host), isFalse, reason: '$host is not a DoH host');
       }
-      expect(kDirectDohPresets.map(((String, String) p) => p.$1),
-          containsAll(<String>['dns.alidns.com', 'doh.pub']));
+      // Exact list/order: Ali stays the default first entry, and
+      // 114DNS/Baidu stay out (no usable public DoH endpoint).
+      expect(
+        kDirectDohPresets,
+        <(String, String)>[
+          ('dns.alidns.com', '阿里 DoH'),
+          ('doh.pub', '腾讯 DoH'),
+          ('doh.360.cn', '360 DoH'),
+          ('doh-pure.onedns.net', 'OneDNS 纯净 DoH'),
+        ],
+      );
     });
 
     test('foreign presets contain no domestic provider', () {
       final hosts = kRemoteDohPresets.map(((String, String) p) => p.$1);
-      expect(hosts, isNot(contains('dns.alidns.com')));
-      expect(hosts, isNot(contains('doh.pub')));
+      for (final (String host, String _) in kDirectDohPresets) {
+        expect(hosts, isNot(contains(host)), reason: host);
+      }
     });
 
     test('plain-DNS IPs normalize to the provider DoH host', () {
       expect(normalizeDohServerHost('223.5.5.5'), 'dns.alidns.com');
       expect(normalizeDohServerHost('223.6.6.6'), 'dns.alidns.com');
       expect(normalizeDohServerHost('119.29.29.29'), 'doh.pub');
+      for (final ip in <String>[
+        '101.226.4.6',
+        '218.30.118.6',
+        '123.125.81.6',
+        '140.207.198.6',
+      ]) {
+        expect(normalizeDohServerHost(ip), 'doh.360.cn', reason: ip);
+      }
+      expect(normalizeDohServerHost('117.50.10.10'), 'doh-pure.onedns.net');
+      expect(normalizeDohServerHost('52.80.52.52'), 'doh-pure.onedns.net');
       // Deliberate custom hosts pass through untouched.
       expect(normalizeDohServerHost('doh.example.com'), 'doh.example.com');
       expect(normalizeDohServerHost('1.1.1.1'), '1.1.1.1');
@@ -90,8 +110,7 @@ void main() {
       // (sing-box 1.15: "missing domain resolver for domain
       // server address" startup fatal otherwise).
       for (final tag in <String>['dns-remote', 'dns-direct']) {
-        final resolver =
-            _dnsServer(config, tag)['domain_resolver'] as Map?;
+        final resolver = _dnsServer(config, tag)['domain_resolver'] as Map?;
         expect(resolver?['server'], 'dns-local', reason: tag);
       }
     });
@@ -104,10 +123,10 @@ void main() {
         ),
       );
       final config = compileConfig(profile, <ProxyNode>[_node()]);
-      expect(_dnsServer(config, 'dns-remote')
-          .containsKey('domain_resolver'), isFalse);
-      expect(_dnsServer(config, 'dns-direct')
-          .containsKey('domain_resolver'), isFalse);
+      expect(_dnsServer(config, 'dns-remote').containsKey('domain_resolver'),
+          isFalse);
+      expect(_dnsServer(config, 'dns-direct').containsKey('domain_resolver'),
+          isFalse);
     });
   });
 
@@ -179,6 +198,183 @@ void main() {
     });
   });
 
+  group('effective strategy / ECS / FakeIP validation', () {
+    test('IPv6 block forces ipv4_only on every emitted resolver', () {
+      final profile = recommendedProfile().copyWith(
+        dns: const DnsSettings(strategy: 'prefer_ipv6'),
+      );
+      final config = compileConfig(
+        profile,
+        <ProxyNode>[_node()],
+        options: const CompileOptions(ipv6Mode: 'block'),
+      );
+      expect((config['dns'] as Map)['strategy'], 'ipv4_only');
+      for (final tag in <String>['dns-remote', 'dns-direct']) {
+        final resolver = _dnsServer(config, tag)['domain_resolver'] as Map;
+        expect(resolver['strategy'], 'ipv4_only', reason: tag);
+      }
+      final direct =
+          ((config['outbounds'] as List).cast<Map<String, dynamic>>())
+              .firstWhere((Map<String, dynamic> o) => o['tag'] == 'direct');
+      expect((direct['domain_resolver'] as Map)['strategy'], 'ipv4_only');
+      expect(
+        (((config['route'] as Map)['default_domain_resolver']
+            as Map)['strategy']),
+        'ipv4_only',
+      );
+    });
+
+    test('unknown imported strategy falls back to prefer_ipv4', () {
+      expect(
+        DnsSettings.fromJson(<String, dynamic>{'strategy': 'bogus'}).strategy,
+        'prefer_ipv4',
+      );
+      final profile = recommendedProfile().copyWith(
+        dns: const DnsSettings(strategy: 'bogus'),
+      );
+      final config = compileConfig(profile, <ProxyNode>[_node()]);
+      expect((config['dns'] as Map)['strategy'], 'prefer_ipv4');
+    });
+
+    test('malformed ECS is dropped, never emitted to the kernel', () {
+      for (final ecs in <String>['999.1.1.1/24', '1.2.3.0/999', '1.2.3.0/x']) {
+        final config = compileConfig(
+          recommendedProfile(),
+          <ProxyNode>[_node()],
+          options: CompileOptions(dnsEcsSubnet: ecs),
+        );
+        expect((config['dns'] as Map).containsKey('client_subnet'), isFalse,
+            reason: ecs);
+      }
+      final ok = compileConfig(
+        recommendedProfile(),
+        <ProxyNode>[_node()],
+        options: const CompileOptions(dnsEcsSubnet: '203.0.113.0/24'),
+      );
+      expect((ok['dns'] as Map)['client_subnet'], '203.0.113.0/24');
+    });
+
+    test('FakeIP ranges must match their address family', () {
+      final swapped = recommendedProfile().copyWith(
+        dns: const DnsSettings(
+          fakeIpInet4Range: 'fc00::/18',
+          fakeIpInet6Range: '198.18.0.0/15',
+        ),
+      );
+      final issues = validateCompileInputs(swapped, <ProxyNode>[_node()]);
+      expect(
+        issues.any((i) => i.code == 'dns_fakeip_range_invalid'),
+        isTrue,
+      );
+      final fine =
+          validateCompileInputs(recommendedProfile(), <ProxyNode>[_node()]);
+      expect(
+        fine.any((i) => i.code == 'dns_fakeip_range_invalid'),
+        isFalse,
+      );
+    });
+  });
+
+  group('DNS next batch', () {
+    test('private suffixes resolve locally first, always', () {
+      for (final options in <CompileOptions>[
+        const CompileOptions(),
+        const CompileOptions(dnsRespectRules: false),
+      ]) {
+        final rules = _dnsRules(compileConfig(
+            recommendedProfile(), <ProxyNode>[_node()],
+            options: options));
+        expect(rules.first['domain_suffix'],
+            <String>['local', 'lan', 'home.arpa']);
+        expect(rules.first['server'], 'dns-local');
+      }
+    });
+
+    test('fallback probe timeout capped at 2s, lower user timeout wins', () {
+      Map<String, dynamic> evaluateOf(CompileOptions options) =>
+          _dnsRules(compileConfig(recommendedProfile(), <ProxyNode>[_node()],
+                  options: options))
+              .firstWhere((r) => r['action'] == 'evaluate');
+      expect(evaluateOf(const CompileOptions())['timeout'], '2s');
+      expect(
+          evaluateOf(
+              const CompileOptions(dnsQueryTimeoutSeconds: 30))['timeout'],
+          '2s');
+      expect(
+          evaluateOf(
+              const CompileOptions(dnsQueryTimeoutSeconds: 1))['timeout'],
+          '1s');
+      final matchRoutes =
+          _dnsRules(compileConfig(recommendedProfile(), <ProxyNode>[_node()]))
+              .where((r) => r['match_response'] == true);
+      expect(matchRoutes, isNotEmpty);
+      for (final r in matchRoutes) {
+        expect(r['timeout'], '2s');
+      }
+    });
+
+    test('IPv6 block/direct never hand out FakeIP AAAA; tunnel does', () {
+      Map<String, dynamic> fakeRule(String mode) =>
+          _dnsRules(compileConfig(recommendedProfile(), <ProxyNode>[_node()],
+                  options: CompileOptions(ipv6Mode: mode)))
+              .firstWhere(
+                  (r) => r['server'] == 'dns-fake' && r['rule_set'] == null);
+      expect(fakeRule('tunnel')['query_type'], <String>['A', 'AAAA']);
+      expect(fakeRule('direct')['query_type'], <String>['A']);
+      expect(fakeRule('block')['query_type'], <String>['A']);
+
+      final blockRules = _dnsRules(compileConfig(
+          recommendedProfile(), <ProxyNode>[_node()],
+          options: const CompileOptions(ipv6Mode: 'block')));
+      // Explicit AAAA refusal (no rule_set), after private suffix.
+      final rejectIdx = blockRules.indexWhere((r) =>
+          r['action'] == 'reject' &&
+          (r['query_type'] as List?)?.contains('AAAA') == true &&
+          r['rule_set'] == null);
+      expect(rejectIdx, greaterThan(0));
+      expect(
+          blockRules.any((r) =>
+              r['server'] == 'dns-fake' &&
+              (r['query_type'] as List).contains('AAAA')),
+          isFalse);
+
+      // Direct + prefer_ipv4: CN AAAA refused (fall back to A),
+      // not FakeIP.
+      final directRules = _dnsRules(compileConfig(
+          recommendedProfile(), <ProxyNode>[_node()],
+          options: const CompileOptions(ipv6Mode: 'direct')));
+      expect(
+          directRules.any((r) =>
+              r['action'] == 'reject' &&
+              (r['rule_set'] as List?)?.contains('geosite-cn') == true),
+          isTrue);
+      expect(
+          directRules.any((r) =>
+              r['server'] == 'dns-fake' &&
+              (r['query_type'] as List).contains('AAAA')),
+          isFalse);
+    });
+
+    test('node-domain direct-DoH switch persists and compiles', () {
+      expect(AppSettings().nodeDomainResolverDirectDoh, isFalse);
+      final back = AppSettings.fromJson(
+          AppSettings(nodeDomainResolverDirectDoh: true).toJson());
+      expect(back.nodeDomainResolverDirectDoh, isTrue);
+      expect(
+          AppSettings.fromJson(<String, dynamic>{}).nodeDomainResolverDirectDoh,
+          isFalse);
+
+      String resolverOf(CompileOptions options) =>
+          ((compileConfig(recommendedProfile(), <ProxyNode>[_node()],
+                  options: options)['route'] as Map)['default_domain_resolver']
+              as Map)['server'] as String;
+      expect(resolverOf(const CompileOptions()), 'dns-local');
+      expect(
+          resolverOf(const CompileOptions(nodeDomainResolverDirectDoh: true)),
+          'dns-direct');
+    });
+  });
+
   testWidgets('single DNS drawer: sections, advanced fold, fallback pick',
       (tester) async {
     tester.view.physicalSize = const Size(390, 2400);
@@ -216,6 +412,10 @@ void main() {
     await tester.pump();
     expect(find.text('DNS 反向映射'), findsOneWidget);
     expect(find.text('ECS 子网（client_subnet）'), findsOneWidget);
+    expect(find.textContaining('可能暴露大致位置'), findsOneWidget);
+    expect(find.text('节点域名用国内 DoH 解析'), findsOneWidget);
+    expect(find.textContaining('探测最多等 2 秒'), findsOneWidget);
+    expect(find.textContaining('切换内置场景时保留不覆盖'), findsOneWidget);
 
     // Fallback tri-state picker writes the explicit choice.
     expect(controller.settings.dnsFallbackFilter, isNull);

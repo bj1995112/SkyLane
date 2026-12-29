@@ -1,0 +1,219 @@
+// Shared pool expansion panel parity: 代理 → 分组 and
+// 策略 → 出口池 expand into the exact same panel (mode segmented
+// + 高级故障转移/负载均衡， 编辑出口池/测速本组 capsules, enable
+// switch, member search/sort/favorite/rich rows/paging), writing
+// to the same engine pool. No 更多 drawer, no delete capsule.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/app_store.dart';
+import 'package:skylane/ui/pages/strategy_page.dart';
+import 'package:skylane/ui/pages/subscriptions_page.dart';
+
+ProxyNode _node(String id, String name, String region) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.vless,
+      server: '$id.example.com',
+      port: 443,
+      uuid: '00000000-0000-4000-8000-000000000001',
+      region: region,
+    );
+
+({AppController app, EngineController engine}) _setup({int nodeCount = 3}) {
+  final AppController app = AppController();
+  app.state.manualNodes.addAll(<ProxyNode>[
+    for (int i = 1; i <= nodeCount; i++)
+      _node('n$i', '节点 ${i.toString().padLeft(2, '0')}', i.isOdd ? 'HK' : 'JP'),
+  ]);
+  for (int i = 1; i <= nodeCount; i++) {
+    app.state.nodeLatencies['n$i'] =
+        NodeLatency(latencyMs: 40 + i, checkedAt: DateTime(2026, 12, 1));
+  }
+  app.state.activeProfile = RoutingProfile(
+    id: 'p1',
+    name: '测试场景',
+    pools: <ExitPool>[
+      ExitPool(
+        id: 'pool-main',
+        name: 'Proxy',
+        nodeIds: <String>[for (int i = 1; i <= nodeCount; i++) 'n$i'],
+        selectedNodeId: 'n1',
+      ),
+    ],
+    policies: <FlowPolicy>[
+      FlowPolicy(
+        id: 'pol-1',
+        name: '兜底代理',
+        flowClass: FlowClass(id: 'cls-1', name: '全部'),
+        poolId: 'pool-main',
+      ),
+    ],
+  );
+  return (app: app, engine: EngineController(app: app));
+}
+
+void _expectSharedPanel() {
+  // Mode control: three segments + advanced chips + note.
+  expect(find.text('自动'), findsWidgets);
+  expect(find.text('智能'), findsOneWidget);
+  expect(find.text('手动'), findsOneWidget);
+  expect(find.text('高级：'), findsOneWidget);
+  expect(find.text('故障转移'), findsOneWidget);
+  expect(find.text('负载均衡'), findsOneWidget);
+  // Actions: edit + speed capsules, enable switch; delete and
+  // the old 更多 drawer are gone.
+  expect(find.text('编辑出口池'), findsOneWidget);
+  expect(find.text('测速本组'), findsOneWidget);
+  expect(find.text('启用策略'), findsOneWidget);
+  expect(find.text('更多'), findsNothing);
+  expect(find.text('删除出口池'), findsNothing);
+  expect(find.text('编辑成员'), findsNothing);
+  // Members: health line, search, sort, favorite pinning, rich rows.
+  expect(find.textContaining('组内节点 · 健康'), findsOneWidget);
+  expect(find.text('搜索组内节点'), findsOneWidget);
+  expect(find.text('延迟'), findsOneWidget);
+  expect(find.text('名称'), findsOneWidget);
+  expect(find.text('地区'), findsOneWidget);
+  expect(find.text('收藏置顶'), findsOneWidget);
+  expect(find.text('节点 02'), findsOneWidget);
+  expect(find.text('42 ms'), findsOneWidget);
+}
+
+void main() {
+  setUpAll(() {
+    const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methods, (MethodCall call) async => null);
+    const MethodChannel events = MethodChannel('com.skylane.app/kernel_events');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(events, (MethodCall call) async => null);
+  });
+
+  testWidgets('strategy pool expands into the shared panel',
+      (WidgetTester tester) async {
+    final setup = _setup();
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(
+        body: StrategyPage(
+          engine: setup.engine,
+          controller: setup.app,
+          initialSubPage: '出口池',
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down).first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    _expectSharedPanel();
+
+    // Advanced mode writes through to the engine pool.
+    await tester.ensureVisible(find.text('故障转移'));
+    await tester.tap(find.text('故障转移'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(setup.engine.profile.poolById('pool-main')!.selectorType,
+        SelectorType.failover);
+    expect(find.textContaining('当前为故障转移模式'), findsOneWidget);
+
+    // Tapping a member pins it manually; restore returns to the
+    // remembered advanced mode.
+    await tester.ensureVisible(find.text('节点 02'));
+    await tester.tap(find.text('节点 02'));
+    await tester.pump(const Duration(milliseconds: 300));
+    ExitPool pool = setup.engine.profile.poolById('pool-main')!;
+    expect(pool.selectorType, SelectorType.manual);
+    expect(pool.selectedNodeId, 'n2');
+    expect(find.text('恢复故障转移'), findsWidgets);
+    await tester.ensureVisible(find.text('恢复故障转移').first);
+    await tester.tap(find.text('恢复故障转移').first);
+    await tester.pump(const Duration(milliseconds: 300));
+    pool = setup.engine.profile.poolById('pool-main')!;
+    expect(pool.selectorType, SelectorType.failover);
+
+    // Search filters members.
+    await tester.ensureVisible(find.byType(TextField).first);
+    await tester.enterText(find.byType(TextField).first, '节点 03');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('节点 03'), findsWidgets); // row + search field
+    expect(find.text('节点 02'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('proxy group expands into the same shared panel',
+      (WidgetTester tester) async {
+    final setup = _setup();
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(
+        body: SubscriptionsPage(
+          controller: setup.app,
+          engine: setup.engine,
+          askImportScope: true,
+          onAskImportScopeChanged: (_) {},
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('分组 · 1'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Proxy'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    _expectSharedPanel();
+
+    // Favorite scope sheet is reachable from the panel star.
+    await tester.ensureVisible(find.byIcon(Icons.star_border).first);
+    await tester.tap(find.byIcon(Icons.star_border).first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('收藏作用域'), findsOneWidget);
+    final Finder poolTile = find.ancestor(
+      of: find.textContaining('仅本池收藏'),
+      matching: find.byType(ListTile),
+    );
+    await tester.ensureVisible(poolTile);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(poolTile);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(setup.app.isPoolFavoriteNode('pool-main', 'n1'), isTrue);
+    await tester.tap(find.text('完成'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('本池收藏'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('strategy pool members page instead of flat-listing all',
+      (WidgetTester tester) async {
+    final setup = _setup(nodeCount: 65);
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Scaffold(
+        body: StrategyPage(
+          engine: setup.engine,
+          controller: setup.app,
+          initialSubPage: '出口池',
+        ),
+      ),
+    ));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down).first);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    expect(find.text('显示更多（已显示 60 / 65）'), findsOneWidget);
+    expect(find.text('节点 65'), findsNothing);
+  });
+}

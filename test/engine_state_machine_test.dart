@@ -4,6 +4,7 @@
 /// probe, probe anti-pollution and persist splitting.
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -46,18 +47,20 @@ void main() {
   var stopCalls = 0;
   var urlTestCalls = 0;
   Future<bool> Function()? prepareImpl;
+  Future<bool> Function()? startImpl;
 
   setUp(() {
     startCalls = 0;
     stopCalls = 0;
     urlTestCalls = 0;
     prepareImpl = null;
+    startImpl = null;
     messenger.setMockMethodCallHandler(channel, (call) async {
       return switch (call.method) {
         'prepareVpn' => await (prepareImpl?.call() ?? Future<bool>.value(true)),
-        'start' => () {
+        'start' => await () async {
             startCalls++;
-            return true;
+            return startImpl?.call() ?? true;
           }(),
         'stop' => () {
             stopCalls++;
@@ -220,6 +223,67 @@ void main() {
       e.setNodes(<ProxyNode>[node('hk1', port: 9443)]);
       await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(e.lastReloadReceipt.state, ReloadReceiptState.timedOut);
+    });
+
+    test('preset switch while connected: requested -> accepted -> applied',
+        () async {
+      final e = engine();
+      e.setNodes(<ProxyNode>[node('hk1')]);
+      await connectRunning(e);
+      expect(e.selectPreset('preset-minimal'), isTrue);
+      // The banner keys off this receipt: it must be pending
+      // immediately, not only once the kernel accepts.
+      expect(e.lastReloadReceipt.state, ReloadReceiptState.requested);
+      await waitFor(
+          () => e.lastReloadReceipt.state == ReloadReceiptState.accepted,
+          'reload accepted');
+      e.debugIngestKernelEvent(
+          const KernelLogEvent('info', '[reload] 配置已应用', 0));
+      expect(e.lastReloadReceipt.state, ReloadReceiptState.applied);
+    });
+
+    test('applied marker beating the start reply is not overwritten', () async {
+      final e = engine();
+      e.setNodes(<ProxyNode>[node('hk1')]);
+      await connectRunning(e);
+      final reply = Completer<bool>();
+      startImpl = () => reply.future;
+      e.setNodes(<ProxyNode>[node('hk1', port: 8443)]);
+      await waitFor(() => startCalls == 2, 'reload dispatched');
+      // Native marker lands before the method-channel reply.
+      e.debugIngestKernelEvent(
+          const KernelLogEvent('info', '[reload] 配置已应用', 0));
+      expect(e.lastReloadReceipt.state, ReloadReceiptState.applied);
+      reply.complete(true);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(e.lastReloadReceipt.state, ReloadReceiptState.applied,
+          reason: 'late accepted must not resurrect a pending receipt');
+    });
+
+    test('edit during reload starting flushes on the duplicate running',
+        () async {
+      final e = engine();
+      e.setNodes(<ProxyNode>[node('hk1')]);
+      await connectRunning(e);
+      e.setNodes(<ProxyNode>[node('hk1', port: 8443)]);
+      await waitFor(
+          () => e.lastReloadReceipt.state == ReloadReceiptState.accepted,
+          'first reload accepted');
+      // Native reload flips the kernel to starting; an edit in
+      // that window queues behind it. The following running
+      // event is a "duplicate" for the connect generation and
+      // used to return early, dropping the queued edit forever.
+      e.debugIngestKernelEvent(
+          const KernelStateEvent(KernelState.starting, null));
+      e.setNodes(<ProxyNode>[node('hk1', port: 9443)]);
+      expect(e.pendingReloadAfterStart, isTrue);
+      e.debugIngestKernelEvent(
+          const KernelStateEvent(KernelState.running, null));
+      await waitFor(() => startCalls == 3, 'queued edit flushed');
+      expect(e.pendingReloadAfterStart, isFalse);
+      await waitFor(
+          () => e.lastReloadReceipt.state == ReloadReceiptState.accepted,
+          'flushed reload accepted');
     });
 
     test('edits during start queue and flush once on running', () async {

@@ -1,3 +1,5 @@
+import 'dart:async' show Timer;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,6 +15,7 @@ import '../../core/presets.dart';
 import '../../core/ruleset_match.dart';
 import '../../core/ruleset_recommendation.dart';
 import '../../core/ruleset_sources.dart';
+import '../../data/app_controller.dart';
 import '../../data/app_store.dart' show SubscriptionTemplate;
 import '../../data/node_view.dart';
 import '../../platform/installed_apps.dart';
@@ -21,6 +24,7 @@ import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/diagnostics_panel.dart' show ProbeDomainField;
 import '../widgets/pool_editor_sheet.dart';
+import '../widgets/pool_expansion_panel.dart';
 import '../widgets/status_dot.dart';
 import 'settings_page.dart' show skyIosSwitch, skyOutlineInputDecoration;
 
@@ -38,6 +42,7 @@ class StrategyPage extends StatefulWidget {
   const StrategyPage({
     super.key,
     required this.engine,
+    this.controller,
     this.initialSubPage,
     this.sourceNameOf,
     this.simDomain,
@@ -46,6 +51,11 @@ class StrategyPage extends StatefulWidget {
   });
 
   final EngineController engine;
+
+  /// Shared node store (favorites / pool sort / latency) so the
+  /// 出口池 expansion panel behaves exactly like 代理 → 分组.
+  /// Optional for embeds/tests; the app always passes it.
+  final AppController? controller;
 
   /// Resolves a node's owning subscription name for the pool
   /// editor's 按订阅 grouping; falls back to a generic label.
@@ -127,20 +137,50 @@ class _StrategyPageState extends State<StrategyPage> {
   /// Expanded pool ids (view-only state).
   final Set<String> _expandedPools = <String>{};
 
+  bool _poolSpeedTesting = false;
+  int _poolSpeedDone = 0;
+  int _poolSpeedTotal = 0;
+
+  /// 测速本组 from the shared pool panel: same sweep + reporting
+  /// as the proxy page (urltest while connected, TCP otherwise).
+  Future<void> _speedTestPool(ExitGroup group, List<ExitNode> nodes) async {
+    final AppController? controller = widget.controller;
+    if (_poolSpeedTesting || controller == null) return;
+    final Map<String, ExitNode> byId = <String, ExitNode>{
+      for (final ExitNode n in nodes) n.id: n,
+    };
+    setState(() {
+      _poolSpeedTesting = true;
+      _poolSpeedDone = 0;
+      _poolSpeedTotal = group.candidateIds.length;
+    });
+    await runPoolSpeedTest(
+      context,
+      controller: controller,
+      engine: _engine,
+      targets: <ExitNode>[
+        for (final String id in group.candidateIds)
+          if (byId[id] != null) byId[id]!,
+      ],
+      scopeLabel: '本组',
+      onProgress: (int done, int total) {
+        if (mounted) {
+          setState(() {
+            _poolSpeedDone = done;
+            _poolSpeedTotal = total;
+          });
+        }
+      },
+    );
+    if (mounted) setState(() => _poolSpeedTesting = false);
+  }
+
   static String _selectorLabel(SelectorType type) => switch (type) {
         SelectorType.auto => '自动',
         SelectorType.smart => '智能',
         SelectorType.manual => '手动',
         SelectorType.failover => '故障转移',
         SelectorType.loadBalance => '负载均衡',
-      };
-
-  static SelectorType _selectorOf(String label) => switch (label) {
-        '手动' => SelectorType.manual,
-        '故障转移' => SelectorType.failover,
-        '负载均衡' => SelectorType.loadBalance,
-        '智能' => SelectorType.smart,
-        _ => SelectorType.auto,
       };
 
   static String _actionLabel(FlowActionType type) => switch (type) {
@@ -434,6 +474,16 @@ class _StrategyPageState extends State<StrategyPage> {
   DateTime? _lastChangeAt;
   bool _changeWhileConnected = false;
 
+  /// One-shot rebuild at the banner's receipt grace deadline, so
+  /// a change whose reload receipt never arrives (dropped queue,
+  /// non-reload profile bump) flips to the timeout text instead
+  /// of hanging in "热重载中，等内核受理…" until some unrelated
+  /// engine notify happens to rebuild the page.
+  Timer? _applyBandTimer;
+
+  Duration get _applyBandGrace =>
+      _engine.reloadAckTimeout + const Duration(seconds: 20);
+
   @override
   void initState() {
     super.initState();
@@ -446,12 +496,19 @@ class _StrategyPageState extends State<StrategyPage> {
       _seenProfile = _engine.profile;
       _lastChangeAt = DateTime.now();
       _changeWhileConnected = _engine.connected;
+      _applyBandTimer?.cancel();
+      if (_changeWhileConnected) {
+        _applyBandTimer = Timer(_applyBandGrace, () {
+          if (mounted) setState(() {});
+        });
+      }
     }
     if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
+    _applyBandTimer?.cancel();
     _engine.removeListener(_onEngineChanged);
     _scrollController.dispose();
     _simController.dispose();
@@ -628,9 +685,15 @@ class _StrategyPageState extends State<StrategyPage> {
 
   /// Apply-status band: derived only from real signals — profile
   /// identity changes (saved + persisted by the engine), kernel
-  /// state, connect time, and the engine's own hot-reload log
-  /// lines. It never claims a reload succeeded before the kernel
-  /// accepted it.
+  /// state, connect time, and the engine's hot-reload receipt
+  /// (requested / accepted / applied / rolled-back / timed-out).
+  /// It never claims a reload succeeded before the kernel
+  /// applied it, and a receipt that never arrives ends in the
+  /// timeout text after [_applyBandGrace] instead of hanging.
+  /// (The old log-text scan could never match the engine's
+  /// "配置热重载已生效" line against its "配置已热重载" success
+  /// predicate, and hung in 热重载中 whenever no outcome line
+  /// landed after the change.)
   Widget _applyStatusBand() {
     final DateTime? changedAt = _lastChangeAt;
     String two(int v) => v.toString().padLeft(2, '0');
@@ -650,42 +713,67 @@ class _StrategyPageState extends State<StrategyPage> {
       }
       if (_engine.connected) {
         if (changedAt != null && _changeWhileConnected) {
-          // The engine logs exactly one outcome per reload pass.
-          EngineLogEntry? outcome;
-          for (final EngineLogEntry e in _engine.logs.reversed) {
-            if (e.latestAt.isBefore(changedAt)) break;
-            if (e.message.startsWith('配置已热重载') ||
-                e.message.startsWith('配置热重载')) {
-              outcome = e;
-              break;
-            }
+          final ReloadReceipt receipt = _engine.lastReloadReceipt;
+          // A receipt stamped before this change belongs to an
+          // earlier edit; this change's pass has not reported
+          // yet (or never will — the grace deadline covers it).
+          final bool current = !receipt.at.isBefore(changedAt);
+          final bool graceExpired =
+              DateTime.now().difference(changedAt) > _applyBandGrace;
+          if (current && !receipt.isPending) {
+            return switch (receipt.state) {
+              ReloadReceiptState.applied => (
+                  Icons.check_circle_outline,
+                  AppColors.success,
+                  context.pick(
+                    '已保存$at · 已热重载生效',
+                    'Saved$at · hot-reloaded and in effect',
+                  ),
+                ),
+              ReloadReceiptState.rolledBack => (
+                  Icons.error_outline,
+                  AppColors.danger,
+                  context.pick(
+                    '已保存$at · 热重载未生效：内核已回滚到上一配置（见日志中心）',
+                    'Saved$at · hot reload rolled back to the previous config',
+                  ),
+                ),
+              ReloadReceiptState.timedOut => (
+                  Icons.error_outline,
+                  AppColors.warning,
+                  context.pick(
+                    '已保存$at · 热重载回执超时，未确认生效，请留意实际出口（见日志中心）',
+                    'Saved$at · hot-reload ack timed out; effect unconfirmed',
+                  ),
+                ),
+              _ => (
+                  Icons.error_outline,
+                  AppColors.danger,
+                  context.pick(
+                    '已保存$at · 热重载未生效：${receipt.message ?? '内核未受理'}（见日志中心）',
+                    'Saved$at · hot reload did not take effect: ${receipt.message ?? ''}',
+                  ),
+                ),
+            };
           }
-          if (outcome == null) {
+          if (graceExpired) {
             return (
-              Icons.sync_outlined,
+              Icons.error_outline,
               AppColors.warning,
               context.pick(
-                '已保存$at · 热重载中，等内核受理…',
-                'Saved$at · hot-reloading, waiting for the core…',
-              ),
-            );
-          }
-          if (outcome.message.startsWith('配置已热重载')) {
-            return (
-              Icons.check_circle_outline,
-              AppColors.success,
-              context.pick(
-                '已保存$at · 已热重载生效',
-                'Saved$at · hot-reloaded and in effect',
+                '已保存$at · 热重载回执超时，未确认生效，请留意实际出口（见日志中心）',
+                'Saved$at · hot-reload ack timed out; effect unconfirmed',
               ),
             );
           }
           return (
-            Icons.error_outline,
-            AppColors.danger,
+            Icons.sync_outlined,
+            AppColors.warning,
             context.pick(
-              '已保存$at · 热重载未生效：${outcome.message}（见日志中心）',
-              'Saved$at · hot reload did not take effect: ${outcome.message}',
+              current && receipt.state == ReloadReceiptState.accepted
+                  ? '已保存$at · 热重载已受理，等内核生效回执…'
+                  : '已保存$at · 热重载中，等内核受理…',
+              'Saved$at · hot-reloading, waiting for the core…',
             ),
           );
         }
@@ -3168,162 +3256,71 @@ class _StrategyPageState extends State<StrategyPage> {
               ),
             ],
           ),
-          if (pool.expanded) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            Text('选择器', style: AppText.of(context).caption()),
-            const SizedBox(height: AppSpacing.xs),
-            ChoiceChips(
-              options: const <String>['自动', '智能', '手动', '故障转移', '负载均衡'],
-              selected: _selectorLabel(selector),
-              onSelected: (String label) {
-                _engine.setPoolSelector(
-                  pool.id,
-                  selectorType: _selectorOf(label),
-                  selectedNodeId: selectedNodeId,
+          if (pool.expanded && model != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            // The one expanded-pool surface, shared verbatim with
+            // 代理 → 分组 (same panel widget, same pool truth):
+            // mode segmented + 高级， edit / speed capsules,
+            // enable-policy switch, member search / sort /
+            // favorite pinning / rich rows / paging.
+            Builder(
+              builder: (BuildContext context) {
+                final List<ExitNode> nodes = <ExitNode>[
+                  for (final ProxyNode n in _engine.nodes)
+                    exitNodeOf(
+                      n,
+                      sourceName: widget.sourceNameOf?.call(n) ??
+                          (n.subscriptionId == null ? '手动添加' : '订阅节点'),
+                      latency: widget.controller?.latencyOf(n.id),
+                    ),
+                ];
+                final List<String> candidateIds =
+                    members.map((ProxyNode n) => n.id).toList();
+                final ExitGroup group = ExitGroup(
+                  id: model.id,
+                  name: model.name,
+                  purpose: '策略出口池',
+                  mode: poolModeLabelOf(selector),
+                  candidateIds: candidateIds,
+                  selectedExitId: selectedNodeId ?? '',
+                  ruleCount: refCount,
+                  description: '',
+                  allCandidateIds:
+                      candidates.map((ProxyNode n) => n.id).toList(),
+                  excludedIds: excludedIds
+                      .where((String id) =>
+                          candidates.any((ProxyNode n) => n.id == id))
+                      .toList(),
+                  policiesEnabled: refCount == 0
+                      ? null
+                      : _profile.policies
+                          .where((p) => p.poolId == pool.id)
+                          .any((p) => p.enabled),
+                  chainIds: model.chainNodeIds,
                 );
-                showSkySnackBar(
-                  context,
-                  '「${pool.name}」选择器已切换为$label',
+                return PoolExpansionPanel(
+                  key: ValueKey<String>('pool-panel-${pool.id}'),
+                  group: group,
+                  nodes: nodes,
+                  isPool: true,
+                  connected: _engine.connected,
+                  controller: widget.controller,
+                  engine: _engine,
+                  // Chain pools: the editor sheet only renames and
+                  // preserves hop order here, so keep the honest
+                  // 编辑出口池 label (hop order shows in the panel).
+                  editLabel: group.isChain ? '编辑出口池' : null,
+                  onEditPool: () => _editPool(pool),
+                  onSpeedTestGroup: widget.controller == null
+                      ? null
+                      : () => _speedTestPool(group, nodes),
+                  speedTesting: _poolSpeedTesting,
+                  speedLabel: '测速中 $_poolSpeedDone/$_poolSpeedTotal',
                 );
               },
             ),
-            const SizedBox(height: AppSpacing.sm),
-            if (candidates.isEmpty)
-              Text('暂无成员节点', style: AppText.of(context).caption()),
-            for (final ProxyNode node in candidates)
-              _poolMemberRow(
-                pool: pool,
-                node: node,
-                selector: selector,
-                selectedNodeId: selectedNodeId,
-                excluded: excludedIds.contains(node.id),
-              ),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: () => _editPool(pool),
-                child: const Text('编辑出口池'),
-              ),
-            ),
           ],
         ],
-      ),
-    );
-  }
-
-  Widget _poolMemberRow({
-    required _Pool pool,
-    required ProxyNode node,
-    required SelectorType selector,
-    required String? selectedNodeId,
-    required bool excluded,
-  }) {
-    final bool picked =
-        selector == SelectorType.manual && node.id == selectedNodeId;
-    final Color nameColor =
-        excluded ? context.palette.textMuted : context.palette.textPrimary;
-    return Material(
-      color: picked
-          ? AppColors.accent.withValues(alpha: 0.12)
-          : AppColors.transparent,
-      borderRadius: BorderRadius.circular(AppRadius.tile),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.tile),
-        onTap: selector == SelectorType.manual && !excluded
-            ? () => _engine.setPoolSelector(
-                  pool.id,
-                  selectorType: SelectorType.manual,
-                  selectedNodeId: node.id,
-                )
-            : null,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.s6, vertical: AppSpacing.s3),
-          child: Row(
-            children: <Widget>[
-              if (selector == SelectorType.manual && !excluded)
-                Radio<String>(
-                  value: node.id,
-                  groupValue: selectedNodeId,
-                  onChanged: (String? id) {
-                    if (id == null) return;
-                    _engine.setPoolSelector(
-                      pool.id,
-                      selectorType: SelectorType.manual,
-                      selectedNodeId: id,
-                    );
-                  },
-                )
-              else ...<Widget>[
-                StatusDot(
-                  color: excluded ? AppColors.neutral : AppColors.accent,
-                  size: 6,
-                ),
-                const SizedBox(width: AppSpacing.sm),
-              ],
-              Expanded(
-                child: Text(
-                  node.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.of(context).bodySmall(nameColor).copyWith(
-                        fontWeight: picked ? FontWeight.w600 : FontWeight.w400,
-                        decoration:
-                            excluded ? TextDecoration.lineThrough : null,
-                      ),
-                ),
-              ),
-              if (picked) ...<Widget>[
-                Icon(Icons.check_circle, size: 16, color: AppColors.accent),
-                const SizedBox(width: AppSpacing.sm),
-              ],
-              Flexible(
-                child: Text(
-                  node.protocol.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.of(context).mono(
-                    size: 11.5,
-                    color: context.palette.textMuted,
-                  ),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Flexible(
-                child: Text(
-                  excluded ? '已排除' : (node.region ?? '--'),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.of(context).mono(
-                    size: 11.5,
-                    color: context.palette.textMuted,
-                  ),
-                ),
-              ),
-              IconButton(
-                tooltip: excluded ? '恢复节点' : '排除节点',
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                padding: EdgeInsets.zero,
-                onPressed: () {
-                  _engine.setPoolNodeExcluded(pool.id, node.id, !excluded);
-                  showSkySnackBar(
-                    context,
-                    excluded
-                        ? '${node.name} 已恢复到「${pool.name}」'
-                        : '${node.name} 已从「${pool.name}」排除',
-                  );
-                },
-                icon: Icon(
-                  excluded
-                      ? Icons.add_circle_outline
-                      : Icons.remove_circle_outline,
-                  size: 18,
-                ),
-                color: context.palette.textSecondary,
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -4816,6 +4813,10 @@ class _StrategyPageState extends State<StrategyPage> {
           PolicyDiagnosisKind.disabled => ('已停用', AppColors.neutral),
           PolicyDiagnosisKind.logHitsOff => ('未记录', AppColors.danger),
           PolicyDiagnosisKind.unverifiable => ('不可验证', AppColors.neutral),
+          PolicyDiagnosisKind.rulesetUnavailable => (
+              '规则集未就绪',
+              AppColors.danger
+            ),
         };
     String targetOf(FlowPolicy policy) => switch (policy.action.type) {
           FlowActionType.route =>
@@ -4839,7 +4840,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            '命中只能定位到出口：共用出口不硬拆；拦截/DNS 不回传出口，标为不可验证。',
+            '命中按出口链头（池/策略出口）归因：共用出口不硬拆；拦截/DNS 不回传出口，标为不可验证；规则集无本地副本的策略会单独标出。',
             style: AppText.of(context).caption(),
           ),
           const SizedBox(height: AppSpacing.sm),
@@ -4957,6 +4958,8 @@ class _StrategyPageState extends State<StrategyPage> {
                           shown[i].kind == PolicyDiagnosisKind.logHitsOff ||
                           shown[i].kind == PolicyDiagnosisKind.zero ||
                           shown[i].kind == PolicyDiagnosisKind.sharedZero ||
+                          shown[i].kind ==
+                              PolicyDiagnosisKind.rulesetUnavailable ||
                           shown[i].kind == PolicyDiagnosisKind.unverifiable)
                         Wrap(
                           spacing: AppSpacing.xs,
@@ -4966,6 +4969,18 @@ class _StrategyPageState extends State<StrategyPage> {
                                 onPressed: () => _diagFixPolicy(shown[i].policy,
                                     enabled: true),
                                 child: const Text('启用这条策略'),
+                              ),
+                            if (shown[i].kind ==
+                                PolicyDiagnosisKind.rulesetUnavailable)
+                              TextButton(
+                                onPressed: () async {
+                                  final String message =
+                                      await _engine.updateRuleSets();
+                                  if (mounted) {
+                                    showSkySnackBar(context, message);
+                                  }
+                                },
+                                child: const Text('更新规则集补齐'),
                               ),
                             if (shown[i].kind == PolicyDiagnosisKind.logHitsOff)
                               TextButton(
@@ -6567,6 +6582,18 @@ class _StrategyPageState extends State<StrategyPage> {
                                   Text(context.pick('管理出口池', 'Manage pools')),
                             ),
                           ),
+                          // Per-policy selector, distinct from the
+                          // pool's own 自动/智能/手动 in the pool
+                          // expansion panel: saving here never
+                          // rewrites the shared pool.
+                          Padding(
+                            padding: const EdgeInsets.only(top: AppSpacing.sm),
+                            child: Text(
+                              '本策略选择器（不改出口池）：只影响这条策略如何'
+                              '在池内挑节点；出口池本身的模式在出口池展开区设置。',
+                              style: AppText.of(context).caption(),
+                            ),
+                          ),
                           if (behaviour == 'proxy') ...<Widget>[
                             _switchRow(
                               title: '手动指定节点',
@@ -6916,16 +6943,9 @@ class _StrategyPageState extends State<StrategyPage> {
     );
     if (result == null || !mounted) return;
     if (result.deleteRequested) {
-      if (!await _confirmDelete(
-        title: context.pick('删除出口池', 'Delete exit pool'),
-        body: context.pick(
-          '「${model!.name}」将被删除，删除后可撤销。',
-          '"${model.name}" will be deleted. You can undo right after.',
-        ),
-      )) {
-        return;
-      }
-      if (!mounted) return;
+      // The editor sheet already confirmed the delete; deleting
+      // lives only there (one entry, one confirmation, undoable).
+      if (!mounted || model == null) return;
       if (!_engine.deletePool(model.id)) {
         final int refs =
             _profile.policies.where((p) => p.poolId == model.id).length;

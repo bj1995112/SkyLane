@@ -10,11 +10,13 @@
 
 | 特性 | 官方字段 | 说明 |
 |---|---|---|
-| DNS ECS | `dns.client_subnet`（1.9+） | IP/前缀校验，非法值丢弃不发坏配置 |
+| DNS ECS | `dns.client_subnet`（1.9+） | IP/前缀校验，非法值丢弃；UI 警告会把网段发给 DNS 服务器、可能暴露大致位置 |
 | DNS 缓存容量 | `dns.cache_capacity`（1.11+） | <1024 官方忽略，UI 只给有效档 |
 | 禁用缓存/过期 | `dns.disable_cache` / `disable_expire` | 与 optimistic 冲突时禁用优先 |
 | 乐观缓存 | `dns.optimistic`（1.14+） | 过期先返旧答案后台刷新 |
-| DNS 超时 | `dns.timeout`（1.14+） | 0 = 官方默认 10s |
+| DNS 超时 | `dns.timeout` + DNS rule `timeout`（1.14+） | 0 = 官方默认 10s；回退过滤 evaluate 探测单独封顶 2s，超时按境外走代理不卡解析 |
+| 节点域名解析 | `route.default_domain_resolver` | 默认 `dns-local`；DNS 高级可选国内 DoH（默认关，开启有启动/污染风险，UI 已标注） |
+| 私有后缀 | DNS rule `domain_suffix` | `.local/.lan/.home.arpa` 始终走 `dns-local`，不进 FakeIP/代理 DNS；IPv6 直连/拦截时 AAAA 不发 FakeIP（拦截显式拒绝） |
 | 反向映射 | `dns.reverse_mapping` | IP 反查域名参与路由 |
 | 缓存文件 | `experimental.cache_file.enabled/store_fakeip/store_dns` | store_dns 为 1.14+，替代已弃用 store_rdrc |
 | Clash API | `experimental.clash_api.external_controller/secret/default_mode` | 默认关、仅 127.0.0.1；官方注明默认不含，需 `with_clash_api` 构建标签，缺失时内核拒启并走回滚提示 |

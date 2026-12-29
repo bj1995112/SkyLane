@@ -182,6 +182,15 @@ FlowPolicy _policy({
 ///   ads → private → CN direct → AI/streaming/social/dev/… →
 ///   (final: proxy)
 ///
+/// Specific brand/platform categories (games / Apple / Microsoft)
+/// sit before the broad communication / entertainment / mail
+/// categories: those broad sets overlap Steam, Apple Music/TV,
+/// Teams and Outlook, so with the brand policies last (their old
+/// slot) enabling 苹果/微软直连 or 游戏 changed almost nothing —
+/// the broad proxy categories claimed the traffic first. They stay
+/// after AI/streaming/social/dev/Google so explicit AI suffixes
+/// (copilot.microsoft.com) and GitHub still win over Microsoft.
+///
 /// CN direct sits before every proxy category, not after them:
 /// broad categories (dev/entertainment/communication/mail ports)
 /// overlap domestic domains, and with CN last those overlaps —
@@ -369,6 +378,50 @@ RoutingProfile recommendedProfile() {
       ),
     ),
     _policy(
+      id: 'policy-games',
+      poolId: kGamePoolId,
+      name: '游戏',
+      enabled: false,
+      flowClass: FlowClass(
+        id: 'class-games',
+        name: '游戏平台',
+        ruleSetTags: const ['geosite-category-games', 'geosite-steam'],
+        domainSuffixes: const [
+          'epicgames.com',
+          'ea.com',
+          'ubisoft.com',
+          'battle.net',
+          'blizzard.com',
+          'riotgames.com',
+          'rockstargames.com',
+          'nintendo.com',
+          'playstation.com',
+        ],
+      ),
+    ),
+    _policy(
+      id: 'policy-apple',
+      name: '苹果服务直连',
+      enabled: false,
+      flowClass: FlowClass(
+        id: 'class-apple',
+        name: 'Apple',
+        ruleSetTags: const ['geosite-apple'],
+      ),
+      action: const FlowAction.direct(),
+    ),
+    _policy(
+      id: 'policy-microsoft',
+      name: '微软服务直连',
+      enabled: false,
+      flowClass: FlowClass(
+        id: 'class-microsoft',
+        name: 'Microsoft',
+        ruleSetTags: const ['geosite-microsoft'],
+      ),
+      action: const FlowAction.direct(),
+    ),
+    _policy(
       id: 'policy-communication',
       poolId: kSocialPoolId,
       name: '通讯',
@@ -402,6 +455,18 @@ RoutingProfile recommendedProfile() {
           'icloud.com',
           'proton.me',
           'protonmail.com',
+          // Real IMAP/SMTP hosts are rarely under the webmail
+          // domain (imap-mail.outlook.com is, but
+          // outlook.office365.com / smtp.office365.com are not
+          // suffixes of outlook.com), so list the service domains.
+          'office365.com',
+          'live.com',
+          'me.com',
+          'mac.com',
+          'gmx.com',
+          'zoho.com',
+          'fastmail.com',
+          'tuta.com',
         ],
         // IMAPS / SMTPS / submission ports. AND with the suffixes:
         // OR made every connection to these ports proxied, so
@@ -423,17 +488,6 @@ RoutingProfile recommendedProfile() {
       action: const FlowAction.direct(),
     ),
     _policy(
-      id: 'policy-games',
-      poolId: kGamePoolId,
-      name: '游戏',
-      enabled: false,
-      flowClass: FlowClass(
-        id: 'class-games',
-        name: '游戏平台',
-        ruleSetTags: const ['geosite-category-games', 'geosite-steam'],
-      ),
-    ),
-    _policy(
       id: 'policy-crypto',
       name: '加密货币',
       enabled: false,
@@ -442,28 +496,6 @@ RoutingProfile recommendedProfile() {
         name: '交易所',
         ruleSetTags: const ['geosite-binance'],
       ),
-    ),
-    _policy(
-      id: 'policy-apple',
-      name: '苹果服务直连',
-      enabled: false,
-      flowClass: FlowClass(
-        id: 'class-apple',
-        name: 'Apple',
-        ruleSetTags: const ['geosite-apple'],
-      ),
-      action: const FlowAction.direct(),
-    ),
-    _policy(
-      id: 'policy-microsoft',
-      name: '微软服务直连',
-      enabled: false,
-      flowClass: FlowClass(
-        id: 'class-microsoft',
-        name: 'Microsoft',
-        ruleSetTags: const ['geosite-microsoft'],
-      ),
-      action: const FlowAction.direct(),
     ),
     _policy(
       id: 'policy-amazon',
@@ -731,7 +763,7 @@ List<RoutingProfile> scenarioProfiles() => <RoutingProfile>[
         id: 'preset-daily',
         name: '日常',
         description: '均衡分流：常用海外服务走代理，国内与局域网直连，'
-            '游戏与 P2P 直连，广告拦截，其余走代理。',
+            '游戏走游戏池、P2P 与苹果/微软服务直连，广告拦截，其余走代理。',
         enablePolicies: const <String>{
           'policy-games',
           'policy-p2p',

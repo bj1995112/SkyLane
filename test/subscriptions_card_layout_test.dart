@@ -164,8 +164,13 @@ void main() {
     await tester.tap(find.text(_groupName));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
-    expect(find.text('编辑成员'), findsOneWidget);
-    expect(find.text('更多'), findsOneWidget);
+    // Shared pool expansion panel (same as 策略 → 出口池）:
+    // 编辑出口池 + 测速本组 capsules, no 更多 drawer, no delete
+    // capsule (deleting lives only in the editor sheet).
+    expect(find.text('编辑出口池'), findsOneWidget);
+    expect(find.text('测速本组'), findsOneWidget);
+    expect(find.text('更多'), findsNothing);
+    expect(find.text('删除出口池'), findsNothing);
     expect(find.text(_nodeName), findsWidgets);
     expect(find.text('香港高速专线 03 | BGP'), findsOneWidget);
   });

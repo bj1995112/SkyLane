@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
+import '../../core/compiler.dart' show policyOutboundTagLabel;
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
@@ -2878,7 +2879,8 @@ class PolicyTrafficRow {
 
 /// Maps per-outbound hits back to policies of [profile].
 ///
-/// Compiler outbound tags are: pool name for route policies,
+/// Compiler outbound tags (chain heads) are: pool name for route
+/// policies, `<policy>出口` for a selector-clone policy,
 /// `<policy>二跳` for a policy's second hop, `direct` for direct
 /// policies and the direct fallback. A hit group is attributed to a
 /// single policy only when that mapping is unambiguous (second-hop
@@ -2924,10 +2926,10 @@ List<PolicyTrafficRow> policyTrafficRows(
 
   for (final _HitGroup g in groups.values) {
     final String outbound = g.outbound;
-    // Second-hop tag names its policy directly.
+    // Second-hop / selector-clone tags name their policy directly.
     FlowPolicy? secondHop;
     for (final FlowPolicy p in profile.policies) {
-      if (outbound == '${p.name}二跳') {
+      if (outbound == '${p.name}二跳' || outbound == '${p.name}出口') {
         secondHop = p;
         break;
       }
@@ -2967,9 +2969,14 @@ List<PolicyTrafficRow> policyTrafficRows(
     }
     final ExitPool? pool = _poolForOutbound(profile, outbound);
     if (pool != null) {
+      // Policies with a selector clone / second hop report under
+      // their own head tag, not the pool's, so they are not part
+      // of this shared group.
       final List<FlowPolicy> bound = profile.policies
           .where((FlowPolicy p) =>
-              p.action.type == FlowActionType.route && p.poolId == pool.id)
+              p.action.type == FlowActionType.route &&
+              p.poolId == pool.id &&
+              policyOutboundTagLabel(profile, p) == pool.name)
           .toList();
       final bool isFinal =
           !profile.finalDirect && profile.finalPoolId == pool.id;

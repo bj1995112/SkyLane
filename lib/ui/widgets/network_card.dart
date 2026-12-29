@@ -1,14 +1,11 @@
-/// 首页「网络」卡片：实测出口 IP + 各出口池当前出口 + 本地网络。
+/// 首页「网络」卡片：只显示实测出口 IP + 本地网络，不再列各池出口。
 ///
-/// 分流下不存在单一出口：不同应用/域名命中不同策略、走不同
-/// 出口池。所以卡片分两层如实显示——
-/// 1. 实测出口 IP：经本地混合入站发出的检测请求只走它命中
-///    的那一条路线，IP 只代表那条路线，标注 IPv4/IPv6 与
-///    更新时间，不冒充所有池的出口；
-/// 2. 各池当前出口：每个在用出口池一行（池名、选择模式、
-///    当前节点、判定依据、被哪些策略使用）。自动/智能池的
-///    当前节点来自内核 group 报告，内核内部切换后 refreshKey
-///    随之变化并重测，不再显示旧出口。
+/// 各出口池的当前节点只在「当前出口」卡的「全部路线」里列一处
+/// （可点按切池、带延迟）；这里曾经再列一份只读的「各池当前
+/// 出口」，两处同屏重复、层级混乱，已删除。分工固定为：
+/// 当前出口卡管池与节点（选什么），网络卡管实测结果（实际
+/// 从哪出）——实测 IP 只代表检测请求命中的那条路线，副标题
+/// 明示，不冒充所有池的出口。
 ///
 /// 数据全部实测（见 data/network_info.dart）：自身包被排除出
 /// TUN，连接时请求改经本地混合入站发出；未连接显示直连
@@ -25,51 +22,12 @@ import '../../app/l10n.dart';
 import '../../data/network_info.dart';
 import 'section_card.dart';
 
-/// One in-use exit as shown in the per-pool list. Built by the
-/// dashboard from the live profile + kernel selections; this
-/// widget only renders it.
-class PoolExitInfo {
-  const PoolExitInfo({
-    required this.poolName,
-    required this.modeLabel,
-    required this.nodeLabel,
-    this.basisLabel = '',
-    this.usageLabel = '',
-    this.isFinal = false,
-    this.isDirect = false,
-  });
-
-  /// Exit pool name （直连 pseudo-exit uses 直连）.
-  final String poolName;
-
-  /// 自动 / 智能 / 手动 / 故障转移 / 负载均衡 / 代理链 / 直连.
-  final String modeLabel;
-
-  /// Current node name, or 直连 / 拦截 / 由内核自动选择 / 暂无成员.
-  final String nodeLabel;
-
-  /// How [nodeLabel] was determined: 内核当前选择 / 手动固定 /
-  /// 预计 · 延迟最低 / 代理链末跳 … plus region · protocol.
-  final String basisLabel;
-
-  /// Which enabled policies route here (policy names, app-rule
-  /// count, 默认出口）, so the user can tell which apps use it.
-  final String usageLabel;
-
-  /// This pool is route.final （未匹配流量的默认出口）.
-  final bool isFinal;
-
-  /// Direct pseudo-exit (final-direct or direct policies).
-  final bool isDirect;
-}
-
 class NetworkCard extends StatefulWidget {
   const NetworkCard({
     super.key,
     required this.connected,
     this.proxyPort = 0,
     this.refreshKey = '',
-    this.poolExits = const <PoolExitInfo>[],
     this.fetcher,
   });
 
@@ -83,10 +41,6 @@ class NetworkCard extends StatefulWidget {
   /// card re-measures instead of showing the previous exit.
   final String refreshKey;
 
-  /// Every exit currently in use, one row each. Empty hides the
-  /// per-pool section (single-exit / legacy callers).
-  final List<PoolExitInfo> poolExits;
-
   /// Injectable for tests; defaults to the real snapshot fetch
   /// through [proxyPort].
   final Future<NetworkSnapshot> Function()? fetcher;
@@ -99,12 +53,7 @@ class _NetworkCardState extends State<NetworkCard> {
   NetworkSnapshot? _snap;
   bool _loading = true;
   bool _expanded = false;
-  bool _poolsExpanded = false;
   int _generation = 0;
-
-  /// Rows shown before 展开全部； imported profiles can carry
-  /// dozens of pools and the home card must stay scannable.
-  static const int _poolRowCap = 6;
 
   @override
   void initState() {
@@ -169,22 +118,18 @@ class _NetworkCardState extends State<NetworkCard> {
   }
 
   String _subtitle(BuildContext context) {
-    final int pools = widget.poolExits.length;
+    // One honest line: the measured IP is the probe route's exit,
+    // not every pool's. Per-pool exits live on the 当前出口 card.
     if (!widget.connected) {
       return context.pick(
-        pools > 1 ? '未连接，显示直连基线；下方为连接后各池出口' : '未连接，显示直连出口（基线）',
-        pools > 1
-            ? 'Disconnected: direct baseline; pool exits below apply once connected'
-            : 'Disconnected: direct exit (baseline)',
+        '未连接，显示直连出口（基线）',
+        'Disconnected: direct exit (baseline)',
       );
     }
-    if (pools > 1) {
-      return context.pick(
-        '不同应用走不同出口池 · 共 $pools 个在用出口',
-        'Apps route via different pools · $pools exits in use',
-      );
-    }
-    return context.pick('已连接，显示实际代理出口', 'Connected: actual proxy exit');
+    return context.pick(
+      '已连接，显示检测请求实际走的出口',
+      'Connected: exit the probe request actually took',
+    );
   }
 
   String? _freshnessLabel(BuildContext context, NetworkSnapshot? snap) {
@@ -226,10 +171,7 @@ class _NetworkCardState extends State<NetworkCard> {
             children: <Widget>[
               Expanded(
                 child: Text(
-                  widget.connected && widget.poolExits.length > 1
-                      ? context.pick('实测出口 IP（检测域名所走路线）',
-                          'Measured exit IP (probe route only)')
-                      : context.pick('实测出口 IP', 'Measured exit IP'),
+                  context.pick('实测出口 IP', 'Measured exit IP'),
                   style: AppText.of(context).caption(
                     context.palette.textSecondary,
                   ),
@@ -282,50 +224,6 @@ class _NetworkCardState extends State<NetworkCard> {
           _row(context, '出口地区', exit?.locationLabel),
           _row(context, '运营商', exit?.isp),
           _row(context, 'ASN', exit?.asn),
-          if (widget.poolExits.isNotEmpty) ...<Widget>[
-            const SizedBox(height: AppSpacing.md),
-            Divider(height: 1, color: context.palette.border),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              context.pick(
-                widget.connected ? '各池当前出口' : '连接后各池出口',
-                widget.connected
-                    ? 'Current exit per pool'
-                    : 'Pool exits once connected',
-              ),
-              style: AppText.of(context)
-                  .caption(context.palette.textSecondary)
-                  .copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: AppSpacing.xs),
-            for (final PoolExitInfo info in _visiblePools)
-              _poolRow(context, info),
-            if (widget.poolExits.length > _poolRowCap)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: TextButton.icon(
-                  onPressed: () =>
-                      setState(() => _poolsExpanded = !_poolsExpanded),
-                  icon: Icon(
-                    _poolsExpanded ? Icons.expand_less : Icons.expand_more,
-                    size: 18,
-                  ),
-                  label: Text(_poolsExpanded
-                      ? context.pick('收起出口列表', 'Show fewer exits')
-                      : context.pick('展开全部 ${widget.poolExits.length} 个出口',
-                          'Show all ${widget.poolExits.length} exits')),
-                ),
-              ),
-            Text(
-              context.pick(
-                '实测 IP 只代表检测域名命中的路线；每个池以当前节点为准，'
-                    '自动池切换节点后这里会跟着更新。',
-                'The measured IP covers only the probe route; each pool '
-                    'shows its current node and follows auto switches.',
-              ),
-              style: AppText.of(context).caption(),
-            ),
-          ],
           if (_expanded) ...<Widget>[
             const SizedBox(height: AppSpacing.sm),
             _row(context, '时区', exit?.timezone),
@@ -380,10 +278,6 @@ class _NetworkCardState extends State<NetworkCard> {
     );
   }
 
-  List<PoolExitInfo> get _visiblePools => _poolsExpanded
-      ? widget.poolExits
-      : widget.poolExits.take(_poolRowCap).toList();
-
   Widget _chip(BuildContext context, String label) {
     return Container(
       padding: const EdgeInsets.symmetric(
@@ -402,81 +296,6 @@ class _NetworkCardState extends State<NetworkCard> {
           fontSize: AppType.label,
           fontWeight: FontWeight.w700,
         ),
-      ),
-    );
-  }
-
-  Widget _poolRow(BuildContext context, PoolExitInfo info) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Container(
-            width: 4,
-            height: 40,
-            decoration: BoxDecoration(
-              color: info.isDirect
-                  ? context.palette.textMuted
-                  : context.palette.primarySolid
-                      .withValues(alpha: info.isFinal ? 1 : 0.55),
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-            ),
-          ),
-          const SizedBox(width: AppSpacing.s10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Flexible(
-                      child: Text(
-                        info.poolName,
-                        style: AppText.of(context)
-                            .body(context.palette.textPrimary)
-                            .copyWith(fontWeight: FontWeight.w700),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.s6),
-                    _chip(context, info.modeLabel),
-                    if (info.isFinal) ...<Widget>[
-                      const SizedBox(width: AppSpacing.s6),
-                      Text(
-                        context.pick('默认出口', 'Default'),
-                        style: TextStyle(
-                          color: AppColors.success,
-                          fontSize: AppType.label,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-                const SizedBox(height: AppSpacing.xxs),
-                Text(
-                  info.nodeLabel,
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.textPrimary),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (info.basisLabel.isNotEmpty || info.usageLabel.isNotEmpty)
-                  Text(
-                    <String>[
-                      if (info.basisLabel.isNotEmpty) info.basisLabel,
-                      if (info.usageLabel.isNotEmpty) info.usageLabel,
-                    ].join(' · '),
-                    style: AppText.of(context).caption(),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-              ],
-            ),
-          ),
-        ],
       ),
     );
   }
