@@ -84,6 +84,44 @@ void main() {
       expect(bad.exitProbeTiming, 'onOpen');
       expect(bad.homeAnimation, 'always');
     });
+
+    test('custom probe times and off round-trip, out-of-range clamps', () {
+      final s = AppSettings(
+        exitProbeTiming: 'off',
+        allNodesProbeIntervalMinutes: 1440,
+        failoverCheckIntervalSeconds: 45,
+        trafficRefreshSeconds: 7,
+        backgroundTrafficStatsSeconds: 90,
+        urltestIntervalMinutes: 20,
+        urltestToleranceMs: 80,
+      );
+      final back = AppSettings.fromJson(s.toJson());
+      expect(back.exitProbeTiming, 'off');
+      expect(back.allNodesProbeIntervalMinutes, 1440);
+      expect(back.failoverCheckIntervalSeconds, 45);
+      expect(back.trafficRefreshSeconds, 7);
+      expect(back.backgroundTrafficStatsSeconds, 90);
+      expect(back.urltestIntervalMinutes, 20);
+      expect(back.urltestToleranceMs, 80);
+
+      final custom =
+          AppSettings.fromJson(<String, dynamic>{'exitProbeTiming': '90'});
+      expect(custom.exitProbeTiming, '90');
+      final clamped = AppSettings.fromJson(<String, dynamic>{
+        'exitProbeTiming': '999999',
+        'allNodesProbeIntervalMinutes': 99999,
+        'failoverCheckIntervalSeconds': 1,
+        'trafficRefreshSeconds': 999,
+        'urltestIntervalMinutes': 999,
+        'urltestToleranceMs': 99999,
+      });
+      expect(clamped.exitProbeTiming, '86400');
+      expect(clamped.allNodesProbeIntervalMinutes, 1440);
+      expect(clamped.failoverCheckIntervalSeconds, 10);
+      expect(clamped.trafficRefreshSeconds, 60);
+      expect(clamped.urltestIntervalMinutes, 60);
+      expect(clamped.urltestToleranceMs, 1000);
+    });
   });
 
   group('CompileOptions urltest tuning', () {

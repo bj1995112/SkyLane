@@ -1106,7 +1106,7 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
         dns: profile.dns,
         rulesetSource: profile.rulesetSource,
         enabledRulesetSources: profile.enabledRulesetSources,
-        customRulesetTemplate: profile.customRulesetTemplate,
+        customRulesetSources: profile.customRulesetSources,
       );
     }
     return profile;
@@ -1526,7 +1526,7 @@ ImportedProfileMerge mergeImportedProfile({
         scalar(base.logLevel, current.logLevel, incoming.logLevel, '日志级别'),
     rulesetSource: current.rulesetSource,
     enabledRulesetSources: current.enabledRulesetSources,
-    customRulesetTemplate: current.customRulesetTemplate,
+    customRulesetSources: current.customRulesetSources,
     // User wiring stashes are local state, never provider data.
     preservedPolicyBindings: current.preservedPolicyBindings,
     preservedFinalPoolId: current.preservedFinalPoolId,

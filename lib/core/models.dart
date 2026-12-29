@@ -1871,6 +1871,178 @@ class DnsSettings {
       );
 }
 
+/// One user-defined rule-set source in the custom source library.
+///
+/// [id] is the stable source id used in
+/// [RoutingProfile.enabledRulesetSources], [RuleSetRef.sourceId] and
+/// the variant tag suffix (`geosite-cn@custom:<id>`). It never
+/// derives from [name], so renaming a source does not invalidate
+/// tags or cached files. The pre-library singleton keeps the legacy
+/// id `custom`; sources created afterwards use `custom:<stable-id>`.
+class CustomRulesetSource {
+  const CustomRulesetSource({
+    required this.id,
+    required this.name,
+    required this.urlTemplate,
+  });
+
+  final String id;
+  final String name;
+
+  /// URL template containing `{tag}` and/or `{category}`.
+  final String urlTemplate;
+
+  CustomRulesetSource copyWith({String? name, String? urlTemplate}) =>
+      CustomRulesetSource(
+        id: id,
+        name: name ?? this.name,
+        urlTemplate: urlTemplate ?? this.urlTemplate,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'urlTemplate': urlTemplate,
+      };
+
+  factory CustomRulesetSource.fromJson(Map<String, dynamic> json) =>
+      CustomRulesetSource(
+        id: _str(json['id']).trim(),
+        name: _str(json['name']).trim(),
+        // `template` / `url` are tolerated for hand-written or
+        // transitional backups; toJson always writes urlTemplate.
+        urlTemplate: _str(
+          json['urlTemplate'] ?? json['template'] ?? json['url'],
+        ).trim(),
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      other is CustomRulesetSource &&
+      other.id == id &&
+      other.name == name &&
+      other.urlTemplate == urlTemplate;
+
+  @override
+  int get hashCode => Object.hash(id, name, urlTemplate);
+}
+
+final RegExp _customRulesetSourceIdPattern =
+    RegExp(r'^custom(?::[A-Za-z0-9][A-Za-z0-9_-]{0,63})?$');
+
+const Set<String> _builtinRulesetSourceIds = <String>{
+  'sagernet',
+  'metacubex',
+  'dustinwin',
+  'loyalsoldier',
+};
+
+/// Normalizes the custom source library and migrates the legacy
+/// singleton [legacyTemplate] when no library was stored.
+///
+/// A stored library is authoritative even when the legacy mirror
+/// field is also present: the mirror may describe the active
+/// `custom:<id>` source for downgrade compatibility, and treating
+/// it as a second legacy entity would resurrect a deleted `custom`
+/// source. Invalid / duplicate ids and empty templates are dropped
+/// (backup tolerance); template *format* is validated at edit time,
+/// not here, so a legacy template that predates validation is
+/// preserved for the user to fix instead of silently vanishing.
+List<CustomRulesetSource> _normalizeCustomRulesetSources(
+  List<CustomRulesetSource>? sources,
+  String? legacyTemplate,
+) {
+  final List<CustomRulesetSource> out = <CustomRulesetSource>[];
+  final Set<String> seen = <String>{};
+  for (final CustomRulesetSource source
+      in sources ?? const <CustomRulesetSource>[]) {
+    final String id = source.id.trim();
+    final String template = source.urlTemplate.trim();
+    if (!_customRulesetSourceIdPattern.hasMatch(id) ||
+        template.isEmpty ||
+        !seen.add(id)) {
+      continue;
+    }
+    final String name = source.name.trim();
+    out.add(CustomRulesetSource(
+      id: id,
+      name: name.isEmpty ? (id == 'custom' ? '自定义模板' : '未命名来源') : name,
+      urlTemplate: template,
+    ));
+  }
+  if (out.isEmpty) {
+    final String template = legacyTemplate?.trim() ?? '';
+    if (template.isNotEmpty) {
+      out.add(CustomRulesetSource(
+        id: 'custom',
+        name: '自定义模板',
+        urlTemplate: template,
+      ));
+    }
+  }
+  return out;
+}
+
+bool _isKnownRulesetSource(
+  String source,
+  List<CustomRulesetSource> customSources,
+) =>
+    _builtinRulesetSourceIds.contains(source) ||
+    customSources.any((CustomRulesetSource s) => s.id == source);
+
+/// Drops dangling source ids (a deleted custom source still named
+/// by an old scene/backup, unknown ids from a newer build) so the
+/// rebuild never produces a profile with no usable source. Legacy
+/// multi-source lists are otherwise preserved; single-select is
+/// enforced by the switch operations, not by rewriting history.
+List<String> _normalizeEnabledRulesetSources(
+  List<String>? enabled,
+  String rulesetSource,
+  List<CustomRulesetSource> customSources,
+) {
+  final List<String> out = <String>[];
+  for (final String source in enabled ?? const <String>[]) {
+    final String id = source.trim();
+    if (_isKnownRulesetSource(id, customSources) && !out.contains(id)) {
+      out.add(id);
+    }
+  }
+  if (out.isEmpty) {
+    out.add(_isKnownRulesetSource(rulesetSource, customSources)
+        ? rulesetSource
+        : 'sagernet');
+  }
+  return out;
+}
+
+String _normalizeRulesetSource(
+  String rulesetSource,
+  List<String> enabled,
+  List<CustomRulesetSource> customSources,
+) =>
+    _isKnownRulesetSource(rulesetSource, customSources)
+        ? rulesetSource
+        : enabled.first;
+
+/// Legacy `customRulesetTemplate` mirror: the active custom
+/// source's template when one is in use, else the legacy `custom`
+/// entity's. Only a downgrade/compat hint — the library list wins
+/// whenever both are stored (see [_normalizeCustomRulesetSources]).
+String? _legacyCustomRulesetTemplate(
+  List<CustomRulesetSource> customSources,
+  List<String> enabled,
+) {
+  for (final String id in enabled) {
+    for (final CustomRulesetSource source in customSources) {
+      if (source.id == id) return source.urlTemplate;
+    }
+  }
+  for (final CustomRulesetSource source in customSources) {
+    if (source.id == 'custom') return source.urlTemplate;
+  }
+  return null;
+}
+
 /// A user-chosen pool binding for one preset policy, stashed on
 /// the profile while the active scene does not contain that
 /// policy (e.g. AI bound to a region pool, then passing through
@@ -1933,9 +2105,10 @@ class RoutingProfile {
     this.clashApiEnabled = true,
     this.clashApiPort = 9090,
     this.logLevel = 'info',
-    this.rulesetSource = 'sagernet',
+    String rulesetSource = 'sagernet',
     List<String>? enabledRulesetSources,
-    this.customRulesetTemplate,
+    List<CustomRulesetSource>? customRulesetSources,
+    String? customRulesetTemplate,
     Map<String, PolicyPoolBinding>? preservedPolicyBindings,
     this.preservedFinalPoolId,
     Map<String, ExitPool>? preservedBuiltinPools,
@@ -1943,7 +2116,47 @@ class RoutingProfile {
         pools = pools ?? <ExitPool>[],
         ruleSets = ruleSets ?? <RuleSetRef>[],
         customRules = customRules ?? <CustomRule>[],
-        enabledRulesetSources = enabledRulesetSources ?? <String>['sagernet'],
+        customRulesetSources = _normalizeCustomRulesetSources(
+          customRulesetSources,
+          customRulesetTemplate,
+        ),
+        enabledRulesetSources = _normalizeEnabledRulesetSources(
+          enabledRulesetSources,
+          rulesetSource,
+          _normalizeCustomRulesetSources(
+            customRulesetSources,
+            customRulesetTemplate,
+          ),
+        ),
+        rulesetSource = _normalizeRulesetSource(
+          rulesetSource,
+          _normalizeEnabledRulesetSources(
+            enabledRulesetSources,
+            rulesetSource,
+            _normalizeCustomRulesetSources(
+              customRulesetSources,
+              customRulesetTemplate,
+            ),
+          ),
+          _normalizeCustomRulesetSources(
+            customRulesetSources,
+            customRulesetTemplate,
+          ),
+        ),
+        customRulesetTemplate = _legacyCustomRulesetTemplate(
+          _normalizeCustomRulesetSources(
+            customRulesetSources,
+            customRulesetTemplate,
+          ),
+          _normalizeEnabledRulesetSources(
+            enabledRulesetSources,
+            rulesetSource,
+            _normalizeCustomRulesetSources(
+              customRulesetSources,
+              customRulesetTemplate,
+            ),
+          ),
+        ),
         preservedPolicyBindings =
             preservedPolicyBindings ?? <String, PolicyPoolBinding>{},
         preservedBuiltinPools = preservedBuiltinPools ?? <String, ExitPool>{};
@@ -1989,11 +2202,20 @@ class RoutingProfile {
   /// as the first enabled source).
   final String rulesetSource;
 
-  /// Independently switchable sources; several can be enabled at
-  /// once and their sets merge per logical category.
+  /// Enabled source ids. The picker is single-select (exactly one
+  /// entry); a legacy multi-source list is preserved until the
+  /// next switch collapses it to one.
   final List<String> enabledRulesetSources;
 
-  /// URL template for the custom source ({tag} / {category}).
+  /// The user's custom rule-set source library. Empty in profiles
+  /// saved before the library existed and never configured with a
+  /// custom template.
+  final List<CustomRulesetSource> customRulesetSources;
+
+  /// Legacy mirror of the active (or legacy `custom`) source's URL
+  /// template, kept for downgrade/backup compatibility. Derived
+  /// from [customRulesetSources]; never the source of truth when
+  /// the library is present.
   final String? customRulesetTemplate;
 
   /// Stashed user pool bindings for preset policies absent from
@@ -2025,6 +2247,26 @@ class RoutingProfile {
     return null;
   }
 
+  CustomRulesetSource? customRulesetSourceById(String? id) {
+    if (id == null) return null;
+    for (final CustomRulesetSource source in customRulesetSources) {
+      if (source.id == id) return source;
+    }
+    return null;
+  }
+
+  /// URL template for a custom [sourceId], or null for built-in /
+  /// unknown sources.
+  String? customTemplateForSource(String sourceId) =>
+      customRulesetSourceById(sourceId)?.urlTemplate;
+
+  /// Source id -> template for every library entry (variant
+  /// rebuilds resolve each enabled source through this).
+  Map<String, String> get customRulesetTemplatesById => <String, String>{
+        for (final CustomRulesetSource source in customRulesetSources)
+          source.id: source.urlTemplate,
+      };
+
   RoutingProfile copyWith({
     String? id,
     String? name,
@@ -2044,12 +2286,42 @@ class RoutingProfile {
     String? logLevel,
     String? rulesetSource,
     List<String>? enabledRulesetSources,
+    List<CustomRulesetSource>? customRulesetSources,
     String? customRulesetTemplate,
+    bool clearCustomRulesetTemplate = false,
     Map<String, PolicyPoolBinding>? preservedPolicyBindings,
     String? preservedFinalPoolId,
     bool clearPreservedFinalPoolId = false,
     Map<String, ExitPool>? preservedBuiltinPools,
   }) {
+    // Legacy template writes upsert/remove the `custom` library
+    // entry; an explicit library list always wins.
+    final List<CustomRulesetSource> nextCustomSources;
+    if (customRulesetSources != null) {
+      nextCustomSources = customRulesetSources;
+    } else if (clearCustomRulesetTemplate ||
+        (customRulesetTemplate != null &&
+            customRulesetTemplate.trim().isEmpty)) {
+      nextCustomSources = this
+          .customRulesetSources
+          .where((CustomRulesetSource s) => s.id != 'custom')
+          .toList();
+    } else if (customRulesetTemplate != null) {
+      final CustomRulesetSource? legacy = customRulesetSourceById('custom');
+      nextCustomSources = <CustomRulesetSource>[
+        for (final CustomRulesetSource s in this.customRulesetSources)
+          if (s.id != 'custom') s,
+        CustomRulesetSource(
+          id: 'custom',
+          name: legacy?.name ?? '自定义模板',
+          urlTemplate: customRulesetTemplate.trim(),
+        ),
+      ];
+    } else {
+      nextCustomSources = List<CustomRulesetSource>.of(
+        this.customRulesetSources,
+      );
+    }
     return RoutingProfile(
       id: id ?? this.id,
       name: name ?? this.name,
@@ -2070,8 +2342,7 @@ class RoutingProfile {
       rulesetSource: rulesetSource ?? this.rulesetSource,
       enabledRulesetSources:
           enabledRulesetSources ?? List<String>.of(this.enabledRulesetSources),
-      customRulesetTemplate:
-          customRulesetTemplate ?? this.customRulesetTemplate,
+      customRulesetSources: nextCustomSources,
       preservedPolicyBindings: preservedPolicyBindings ??
           Map<String, PolicyPoolBinding>.of(this.preservedPolicyBindings),
       preservedFinalPoolId: clearPreservedFinalPoolId
@@ -2104,6 +2375,9 @@ class RoutingProfile {
         'logLevel': logLevel,
         'rulesetSource': rulesetSource,
         'enabledRulesetSources': enabledRulesetSources,
+        if (customRulesetSources.isNotEmpty)
+          'customRulesetSources':
+              customRulesetSources.map((s) => s.toJson()).toList(),
         if (customRulesetTemplate != null)
           'customRulesetTemplate': customRulesetTemplate,
         if (preservedPolicyBindings.isNotEmpty)
@@ -2168,6 +2442,15 @@ class RoutingProfile {
         enabledRulesetSources: _strList(json['enabledRulesetSources']).isEmpty
             ? <String>[_str(json['rulesetSource'], 'sagernet')]
             : _strList(json['enabledRulesetSources']),
+        // Old profiles/backups carry only customRulesetTemplate:
+        // the constructor migrates it to the `custom` library
+        // entry named 自定义模板. New profiles carry the library.
+        customRulesetSources: (json['customRulesetSources'] is List)
+            ? (json['customRulesetSources'] as List)
+                .whereType<Map>()
+                .map((e) => CustomRulesetSource.fromJson(_map(e)))
+                .toList()
+            : null,
         customRulesetTemplate: _strOrNull(json['customRulesetTemplate']),
         preservedPolicyBindings: json['preservedPolicyBindings'] is Map
             ? <String, PolicyPoolBinding>{

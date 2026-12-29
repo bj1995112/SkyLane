@@ -202,7 +202,7 @@ void main() {
       final Map<String, dynamic> out =
           outboundOf(compileConfig(profileWith(bad), nodes), '池');
       expect(out['url'], 'https://www.gstatic.com/generate_204');
-      expect(out['interval'], '10s');
+      expect(out['interval'], '1m'); // per-pool floor 60s
       expect(out['tolerance'], 1000);
       final List<CompileIssue> issues =
           validateCompileInputs(profileWith(bad), nodes);

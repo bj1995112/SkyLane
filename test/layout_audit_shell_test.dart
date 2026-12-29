@@ -174,11 +174,16 @@ void main() {
       (WidgetTester tester) async {
     final AppController app = AppController();
     final EngineController engine = EngineController(app: app);
-    Future<void> pumpAt(double width) async {
+    Future<void> pumpAt(double width, {double textScale = 1}) async {
       tester.view.physicalSize = Size(width, 900);
       tester.view.devicePixelRatio = 1.0;
       await tester.pumpWidget(MaterialApp(
         theme: AppTheme.light(),
+        builder: (BuildContext context, Widget? child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
         home: Scaffold(body: _dashboard(app, engine)),
       ));
       await tester.pump(const Duration(milliseconds: 300));
@@ -209,21 +214,40 @@ void main() {
     // Capsule is not stretched across the slack.
     expect(tester.getSize(capsule.first).width, lessThan(300));
 
-    // Narrow: capsule drops to row two, right edge still flush
-    // with the button group above.
-    await pumpAt(390);
+    // Phone width: measured title + capsule + buttons fit, so
+    // the capsule stays on the title row as part of the right
+    // group (it used to drop below on an estimated threshold).
+    // Test-font metrics are far wider than the device font, so
+    // scale text down to device-like widths for this case.
+    await pumpAt(390, textScale: 0.8);
     expect(tester.getTopLeft(find.text('SkyLane')).dx, AppSpacing.page);
     expect(
-      tester.getTopRight(capsule.first).dx,
-      390 - AppSpacing.page,
+      (tester.getCenter(capsule.first).dy -
+              tester.getCenter(find.text('SkyLane')).dy)
+          .abs(),
+      lessThan(10),
+    );
+    expect(
+      tester.getTopLeft(find.byTooltip('编辑首页卡片')).dx -
+          tester.getTopRight(capsule.first).dx,
+      AppSpacing.sm,
     );
     expect(
       tester.getTopRight(find.byTooltip('日志中心')).dx,
       390 - AppSpacing.page,
     );
+
+    // Truly narrow: capsule drops to row two, left-aligned with
+    // the title/version column; buttons stay right on row one.
+    await pumpAt(360);
     expect(
       tester.getTopLeft(capsule.first).dy,
-      greaterThan(tester.getTopLeft(find.text('SkyLane')).dy),
+      greaterThan(tester.getBottomLeft(find.text('SkyLane')).dy - 1),
+    );
+    expect(tester.getTopLeft(capsule.first).dx, AppSpacing.page);
+    expect(
+      tester.getTopRight(find.byTooltip('日志中心')).dx,
+      360 - AppSpacing.page,
     );
   });
 

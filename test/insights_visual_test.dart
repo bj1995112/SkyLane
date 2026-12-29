@@ -49,8 +49,7 @@ void main() {
       ]);
       expect(rules.first.rule, 'geosite-cn');
       expect(rules.first.bytes, 1500);
-      expect(rules.map((RuleHitData r) => r.rule),
-          contains('未标注规则'));
+      expect(rules.map((RuleHitData r) => r.rule), contains('未标注规则'));
     });
   });
 
@@ -102,6 +101,7 @@ void main() {
     expect(find.text('1.2.3.4'), findsOneWidget);
     expect(find.text('443'), findsOneWidget);
     expect(find.text('TCP'), findsOneWidget);
-    expect(find.text('内核未上报进程信息'), findsOneWidget);
+    // No source fields on the event: labelled 未识别， never guessed.
+    expect(find.textContaining('未识别来源（入口与进程信息均未上报）'), findsOneWidget);
   });
 }

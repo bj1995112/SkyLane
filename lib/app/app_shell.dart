@@ -342,13 +342,21 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   ExitNode? get _selectedExit {
     final List<ExitNode> exits = _exits;
     if (exits.isEmpty) return null;
-    // A manual pin on the primary pool is the current exit;
-    // otherwise the persisted pick, else the first node.
+    // Keep every surface (power subtitle, rail status, network
+    // refresh key) on the same current-exit source as the home
+    // exit card: a manual pin wins in manual mode; auto / smart /
+    // failover / load-balance report the kernel's current
+    // selection. Only before any kernel report (or when the
+    // kernel selection is not a plain node, e.g. direct / chain)
+    // fall back to the persisted pick, else the first node.
     final ExitPool? pool = _primaryPool;
-    final String? pinned =
-        pool?.selectorType == SelectorType.manual ? pool?.selectedNodeId : null;
+    final String? currentId = pool == null
+        ? null
+        : pool.selectorType == SelectorType.manual
+            ? pool.selectedNodeId
+            : _engine.kernelSelectedNodeId(pool);
     for (final String? id in <String?>[
-      pinned,
+      currentId,
       _controller.settings.selectedNodeId,
     ]) {
       for (final ExitNode exit in exits) {

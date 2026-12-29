@@ -16,17 +16,33 @@
 ///   previous source URL instead of pointing at a 404.
 library;
 
-/// Built-in source ids (persisted on the profile).
+/// Source ids (persisted on the profile).
+///
+/// Built-ins are fixed; custom library entries use the legacy
+/// singleton id `custom` (migrated profiles) or `custom:<stable-id>`
+/// for every source created in the library. The id — never the
+/// display name — is the variant tag suffix.
 abstract final class RulesetSource {
   static const String sagernet = 'sagernet';
   static const String metacubex = 'metacubex';
   static const String dustinwin = 'dustinwin';
   static const String loyalsoldier = 'loyalsoldier';
+
+  /// Legacy singleton custom source id (pre-library profiles).
   static const String custom = 'custom';
 
+  /// Built-in ids in recommendation order for the source picker.
+  static const List<String> builtinIds = <String>[
+    sagernet,
+    dustinwin,
+    metacubex,
+    loyalsoldier,
+  ];
+
   /// Iteration order is the recommendation ranking shown in the
-  /// source picker: SagerNet first, DustinWin second, then
-  /// MetaCubeX, Loyalsoldier, custom template last.
+  /// source picker. The `custom` entry is only the fallback label
+  /// for the migrated legacy source; library entries show their
+  /// own names.
   static const Map<String, String> labels = <String, String>{
     sagernet: 'SagerNet 官方',
     dustinwin: 'DustinWin',
@@ -35,6 +51,13 @@ abstract final class RulesetSource {
     custom: '自定义模板',
   };
 }
+
+bool isBuiltinRulesetSource(String source) =>
+    RulesetSource.builtinIds.contains(source);
+
+/// True for the legacy `custom` id and every library `custom:<id>`.
+bool isCustomRulesetSource(String source) =>
+    source == RulesetSource.custom || source.startsWith('custom:');
 
 /// Logical category of a preset tag: `geosite-openai` -> `openai`,
 /// `geoip-cn` -> `geoip-cn` (kept whole, it is the IP set).
@@ -102,15 +125,54 @@ String? rulesetUrlFor(
       if (name == null) return null;
       return 'https://raw.githubusercontent.com/Loyalsoldier/geoip/'
           'release/srs/$name.srs';
-    case RulesetSource.custom:
+    default:
+      if (!isCustomRulesetSource(source)) return null;
       final template = customTemplate?.trim() ?? '';
       if (template.isEmpty) return null;
-      return template
-          .replaceAll('{tag}', tag)
-          .replaceAll('{category}', category);
-    default:
-      return null;
+      return expandCustomRulesetTemplate(template, tag);
   }
+}
+
+/// Expands `{tag}` (full tag, e.g. `geosite-cn`) and `{category}`
+/// (e.g. `cn`; `geoip-cn` stays whole) in a custom URL template.
+String expandCustomRulesetTemplate(String template, String tag) {
+  final String category = logicalCategoryOf(tag) ?? tag;
+  return template
+      .trim()
+      .replaceAll('{tag}', tag)
+      .replaceAll('{category}', category);
+}
+
+/// Validates a custom source URL template for saving. Returns a
+/// plain-Chinese error, or null when usable: http/https URL with a
+/// host, containing `{tag}` or `{category}` (so every category
+/// maps to its own file), and no unknown placeholders. Format
+/// only — reachability/content are checked by downloading.
+String? validateCustomRulesetTemplate(String template) {
+  final String value = template.trim();
+  if (value.isEmpty) return '请填写 URL 模板';
+  if (RegExp(r'\s').hasMatch(value)) return 'URL 模板不能包含空格';
+  if (!value.contains('{tag}') && !value.contains('{category}')) {
+    return 'URL 模板需包含 {tag} 或 {category} 占位符';
+  }
+  final String expanded = expandCustomRulesetTemplate(value, 'geosite-cn');
+  if (expanded.contains('{') || expanded.contains('}')) {
+    return 'URL 模板包含未知占位符，只支持 {tag} 和 {category}';
+  }
+  final Uri? uri = Uri.tryParse(expanded);
+  if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+    return 'URL 模板需以 http:// 或 https:// 开头';
+  }
+  if (uri.host.isEmpty) return 'URL 模板缺少域名';
+  return null;
+}
+
+/// Host shown on a custom source card (never the full template,
+/// which may carry a query token). Empty when unparseable.
+String customRulesetTemplateHost(String template) {
+  final Uri? uri =
+      Uri.tryParse(expandCustomRulesetTemplate(template, 'geosite-cn'));
+  return uri?.host ?? '';
 }
 
 /// Positioning + licence shown on each source card.

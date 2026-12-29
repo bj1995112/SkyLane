@@ -150,6 +150,17 @@ class AutomationHistoryEntry {
 
 /// User settings that survive restarts.
 ///
+/// Persisted current-exit probe timing, validated: `onOpen` /
+/// `off` pass through, a custom interval in seconds is clamped
+/// to 10..86400, anything else falls back to the recommended
+/// `onOpen` (never silently to a timer the user did not pick).
+String _exitProbeTimingFromJson(Object? raw) {
+  if (raw == 'onOpen' || raw == 'off') return raw.toString();
+  final int? seconds = int.tryParse(raw?.toString() ?? '');
+  if (seconds == null) return 'onOpen';
+  return '${seconds.clamp(10, 86400)}';
+}
+
 /// Fields added for the tools/settings redraw (2026-12-28) are all
 /// optional in JSON: [AppSettings.fromJson] falls back to the defaults
 /// below when a key is absent, so state files written by older builds
@@ -448,28 +459,31 @@ class AppSettings {
 
   // -- 参数设置 (power / kernel tuning, JSON-optional) ---------------
 
-  /// Current-exit probe timing: `onOpen` (after connect, exit
-  /// switch and returning to the app — recommended) or a periodic
-  /// interval in seconds as a string (`30` / `60` / `300`).
+  /// Current-exit probe timing: `onOpen` (after connect and
+  /// returning to the app, due-check only — recommended), `off`
+  /// (no automatic exit probe; manual / kernel periodic /
+  /// health remedy still probe), or a custom periodic interval
+  /// in seconds as a string (10..86400).
   String exitProbeTiming;
 
-  /// All-nodes probe interval in minutes; 0 = manual only
-  /// (recommended). Connected sweeps run through-proxy urltest,
-  /// disconnected sweeps run direct TCP probes.
+  /// All-nodes probe interval in minutes (custom 1..1440);
+  /// 0 = manual only, timer off (recommended). Connected sweeps
+  /// run through-proxy urltest, disconnected sweeps run direct
+  /// TCP probes.
   int allNodesProbeIntervalMinutes;
 
   /// Failover / load-balance urltest check interval in seconds
   /// (compiled into those groups). Recommended 120.
   int failoverCheckIntervalSeconds;
 
-  /// Foreground traffic UI refresh throttle in seconds (1/2/5/10).
+  /// Foreground traffic UI refresh throttle in seconds (custom 1..60).
   /// Totals always accumulate; only history sampling + listener
   /// notification are throttled. Recommended 2.
   int trafficRefreshSeconds;
 
-  /// Background traffic sampling/persist interval in seconds;
-  /// 0 = pause sampling while backgrounded (totals catch up from
-  /// kernel counters on return). Recommended 60.
+  /// Background traffic sampling/persist interval in seconds
+  /// (custom 10..3600); 0 = stopped while backgrounded (totals
+  /// catch up from kernel counters on return). Recommended 60.
   int backgroundTrafficStatsSeconds;
 
   /// Home ring animation: `always` (default) or `stopAfter`
@@ -481,11 +495,11 @@ class AppSettings {
   /// switch back to `stopAfter` is then respected.
   bool homeAnimationDefaultMigrated;
 
-  /// Auto/smart urltest re-probe interval in minutes (1..60,
-  /// compiled into those groups). Recommended 15.
+  /// Auto/smart urltest re-probe interval in minutes (custom
+  /// 1..60, compiled into those groups). Recommended 15.
   int urltestIntervalMinutes;
 
-  /// Auto urltest switch tolerance in ms (0 = sensitive).
+  /// Auto urltest switch tolerance in ms (custom 0..1000, 0 = sensitive).
   /// Recommended 50.
   int urltestToleranceMs;
 
@@ -687,25 +701,35 @@ class AppSettings {
         rulesetAutoUpdateIntervalHours:
             (json['rulesetAutoUpdateIntervalHours'] as num?)?.toInt() ?? 168,
         rulesetDownloadViaProxy: json['rulesetDownloadViaProxy'] != false,
-        exitProbeTiming: const <String>{'onOpen', '30', '60', '300'}
-                .contains(json['exitProbeTiming'])
-            ? json['exitProbeTiming'].toString()
-            : 'onOpen',
+        exitProbeTiming: _exitProbeTimingFromJson(json['exitProbeTiming']),
         allNodesProbeIntervalMinutes:
-            (json['allNodesProbeIntervalMinutes'] as num?)?.toInt() ?? 0,
+            ((json['allNodesProbeIntervalMinutes'] as num?)?.toInt() ?? 0)
+                .clamp(0, 1440)
+                .toInt(),
         failoverCheckIntervalSeconds:
-            (json['failoverCheckIntervalSeconds'] as num?)?.toInt() ?? 120,
+            ((json['failoverCheckIntervalSeconds'] as num?)?.toInt() ?? 120)
+                .clamp(10, 3600)
+                .toInt(),
         trafficRefreshSeconds:
-            (json['trafficRefreshSeconds'] as num?)?.toInt() ?? 2,
+            ((json['trafficRefreshSeconds'] as num?)?.toInt() ?? 2)
+                .clamp(1, 60)
+                .toInt(),
         backgroundTrafficStatsSeconds:
-            (json['backgroundTrafficStatsSeconds'] as num?)?.toInt() ?? 60,
+            ((json['backgroundTrafficStatsSeconds'] as num?)?.toInt() ?? 60)
+                .clamp(0, 3600)
+                .toInt(),
         homeAnimation: json['homeAnimationDefaultMigrated'] == true
             ? (json['homeAnimation'] == 'stopAfter' ? 'stopAfter' : 'always')
             : 'always',
         homeAnimationDefaultMigrated: true,
         urltestIntervalMinutes:
-            (json['urltestIntervalMinutes'] as num?)?.toInt() ?? 15,
-        urltestToleranceMs: (json['urltestToleranceMs'] as num?)?.toInt() ?? 50,
+            ((json['urltestIntervalMinutes'] as num?)?.toInt() ?? 15)
+                .clamp(1, 60)
+                .toInt(),
+        urltestToleranceMs:
+            ((json['urltestToleranceMs'] as num?)?.toInt() ?? 50)
+                .clamp(0, 1000)
+                .toInt(),
         interruptExistConnections: json['interruptExistConnections'] == true,
         dnsEcsSubnet: json['dnsEcsSubnet']?.toString() ?? '',
         dnsCacheCapacity: (json['dnsCacheCapacity'] as num?)?.toInt() ?? 0,
@@ -1898,6 +1922,7 @@ List<String> _damagedStoredStateSections(
         'pools',
         'ruleSets',
         'customRules',
+        'customRulesetSources',
       ],
       maps: const <String>['dns'],
     )) {
@@ -1942,6 +1967,17 @@ List<String> _damagedStoredStateSections(
         r,
         strings: const <String>['id', 'value', 'action'],
         bools: const <String>['enabled'],
+      ),
+    )) {
+      return false;
+    }
+    // Custom source library (absent in old backups, which carry
+    // only customRulesetTemplate and migrate on read).
+    if (!entriesOk(
+      'customRulesetSources',
+      (Map<dynamic, dynamic> r) => fieldsOk(
+        r,
+        strings: const <String>['id', 'name', 'urlTemplate'],
       ),
     )) {
       return false;

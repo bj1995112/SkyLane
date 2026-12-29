@@ -143,7 +143,7 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 | `state` | `state`, `message?` | 状态机变化（含 error 原因） |
 | `traffic` | 同 `getTrafficStats` | 运行中约 1s 一次 |
 | `log` | `level`, `message`, `epochMs` | libbox `writeLog` 转发，Dart 侧环形缓冲 |
-| `connections` | `events[]` | 连接增量事件（命中分析） |
+| `connections` | `events[]`（含 `source/inbound/inboundType/user/processInfo{processId,userId,userName,processPath,packageNames,appNames}`） | 连接增量事件（命中分析 + 洞察来源应用归属；编译器恒发 `route.find_process: true`，Kotlin 透传 libbox `Connection` 的来源字段并用 PackageManager 解析应用名，绑定名按 sing-ffi 形态、CI 编译验证） |
 | `groups` | `groups[]`（`tag/type/selected/items[]`，item 含 `urlTestDelayMs/urlTestTimeSec`） | CommandGroup 订阅：经代理 urltest 延迟上报，Dart 按 tag 映射回节点并持久化 |
 
 约定：

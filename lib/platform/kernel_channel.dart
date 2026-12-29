@@ -62,6 +62,39 @@ class TrafficStats {
 /// matched rule pointed at — is `chain.last`. Hit attribution must
 /// use the head; comparing [outbound] to pool names made every
 /// proxied policy look zero-hit.
+/// Originating-process info the kernel resolved for a connection
+/// (libbox `Connection.processInfo`, populated because the
+/// compiler emits `route.find_process: true`). On Android
+/// [packageNames] is the real source app (several entries for a
+/// shared UID); [appNames] is the parallel display-label list the
+/// Kotlin side resolves via PackageManager ('' where a label
+/// could not be read). All-empty when the kernel could not
+/// identify the owner — callers must show 未识别， never guess.
+class KernelProcessInfo {
+  const KernelProcessInfo({
+    this.processId = 0,
+    this.userId = 0,
+    this.userName = '',
+    this.processPath = '',
+    this.packageNames = const <String>[],
+    this.appNames = const <String>[],
+  });
+
+  final int processId;
+  final int userId;
+  final String userName;
+  final String processPath;
+  final List<String> packageNames;
+  final List<String> appNames;
+
+  bool get isEmpty =>
+      processId == 0 &&
+      userId == 0 &&
+      userName.isEmpty &&
+      processPath.isEmpty &&
+      packageNames.isEmpty;
+}
+
 class KernelConnectionEvent {
   const KernelConnectionEvent({
     required this.type,
@@ -75,6 +108,11 @@ class KernelConnectionEvent {
     required this.destination,
     required this.network,
     this.chain = const <String>[],
+    this.source = '',
+    this.inbound = '',
+    this.inboundType = '',
+    this.user = '',
+    this.processInfo = const KernelProcessInfo(),
   });
 
   final int type;
@@ -92,6 +130,25 @@ class KernelConnectionEvent {
   /// (pool / `<policy>出口` / `<policy>二跳` / direct). Empty on
   /// events from older native builds.
   final List<String> chain;
+
+  /// Source address (`host:port`) the connection came from: the
+  /// TUN client address for app traffic, a LAN device address for
+  /// shared-proxy clients, loopback for internal clients.
+  final String source;
+
+  /// Inbound tag/type that accepted the connection (`tun-in` /
+  /// `tun`, `mixed-in`, `lan-in`, ...). Empty on events from
+  /// older native builds.
+  final String inbound;
+  final String inboundType;
+
+  /// Authenticated inbound user: the reserved internal users
+  /// (`skylane-local`, `probe-*`) mark SkyLane's own traffic, a
+  /// LAN credential marks a shared-proxy device. Empty for TUN.
+  final String user;
+
+  /// Resolved originating process/app (see [KernelProcessInfo]).
+  final KernelProcessInfo processInfo;
 
   /// Tag the matched route rule pointed at (chain head), falling
   /// back to [outbound] when no chain was reported.
@@ -372,6 +429,29 @@ class KernelChannel {
         },
       );
 
+  static List<String> _stringList(Object? raw) =>
+      (raw as List? ?? const <Object?>[])
+          .map((Object? e) => e.toString())
+          .where((String e) => e.isNotEmpty)
+          .toList();
+
+  static KernelProcessInfo _parseProcessInfo(Object? raw) {
+    if (raw is! Map) return const KernelProcessInfo();
+    final Map<String, Object?> map = raw.cast<String, Object?>();
+    return KernelProcessInfo(
+      processId: (map['processId'] as num?)?.toInt() ?? 0,
+      userId: (map['userId'] as num?)?.toInt() ?? 0,
+      userName: map['userName'] as String? ?? '',
+      processPath: map['processPath'] as String? ?? '',
+      packageNames: _stringList(map['packageNames']),
+      // App labels stay parallel to packageNames, so empty
+      // entries are kept here (unlike _stringList).
+      appNames: (map['appNames'] as List? ?? const <Object?>[])
+          .map((Object? e) => e.toString())
+          .toList(),
+    );
+  }
+
   static KernelConnectionEvent _parseConnection(Map<String, Object?> map) =>
       KernelConnectionEvent(
         type: (map['type'] as num?)?.toInt() ?? 1,
@@ -384,10 +464,12 @@ class KernelChannel {
         domain: map['domain'] as String? ?? '',
         destination: map['destination'] as String? ?? '',
         network: map['network'] as String? ?? '',
-        chain: (map['chain'] as List? ?? const <Object?>[])
-            .map((Object? e) => e.toString())
-            .where((String e) => e.isNotEmpty)
-            .toList(),
+        chain: _stringList(map['chain']),
+        source: map['source'] as String? ?? '',
+        inbound: map['inbound'] as String? ?? '',
+        inboundType: map['inboundType'] as String? ?? '',
+        user: map['user'] as String? ?? '',
+        processInfo: _parseProcessInfo(map['processInfo']),
       );
 
   /// SAF 文件选择：返回 (文件名, 文本内容)，用户取消返回 null。

@@ -163,6 +163,7 @@ class _StrategyPageState extends State<StrategyPage> {
           if (byId[id] != null) byId[id]!,
       ],
       scopeLabel: '本组',
+      poolId: group.id,
       onProgress: (int done, int total) {
         if (mounted) {
           setState(() {
@@ -359,7 +360,7 @@ class _StrategyPageState extends State<StrategyPage> {
       final String sourceLabel = isCustom
           ? '自定义添加'
           : variants
-              .map((v) => RulesetSource.labels[v.sourceId] ?? v.sourceId)
+              .map((v) => _engine.rulesetSourceLabel(v.sourceId))
               .toSet()
               .join(' + ');
       final int staleDays =
@@ -2682,7 +2683,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
-                    alignment: Alignment.center,
+                    // No alignment: in a Wrap it expands to full
+                    // width. Center with factors shrink-wraps.
                     padding:
                         const EdgeInsets.symmetric(horizontal: AppSpacing.s22),
                     decoration: BoxDecoration(
@@ -2690,12 +2692,16 @@ class _StrategyPageState extends State<StrategyPage> {
                       border:
                           Border.all(color: primary.withValues(alpha: 0.45)),
                     ),
-                    child: Text(
-                      '应用',
-                      style: TextStyle(
-                        color: primary,
-                        fontSize: AppType.body,
-                        fontWeight: FontWeight.w700,
+                    child: Center(
+                      widthFactor: 1,
+                      heightFactor: 1,
+                      child: Text(
+                        '应用',
+                        style: TextStyle(
+                          color: primary,
+                          fontSize: AppType.body,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),
@@ -2709,18 +2715,21 @@ class _StrategyPageState extends State<StrategyPage> {
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
-                    alignment: Alignment.center,
                     padding:
                         const EdgeInsets.symmetric(horizontal: AppSpacing.s22),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(AppRadius.button),
                       border: Border.all(color: context.palette.border),
                     ),
-                    child: Text(
-                      '预览',
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontWeight: FontWeight.w700),
+                    child: Center(
+                      widthFactor: 1,
+                      heightFactor: 1,
+                      child: Text(
+                        '预览',
+                        style: AppText.of(context)
+                            .bodySmall()
+                            .copyWith(fontWeight: FontWeight.w700),
+                      ),
                     ),
                   ),
                 ),
@@ -2734,12 +2743,13 @@ class _StrategyPageState extends State<StrategyPage> {
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
                     width: 44,
-                    alignment: Alignment.center,
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(AppRadius.button),
                       border: Border.all(color: context.palette.border),
                     ),
-                    child: const Icon(Icons.ios_share_outlined, size: 18),
+                    child: const Center(
+                      child: Icon(Icons.ios_share_outlined, size: 18),
+                    ),
                   ),
                 ),
               ),
@@ -2753,13 +2763,14 @@ class _StrategyPageState extends State<StrategyPage> {
                     child: Container(
                       constraints: const BoxConstraints(minHeight: 44),
                       width: 44,
-                      alignment: Alignment.center,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(AppRadius.button),
                         border: Border.all(color: context.palette.border),
                       ),
-                      child: const Icon(Icons.delete_outline,
-                          size: 18, color: AppColors.catRed),
+                      child: const Center(
+                        child: Icon(Icons.delete_outline,
+                            size: 18, color: AppColors.catRed),
+                      ),
                     ),
                   ),
                 ),
@@ -3557,9 +3568,12 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// Source picker, directly under the one-tap card: one source is
-  /// the recommendation, multi-source stays available.
+  /// Source picker, directly under the one-tap card: built-in
+  /// sources as a single-select group, then the user's custom
+  /// source library (also single-select against the built-ins).
   Widget _rulesetSourceCard() {
+    final List<CustomRulesetSource> customSources =
+        _profile.customRulesetSources;
     return _plainCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3580,16 +3594,59 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            '单选一个来源：默认 SagerNet 官方最稳，可切 DustinWin 国内优化。'
-            '切换后下属规则同步勾选，旧来源同步取消，自定义集不受影响。',
+            '单选一个来源：默认 SagerNet 官方最稳，可切 DustinWin 国内优化，'
+            '也可使用下方保存的自定义来源。切换后下属规则同步勾选，'
+            '旧来源同步取消，自定义集不受影响。',
             style: AppText.of(context).caption(),
           ),
           const SizedBox(height: AppSpacing.s10),
-          for (final entry in RulesetSource.labels.entries) ...<Widget>[
-            _sourceCard(entry.key, entry.value),
-            if (entry.key != RulesetSource.labels.keys.last)
-              const SizedBox(height: AppSpacing.sm),
+          for (final String source in RulesetSource.builtinIds) ...<Widget>[
+            _sourceCard(source, RulesetSource.labels[source]!),
+            const SizedBox(height: AppSpacing.sm),
           ],
+          const Divider(height: AppSpacing.lg),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Wrap(
+                  spacing: AppSpacing.s6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Text(
+                      '我的自定义来源',
+                      style: AppText.of(context)
+                          .body()
+                          .copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      '${customSources.length} 个',
+                      style: AppText.of(context).caption(),
+                    ),
+                  ],
+                ),
+              ),
+              // Always present — including while a custom source
+              // is in use — so the library can grow without first
+              // switching away from the active source.
+              TextButton.icon(
+                onPressed: () => _showCustomSourceEditor(),
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('新增来源'),
+              ),
+            ],
+          ),
+          if (customSources.isEmpty)
+            Text(
+              '还没有自定义来源。新增后可保存多个 URL 模板，'
+              '与内置来源一起单选切换。',
+              style: AppText.of(context).caption(),
+            )
+          else
+            for (int i = 0; i < customSources.length; i++) ...<Widget>[
+              _customSourceCard(customSources[i]),
+              if (i != customSources.length - 1)
+                const SizedBox(height: AppSpacing.sm),
+            ],
         ],
       ),
     );
@@ -4873,7 +4930,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: () => setState(() => _diagFilter = filter),
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
-                    alignment: Alignment.center,
+                    // No alignment: in a Wrap it expands to full
+                    // width (giant full-row pill).
                     padding: const EdgeInsets.symmetric(
                         horizontal: AppSpacing.md, vertical: AppSpacing.sm),
                     decoration: BoxDecoration(
@@ -4882,14 +4940,19 @@ class _StrategyPageState extends State<StrategyPage> {
                           : context.palette.surfaceMuted,
                       borderRadius: BorderRadius.circular(AppRadius.pill),
                     ),
-                    child: Text(
-                      '$filter ${countOf(filter)}',
-                      style: AppText.of(context).caption().copyWith(
-                            color: _diagFilter == filter
-                                ? context.palette.onPrimary
-                                : context.palette.textSecondary,
-                            fontWeight: FontWeight.w600,
-                          ),
+                    child: Center(
+                      widthFactor: 1,
+                      heightFactor: 1,
+                      child: Text(
+                        '$filter ${countOf(filter)}',
+                        textAlign: TextAlign.center,
+                        style: AppText.of(context).caption().copyWith(
+                              color: _diagFilter == filter
+                                  ? context.palette.onPrimary
+                                  : context.palette.textSecondary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
                     ),
                   ),
                 ),
@@ -7141,30 +7204,459 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   Future<void> _selectSource(String source) async {
-    if (source == RulesetSource.custom) {
-      final Map<String, String>? result = await _showEditorSheet(
-        title: '自定义规则集模板',
-        fields: <_Field>[
-          _Field(
-            'name',
-            'URL 模板（{tag} / {category}）',
-            _profile.customRulesetTemplate ?? '',
-            hint: 'https://example.com/{tag}.srs',
-          ),
-        ],
-      );
-      if (result == null || !mounted) return;
-      final String template = result['name']!.trim();
-      if (template.isEmpty) return;
-      final String message = await _engine.switchRulesetSource(
-        source,
-        customTemplate: template,
-      );
-      if (mounted) showSkySnackBar(context, message);
-      return;
-    }
     final String message = await _engine.switchRulesetSource(source);
     if (mounted) showSkySnackBar(context, message);
+  }
+
+  /// One library entry. Tapping selects it (single-select against
+  /// built-ins and other custom entries); tapping the in-use card
+  /// opens the editor instead of doing nothing. Edit / copy /
+  /// delete / refresh stay reachable in both states.
+  Widget _customSourceCard(CustomRulesetSource source) {
+    final bool enabled = _engine.isActiveRulesetSource(source.id);
+    final ({int selected, int total}) selection =
+        _engine.sourceSelection(source.id);
+    final bool partial = enabled &&
+        selection.selected > 0 &&
+        selection.selected < selection.total;
+    final DateTime? updated = _engine.sourceUpdatedAt(source.id);
+    final String host = customRulesetTemplateHost(source.urlTemplate);
+    Widget action({
+      required IconData icon,
+      required String label,
+      required VoidCallback? onPressed,
+      bool danger = false,
+    }) {
+      return TextButton.icon(
+        onPressed: onPressed,
+        icon: Icon(icon, size: 16),
+        label: Text(label),
+        style: TextButton.styleFrom(
+          foregroundColor:
+              danger ? context.palette.danger : context.palette.textSecondary,
+          visualDensity: VisualDensity.compact,
+          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+          minimumSize: const Size(0, 36),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        ),
+      );
+    }
+
+    return Material(
+      color: enabled
+          ? context.palette.primarySolid.withValues(alpha: 0.08)
+          : context.palette.surfaceMuted.withValues(alpha: 0.55),
+      borderRadius: BorderRadius.circular(AppRadius.innerCard),
+      child: InkWell(
+        onTap: _engine.rulesetUpdating && !enabled
+            ? null
+            : () {
+                if (enabled) {
+                  _showCustomSourceEditor(existing: source);
+                } else {
+                  _selectSource(source.id);
+                }
+              },
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg, AppSpacing.s14, AppSpacing.md, AppSpacing.sm),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.innerCard),
+            border: Border.all(
+              color: enabled
+                  ? context.palette.primarySolid
+                  : context.palette.border,
+              width: enabled ? 1.6 : 1,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Icon(
+                    enabled
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked,
+                    size: 22,
+                    color: enabled
+                        ? context.palette.primarySolid
+                        : context.palette.textSecondary,
+                  ),
+                  const SizedBox(width: AppSpacing.s10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Wrap(
+                          spacing: AppSpacing.s6,
+                          runSpacing: AppSpacing.xs,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            Text(
+                              source.name,
+                              style: AppText.of(context)
+                                  .body()
+                                  .copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            if (enabled)
+                              Text(
+                                '使用中',
+                                style: AppText.of(context)
+                                    .bodySmall(context.palette.primarySolid)
+                                    .copyWith(fontWeight: FontWeight.w700),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.s3),
+                        Text(
+                          '${host.isEmpty ? '域名无法解析' : host}\n'
+                          '下属规则已选 ${selection.selected}/${selection.total}'
+                          '${partial ? '（部分选中）' : ''} · '
+                          '${updated == null ? '未更新' : '更新于 ${updated.month}/${updated.day}'}',
+                          style: AppText.of(context).caption(),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Wrap(
+                spacing: AppSpacing.xs,
+                children: <Widget>[
+                  action(
+                    icon: Icons.edit_outlined,
+                    label: '编辑',
+                    onPressed: () => _showCustomSourceEditor(existing: source),
+                  ),
+                  action(
+                    icon: Icons.copy_outlined,
+                    label: '复制',
+                    onPressed: () async {
+                      final CustomRulesetSourceResult result =
+                          await _engine.copyCustomRulesetSource(source.id);
+                      if (mounted) showSkySnackBar(context, result.message);
+                    },
+                  ),
+                  action(
+                    icon: Icons.refresh,
+                    label: '刷新',
+                    onPressed: _engine.rulesetUpdating
+                        ? null
+                        : () async {
+                            final CustomRulesetSourceResult result =
+                                await _engine
+                                    .refreshCustomRulesetSource(source.id);
+                            if (mounted) {
+                              showSkySnackBar(context, result.message);
+                            }
+                          },
+                  ),
+                  action(
+                    icon: Icons.delete_outline,
+                    label: '删除',
+                    danger: true,
+                    onPressed: _engine.rulesetUpdating
+                        ? null
+                        : () => _deleteCustomSource(source),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _deleteCustomSource(CustomRulesetSource source) async {
+    final bool inUse = _profile.enabledRulesetSources.contains(source.id);
+    final bool confirmed = await _confirmDelete(
+      title: '删除自定义来源',
+      body: inUse
+          ? '「${source.name}」正在使用中。删除前会先切换到 SagerNet '
+              '官方并下载校验，成功后才删除；切换失败则保留该来源。'
+          : '「${source.name}」将从我的自定义来源中删除。',
+    );
+    if (!confirmed || !mounted) return;
+    final CustomRulesetSourceResult result =
+        await _engine.deleteCustomRulesetSource(source.id);
+    if (mounted) showSkySnackBar(context, result.message);
+  }
+
+  /// Add/edit drawer for one library entry: name + URL template
+  /// with placeholder insertion and live expansion preview. Save
+  /// failures (validation, in-use template download) keep the
+  /// drawer open with the reason inline; nothing is committed.
+  Future<void> _showCustomSourceEditor({
+    CustomRulesetSource? existing,
+  }) async {
+    final TextEditingController nameController =
+        TextEditingController(text: existing?.name ?? '');
+    final TextEditingController templateController =
+        TextEditingController(text: existing?.urlTemplate ?? '');
+    bool saving = false;
+    String? saveError;
+    bool dirty() =>
+        nameController.text != (existing?.name ?? '') ||
+        templateController.text != (existing?.urlTemplate ?? '');
+    final bool inUse = existing != null &&
+        _profile.enabledRulesetSources.contains(existing.id);
+    final String? message = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return _draftGuard(
+          sheetContext: sheetContext,
+          dirty: () => !saving && dirty(),
+          child: StatefulBuilder(
+            builder: (BuildContext context, StateSetter setSheetState) {
+              final String name = nameController.text.trim();
+              final String template = templateController.text.trim();
+              final String? templateError =
+                  template.isEmpty || template == existing?.urlTemplate
+                      ? null
+                      : validateCustomRulesetTemplate(template);
+              final bool canSave = !saving &&
+                  name.isNotEmpty &&
+                  template.isNotEmpty &&
+                  templateError == null;
+              void insertPlaceholder(String placeholder) {
+                final TextSelection selection = templateController.selection;
+                final String text = templateController.text;
+                final int start =
+                    selection.isValid ? selection.start : text.length;
+                final int end = selection.isValid ? selection.end : text.length;
+                templateController.value = TextEditingValue(
+                  text: text.replaceRange(start, end, placeholder),
+                  selection: TextSelection.collapsed(
+                      offset: start + placeholder.length),
+                );
+                setSheetState(() {});
+              }
+
+              return Padding(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(context).viewInsets.bottom,
+                ),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(context).size.height * 0.85,
+                  ),
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(AppSpacing.s18,
+                        AppSpacing.s10, AppSpacing.s18, AppSpacing.xl),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Center(
+                          child: Container(
+                            width: 40,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              color: context.palette.borderStrong,
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.pill),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        Text(
+                          existing == null ? '新增自定义来源' : '编辑自定义来源',
+                          style: AppText.of(context).sectionTitle(),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        Text(
+                          existing == null
+                              ? '保存到我的自定义来源，不会立即切换；点卡片才使用。'
+                              : inUse
+                                  ? '使用中：改 URL 模板会先下载校验已选规则集，'
+                                      '成功才保存，失败保留旧模板；只改名不重载。'
+                                  : '保存不会切换来源，点卡片才使用。',
+                          style: AppText.of(context).caption(),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        TextField(
+                          controller: nameController,
+                          enabled: !saving,
+                          maxLines: 1,
+                          onChanged: (_) => setSheetState(() {}),
+                          decoration: skyInputDecoration(
+                            context,
+                            label: '来源名称',
+                            hint: '例如：我的镜像',
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        TextField(
+                          controller: templateController,
+                          enabled: !saving,
+                          maxLines: 2,
+                          keyboardType: TextInputType.url,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          onChanged: (_) => setSheetState(() {}),
+                          decoration: skyInputDecoration(
+                            context,
+                            label: 'URL 模板（{tag} / {category}）',
+                            hint: 'https://example.com/rules/{tag}.srs',
+                          ),
+                        ),
+                        const SizedBox(height: AppSpacing.sm),
+                        Wrap(
+                          spacing: AppSpacing.sm,
+                          children: <Widget>[
+                            ActionChip(
+                              label: const Text('插入 {tag}'),
+                              onPressed: saving
+                                  ? null
+                                  : () => insertPlaceholder('{tag}'),
+                            ),
+                            ActionChip(
+                              label: const Text('插入 {category}'),
+                              onPressed: saving
+                                  ? null
+                                  : () => insertPlaceholder('{category}'),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(AppSpacing.md),
+                          decoration: BoxDecoration(
+                            color: context.palette.surfaceMuted
+                                .withValues(alpha: 0.55),
+                            borderRadius:
+                                BorderRadius.circular(AppRadius.innerCard),
+                            border: Border.all(color: context.palette.border),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: <Widget>[
+                              Text(
+                                '占位符预览',
+                                style: AppText.of(context)
+                                    .bodySmall()
+                                    .copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              const SizedBox(height: AppSpacing.xs),
+                              if (template.isEmpty)
+                                Text(
+                                  '填写模板后，这里会显示 geosite-cn / '
+                                  'geoip-cn 展开后的地址。',
+                                  style: AppText.of(context).caption(),
+                                )
+                              else ...<Widget>[
+                                Text(
+                                  'geosite-cn → '
+                                  '${expandCustomRulesetTemplate(template, 'geosite-cn')}',
+                                  style: AppText.of(context).caption(),
+                                ),
+                                const SizedBox(height: AppSpacing.xs),
+                                Text(
+                                  'geoip-cn → '
+                                  '${expandCustomRulesetTemplate(template, 'geoip-cn')}',
+                                  style: AppText.of(context).caption(),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        if (templateError != null) ...<Widget>[
+                          const SizedBox(height: AppSpacing.sm),
+                          Text(
+                            templateError,
+                            style: AppText.of(context)
+                                .bodySmall(context.palette.danger),
+                          ),
+                        ],
+                        if (saveError != null) ...<Widget>[
+                          const SizedBox(height: AppSpacing.sm),
+                          Text(
+                            saveError!,
+                            style: AppText.of(context)
+                                .bodySmall(context.palette.danger),
+                          ),
+                        ],
+                        if (saving) ...<Widget>[
+                          const SizedBox(height: AppSpacing.md),
+                          const LinearProgressIndicator(),
+                          const SizedBox(height: AppSpacing.xs),
+                          Text(
+                            inUse && template != existing.urlTemplate
+                                ? '正在下载校验新模板，成功后才会保存…'
+                                : '正在保存…',
+                            style: AppText.of(context).caption(),
+                          ),
+                        ],
+                        const SizedBox(height: AppSpacing.md),
+                        Row(
+                          children: <Widget>[
+                            const Spacer(),
+                            TextButton(
+                              onPressed: saving
+                                  ? null
+                                  : () => _cancelSheet(context, dirty),
+                              child: Text(context.tr('取消')),
+                            ),
+                            const SizedBox(width: AppSpacing.sm),
+                            Opacity(
+                              opacity: canSave ? 1 : 0.4,
+                              child: _primaryButton(
+                                existing == null ? '新增来源' : '保存',
+                                () async {
+                                  if (!canSave) return;
+                                  setSheetState(() {
+                                    saving = true;
+                                    saveError = null;
+                                  });
+                                  final CustomRulesetSourceResult result =
+                                      existing == null
+                                          ? await _engine
+                                              .addCustomRulesetSource(
+                                              name: name,
+                                              urlTemplate: template,
+                                            )
+                                          : await _engine
+                                              .updateCustomRulesetSource(
+                                              existing.id,
+                                              name: name,
+                                              urlTemplate: template,
+                                            );
+                                  if (!context.mounted) return;
+                                  if (result.ok) {
+                                    Navigator.of(context).pop(result.message);
+                                  } else {
+                                    setSheetState(() {
+                                      saving = false;
+                                      saveError = result.message;
+                                    });
+                                  }
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        );
+      },
+    );
+    Future<void>.delayed(AppMotion.feedbackDelay, () {
+      nameController.dispose();
+      templateController.dispose();
+    });
+    if (message != null && mounted) showSkySnackBar(context, message);
   }
 
   // ------------------------------------------------------------------

@@ -31,9 +31,10 @@ core.SelectorType poolSelectorOfMode(String mode) => switch (mode) {
     };
 
 /// Speed-test one pool's members and report like the proxy page:
-/// connected sweeps go through the kernel urltest (manual / chain
+/// connected sweeps go through the kernel urltest for THIS pool
+/// only ([poolId]; other pools keep their exit), manual / chain
 /// pool members absent from the result are unmeasured, never a
-/// fake timeout), disconnected falls back to TCP connect probes.
+/// fake timeout; disconnected falls back to TCP connect probes.
 /// Results land in the shared latency store either way.
 Future<void> runPoolSpeedTest(
   BuildContext context, {
@@ -41,6 +42,7 @@ Future<void> runPoolSpeedTest(
   required EngineController? engine,
   required List<ExitNode> targets,
   required String scopeLabel,
+  String? poolId,
   void Function(int done, int total)? onProgress,
 }) async {
   final Map<String, core.ProxyNode> coreById = <String, core.ProxyNode>{
@@ -58,7 +60,10 @@ Future<void> runPoolSpeedTest(
   final bool viaUrltest = engine?.connected ?? false;
   final Map<String, ProbeResult> results;
   if (viaUrltest) {
-    final Map<String, int?> delays = await engine!.urlTestAll();
+    final Map<String, int?> delays = poolId != null
+        ? await engine!.urlTestPools(<String>{poolId})
+        : await engine!
+            .urlTestForNodes(coreNodes.map((core.ProxyNode n) => n.id).toSet());
     results = <String, ProbeResult>{
       for (final core.ProxyNode n in coreNodes)
         if (delays.containsKey(n.id))
@@ -284,12 +289,11 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     }
     widget.onGroupUpdated
         ?.call(_group.copyWith(mode: mode, selectedExitId: selectedId));
-    // Auto/smart (and the urltest-approximated failover/balance)
-    // re-pick immediately while connected instead of waiting for
-    // the next urltest interval.
-    if (mode != '手动选择' && widget.connected && widget.engine != null) {
-      unawaited(widget.engine!.urlTestAll());
-    }
+    // Switching mode does not force a sweep of every pool: the
+    // hot-reloaded urltest group probes on its own cycle and the
+    // panel keeps showing the most recent results until then
+    // (or until the user taps 测速本组）. Forcing urlTestAll here
+    // re-picked every other pool's exit as a side effect.
   }
 
   void _switchSegment(String segment) {
@@ -763,13 +767,13 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                                 vertical: AppSpacing.s1,
                               ),
                               decoration: BoxDecoration(
-                                color:
-                                    context.palette.warning.withValues(alpha: 0.14),
+                                color: context.palette.warning
+                                    .withValues(alpha: 0.14),
                                 borderRadius:
                                     BorderRadius.circular(AppRadius.pill),
                                 border: Border.all(
-                                  color:
-                                      context.palette.warning.withValues(alpha: 0.45),
+                                  color: context.palette.warning
+                                      .withValues(alpha: 0.45),
                                 ),
                               ),
                               child: Text(

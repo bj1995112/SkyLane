@@ -976,6 +976,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     List<ExitNode> targets, {
     required String scopeLabel,
     bool forceTcp = false,
+    String? poolId,
   }) async {
     if (_speedTesting) return;
     final List<core.ProxyNode> coreNodes = <core.ProxyNode>[
@@ -994,14 +995,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     });
     // Connected: through-proxy urltest delays from the kernel
     // (also covers UDP protocols TCP probing cannot measure).
-    // The sweep covers every pool member; we report the subset
-    // the user asked for.
+    // Scope is exact: 本组 sweeps only that pool; a subscription /
+    // single node borrows the one pool covering it most. Other
+    // pools are never swept (or re-picked) as a side effect.
     // Disabled sources are not in any pool, so urltest cannot see
     // them; their manual 测速 falls back to TCP probing.
     final bool viaUrltest = !forceTcp && (widget.engine?.connected ?? false);
     final Map<String, ProbeResult> results;
     if (viaUrltest) {
-      final Map<String, int?> delays = await widget.engine!.urlTestAll();
+      final Map<String, int?> delays = poolId != null
+          ? await widget.engine!.urlTestPools(<String>{poolId})
+          : await widget.engine!.urlTestForNodes(
+              coreNodes.map((core.ProxyNode n) => n.id).toSet());
       // Absent from delays = not in any auto (urltest) pool —
       // manual/chain pools are selectors the kernel never
       // probes: leave unrecorded, never fake a timeout.
@@ -2935,6 +2940,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               onSpeedTestGroup: () => _speedTestNodes(
                 group.candidateIds.map(_nodeById).toList(),
                 scopeLabel: '本组',
+                poolId: _isPoolGroup(group.id) ? group.id : null,
               ),
               speedTesting: _speedTesting,
               speedLabel: '测速中 $_speedDone/$_speedTotal',

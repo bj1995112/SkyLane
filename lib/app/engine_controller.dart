@@ -32,7 +32,11 @@ import '../core/custom_ruleset.dart';
 import '../core/models.dart';
 import '../core/presets.dart';
 import '../core/probe_auth.dart'
-    show adoptLocalProxyPassword, rotateLocalProxyPassword;
+    show
+        adoptLocalProxyPassword,
+        isProbeUsername,
+        kLocalProxyUsername,
+        rotateLocalProxyPassword;
 import '../core/ruleset_recommendation.dart';
 import '../core/ruleset_sources.dart';
 import '../core/ruleset_updater.dart';
@@ -307,6 +311,224 @@ class OutboundHits {
   int get totalBytes => uplinkBytes + downlinkBytes;
 }
 
+/// Where a connection came from, classified for 洞察 display and
+/// the 按应用 aggregation. 口径：
+/// * [app] — a real app identified by the kernel's processInfo
+///   (TUN traffic, or another app riding the loopback proxy);
+/// * [internal] — SkyLane's own traffic: the reserved internal /
+///   probe auth users, or our own package;
+/// * [lanDevice] — a LAN device sharing the proxy (LAN inbound or
+///   a non-reserved LAN credential / non-loopback source);
+/// * [unidentified] — the kernel reported no owner. Kept distinct
+///   per entry point (TUN 未识别 vs 本机代理未识别 vs 入口未上报）
+///   instead of one anonymous bucket, and never guessed into an
+///   app.
+enum ConnectionSourceKind { app, internal, lanDevice, unidentified }
+
+/// Source identity of one connection, merged across its events
+/// (a later event that finally carries processInfo upgrades an
+/// earlier 未识别； a closing event with empty fields never erases
+/// what was known).
+class ConnectionOrigin {
+  const ConnectionOrigin({
+    this.sourceAddress = '',
+    this.inbound = '',
+    this.inboundType = '',
+    this.user = '',
+    this.packageNames = const <String>[],
+    this.appNames = const <String>[],
+    this.processId = 0,
+    this.processUserId = 0,
+    this.processUserName = '',
+    this.processPath = '',
+  });
+
+  factory ConnectionOrigin.fromEvent(KernelConnectionEvent event) =>
+      ConnectionOrigin(
+        sourceAddress: event.source,
+        inbound: event.inbound,
+        inboundType: event.inboundType,
+        user: event.user,
+        packageNames: event.processInfo.packageNames,
+        appNames: event.processInfo.appNames,
+        processId: event.processInfo.processId,
+        processUserId: event.processInfo.userId,
+        processUserName: event.processInfo.userName,
+        processPath: event.processInfo.processPath,
+      );
+
+  /// SkyLane's own package: its traffic is internal, never an
+  /// external "app" row.
+  static const String ownPackage = 'com.skylane.app';
+
+  final String sourceAddress;
+  final String inbound;
+  final String inboundType;
+
+  /// Authenticated inbound user ('' for TUN).
+  final String user;
+  final List<String> packageNames;
+
+  /// Display labels parallel to [packageNames] ('' = unresolved).
+  final List<String> appNames;
+  final int processId;
+  final int processUserId;
+  final String processUserName;
+  final String processPath;
+
+  bool get isTun => inboundType == 'tun' || inbound == kTunInTag;
+  bool get _isLanInbound => inbound == kLanInTag;
+  bool get _isProxyInbound =>
+      inbound == kMixedInTag || inbound == 'socks-in' || inbound == 'http-in';
+  bool get _isReservedUser =>
+      user == kLocalProxyUsername || isProbeUsername(user);
+
+  /// Host part of [sourceAddress] (device IP for LAN clients).
+  String get sourceHost {
+    final String raw = sourceAddress.trim();
+    if (raw.startsWith('[')) {
+      final int end = raw.indexOf(']');
+      return end > 0 ? raw.substring(1, end) : raw;
+    }
+    final List<String> parts = raw.split(':');
+    if (parts.length == 2 && int.tryParse(parts[1]) != null) {
+      return parts[0];
+    }
+    return raw;
+  }
+
+  bool get _sourceIsLoopback {
+    final String host = sourceHost.toLowerCase();
+    return host == '127.0.0.1' ||
+        host == '::1' ||
+        host == 'localhost' ||
+        host.startsWith('127.');
+  }
+
+  ConnectionSourceKind get kind {
+    if (_isReservedUser || packageNames.contains(ownPackage)) {
+      return ConnectionSourceKind.internal;
+    }
+    if (_isLanInbound ||
+        (_isProxyInbound && user.isNotEmpty) ||
+        (_isProxyInbound && sourceHost.isNotEmpty && !_sourceIsLoopback)) {
+      return ConnectionSourceKind.lanDevice;
+    }
+    if (packageNames.isNotEmpty) return ConnectionSourceKind.app;
+    return ConnectionSourceKind.unidentified;
+  }
+
+  /// First package (the primary app for a shared UID).
+  String get packageName => packageNames.isEmpty ? '' : packageNames.first;
+
+  /// Resolved display label of [packageName], '' when unknown.
+  String get appName {
+    for (int i = 0; i < packageNames.length; i++) {
+      if (i < appNames.length && appNames[i].trim().isNotEmpty) {
+        return appNames[i].trim();
+      }
+    }
+    return '';
+  }
+
+  /// Aggregation identity: one row per app / LAN device, one
+  /// internal row, and 未识别 split by entry point so a TUN owner
+  /// the kernel missed never merges with an anonymous loopback
+  /// proxy client.
+  String get key => switch (kind) {
+        ConnectionSourceKind.app => 'app:$packageName',
+        ConnectionSourceKind.internal => 'internal',
+        ConnectionSourceKind.lanDevice =>
+          'lan:${sourceHost.isNotEmpty ? sourceHost : user}',
+        ConnectionSourceKind.unidentified => isTun
+            ? 'unknown:tun'
+            : _isProxyInbound
+                ? 'unknown:proxy'
+                : 'unknown:entry',
+      };
+
+  /// Everything search should match for this origin (app label,
+  /// packages, device address, user, inbound, process path).
+  String get searchText => <String>[
+        appName,
+        ...packageNames,
+        ...appNames,
+        sourceAddress,
+        sourceHost,
+        inbound,
+        inboundType,
+        user,
+        processUserName,
+        processPath,
+        if (kind == ConnectionSourceKind.internal) 'SkyLane 内部 internal',
+        if (kind == ConnectionSourceKind.lanDevice) '局域网 设备 LAN device',
+        if (kind == ConnectionSourceKind.unidentified) '未识别 unidentified',
+      ].join(' ').toLowerCase();
+
+  /// Merge a newer event's origin over this one: non-empty newer
+  /// fields win, empty ones keep what was already known (closing
+  /// events may carry no processInfo at all).
+  ConnectionOrigin merge(ConnectionOrigin next) => ConnectionOrigin(
+        sourceAddress:
+            next.sourceAddress.isNotEmpty ? next.sourceAddress : sourceAddress,
+        inbound: next.inbound.isNotEmpty ? next.inbound : inbound,
+        inboundType:
+            next.inboundType.isNotEmpty ? next.inboundType : inboundType,
+        user: next.user.isNotEmpty ? next.user : user,
+        packageNames:
+            next.packageNames.isNotEmpty ? next.packageNames : packageNames,
+        appNames: next.appNames.any((String n) => n.trim().isNotEmpty)
+            ? next.appNames
+            : appNames,
+        processId: next.processId != 0 ? next.processId : processId,
+        processUserId:
+            next.processUserId != 0 ? next.processUserId : processUserId,
+        processUserName: next.processUserName.isNotEmpty
+            ? next.processUserName
+            : processUserName,
+        processPath:
+            next.processPath.isNotEmpty ? next.processPath : processPath,
+      );
+}
+
+/// One source app (or internal / LAN-device / 未识别 bucket)
+/// accumulated over the whole connection session: traffic,
+/// connection count, exits used and policy route heads, so
+/// 洞察「按应用」 answers "which app sent how much, via which
+/// policy/exit". Session memory only, cleared on kernel stop.
+class SessionAppTraffic {
+  const SessionAppTraffic({
+    required this.origin,
+    required this.connections,
+    required this.liveConnections,
+    required this.uplinkBytes,
+    required this.downlinkBytes,
+    required this.outbounds,
+    required this.routeOutbounds,
+    required this.destinations,
+    required this.lastActiveAt,
+  });
+
+  final ConnectionOrigin origin;
+  final int connections;
+  final int liveConnections;
+  final int uplinkBytes;
+  final int downlinkBytes;
+
+  /// Final exits used (node tags / direct), first-seen order.
+  final List<String> outbounds;
+
+  /// Route heads used (pool / `<policy>出口` / direct) — the
+  /// policy走向 of this app's traffic.
+  final List<String> routeOutbounds;
+
+  /// Destination hosts seen (first-seen order, capped).
+  final List<String> destinations;
+  final DateTime lastActiveAt;
+
+  int get totalBytes => uplinkBytes + downlinkBytes;
+}
+
 /// One live connection aggregated from CommandConnections events:
 /// identity (domain/destination/outbound) plus byte totals summed
 /// from per-event deltas. Removed when the kernel reports it
@@ -324,11 +546,15 @@ class ActiveConnection {
     required this.downlinkBytes,
     required this.since,
     this.chain = const <String>[],
+    this.origin = const ConnectionOrigin(),
   });
 
   final String id;
   final String domain;
   final String destination;
+
+  /// Source app / internal / LAN device / 未识别 identity.
+  final ConnectionOrigin origin;
 
   /// Final selected outbound (node tag / direct).
   final String outbound;
@@ -365,6 +591,7 @@ class SessionDestination {
     required this.outbounds,
     required this.lastActiveAt,
     required this.liveConnections,
+    this.sourceApps = const <ConnectionOrigin>[],
   });
 
   final String host;
@@ -379,6 +606,10 @@ class SessionDestination {
 
   /// Of [connections], how many are still live right now.
   final int liveConnections;
+
+  /// Distinct connection sources that reached this destination
+  /// this session (apps, plus internal / LAN / 未识别 buckets).
+  final List<ConnectionOrigin> sourceApps;
 
   int get totalBytes => uplinkBytes + downlinkBytes;
 }
@@ -399,6 +630,7 @@ class ClosedConnection {
     required this.since,
     required this.closedAt,
     this.chain = const <String>[],
+    this.origin = const ConnectionOrigin(),
   });
 
   final String id;
@@ -412,6 +644,10 @@ class ClosedConnection {
   final int downlinkBytes;
   final DateTime since;
   final DateTime closedAt;
+
+  /// Source identity, retained from before the close (a closing
+  /// event with empty processInfo must not erase it).
+  final ConnectionOrigin origin;
 
   /// Outbound chain final→outward; last is the route head.
   final List<String> chain;
@@ -430,7 +666,37 @@ class _SessionDestinationAcc {
   int downlinkBytes = 0;
   final List<String> outbounds = <String>[];
   DateTime lastActiveAt;
+
+  /// Source origins by [ConnectionOrigin.key] with a per-key
+  /// connection refcount, so a connection whose owner is only
+  /// identified on a later event moves out of the 未识别 bucket
+  /// instead of appearing in both.
+  final Map<String, ConnectionOrigin> sourceApps = <String, ConnectionOrigin>{};
+  final Map<String, int> sourceAppRefs = <String, int>{};
   int get totalBytes => uplinkBytes + downlinkBytes;
+}
+
+class _SessionAppAcc {
+  _SessionAppAcc(this.origin, this.lastActiveAt);
+  ConnectionOrigin origin;
+  int connections = 0;
+  int uplinkBytes = 0;
+  int downlinkBytes = 0;
+  final List<String> outbounds = <String>[];
+  final List<String> routeOutbounds = <String>[];
+  final List<String> destinations = <String>[];
+  DateTime lastActiveAt;
+  int get totalBytes => uplinkBytes + downlinkBytes;
+}
+
+/// Per-connection attribution bookkeeping for the 按应用 buckets:
+/// which bucket currently owns this connection's count + bytes,
+/// so late identification moves both instead of double-counting.
+class _AppAttribution {
+  _AppAttribution(this.key);
+  String key;
+  int uplinkBytes = 0;
+  int downlinkBytes = 0;
 }
 
 class _ActiveConnectionAcc {
@@ -443,6 +709,7 @@ class _ActiveConnectionAcc {
   String outboundType = '';
   String rule = '';
   String network = '';
+  ConnectionOrigin origin = const ConnectionOrigin();
   int uplinkBytes = 0;
   int downlinkBytes = 0;
 }
@@ -527,6 +794,15 @@ typedef DataPlaneProbe = Future<bool> Function(int mixedPort);
 // ---------------------------------------------------------------------------
 // Controller
 // ---------------------------------------------------------------------------
+
+/// Outcome of a custom rule-set source library operation. [ok]
+/// false means nothing was committed (validation / download
+/// failure) and [message] is the plain-Chinese reason to show.
+typedef CustomRulesetSourceResult = ({
+  bool ok,
+  String message,
+  CustomRulesetSource? source,
+});
 
 class EngineController extends ChangeNotifier {
   /// When [app] is provided (the normal wiring), nodes and the active
@@ -1380,7 +1656,7 @@ class EngineController extends ChangeNotifier {
                       preservedTags.contains(r.logicalTag))),
             ],
             old.enabledRulesetSources,
-            customTemplate: old.customRulesetTemplate,
+            customTemplates: old.customRulesetTemplatesById,
           )
         : next.ruleSets;
     final List<RuleSetRef> carriedRuleSets =
@@ -1424,7 +1700,7 @@ class EngineController extends ChangeNotifier {
       customRules: old.customRules,
       rulesetSource: old.rulesetSource,
       enabledRulesetSources: old.enabledRulesetSources,
-      customRulesetTemplate: old.customRulesetTemplate,
+      customRulesetSources: old.customRulesetSources,
     );
     _log('info', '已切换场景方案：${_profile.name}');
     notifyListeners();
@@ -2114,6 +2390,55 @@ class EngineController extends ChangeNotifier {
 
   // -- rule-set source ---------------------------------------------------------
 
+  /// The custom source library on the active profile. Scene
+  /// switches preserve it (it is a user setting, not scene
+  /// wiring); backups/scenarios carry it inside the profile JSON.
+  List<CustomRulesetSource> get customRulesetSources =>
+      List<CustomRulesetSource>.unmodifiable(_profile.customRulesetSources);
+
+  /// The single selected source (first enabled; legacy multi-source
+  /// profiles show their primary until the next switch).
+  String get activeRulesetSource => _profile.enabledRulesetSources.first;
+
+  bool isActiveRulesetSource(String source) => activeRulesetSource == source;
+
+  /// Display label for any source id: library name for custom
+  /// entries, built-in label otherwise.
+  String rulesetSourceLabel(String source) =>
+      _profile.customRulesetSourceById(source)?.name ??
+      RulesetSource.labels[source] ??
+      (isCustomRulesetSource(source) ? '自定义来源（已删除）' : source);
+
+  int _customSourceIdCounter = 0;
+
+  /// Stable, name-independent id for a new library entry.
+  String _newCustomRulesetSourceId() {
+    String id;
+    do {
+      id = 'custom:${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}'
+          '${(_customSourceIdCounter++).toRadixString(36)}';
+    } while (_profile.customRulesetSourceById(id) != null);
+    return id;
+  }
+
+  String? _validateCustomSourceInput(String name, String urlTemplate) {
+    if (name.trim().isEmpty) return '请填写来源名称';
+    if (name.trim().length > 40) return '来源名称不能超过 40 个字';
+    return validateCustomRulesetTemplate(urlTemplate);
+  }
+
+  List<CustomRulesetSource> _libraryWith(CustomRulesetSource entry) =>
+      <CustomRulesetSource>[
+        for (final CustomRulesetSource s in _profile.customRulesetSources)
+          if (s.id == entry.id) entry else s,
+        if (_profile.customRulesetSourceById(entry.id) == null) entry,
+      ];
+
+  Map<String, String> _templateMapOf(List<CustomRulesetSource> library) =>
+      <String, String>{
+        for (final CustomRulesetSource s in library) s.id: s.urlTemplate,
+      };
+
   /// Logical categories no enabled source publishes. User-added
   /// single sets are excluded: no source publishes them by design,
   /// and flagging them unsupported would be a false alarm.
@@ -2125,7 +2450,7 @@ class EngineController extends ChangeNotifier {
     return logical
         .where((tag) => !_profile.enabledRulesetSources.any((source) =>
             sourceSupports(source, tag,
-                customTemplate: _profile.customRulesetTemplate)))
+                customTemplate: _profile.customTemplateForSource(source))))
         .toList();
   }
 
@@ -2136,7 +2461,7 @@ class EngineController extends ChangeNotifier {
     };
     return logical
         .where((tag) => sourceSupports(source, tag,
-            customTemplate: _profile.customRulesetTemplate))
+            customTemplate: _profile.customTemplateForSource(source)))
         .length;
   }
 
@@ -2163,7 +2488,7 @@ class EngineController extends ChangeNotifier {
         if (r.sourceId == source &&
             r.enabled &&
             sourceSupports(source, r.logicalTag,
-                customTemplate: _profile.customRulesetTemplate))
+                customTemplate: _profile.customTemplateForSource(source)))
           r.logicalTag,
     }.length;
     return (selected: selected, total: total);
@@ -2178,7 +2503,7 @@ class EngineController extends ChangeNotifier {
   List<RuleSetRef> _rebuildVariants(
     List<RuleSetRef> current,
     List<String> enabledSources, {
-    String? customTemplate,
+    Map<String, String> customTemplates = const <String, String>{},
     String? selectAllSource,
   }) {
     final logicalTags = <String>{};
@@ -2203,8 +2528,8 @@ class EngineController extends ChangeNotifier {
     for (final logical in logicalTags) {
       var any = false;
       for (final source in enabledSources) {
-        final url =
-            rulesetUrlFor(source, logical, customTemplate: customTemplate);
+        final url = rulesetUrlFor(source, logical,
+            customTemplate: customTemplates[source]);
         if (url == null) continue;
         any = true;
         final tag =
@@ -2254,24 +2579,61 @@ class EngineController extends ChangeNotifier {
   /// turning it off sync-cancels them. Categories can afterwards
   /// be adjusted individually, which puts the source into the
   /// partial state. Newly added variants download.
+  ///
+  /// [customTemplate] is the legacy singleton entry point: it
+  /// upserts the library entry for [source] (creating the legacy
+  /// `custom` entry when needed) before toggling. Editing the
+  /// template of a source already in use goes through the
+  /// download-validated transaction in [updateCustomRulesetSource].
   Future<String> setRulesetSourceEnabled(
     String source,
     bool enabled, {
     String? customTemplate,
   }) async {
+    if (!isBuiltinRulesetSource(source) && !isCustomRulesetSource(source)) {
+      return '未知规则集来源：$source';
+    }
+    final CustomRulesetSource? existing =
+        _profile.customRulesetSourceById(source);
+    if (customTemplate != null) {
+      final String? error = validateCustomRulesetTemplate(customTemplate);
+      if (error != null) return error;
+      if (enabled &&
+          existing != null &&
+          existing.urlTemplate != customTemplate.trim() &&
+          _profile.enabledRulesetSources.contains(source)) {
+        final CustomRulesetSourceResult edited =
+            await updateCustomRulesetSource(
+          source,
+          name: existing.name,
+          urlTemplate: customTemplate,
+        );
+        if (!edited.ok) return edited.message;
+      }
+    } else if (isCustomRulesetSource(source) && existing == null) {
+      return '自定义来源不存在，请先在「我的自定义来源」里新增';
+    }
     final sources = List<String>.of(_profile.enabledRulesetSources);
     if (enabled && !sources.contains(source)) sources.add(source);
     if (!enabled) sources.remove(source);
     if (sources.isEmpty) return '至少保留一个规则集来源';
-    final template = customTemplate ?? _profile.customRulesetTemplate;
+    List<CustomRulesetSource> library = _profile.customRulesetSources;
+    if (customTemplate != null) {
+      final String id = isCustomRulesetSource(source) ? source : 'custom';
+      library = _libraryWith(CustomRulesetSource(
+        id: id,
+        name: _profile.customRulesetSourceById(id)?.name ?? '自定义模板',
+        urlTemplate: customTemplate.trim(),
+      ));
+    }
     _profile = _profile.copyWith(
       enabledRulesetSources: sources,
       rulesetSource: sources.first,
-      customRulesetTemplate: template,
+      customRulesetSources: library,
       ruleSets: _rebuildVariants(
         _profile.ruleSets,
         sources,
-        customTemplate: template,
+        customTemplates: _templateMapOf(library),
         selectAllSource: enabled ? source : null,
       ),
     );
@@ -2280,7 +2642,7 @@ class EngineController extends ChangeNotifier {
     final selection = sourceSelection(source);
     _log(
         'info',
-        '规则集来源 ${RulesetSource.labels[source] ?? source} '
+        '规则集来源 ${rulesetSourceLabel(source)} '
             '${enabled ? '已开启，下属规则已全部勾选（${selection.selected}/${selection.total}）' : '已关闭，下属规则已同步取消'}'
             '（当前 ${sources.length} 个来源）');
     if (enabled) return updateRuleSets(force: false, sourceId: source);
@@ -2293,20 +2655,52 @@ class EngineController extends ChangeNotifier {
   /// rule-sets are all checked, other sources' variants are
   /// sync-cancelled by the rebuild. Atomic: disabling the old
   /// source first would trip the at-least-one guard and leave
-  /// two sources enabled.
+  /// two sources enabled. Works for built-ins and every custom
+  /// library entry alike; the library itself is untouched, so
+  /// switching away never loses a saved custom source.
   Future<String> switchRulesetSource(
     String source, {
     String? customTemplate,
   }) async {
-    final template = customTemplate ?? _profile.customRulesetTemplate;
+    if (!isBuiltinRulesetSource(source) && !isCustomRulesetSource(source)) {
+      return '未知规则集来源：$source';
+    }
+    final CustomRulesetSource? existing =
+        _profile.customRulesetSourceById(source);
+    if (customTemplate != null) {
+      final String? error = validateCustomRulesetTemplate(customTemplate);
+      if (error != null) return error;
+      if (existing != null &&
+          existing.urlTemplate != customTemplate.trim() &&
+          _profile.enabledRulesetSources.contains(source)) {
+        final CustomRulesetSourceResult edited =
+            await updateCustomRulesetSource(
+          source,
+          name: existing.name,
+          urlTemplate: customTemplate,
+        );
+        if (!edited.ok) return edited.message;
+      }
+    } else if (isCustomRulesetSource(source) && existing == null) {
+      return '自定义来源不存在，请先在「我的自定义来源」里新增';
+    }
+    List<CustomRulesetSource> library = _profile.customRulesetSources;
+    if (customTemplate != null) {
+      final String id = isCustomRulesetSource(source) ? source : 'custom';
+      library = _libraryWith(CustomRulesetSource(
+        id: id,
+        name: _profile.customRulesetSourceById(id)?.name ?? '自定义模板',
+        urlTemplate: customTemplate.trim(),
+      ));
+    }
     _profile = _profile.copyWith(
       enabledRulesetSources: <String>[source],
       rulesetSource: source,
-      customRulesetTemplate: template,
+      customRulesetSources: library,
       ruleSets: _rebuildVariants(
         _profile.ruleSets,
         <String>[source],
-        customTemplate: template,
+        customTemplates: _templateMapOf(library),
         selectAllSource: source,
       ),
     );
@@ -2315,9 +2709,441 @@ class EngineController extends ChangeNotifier {
     final selection = sourceSelection(source);
     _log(
         'info',
-        '规则集来源已切换为 ${RulesetSource.labels[source] ?? source}，'
+        '规则集来源已切换为 ${rulesetSourceLabel(source)}，'
             '下属规则已全部勾选（${selection.selected}/${selection.total}）');
     return updateRuleSets(force: false, sourceId: source);
+  }
+
+  // -- custom rule-set source library ------------------------------------------
+
+  /// Adds a library entry without switching to it (adding while
+  /// another custom source is in use must not disturb the running
+  /// config, so this never reloads).
+  Future<CustomRulesetSourceResult> addCustomRulesetSource({
+    required String name,
+    required String urlTemplate,
+  }) async {
+    final String? error = _validateCustomSourceInput(name, urlTemplate);
+    if (error != null) return (ok: false, message: error, source: null);
+    final CustomRulesetSource entry = CustomRulesetSource(
+      id: _newCustomRulesetSourceId(),
+      name: name.trim(),
+      urlTemplate: urlTemplate.trim(),
+    );
+    _profile = _profile.copyWith(
+      customRulesetSources: <CustomRulesetSource>[
+        ..._profile.customRulesetSources,
+        entry,
+      ],
+    );
+    _persist();
+    notifyListeners();
+    _log('info', '已新增自定义规则集来源「${entry.name}」');
+    return (
+      ok: true,
+      message: '已新增来源「${entry.name}」，点卡片即可切换使用',
+      source: entry,
+    );
+  }
+
+  /// Duplicates a library entry under a fresh stable id; the copy
+  /// is not switched to and the running config is untouched.
+  Future<CustomRulesetSourceResult> copyCustomRulesetSource(
+    String sourceId,
+  ) async {
+    final CustomRulesetSource? existing =
+        _profile.customRulesetSourceById(sourceId);
+    if (existing == null) {
+      return (ok: false, message: '自定义来源不存在', source: null);
+    }
+    final Set<String> names = <String>{
+      for (final CustomRulesetSource s in _profile.customRulesetSources) s.name,
+    };
+    String name = '${existing.name} 副本';
+    int suffix = 2;
+    while (names.contains(name)) {
+      name = '${existing.name} 副本 ${suffix++}';
+    }
+    final CustomRulesetSource entry = CustomRulesetSource(
+      id: _newCustomRulesetSourceId(),
+      name: name,
+      urlTemplate: existing.urlTemplate,
+    );
+    final List<CustomRulesetSource> library =
+        List<CustomRulesetSource>.of(_profile.customRulesetSources);
+    library.insert(
+      library.indexWhere((CustomRulesetSource s) => s.id == sourceId) + 1,
+      entry,
+    );
+    _profile = _profile.copyWith(customRulesetSources: library);
+    _persist();
+    notifyListeners();
+    return (ok: true, message: '已复制为「$name」', source: entry);
+  }
+
+  /// Edits a library entry.
+  ///
+  /// Rename-only (and any edit of a source not in use) commits
+  /// immediately with no download and no kernel reload: the id and
+  /// tag suffix are stable, so nothing compiled changes. Editing
+  /// the URL template of the source in use is transactional: the
+  /// new template's enabled sets are downloaded and validated into
+  /// staging files first, and only on full success are the
+  /// template, variant URLs and caches committed (one reload).
+  /// Any failure leaves the old template, refs and caches exactly
+  /// as they were.
+  Future<CustomRulesetSourceResult> updateCustomRulesetSource(
+    String sourceId, {
+    required String name,
+    required String urlTemplate,
+  }) async {
+    final CustomRulesetSource? existing =
+        _profile.customRulesetSourceById(sourceId);
+    if (existing == null) {
+      return (ok: false, message: '自定义来源不存在', source: null);
+    }
+    // A legacy template that predates validation may be renamed
+    // without being forced to fix the template first; any actual
+    // template change must pass validation.
+    final String? error = urlTemplate.trim() == existing.urlTemplate
+        ? (name.trim().isEmpty
+            ? '请填写来源名称'
+            : name.trim().length > 40
+                ? '来源名称不能超过 40 个字'
+                : null)
+        : _validateCustomSourceInput(name, urlTemplate);
+    if (error != null) return (ok: false, message: error, source: null);
+    final CustomRulesetSource entry = CustomRulesetSource(
+      id: sourceId,
+      name: name.trim(),
+      urlTemplate: urlTemplate.trim(),
+    );
+    if (entry == existing) {
+      return (ok: true, message: '未修改', source: existing);
+    }
+    final bool inUse = _profile.enabledRulesetSources.contains(sourceId);
+    if (!inUse || entry.urlTemplate == existing.urlTemplate) {
+      // Not compiled in (or rename-only): commit without reload.
+      // Disabled residue variants of this source follow the new
+      // template URL so a later switch rebuilds from live data;
+      // their stale cache record is cleared with the URL change.
+      _profile = _profile.copyWith(
+        customRulesetSources: _libraryWith(entry),
+        ruleSets: _profile.ruleSets.map((RuleSetRef ref) {
+          if (ref.sourceId != sourceId || ref.enabled) return ref;
+          final String? url = rulesetUrlFor(
+            sourceId,
+            ref.logicalTag,
+            customTemplate: entry.urlTemplate,
+          );
+          if (url == null || url == ref.url) return ref;
+          return ref.copyWith(
+            url: url,
+            clearCache: true,
+            clearLastError: true,
+          );
+        }).toList(),
+      );
+      _persist();
+      notifyListeners();
+      _log('info', '已保存自定义规则集来源「${entry.name}」');
+      return (ok: true, message: '已保存来源「${entry.name}」', source: entry);
+    }
+    return _updateInUseCustomRulesetSource(existing, entry);
+  }
+
+  Future<CustomRulesetSourceResult> _updateInUseCustomRulesetSource(
+    CustomRulesetSource existing,
+    CustomRulesetSource entry,
+  ) async {
+    if (_updatingRuleSets) {
+      return (ok: false, message: '规则集正在更新中，请稍后再保存', source: null);
+    }
+    final List<String> enabledAtStart =
+        List<String>.of(_profile.enabledRulesetSources);
+    final List<CustomRulesetSource> candidateLibrary = _libraryWith(entry);
+    final List<RuleSetRef> candidateRuleSets = _rebuildVariants(
+      _profile.ruleSets,
+      enabledAtStart,
+      customTemplates: _templateMapOf(candidateLibrary),
+    );
+    List<RuleSetRef> targets = candidateRuleSets
+        .where((RuleSetRef r) =>
+            r.sourceId == entry.id && r.enabled && r.url != null)
+        .toList();
+    final bool sampleOnly = targets.isEmpty;
+    if (sampleOnly) {
+      // Nothing checked: still prove the template downloads and
+      // validates before committing it.
+      final String logical = _profile.ruleSets
+              .where((RuleSetRef r) => r.sourceId != 'custom-single')
+              .map((RuleSetRef r) => r.logicalTag)
+              .firstOrNull ??
+          'geosite-cn';
+      targets = <RuleSetRef>[
+        RuleSetRef(
+          tag: '$logical@${entry.id}',
+          url: expandCustomRulesetTemplate(entry.urlTemplate, logical),
+          sourceId: entry.id,
+        ),
+      ];
+    }
+    _updatingRuleSets = true;
+    _rulesetStatus = '正在下载校验新模板…';
+    _rulesetProgress = (0, targets.length, targets.first.tag);
+    notifyListeners();
+    final HttpRulesetUpdater updater = _rulesetUpdater();
+    final String stagingSalt =
+        DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    final Map<String, RuleSetRef> stagedByTag = <String, RuleSetRef>{};
+    final List<String> errors = <String>[];
+    int next = 0;
+    int done = 0;
+    Future<void> worker() async {
+      while (next < targets.length) {
+        final int index = next++;
+        final RuleSetRef target = targets[index];
+        try {
+          final RuleSetRef stagingRef = RuleSetRef(
+            tag: '${target.tag}@staging-$stagingSalt-$index',
+            url: target.url,
+            format: target.format,
+            updateIntervalHours: target.updateIntervalHours,
+            downloadDetour: target.downloadDetour,
+            sourceId: entry.id,
+            displayName: target.displayName,
+            myRecommended: target.myRecommended,
+          );
+          final downloaded = await updater.downloadWithSource(stagingRef);
+          stagedByTag[target.tag] = await updater.atomicReplace(
+            stagingRef,
+            downloaded.bytes,
+            version: downloaded.stamp,
+            source: downloaded.source,
+          );
+        } catch (e) {
+          errors.add('${target.logicalTag}：${_humanizeRulesetError(e)}');
+        }
+        done++;
+        _rulesetProgress = (done, targets.length, target.tag);
+        _rulesetStatus = '正在下载校验新模板 $done/${targets.length}';
+        _notifyRulesetProgress();
+      }
+    }
+
+    Future<void> discardStaged() async {
+      for (final RuleSetRef staged in stagedByTag.values) {
+        final String? path = staged.path;
+        if (path != null && path.isNotEmpty) {
+          try {
+            await File(path).delete();
+          } catch (_) {
+            // Staging cleanup is best-effort; the file is in the
+            // app-private cache dir and never referenced.
+          }
+        }
+      }
+    }
+
+    try {
+      final int workers = targets.length.clamp(1, 6);
+      await Future.wait(List.generate(workers, (_) => worker()));
+      // Someone changed the in-use source/template underneath the
+      // download: abort rather than commit over their edit. The
+      // old template and caches are still untouched at this point.
+      final CustomRulesetSource? current =
+          _profile.customRulesetSourceById(entry.id);
+      final bool drifted = current == null ||
+          current.urlTemplate != existing.urlTemplate ||
+          _profile.enabledRulesetSources.join(',') != enabledAtStart.join(',');
+      if (errors.isNotEmpty || drifted) {
+        await discardStaged();
+        final String reason = drifted
+            ? '来源已变化，请重新打开编辑'
+            : errors.first +
+                (errors.length > 1 ? '（另有 ${errors.length - 1} 个失败）' : '');
+        _rulesetStatus = '新模板下载校验失败，已保留旧模板';
+        _log('warn', '自定义来源「${existing.name}」新模板校验失败，已保留旧模板：$reason');
+        return (
+          ok: false,
+          message: '新模板下载校验失败，已保留旧模板：$reason',
+          source: null,
+        );
+      }
+      // Commit: move staging files onto the real cache paths
+      // (same directory, atomic rename), then swap profile state.
+      final Map<String, RuleSetRef> finalByTag = <String, RuleSetRef>{};
+      if (sampleOnly) {
+        await discardStaged();
+      } else {
+        for (final RuleSetRef target in targets) {
+          final RuleSetRef staged = stagedByTag[target.tag]!;
+          final String finalPath =
+              updater.localPathFor(target.copyWith(format: staged.format));
+          await Directory(updater.directoryPath).create(recursive: true);
+          await File(staged.path!).rename(finalPath);
+          finalByTag[target.tag] = RuleSetRef(
+            tag: target.tag,
+            url: target.url,
+            path: finalPath,
+            format: staged.format,
+            updateIntervalHours: target.updateIntervalHours,
+            downloadDetour: target.downloadDetour,
+            version: staged.version,
+            contentHash: staged.contentHash,
+            updatedAt: staged.updatedAt,
+            enabled: target.enabled,
+            sizeBytes: staged.sizeBytes,
+            lastSource: staged.lastSource,
+            sourceId: entry.id,
+            displayName: target.displayName,
+            entryCount: staged.entryCount,
+            myRecommended: target.myRecommended,
+          );
+        }
+      }
+      // Merge into the *current* library so entries added/copied
+      // while the download ran are preserved.
+      _profile = _profile.copyWith(
+        customRulesetSources: _libraryWith(entry),
+        ruleSets: candidateRuleSets
+            .map((RuleSetRef r) => finalByTag[r.tag] ?? r)
+            .toList(),
+      );
+      _rulesetStatus = '来源「${entry.name}」已更新并校验通过';
+      _persist();
+      notifyListeners();
+      _log('info', '自定义规则集来源「${entry.name}」模板已更新（下载校验通过）');
+      _reloadIfRunning();
+      return (
+        ok: true,
+        message: '已保存来源「${entry.name}」，新模板下载校验通过',
+        source: entry,
+      );
+    } catch (e) {
+      await discardStaged();
+      final String reason = _humanizeRulesetError(e);
+      _rulesetStatus = '新模板保存失败，已保留旧模板';
+      _log('warn', '自定义来源「${existing.name}」保存失败，已保留旧模板：$reason');
+      return (
+        ok: false,
+        message: '保存失败，已保留旧模板：$reason',
+        source: null,
+      );
+    } finally {
+      _updatingRuleSets = false;
+      _rulesetProgress = null;
+      notifyListeners();
+    }
+  }
+
+  /// Deletes a library entry. Deleting the source in use first
+  /// switches to SagerNet and only deletes after that switch's
+  /// downloads succeed; on failure the profile is rolled back so
+  /// the custom source stays in use with its caches intact.
+  /// Deleting an unused entry never reloads the kernel.
+  Future<CustomRulesetSourceResult> deleteCustomRulesetSource(
+    String sourceId,
+  ) async {
+    final CustomRulesetSource? existing =
+        _profile.customRulesetSourceById(sourceId);
+    if (existing == null) {
+      return (ok: false, message: '自定义来源不存在', source: null);
+    }
+    if (_profile.enabledRulesetSources.contains(sourceId)) {
+      if (_updatingRuleSets) {
+        return (ok: false, message: '规则集正在更新中，请稍后再删除', source: null);
+      }
+      final RoutingProfile snapshot = _profile.clone();
+      final String switchMessage =
+          await switchRulesetSource(RulesetSource.sagernet);
+      final List<RulesetUpdateResult> failures = lastRulesetResults
+          .where((RulesetUpdateResult r) => r.error != null)
+          .toList();
+      if (failures.isNotEmpty) {
+        _profile = snapshot;
+        _persist();
+        notifyListeners();
+        _reloadIfRunning();
+        _log('warn', '删除自定义来源「${existing.name}」前切换 SagerNet 失败，已保留该来源');
+        return (
+          ok: false,
+          message: '切换到 SagerNet 失败，已保留「${existing.name}」：$switchMessage',
+          source: null,
+        );
+      }
+    }
+    _profile = _profile.copyWith(
+      customRulesetSources: _profile.customRulesetSources
+          .where((CustomRulesetSource s) => s.id != sourceId)
+          .toList(),
+    );
+    _persist();
+    notifyListeners();
+    _log('info', '已删除自定义规则集来源「${existing.name}」');
+    return (ok: true, message: '已删除来源「${existing.name}」', source: null);
+  }
+
+  /// Per-card refresh. In use: force-update its sets. Not in use:
+  /// download-validate one representative set from the template
+  /// without switching or touching the running config, so a saved
+  /// source can be proven before it is selected.
+  Future<CustomRulesetSourceResult> refreshCustomRulesetSource(
+    String sourceId,
+  ) async {
+    final CustomRulesetSource? existing =
+        _profile.customRulesetSourceById(sourceId);
+    if (existing == null) {
+      return (ok: false, message: '自定义来源不存在', source: null);
+    }
+    final String? error = validateCustomRulesetTemplate(existing.urlTemplate);
+    if (error != null) {
+      return (ok: false, message: '「${existing.name}」$error', source: null);
+    }
+    if (_profile.enabledRulesetSources.contains(sourceId)) {
+      final String message =
+          await updateRuleSets(force: true, sourceId: sourceId);
+      final bool failed =
+          lastRulesetResults.any((RulesetUpdateResult r) => r.error != null);
+      return (ok: !failed, message: message, source: existing);
+    }
+    if (_updatingRuleSets) {
+      return (ok: false, message: '规则集正在更新中', source: null);
+    }
+    final String logical = _profile.ruleSets
+            .where((RuleSetRef r) => r.sourceId != 'custom-single')
+            .map((RuleSetRef r) => r.logicalTag)
+            .firstOrNull ??
+        'geosite-cn';
+    _updatingRuleSets = true;
+    _rulesetStatus = '正在校验来源「${existing.name}」…';
+    _rulesetProgress = (0, 1, logical);
+    notifyListeners();
+    try {
+      await _rulesetUpdater().downloadWithSource(RuleSetRef(
+        tag: '$logical@${existing.id}',
+        url: expandCustomRulesetTemplate(existing.urlTemplate, logical),
+        sourceId: existing.id,
+      ));
+      _rulesetStatus = '来源「${existing.name}」模板可用';
+      return (
+        ok: true,
+        message: '「${existing.name}」模板可用（已下载校验 $logical，未切换来源）',
+        source: existing,
+      );
+    } catch (e) {
+      final String reason = _humanizeRulesetError(e);
+      _rulesetStatus = '来源「${existing.name}」校验失败';
+      return (
+        ok: false,
+        message: '「${existing.name}」校验失败：$reason',
+        source: null,
+      );
+    } finally {
+      _updatingRuleSets = false;
+      _rulesetProgress = null;
+      notifyListeners();
+    }
   }
 
   void setPolicyEnabled(String policyId, bool enabled) {
@@ -2839,7 +3665,7 @@ class EngineController extends ChangeNotifier {
       final url = rulesetUrlFor(
         profile.rulesetSource,
         ref.tag,
-        customTemplate: profile.customRulesetTemplate,
+        customTemplate: profile.customTemplateForSource(profile.rulesetSource),
       );
       return url == null ? ref : ref.copyWith(url: url);
     }).toList();
@@ -3023,8 +3849,19 @@ class EngineController extends ChangeNotifier {
           _connectStage = null;
           _cancelWatchdog();
           _onKernelRunning();
-          if (_app?.settings.exitProbeTiming == 'onOpen') {
-            unawaited(_probeCurrentExit());
+          // Only the first running event of a connect session
+          // probes: hot-reload cycles also pass through
+          // starting -> running with the same generation, and
+          // probing on every reload (mode switch, settings edit,
+          // scene change) re-picked the exit far more often than
+          // the configured urltest interval.
+          if (_app?.settings.exitProbeTiming == 'onOpen' &&
+              _exitProbeArmedGeneration != _connectGeneration) {
+            _exitProbeArmedGeneration = _connectGeneration;
+            // Due-check only: a quick reconnect whose exit pool was
+            // probed inside its urltest interval does not re-probe
+            // (the kernel's own first round still runs on start).
+            unawaited(_probeCurrentExit(dueByPoolInterval: true));
           }
         }
         if (state == KernelState.stopped || state == KernelState.error) {
@@ -3039,6 +3876,10 @@ class EngineController extends ChangeNotifier {
           _sessionDestinations.clear();
           _sessionDestinationSeenIds.clear();
           _closedConnections.clear();
+          _sessionApps.clear();
+          _originByConnectionId.clear();
+          _appAttributionById.clear();
+          _destSourceById.clear();
         }
         if (state == KernelState.error && message != null) {
           _lastError = message;
@@ -3339,7 +4180,7 @@ class EngineController extends ChangeNotifier {
       // First remedy: force a urltest sweep so auto pools switch
       // away from a dead exit before blaming the kernel itself.
       _healthSwitchAttempted = true;
-      unawaited(_probeCurrentExit());
+      unawaited(_probeCurrentExit(force: true));
     } else if (_healthConsecutiveFailures >= healthFailureThreshold * 2 &&
         _wantConnected) {
       // Still dead after a switch attempt: treat as a wedged
@@ -4136,6 +4977,65 @@ class EngineController extends ChangeNotifier {
   String _probeTimerSignature = '';
   bool _probingCurrentExit = false;
   bool _probingAllNodes = false;
+
+  /// Probe arbitration ledger: pool id -> when that pool was last
+  /// actually probed, by ANY trigger (kernel periodic urltest
+  /// report, current-exit timing, all-nodes timing, manual sweep,
+  /// health remedy). The ten 测速与省电 items keep their own
+  /// settings, but they no longer stack: every automatic trigger
+  /// is a due-check against this ledger, so whichever schedule
+  /// fires first satisfies the others until their own interval
+  /// has elapsed since that real probe. Only an explicit manual
+  /// 测速 (and the health remedy) forces a probe regardless.
+  final Map<String, DateTime> _lastPoolProbeAt = <String, DateTime>{};
+
+  /// Effective kernel probe interval for [pool]: per-pool override
+  /// wins, else failover/load-balance use the failover check,
+  /// smart halves the urltest interval (floor 1m), auto uses it
+  /// as-is. Mirrors compiler.dart's urltest parameters.
+  Duration _effectivePoolInterval(ExitPool pool) {
+    final AppSettings? s = _app?.settings;
+    final int? override = pool.urltestIntervalSeconds;
+    if (override != null) {
+      return Duration(seconds: override.clamp(60, 86400).toInt());
+    }
+    return switch (pool.selectorType) {
+      SelectorType.failover || SelectorType.loadBalance => Duration(
+          seconds:
+              (s?.failoverCheckIntervalSeconds ?? 120).clamp(10, 3600).toInt()),
+      SelectorType.smart => Duration(
+          seconds: (((s?.urltestIntervalMinutes ?? 15).clamp(1, 60) * 30)
+              .clamp(60, 3600)
+              .toInt())),
+      _ => Duration(
+          minutes: (s?.urltestIntervalMinutes ?? 15).clamp(1, 60).toInt()),
+    };
+  }
+
+  bool _poolProbeDue(String poolId, Duration interval) {
+    final DateTime? last = _lastPoolProbeAt[poolId];
+    return last == null || _clock().difference(last) >= interval;
+  }
+
+  void _stampPoolProbed(Iterable<String> poolIds, [DateTime? at]) {
+    final DateTime stamp = at ?? _clock();
+    for (final String id in poolIds) {
+      final DateTime? last = _lastPoolProbeAt[id];
+      if (last == null || stamp.isAfter(last)) _lastPoolProbeAt[id] = stamp;
+    }
+  }
+
+  /// Connect generation whose first running event already fired
+  /// the onOpen exit probe (hot reloads reuse the generation).
+  int _exitProbeArmedGeneration = -1;
+
+  /// In-flight urltest sweep, coalesced: manual 测速 and the
+  /// scheduled all-nodes sweep can ask at once, and each
+  /// uncoalesced sweep re-probes its groups and can re-pick
+  /// their exits. A request covered by the in-flight pool set
+  /// joins it; a wider request waits, then sweeps its remainder.
+  Future<Map<String, int?>>? _urlTestSweepInFlight;
+  Set<String>? _urlTestSweepPoolIds;
   bool _appForeground = true;
   DateTime? _lastTrafficNotifyAt;
   DateTime? _lastTrafficSampleAt;
@@ -4149,7 +5049,9 @@ class EngineController extends ChangeNotifier {
     if (foreground && !was) {
       _lastTrafficNotifyAt = null;
       if (connected && _app?.settings.exitProbeTiming == 'onOpen') {
-        unawaited(_probeCurrentExit());
+        // 打开时 = due-check on return, gated by the exit pool's
+        // own urltest interval, not a separate cooldown switch.
+        unawaited(_probeCurrentExit(dueByPoolInterval: true));
       }
       notifyListeners();
     }
@@ -4190,14 +5092,18 @@ class EngineController extends ChangeNotifier {
     _probeTimerSignature = signature;
     _exitProbeTimer?.cancel();
     _allNodesProbeTimer?.cancel();
+    // `off` / `onOpen` parse to null: no periodic exit timer.
     final int? exitSeconds = int.tryParse(s?.exitProbeTiming ?? '');
     if (exitSeconds != null && exitSeconds > 0) {
+      final int clamped = exitSeconds.clamp(10, 86400).toInt();
       _exitProbeTimer = Timer.periodic(
-        Duration(seconds: exitSeconds),
-        (_) => unawaited(_probeCurrentExit()),
+        Duration(seconds: clamped),
+        (_) => unawaited(
+            _probeCurrentExit(dueInterval: Duration(seconds: clamped))),
       );
     }
-    final int allMinutes = s?.allNodesProbeIntervalMinutes ?? 0;
+    final int allMinutes =
+        (s?.allNodesProbeIntervalMinutes ?? 0).clamp(0, 1440).toInt();
     if (allMinutes > 0) {
       _allNodesProbeTimer = Timer.periodic(
         Duration(minutes: allMinutes),
@@ -4207,21 +5113,44 @@ class EngineController extends ChangeNotifier {
   }
 
   /// Probes the current exit group only (final pool, else first
-  /// pool) through the kernel urltest; no-op when disconnected.
-  Future<void> _probeCurrentExit() async {
-    if (!connected || _probingCurrentExit || _profile.pools.isEmpty) return;
+  /// urltest pool) through the kernel urltest; no-op disconnected.
+  /// Automatic callers pass a due interval ([dueByPoolInterval]
+  /// for 打开时 connect/foreground = the pool's effective urltest
+  /// interval, [dueInterval] for the timed exit setting = its own
+  /// seconds): if the pool was really probed inside that window
+  /// by any schedule, this trigger is already satisfied and does
+  /// nothing. [force] is the health remedy only.
+  Future<void> _probeCurrentExit({
+    bool force = false,
+    bool dueByPoolInterval = false,
+    Duration? dueInterval,
+  }) async {
+    if (!connected ||
+        _probingCurrentExit ||
+        _urlTestSweepInFlight != null ||
+        _profile.pools.isEmpty) {
+      return;
+    }
+    final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
+    final String? exitPoolId = urltestPools.contains(_profile.finalPoolId)
+        ? _profile.finalPoolId
+        : (urltestPools.isEmpty ? null : urltestPools.first);
+    if (exitPoolId == null) return;
+    if (!force) {
+      final ExitPool pool =
+          _profile.pools.firstWhere((ExitPool e) => e.id == exitPoolId);
+      final Duration interval = dueByPoolInterval
+          ? _effectivePoolInterval(pool)
+          : (dueInterval ?? Duration.zero);
+      if (!_poolProbeDue(exitPoolId, interval)) return;
+    }
     _probingCurrentExit = true;
     try {
       final tags = compileTags(_profile, _nodes,
           detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
-      // Manual / chain exit pools are selectors — no urltest
-      // group to trigger; probing them only logged failures.
-      final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
-      final String? exitPoolId = urltestPools.contains(_profile.finalPoolId)
-          ? _profile.finalPoolId
-          : (urltestPools.isEmpty ? null : urltestPools.first);
-      final String? tag = exitPoolId == null ? null : tags.poolTags[exitPoolId];
+      final String? tag = tags.poolTags[exitPoolId];
       if (tag != null) {
+        _stampPoolProbed(<String>[exitPoolId]);
         await KernelChannel.urlTestGroup(tag).catchError((Object e) {
           _log('warn', '出口测速触发失败（$tag）：$e');
           return false;
@@ -4240,7 +5169,16 @@ class EngineController extends ChangeNotifier {
     _probingAllNodes = true;
     try {
       if (connected) {
-        await urlTestAll();
+        // Only pools whose all-nodes interval has elapsed since
+        // their last real probe (any trigger) are swept; pools
+        // the kernel / exit timing / a manual sweep just probed
+        // are already satisfied and keep their exit.
+        final int minutes = _app?.settings.allNodesProbeIntervalMinutes ?? 0;
+        final Duration interval = Duration(minutes: minutes);
+        final Set<String> due = urltestPoolIds(_profile, _nodes)
+            .where((String id) => _poolProbeDue(id, interval))
+            .toSet();
+        if (due.isNotEmpty) await urlTestPools(due);
       } else {
         final List<ProxyNode> targets =
             _nodes.where((n) => n.isUsableExit).toList();
@@ -4343,12 +5281,30 @@ class EngineController extends ChangeNotifier {
     final Map<String, String> nodeIdByTag = tags.tagToNodeId;
     final Map<String, ({int? ms, String? error})> changed =
         <String, ({int? ms, String? error})>{};
-    bool selectionChanged = false;
+    final Map<String, String> poolIdByTag = <String, String>{
+      for (final MapEntry<String, String> e in tags.poolTags.entries)
+        e.value: e.key,
+    };
     for (final KernelGroup group in groups) {
+      // Kernel periodic urltest is a real probe: stamp the ledger
+      // so app-side schedules due-check against it instead of
+      // re-probing a pool the kernel just measured.
+      final String? probedPoolId = poolIdByTag[group.tag];
+      if (probedPoolId != null) {
+        int latestSec = 0;
+        for (final KernelGroupItem item in group.items) {
+          if (item.urlTestTimeSec > latestSec) {
+            latestSec = item.urlTestTimeSec;
+          }
+        }
+        if (latestSec > 0) {
+          _stampPoolProbed(<String>[probedPoolId],
+              DateTime.fromMillisecondsSinceEpoch(latestSec * 1000));
+        }
+      }
       if (group.selected.isNotEmpty &&
           _groupSelections[group.tag] != group.selected) {
         _groupSelections[group.tag] = group.selected;
-        selectionChanged = true;
       }
       for (final KernelGroupItem item in group.items) {
         final String? nodeId = nodeIdByTag[item.tag];
@@ -4378,42 +5334,109 @@ class EngineController extends ChangeNotifier {
         in List<void Function()>.of(_groupsWaiters)) {
       waiter();
     }
-    // 打开时测速：出口切换后测一次当前出口 (selection change only,
-    // so the probe's own group report cannot loop).
-    if (selectionChanged &&
-        connected &&
-        _app?.settings.exitProbeTiming == 'onOpen') {
-      unawaited(_probeCurrentExit());
-    }
+    // Deliberately no probe on selection change: urlTestGroup
+    // re-probes the whole group and can re-pick the exit, so
+    // probing because the selection changed feeds back into
+    // another selection change (the exit card visibly flapped
+    // between near-equal nodes). Delays for the new selection
+    // already arrive with this group report.
   }
 
-  /// Triggers a urltest sweep of every pool group and waits for
-  /// fresh delay reports. Returns node id -> delay ms (null = no
-  /// report within [timeout], i.e. unreachable through the proxy).
-  /// With unified delay on, runs a second warm round and reports
-  /// that, so every node is measured on the same basis.
-  /// Requires a running kernel; returns empty when not connected.
+  /// Manual 测速全部： force-sweeps every urltest pool group and
+  /// waits for fresh delay reports. Returns node id -> delay ms
+  /// (null = no report within [timeout]). With unified delay on,
+  /// runs a second warm round and reports that. Requires a
+  /// running kernel; returns empty when not connected. Manual
+  /// sweeps ignore due-checks and stamp the ledger, resetting
+  /// every automatic schedule's clock for the swept pools.
   Future<Map<String, int?>> urlTestAll({
     Duration timeout = const Duration(seconds: 15),
+  }) =>
+      urlTestPools(urltestPoolIds(_profile, _nodes), timeout: timeout);
+
+  /// Manual scoped sweep: only [poolIds] (intersected with real
+  /// urltest pools) are probed — 点本组只测本组，其他池出口不动.
+  Future<Map<String, int?>> urlTestPools(
+    Set<String> poolIds, {
+    Duration timeout = const Duration(seconds: 15),
   }) async {
-    if (!connected || _nodes.isEmpty) return const <String, int?>{};
-    final bool unified = _app?.settings.unifiedDelayEnabled ?? false;
-    Map<String, int?> result = await _urlTestRound(timeout);
-    if (unified && connected) {
-      result = await _urlTestRound(timeout);
+    final Set<String> wantedPools =
+        poolIds.intersection(urltestPoolIds(_profile, _nodes));
+    if (wantedPools.isEmpty || !connected || _nodes.isEmpty) {
+      return const <String, int?>{};
     }
-    return result;
+    final Future<Map<String, int?>>? inFlight = _urlTestSweepInFlight;
+    if (inFlight != null) {
+      final Set<String> covered = _urlTestSweepPoolIds ?? const <String>{};
+      if (covered.containsAll(wantedPools)) return inFlight;
+      // Wider than the running sweep: wait for it, then sweep
+      // only the remainder the running sweep did not cover.
+      await inFlight.catchError((Object _) => const <String, int?>{});
+      final Map<String, int?> rest =
+          await urlTestPools(wantedPools.difference(covered), timeout: timeout);
+      return rest;
+    }
+    late final Future<Map<String, int?>> sweep;
+    sweep = () async {
+      try {
+        if (!connected || _nodes.isEmpty) return const <String, int?>{};
+        _stampPoolProbed(wantedPools);
+        final bool unified = _app?.settings.unifiedDelayEnabled ?? false;
+        Map<String, int?> result = await _urlTestRound(wantedPools, timeout);
+        if (unified && connected) {
+          result = await _urlTestRound(wantedPools, timeout);
+        }
+        return result;
+      } finally {
+        if (identical(_urlTestSweepInFlight, sweep)) {
+          _urlTestSweepInFlight = null;
+          _urlTestSweepPoolIds = null;
+        }
+      }
+    }();
+    _urlTestSweepInFlight = sweep;
+    _urlTestSweepPoolIds = wantedPools;
+    return sweep;
   }
 
-  Future<Map<String, int?>> _urlTestRound(Duration timeout) async {
+  /// Manual sweep for a node scope （订阅 / 单节点测速）: borrows
+  /// the single urltest pool covering the most of [nodeIds]
+  /// (final pool wins ties) instead of sweeping every pool.
+  /// Nodes in no urltest pool stay absent from the result.
+  Future<Map<String, int?>> urlTestForNodes(
+    Set<String> nodeIds, {
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
+    String? bestPoolId;
+    int bestCover = 0;
+    for (final ExitPool pool in _profile.pools) {
+      if (!urltestPools.contains(pool.id)) continue;
+      final int cover = poolMembers(pool)
+          .where((ProxyNode n) => nodeIds.contains(n.id))
+          .length;
+      if (cover > bestCover ||
+          (cover == bestCover &&
+              cover > 0 &&
+              pool.id == _profile.finalPoolId)) {
+        bestCover = cover;
+        bestPoolId = pool.id;
+      }
+    }
+    if (bestPoolId == null) return const <String, int?>{};
+    return urlTestPools(<String>{bestPoolId}, timeout: timeout);
+  }
+
+  Future<Map<String, int?>> _urlTestRound(
+      Set<String> sweepPoolIds, Duration timeout) async {
     final tags = compileTags(_profile, _nodes,
         detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
-    // Only members of real urltest pools get a report. Manual /
-    // chain pools compile to selectors and nodes outside every
-    // auto pool are never probed by the kernel: absent from the
-    // result (unmeasured), never recorded as a fake timeout that
-    // would overwrite good TCP data.
-    final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
+    // Only members of the swept urltest pools get a report.
+    // Manual / chain pools compile to selectors and nodes outside
+    // every swept pool are never probed: absent from the result
+    // (unmeasured), never a fake timeout overwriting good data.
+    final Set<String> urltestPools =
+        sweepPoolIds.intersection(urltestPoolIds(_profile, _nodes));
     final Set<String> wanted = <String>{
       for (final ExitPool pool in _profile.pools)
         if (urltestPools.contains(pool.id))
@@ -4717,6 +5740,20 @@ class EngineController extends ChangeNotifier {
       <String, _SessionDestinationAcc>{};
   final Map<String, String> _sessionDestinationSeenIds = <String, String>{};
   final List<ClosedConnection> _closedConnections = <ClosedConnection>[];
+  final Map<String, _SessionAppAcc> _sessionApps = <String, _SessionAppAcc>{};
+
+  /// Merged source identity per connection id (kept past close so
+  /// a closing event with empty processInfo, and the destination /
+  /// app aggregates, retain the identified app).
+  final Map<String, ConnectionOrigin> _originByConnectionId =
+      <String, ConnectionOrigin>{};
+  final Map<String, _AppAttribution> _appAttributionById =
+      <String, _AppAttribution>{};
+
+  /// (host, origin key) currently refcounted in a destination's
+  /// sourceApps for this connection id.
+  final Map<String, (String, String)> _destSourceById =
+      <String, (String, String)>{};
 
   /// Session destinations, busiest first. Live counts are derived
   /// from the active set at read time.
@@ -4735,6 +5772,18 @@ class EngineController extends ChangeNotifier {
               outbounds: List<String>.unmodifiable(a.outbounds),
               lastActiveAt: a.lastActiveAt,
               liveConnections: liveByHost[a.host] ?? 0,
+              sourceApps: List<ConnectionOrigin>.unmodifiable(
+                a.sourceApps.values.toList()
+                  ..sort((ConnectionOrigin x, ConnectionOrigin y) {
+                    final int byKind = x.kind.index.compareTo(y.kind.index);
+                    if (byKind != 0) return byKind;
+                    final String xn =
+                        x.appName.isNotEmpty ? x.appName : x.packageName;
+                    final String yn =
+                        y.appName.isNotEmpty ? y.appName : y.packageName;
+                    return xn.compareTo(yn);
+                  }),
+              ),
             ))
         .toList()
       ..sort((a, b) {
@@ -4750,6 +5799,37 @@ class EngineController extends ChangeNotifier {
   /// session only — cleared when the kernel stops).
   List<ClosedConnection> get recentClosedConnections =>
       List<ClosedConnection>.unmodifiable(_closedConnections.reversed);
+
+  /// Per-source-app session traffic, busiest first (apps, plus
+  /// the SkyLane-internal / LAN-device / 未识别 buckets). Live
+  /// counts are derived from the active set at read time.
+  List<SessionAppTraffic> get sessionAppTraffic {
+    final Map<String, int> liveByKey = <String, int>{};
+    for (final _ActiveConnectionAcc acc in _activeConnections.values) {
+      final String key = acc.origin.key;
+      liveByKey[key] = (liveByKey[key] ?? 0) + 1;
+    }
+    final List<SessionAppTraffic> list = _sessionApps.entries
+        .map((MapEntry<String, _SessionAppAcc> e) => SessionAppTraffic(
+              origin: e.value.origin,
+              connections: e.value.connections,
+              liveConnections: liveByKey[e.key] ?? 0,
+              uplinkBytes: e.value.uplinkBytes,
+              downlinkBytes: e.value.downlinkBytes,
+              outbounds: List<String>.unmodifiable(e.value.outbounds),
+              routeOutbounds: List<String>.unmodifiable(e.value.routeOutbounds),
+              destinations: List<String>.unmodifiable(e.value.destinations),
+              lastActiveAt: e.value.lastActiveAt,
+            ))
+        .toList()
+      ..sort((SessionAppTraffic a, SessionAppTraffic b) {
+        final int byBytes = b.totalBytes.compareTo(a.totalBytes);
+        if (byBytes != 0) return byBytes;
+        final int byCount = b.connections.compareTo(a.connections);
+        return byCount != 0 ? byCount : a.origin.key.compareTo(b.origin.key);
+      });
+    return list;
+  }
 
   static String _sessionHostOf(String domain, String destination) {
     if (domain.trim().isNotEmpty) return domain.trim().toLowerCase();
@@ -4787,6 +5867,7 @@ class EngineController extends ChangeNotifier {
               downlinkBytes: e.value.downlinkBytes,
               since: e.value.since,
               chain: e.value.chain,
+              origin: e.value.origin,
             ))
         .toList()
       ..sort((a, b) {
@@ -4819,6 +5900,19 @@ class EngineController extends ChangeNotifier {
 
   void _onConnectionEvents(List<KernelConnectionEvent> events) {
     for (final event in events) {
+      // Source identity, merged across this connection's events:
+      // processInfo may only arrive on a later update, and a
+      // closing event may carry none — neither may lose the app.
+      final ConnectionOrigin origin = event.id.isEmpty
+          ? ConnectionOrigin.fromEvent(event)
+          : (_originByConnectionId[event.id] ?? const ConnectionOrigin())
+              .merge(ConnectionOrigin.fromEvent(event));
+      if (event.id.isNotEmpty) {
+        _originByConnectionId[event.id] = origin;
+        while (_originByConnectionId.length > 5000) {
+          _originByConnectionId.remove(_originByConnectionId.keys.first);
+        }
+      }
       // Active list first: it tracks every live connection even
       // when hit recording is opted out for its policy below.
       // Update events for an unseen id (missed new, e.g. UI
@@ -4856,6 +5950,7 @@ class EngineController extends ChangeNotifier {
             chain: event.chain.isNotEmpty
                 ? event.chain
                 : (closing?.chain ?? const <String>[]),
+            origin: (closing?.origin ?? const ConnectionOrigin()).merge(origin),
           ));
           while (_closedConnections.length > 500) {
             _closedConnections.removeAt(0);
@@ -4876,6 +5971,7 @@ class EngineController extends ChangeNotifier {
           }
           if (event.rule.isNotEmpty) acc.rule = event.rule;
           if (event.network.isNotEmpty) acc.network = event.network;
+          acc.origin = acc.origin.merge(origin);
           if (event.uplinkDelta > 0) acc.uplinkBytes += event.uplinkDelta;
           if (event.downlinkDelta > 0) {
             acc.downlinkBytes += event.downlinkDelta;
@@ -4943,6 +6039,42 @@ class EngineController extends ChangeNotifier {
               dest.outbounds.add(tag);
             }
           }
+          // Source apps for this destination, refcounted per
+          // connection so late identification (or a sniffed host
+          // change) moves the ref instead of listing both the
+          // 未识别 bucket and the real app.
+          if (event.id.isEmpty) {
+            dest.sourceApps[origin.key] = origin;
+            dest.sourceAppRefs[origin.key] =
+                (dest.sourceAppRefs[origin.key] ?? 0) + 1;
+          } else {
+            final (String, String)? previous = _destSourceById[event.id];
+            if (previous == null ||
+                previous.$1 != host ||
+                previous.$2 != origin.key) {
+              if (previous != null) {
+                final _SessionDestinationAcc? prevDest =
+                    _sessionDestinations[previous.$1];
+                if (prevDest != null) {
+                  final int refs =
+                      (prevDest.sourceAppRefs[previous.$2] ?? 1) - 1;
+                  if (refs <= 0) {
+                    prevDest.sourceAppRefs.remove(previous.$2);
+                    prevDest.sourceApps.remove(previous.$2);
+                  } else {
+                    prevDest.sourceAppRefs[previous.$2] = refs;
+                  }
+                }
+              }
+              dest.sourceAppRefs[origin.key] =
+                  (dest.sourceAppRefs[origin.key] ?? 0) + 1;
+              _destSourceById[event.id] = (host, origin.key);
+              while (_destSourceById.length > 5000) {
+                _destSourceById.remove(_destSourceById.keys.first);
+              }
+            }
+            dest.sourceApps[origin.key] = origin;
+          }
           dest.lastActiveAt = _clock();
           // Bound memory: evict the quietest destination past cap.
           while (_sessionDestinations.length > 500) {
@@ -4958,6 +6090,90 @@ class EngineController extends ChangeNotifier {
             if (quietest == null) break;
             _sessionDestinations.remove(quietest);
           }
+        }
+      }
+      // Per-app session accumulation （按应用）: independent of the
+      // per-policy 记录命中 opt-out, like destinations. A
+      // connection first seen as 未识别 and identified later
+      // moves its count + already-counted bytes to the real app
+      // bucket, so the unknown row never keeps traffic that is
+      // known to belong to an app.
+      {
+        final String appKey = origin.key;
+        final _SessionAppAcc bucket = _sessionApps.putIfAbsent(
+          appKey,
+          () => _SessionAppAcc(origin, _clock()),
+        );
+        bucket.origin = bucket.origin.merge(origin);
+        final int up = event.uplinkDelta > 0 ? event.uplinkDelta : 0;
+        final int down = event.downlinkDelta > 0 ? event.downlinkDelta : 0;
+        if (event.id.isEmpty) {
+          bucket.connections++;
+        } else {
+          final _AppAttribution? attribution = _appAttributionById[event.id];
+          if (attribution == null) {
+            bucket.connections++;
+            _appAttributionById[event.id] = _AppAttribution(appKey);
+            while (_appAttributionById.length > 5000) {
+              _appAttributionById.remove(_appAttributionById.keys.first);
+            }
+          } else if (attribution.key != appKey) {
+            final _SessionAppAcc? previous = _sessionApps[attribution.key];
+            if (previous != null) {
+              if (previous.connections > 0) previous.connections--;
+              previous.uplinkBytes -= attribution.uplinkBytes;
+              previous.downlinkBytes -= attribution.downlinkBytes;
+              bucket.uplinkBytes += attribution.uplinkBytes;
+              bucket.downlinkBytes += attribution.downlinkBytes;
+              // The 未识别 bucket this connection just left must
+              // not linger as an empty row once nothing is left
+              // in it.
+              if (previous.connections <= 0 && previous.totalBytes <= 0) {
+                _sessionApps.remove(attribution.key);
+              }
+            }
+            bucket.connections++;
+            attribution.key = appKey;
+          }
+          final _AppAttribution current = _appAttributionById[event.id]!;
+          current.uplinkBytes += up;
+          current.downlinkBytes += down;
+        }
+        bucket.uplinkBytes += up;
+        bucket.downlinkBytes += down;
+        if (event.outbound.isNotEmpty &&
+            !bucket.outbounds.contains(event.outbound)) {
+          bucket.outbounds.add(event.outbound);
+        }
+        final String routeHead = event.routeOutbound;
+        if (routeHead.isNotEmpty &&
+            !bucket.routeOutbounds.contains(routeHead)) {
+          bucket.routeOutbounds.add(routeHead);
+        }
+        String appHost = _sessionHostOf(event.domain, event.destination);
+        if (appHost.isEmpty && event.id.isNotEmpty) {
+          appHost = _sessionDestinationSeenIds[event.id] ?? '';
+        }
+        if (appHost.isNotEmpty &&
+            bucket.destinations.length < 50 &&
+            !bucket.destinations.contains(appHost)) {
+          bucket.destinations.add(appHost);
+        }
+        bucket.lastActiveAt = _clock();
+        // Bound memory: evict the quietest bucket past cap (the
+        // internal / unknown buckets are ordinary rows here).
+        while (_sessionApps.length > 500) {
+          String? quietest;
+          int? quietestBytes;
+          _sessionApps.forEach((String k, _SessionAppAcc a) {
+            if (k == appKey) return;
+            if (quietestBytes == null || a.totalBytes < quietestBytes!) {
+              quietest = k;
+              quietestBytes = a.totalBytes;
+            }
+          });
+          if (quietest == null) break;
+          _sessionApps.remove(quietest);
         }
       }
       // Attribute by route head (chain last), not the final node:
@@ -5832,7 +7048,7 @@ class EngineController extends ChangeNotifier {
       ruleSets: _rebuildVariants(
         _profile.ruleSets,
         _profile.enabledRulesetSources,
-        customTemplate: _profile.customRulesetTemplate,
+        customTemplates: _profile.customRulesetTemplatesById,
       ),
     );
     _loaded = true;

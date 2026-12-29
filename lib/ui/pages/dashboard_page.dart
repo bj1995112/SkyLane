@@ -1109,13 +1109,14 @@ class _DashboardPageState extends State<DashboardPage>
       builder: (BuildContext context, BoxConstraints constraints) {
         // Narrow screens: the status capsule drops the inbound
         // detail (the version line below repeats it) instead of
-        // squeezing the title. Compact effective width (320px, or
-        // large text on a normal phone): the capsule moves to its
-        // own row at full width. The app title is never shrunk
-        // with a FittedBox -- it used to render at ~27px instead
-        // of 32px on every <380px phone.
+        // squeezing the title. The capsule only moves to its own
+        // row when the measured title + capsule + both buttons
+        // really do not fit -- an estimated width/text-scale
+        // threshold used to drop it on phones where one row was
+        // fine. The app title is never shrunk with a FittedBox --
+        // it used to render at ~27px instead of 32px on every
+        // <380px phone.
         final TextScaler scaler = MediaQuery.textScalerOf(context);
-        final double scale = scaler.scale(1);
         final bool narrow = constraints.maxWidth < 380;
         final TextStyle titleStyle = AppText.of(context)
             .pageTitle()
@@ -1133,11 +1134,31 @@ class _DashboardPageState extends State<DashboardPage>
         )..layout();
         final double titleWidth = titlePainter.width;
         titlePainter.dispose();
-        final bool compact = constraints.maxWidth / scale < 340 ||
-            titleWidth + 176 > constraints.maxWidth;
+        // Measure the capsule label the same way, then add its
+        // real chrome (padding, status dot, gap, border) so the
+        // one-row decision uses actual widths at the current
+        // font and text scale instead of a fixed allowance.
+        final String capsuleLabel = narrow
+            ? context.tr(_stateLabel)
+            : '${context.tr(_stateLabel)} · $inbound';
+        final TextStyle capsuleStyle =
+            AppText.of(context).caption(context.palette.textPrimary);
+        final TextPainter capsulePainter = TextPainter(
+          text: TextSpan(text: capsuleLabel, style: capsuleStyle),
+          textDirection: Directionality.of(context),
+          textScaler: scaler,
+          maxLines: 1,
+        )..layout();
+        final double capsuleWidth =
+            capsulePainter.width + AppSpacing.s10 * 2 + 7 + AppSpacing.s6 + 2;
+        capsulePainter.dispose();
+        final bool compact =
+            titleWidth + AppSpacing.sm * 3 + capsuleWidth + 44 * 2 >
+                constraints.maxWidth;
         // Extreme large text: even title + buttons overflow, so
         // the buttons join the capsule row below the title.
-        final bool buttonsBelow = titleWidth + 96 > constraints.maxWidth;
+        final bool buttonsBelow =
+            titleWidth + AppSpacing.sm * 2 + 44 * 2 > constraints.maxWidth;
         final bool titleOverflows = titleWidth > constraints.maxWidth;
         final Widget title = Text(
           AppConfig.appName,
@@ -1173,11 +1194,8 @@ class _DashboardPageState extends State<DashboardPage>
               const SizedBox(width: AppSpacing.s6),
               Flexible(
                 child: Text(
-                  narrow
-                      ? context.tr(_stateLabel)
-                      : '${context.tr(_stateLabel)} · $inbound',
-                  style:
-                      AppText.of(context).caption(context.palette.textPrimary),
+                  capsuleLabel,
+                  style: capsuleStyle,
                 ),
               ),
             ],
@@ -1311,10 +1329,11 @@ class _DashboardPageState extends State<DashboardPage>
                   ],
                 )
               else
-                // Capsule alone on row two, right edge aligned
-                // with the button group above it.
+                // Capsule alone on row two, left-aligned with
+                // the title/version column instead of hanging
+                // under the button group.
                 Align(
-                  alignment: Alignment.centerRight,
+                  alignment: Alignment.centerLeft,
                   child: capsule,
                 ),
             ],
@@ -2310,8 +2329,7 @@ class _DashboardPageState extends State<DashboardPage>
   /// Mode switch applies immediately: the engine persists and
   /// hot-reloads while connected. Manual pins the node currently
   /// on display so switching modes never jumps exits; auto/smart
-  /// trigger a urltest sweep when connected so the kernel
-  /// re-picks right away instead of at the next interval.
+  /// re-pick on the pool's own urltest cycle after the reload.
   void _switchExitMode(
     BuildContext context,
     ExitPool pool,
@@ -2335,7 +2353,8 @@ class _DashboardPageState extends State<DashboardPage>
       return;
     }
     engine.setPoolSelector(pool.id, selectorType: type);
-    if (connected) unawaited(engine.urlTestAll());
+    // No forced sweep on mode switch (see pool panel): recent
+    // results stand until the pool's own cycle or a manual 测速.
     showSkySnackBar(
       context,
       type == SelectorType.auto

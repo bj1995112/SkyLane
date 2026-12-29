@@ -1717,11 +1717,22 @@ class _Compiler {
       url: urlOk ? rawUrl! : defaultUrltestUrl,
       interval: seconds == null
           ? interval
-          : _formatUrltestInterval(seconds.clamp(10, 86400).toInt()),
+          : _formatUrltestInterval(seconds.clamp(60, 86400).toInt()),
       tolerance: pool.urltestToleranceMs == null
           ? tolerance
           : pool.urltestToleranceMs!.clamp(0, 1000).toInt(),
     );
+  }
+
+  /// idle_timeout for a urltest [interval] string (`15m`,
+  /// `7m30s`, `2h`...): at least 30m, never below the interval.
+  static String _idleTimeoutFor(String interval) {
+    int seconds = 0;
+    for (final RegExpMatch m in RegExp(r'(\d+)(h|m|s)').allMatches(interval)) {
+      final int v = int.parse(m.group(1)!);
+      seconds += switch (m.group(2)) { 'h' => v * 3600, 'm' => v * 60, _ => v };
+    }
+    return _formatUrltestInterval(seconds < 1800 ? 1800 : seconds);
   }
 
   static String _formatUrltestInterval(int seconds) {
@@ -1749,7 +1760,10 @@ class _Compiler {
       'url': url,
       'interval': interval,
       'tolerance': tolerance,
-      'idle_timeout': '30m',
+      // sing-box requires interval <= idle_timeout: a 60m global
+      // interval or a long per-pool override must not compile
+      // into a config the kernel rejects.
+      'idle_timeout': _idleTimeoutFor(interval),
       'interrupt_exist_connections': options.interruptExistConnections,
     };
   }
@@ -3465,6 +3479,13 @@ class _Compiler {
       'rules': rules,
       'rule_set': _declaredRuleSets.map(_ruleSet).toList(),
       'final': _finalTag,
+      // Always resolve the originating process/package: package_name
+      // policies need it, and 洞察 attributes every connection to its
+      // source app (TUN) / internal user / LAN device from the
+      // processInfo the kernel reports. Without find_process the
+      // kernel only looks the owner up when a rule needs it, so
+      // most connections would read as unidentified.
+      'find_process': true,
       'auto_detect_interface': true,
       if (const <String>{'default', 'hybrid', 'fallback'}
           .contains(options.networkStrategy))

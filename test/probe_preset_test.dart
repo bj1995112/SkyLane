@@ -265,7 +265,7 @@ void main() {
     });
   });
 
-  testWidgets('测速与省电组：预设一键套用，高级微调变自定义', (tester) async {
+  testWidgets('测速与省电组：列表展开、预设套用、单项微调变自定义', (tester) async {
     tester.view.physicalSize = const Size(390, 8000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -285,46 +285,136 @@ void main() {
     await tester.tap(find.text('测速与省电'));
     await tester.pump();
 
-    // Merged group with the three presets; advanced items folded.
-    expect(find.text('测速与省电'), findsOneWidget);
+    // 预设 + 十项各一行折叠列表，当前值在行尾，不再平铺 chips。
     expect(find.text('测速预设'), findsOneWidget);
-    expect(find.text('省电'), findsOneWidget);
-    // 泄漏组也有「均衡」chip，预设组在页面最前，取首个。
     expect(find.text('均衡 · 推荐'), findsWidgets);
-    expect(find.text('灵敏'), findsOneWidget);
-    expect(find.text('高级（单项微调）'), findsOneWidget);
-    expect(find.text('urltest 测试间隔'), findsNothing);
+    expect(find.text('高级（单项微调）'), findsNothing);
+    expect(find.text('urltest 测试间隔'), findsOneWidget);
+    expect(find.text('当前出口定时测速'), findsOneWidget);
+    expect(find.text('15 分钟'), findsWidgets);
     expect(controller.settings.probePreset, ProbePreset.balanced);
 
-    // One tap applies the whole sensitive preset.
-    await tester.tap(find.text('灵敏').first);
+    // 展开预设行，一键套用灵敏。
+    await tester.tap(find.byKey(const ValueKey<String>('power-row-测速预设')));
+    await tester.pump();
+    await tester
+        .tap(find.byKey(const ValueKey<String>('probe-preset-sensitive')));
     await tester.pump();
     expect(controller.settings.probePreset, ProbePreset.sensitive);
     expect(controller.settings.urltestIntervalMinutes, 5);
     expect(controller.settings.unifiedDelayEnabled, isTrue);
     expect(find.textContaining('当前灵敏'), findsOneWidget);
 
-    // Advanced fold holds the moved urltest items exactly once.
-    await tester.tap(find.text('高级（单项微调）'));
-    await tester.pumpAndSettle();
-    expect(find.text('urltest 测试间隔'), findsOneWidget);
-    expect(find.text('urltest 切换容差'), findsOneWidget);
-    expect(find.text('Unified delay'), findsOneWidget);
-    expect(find.text('当前出口定时测速'), findsOneWidget);
-
-    // A single-item tweak flips the preset to 自定义.
-    await tester.tap(find.text('50ms · 推荐'));
+    // 展开容差行，点均衡预设值 50ms：单项微调变自定义。
+    await tester
+        .tap(find.byKey(const ValueKey<String>('power-row-urltest 切换容差')));
+    await tester.pump();
+    await tester.tap(
+        find.byKey(const ValueKey<String>('power-preset-urltest 切换容差-50')));
     await tester.pump();
     expect(controller.settings.urltestToleranceMs, 50);
     expect(controller.settings.probePreset, ProbePreset.custom);
-    expect(find.text('自定义'), findsOneWidget);
-    expect(find.textContaining('当前自定义'), findsOneWidget);
+    // 预设行值 + 自定义输入标题都叫「自定义」。
+    expect(find.text('自定义'), findsWidgets);
 
-    // Tapping a preset again overwrites the tweak wholesale.
-    await tester.tap(find.text('省电').first);
+    // 再套省电覆盖微调。
+    await tester
+        .tap(find.byKey(const ValueKey<String>('probe-preset-powerSaver')));
     await tester.pump();
     expect(controller.settings.probePreset, ProbePreset.powerSaver);
     expect(controller.settings.urltestIntervalMinutes, 30);
-    expect(find.text('自定义'), findsNothing);
+    expect(
+        find.byKey(const ValueKey<String>('probe-preset-custom')),
+        findsNothing);
+  });
+
+  testWidgets('测速与省电组：自定义输入、单位展开、关闭开关', (tester) async {
+    tester.view.physicalSize = const Size(390, 8000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final AppController controller = AppController();
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SettingsPage(engine: engine, controller: controller),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('测速与省电'));
+    await tester.pump();
+
+    // 当前出口：展开选「关闭」。
+    await tester.tap(find.byKey(const ValueKey<String>('power-row-当前出口定时测速')));
+    await tester.pump();
+    await tester
+        .tap(find.byKey(const ValueKey<String>('power-option-当前出口定时测速-off')));
+    await tester.pump();
+    expect(controller.settings.exitProbeTiming, 'off');
+    expect(find.text('关闭'), findsWidgets);
+
+    // 同行自定义 90 秒（单位列表同款展开选秒）。
+    final Finder exitCustom =
+        find.byKey(const ValueKey<String>('power-custom-当前出口定时测速'));
+    await tester.enterText(
+        find.descendant(of: exitCustom, matching: find.byType(TextField)),
+        '90');
+    await tester
+        .tap(find.descendant(of: exitCustom, matching: find.text('单位')));
+    await tester.pump();
+    await tester.tap(find.descendant(
+        of: exitCustom,
+        matching: find.byKey(const ValueKey<String>('power-unit-秒'))));
+    await tester.pump();
+    await tester
+        .tap(find.descendant(of: exitCustom, matching: find.text('保存')));
+    await tester.pump();
+    expect(controller.settings.exitProbeTiming, '90');
+
+    // urltest 间隔自定义 20 分钟；越界输入不保存并提示。
+    await tester
+        .tap(find.byKey(const ValueKey<String>('power-row-urltest 测试间隔')));
+    await tester.pump();
+    final Finder intervalCustom =
+        find.byKey(const ValueKey<String>('power-custom-urltest 测试间隔'));
+    final Finder intervalField =
+        find.descendant(of: intervalCustom, matching: find.byType(TextField));
+    await tester.enterText(intervalField, '999');
+    await tester
+        .tap(find.descendant(of: intervalCustom, matching: find.text('保存')));
+    await tester.pump();
+    expect(controller.settings.urltestIntervalMinutes, 15);
+    expect(find.textContaining('范围内'), findsOneWidget);
+    await tester.enterText(intervalField, '20');
+    await tester
+        .tap(find.descendant(of: intervalCustom, matching: find.text('保存')));
+    await tester.pump();
+    expect(controller.settings.urltestIntervalMinutes, 20);
+    expect(controller.settings.probePreset, ProbePreset.custom);
+  });
+
+  group('urltest idle_timeout 跟随间隔', () {
+    test('60m interval compiles idle_timeout >= interval', () {
+      final Map<String, dynamic> config = compileConfig(
+        _profile(SelectorType.auto),
+        <ProxyNode>[_node('a'), _node('b')],
+        options: const CompileOptions(urltestIntervalMinutes: 60),
+      );
+      final Map<String, dynamic> u = _urltests(config).first;
+      expect(u['interval'], '60m');
+      expect(u['idle_timeout'], '1h');
+    });
+
+    test('short interval keeps 30m idle floor', () {
+      final Map<String, dynamic> config = compileConfig(
+        _profile(SelectorType.auto),
+        <ProxyNode>[_node('a'), _node('b')],
+        options: const CompileOptions(urltestIntervalMinutes: 15),
+      );
+      expect(_urltests(config).first['idle_timeout'], '30m');
+    });
   });
 }

@@ -430,8 +430,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     }
     final String interval = _urltestIntervalController.text.trim();
     if (interval.isNotEmpty &&
-        (int.tryParse(interval) == null || int.parse(interval) < 10)) {
-      return '测速间隔至少 10 秒';
+        (int.tryParse(interval) == null || int.parse(interval) < 60)) {
+      return '测速间隔至少 60 秒';
     }
     final String tolerance = _urltestToleranceController.text.trim();
     if (tolerance.isNotEmpty &&
@@ -812,7 +812,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                                       setState(() => _error = null),
                                   decoration: skyInputDecoration(
                                     context,
-                                    label: '间隔（秒）',
+                                    label: '间隔（秒，至少 60）',
                                     hint: '如 300',
                                     icon: Icons.timer_outlined,
                                   ),

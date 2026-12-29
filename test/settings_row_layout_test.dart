@@ -1,6 +1,6 @@
 /// Row-layout regression: wide trailing controls must not squeeze
 /// explanations into ellipsis or shrink values with FittedBox.
-/// Covers the urltest interval stepper (stacked layout), SkyRow
+/// Covers the urltest interval expandable row, SkyRow
 /// subtitle wrapping, SkyDropdownRow long labels, SkyPrimaryButton
 /// long labels and SectionCard trailing squeeze. All data is fake.
 library;
@@ -33,8 +33,7 @@ bool _exceeded(WidgetTester tester, String text) {
 }
 
 void main() {
-  testWidgets('urltest 间隔行：说明全宽不截断，步进器在说明下方且数值不缩字',
-      (WidgetTester tester) async {
+  testWidgets('urltest 间隔行：折叠一行，展开说明全宽不截断且可自定义输入', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(320, 8000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -53,65 +52,28 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('测速与省电'));
     await tester.pump();
-    await tester.tap(find.text('高级（单项微调）'));
-    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    // 折叠列表：标题与当前值一行，说明与自定义输入不占地方。
+    expect(find.text('urltest 测试间隔'), findsOneWidget);
+    expect(find.text('15 分钟'), findsWidgets);
+
+    await tester
+        .tap(find.byKey(const ValueKey<String>('power-row-urltest 测试间隔')));
+    await tester.pump();
     expect(tester.takeException(), isNull);
 
-    const String subtitle = '自动选优重新测速排名的周期，智能模式取一半'
-        '（下限 1 分钟）· 推荐 15 分钟 · 热重载';
-    expect(find.text('urltest 测试间隔'), findsOneWidget);
+    const String subtitle = '自动池的内核测速周期，也是「打开时」出口'
+        '检查的到期标准；智能取一半（下限 1 分钟）· 推荐 15 分钟';
     expect(find.text(subtitle), findsOneWidget);
-    expect(_exceeded(tester, subtitle), isFalse,
-        reason: '说明尾部「推荐 15 分钟 · 热重载」不得被截断');
-
-    // Value at full size in its fixed-width slot, no FittedBox.
-    // (「15 分钟」 also appears as a chip above; pick the bold
-    // 16px stepper value.)
-    Finder stepperValue(String text) => find.byWidgetPredicate(
-          (Widget w) =>
-              w is Text &&
-              w.data == text &&
-              w.style?.fontSize == AppType.bodyStrong,
-        );
-    expect(stepperValue('15 分钟'), findsOneWidget);
+    expect(_exceeded(tester, subtitle), isFalse, reason: '展开说明全宽折行，尾部不得被截断');
+    // 预设值列表 + 自定义输入 + 单位行都在展开区。
+    expect(find.textContaining('均衡 · 15 分钟'), findsOneWidget);
+    final Finder custom =
+        find.byKey(const ValueKey<String>('power-custom-urltest 测试间隔'));
+    expect(find.descendant(of: custom, matching: find.byType(TextField)),
+        findsOneWidget);
     expect(
-      find.ancestor(
-          of: stepperValue('15 分钟'), matching: find.byType(FittedBox)),
-      findsNothing,
-    );
-    final Text value = tester.widget<Text>(stepperValue('15 分钟'));
-    expect(value.style?.fontWeight, FontWeight.w700);
-    expect(
-      tester
-          .renderObject<RenderParagraph>(stepperValue('15 分钟'))
-          .didExceedMaxLines,
-      isFalse,
-    );
-
-    // Stepper sits below the subtitle, buttons keep 44 targets.
-    final double subtitleBottom = tester.getBottomLeft(find.text(subtitle)).dy;
-    final Finder minus = find.byTooltip('减少');
-    final Finder plus = find.byTooltip('增加');
-    expect(tester.getTopLeft(minus).dy, greaterThanOrEqualTo(subtitleBottom));
-    expect(tester.getSize(minus).width, greaterThanOrEqualTo(44));
-    expect(tester.getSize(minus).height, greaterThanOrEqualTo(44));
-    expect(tester.getSize(plus).width, greaterThanOrEqualTo(44));
-    // Value slot is the fixed ~72 wide, centred between buttons.
-    expect(
-      tester.getCenter(stepperValue('15 分钟')).dx,
-      closeTo(
-        (tester.getCenter(minus).dx + tester.getCenter(plus).dx) / 2,
-        1,
-      ),
-    );
-
-    await tester.tap(plus);
-    await tester.pump();
-    expect(controller.settings.urltestIntervalMinutes, 16);
-    expect(stepperValue('16 分钟'), findsOneWidget);
-    await tester.tap(minus);
-    await tester.pump();
-    expect(controller.settings.urltestIntervalMinutes, 15);
+        find.descendant(of: custom, matching: find.text('单位')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

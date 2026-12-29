@@ -256,6 +256,10 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   // Common actions
   '取消': 'Cancel',
   '保存': 'Save',
+  '秒': 's',
+  '分钟': 'min',
+  '小时': 'h',
+  '单位': 'Unit',
   '删除': 'Delete',
   '关闭': 'Close',
   '完成': 'Done',

@@ -1063,6 +1063,24 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     private var connectionStore: Connections? = null
     private val connectionSnapshot = mutableMapOf<String, ConnSnapshot>()
 
+    // Package -> display label cache for connection source apps.
+    // Only touched under connectionStoreLock (writeConnectionEvents),
+    // so a plain map is safe; capped like the UID package cache.
+    private val appLabelCache = mutableMapOf<String, String>()
+
+    private fun appLabel(packageName: String): String {
+        appLabelCache[packageName]?.let { return it }
+        val label = try {
+            val info = packageManager.getApplicationInfo(packageName, 0)
+            packageManager.getApplicationLabel(info).toString()
+        } catch (_: Exception) {
+            ""
+        }
+        if (appLabelCache.size > 512) appLabelCache.clear()
+        appLabelCache[packageName] = label
+        return label
+    }
+
     private val logClientHandler = object : CommandClientHandler {
         override fun connected() {
             stageLog("logClient connected")
@@ -1223,6 +1241,49 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                                 "domain" to conn.domain,
                                 "destination" to conn.destination,
                                 "network" to conn.network,
+                                // Source identity for 洞察 (per-app /
+                                // internal / LAN-device attribution):
+                                // source address, accepting inbound
+                                // and authenticated user, plus the
+                                // resolved originating process. The
+                                // compiler emits route.find_process
+                                // so the kernel populates processInfo
+                                // (packageNames = real source app on
+                                // TUN). Binding names follow the
+                                // sing-ffi shape of the fields above
+                                // (Go Source/Inbound/InboundType/User
+                                // -> lower-camel properties;
+                                // ProcessInfo is a nested object whose
+                                // PackageNames() StringIterator
+                                // accessor becomes a List<String>
+                                // property, like conn.chain; Go
+                                // ProcessID/UserID become
+                                // processId/userId, as in
+                                // ConnectionOwner). CI compiles this
+                                // against the real AAR; a renamed
+                                // binding fails there, not silently.
+                                "source" to conn.source,
+                                "inbound" to conn.inbound,
+                                "inboundType" to conn.inboundType,
+                                "user" to conn.user,
+                                "processInfo" to conn.processInfo?.let { info ->
+                                    mapOf<String, Any?>(
+                                        "processId" to info.processId,
+                                        "userId" to info.userId,
+                                        "userName" to info.userName,
+                                        "processPath" to info.processPath,
+                                        "packageNames" to info.packageNames,
+                                        // Display labels parallel to
+                                        // packageNames ("" when the
+                                        // label cannot be read), so
+                                        // Dart never has to load the
+                                        // full installed-app list (with
+                                        // icons) just to name a source.
+                                        "appNames" to info.packageNames.map {
+                                            appLabel(it)
+                                        },
+                                    )
+                                },
                             )
                         out.add(event(type, uplinkDelta, downlinkDelta))
                         // First seen already closed (short-lived

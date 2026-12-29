@@ -259,6 +259,12 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('连接 1'));
       await tester.pump();
+      // Filters are collapsed by default behind a summary row
+      // that still shows the current route/sort.
+      expect(find.textContaining('筛选：全部去向 · 按流量'), findsOneWidget);
+      expect(find.bySemanticsLabel('全部去向'), findsNothing);
+      await tester.tap(find.textContaining('筛选：全部去向'));
+      await tester.pump();
       final Finder chip = find.bySemanticsLabel('全部去向');
       expect(chip, findsOneWidget);
       expect(
@@ -272,6 +278,9 @@ void main() {
         ),
       );
       expect(tester.getSize(chip).height, greaterThanOrEqualTo(44));
+      // Chip shrink-wraps its label instead of stretching across
+      // the whole Wrap row.
+      expect(tester.getSize(chip).width, lessThan(200));
       final Finder tcp = find.bySemanticsLabel('TCP');
       expect(tester.getSize(tcp).height, greaterThanOrEqualTo(44));
       tester.semantics.tap(find.semantics.byLabel('TCP'));

@@ -211,7 +211,7 @@ void main() {
 
     // Destination search filters.
     await tester.enterText(
-        find.widgetWithText(TextField, '搜索目的地 / 出口'), 'host3');
+        find.widgetWithText(TextField, '搜索目的地 / 出口 / 应用'), 'host3');
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('host3.example.com'), findsOneWidget);
     expect(find.text('host0.example.com'), findsNothing);

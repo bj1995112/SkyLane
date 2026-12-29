@@ -495,6 +495,67 @@ void main() {
     });
   });
 
+  group('exit probe triggers', () {
+    test(
+        'selection change, reload running and foreground return '
+        'do not re-probe before the pool interval is due', () async {
+      final dir = await Directory.systemTemp.createTemp('skylane-probe-loop');
+      addTearDown(() => dir.deleteTemp());
+      final app = AppController(store: AppStore(directory: dir));
+      addTearDown(app.dispose);
+      app.state.manualNodes.addAll(<ProxyNode>[node('hk1'), node('jp1')]);
+      var now = DateTime(2026, 12, 29, 21, 30);
+      final e = engine(app: app, clock: () => now);
+      await Future<void>.delayed(Duration.zero);
+      await connectRunning(e);
+      await waitFor(() => urlTestCalls >= 1, 'connect exit probe');
+      expect(urlTestCalls, 1);
+
+      // Kernel re-picks the exit: the group report alone must not
+      // trigger another sweep (that was the flap loop).
+      e.debugIngestKernelEvent(const KernelGroupsEvent(<KernelGroup>[
+        KernelGroup(
+          tag: 'Proxy',
+          type: 'urltest',
+          selected: 'JP1',
+          items: <KernelGroupItem>[
+            KernelGroupItem(
+              tag: 'JP1',
+              type: 'vless',
+              urlTestDelayMs: 90,
+              urlTestTimeSec: 1767000000,
+            ),
+          ],
+        ),
+      ]));
+      // Hot-reload cycle: starting -> running, same generation.
+      e.debugIngestKernelEvent(
+          const KernelStateEvent(KernelState.starting, null));
+      e.debugIngestKernelEvent(
+          const KernelStateEvent(KernelState.running, null));
+      // Foreground return before the balanced 15-minute urltest
+      // interval is due: 打开时 is a due-check, not a force.
+      e.setAppForeground(false);
+      e.setAppForeground(true);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(urlTestCalls, 1);
+      now = now.add(const Duration(minutes: 6));
+      e.setAppForeground(false);
+      e.setAppForeground(true);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(urlTestCalls, 1,
+          reason: '6m < 15m interval: still not due, no old 5m cooldown');
+
+      // Once the pool interval has elapsed, a foreground return
+      // probes once more.
+      now = now.add(const Duration(minutes: 10));
+      e.setAppForeground(false);
+      e.setAppForeground(true);
+      await waitFor(() => urlTestCalls >= 2, 'foreground probe when due');
+      expect(urlTestCalls, 2);
+    });
+  });
+
   group('persist splitting + revisions', () {
     test('traffic accounting does not rewrite profile/app state', () async {
       final dir = await Directory.systemTemp.createTemp('skylane-persist');
