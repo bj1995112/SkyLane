@@ -185,6 +185,14 @@ object KernelChannel {
     const val VPN_REQUEST_CODE = 1002
 
     /**
+     * App-shortcut deep link (`skylane_launch_action` extra,
+     * e.g. "insights" / "tools") stashed by MainActivity on
+     * cold start / onNewIntent; Dart consumes it once via the
+     * "consumeLaunchAction" method call, which clears it.
+     */
+    @Volatile var pendingLaunchAction: String? = null
+
+    /**
      * prepareVpn 调用方在系统授权页返回前一直挂起等待，不先回
      * false。授权允许后 Dart 侧的 connect() 自动继续启动，用户
      * 只需点一次连接（与官方客户端一致）。并发调用（例如取消后
