@@ -36,18 +36,130 @@ RuleSetRef _geoip(String country) => RuleSetRef(
     );
 
 /// The shared "Proxy" exit pool: every imported node, auto-selected.
+/// It is the catch-all （兜底） pool: `route.final` and every preset
+/// policy without a purpose pool bind here. The id and name predate
+/// the purpose pools and stay unchanged so persisted profiles, the
+/// dashboard primary-exit card and compiled outbound tags keep
+/// working exactly as before.
 ExitPool proxyPool() => ExitPool(
-      id: 'pool-proxy',
+      id: kFallbackPoolId,
       name: 'Proxy',
       includeAll: true,
     );
+
+/// Built-in pool ids. Anything else in a profile — self-made pools
+/// (`pool-<timestamp>`), region pools (`region-pool-<code>`), chain
+/// pools (`chain-<timestamp>`) and subscription-imported groups
+/// (`pool-<hash>`) — is a user pool: scene switches merge those
+/// into the target scene instead of dropping them.
+const String kFallbackPoolId = 'pool-proxy';
+const String kAiPoolId = 'pool-ai';
+const String kStreamingPoolId = 'pool-streaming';
+const String kGamePoolId = 'pool-game';
+const String kSocialPoolId = 'pool-social';
+const String kDevPoolId = 'pool-dev';
+
+const Set<String> builtinPoolIds = <String>{
+  kFallbackPoolId,
+  kAiPoolId,
+  kStreamingPoolId,
+  kGamePoolId,
+  kSocialPoolId,
+  kDevPoolId,
+};
+
+bool isBuiltinPoolId(String id) => builtinPoolIds.contains(id);
+
+/// Purpose pools preset by the multi-pool scenes (recommended and
+/// the scenes derived from it), in display order with the catch-all
+/// first so `pools.first` keeps meaning the primary exit.
+///
+/// Every pool defaults to [ExitPool.includeAll] — all nodes,
+/// auto-selected — so a fresh scene routes exactly like the old
+/// single-pool wiring; narrowing a pool's members (explicit nodes,
+/// region filter, exclusions) is a per-purpose user edit that scene
+/// switches and legacy migration preserve.
+List<ExitPool> purposePools() => <ExitPool>[
+      proxyPool(),
+      ExitPool(id: kAiPoolId, name: 'AI池', includeAll: true),
+      ExitPool(id: kStreamingPoolId, name: '流媒体池', includeAll: true),
+      ExitPool(id: kGamePoolId, name: '游戏池', includeAll: true),
+      ExitPool(id: kSocialPoolId, name: '社交池', includeAll: true),
+      ExitPool(id: kDevPoolId, name: '开发池', includeAll: true),
+    ];
+
+/// The fresh built-in pool for [id], or null for a user pool id.
+ExitPool? builtinPoolById(String id) {
+  for (final ExitPool pool in purposePools()) {
+    if (pool.id == id) return pool;
+  }
+  return null;
+}
+
+/// Whether a built-in pool carries user edits (renamed, membership
+/// narrowed, selector pinned, …) versus the pristine preset
+/// definition. Scene switches drop pristine purpose pools a target
+/// scene does not preset (minimal / global / direct) and recreate
+/// them fresh later, but always carry customized ones over so an
+/// edit is never lost by passing through a single-pool scene.
+bool isCustomizedBuiltinPool(ExitPool pool) {
+  final ExitPool? fresh = builtinPoolById(pool.id);
+  if (fresh == null) return false;
+  return pool.name != fresh.name ||
+      pool.nodeIds.isNotEmpty ||
+      pool.regionFilter.isNotEmpty ||
+      pool.excludedNodeIds.isNotEmpty ||
+      pool.chainNodeIds.isNotEmpty ||
+      pool.includeAll != fresh.includeAll ||
+      pool.includeDirect != fresh.includeDirect ||
+      pool.includeReject != fresh.includeReject ||
+      pool.selectorType != fresh.selectorType ||
+      pool.selectedNodeId != fresh.selectedNodeId;
+}
+
+/// A copy of [source]'s membership and selector under a new
+/// id/name. Legacy single-pool profiles split into purpose pools
+/// this way: each purpose pool starts with exactly the members,
+/// exclusions and pick the old shared pool had, so routing does
+/// not change until the user edits a pool on purpose.
+ExitPool inheritPoolMembership(
+  ExitPool source, {
+  required String id,
+  required String name,
+}) =>
+    ExitPool(
+      id: id,
+      name: name,
+      nodeIds: List<String>.of(source.nodeIds),
+      regionFilter: List<String>.of(source.regionFilter),
+      excludedNodeIds: List<String>.of(source.excludedNodeIds),
+      chainNodeIds: List<String>.of(source.chainNodeIds),
+      includeAll: source.includeAll,
+      includeDirect: source.includeDirect,
+      includeReject: source.includeReject,
+      selectorType: source.selectorType,
+      selectedNodeId: source.selectedNodeId,
+    );
+
+/// Which purpose pool each preset policy binds. Policies absent
+/// here （邮件 / 加密货币 / 亚马逊） bind the catch-all [kFallbackPoolId].
+const Map<String, String> presetPolicyPoolIds = <String, String>{
+  'policy-ai': kAiPoolId,
+  'policy-streaming': kStreamingPoolId,
+  'policy-entertainment': kStreamingPoolId,
+  'policy-games': kGamePoolId,
+  'policy-social': kSocialPoolId,
+  'policy-communication': kSocialPoolId,
+  'policy-dev': kDevPoolId,
+  'policy-google': kDevPoolId,
+};
 
 FlowPolicy _policy({
   required String id,
   required String name,
   required FlowClass flowClass,
   FlowAction action = const FlowAction.route(),
-  String? poolId = 'pool-proxy',
+  String? poolId = kFallbackPoolId,
   SelectorType selectorType = SelectorType.auto,
   bool enabled = true,
 }) {
@@ -146,6 +258,7 @@ RoutingProfile recommendedProfile() {
     ),
     _policy(
       id: 'policy-ai',
+      poolId: kAiPoolId,
       name: 'AI 服务',
       flowClass: FlowClass(
         id: 'class-ai',
@@ -173,6 +286,7 @@ RoutingProfile recommendedProfile() {
     ),
     _policy(
       id: 'policy-streaming',
+      poolId: kStreamingPoolId,
       name: '流媒体',
       flowClass: FlowClass(
         id: 'class-streaming',
@@ -199,6 +313,7 @@ RoutingProfile recommendedProfile() {
     ),
     _policy(
       id: 'policy-social',
+      poolId: kSocialPoolId,
       name: '社交',
       flowClass: FlowClass(
         id: 'class-social',
@@ -223,6 +338,7 @@ RoutingProfile recommendedProfile() {
     ),
     _policy(
       id: 'policy-dev',
+      poolId: kDevPoolId,
       name: '开发',
       flowClass: FlowClass(
         id: 'class-dev',
@@ -243,6 +359,7 @@ RoutingProfile recommendedProfile() {
     ),
     _policy(
       id: 'policy-google',
+      poolId: kDevPoolId,
       name: '谷歌服务',
       flowClass: FlowClass(
         id: 'class-google',
@@ -252,6 +369,7 @@ RoutingProfile recommendedProfile() {
     ),
     _policy(
       id: 'policy-communication',
+      poolId: kSocialPoolId,
       name: '通讯',
       flowClass: FlowClass(
         id: 'class-communication',
@@ -261,6 +379,7 @@ RoutingProfile recommendedProfile() {
     ),
     _policy(
       id: 'policy-entertainment',
+      poolId: kStreamingPoolId,
       name: '娱乐',
       flowClass: FlowClass(
         id: 'class-entertainment',
@@ -304,6 +423,7 @@ RoutingProfile recommendedProfile() {
     ),
     _policy(
       id: 'policy-games',
+      poolId: kGamePoolId,
       name: '游戏',
       enabled: false,
       flowClass: FlowClass(
@@ -359,11 +479,12 @@ RoutingProfile recommendedProfile() {
   return RoutingProfile(
     id: 'preset-recommended',
     name: '推荐方案',
-    description: 'AI/流媒体/社交/开发走代理，国内与局域网直连，拦截广告，其余走代理。',
+    description: 'AI/流媒体/游戏/社交/开发分别走专属出口池，国内与局域网直连，'
+        '拦截广告，其余走兜底代理。各池默认含全部节点，可分别改成员。',
     policies: policies,
-    pools: <ExitPool>[proxyPool()],
+    pools: purposePools(),
     ruleSets: ruleSets,
-    finalPoolId: 'pool-proxy',
+    finalPoolId: kFallbackPoolId,
   );
 }
 
@@ -374,6 +495,13 @@ RoutingProfile recommendedProfile() {
 /// and matching stay as light as possible. The private policy
 /// matches `ip_is_private` instead of geosite-private to keep the
 /// set count at three.
+///
+/// Minimal / global / direct preset only the catch-all pool: they
+/// have no purpose policies to bind, and extra include-all pools
+/// would each run their own urltest sweep. Switching into one of
+/// them still preserves user pools and customized purpose pools
+/// (see EngineController._applySceneProfile), so nothing is lost
+/// by passing through.
 RoutingProfile minimalProfile() {
   return RoutingProfile(
     id: 'preset-minimal',
@@ -418,7 +546,7 @@ RoutingProfile minimalProfile() {
       _geosite('cn'),
       _geoip('cn'),
     ],
-    finalPoolId: 'pool-proxy',
+    finalPoolId: kFallbackPoolId,
     blockQuic: true,
   );
 }
@@ -456,7 +584,7 @@ RoutingProfile globalProfile() {
       _geosite('category-ads-all'),
       _geosite('private'),
     ],
-    finalPoolId: 'pool-proxy',
+    finalPoolId: kFallbackPoolId,
   );
 }
 
@@ -733,9 +861,44 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
   if (curOrder.join(',') != tgtOrder.join(',')) {
     lines.add('策略匹配顺序变化');
   }
+  // Exit pools: purpose pools the target presets that the current
+  // wiring lacks, and per-policy binding changes. User pools are
+  // merged across a switch, so their absence from the target
+  // template is never reported as a removal.
+  final Set<String> curPoolIds =
+      current.pools.map((ExitPool p) => p.id).toSet();
+  final List<String> addedPools = <String>[
+    for (final ExitPool p in target.pools)
+      if (isBuiltinPoolId(p.id) && !curPoolIds.contains(p.id)) p.name,
+  ];
+  if (addedPools.isNotEmpty) {
+    lines.add('新增出口池：${addedPools.join('、')}（默认含全部节点）');
+  }
+  String poolName(RoutingProfile profile, String? poolId) =>
+      profile.poolById(poolId)?.name ?? poolId ?? '无';
+  final List<String> bindingChanges = <String>[
+    for (final FlowPolicy p in target.policies)
+      if (curById[p.id] != null &&
+          curById[p.id]!.poolId != p.poolId &&
+          // A binding to a user pool survives the switch, so it is
+          // not a change the preview should promise.
+          !(curById[p.id]!.poolId != null &&
+              !isBuiltinPoolId(curById[p.id]!.poolId!)))
+        '「${p.name}」${poolName(current, curById[p.id]!.poolId)}'
+            ' → ${poolName(target, p.poolId)}',
+  ];
+  if (bindingChanges.isNotEmpty) {
+    lines.add('策略出口池变化：${bindingChanges.join('、')}');
+  }
   if (current.finalDirect != target.finalDirect) {
     lines.add('兜底出口：${current.finalDirect ? '直连' : '代理'}'
         ' → ${target.finalDirect ? '直连' : '代理'}');
+  } else if (!current.finalDirect &&
+      current.finalPoolId != target.finalPoolId &&
+      // A user-pool final exit is preserved across the switch.
+      (current.finalPoolId == null || isBuiltinPoolId(current.finalPoolId!))) {
+    lines.add('兜底出口池：${poolName(current, current.finalPoolId)}'
+        ' → ${poolName(target, target.finalPoolId)}');
   }
   if (current.dns.fakeIpEnabled != target.dns.fakeIpEnabled) {
     lines.add('FakeIP：${current.dns.fakeIpEnabled ? '开' : '关'}'
@@ -771,6 +934,17 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
 /// `preset-*` ids from older builds fall back to the minimal
 /// scene instead of a wiring nothing recognises. User/imported
 /// profiles pass through untouched.
+///
+/// Purpose-pool migration: a known multi-pool scene saved when
+/// every policy shared the single `pool-proxy` gains the purpose
+/// pools, each inheriting the old pool's membership, exclusions
+/// and selector pick, and its preset policies rebind from
+/// `pool-proxy` to their purpose pool. Routing is unchanged until
+/// the user edits a pool. A policy the user had bound to their
+/// own pool keeps that binding, and a profile that already has
+/// any purpose pool is treated as new-format (a deliberately
+/// deleted purpose pool is not resurrected; only a pool some
+/// policy still references is healed back).
 RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
   RoutingProfile? fresh;
   for (final RoutingProfile preset in presetProfiles()) {
@@ -778,7 +952,17 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
   }
   if (fresh == null) {
     if (profile.id.startsWith('preset-')) {
-      return minimalProfile().copyWith(
+      final RoutingProfile minimal = minimalProfile();
+      return minimal.copyWith(
+        // User pools (and customized purpose pools) survive even
+        // this fallback; the old scene wiring does not.
+        pools: <ExitPool>[
+          ...minimal.pools,
+          for (final ExitPool pool in profile.pools)
+            if (pool.id != kFallbackPoolId &&
+                (!isBuiltinPoolId(pool.id) || isCustomizedBuiltinPool(pool)))
+              pool,
+        ],
         customRules: profile.customRules,
         rulesetSource: profile.rulesetSource,
         enabledRulesetSources: profile.enabledRulesetSources,
@@ -799,9 +983,61 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
       .where((RuleSetRef r) => !haveSets.contains(r.tag))
       .map((RuleSetRef r) => r.copyWith(enabled: false))
       .toList();
-  if (addedPolicies.isEmpty && addedSets.isEmpty) return profile;
+
+  // -- purpose pools -----------------------------------------------------
+  final List<ExitPool> freshPurposePools =
+      fresh.pools.where((ExitPool pool) => pool.id != kFallbackPoolId).toList();
+  final Set<String> havePools =
+      profile.pools.map((ExitPool pool) => pool.id).toSet();
+  final bool legacySinglePool = freshPurposePools.isNotEmpty &&
+      !freshPurposePools.any((ExitPool pool) => havePools.contains(pool.id));
+  final ExitPool? oldFallback = profile.poolById(kFallbackPoolId);
+  final List<ExitPool> addedPools = <ExitPool>[];
+  if (legacySinglePool) {
+    for (final ExitPool pool in freshPurposePools) {
+      addedPools.add(oldFallback == null
+          ? pool
+          : inheritPoolMembership(oldFallback, id: pool.id, name: pool.name));
+    }
+  } else {
+    // Heal only pools a policy (existing or newly added) still
+    // references; an unreferenced missing purpose pool was
+    // deleted on purpose.
+    final Set<String> referenced = <String>{
+      for (final FlowPolicy policy in <FlowPolicy>[
+        ...profile.policies,
+        ...addedPolicies,
+      ])
+        if (policy.poolId != null) policy.poolId!,
+    };
+    for (final ExitPool pool in freshPurposePools) {
+      if (!havePools.contains(pool.id) && referenced.contains(pool.id)) {
+        addedPools.add(pool);
+      }
+    }
+  }
+  var rebound = false;
+  final List<FlowPolicy> policies = <FlowPolicy>[];
+  for (final FlowPolicy policy in profile.policies) {
+    final String? purposePoolId = presetPolicyPoolIds[policy.id];
+    if (legacySinglePool &&
+        policy.poolId == kFallbackPoolId &&
+        purposePoolId != null) {
+      rebound = true;
+      policies.add(policy.copyWith(poolId: purposePoolId));
+    } else {
+      policies.add(policy);
+    }
+  }
+  if (addedPolicies.isEmpty &&
+      addedSets.isEmpty &&
+      addedPools.isEmpty &&
+      !rebound) {
+    return profile;
+  }
   return profile.copyWith(
-    policies: <FlowPolicy>[...profile.policies, ...addedPolicies],
+    policies: <FlowPolicy>[...policies, ...addedPolicies],
+    pools: <ExitPool>[...profile.pools, ...addedPools],
     ruleSets: <RuleSetRef>[...profile.ruleSets, ...addedSets],
   );
 }

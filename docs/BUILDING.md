@@ -9,7 +9,7 @@
 - Android SDK（通过 Android Studio 或命令行工具安装），含与工程 `compileSdk` 对应的平台与 build-tools
 - 一台 arm64 Android 设备或模拟器（仅运行/调试时需要）
 
-应用包名为 `com.bj1995112.skylane`，目标架构为 `arm64-v8a`。
+应用包名为 `com.skylane.app`，目标架构为 `arm64-v8a`。
 
 ## 本地构建
 

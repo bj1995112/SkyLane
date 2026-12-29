@@ -78,6 +78,30 @@ class _DashboardPageState extends State<DashboardPage>
   Timer? _pulseStopTimer;
   bool? _pulseConnected;
 
+  /// Merged engine + controller listenable shared by every
+  /// per-card [ListenableBuilder]. The engine/controller expose
+  /// no finer-grained notifiers, so isolation is done per card:
+  /// each card rebuilds only when its own data signature changes
+  /// (see [_cardSignature]), instead of one whole-page
+  /// [AnimatedBuilder] rebuilding every card on every traffic
+  /// event.
+  late Listenable _merged;
+
+  /// Session-duration seconds for the 本次会话 card. The 1 s
+  /// ticker writes here only, so ticking rebuilds just the
+  /// duration text, never the page.
+  final ValueNotifier<int> _durationSeconds = ValueNotifier<int>(0);
+
+  /// Last built widget per card id + the data signature it was
+  /// built from. A signature hit returns the cached widget, so
+  /// e.g. a traffic event does not rebuild the exit card.
+  final Map<String, (String, Widget)> _cardMemo = <String, (String, Widget)>{};
+
+  /// Signature of the page shell (card order + error-banner
+  /// presence). The shell only [setState]s when this changes;
+  /// everything else updates through the per-card builders.
+  String? _shellSignature;
+
   /// In-flight speed-test results, overlaid on the shared store
   /// until the sweep lands and is recorded into it. Full
   /// [ProbeResult]s so a failure keeps its reason （超时 vs 未连通）.
@@ -86,12 +110,27 @@ class _DashboardPageState extends State<DashboardPage>
   final Map<String, ProbeResult> _probeOverlay = <String, ProbeResult>{};
   bool _probing = false;
 
+  /// Cache for [_latencyMs]: building it walks every node, and
+  /// it used to be a plain getter called repeatedly inside sort
+  /// comparators and per-row builds (O(n) per call). Invalidated
+  /// by any engine/controller notification and by probe-overlay
+  /// mutations on this page.
+  Map<String, int?>? _latencyCache;
+  int _latencyGeneration = 0;
+  int _latencyCacheGeneration = -1;
+
+  void _invalidateLatency() => _latencyGeneration++;
+
   /// Latency per node id from the shared persisted store
   /// ([AppController.recordLatencies] / `latencyOf`, written by the
   /// proxy page, this page and kernel urltest reports alike), with
   /// any in-flight sweep overlaid. A present key with a null value
   /// means "measured, failed"; an absent key means 未测速.
   Map<String, int?> get _latencyMs {
+    final Map<String, int?>? cached = _latencyCache;
+    if (cached != null && _latencyCacheGeneration == _latencyGeneration) {
+      return cached;
+    }
     final Map<String, int?> latencies = <String, int?>{};
     for (final ProxyNode node in engine.nodes) {
       final latency = widget.controller.latencyOf(node.id);
@@ -100,7 +139,10 @@ class _DashboardPageState extends State<DashboardPage>
     for (final MapEntry<String, ProbeResult> e in _probeOverlay.entries) {
       if (!e.value.unsupported) latencies[e.key] = e.value.latencyMs;
     }
-    return latencies;
+    final Map<String, int?> result = Map<String, int?>.unmodifiable(latencies);
+    _latencyCache = result;
+    _latencyCacheGeneration = _latencyGeneration;
+    return result;
   }
 
   /// Failure wording for [nodeId]'s latest measurement （超时 /
@@ -116,6 +158,10 @@ class _DashboardPageState extends State<DashboardPage>
   /// route row per exit pool. Collapsed (default) shows only the
   /// current exit row.
   bool _routesExpanded = false;
+
+  /// Manual-mode node list: collapsed shows the first 5 nodes
+  /// in-page (no nested scrolling); 展开全部 shows every match.
+  bool _manualExpanded = false;
 
   /// Home card edit mode: drag to reorder, remove, add from the
   /// library. Every change persists immediately via the controller.
@@ -133,14 +179,60 @@ class _DashboardPageState extends State<DashboardPage>
       vsync: this,
       duration: AppMotion.toast,
     );
-    engine.addListener(_syncPulse);
-    widget.controller.addListener(_syncPulse);
+    _merged = Listenable.merge(<Listenable>[engine, widget.controller]);
+    _durationSeconds.value = engine.insights.connectedSeconds;
+    engine.addListener(_onExternalChange);
+    widget.controller.addListener(_onExternalChange);
     _syncPulse();
-    // Session duration ticks once a second while connected; traffic
-    // events already rebuild the page for everything else.
+    // Session duration ticks once a second; only the duration
+    // text listens, so this never rebuilds the page.
     _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && connected) setState(() {});
+      if (!mounted) return;
+      final int seconds = engine.insights.connectedSeconds;
+      if (_durationSeconds.value != seconds) {
+        _durationSeconds.value = seconds;
+      }
     });
+  }
+
+  /// Engine/controller notification: invalidate the latency
+  /// cache, keep the pulse + duration in sync, and rebuild the
+  /// shell only when its structure (card order, error banner)
+  /// actually changed. Card contents update through their own
+  /// [ListenableBuilder]s.
+  void _onExternalChange() {
+    _invalidateLatency();
+    _syncPulse();
+    final int seconds = engine.insights.connectedSeconds;
+    if (_durationSeconds.value != seconds) {
+      _durationSeconds.value = seconds;
+    }
+    if (!mounted) return;
+    final String signature = _computeShellSignature();
+    if (signature != _shellSignature) {
+      setState(() => _shellSignature = signature);
+    }
+  }
+
+  String _computeShellSignature() =>
+      '${widget.controller.homeCardIds.join(',')}'
+      '|${engine.lastError != null && !connected}';
+
+  @override
+  void didUpdateWidget(DashboardPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.engine != widget.engine ||
+        oldWidget.controller != widget.controller) {
+      oldWidget.engine.removeListener(_onExternalChange);
+      oldWidget.controller.removeListener(_onExternalChange);
+      _merged = Listenable.merge(<Listenable>[engine, widget.controller]);
+      engine.addListener(_onExternalChange);
+      widget.controller.addListener(_onExternalChange);
+      _invalidateLatency();
+      _cardMemo.clear();
+      _shellSignature = null;
+      _syncPulse();
+    }
   }
 
   /// 首页动画 setting: `always` (default) repeats forever;
@@ -171,10 +263,11 @@ class _DashboardPageState extends State<DashboardPage>
 
   @override
   void dispose() {
-    engine.removeListener(_syncPulse);
-    widget.controller.removeListener(_syncPulse);
+    engine.removeListener(_onExternalChange);
+    widget.controller.removeListener(_onExternalChange);
     _pulseStopTimer?.cancel();
     _ticker?.cancel();
+    _durationSeconds.dispose();
     _exitSearchController.dispose();
     _pulse.dispose();
     super.dispose();
@@ -208,76 +301,251 @@ class _DashboardPageState extends State<DashboardPage>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge(<Listenable>[engine, widget.controller]),
-      builder: (BuildContext context, Widget? child) {
-        final List<String> cards = widget.controller.homeCardIds;
-        if (_editingCards) return _editList(context, cards);
-        return ListView(
-          padding: const EdgeInsets.fromLTRB(
-            AppSpacing.page,
-            AppSpacing.page,
-            AppSpacing.page,
-            AppSpacing.pageBottom,
-          ),
-          children: <Widget>[
-            _topBar(context),
-            const SizedBox(height: AppSpacing.lg),
-            if (engine.lastError != null && !connected) ...<Widget>[
-              _errorBanner(context),
-              const SizedBox(height: AppSpacing.cardGap),
-            ],
-            ..._cardWidgets(context, cards),
-            if (cards.isEmpty) _emptyHome(context),
-          ],
-        );
-      },
-    );
-  }
-
-  /// Card widgets in the user's order. 实时流量 + 本次会话 sit side
-  /// by side on wide layouts when adjacent (the default form).
-  List<Widget> _cardWidgets(BuildContext context, List<String> cards) {
-    final List<Widget> out = <Widget>[];
+    _shellSignature = _computeShellSignature();
+    final List<String> cards = widget.controller.homeCardIds;
+    if (_editingCards) return _editList(context, cards);
+    // Lazy list: only visible cards are built. 实时流量 + 本次会话
+    // sit side by side on wide layouts when adjacent (the
+    // default form); that pairing is one list item.
+    final List<List<String>> items = <List<String>>[];
     for (int i = 0; i < cards.length; i++) {
-      if (i > 0) out.add(const SizedBox(height: AppSpacing.cardGap));
       final bool pair = i + 1 < cards.length &&
           ((cards[i] == HomeCards.traffic &&
                   cards[i + 1] == HomeCards.session) ||
               (cards[i] == HomeCards.session &&
                   cards[i + 1] == HomeCards.traffic));
       if (pair) {
-        final String first = cards[i];
-        final String second = cards[i + 1];
-        out.add(
-          LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              if (constraints.maxWidth >= 760) {
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Expanded(child: _cardById(context, first)),
-                    const SizedBox(width: AppSpacing.cardGap),
-                    Expanded(child: _cardById(context, second)),
-                  ],
-                );
-              }
-              return Column(
-                children: <Widget>[
-                  _cardById(context, first),
-                  const SizedBox(height: AppSpacing.cardGap),
-                  _cardById(context, second),
-                ],
-              );
-            },
-          ),
-        );
+        items.add(<String>[cards[i], cards[i + 1]]);
         i++;
       } else {
-        out.add(_cardById(context, cards[i]));
+        items.add(<String>[cards[i]]);
       }
     }
-    return out;
+    final bool showError = engine.lastError != null && !connected;
+    // Item 0 is the top bar, then the optional error banner,
+    // then one item per card (or traffic/session pair), then
+    // the empty-home placeholder when every card was removed.
+    final int headerCount = showError ? 2 : 1;
+    final int itemCount = headerCount + items.length + (cards.isEmpty ? 1 : 0);
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.page,
+        AppSpacing.pageBottom,
+      ),
+      itemCount: itemCount,
+      itemBuilder: (BuildContext context, int index) {
+        if (index == 0) {
+          return Padding(
+            key: const ValueKey<String>('home-top-bar'),
+            padding: const EdgeInsets.only(bottom: AppSpacing.lg),
+            child: _isolatedSection(
+              'top-bar',
+              (BuildContext context) => _topBar(context),
+            ),
+          );
+        }
+        if (showError && index == 1) {
+          return Padding(
+            key: const ValueKey<String>('home-error'),
+            padding: const EdgeInsets.only(bottom: AppSpacing.cardGap),
+            child: _isolatedSection(
+              'error-banner',
+              (BuildContext context) => _errorBanner(context),
+            ),
+          );
+        }
+        final int cardIndex = index - headerCount;
+        if (cardIndex >= items.length) {
+          return KeyedSubtree(
+            key: const ValueKey<String>('home-empty'),
+            child: _emptyHome(context),
+          );
+        }
+        final List<String> group = items[cardIndex];
+        final bool last = cardIndex == items.length - 1;
+        return Padding(
+          key: ValueKey<String>('home-item-${group.join('-')}'),
+          padding: EdgeInsets.only(bottom: last ? 0 : AppSpacing.cardGap),
+          child: group.length == 1
+              ? _isolatedCard(context, group.first)
+              : LayoutBuilder(
+                  builder: (BuildContext context, BoxConstraints constraints) {
+                    if (constraints.maxWidth >= 760) {
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Expanded(child: _isolatedCard(context, group[0])),
+                          const SizedBox(width: AppSpacing.cardGap),
+                          Expanded(child: _isolatedCard(context, group[1])),
+                        ],
+                      );
+                    }
+                    return Column(
+                      children: <Widget>[
+                        _isolatedCard(context, group[0]),
+                        const SizedBox(height: AppSpacing.cardGap),
+                        _isolatedCard(context, group[1]),
+                      ],
+                    );
+                  },
+                ),
+        );
+      },
+    );
+  }
+
+  /// One home card, isolated from the rest of the page: it
+  /// listens to engine/controller itself, is repaint-isolated,
+  /// and (for cards with a data signature) returns its cached
+  /// widget when nothing it displays has changed — so a traffic
+  /// event rebuilds the traffic/session cards, not the exit
+  /// card's manual node list.
+  Widget _isolatedCard(BuildContext context, String id) {
+    return _MemoScope(
+      // A cached card's tap closures capture the BuildContext it
+      // was built with; when this item leaves the tree (scrolled
+      // away, card removed, edit mode toggled) that context dies,
+      // so drop the memo entry and rebuild fresh next time.
+      onDispose: () => _cardMemo.remove(id),
+      child: RepaintBoundary(
+        child: ListenableBuilder(
+          listenable: _merged,
+          builder: (BuildContext context, Widget? child) {
+            final String? signature = _cardSignature(context, id);
+            if (signature != null) {
+              final (String, Widget)? hit = _cardMemo[id];
+              if (hit != null && hit.$1 == signature) return hit.$2;
+              final Widget built = _cardById(context, id);
+              _cardMemo[id] = (signature, built);
+              return built;
+            }
+            return _cardById(context, id);
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Same isolation for the top bar / error banner, keyed by
+  /// [memoKey] in the shared memo map.
+  Widget _isolatedSection(
+    String memoKey,
+    Widget Function(BuildContext context) buildSection,
+  ) {
+    return _MemoScope(
+      onDispose: () => _cardMemo.remove(memoKey),
+      child: RepaintBoundary(
+        child: ListenableBuilder(
+          listenable: _merged,
+          builder: (BuildContext context, Widget? child) {
+            final String signature = memoKey == 'top-bar'
+                ? _commonSignature(context) +
+                    '|$connected|$_busy|${engine.kernelState}'
+                        '|${engine.insights.errorCount}'
+                        '|${engine.profile.tunEnabled}|${engine.profile.mixedPort}'
+                        '|${engine.kernelVersion}|$_editingCards'
+                : '${_commonSignature(context)}|${engine.lastError}|$connected';
+            final (String, Widget)? hit = _cardMemo[memoKey];
+            if (hit != null && hit.$1 == signature) return hit.$2;
+            final Widget built = buildSection(context);
+            _cardMemo[memoKey] = (signature, built);
+            return built;
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Theme / locale inputs every card depends on, so a theme or
+  /// language switch never serves a stale cached card.
+  String _commonSignature(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
+    final settings = widget.controller.settings;
+    return '${theme.brightness}|${theme.colorScheme.primary.toARGB32()}'
+        '|${MediaQuery.textScalerOf(context).scale(10)}'
+        '|${settings.language}|${settings.themeMode}|${settings.themeId}'
+        '|${settings.customThemeSeed}|${settings.homeAnimation}';
+  }
+
+  /// Data signature for cards that are expensive or static
+  /// enough to memoize; null for the live cards （实时流量 /
+  /// 本次会话 / 连接数）, which rebuild on each notification but
+  /// only themselves. Every field the card reads must appear
+  /// here, or the card would serve stale data.
+  String? _cardSignature(BuildContext context, String id) {
+    final String common = _commonSignature(context);
+    switch (id) {
+      case HomeCards.connection:
+        final ExitNode? node = widget.selectedExit;
+        return '$common|conn|$connected|$_busy|${engine.kernelState}'
+            '|${engine.connectStage}|${engine.profile.id}'
+            '|${engine.profile.name}|${node?.id}|${node?.name}'
+            '|${node == null ? null : _latencyMs[node.id]}'
+            '|${widget.exits.isEmpty}'
+            '|${identityHashCode(widget.onToggleConnection)}';
+      case HomeCards.exit:
+        return '$common|exit|${_exitSignature()}';
+      case HomeCards.quickActions:
+        return '$common|quick|$_probing|${widget.exits.length}'
+            '|${_latencyMs.length}|$_lastExitIp'
+            '|${widget.selectedExit?.id}|${widget.selectedExit?.name}';
+      case HomeCards.latency:
+        return '$common|latency|$_probing|${widget.selectedExit?.id}'
+            '|${widget.selectedExit?.name}'
+            '|${Object.hashAll(widget.exits.map((ExitNode e) => Object.hash(e.id, e.name, e.regionCode)))}'
+            '|${Object.hashAll(_latencyMs.entries.map((MapEntry<String, int?> e) => Object.hash(e.key, e.value)))}'
+            '|${widget.selectedExit == null ? null : _latencyFailureLabel(widget.selectedExit!.id)}';
+      case HomeCards.todayTraffic:
+        final InsightsSnapshot snap = engine.insights;
+        final List<DailyTraffic> week = engine.dailyTrafficLastDays(7);
+        return '$common|today|${snap.todayDownlinkBytes}'
+            '|${snap.todayUplinkBytes}'
+            '|${Object.hashAll(week.map((DailyTraffic d) => Object.hash(d.day, d.totalBytes)))}';
+      default:
+        return null;
+    }
+  }
+
+  /// Everything the current-exit card reads: connection state,
+  /// profile + pools, nodes, per-node latency identity (a new
+  /// [NodeLatency] object is stored on every measurement, so
+  /// identity captures value + score + failure wording),
+  /// favorites, kernel selection, and this page's local state.
+  String _exitSignature() {
+    final ExitPool? primary = _primaryPool;
+    final StringBuffer b = StringBuffer()
+      ..write('$connected|$_probing|$_routesExpanded|$_manualExpanded'
+          '|$_exitQuery|${widget.selectedExit?.id}'
+          '|${identityHashCode(widget.onExitSelected)}'
+          '|${engine.profile.id}|${engine.profile.name}'
+          '|${engine.profile.finalDirect}|${engine.profile.finalPoolId}');
+    for (final ExitPool pool in engine.profile.pools) {
+      b.write('|pool:${pool.id},${pool.name},${pool.selectorType}'
+          ',${pool.selectedNodeId},${pool.nodeIds.join('.')}'
+          ',${pool.regionFilter.join('.')}'
+          ',${pool.excludedNodeIds.join('.')}'
+          ',${pool.chainNodeIds.join('.')}'
+          ',${pool.includeAll},${pool.includeDirect},${pool.includeReject}');
+      // Kernel selection is read for the primary pool always and
+      // for every pool while the route rows are expanded.
+      if (_routesExpanded || pool.id == primary?.id) {
+        b.write(',kernel:${engine.kernelSelectedNodeId(pool)}');
+      }
+    }
+    for (final ProxyNode node in engine.nodes) {
+      b.write('|node:${node.id},${node.name},${node.server},${node.port}'
+          ',${node.region},${node.protocol}'
+          ',${identityHashCode(widget.controller.latencyOf(node.id))}'
+          ',${_probeOverlay[node.id]?.latencyMs}'
+          ',${_probeOverlay[node.id]?.error}'
+          ',${widget.controller.isFavoriteNode(node.id)}');
+    }
+    for (final ExitNode exit in widget.exits) {
+      b.write('|exit:${exit.id},${exit.sourceName}');
+    }
+    return b.toString();
   }
 
   Widget _cardById(BuildContext context, String id) => switch (id) {
@@ -380,7 +648,8 @@ class _DashboardPageState extends State<DashboardPage>
           key: const ValueKey<String>('home-edit-header'),
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            _topBar(context),
+            _isolatedSection(
+                'top-bar', (BuildContext context) => _topBar(context)),
             const SizedBox(height: AppSpacing.md),
             Container(
               padding: const EdgeInsets.all(AppSpacing.cardPadding),
@@ -452,7 +721,7 @@ class _DashboardPageState extends State<DashboardPage>
                     ),
                   ],
                 ),
-                IgnorePointer(child: _cardById(context, cards[i])),
+                IgnorePointer(child: _isolatedCard(context, cards[i])),
               ],
             ),
           ),
@@ -605,11 +874,12 @@ class _DashboardPageState extends State<DashboardPage>
 
   Widget _latencyCard(BuildContext context) {
     final ExitNode? node = widget.selectedExit;
+    final Map<String, int?> latencies = _latencyMs;
     final List<ExitNode> measured =
-        widget.exits.where((ExitNode e) => _latencyMs[e.id] != null).toList()
+        widget.exits.where((ExitNode e) => latencies[e.id] != null).toList()
           ..sort(
             (ExitNode a, ExitNode b) =>
-                _latencyMs[a.id]!.compareTo(_latencyMs[b.id]!),
+                latencies[a.id]!.compareTo(latencies[b.id]!),
           );
     return SectionCard(
       title: '延迟',
@@ -651,10 +921,10 @@ class _DashboardPageState extends State<DashboardPage>
                           ),
                         ),
                         Text(
-                          '${_latencyMs[exit.id]} ms',
+                          '${latencies[exit.id]} ms',
                           style: AppText.of(context).mono(
                             size: 13,
-                            color: AppColors.latencyColor(_latencyMs[exit.id]!),
+                            color: AppColors.latencyColor(latencies[exit.id]!),
                             weight: FontWeight.w700,
                           ),
                         ),
@@ -924,74 +1194,80 @@ class _DashboardPageState extends State<DashboardPage>
           label: connected ? '断开连接' : '连接',
           child: GestureDetector(
             onTap: () => widget.onToggleConnection(),
-            child: AnimatedBuilder(
-              animation: _pulse,
-              builder: (BuildContext context, Widget? child) {
-                return SizedBox(
-                  width: 216,
-                  height: 216,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: <Widget>[
-                      CustomPaint(
-                        size: const Size(216, 216),
-                        painter: _RingPainter(
-                          palette: context.palette,
-                          active: connected,
-                          busy: _busy,
-                          pulse: _pulse.value,
-                        ),
-                      ),
-                      Container(
-                        width: 142,
-                        height: 142,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Color.alphaBlend(
-                            context.palette.surface,
-                            context.palette.backgroundRaised,
+            child: RepaintBoundary(
+              child: SizedBox(
+                width: 216,
+                height: 216,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: <Widget>[
+                    // Only the ring repaints per pulse frame; the
+                    // centre disc below (with its blur shadow) is
+                    // a static sibling, not rebuilt by the
+                    // animation.
+                    AnimatedBuilder(
+                      animation: _pulse,
+                      builder: (BuildContext context, Widget? child) {
+                        return CustomPaint(
+                          size: const Size(216, 216),
+                          painter: _RingPainter(
+                            palette: context.palette,
+                            active: connected,
+                            busy: _busy,
+                            pulse: _pulse.value,
                           ),
-                          border: Border.all(
-                            color: context.palette.borderStrong,
+                        );
+                      },
+                    ),
+                    Container(
+                      width: 142,
+                      height: 142,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Color.alphaBlend(
+                          context.palette.surface,
+                          context.palette.backgroundRaised,
+                        ),
+                        border: Border.all(
+                          color: context.palette.borderStrong,
+                        ),
+                        boxShadow: <BoxShadow>[
+                          BoxShadow(
+                            color: context.palette.shadowColor,
+                            blurRadius: 24,
+                            offset: const Offset(0, 10),
+                            spreadRadius: -12,
                           ),
-                          boxShadow: <BoxShadow>[
-                            BoxShadow(
-                              color: context.palette.shadowColor,
-                              blurRadius: 24,
-                              offset: const Offset(0, 10),
-                              spreadRadius: -12,
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: <Widget>[
-                            Icon(
-                              Icons.power_settings_new,
-                              size: 34,
-                              color: connected
-                                  ? AppColors.success
-                                  : (_busy
-                                      ? AppColors.warning
-                                      : context.palette.textMuted),
-                            ),
-                            const SizedBox(height: AppSpacing.s6),
-                            Text(
-                              _busy
-                                  ? (engine.connectStage ?? _stateLabel)
-                                  : _stateLabel,
-                              style: AppText.of(context).numeric(size: 20),
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
+                        ],
                       ),
-                    ],
-                  ),
-                );
-              },
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          Icon(
+                            Icons.power_settings_new,
+                            size: 34,
+                            color: connected
+                                ? AppColors.success
+                                : (_busy
+                                    ? AppColors.warning
+                                    : context.palette.textMuted),
+                          ),
+                          const SizedBox(height: AppSpacing.s6),
+                          Text(
+                            _busy
+                                ? (engine.connectStage ?? _stateLabel)
+                                : _stateLabel,
+                            style: AppText.of(context).numeric(size: 20),
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),
@@ -1000,7 +1276,7 @@ class _DashboardPageState extends State<DashboardPage>
           subtitle,
           style: AppText.of(context).bodySmall(),
           textAlign: TextAlign.center,
-          maxLines: 1,
+          maxLines: 2,
           overflow: TextOverflow.ellipsis,
         ),
       ],
@@ -1205,10 +1481,15 @@ class _DashboardPageState extends State<DashboardPage>
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Expanded(
-            child: _sessionStat(
-              context,
-              label: '连接时长',
-              value: formatDuration(snap.connectedSeconds),
+            child: ValueListenableBuilder<int>(
+              valueListenable: _durationSeconds,
+              builder: (BuildContext context, int seconds, Widget? child) {
+                return _sessionStat(
+                  context,
+                  label: '连接时长',
+                  value: formatDuration(seconds),
+                );
+              },
             ),
           ),
           Expanded(
@@ -1366,7 +1647,14 @@ class _DashboardPageState extends State<DashboardPage>
               left: AppSpacing.xxs, bottom: AppSpacing.sm),
           child: Row(
             children: <Widget>[
-              Text('当前出口', style: AppText.of(context).sectionTitle()),
+              Expanded(
+                child: Text(
+                  '当前出口',
+                  style: AppText.of(context).sectionTitle(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
               if (expandable) ...<Widget>[
                 const SizedBox(width: AppSpacing.sm),
                 Container(
@@ -1402,7 +1690,7 @@ class _DashboardPageState extends State<DashboardPage>
                   ),
                 ),
               ],
-              const Spacer(),
+              const SizedBox(width: AppSpacing.sm),
               TextButton.icon(
                 onPressed:
                     widget.exits.isEmpty ? null : () => _showSpeedTest(context),
@@ -1502,10 +1790,15 @@ class _DashboardPageState extends State<DashboardPage>
                                             fontWeight: FontWeight.w700,
                                           ),
                                     ),
-                                    const Spacer(),
-                                    Text(
-                                      '点按路线切换该池出口',
-                                      style: AppText.of(context).caption(),
+                                    const SizedBox(width: AppSpacing.sm),
+                                    Expanded(
+                                      child: Text(
+                                        '点按路线切换该池出口',
+                                        style: AppText.of(context).caption(),
+                                        textAlign: TextAlign.right,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -1621,7 +1914,8 @@ class _DashboardPageState extends State<DashboardPage>
                   '点上方任意模式切换${connected ? '，连接中将热重载' : ''}'
               : switch (pool.selectorType) {
                   SelectorType.auto => '自动：内核 urltest 选延迟最低的节点',
-                  SelectorType.smart => '智能：按延迟 + 失败率评分展示，内核 urltest 选优',
+                  SelectorType.smart => '智能：测速间隔减半、容差至少 100ms 不频繁切换，'
+                      '按延迟 + 失败率评分展示',
                   SelectorType.manual => '手动：固定使用下方所选节点',
                   _ => '',
                 },
@@ -1728,10 +2022,25 @@ class _DashboardPageState extends State<DashboardPage>
       }
       return '';
     }();
+    final Map<String, int?> latencies = _latencyMs;
+    final bool measured = latencies.containsKey(node.id);
+    final int? latencyMs = latencies[node.id];
+    final String latencyLabel = !measured
+        ? '未测速'
+        : (latencyMs == null
+            ? '延迟 ${_latencyFailureLabel(node.id) ?? '未连通'}'
+            : '延迟 $latencyMs ms');
+    // Two-row layout: row 1 is badge + name/meta at full card
+    // width (name wraps to 2 lines, region/protocol, source and
+    // server:port each get their own wrapping line); row 2 is a
+    // Wrap of chips carrying latency, status, pool, mode, scene
+    // and score. Nothing competes for one squeezed line, so a
+    // long emoji node name on a 360-wide screen stays readable.
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             RegionBadge(code: node.region ?? '--', size: 48),
             const SizedBox(width: AppSpacing.md),
@@ -1746,79 +2055,103 @@ class _DashboardPageState extends State<DashboardPage>
                         .copyWith(
                             fontWeight: FontWeight.w700,
                             fontSize: AppType.bodyStrong),
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                   const SizedBox(height: AppSpacing.xxs),
                   Text(
                     '${regionNameOf(node.region)} · '
-                    '${protocolLabelOf(node.protocol)}'
-                    '${sourceName.isEmpty ? '' : ' · $sourceName'}',
+                    '${protocolLabelOf(node.protocol)}',
                     style: AppText.of(context).bodySmall(),
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
+                  if (sourceName.isNotEmpty)
+                    Text(
+                      '来源 $sourceName',
+                      style: AppText.of(context).bodySmall(),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   Text(
                     '${node.server}:${node.port}',
                     style: AppText.of(context).mono(
                       size: 11.5,
                       color: context.palette.textMuted,
                     ),
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                   ),
                 ],
               ),
             ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: <Widget>[
-                Text(
-                  _latencyMs.containsKey(node.id)
-                      ? (_latencyMs[node.id] == null
-                          ? (_latencyFailureLabel(node.id) ?? '未连通')
-                          : '${_latencyMs[node.id]} ms')
-                      : '未测速',
-                  style: AppText.of(context).mono(
-                    size: 15,
-                    color: _latencyMs[node.id] == null
-                        ? context.palette.textMuted
-                        : AppColors.latencyColor(_latencyMs[node.id]!),
-                    weight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: AppSpacing.xxs),
-                StatusLabel(
-                  color: connected ? AppColors.success : AppColors.neutral,
-                  label: connected ? '使用中' : '待连接',
-                ),
-              ],
-            ),
           ],
         ),
         const SizedBox(height: AppSpacing.md),
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.sm,
-          children: <Widget>[
-            _exitInfoChip(context, Icons.hub_outlined,
-                '出口池 ${pool.name} · ${members.length} 个成员'),
-            _exitInfoChip(context, Icons.tune_outlined,
-                '模式 ${_selectorLabel(pool.selectorType)} · $basis'),
-            _exitInfoChip(
-                context, Icons.layers_outlined, '场景 ${engine.profile.name}'),
-            if (engine.profile.finalDirect)
-              _exitInfoChip(context, Icons.arrow_forward_outlined, '兜底直连'),
-            if (score != null)
-              _exitInfoChip(
-                context,
-                Icons.auto_awesome_outlined,
-                '智能评分 $score'
-                '${failureRate == null ? '' : ' · 失败率 ${(failureRate * 100).round()}%'}',
-              ),
-            if (widget.controller.isFavoriteNode(node.id))
-              _exitInfoChip(context, Icons.star_outline, '收藏节点'),
-          ],
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final double chipMaxWidth = constraints.maxWidth;
+            return Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              children: <Widget>[
+                _exitInfoChip(
+                  context,
+                  Icons.speed_outlined,
+                  latencyLabel,
+                  maxWidth: chipMaxWidth,
+                ),
+                _exitInfoChip(
+                  context,
+                  connected
+                      ? Icons.check_circle_outline
+                      : Icons.schedule_outlined,
+                  connected ? '使用中' : '待连接',
+                  maxWidth: chipMaxWidth,
+                ),
+                _exitInfoChip(
+                  context,
+                  Icons.hub_outlined,
+                  '出口池 ${pool.name} · ${members.length} 个成员',
+                  maxWidth: chipMaxWidth,
+                ),
+                _exitInfoChip(
+                  context,
+                  Icons.tune_outlined,
+                  '模式 ${_selectorLabel(pool.selectorType)} · $basis',
+                  maxWidth: chipMaxWidth,
+                ),
+                _exitInfoChip(
+                  context,
+                  Icons.layers_outlined,
+                  '场景 ${engine.profile.name}',
+                  maxWidth: chipMaxWidth,
+                ),
+                if (engine.profile.finalDirect)
+                  _exitInfoChip(
+                    context,
+                    Icons.arrow_forward_outlined,
+                    '兜底直连',
+                    maxWidth: chipMaxWidth,
+                  ),
+                if (score != null)
+                  _exitInfoChip(
+                    context,
+                    Icons.auto_awesome_outlined,
+                    '智能评分 $score'
+                    '${failureRate == null ? '' : ' · 失败率 ${(failureRate * 100).round()}%'}',
+                    maxWidth: chipMaxWidth,
+                  ),
+                if (widget.controller.isFavoriteNode(node.id))
+                  _exitInfoChip(
+                    context,
+                    Icons.star_outline,
+                    '收藏节点',
+                    maxWidth: chipMaxWidth,
+                  ),
+              ],
+            );
+          },
         ),
         if (pool.selectorType == SelectorType.manual) ...<Widget>[
           const SizedBox(height: AppSpacing.md),
@@ -1836,27 +2169,39 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  Widget _exitInfoChip(BuildContext context, IconData icon, String label) {
-    return Container(
-      padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.s9, vertical: AppSpacing.s5),
-      decoration: BoxDecoration(
-        color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        border: Border.all(color: context.palette.border),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Icon(icon, size: 13, color: context.palette.textMuted),
-          const SizedBox(width: AppSpacing.s5),
-          Text(
-            label,
-            style: AppText.of(context)
-                .caption(context.palette.textSecondary)
-                .copyWith(fontWeight: FontWeight.w600),
-          ),
-        ],
+  Widget _exitInfoChip(
+    BuildContext context,
+    IconData icon,
+    String label, {
+    required double maxWidth,
+  }) {
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.s9, vertical: AppSpacing.s5),
+        decoration: BoxDecoration(
+          color: context.palette.surfaceMuted,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          border: Border.all(color: context.palette.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(icon, size: 13, color: context.palette.textMuted),
+            const SizedBox(width: AppSpacing.s5),
+            Flexible(
+              child: Text(
+                label,
+                style: AppText.of(context)
+                    .caption(context.palette.textSecondary)
+                    .copyWith(fontWeight: FontWeight.w600),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1870,6 +2215,7 @@ class _DashboardPageState extends State<DashboardPage>
     List<ProxyNode> members,
     ProxyNode? current,
   ) {
+    final Map<String, int?> latencies = _latencyMs;
     final String query = _exitQuery.trim().toLowerCase();
     final List<ProxyNode> visible = members.where((ProxyNode member) {
       if (query.isEmpty) return true;
@@ -1882,23 +2228,34 @@ class _DashboardPageState extends State<DashboardPage>
         final bool aFav = widget.controller.isFavoriteNode(a.id);
         final bool bFav = widget.controller.isFavoriteNode(b.id);
         if (aFav != bFav) return aFav ? -1 : 1;
-        final int? am = _latencyMs[a.id];
-        final int? bm = _latencyMs[b.id];
+        final int? am = latencies[a.id];
+        final int? bm = latencies[b.id];
         if (am != null && bm != null) return am.compareTo(bm);
         if (am != null) return -1;
         if (bm != null) return 1;
         // Both failed / untested: failed (measured) before untested.
-        final bool aMeasured = _latencyMs.containsKey(a.id);
-        final bool bMeasured = _latencyMs.containsKey(b.id);
+        final bool aMeasured = latencies.containsKey(a.id);
+        final bool bMeasured = latencies.containsKey(b.id);
         if (aMeasured != bMeasured) return aMeasured ? -1 : 1;
         return a.name.compareTo(b.name);
       });
+    // In-page expansion instead of a nested scrolling list:
+    // collapsed shows the first 5 matches, 展开全部 reveals the
+    // rest in the page's own scroll view.
+    const int collapsedCount = 5;
+    final bool collapsible = visible.length > collapsedCount;
+    final List<ProxyNode> shown = _manualExpanded || !collapsible
+        ? visible
+        : visible.take(collapsedCount).toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         TextField(
           controller: _exitSearchController,
-          onChanged: (String value) => setState(() => _exitQuery = value),
+          onChanged: (String value) => setState(() {
+            _exitQuery = value;
+            _manualExpanded = false;
+          }),
           decoration: InputDecoration(
             hintText: '搜索节点 / 地区 / 协议',
             prefixIcon: const Icon(Icons.search, size: 19),
@@ -1909,7 +2266,10 @@ class _DashboardPageState extends State<DashboardPage>
                     tooltip: '清除搜索',
                     onPressed: () {
                       _exitSearchController.clear();
-                      setState(() => _exitQuery = '');
+                      setState(() {
+                        _exitQuery = '';
+                        _manualExpanded = false;
+                      });
                     },
                   ),
             isDense: true,
@@ -1928,7 +2288,8 @@ class _DashboardPageState extends State<DashboardPage>
         const SizedBox(height: AppSpacing.sm),
         Text(
           '共 ${visible.length} 个节点 · 按延迟排序，点按固定'
-          '${connected ? '并热重载' : ''}',
+          '${connected ? '并热重载' : ''}'
+          '${collapsible && !_manualExpanded ? ' · 先显示前 $collapsedCount 个' : ''}',
           style: AppText.of(context).caption(),
         ),
         const SizedBox(height: AppSpacing.xs),
@@ -1940,99 +2301,126 @@ class _DashboardPageState extends State<DashboardPage>
               style: AppText.of(context).bodySmall(),
             ),
           )
-        else
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxHeight: 336),
-            // Own Material so ListTile ink is not hidden by the
-            // SectionCard's decorated background.
-            child: Material(
-              type: MaterialType.transparency,
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: visible.length,
-                itemBuilder: (BuildContext context, int index) {
-                  final ProxyNode member = visible[index];
-                  final bool selected = member.id == current?.id;
-                  final int? score =
-                      widget.controller.latencyOf(member.id)?.smartScore;
-                  return ListTile(
-                    minTileHeight: AppSpacing.rowHeight,
-                    contentPadding: EdgeInsets.zero,
-                    leading: RegionBadge(code: member.region ?? '--', size: 38),
-                    title: Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            member.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: selected
-                                ? const TextStyle(fontWeight: FontWeight.w700)
-                                : null,
-                          ),
-                        ),
-                        if (widget.controller
-                            .isFavoriteNode(member.id)) ...<Widget>[
-                          const SizedBox(width: AppSpacing.xs),
-                          const Icon(
-                            Icons.star,
-                            size: 14,
-                            color: AppColors.warning,
-                          ),
-                        ],
-                      ],
-                    ),
-                    subtitle: Text(
-                      '${regionNameOf(member.region)} · '
-                      '${protocolLabelOf(member.protocol)}'
-                      '${score == null ? '' : ' · 评分 $score'}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          _latencyMs.containsKey(member.id)
-                              ? (_latencyMs[member.id] == null
-                                  ? (_latencyFailureLabel(member.id) ?? '未连通')
-                                  : '${_latencyMs[member.id]} ms')
-                              : '未测速',
-                          style: AppText.of(context).mono(
-                            size: 13,
-                            color: _latencyMs[member.id] == null
-                                ? context.palette.textMuted
-                                : AppColors.latencyColor(
-                                    _latencyMs[member.id]!),
-                            weight: FontWeight.w700,
-                          ),
-                        ),
-                        if (selected) ...<Widget>[
-                          const SizedBox(width: AppSpacing.s6),
-                          const Icon(
-                            Icons.check_circle,
-                            color: AppColors.success,
-                            size: 20,
-                          ),
-                        ],
-                      ],
-                    ),
-                    onTap: selected
-                        ? null
-                        : () {
-                            _selectPoolNode(pool, member);
-                            showSkySnackBar(
-                              context,
-                              '当前出口已固定为 ${member.name}'
-                              '${connected ? '，配置热重载中' : ''}',
-                            );
-                          },
-                  );
-                },
-              ),
+        else ...<Widget>[
+          // Own Material so ListTile ink is not hidden by the
+          // SectionCard's decorated background.
+          Material(
+            type: MaterialType.transparency,
+            child: Column(
+              children: <Widget>[
+                for (final ProxyNode member in shown)
+                  _manualNodeTile(context, pool, member, current, latencies),
+              ],
             ),
           ),
+          if (collapsible)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: () =>
+                    setState(() => _manualExpanded = !_manualExpanded),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 32),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                icon: AnimatedRotation(
+                  turns: _manualExpanded ? 0.5 : 0,
+                  duration: AppMotion.quick,
+                  child: const Icon(Icons.expand_more, size: 18),
+                ),
+                label: Text(
+                  _manualExpanded ? '收起' : '展开全部（共 ${visible.length} 个）',
+                ),
+              ),
+            ),
+        ],
       ],
+    );
+  }
+
+  Widget _manualNodeTile(
+    BuildContext context,
+    ExitPool pool,
+    ProxyNode member,
+    ProxyNode? current,
+    Map<String, int?> latencies,
+  ) {
+    final bool selected = member.id == current?.id;
+    final int? score = widget.controller.latencyOf(member.id)?.smartScore;
+    final bool measured = latencies.containsKey(member.id);
+    final int? latencyMs = latencies[member.id];
+    return ListTile(
+      minTileHeight: AppSpacing.rowHeight,
+      contentPadding: EdgeInsets.zero,
+      leading: RegionBadge(code: member.region ?? '--', size: 38),
+      title: Row(
+        children: <Widget>[
+          Flexible(
+            child: Text(
+              member.name,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: selected
+                  ? const TextStyle(fontWeight: FontWeight.w700)
+                  : null,
+            ),
+          ),
+          if (widget.controller.isFavoriteNode(member.id)) ...<Widget>[
+            const SizedBox(width: AppSpacing.xs),
+            const Icon(
+              Icons.star,
+              size: 14,
+              color: AppColors.warning,
+            ),
+          ],
+        ],
+      ),
+      subtitle: Text(
+        '${regionNameOf(member.region)} · '
+        '${protocolLabelOf(member.protocol)}'
+        '${score == null ? '' : ' · 评分 $score'}',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Text(
+            !measured
+                ? '未测速'
+                : (latencyMs == null
+                    ? (_latencyFailureLabel(member.id) ?? '未连通')
+                    : '$latencyMs ms'),
+            style: AppText.of(context).mono(
+              size: 13,
+              color: latencyMs == null
+                  ? context.palette.textMuted
+                  : AppColors.latencyColor(latencyMs),
+              weight: FontWeight.w700,
+            ),
+          ),
+          if (selected) ...<Widget>[
+            const SizedBox(width: AppSpacing.s6),
+            const Icon(
+              Icons.check_circle,
+              color: AppColors.success,
+              size: 20,
+            ),
+          ],
+        ],
+      ),
+      onTap: selected
+          ? null
+          : () {
+              _selectPoolNode(pool, member);
+              showSkySnackBar(
+                context,
+                '当前出口已固定为 ${member.name}'
+                '${connected ? '，配置热重载中' : ''}',
+              );
+            },
     );
   }
 
@@ -2172,8 +2560,9 @@ class _DashboardPageState extends State<DashboardPage>
       protocolLine = '$protocol · ${members.length} 个成员';
     }
 
-    final int? ms = current == null ? null : _latencyMs[current.id];
-    final bool probed = current != null && _latencyMs.containsKey(current.id);
+    final Map<String, int?> latencies = _latencyMs;
+    final int? ms = current == null ? null : latencies[current.id];
+    final bool probed = current != null && latencies.containsKey(current.id);
     final String latencyText = !probed
         ? '未测速'
         : (ms == null ? (_latencyFailureLabel(current.id) ?? '未连通') : '$ms ms');
@@ -2259,13 +2648,13 @@ class _DashboardPageState extends State<DashboardPage>
                       style: AppText.of(
                         context,
                       ).bodySmall(context.palette.textPrimary),
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                     Text(
                       protocolLine,
                       style: AppText.of(context).caption(),
-                      maxLines: 1,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                     ),
                   ],
@@ -2727,6 +3116,7 @@ class _DashboardPageState extends State<DashboardPage>
         // urltest delays, which the engine already records into
         // the shared store.
         final Map<String, int?> delays = await engine.urlTestAll();
+        _invalidateLatency();
         _probeOverlay.addAll(<String, ProbeResult>{
           for (final ProxyNode n in nodes)
             if (delays.containsKey(n.id))
@@ -2743,6 +3133,7 @@ class _DashboardPageState extends State<DashboardPage>
           while (index < nodes.length) {
             final ProxyNode node = nodes[index++];
             final ProbeResult result = await probeNode(node);
+            _invalidateLatency();
             _probeOverlay[node.id] = result;
             onProgress();
           }
@@ -2766,6 +3157,7 @@ class _DashboardPageState extends State<DashboardPage>
       // The shared store now holds these values (urltest recorded
       // by the engine, TCP recorded above); drop the overlay so
       // there is exactly one source of truth.
+      _invalidateLatency();
       _probeOverlay.clear();
       onProgress();
       if (mounted) setState(() {});
@@ -3265,4 +3657,28 @@ class _SparklinePainter extends CustomPainter {
       oldDelegate.points != points ||
       oldDelegate.dimmed != dimmed ||
       oldDelegate.palette != palette;
+}
+
+/// Clears a card-memo entry when the card's element leaves the
+/// tree, so a cached widget (whose closures capture its build
+/// context) is never reused after that context is unmounted.
+class _MemoScope extends StatefulWidget {
+  const _MemoScope({required this.onDispose, required this.child});
+
+  final VoidCallback onDispose;
+  final Widget child;
+
+  @override
+  State<_MemoScope> createState() => _MemoScopeState();
+}
+
+class _MemoScopeState extends State<_MemoScope> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

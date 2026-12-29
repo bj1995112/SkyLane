@@ -1,0 +1,36 @@
+package com.skylane.app
+
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+
+/**
+ * 合并说明：flutter create 生成的 MainActivity 位于
+ * android/app/src/main/kotlin/com/skylane/app/MainActivity.kt，
+ * 用本文件覆盖即可（仅多注册内核通道）。
+ */
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        KernelChannel.register(this, flutterEngine)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        // VPN 系统授权结果：回复挂起的 prepareVpn，Dart 侧随即
+        // 自动继续启动，无需用户再点一次连接。
+        KernelChannel.onVpnPermissionResult(this, requestCode, resultCode)
+        // SAF 文件选择结果：读取内容回复挂起的 pickTextFile。
+        KernelChannel.onPickFileResult(this, requestCode, resultCode, data)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // 定位权限（读 Wi-Fi 名称供自动化匹配）结果回复挂起调用。
+        KernelChannel.onLocationPermissionResult(requestCode, grantResults)
+    }
+}

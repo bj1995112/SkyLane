@@ -26,7 +26,7 @@ val hasLibbox = libboxAar.exists()
 println("SkyLane: libbox.aar ${if (hasLibbox) "present (kernel build)" else "absent (no-kernel build)"}")
 
 android {
-    namespace = "com.bj1995112.skylane"
+    namespace = "com.skylane.app"
     compileSdk = flutter.compileSdkVersion
     ndkVersion = flutter.ndkVersion
 
@@ -36,7 +36,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.bj1995112.skylane"
+        applicationId = "com.skylane.app"
         // libbox 主变体要求 minSdk 24（v1.14 起 androidapi 24），显式锁定，
         // 不用 flutter.minSdkVersion 默认值。
         minSdk = 24

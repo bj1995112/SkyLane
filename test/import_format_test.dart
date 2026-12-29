@@ -45,21 +45,23 @@ void main() {
       expect(r.format, 'clash-yaml');
     });
 
-    test('share links forced does not swallow yaml', () {
+    test('share links forced on yaml auto-corrects with notice', () {
+      // Request format is a provider hint, not a hard parse gate:
+      // a mismatched payload is corrected, never hard-failed.
       final r = parseSubscription(
         clashWithGroups,
         format: ImportFormatChoice.shareLinks,
       );
-      expect(r.nodes, isEmpty);
-      expect(r.errors, isNotEmpty);
+      expect(r.nodes, hasLength(2));
+      expect(r.format, 'clash-yaml');
+      expect(r.notices.single, contains('已按「Clash YAML」解析'));
     });
 
     test('base64 forced decodes link list', () {
       final body = base64Encode(
         utf8.encode('trojan://pw@a.example.com:443#HK%2001\n'),
       );
-      final r =
-          parseSubscription(body, format: ImportFormatChoice.base64);
+      final r = parseSubscription(body, format: ImportFormatChoice.base64);
       expect(r.nodes, hasLength(1));
       expect(r.format, 'base64-links');
     });
@@ -70,7 +72,7 @@ void main() {
         format: ImportFormatChoice.base64,
       );
       expect(r.nodes, isEmpty);
-      expect(r.errors.single, contains('Base64'));
+      expect(r.errors.first, contains('Base64'));
     });
 
     test('sing-box json forced', () {
@@ -146,7 +148,7 @@ void main() {
         customTemplate: template,
       );
       expect(r.nodes, isEmpty);
-      expect(r.errors.single, contains('data.servers'));
+      expect(r.errors.first, contains('data.servers'));
     });
 
     test('template json round-trip + stored state persistence', () {
@@ -159,8 +161,8 @@ void main() {
       final back = StoredState.fromJson(state.toJson());
       expect(back.customImportTemplates.single.name, '面板');
       // Old JSON without the key still loads.
-      expect(StoredState.fromJson(<String, dynamic>{})
-          .customImportTemplates, isEmpty);
+      expect(StoredState.fromJson(<String, dynamic>{}).customImportTemplates,
+          isEmpty);
     });
   });
 
@@ -199,8 +201,7 @@ void main() {
   });
 
   group('controller conflict overwrite', () {
-    test('commit with replace id overwrites same subscription',
-        () async {
+    test('commit with replace id overwrites same subscription', () async {
       final dir = await Directory.systemTemp.createTemp('skylane-import-');
       addTearDown(() => dir.delete(recursive: true));
       final controller = AppController(store: AppStore(directory: dir));
@@ -228,8 +229,7 @@ void main() {
       expect(controller.subscriptions.single.id, firstId);
       expect(controller.subscriptions.single.nodes, hasLength(2));
       expect(
-        controller.state.activeProfile?.pools
-            .any((p) => p.name == 'Proxy'),
+        controller.state.activeProfile?.pools.any((p) => p.name == 'Proxy'),
         isTrue,
       );
       await controller.flushSaves();

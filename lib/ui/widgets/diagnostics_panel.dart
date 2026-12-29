@@ -8,7 +8,8 @@
 ///   解析器出口 / IPv6 出口对比；WebRTC 原生无法实测，只报
 ///   防泄漏开关状态。
 /// - 网络诊断：现有网络检测页入口（网卡/DNS/连通性）。
-/// - 解锁检测：流媒体服务 HTTP 可达性（可达 ≠ 解锁，明示）。
+/// - 解锁检测：服务 HTTP 可达性（可达/不可达+耗时，可达 ≠ 解锁，明示）；
+///   站点与候选域名同源于 net_diagnostics 的单一注册表。
 library;
 
 import 'dart:async';
@@ -49,10 +50,14 @@ class ProbeDomainChips extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final String? normalized = normalizeProbeDomain(current);
+    // Customs that duplicate a preset (or each other) are not
+    // listed twice: one site, one chip.
+    final List<String> customDomains = <String>[
+      for (final String domain in <String>{...customs})
+        if (!isPresetProbeDomain(domain)) domain,
+    ];
     final bool alreadyKnown = normalized != null &&
-        (customs.contains(normalized) ||
-            kProbeDomainPresets.values
-                .any((List<String> g) => g.contains(normalized)));
+        (customs.contains(normalized) || isPresetProbeDomain(normalized));
     Widget group(String label, List<String> domains, {bool deletable = false}) {
       return Padding(
         padding: const EdgeInsets.only(top: AppSpacing.sm),
@@ -82,7 +87,8 @@ class ProbeDomainChips extends StatelessWidget {
         for (final MapEntry<String, List<String>> entry
             in kProbeDomainPresets.entries)
           group(entry.key, entry.value),
-        if (customs.isNotEmpty) group('自定义', customs, deletable: true),
+        if (customDomains.isNotEmpty)
+          group('自定义', customDomains, deletable: true),
         if (normalized != null && !alreadyKnown)
           Padding(
             padding: const EdgeInsets.only(top: AppSpacing.sm),
@@ -95,6 +101,23 @@ class ProbeDomainChips extends StatelessWidget {
       ],
     );
   }
+}
+
+/// One row of the reachability list, built-in or custom.
+class _UnlockRowData {
+  const _UnlockRowData({
+    required this.target,
+    required this.enabled,
+    required this.onChanged,
+    this.result,
+    this.onDelete,
+  });
+
+  final UnlockTarget target;
+  final bool enabled;
+  final ValueChanged<bool> onChanged;
+  final FetchResult? result;
+  final VoidCallback? onDelete;
 }
 
 class DiagnosticsPanel extends StatefulWidget {
@@ -155,6 +178,17 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
   final TextEditingController _customNameController = TextEditingController();
   final TextEditingController _customUrlController = TextEditingController();
   String? _customError;
+
+  /// Unlock categories whose not-enabled items are expanded.
+  /// Default empty: only enabled items (and items holding a
+  /// result) are listed, the rest fold under their category
+  /// header instead of铺满一屏开关.
+  final Set<String> _unlockExpandedCategories = <String>{};
+
+  /// Items switched off during this session stay listed (folding
+  /// them away mid-tap would make the row vanish under the
+  /// user's finger); the fold applies again next visit.
+  final Set<String> _unlockKeptVisibleNames = <String>{};
 
   @override
   void dispose() {
@@ -425,7 +459,12 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         ),
         ProbeDomainChips(
           current: _traceController.text,
-          customs: widget.controller.settings.customProbeDomains,
+          // Merged view: custom reachability targets also appear
+          // as candidates here, one custom site everywhere.
+          customs: mergedCustomProbeDomains(
+            customProbeDomains: widget.controller.settings.customProbeDomains,
+            customUnlockTargets: widget.controller.settings.customUnlockTargets,
+          ),
           onPick: (String domain) =>
               setState(() => _traceController.text = domain),
           onAddCustom: (String domain) {
@@ -433,12 +472,31 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               if (!settings.customProbeDomains.contains(domain)) {
                 settings.customProbeDomains.add(domain);
               }
+              // Same site in the reachability list too, disabled
+              // until the user opts it into a run there.
+              final bool represented = siteEntryForDomain(domain) != null ||
+                  settings.customUnlockTargets.any(
+                    (CustomUnlockTarget t) => customTargetDomain(t) == domain,
+                  );
+              if (!represented) {
+                settings.customUnlockTargets.add(CustomUnlockTarget(
+                  name: domain,
+                  url: 'https://$domain',
+                  enabled: false,
+                ));
+              }
             });
             setState(() {});
           },
           onDeleteCustom: (String domain) {
-            widget.controller.updateSettings(
-                (settings) => settings.customProbeDomains.remove(domain));
+            // Deleting the custom site removes it from both
+            // lists, so it does not resurface via the merge.
+            widget.controller.updateSettings((settings) {
+              settings.customProbeDomains.remove(domain);
+              settings.customUnlockTargets.removeWhere(
+                (CustomUnlockTarget t) => customTargetDomain(t) == domain,
+              );
+            });
             setState(() {});
           },
         ),
@@ -974,10 +1032,16 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
   Widget _unlockPanel(BuildContext context) {
     final int mixedPort = _engine.profile.mixedPort;
     final settings = widget.controller.settings;
+    // Candidate domains saved elsewhere appear here too
+    // (disabled until opted in); see mergedCustomUnlockTargets.
+    final List<CustomUnlockTarget> customTargets = mergedCustomUnlockTargets(
+      customUnlockTargets: settings.customUnlockTargets,
+      customProbeDomains: settings.customProbeDomains,
+    );
     final List<UnlockTarget> enabled = enabledUnlockTargets(
       disabledNames: settings.disabledUnlockTargets,
       extraEnabledNames: settings.extraEnabledUnlockTargets,
-      custom: settings.customUnlockTargets,
+      custom: customTargets,
     );
     final Map<String, FetchResult> resultByName = _unlockResultByName;
     return Column(
@@ -1007,45 +1071,44 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           ),
         if (enabled.isEmpty) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
-          Text('没有开启的检测项，打开下方任意一项开关后再测。', style: AppText.of(context).caption()),
+          Text('没有开启的检测项，展开下方分类打开任意一项后再测。',
+              style: AppText.of(context).caption()),
         ],
         const SizedBox(height: AppSpacing.md),
-        for (final String category in <String>[
-          '流媒体',
-          'AI',
-          '社交',
-          '通用'
-        ]) ...<Widget>[
-          Padding(
-            padding: const EdgeInsets.only(
-                top: AppSpacing.sm, bottom: AppSpacing.xs),
-            child: Text(category,
-                style:
-                    AppText.of(context).caption(context.palette.textSecondary)),
+        // Only enabled items are listed by default; each
+        // category folds its not-enabled items behind the
+        // header's expand toggle.
+        for (final String category in kUnlockCategories)
+          _unlockCategorySection(
+            category,
+            <_UnlockRowData>[
+              for (final UnlockTarget target in kUnlockTargets
+                  .where((UnlockTarget t) => t.category == category))
+                _UnlockRowData(
+                  target: target,
+                  enabled: builtinUnlockEnabled(
+                    target,
+                    disabledNames: settings.disabledUnlockTargets,
+                    extraEnabledNames: settings.extraEnabledUnlockTargets,
+                  ),
+                  result: resultByName[target.name],
+                  onChanged: (bool value) => _setBuiltinUnlock(target, value),
+                ),
+            ],
           ),
-          for (final UnlockTarget target in kUnlockTargets
-              .where((UnlockTarget t) => t.category == category))
-            _unlockRow(
-              target,
-              enabled: builtinUnlockEnabled(
-                target,
-                disabledNames: settings.disabledUnlockTargets,
-                extraEnabledNames: settings.extraEnabledUnlockTargets,
-              ),
-              result: resultByName[target.name],
-              onChanged: (bool value) => _setBuiltinUnlock(target, value),
-            ),
-        ],
-        for (int i = 0; i < settings.customUnlockTargets.length; i++)
-          _unlockRow(
-            UnlockTarget(
-              settings.customUnlockTargets[i].name,
-              settings.customUnlockTargets[i].url,
-            ),
-            enabled: settings.customUnlockTargets[i].enabled,
-            result: resultByName[settings.customUnlockTargets[i].name],
-            onChanged: (bool value) => _setCustomUnlock(i, value),
-            onDelete: () => _deleteCustomUnlock(i),
+        if (customTargets.isNotEmpty)
+          _unlockCategorySection(
+            '自定义',
+            <_UnlockRowData>[
+              for (final CustomUnlockTarget custom in customTargets)
+                _UnlockRowData(
+                  target: UnlockTarget(custom.name, custom.url),
+                  enabled: custom.enabled,
+                  result: resultByName[custom.name],
+                  onChanged: (bool value) => _setCustomUnlock(custom, value),
+                  onDelete: () => _deleteCustomUnlock(custom),
+                ),
+            ],
           ),
         const SizedBox(height: AppSpacing.md),
         Text('添加自定义检测', style: AppText.of(context).bodySmall()),
@@ -1107,6 +1170,80 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     );
   }
 
+  /// One category of the reachability list: enabled items (plus
+  /// any holding a result, still running, or just switched off)
+  /// are listed compactly; the rest fold behind the header.
+  Widget _unlockCategorySection(String category, List<_UnlockRowData> rows) {
+    bool isVisible(_UnlockRowData row) =>
+        row.enabled ||
+        row.result != null ||
+        _unlockRunningNames.contains(row.target.name) ||
+        _unlockKeptVisibleNames.contains(row.target.name);
+    final List<_UnlockRowData> visible = rows.where(isVisible).toList();
+    final List<_UnlockRowData> hidden =
+        rows.where((_UnlockRowData r) => !isVisible(r)).toList();
+    final bool expanded = _unlockExpandedCategories.contains(category);
+    final int enabledCount = rows.where((_UnlockRowData r) => r.enabled).length;
+    Widget rowOf(_UnlockRowData row) => _unlockRow(
+          row.target,
+          enabled: row.enabled,
+          result: row.result,
+          onChanged: row.onChanged,
+          onDelete: row.onDelete,
+        );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SizedBox(
+          height: 36,
+          child: Row(
+            children: <Widget>[
+              Text(category,
+                  style: AppText.of(context)
+                      .caption(context.palette.textSecondary)),
+              const SizedBox(width: AppSpacing.sm),
+              Text('已开启 $enabledCount/${rows.length}',
+                  style: AppText.of(context).caption()),
+              const Spacer(),
+              if (hidden.isNotEmpty)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 32),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  onPressed: () => setState(() {
+                    if (expanded) {
+                      _unlockExpandedCategories.remove(category);
+                    } else {
+                      _unlockExpandedCategories.add(category);
+                    }
+                  }),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(expanded ? '收起' : '展开未开启 ${hidden.length} 项'),
+                      Icon(
+                        expanded ? Icons.expand_less : Icons.expand_more,
+                        size: 16,
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        for (final _UnlockRowData row in visible) rowOf(row),
+        if (expanded)
+          for (final _UnlockRowData row in hidden) rowOf(row),
+      ],
+    );
+  }
+
+  /// Compact single-line row: name, 可达/不可达 + 耗时 result,
+  /// small switch. The result never claims region unlocking.
   Widget _unlockRow(
     UnlockTarget target, {
     required bool enabled,
@@ -1114,88 +1251,77 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     FetchResult? result,
     VoidCallback? onDelete,
   }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+    final bool running = _unlockRunningNames.contains(target.name);
+    final bool reachable = result != null &&
+        result.ok &&
+        (result.statusCode ?? 0) >= 200 &&
+        (result.statusCode ?? 0) < 400;
+    final Color resultColor =
+        reachable ? context.palette.success : context.palette.warning;
+    return SizedBox(
+      height: 40,
       child: Row(
         children: <Widget>[
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  target.name,
-                  style: TextStyle(
-                    fontSize: AppType.body,
-                    fontWeight: FontWeight.w600,
-                    color: enabled
-                        ? context.palette.textPrimary
-                        : context.palette.textMuted,
-                  ),
-                ),
-                AnimatedSwitcher(
-                  duration: MediaQuery.of(context).disableAnimations
-                      ? Duration.zero
-                      : AppMotion.medium,
-                  child: _unlockRunningNames.contains(target.name)
-                      ? Row(
-                          key: const ValueKey<String>('running'),
-                          children: <Widget>[
-                            const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
-                            const SizedBox(width: AppSpacing.sm),
-                            Text('检测中…',
-                                style: AppText.of(context).bodySmall()),
-                          ],
-                        )
-                      : result == null
-                          ? const SizedBox.shrink(key: ValueKey<String>('idle'))
-                          : Row(
-                              key: ValueKey<String>(
-                                  'done-${result.statusCode}-${result.ms}'),
-                              children: <Widget>[
-                                Icon(
-                                  result.ok &&
-                                          (result.statusCode ?? 0) >= 200 &&
-                                          (result.statusCode ?? 0) < 400
-                                      ? Icons.check_circle_outline
-                                      : Icons.warning_amber_outlined,
-                                  size: 16,
-                                  color: result.ok &&
-                                          (result.statusCode ?? 0) >= 200 &&
-                                          (result.statusCode ?? 0) < 400
-                                      ? context.palette.success
-                                      : context.palette.warning,
-                                ),
-                                const SizedBox(width: AppSpacing.xs),
-                                Expanded(
-                                  child: Text(
-                                    '${unlockStatusLabel(result)}'
-                                    '${result.ms != null ? ' · ${result.ms} ms' : ''}',
-                                    style: AppText.of(context).bodySmall(
-                                      result.ok &&
-                                              (result.statusCode ?? 0) >= 200 &&
-                                              (result.statusCode ?? 0) < 400
-                                          ? context.palette.success
-                                          : context.palette.warning,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                ),
-              ],
+            child: Text(
+              target.name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: AppType.body,
+                fontWeight: FontWeight.w600,
+                color: enabled
+                    ? context.palette.textPrimary
+                    : context.palette.textMuted,
+              ),
             ),
           ),
+          if (running) ...<Widget>[
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Text('检测中…', style: AppText.of(context).bodySmall()),
+          ] else if (result != null) ...<Widget>[
+            Icon(
+              reachable
+                  ? Icons.check_circle_outline
+                  : Icons.warning_amber_outlined,
+              size: 15,
+              color: resultColor,
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Flexible(
+              child: Text(
+                '${unlockStatusLabel(result)}'
+                '${result.ms != null ? ' · ${result.ms} ms' : ''}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.of(context).bodySmall(resultColor),
+              ),
+            ),
+          ],
           if (onDelete != null)
             IconButton(
-              icon: const Icon(Icons.delete_outline, size: 20),
+              icon: const Icon(Icons.delete_outline, size: 18),
               tooltip: '删除自定义检测',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 32, height: 32),
               onPressed: onDelete,
             ),
-          Switch(value: enabled, onChanged: onChanged),
+          SizedBox(
+            width: 44,
+            child: Transform.scale(
+              scale: 0.82,
+              child: Switch(
+                value: enabled,
+                onChanged: onChanged,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -1211,25 +1337,47 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         if (enabled) settings.extraEnabledUnlockTargets.add(target.name);
       }
     });
+    if (!enabled) _unlockKeptVisibleNames.add(target.name);
     setState(() {});
   }
 
-  void _setCustomUnlock(int index, bool enabled) {
+  void _setCustomUnlock(CustomUnlockTarget entry, bool enabled) {
     widget.controller.updateSettings((settings) {
-      if (index < settings.customUnlockTargets.length) {
+      final int index = settings.customUnlockTargets.indexWhere(
+        (CustomUnlockTarget t) => t.name == entry.name && t.url == entry.url,
+      );
+      if (index >= 0) {
         settings.customUnlockTargets[index] =
             settings.customUnlockTargets[index].copyWith(enabled: enabled);
+      } else {
+        // Candidate-derived entry: materialise it on first toggle.
+        settings.customUnlockTargets.add(entry.copyWith(enabled: enabled));
+      }
+      if (enabled) {
+        // Same site as a probe candidate everywhere else.
+        final String? domain = customTargetDomain(entry);
+        if (domain != null &&
+            siteEntryForDomain(domain) == null &&
+            !settings.customProbeDomains.contains(domain)) {
+          settings.customProbeDomains.add(domain);
+        }
       }
     });
+    if (!enabled) _unlockKeptVisibleNames.add(entry.name);
     setState(() {});
   }
 
-  void _deleteCustomUnlock(int index) {
+  void _deleteCustomUnlock(CustomUnlockTarget entry) {
     widget.controller.updateSettings((settings) {
-      if (index < settings.customUnlockTargets.length) {
-        settings.customUnlockTargets.removeAt(index);
-      }
+      settings.customUnlockTargets.removeWhere(
+        (CustomUnlockTarget t) => t.name == entry.name && t.url == entry.url,
+      );
+      // Remove the candidate domain too, so the merged view does
+      // not resurrect the deleted site.
+      final String? domain = customTargetDomain(entry);
+      if (domain != null) settings.customProbeDomains.remove(domain);
     });
+    _unlockKeptVisibleNames.remove(entry.name);
     setState(() {});
   }
 
@@ -1241,8 +1389,12 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           (UnlockTarget t) => t.name == name || t.url == url,
         ) ||
         settings.customUnlockTargets.any(
+          // A disabled candidate placeholder (name == its domain,
+          // synced from 存为候选） is not a duplicate: adding the
+          // site here upgrades it to a named, enabled target.
           (CustomUnlockTarget t) =>
-              t.name == name || normalizeUnlockUrl(t.url) == url,
+              (t.enabled || t.name != customTargetDomain(t)) &&
+              (t.name == name || normalizeUnlockUrl(t.url) == url),
         );
     if (name.isEmpty || url == null) {
       setState(() => _customError = '名称不能为空，网址需为有效域名或 http(s) 地址');
@@ -1253,8 +1405,22 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
       return;
     }
     widget.controller.updateSettings((settings) {
+      settings.customUnlockTargets.removeWhere(
+        (CustomUnlockTarget t) =>
+            !t.enabled &&
+            t.name == customTargetDomain(t) &&
+            normalizeUnlockUrl(t.url) == url,
+      );
       settings.customUnlockTargets
           .add(CustomUnlockTarget(name: name, url: url));
+      // One custom site everywhere: also a probe candidate in
+      // 链路追踪 / 网络诊断 / 匹配模拟 (unless a built-in owns it).
+      final String? domain = normalizeProbeDomain(url);
+      if (domain != null &&
+          siteEntryForDomain(domain) == null &&
+          !settings.customProbeDomains.contains(domain)) {
+        settings.customProbeDomains.add(domain);
+      }
     });
     _customNameController.clear();
     _customUrlController.clear();

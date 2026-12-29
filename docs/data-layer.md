@@ -15,11 +15,22 @@
 
 ## 订阅真流程
 
-- `lib/data/subscription_service.dart`：拉取（UA
-  `clash.meta/1.18.0 SkyLane/0.1.0`、20s 超时、状态码/TLS/网络
-  错误中文提示、`subscription-userinfo` 流量与到期解析、
-  `profile-title` 名称解析）、节点全部保留不去重（仅同名后缀/  id 唯一化）、按地区分组、
-  手动 socks/http 与 WireGuard/Tailscale 节点构建。
+- `lib/data/subscription_service.dart`：拉取。界面上的「请求格式」
+  决定发给机场的 User-Agent（自动/Clash 用 `clash.meta/...` 要
+  YAML，sing-box 用含 `sing-box` 标识的 UA 要 JSON，分享链接/
+  Base64 用通用 UA；每个 UA 只带一个家族标识），按订阅记住
+  请求格式/自定义 UA/自定义模板，更新沿用。机场不按 UA 返回
+  或门控该 UA（403/HTML/空/无法解析）时顺序换其他预设重试
+  （不并行，避免触发面板限流），成功后记住有效格式并提示
+  用户。解析走试解析级联：内容提示只排序候选，解析出节点才
+  算命中，强制格式不符自动纠正，错误信息人话化（不甩原始
+  异常）。20s 超时；URL 内嵌凭据转 Basic Auth；响应元数据
+  （`subscription-userinfo`、`profile-title`、
+  `profile-update-interval`、`profile-web-page-url`、
+  Content-Disposition 文件名、Content-Type、重定向后 URL）
+  落入订阅元数据，文件名可作默认名、建议更新间隔替代通用
+  每天默认。节点全部保留不去重（仅同名后缀/id 唯一化）、
+  按地区分组、手动 socks/http 与 WireGuard/Tailscale 节点构建。
 - `lib/data/app_controller.dart`：状态中枢。URL 导入先
   `previewUrl` 拉取+解析，用真实 `hasRoutingInfo` 决定是否弹
   二选一；仅节点保留当前方案，节点+策略/模板走

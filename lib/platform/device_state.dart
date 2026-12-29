@@ -49,7 +49,7 @@ typedef DeviceStateFetcher = Future<DeviceState> Function();
 
 abstract final class DeviceStateChannel {
   static const MethodChannel _methods =
-      MethodChannel('com.bj1995112.skylane/kernel');
+      MethodChannel('com.skylane.app/kernel');
 
   /// Reads the current signals. Any platform failure (channel not
   /// merged, desktop test host) degrades to [DeviceState.unknown]

@@ -94,10 +94,16 @@ class ParseResult {
     required this.errors,
     required this.format,
     this.routingSummary = const RoutingSummary(),
+    this.notices = const <String>[],
     RoutingData? routingData,
   }) : routingData = routingData ?? RoutingData();
 
   final List<ProxyNode> nodes;
+
+  /// Non-fatal explanations (for example a forced/requested format
+  /// that did not match the payload and was auto-corrected). These
+  /// are shown to the user but do not count as skipped entries.
+  final List<String> notices;
 
   /// One human-readable message per skipped entry.
   final List<String> errors;
@@ -156,26 +162,304 @@ ParseResult parseSubscription(
   ImportFormatChoice format = ImportFormatChoice.auto,
   CustomImportTemplate? customTemplate,
   ImportProgress? onProgress,
+}) =>
+    _parseSubscription(
+      content,
+      format: format,
+      customTemplate: customTemplate,
+      onProgress: onProgress,
+      depth: 0,
+    );
+
+ParseResult _parseSubscription(
+  String content, {
+  required ImportFormatChoice format,
+  CustomImportTemplate? customTemplate,
+  ImportProgress? onProgress,
+  required int depth,
 }) {
-  final text = content.replaceFirst('\uFEFF', '').trim();
+  final String text = content.replaceFirst('\uFEFF', '').trim();
   if (text.isEmpty) {
     return ParseResult(
       nodes: const [],
-      errors: const ['empty subscription content'],
+      errors: const ['订阅内容为空'],
       format: 'unknown',
     );
   }
   onProgress?.call(0.05, '识别格式');
 
+  if (_looksLikeHtml(text)) {
+    return ParseResult(
+      nodes: const [],
+      errors: const [
+        '订阅返回的是网页（HTML），不是节点数据：链接可能已失效、需要登录，或机场不接受当前请求格式',
+      ],
+      format: 'unknown',
+    );
+  }
+
+  if (format != ImportFormatChoice.auto) {
+    final ParseResult forced = _parseForced(
+      text,
+      format: format,
+      customTemplate: customTemplate,
+      onProgress: onProgress,
+      depth: depth,
+    );
+    if (_isUsable(forced)) return _humanize(forced);
+
+    // The requested shape is primarily a hint to the provider (via
+    // User-Agent for URL imports). Providers do not always honour
+    // it, so never hard-fail on a mismatch when the payload itself
+    // is recognisable: fall through to the trial-parse cascade and
+    // tell the user what actually arrived.
+    final ParseResult corrected = _parseCascade(
+      text,
+      onProgress: onProgress,
+      depth: depth,
+    );
+    if (_isUsable(corrected)) {
+      return _humanize(
+        _withNotice(
+          corrected,
+          '所选请求格式「${format.label}」与实际内容不符，已按'
+          '「${_formatName(corrected.format)}」解析',
+        ),
+      );
+    }
+    return _humanize(
+      ParseResult(
+        nodes: const [],
+        errors: <String>[
+          if (forced.errors.isNotEmpty) forced.errors.first,
+          '已尝试自动识别其他格式，仍未解析到节点；请确认订阅链接有效，'
+              '或换一种请求格式重试',
+        ],
+        format: forced.format,
+      ),
+    );
+  }
+
+  return _humanize(
+    _parseCascade(text, onProgress: onProgress, depth: depth),
+  );
+}
+
+bool _looksLikeHtml(String text) {
+  final String head =
+      (text.length > 512 ? text.substring(0, 512) : text).toLowerCase();
+  return head.startsWith('<!doctype html') || head.startsWith('<html');
+}
+
+bool _isUsable(ParseResult result) =>
+    result.nodes.isNotEmpty || result.hasRoutingInfo;
+
+String _formatName(String format) => switch (format) {
+      'clash-yaml' => 'Clash YAML',
+      'singbox-json' => 'sing-box JSON',
+      'base64-links' => 'Base64',
+      'links' => '分享链接',
+      'surge-text' => 'Surge/Quantumult X',
+      'custom' => '自定义模板',
+      _ => '自动识别格式',
+    };
+
+ParseResult _withNotice(ParseResult result, String notice) => ParseResult(
+      nodes: result.nodes,
+      errors: result.errors,
+      format: result.format,
+      routingSummary: result.routingSummary,
+      notices: <String>[notice, ...result.notices],
+      routingData: result.routingData,
+    );
+
+/// Trial-parse cascade. Cheap content hints only order the
+/// candidates; a candidate wins by actually producing nodes (or
+/// routing info), not by matching a regex. This covers quoted YAML
+/// keys, anchors, provider-only configs and panels that ignore the
+/// requested User-Agent format.
+ParseResult _parseCascade(
+  String text, {
+  ImportProgress? onProgress,
+  required int depth,
+}) {
+  final List<ParseResult Function()> candidates = <ParseResult Function()>[];
+  final Set<String> queued = <String>{};
+  void queue(String key, ParseResult Function() parse) {
+    if (queued.add(key)) candidates.add(parse);
+  }
+
+  final bool jsonLike = text.startsWith('{') || text.startsWith('[');
+  final bool clashHint = RegExp(
+    "(^|\\n)\\s*[\"']?(proxies|proxy-groups|proxy-providers|mixed-port)[\"']?\\s*:|\"(proxies|proxy-groups|proxy-providers)\"\\s*:",
+  ).hasMatch(text);
+  final bool singBoxHint = RegExp(
+    "(^|\\n)\\s*[\"']?(outbounds|endpoints)[\"']?\\s*:|\"(outbounds|endpoints)\"\\s*:",
+  ).hasMatch(text);
+
+  void queueClash() =>
+      queue('clash', () => parseClashYaml(text, onProgress: onProgress));
+  void queueSingBox() => queue('singbox', () {
+        if (jsonLike) return parseSingBoxJson(text);
+        try {
+          final Object? doc = loadYaml(text);
+          if (doc is Map || doc is List) {
+            return parseSingBoxJson(jsonEncode(_deepPlain(doc)));
+          }
+        } catch (_) {
+          // Not YAML either; the cascade reports a human error.
+        }
+        return ParseResult(
+          nodes: const [],
+          errors: const ['内容不是 sing-box JSON/YAML 配置'],
+          format: 'singbox-json',
+        );
+      });
+  void queueLinks() => queue('links', () => parseShareLinks(text));
+  void queueSurge() => queue(
+        'surge',
+        () =>
+            tryParseSurgeLines(text) ??
+            ParseResult(
+              nodes: const [],
+              errors: const ['内容不是 Surge/Quantumult X 文本'],
+              format: 'surge-text',
+            ),
+      );
+  void queueBase64() => queue('base64', () {
+        if (depth >= 3) {
+          return ParseResult(
+            nodes: const [],
+            errors: const ['Base64 嵌套层数过多'],
+            format: 'base64-links',
+          );
+        }
+        final String? decoded = tryDecodeBase64Text(text);
+        if (decoded == null || decoded.trim().isEmpty) {
+          return ParseResult(
+            nodes: const [],
+            errors: const ['内容不是有效的 Base64'],
+            format: 'base64-links',
+          );
+        }
+        final ParseResult inner = _parseSubscription(
+          decoded,
+          format: ImportFormatChoice.auto,
+          onProgress: onProgress,
+          depth: depth + 1,
+        );
+        return ParseResult(
+          nodes: inner.nodes,
+          errors: inner.errors,
+          format: inner.format == 'links' ? 'base64-links' : inner.format,
+          routingSummary: inner.routingSummary,
+          notices: inner.notices,
+          routingData: inner.routingData,
+        );
+      });
+
+  if (jsonLike) {
+    if (clashHint && !singBoxHint) {
+      queueClash();
+      queueSingBox();
+    } else {
+      queueSingBox();
+      queueClash();
+    }
+  } else if (clashHint) {
+    queueClash();
+    if (singBoxHint) queueSingBox();
+  } else if (singBoxHint) {
+    queueSingBox();
+    queueClash();
+  }
+  if (text.contains('://')) queueLinks();
+  queueSurge();
+  // Whole-body base64 is the classic airport shape. Only queue it
+  // when the body plausibly is base64, so a huge YAML config is
+  // never pointlessly decoded.
+  if (_looksLikeBase64(text)) queueBase64();
+  // Broad fallbacks for small payloads whose shape gave no hint
+  // (for example a bare YAML node list). Large payloads rely on
+  // the hints above instead of re-parsing megabytes per candidate.
+  if (text.length < 256 * 1024) {
+    queueClash();
+    queueSingBox();
+    if (!text.contains('://')) queueLinks();
+  }
+
+  ParseResult? bestFailure;
+  for (final ParseResult Function() parse in candidates) {
+    final ParseResult result = parse();
+    if (_isUsable(result)) return result;
+    // Keep the most specific failure (proxy-providers-only, invalid
+    // base64, ...) for the final message.
+    final int bestLength = bestFailure == null || bestFailure.errors.isEmpty
+        ? 0
+        : bestFailure.errors.first.length;
+    if (bestFailure == null ||
+        (result.errors.isNotEmpty && result.errors.first.length > bestLength)) {
+      bestFailure = result;
+    }
+  }
+  return ParseResult(
+    nodes: const [],
+    errors: <String>[
+      if (bestFailure != null && bestFailure.errors.isNotEmpty)
+        bestFailure.errors.first,
+      '无法识别订阅格式：支持 Clash YAML/JSON、sing-box JSON/YAML、'
+          '分享链接、Base64、Surge/Quantumult X 文本；'
+          '也可以换一种请求格式重试',
+    ],
+    format: 'unknown',
+  );
+}
+
+bool _looksLikeBase64(String text) {
+  final String compact = text.replaceAll(RegExp(r'\s+'), '');
+  if (compact.length < 16) return false;
+  return RegExp(r'^[A-Za-z0-9+/=_-]+$').hasMatch(compact);
+}
+
+ParseResult _parseForced(
+  String text, {
+  required ImportFormatChoice format,
+  CustomImportTemplate? customTemplate,
+  ImportProgress? onProgress,
+  required int depth,
+}) {
   switch (format) {
     case ImportFormatChoice.clashYaml:
       return parseClashYaml(text, onProgress: onProgress);
     case ImportFormatChoice.singBoxJson:
-      return parseSingBoxJson(text);
+      if (text.startsWith('{') || text.startsWith('[')) {
+        return parseSingBoxJson(text);
+      }
+      // sing-box configs also circulate as YAML.
+      try {
+        final Object? doc = loadYaml(text);
+        if (doc is Map || doc is List) {
+          return parseSingBoxJson(jsonEncode(_deepPlain(doc)));
+        }
+      } catch (_) {
+        // Fall through to the human error below.
+      }
+      return ParseResult(
+        nodes: const [],
+        errors: const ['内容不是 sing-box JSON/YAML 配置'],
+        format: 'singbox-json',
+      );
     case ImportFormatChoice.shareLinks:
       return parseShareLinks(text);
     case ImportFormatChoice.base64:
-      final decoded = tryDecodeBase64Text(text);
+      if (depth >= 3) {
+        return ParseResult(
+          nodes: const [],
+          errors: const ['Base64 嵌套层数过多'],
+          format: 'base64-links',
+        );
+      }
+      final String? decoded = tryDecodeBase64Text(text);
       if (decoded == null) {
         return ParseResult(
           nodes: const [],
@@ -183,12 +467,18 @@ ParseResult parseSubscription(
           format: 'base64-links',
         );
       }
-      final inner = parseSubscription(decoded, onProgress: onProgress);
+      final ParseResult inner = _parseSubscription(
+        decoded,
+        format: ImportFormatChoice.auto,
+        onProgress: onProgress,
+        depth: depth + 1,
+      );
       return ParseResult(
         nodes: inner.nodes,
         errors: inner.errors,
         format: inner.format == 'links' ? 'base64-links' : inner.format,
         routingSummary: inner.routingSummary,
+        notices: inner.notices,
         routingData: inner.routingData,
       );
     case ImportFormatChoice.custom:
@@ -201,81 +491,40 @@ ParseResult parseSubscription(
       }
       return parseCustomTemplate(text, customTemplate);
     case ImportFormatChoice.auto:
-      break;
+      return _parseCascade(text, onProgress: onProgress, depth: depth);
   }
+}
 
-  // HTML error / login pages are a common subscription failure;
-  // say so instead of "unknown format".
-  final String lowerHead = text.length > 512
-      ? text.substring(0, 512).toLowerCase()
-      : text.toLowerCase();
-  if (lowerHead.startsWith('<!doctype html') || lowerHead.startsWith('<html')) {
-    return ParseResult(
-      nodes: const [],
-      errors: const ['订阅返回的是网页（HTML），不是节点数据：链接可能已失效或需要登录/更换 User-Agent'],
-      format: 'unknown',
-    );
-  }
-
-  // JSON: sing-box config, bare outbound list, or Clash JSON
-  // (proxies/proxy-groups as JSON, some panels serve this).
-  if (text.startsWith('{') || text.startsWith('[')) {
-    if (RegExp(r'"proxies"\s*:').hasMatch(text)) {
-      return parseClashYaml(text, onProgress: onProgress);
+/// Strips raw exception wording from user-facing errors. The UI
+/// shows these verbatim in toasts/warnings, so `FormatException:
+/// Unexpected character...` must never reach it.
+ParseResult _humanize(ParseResult result) {
+  String clean(String error) {
+    String out = error
+        .replaceAll(RegExp(r'FormatException:\s*'), '')
+        .replaceAll(RegExp(r'\s*\(at character \d+\)'), '')
+        .trim();
+    if (out.startsWith('invalid JSON')) {
+      out = '内容不是有效的 JSON';
+    } else if (out.startsWith('invalid Clash config')) {
+      out = '内容不是有效的 Clash 配置';
+    } else if (out == 'no outbounds in JSON') {
+      out = 'sing-box 配置里没有 outbounds 节点列表';
+    } else if (out == 'Clash config root is not a mapping') {
+      out = 'Clash 配置根节点不是对象';
+    } else if (out == 'empty subscription content') {
+      out = '订阅内容为空';
     }
-    return parseSingBoxJson(text);
-  }
-
-  // Clash YAML: proxies / proxy-groups / proxy-providers at top
-  // level. Checked before base64 because YAML is never valid
-  // base64 (it contains ':' and newlines with spaces).
-  if (RegExp(r'(^|\n)\s*(proxies|proxy-groups|proxy-providers)\s*:')
-      .hasMatch(text)) {
-    return parseClashYaml(text, onProgress: onProgress);
-  }
-  // sing-box config written as YAML.
-  if (RegExp(r'(^|\n)\s*outbounds\s*:').hasMatch(text)) {
-    try {
-      final Object? doc = loadYaml(text);
-      return parseSingBoxJson(jsonEncode(_deepPlain(doc)));
-    } catch (_) {
-      // Fall through to other detectors.
-    }
-  }
-
-  // Surge / Quantumult X / Loon style lines.
-  final ParseResult? surge = tryParseSurgeLines(text);
-  if (surge != null && surge.nodes.isNotEmpty) return surge;
-
-  // Plain share-link list.
-  if (text.contains('://')) {
-    return parseShareLinks(text);
-  }
-
-  // Whole-body base64 (standard airport subscription). The
-  // decoded body may itself be links, Clash YAML or JSON.
-  final decoded = tryDecodeBase64Text(text);
-  if (decoded != null && decoded.trim().isNotEmpty) {
-    final inner = parseSubscription(decoded, onProgress: onProgress);
-    if (inner.nodes.isNotEmpty || inner.hasRoutingInfo) {
-      return ParseResult(
-        nodes: inner.nodes,
-        errors: inner.errors,
-        format: inner.format == 'links' ? 'base64-links' : inner.format,
-        routingSummary: inner.routingSummary,
-        routingData: inner.routingData,
-      );
-    }
+    return out;
   }
 
   return ParseResult(
-    nodes: const [],
-    errors: const [
-      '无法识别订阅格式：支持 Clash YAML/JSON、sing-box JSON/YAML、'
-          '分享链接、Base64、Surge/Quantumult X 文本；'
-          '也可以在导入时手动指定格式',
-    ],
-    format: 'unknown',
+    nodes: result.nodes,
+    errors: result.errors.map(clean).toList(),
+    format: result.format,
+    routingSummary: result.routingSummary,
+    notices: result.notices,
+    routingData: result.routingData,
   );
 }
 

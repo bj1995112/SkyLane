@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../core/match_simulator.dart';
+import '../../core/models.dart' show normalizeDohServerHost;
 import '../../data/app_controller.dart';
 import '../../data/net_diagnostics.dart';
 import '../../platform/kernel_channel.dart';
@@ -536,8 +537,8 @@ class _NetworkPageState extends State<NetworkPage> {
               icon: Icons.dns_outlined,
               color: AppColors.catBlue,
               title: 'DNS 配置',
-              subtitle: '境外 ${profile.dns.remoteServer} · '
-                  '国内 ${profile.dns.directServer}',
+              subtitle: '境外 ${normalizeDohServerHost(profile.dns.remoteServer)} · '
+                  '国内 ${normalizeDohServerHost(profile.dns.directServer)}',
               trailing: Text(
                 'FakeIP ${profile.dns.fakeIpEnabled ? '开' : '关'}',
                 style: AppText.of(context).bodySmall(

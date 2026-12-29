@@ -1,7 +1,7 @@
 # sing-box 内核集成（libbox）
 
 状态：`android/` 标准脚手架已生成并合并内核代码（2026-12-28，
-Flutter 3.50.4 模板，包名 com.bj1995112.skylane，minSdk 24，
+Flutter 3.50.4 模板，包名 com.skylane.app，minSdk 24，
 kernel/nokernel 条件 sourceSets）；完整版工作流已含 libbox
 自构建段（本地 `.github/workflows/build-apk.yml`，待浏览器替换
 仓库精简版）；本地无 Android SDK 未编译验证，未真机验证。
@@ -114,8 +114,8 @@ UI 状态/流量/日志   ◀─通道──  PlatformInterface 实现 ◀──
 
 ## 3. Flutter ↔ Kotlin 通道接口
 
-通道名：`com.bj1995112.skylane/kernel`（MethodChannel）
-事件通道：`com.bj1995112.skylane/kernel_events`（EventChannel）
+通道名：`com.skylane.app/kernel`（MethodChannel）
+事件通道：`com.skylane.app/kernel_events`（EventChannel）
 
 ### 方法（Dart → Kotlin）
 

@@ -142,11 +142,11 @@ void main() {
     await _loadFonts();
     _appController = _seededApp();
     _engine = EngineController(app: _appController);
-    const MethodChannel methods = MethodChannel('com.bj1995112.skylane/kernel');
+    const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(methods, (MethodCall call) async => null);
     const MethodChannel events =
-        MethodChannel('com.bj1995112.skylane/kernel_events');
+        MethodChannel('com.skylane.app/kernel_events');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(events, (MethodCall call) async => null);
   });

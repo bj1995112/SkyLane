@@ -203,6 +203,8 @@ String buildBackupJson(StoredState state, {DateTime? exportedAt}) {
   final Object? settings = stateJson['settings'];
   if (settings is Map) {
     settings['webdavPassword'] = '';
+    settings['clashApiSecret'] = '';
+    settings['lanPassword'] = '';
   }
   return jsonEncode(<String, dynamic>{
     'app': 'SkyLane',

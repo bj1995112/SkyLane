@@ -13,7 +13,7 @@ class AppConfig {
   static const String tagline = '可视化流量分流';
 
   /// Android application id / package name.
-  static const String packageName = 'com.bj1995112.skylane';
+  static const String packageName = 'com.skylane.app';
 
   /// Semantic version of this build (kept in sync with pubspec.yaml).
   static const String version = '0.1.0';

@@ -493,6 +493,12 @@ class AppController extends ChangeNotifier {
     String username = '',
     String password = '',
   }) {
+    // Never persist auth-on with blank credentials (that used to
+    // compile into an open LAN proxy): fill generated defaults.
+    if (authEnabled && username.trim().isEmpty) username = 'skylane';
+    if (authEnabled && password.isEmpty) {
+      password = DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+    }
     settings
       ..lanShareEnabled = enabled
       ..lanPort = port
@@ -516,16 +522,7 @@ class AppController extends ChangeNotifier {
         _state.subscriptions.indexWhere((s) => s.id == subscriptionId);
     if (index < 0) return;
     final Subscription old = _state.subscriptions[index];
-    _state.subscriptions[index] = Subscription(
-      id: old.id,
-      name: old.name,
-      url: url,
-      updateIntervalHours: old.updateIntervalHours,
-      nodes: old.nodes,
-      lastUpdatedAt: old.lastUpdatedAt,
-      userAgent: old.userAgent,
-      lastImportMode: old.lastImportMode,
-    );
+    _state.subscriptions[index] = old.copyWith(url: url);
     _persist();
   }
 
@@ -534,16 +531,7 @@ class AppController extends ChangeNotifier {
         _state.subscriptions.indexWhere((s) => s.id == subscriptionId);
     if (index < 0) return;
     final Subscription old = _state.subscriptions[index];
-    _state.subscriptions[index] = Subscription(
-      id: old.id,
-      name: old.name,
-      url: old.url,
-      updateIntervalHours: hours,
-      nodes: old.nodes,
-      lastUpdatedAt: old.lastUpdatedAt,
-      userAgent: old.userAgent,
-      lastImportMode: old.lastImportMode,
-    );
+    _state.subscriptions[index] = old.copyWith(updateIntervalHours: hours);
     _persist();
   }
 
@@ -679,6 +667,7 @@ class AppController extends ChangeNotifier {
       _state.activeProfile = profile;
     }
     final List<String> warnings = <String>[
+      ...parsed.notices,
       ...parsed.errors,
       ...outcome.warnings,
       if (scope == ImportScopeNames.nodesAndTemplate && !parsed.hasRoutingInfo)
@@ -733,20 +722,126 @@ class AppController extends ChangeNotifier {
     bool viaProxy = false,
     ImportFormatChoice format = ImportFormatChoice.auto,
     CustomImportTemplate? customTemplate,
+    String? userAgent,
     ImportProgress? onProgress,
-  }) async {
-    onProgress?.call(0.02, '下载订阅');
-    final FetchedSubscription fetched =
-        await _fetcher.fetch(url, proxy: _proxyEndpoint(viaProxy));
-    return (
-      fetched,
-      await parseSubscriptionAsync(
-        fetched.body,
+  }) =>
+      _fetchAndParse(
+        url,
+        viaProxy: viaProxy,
         format: format,
         customTemplate: customTemplate,
+        userAgent: userAgent,
         onProgress: onProgress,
-      ),
-    );
+      );
+
+  /// Fetches with the User-Agent preset for [format] (panels
+  /// dispatch payload shape by UA), parses, and — when the payload
+  /// is unusable or the panel gates that UA — sequentially retries
+  /// with the other presets (never in parallel: panels rate-limit
+  /// per token). The format/UA that worked is stamped onto the
+  /// returned [FetchedSubscription] so commit/update remember it.
+  Future<(FetchedSubscription, ParseResult)> _fetchAndParse(
+    String url, {
+    required bool viaProxy,
+    required ImportFormatChoice format,
+    CustomImportTemplate? customTemplate,
+    String? userAgent,
+    ImportProgress? onProgress,
+  }) async {
+    final List<ImportFormatChoice> attempts = <ImportFormatChoice>[
+      format,
+      ...switch (format) {
+        ImportFormatChoice.singBoxJson => const <ImportFormatChoice>[
+            ImportFormatChoice.clashYaml,
+            ImportFormatChoice.base64,
+          ],
+        ImportFormatChoice.shareLinks ||
+        ImportFormatChoice.base64 =>
+          const <ImportFormatChoice>[
+            ImportFormatChoice.clashYaml,
+            ImportFormatChoice.singBoxJson,
+          ],
+        _ => const <ImportFormatChoice>[
+            ImportFormatChoice.singBoxJson,
+            ImportFormatChoice.base64,
+          ],
+      },
+    ];
+    Object? lastError;
+    (FetchedSubscription, ParseResult)? lastUnusable;
+    for (int i = 0; i < attempts.length; i++) {
+      final ImportFormatChoice attempt = attempts[i];
+      final bool isFallback = i > 0;
+      onProgress?.call(
+        0.02,
+        isFallback ? '换一种请求格式重试（${attempt.label}）' : '下载订阅',
+      );
+      try {
+        final FetchedSubscription fetched = await _fetcher.fetch(
+          url,
+          // A custom/remembered UA only applies to the first
+          // attempt; fallbacks use their own presets.
+          userAgent: isFallback ? null : userAgent,
+          format: attempt,
+          proxy: _proxyEndpoint(viaProxy),
+        );
+        final ParseResult parsed = await parseSubscriptionAsync(
+          fetched.body,
+          format: attempt,
+          customTemplate:
+              attempt == ImportFormatChoice.custom ? customTemplate : null,
+          onProgress: onProgress,
+        );
+        final FetchedSubscription stamped = fetched.copyWith(
+          requestedFormat: format,
+          effectiveFormat: attempt,
+          customTemplateId:
+              attempt == ImportFormatChoice.custom ? customTemplate?.id : null,
+          clearCustomTemplateId: attempt != ImportFormatChoice.custom,
+        );
+        if (parsed.nodes.isNotEmpty || parsed.hasRoutingInfo) {
+          return (
+            stamped,
+            isFallback
+                ? _parseWithNotice(
+                    parsed,
+                    '机场未按「${format.label}」返回可用内容，已改用'
+                    '「${attempt.label}」请求格式并记住',
+                  )
+                : parsed,
+          );
+        }
+        lastUnusable = (stamped, parsed);
+      } on SubscriptionFetchException catch (e) {
+        lastError = e;
+        if (!e.retryableWithOtherUserAgent) rethrow;
+      }
+    }
+    if (lastUnusable != null) return lastUnusable;
+    throw lastError ?? SubscriptionFetchException('订阅拉取失败，请稍后重试');
+  }
+
+  ParseResult _parseWithNotice(ParseResult parsed, String notice) =>
+      ParseResult(
+        nodes: parsed.nodes,
+        errors: parsed.errors,
+        format: parsed.format,
+        routingSummary: parsed.routingSummary,
+        notices: <String>[notice, ...parsed.notices],
+        routingData: parsed.routingData,
+      );
+
+  /// Stamps provider metadata from a fetch onto subscription meta.
+  void _applyFetchedMeta(SubscriptionMeta meta, FetchedSubscription fetched) {
+    meta
+      ..usedBytes = fetched.usedBytes
+      ..totalBytes = fetched.totalBytes
+      ..expiresAt = fetched.expiresAt
+      ..profileWebPageUrl = fetched.profileWebPageUrl
+      ..profileUpdateIntervalHours = fetched.profileUpdateIntervalHours
+      ..sourceFileName = fetched.fileName
+      ..contentType = fetched.contentType
+      ..finalUrl = fetched.finalUrl;
   }
 
   /// Commits a previewed URL import. [rememberChoice] is false for
@@ -825,9 +920,15 @@ class AppController extends ChangeNotifier {
     final String id = replacing
         ? replaceSubscriptionId
         : 'sub-${DateTime.now().millisecondsSinceEpoch}-${stableNodeId(url)}';
+    final String? fileStem = fetched.fileName
+        ?.replaceAll(RegExp(r'\.(ya?ml|json|txt)$', caseSensitive: false), '')
+        .trim();
     final String displayName = name.trim().isNotEmpty
         ? name.trim()
-        : (fetched.profileTitle ?? Uri.tryParse(url)?.host ?? '订阅');
+        : (fetched.profileTitle ??
+            ((fileStem != null && fileStem.isNotEmpty) ? fileStem : null) ??
+            Uri.tryParse(url)?.host ??
+            '订阅');
     return (id, displayName);
   }
 
@@ -874,13 +975,22 @@ class AppController extends ChangeNotifier {
       },
     );
     if (profileReplaced) _remapReplacedProfile(id, idRemap);
+    // Provider-suggested refresh interval wins over the generic
+    // daily default, but never over an explicit user choice / off.
+    final int? providerInterval = fetched.profileUpdateIntervalHours;
     final Subscription subscription = Subscription(
       id: id,
       name: displayName,
       url: url.trim(),
-      updateIntervalHours: updateIntervalHours,
+      updateIntervalHours:
+          (providerInterval != null && updateIntervalHours == 24)
+              ? providerInterval.clamp(1, 720)
+              : updateIntervalHours,
       nodes: _tagSubscription(uniqueNodes, id),
       lastUpdatedAt: DateTime.now(),
+      userAgent: fetched.usedCustomUserAgent ? fetched.userAgentUsed : null,
+      requestFormat: fetched.effectiveFormat,
+      customTemplateId: fetched.customTemplateId,
       lastImportMode: _modeOf(scope),
     );
     if (replaceIndex >= 0) {
@@ -895,14 +1005,13 @@ class AppController extends ChangeNotifier {
     } else {
       _state.subscriptions.insert(0, subscription);
     }
-    _state.metaBySubscriptionId[id] = SubscriptionMeta(
-      usedBytes: fetched.usedBytes,
-      totalBytes: fetched.totalBytes,
-      expiresAt: fetched.expiresAt,
+    final SubscriptionMeta meta = SubscriptionMeta(
       formatLabel: formatLabelOf(parsed.format),
       containsStrategy: parsed.hasRoutingInfo,
       fetchViaProxy: fetchViaProxy,
     );
+    _applyFetchedMeta(meta, fetched);
+    _state.metaBySubscriptionId[id] = meta;
     _rememberScope(
       scope,
       subscriptionId: id,
@@ -1081,12 +1190,19 @@ class AppController extends ChangeNotifier {
   }) async {
     final SubscriptionMeta meta = metaOf(subscription.id);
     try {
-      final FetchedSubscription fetched = await _fetcher.fetch(
+      CustomImportTemplate? customTemplate;
+      if (subscription.requestFormat == ImportFormatChoice.custom) {
+        for (final CustomImportTemplate t in _state.customImportTemplates) {
+          if (t.id == subscription.customTemplateId) customTemplate = t;
+        }
+      }
+      final (FetchedSubscription fetched, ParseResult parsed) =
+          await _fetchAndParse(
         subscription.url,
-        proxy: _proxyEndpoint(meta.fetchViaProxy),
-      );
-      final ParseResult parsed = await parseSubscriptionAsync(
-        fetched.body,
+        viaProxy: meta.fetchViaProxy,
+        format: subscription.requestFormat,
+        customTemplate: customTemplate,
+        userAgent: subscription.userAgent,
         onProgress: onProgress,
       );
       if (parsed.nodes.isEmpty) {
@@ -1133,20 +1249,18 @@ class AppController extends ChangeNotifier {
         },
       );
       if (profileReplaced) _remapReplacedProfile(subscription.id, idRemap);
-      _state.subscriptions[index] = Subscription(
-        id: subscription.id,
-        name: subscription.name,
-        url: subscription.url,
-        updateIntervalHours: subscription.updateIntervalHours,
+      _state.subscriptions[index] = subscription.copyWith(
         nodes: _tagSubscription(nodes, subscription.id),
         lastUpdatedAt: DateTime.now(),
-        userAgent: subscription.userAgent,
+        userAgent: fetched.usedCustomUserAgent ? fetched.userAgentUsed : null,
+        clearUserAgent: !fetched.usedCustomUserAgent,
+        requestFormat: fetched.effectiveFormat,
+        customTemplateId: fetched.customTemplateId,
+        clearCustomTemplateId: fetched.customTemplateId == null,
         lastImportMode: _modeOf(scope),
       );
+      _applyFetchedMeta(meta, fetched);
       meta
-        ..usedBytes = fetched.usedBytes
-        ..totalBytes = fetched.totalBytes
-        ..expiresAt = fetched.expiresAt
         ..formatLabel = formatLabelOf(parsed.format)
         ..containsStrategy = parsed.hasRoutingInfo
         ..lastError = null;
@@ -1457,16 +1571,7 @@ class AppController extends ChangeNotifier {
         _state.subscriptions.indexWhere((s) => s.id == subscriptionId);
     if (index < 0 || name.trim().isEmpty) return;
     final Subscription old = _state.subscriptions[index];
-    _state.subscriptions[index] = Subscription(
-      id: old.id,
-      name: name.trim(),
-      url: old.url,
-      updateIntervalHours: old.updateIntervalHours,
-      nodes: old.nodes,
-      lastUpdatedAt: old.lastUpdatedAt,
-      userAgent: old.userAgent,
-      lastImportMode: old.lastImportMode,
-    );
+    _state.subscriptions[index] = old.copyWith(name: name.trim());
     templateOf(subscriptionId)?.name = name.trim();
     _persist();
   }

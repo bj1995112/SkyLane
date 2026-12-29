@@ -173,4 +173,144 @@ void main() {
     expect(pool().selectorType, SelectorType.auto);
     expect(find.text('恢复自动选择'), findsNothing);
   });
+
+  testWidgets(
+      'exit card: long names fit 360 width, manual list expands in-page',
+      (WidgetTester tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    const String longName = '🇭🇰 香港超长节点名称用于测试窄屏两行显示完整内容 ✨✨✨ 专线入口节点';
+    const String longSource = '这是一个非常长的订阅来源名称用于测试来源单独一行完整显示';
+    const String longPool = '这是一个非常长的出口池名称用于测试芯片不被卡片裁掉';
+    const String longScene = '这是一个非常长的场景名称用于测试芯片换行显示';
+    final List<ProxyNode> nodes = <ProxyNode>[
+      ProxyNode(
+        id: '1',
+        name: longName,
+        protocol: ProxyProtocol.vless,
+        server: 'very-long-hostname-for-exit-card-layout.example.com',
+        port: 443,
+        uuid: '00000000-0000-0000-0000-000000000001',
+        region: 'HK',
+      ),
+      for (int i = 2; i <= 8; i++) _node('$i', '节点0$i', 'JP'),
+    ];
+    controller.recordLatencyOutcomes(
+      <String, ({int? ms, String? error})>{
+        for (int i = 1; i <= 8; i++) '$i': (ms: i * 10, error: null),
+      },
+      source: 'urltest',
+    );
+    controller.setHomeCards(<String>[HomeCards.exit]);
+    engine.applyProfile(
+      engine.profile.copyWith(
+        name: longScene,
+        pools: <ExitPool>[
+          for (final ExitPool pool in engine.profile.pools)
+            pool.id == 'pool-proxy' ? pool.copyWith(name: longPool) : pool,
+        ],
+      ),
+    );
+    // Seed engine nodes last (controller writes sync from the
+    // empty data layer in this harness).
+    engine.setNodes(nodes);
+
+    // 360 logical width: the narrow-phone case that used to
+    // truncate the name / source / server and clip long chips.
+    tester.view.physicalSize = const Size(720, 2400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: DashboardPage(
+            engine: engine,
+            controller: controller,
+            exits: <ExitNode>[
+              for (final ProxyNode node in nodes)
+                exitNodeOf(
+                  node,
+                  sourceName: longSource,
+                  latency: controller.latencyOf(node.id),
+                ),
+            ],
+            selectedExit: exitNodeOf(
+              nodes.first,
+              sourceName: longSource,
+              latency: controller.latencyOf(nodes.first.id),
+            ),
+            onToggleConnection: () async {},
+            onExitSelected: (ExitNode exit) {
+              engine.setPoolSelector(
+                'pool-proxy',
+                selectorType: SelectorType.manual,
+                selectedNodeId: exit.id,
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+
+    // Name wraps to two lines at full card width; source and
+    // server:port have their own lines; latency/status are chips
+    // on the second row instead of squeezing row one.
+    final Finder nameFinder = find.text(longName);
+    expect(nameFinder, findsOneWidget);
+    expect(tester.widget<Text>(nameFinder).maxLines, 2);
+    expect(tester.getSize(nameFinder).height, greaterThan(24));
+    expect(find.textContaining('来源 $longSource'), findsOneWidget);
+    expect(
+      find.textContaining('very-long-hostname-for-exit-card-layout'),
+      findsOneWidget,
+    );
+    expect(find.text('延迟 10 ms'), findsOneWidget);
+    expect(find.text('待连接'), findsOneWidget);
+    // Long pool/scene chips stay inside the 360-wide card.
+    final Finder poolChip = find.textContaining('出口池 $longPool');
+    expect(poolChip, findsOneWidget);
+    expect(tester.getSize(poolChip).width, lessThanOrEqualTo(360));
+    expect(find.textContaining('场景 $longScene'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    // A latency update still reaches the (memoized) exit card:
+    // node 2 becomes fastest and takes over the current row.
+    controller.recordLatencyOutcomes(
+      <String, ({int? ms, String? error})>{
+        '2': (ms: 5, error: null),
+      },
+      source: 'urltest',
+    );
+    engine.setNodes(nodes);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('延迟 5 ms'), findsOneWidget);
+    expect(find.text(longName), findsNothing);
+
+    // Manual list: first 5 in-page, no nested scroll; the rest
+    // appear via 展开全部 and hide again via 收起.
+    await tester.tap(find.text('手动'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('节点05'), findsOneWidget);
+    expect(find.text('节点06'), findsNothing);
+    expect(find.text('节点08'), findsNothing);
+    final Finder expand = find.text('展开全部（共 8 个）');
+    expect(expand, findsOneWidget);
+    await tester.ensureVisible(expand);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(expand);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('节点06'), findsOneWidget);
+    expect(find.text('节点08'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    final Finder collapse = find.text('收起');
+    await tester.ensureVisible(collapse);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(collapse);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('节点08'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 }

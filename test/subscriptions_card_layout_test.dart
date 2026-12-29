@@ -1,0 +1,189 @@
+// Card two-line layout regression: subscription / group / node
+// names own their line (up to two lines) while chips, badges,
+// counts and latency wrap below, so long names, two chips or a
+// long host cannot squeeze each other into stubs. Group counts
+// use the expanded-member caliber (allCandidateIds) and a group
+// with no usable node shows 当前 无 instead of a phantom node.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/app_store.dart';
+import 'package:skylane/ui/pages/subscriptions_page.dart';
+
+const String _subName = '示例机场订阅名称特别长特别长特别长特别长特别长';
+const String _host = 'very-long-subscription-host-name-for-layout.example.com';
+const String _groupName = '🇭🇰 香港高速专线分组名称很长很长很长很长';
+const String _nodeName = '香港高速专线 01 | BGP | 流媒体解锁 | 晚高峰优化线路';
+
+ProxyNode _node(String id, String name) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.vless,
+      server: '$id.example.com',
+      port: 443,
+      uuid: '00000000-0000-4000-8000-000000000001',
+      region: 'HK',
+      subscriptionId: 'sub1',
+    );
+
+Future<void> _pump(WidgetTester tester) async {
+  final AppController app = AppController();
+  app.state.subscriptions.add(Subscription(
+    id: 'sub1',
+    name: _subName,
+    url: 'https://$_host/sub?token=fake',
+    nodes: <ProxyNode>[
+      _node('n1', _nodeName),
+      _node('n2', '香港高速专线 02 | BGP'),
+      _node('n3', '香港高速专线 03 | BGP'),
+    ],
+    lastUpdatedAt: DateTime(2026, 12, 1, 9, 30),
+  ));
+  app.state.metaBySubscriptionId['sub1'] = SubscriptionMeta(
+    formatLabel: 'Clash YAML',
+    containsStrategy: true,
+    fetchViaProxy: true,
+  );
+  app.state.nodeLatencies['n1'] =
+      NodeLatency(latencyMs: 38, checkedAt: DateTime(2026, 12, 1));
+  app.state.activeProfile = RoutingProfile(
+    id: 'p1',
+    name: '测试场景',
+    pools: <ExitPool>[
+      // 3 expanded members, 1 excluded -> count reads 3, not 2.
+      ExitPool(
+        id: 'pool-main',
+        name: _groupName,
+        nodeIds: <String>['n1', 'n2', 'n3'],
+        excludedNodeIds: <String>['n3'],
+        selectedNodeId: 'n1',
+      ),
+      ExitPool(id: 'pool-empty', name: '空分组', nodeIds: <String>[]),
+      // Expanded member exists but every member is excluded:
+      // count 1, current 无 (no phantom first node).
+      ExitPool(
+        id: 'pool-all-excluded',
+        name: '全排除分组',
+        nodeIds: <String>['n2'],
+        excludedNodeIds: <String>['n2'],
+        selectedNodeId: 'n2',
+      ),
+    ],
+  );
+  final EngineController engine = EngineController(app: app);
+
+  tester.view.physicalSize = const Size(360, 800);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(MaterialApp(
+    theme: AppTheme.light(),
+    home: Scaffold(
+      body: SubscriptionsPage(
+        controller: app,
+        engine: engine,
+        askImportScope: true,
+        onAskImportScopeChanged: (_) {},
+      ),
+    ),
+  ));
+  await tester.pump(const Duration(milliseconds: 300));
+}
+
+Text _textOf(WidgetTester tester, String data) =>
+    tester.widget<Text>(find.text(data).first);
+
+void main() {
+  setUpAll(() {
+    const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methods, (MethodCall call) async => null);
+    const MethodChannel events = MethodChannel('com.skylane.app/kernel_events');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(events, (MethodCall call) async => null);
+  });
+
+  testWidgets('subscription card: name two lines, chips wrap, host own line',
+      (WidgetTester tester) async {
+    await _pump(tester);
+    expect(tester.takeException(), isNull);
+
+    // Name is not squeezed by the two chips any more.
+    expect(_textOf(tester, _subName).maxLines, 2);
+    expect(tester.getSize(find.text(_subName)).width, greaterThan(200));
+
+    // Chips wrap on their own line; format + count are chips too.
+    expect(find.text('含策略'), findsOneWidget);
+    expect(find.text('代理拉取'), findsOneWidget);
+    expect(find.text('Clash YAML'), findsOneWidget);
+    expect(find.text('3 节点'), findsOneWidget);
+
+    // Host alone on its line, not sharing with format / count.
+    expect(_textOf(tester, _host).maxLines, 2);
+    expect(find.textContaining('$_host ·'), findsNothing);
+
+    // Menu entry retained.
+    await tester.ensureVisible(find.byType(PopupMenuButton<String>));
+    await tester.tap(find.byType(PopupMenuButton<String>));
+    await tester.pumpAndSettle();
+    expect(find.text('重命名'), findsOneWidget);
+    expect(find.text('删除'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('group card: name/badges split, expanded count, 当前 无',
+      (WidgetTester tester) async {
+    await _pump(tester);
+    await tester.tap(find.text('分组 · 3'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+
+    expect(_textOf(tester, _groupName).maxLines, 2);
+    expect(tester.getSize(find.text(_groupName)).width, greaterThan(180));
+    expect(find.text('Auto'), findsWidgets);
+    // Expanded-member caliber: 3 members (1 excluded), not 2 usable.
+    expect(find.text('3 节点'), findsOneWidget);
+    // Main group + all-excluded group both carry the chip.
+    expect(find.text('已排除 1'), findsNWidgets(2));
+    expect(find.textContaining('当前 $_nodeName'), findsOneWidget);
+    expect(find.text('38 ms'), findsOneWidget);
+
+    // Empty group and all-excluded group: no phantom current node.
+    expect(find.text('0 节点'), findsOneWidget);
+    expect(find.text('1 节点'), findsOneWidget);
+    expect(find.textContaining('当前 无'), findsNWidgets(2));
+    expect(find.text('无'), findsNWidgets(2)); // latency capsules
+
+    // Expand entry retained; expanded list matches the count (3).
+    await tester.ensureVisible(find.text(_groupName));
+    await tester.tap(find.text(_groupName));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+    expect(find.text('编辑成员'), findsOneWidget);
+    expect(find.text('更多'), findsOneWidget);
+    expect(find.text(_nodeName), findsWidgets);
+    expect(find.text('香港高速专线 03 | BGP'), findsOneWidget);
+  });
+
+  testWidgets('node row: name and protocol get two lines',
+      (WidgetTester tester) async {
+    await _pump(tester);
+    await tester.tap(find.text('全部 · 3'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(tester.takeException(), isNull);
+
+    expect(_textOf(tester, _nodeName).maxLines, 2);
+    // Two rendered lines at 360dp, not a single-line stub.
+    expect(tester.getSize(find.text(_nodeName).first).height, greaterThan(36));
+    expect(tester.getSize(find.text(_nodeName).first).width, greaterThan(150));
+    final Text protocol = tester
+        .widgetList<Text>(find.textContaining('VLESS'))
+        .firstWhere((Text t) => t.maxLines == 2);
+    expect(protocol.data, contains('VLESS'));
+  });
+}

@@ -1535,8 +1535,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             }
             return _SheetScaffold(
               title: group.name,
+              // Headline count matches the expanded member list
+              // below (allCandidateIds, excluded included); the
+              // usable count is called out separately when it
+              // differs, instead of the two silently disagreeing.
               subtitle: '${group.purpose} · ${group.description}'
-                  ' · ${group.candidateIds.length} 个可用节点'
+                  ' · ${allIds.length} 个节点'
+                  '${group.candidateIds.length == allIds.length ? '' : ' · ${group.candidateIds.length} 个可用'}'
                   '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length} 个'}',
               cancelLabel: '关闭',
               children: <Widget>[
@@ -2065,16 +2070,26 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
+            // Two-line header: the name owns the first line (up to
+            // two lines, only the status dot + menu beside it) and
+            // every chip wraps on the line below, so two chips can
+            // no longer squeeze the name down to a stub.
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                StatusDot(
-                  color: source.healthy ? AppColors.success : AppColors.warning,
-                  size: 8,
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.s6),
+                  child: StatusDot(
+                    color:
+                        source.healthy ? AppColors.success : AppColors.warning,
+                    size: 8,
+                  ),
                 ),
                 const SizedBox(width: AppSpacing.sm),
-                Flexible(
+                Expanded(
                   child: Text(
                     source.name,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: AppText.of(context).sectionTitle().copyWith(
                           fontSize: AppType.subtitle,
@@ -2082,17 +2097,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         ),
                   ),
                 ),
-                if (source.containsStrategy) ...<Widget>[
-                  const SizedBox(width: AppSpacing.sm),
-                  const TagChip(label: '含策略', color: AppColors.accentViolet),
-                ],
-                if (widget.controller
-                    .metaOf(source.id)
-                    .fetchViaProxy) ...<Widget>[
-                  const SizedBox(width: AppSpacing.sm),
-                  const TagChip(label: '代理拉取', color: AppColors.accent),
-                ],
-                const Spacer(),
                 PopupMenuButton<String>(
                   tooltip: '更多操作',
                   padding: EdgeInsets.zero,
@@ -2146,15 +2150,36 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
               ],
             ),
-            const SizedBox(height: AppSpacing.xxs),
-            Text(
-              '${source.host} · ${source.formatLabel} · '
-              '${source.nodeCount} 个节点',
-              overflow: TextOverflow.ellipsis,
-              style: AppText.of(context)
-                  .bodySmall()
-                  .copyWith(fontSize: AppType.bodyCompact),
+            const SizedBox(height: AppSpacing.s6),
+            Wrap(
+              spacing: AppSpacing.s6,
+              runSpacing: AppSpacing.s6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                if (source.containsStrategy)
+                  const TagChip(label: '含策略', color: AppColors.accentViolet),
+                if (widget.controller.metaOf(source.id).fetchViaProxy)
+                  const TagChip(label: '代理拉取', color: AppColors.accent),
+                TagChip(
+                  label: source.formatLabel,
+                  color: AppColors.accentBlue,
+                ),
+                _countCapsule(source.nodeCount),
+              ],
             ),
+            if (source.host.isNotEmpty) ...<Widget>[
+              const SizedBox(height: AppSpacing.s6),
+              // Host gets its own line: a long host can no longer
+              // eat the format / node-count chips beside it.
+              Text(
+                source.host,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.of(context)
+                    .bodySmall()
+                    .copyWith(fontSize: AppType.bodyCompact),
+              ),
+            ],
             const SizedBox(height: AppSpacing.md),
             if (hasQuota)
               Row(
@@ -2386,6 +2411,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   : _expandedGroups.add('ungrouped'),
             ),
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Container(
                   width: AppSpacing.iconTile,
@@ -2407,13 +2433,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     children: <Widget>[
                       Text(
                         '未分组',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: AppText.of(context).sectionTitle().copyWith(
                               fontSize: AppType.subtitle,
                               fontWeight: FontWeight.w700,
                             ),
                       ),
+                      const SizedBox(height: AppSpacing.s6),
+                      Wrap(
+                        spacing: AppSpacing.s6,
+                        runSpacing: AppSpacing.s6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[_countCapsule(nodes.length)],
+                      ),
+                      const SizedBox(height: AppSpacing.s6),
                       Text(
                         '不在任何出口池中的节点',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: AppText.of(
                           context,
                         ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
@@ -2421,7 +2459,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     ],
                   ),
                 ),
-                _countCapsule(nodes.length),
                 Icon(
                   expanded ? Icons.expand_less : Icons.expand_more,
                   color: context.palette.textMuted,
@@ -2446,12 +2483,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   Widget _groupCard(ExitGroup group) {
-    final ExitNode selected = _nodeById(group.selectedExitId);
     final bool expanded = _expandedGroups.contains(group.id);
     final bool isAuto = group.mode != '手动选择';
+    // One count caliber everywhere on this card: the expanded
+    // member list (allCandidateIds, excluded nodes included so
+    // they can be restored), not the post-exclusion candidateIds.
     final List<String> memberIds = group.allCandidateIds.isEmpty
         ? group.candidateIds
         : group.allCandidateIds;
+    // A current node only exists when it is still a usable
+    // candidate; with zero usable nodes the old code fell back to
+    // the first node in the pool and showed a phantom 当前.
+    final bool hasCurrent = group.selectedExitId.isNotEmpty &&
+        group.candidateIds.contains(group.selectedExitId);
+    final ExitNode? selected =
+        hasCurrent ? _nodeById(group.selectedExitId) : null;
+    final List<String> chainNames = <String>[
+      for (final String id in group.chainIds)
+        if (_nodes.any((ExitNode n) => n.id == id)) _nodeById(id).name,
+    ];
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2462,11 +2512,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   ? _expandedGroups.remove(group.id)
                   : _expandedGroups.add(group.id),
             ),
+            // Two-line header: name alone on the first line (up to
+            // two lines, emoji names included), badges / count /
+            // latency wrapping on the line below; only the region
+            // badge and the expand arrow sit beside the column.
             child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 RegionBadge(
                   code: group.regionCode.isEmpty
-                      ? selected.regionCode
+                      ? (selected?.regionCode ?? '')
                       : group.regionCode,
                   size: AppSpacing.iconTile,
                 ),
@@ -2475,21 +2530,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Flexible(
-                            child: Text(
-                              group.name,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppText.of(
-                                context,
-                              ).sectionTitle().copyWith(
-                                    fontSize: AppType.subtitle,
-                                    fontWeight: FontWeight.w700,
-                                  ),
+                      Text(
+                        group.name,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(
+                          context,
+                        ).sectionTitle().copyWith(
+                              fontSize: AppType.subtitle,
+                              fontWeight: FontWeight.w700,
                             ),
-                          ),
-                          const SizedBox(width: AppSpacing.s6),
+                      ),
+                      const SizedBox(height: AppSpacing.s6),
+                      Wrap(
+                        spacing: AppSpacing.s6,
+                        runSpacing: AppSpacing.s6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: <Widget>[
                           TagChip(
                             label: group.isChain
                                 ? 'Chain'
@@ -2498,17 +2555,47 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                 ? AppColors.accentViolet
                                 : _modeColorOf(group.mode),
                           ),
-                          const SizedBox(width: AppSpacing.s6),
-                          _countCapsule(group.candidateIds.length),
+                          _countCapsule(memberIds.length),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.s9,
+                                vertical: AppSpacing.xs),
+                            decoration: BoxDecoration(
+                              color: context.palette.surfaceMuted,
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.pill),
+                            ),
+                            child: Text(
+                              selected?.latencyLabel ?? '无',
+                              style: AppText.of(context).mono(
+                                size: 11.5,
+                                color:
+                                    selected == null || selected.latencyMs <= 0
+                                        ? context.palette.textMuted
+                                        : AppColors.latencyColor(
+                                            selected.latencyMs),
+                                weight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                          if (group.excludedIds.isNotEmpty)
+                            TagChip(
+                              label: '已排除 ${group.excludedIds.length}',
+                              color: AppColors.warning,
+                            ),
+                          if (group.policiesEnabled == false)
+                            const TagChip(
+                              label: '已停用',
+                              color: AppColors.neutral,
+                            ),
                         ],
                       ),
-                      const SizedBox(height: AppSpacing.xxs),
+                      const SizedBox(height: AppSpacing.s6),
                       Text(
                         group.isChain
-                            ? '代理链 · ${group.chainIds.map((id) => _nodeById(id).name).join(' → ')}'
-                            : '${group.mode} · 当前 ${selected.name}'
-                                '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}'
-                                '${group.policiesEnabled == false ? ' · 已停用' : ''}',
+                            ? '代理链 · ${chainNames.isEmpty ? '无' : chainNames.join(' → ')}'
+                            : '${group.mode} · 当前 ${selected?.name ?? '无'}',
+                        maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: AppText.of(
                           context,
@@ -2518,16 +2605,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   ),
                 ),
                 const SizedBox(width: AppSpacing.sm),
-                Text(
-                  selected.latencyLabel,
-                  style: AppText.of(context).mono(
-                    size: 12,
-                    color: selected.latencyMs <= 0
-                        ? context.palette.textMuted
-                        : AppColors.latencyColor(selected.latencyMs),
-                    weight: FontWeight.w700,
-                  ),
-                ),
                 Icon(
                   expanded ? Icons.expand_less : Icons.expand_more,
                   color: context.palette.textMuted,
@@ -3118,20 +3195,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            node.name,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppText.of(context).body().copyWith(
-                                  fontSize: AppType.title,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                    // Name owns its line (up to two lines); the
+                    // info badge no longer squeezes it from the
+                    // side, it wraps with the protocol line below.
+                    Text(
+                      node.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.of(context).body().copyWith(
+                            fontSize: AppType.title,
+                            fontWeight: FontWeight.w700,
                           ),
-                        ),
-                        if (node.isInfo) ...<Widget>[
-                          const SizedBox(width: AppSpacing.s6),
+                    ),
+                    const SizedBox(height: AppSpacing.xxs),
+                    Wrap(
+                      spacing: AppSpacing.s6,
+                      runSpacing: AppSpacing.xs,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        if (node.isInfo)
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: AppSpacing.s6,
@@ -3155,19 +3237,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                               ),
                             ),
                           ),
-                        ],
+                        Text(
+                          node.isInfo
+                              ? '订阅信息 · 不是可用出口'
+                              : '${node.protocol}'
+                                  '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.of(
+                            context,
+                          ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
+                        ),
                       ],
-                    ),
-                    const SizedBox(height: AppSpacing.xxs),
-                    Text(
-                      node.isInfo
-                          ? '订阅信息 · 不是可用出口'
-                          : '${node.protocol}'
-                              '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.of(
-                        context,
-                      ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
                     ),
                   ],
                 ),
@@ -3728,8 +3809,8 @@ class _ImportFormatPicker extends StatelessWidget {
             initialValue: format,
             decoration: skyInputDecoration(
               context,
-              label: '导入格式',
-              hint: '自动识别，识别错误可强制指定',
+              label: '请求格式',
+              hint: '默认自动向机场请求 Clash 格式；选 sing-box/Base64 会换对应请求方式，返回不符会自动纠正',
               icon: Icons.data_object_outlined,
             ),
             items: <DropdownMenuItem<core.ImportFormatChoice>>[
@@ -3738,7 +3819,7 @@ class _ImportFormatPicker extends StatelessWidget {
                 DropdownMenuItem<core.ImportFormatChoice>(
                   value: f,
                   child: Text(
-                    f == core.ImportFormatChoice.auto ? '自动识别（推荐）' : f.label,
+                    f == core.ImportFormatChoice.auto ? '自动（推荐）' : f.label,
                   ),
                 ),
             ],

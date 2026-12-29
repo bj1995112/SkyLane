@@ -378,71 +378,224 @@ class UnlockTarget {
   final bool defaultEnabled;
 }
 
-/// Reachability probes. HTTP status only — a 200/3xx means the
-/// service answered through the current exit, not that content is
-/// unlocked for this region; the UI labels it exactly that way.
-const List<UnlockTarget> kUnlockTargets = <UnlockTarget>[
+/// One site in the single site registry: the only place a
+/// built-in site is declared. [kUnlockTargets] (reachability
+/// probes) and [kProbeDomainPresets] (candidate-domain chips in
+/// 链路追踪 / 网络诊断 / 匹配模拟） are both derived from
+/// [kSiteRegistry], so a site that appears in both (Google,
+/// YouTube, GitHub, X, Telegram, Netflix, ChatGPT…) is declared
+/// once instead of drifting between two hand-kept lists.
+class SiteEntry {
+  const SiteEntry(
+    this.name, {
+    this.unlockUrl,
+    this.unlockCategory = '',
+    this.defaultUnlockEnabled = true,
+    this.probeDomain,
+    this.probeGroup,
+    this.probeOrder = 0,
+  });
+
+  final String name;
+
+  /// Reachability probe URL; null for probe-only sites.
+  final String? unlockUrl;
+
+  /// Panel grouping (流媒体 / AI / 社交 / 通用); empty when the
+  /// site has no reachability probe.
+  final String unlockCategory;
+
+  /// See [UnlockTarget.defaultEnabled].
+  final bool defaultUnlockEnabled;
+
+  /// Candidate domain for the probe chips; may differ from the
+  /// [unlockUrl] host (ChatGPT probes chat.openai.com but the
+  /// reachability check requests chatgpt.com). Null when the
+  /// site is not offered as a candidate domain.
+  final String? probeDomain;
+
+  /// Chip grouping （国内 / 国外）; null iff [probeDomain] is null.
+  final String? probeGroup;
+
+  /// Position inside [probeGroup], so the derived presets keep
+  /// their established chip order regardless of registry order.
+  final int probeOrder;
+
+  bool get inUnlock => unlockUrl != null;
+  bool get inProbePresets => probeDomain != null;
+
+  String? get unlockHost =>
+      unlockUrl == null ? null : Uri.parse(unlockUrl!).host;
+
+  UnlockTarget get unlockTarget => UnlockTarget(
+        name,
+        unlockUrl!,
+        category: unlockCategory,
+        defaultEnabled: defaultUnlockEnabled,
+      );
+}
+
+/// The single registry of built-in sites, in reachability-panel
+/// order with probe-only sites appended. Add a site here once;
+/// both derived lists below pick it up.
+const List<SiteEntry> kSiteRegistry = <SiteEntry>[
   // 流媒体 (original defaults first)
-  UnlockTarget('Netflix', 'https://www.netflix.com/title/80018499',
-      category: '流媒体'),
-  UnlockTarget('YouTube', 'https://www.youtube.com/', category: '流媒体'),
-  UnlockTarget('Disney+', 'https://www.disneyplus.com/', category: '流媒体'),
-  UnlockTarget('Spotify', 'https://open.spotify.com/', category: '流媒体'),
-  UnlockTarget('HBO Max', 'https://www.max.com/',
-      category: '流媒体', defaultEnabled: false),
-  UnlockTarget('Prime Video', 'https://www.primevideo.com/',
-      category: '流媒体', defaultEnabled: false),
-  UnlockTarget('Hulu', 'https://www.hulu.com/',
-      category: '流媒体', defaultEnabled: false),
+  SiteEntry('Netflix',
+      unlockUrl: 'https://www.netflix.com/title/80018499',
+      unlockCategory: '流媒体',
+      probeDomain: 'www.netflix.com',
+      probeGroup: '国外',
+      probeOrder: 6),
+  SiteEntry('YouTube',
+      unlockUrl: 'https://www.youtube.com/',
+      unlockCategory: '流媒体',
+      probeDomain: 'www.youtube.com',
+      probeGroup: '国外',
+      probeOrder: 1),
+  SiteEntry('Disney+',
+      unlockUrl: 'https://www.disneyplus.com/', unlockCategory: '流媒体'),
+  SiteEntry('Spotify',
+      unlockUrl: 'https://open.spotify.com/', unlockCategory: '流媒体'),
+  SiteEntry('HBO Max',
+      unlockUrl: 'https://www.max.com/',
+      unlockCategory: '流媒体',
+      defaultUnlockEnabled: false),
+  SiteEntry('Prime Video',
+      unlockUrl: 'https://www.primevideo.com/',
+      unlockCategory: '流媒体',
+      defaultUnlockEnabled: false),
+  SiteEntry('Hulu',
+      unlockUrl: 'https://www.hulu.com/',
+      unlockCategory: '流媒体',
+      defaultUnlockEnabled: false),
   // AI
-  UnlockTarget('ChatGPT', 'https://chatgpt.com/', category: 'AI'),
-  UnlockTarget('Gemini', 'https://gemini.google.com/',
-      category: 'AI', defaultEnabled: false),
-  UnlockTarget('Claude', 'https://claude.ai/',
-      category: 'AI', defaultEnabled: false),
+  SiteEntry('ChatGPT',
+      unlockUrl: 'https://chatgpt.com/',
+      unlockCategory: 'AI',
+      probeDomain: 'chat.openai.com',
+      probeGroup: '国外',
+      probeOrder: 2),
+  SiteEntry('Gemini',
+      unlockUrl: 'https://gemini.google.com/',
+      unlockCategory: 'AI',
+      defaultUnlockEnabled: false),
+  SiteEntry('Claude',
+      unlockUrl: 'https://claude.ai/',
+      unlockCategory: 'AI',
+      defaultUnlockEnabled: false),
   // 社交
-  UnlockTarget('TikTok', 'https://www.tiktok.com/',
-      category: '社交', defaultEnabled: false),
-  UnlockTarget('Instagram', 'https://www.instagram.com/',
-      category: '社交', defaultEnabled: false),
-  UnlockTarget('X', 'https://x.com/', category: '社交', defaultEnabled: false),
-  UnlockTarget('Telegram', 'https://web.telegram.org/',
-      category: '社交', defaultEnabled: false),
-  UnlockTarget('Discord', 'https://discord.com/',
-      category: '社交', defaultEnabled: false),
-  UnlockTarget('Reddit', 'https://www.reddit.com/',
-      category: '社交', defaultEnabled: false),
+  SiteEntry('TikTok',
+      unlockUrl: 'https://www.tiktok.com/',
+      unlockCategory: '社交',
+      defaultUnlockEnabled: false),
+  SiteEntry('Instagram',
+      unlockUrl: 'https://www.instagram.com/',
+      unlockCategory: '社交',
+      defaultUnlockEnabled: false),
+  SiteEntry('X',
+      unlockUrl: 'https://x.com/',
+      unlockCategory: '社交',
+      defaultUnlockEnabled: false,
+      probeDomain: 'x.com',
+      probeGroup: '国外',
+      probeOrder: 5),
+  SiteEntry('Telegram',
+      unlockUrl: 'https://web.telegram.org/',
+      unlockCategory: '社交',
+      defaultUnlockEnabled: false,
+      probeDomain: 'web.telegram.org',
+      probeGroup: '国外',
+      probeOrder: 7),
+  SiteEntry('Discord',
+      unlockUrl: 'https://discord.com/',
+      unlockCategory: '社交',
+      defaultUnlockEnabled: false),
+  SiteEntry('Reddit',
+      unlockUrl: 'https://www.reddit.com/',
+      unlockCategory: '社交',
+      defaultUnlockEnabled: false),
   // 通用
-  UnlockTarget('Google', 'https://www.google.com/',
-      category: '通用', defaultEnabled: false),
-  UnlockTarget('GitHub', 'https://github.com/',
-      category: '通用', defaultEnabled: false),
+  SiteEntry('Google',
+      unlockUrl: 'https://www.google.com/',
+      unlockCategory: '通用',
+      defaultUnlockEnabled: false,
+      probeDomain: 'www.google.com',
+      probeGroup: '国外',
+      probeOrder: 0),
+  SiteEntry('GitHub',
+      unlockUrl: 'https://github.com/',
+      unlockCategory: '通用',
+      defaultUnlockEnabled: false,
+      probeDomain: 'github.com',
+      probeGroup: '国外',
+      probeOrder: 3),
+  // Probe-only candidate domains （国内 + 国外参考站）.
+  SiteEntry('哔哩哔哩',
+      probeDomain: 'www.bilibili.com', probeGroup: '国内', probeOrder: 0),
+  SiteEntry('百度',
+      probeDomain: 'www.baidu.com', probeGroup: '国内', probeOrder: 1),
+  SiteEntry('淘宝',
+      probeDomain: 'www.taobao.com', probeGroup: '国内', probeOrder: 2),
+  SiteEntry('QQ', probeDomain: 'www.qq.com', probeGroup: '国内', probeOrder: 3),
+  SiteEntry('知乎',
+      probeDomain: 'www.zhihu.com', probeGroup: '国内', probeOrder: 4),
+  SiteEntry('网易云音乐',
+      probeDomain: 'music.163.com', probeGroup: '国内', probeOrder: 5),
+  SiteEntry('Wikipedia',
+      probeDomain: 'www.wikipedia.org', probeGroup: '国外', probeOrder: 4),
+  SiteEntry('Example',
+      probeDomain: 'www.example.com', probeGroup: '国外', probeOrder: 8),
 ];
 
-/// Candidate domains for 链路追踪 / 网络诊断 chips: common
-/// domestic + foreign sites, shared by both panels. Users can
-/// add their own (persisted in `AppSettings.customProbeDomains`).
-const Map<String, List<String>> kProbeDomainPresets = <String, List<String>>{
-  '国内': <String>[
-    'www.bilibili.com',
-    'www.baidu.com',
-    'www.taobao.com',
-    'www.qq.com',
-    'www.zhihu.com',
-    'music.163.com',
-  ],
-  '国外': <String>[
-    'www.google.com',
-    'www.youtube.com',
-    'chat.openai.com',
-    'github.com',
-    'www.wikipedia.org',
-    'x.com',
-    'www.netflix.com',
-    'web.telegram.org',
-    'www.example.com',
-  ],
-};
+/// Reachability probes, derived from [kSiteRegistry]. HTTP
+/// status only — a 200/3xx means the service answered through
+/// the current exit, not that content is unlocked for this
+/// region; the UI labels it exactly that way.
+final List<UnlockTarget> kUnlockTargets = List<UnlockTarget>.unmodifiable(
+  kSiteRegistry
+      .where((SiteEntry e) => e.inUnlock)
+      .map((SiteEntry e) => e.unlockTarget),
+);
+
+/// Reachability panel categories in registry order.
+final List<String> kUnlockCategories = List<String>.unmodifiable(
+  <String>{
+    for (final SiteEntry e in kSiteRegistry)
+      if (e.inUnlock) e.unlockCategory,
+  },
+);
+
+/// Candidate domains for 链路追踪 / 网络诊断 / 匹配模拟 chips,
+/// derived from [kSiteRegistry] (group and chip order preserved
+/// via [SiteEntry.probeGroup] / [SiteEntry.probeOrder]). Users
+/// can add their own (persisted in
+/// `AppSettings.customProbeDomains`).
+final Map<String, List<String>> kProbeDomainPresets =
+    Map<String, List<String>>.unmodifiable(<String, List<String>>{
+  for (final String group in <String>['国内', '国外'])
+    group: List<String>.unmodifiable(
+      (kSiteRegistry.where((SiteEntry e) => e.probeGroup == group).toList()
+            ..sort((SiteEntry a, SiteEntry b) =>
+                a.probeOrder.compareTo(b.probeOrder)))
+          .map((SiteEntry e) => e.probeDomain!),
+    ),
+});
+
+/// The registry entry owning [domain] as its probe domain or
+/// reachability host, if any.
+SiteEntry? siteEntryForDomain(String domain) {
+  final String? normalized = normalizeProbeDomain(domain);
+  if (normalized == null) return null;
+  for (final SiteEntry entry in kSiteRegistry) {
+    if (entry.probeDomain == normalized || entry.unlockHost == normalized) {
+      return entry;
+    }
+  }
+  return null;
+}
+
+bool isPresetProbeDomain(String domain) =>
+    kProbeDomainPresets.values.any((List<String> g) => g.contains(domain));
 
 /// Normalises a typed probe domain (strips scheme/path/port);
 /// null when it cannot be a domain.
@@ -460,13 +613,15 @@ String? normalizeProbeDomain(String raw) {
   return value;
 }
 
+/// Reachability verdict only: 可达 / 不可达 plus the HTTP code.
+/// A refusal (403/451/…) is reported as 不可达 with its code —
+/// this probe cannot tell whether content is region-unlocked,
+/// so the label never implies that it can.
 String unlockStatusLabel(FetchResult result) {
   if (result.error != null) return '不可达 · ${result.error}';
   final int code = result.statusCode ?? 0;
   if (code >= 200 && code < 400) return '可达 · HTTP $code';
-  if (code == 403) return '被拒绝 · HTTP 403（地区或 IP 受限的常见表现）';
-  if (code == 451) return '地区受限 · HTTP 451';
-  return '异常 · HTTP $code';
+  return '不可达 · HTTP $code';
 }
 
 // ---------------------------------------------------------------------------
@@ -521,6 +676,82 @@ String? normalizeUnlockUrl(String raw) {
     return null;
   }
   return uri.toString();
+}
+
+/// Host domain of a custom target, normalised like a probe
+/// domain; null when the URL has no usable host.
+String? customTargetDomain(CustomUnlockTarget target) =>
+    normalizeProbeDomain(target.url);
+
+/// Every domain a built-in site already owns (probe domain or
+/// reachability host); custom sites never re-list these.
+final Set<String> _builtinSiteDomains = <String>{
+  for (final SiteEntry e in kSiteRegistry) ...<String>[
+    if (e.probeDomain != null) e.probeDomain!,
+    if (e.unlockHost != null) e.unlockHost!,
+  ],
+};
+
+/// Candidate domains to show in the probe chips: the user's
+/// saved customs plus the host of every custom reachability
+/// target, de-duplicated and without preset domains. A custom
+/// site added in one place therefore shows up as a candidate
+/// everywhere these chips are fed the merged list, instead of
+/// the same site being maintained in two lists. The persisted
+/// fields (`customProbeDomains` / `customUnlockTargets`) are
+/// unchanged; this is a read-time union over them.
+List<String> mergedCustomProbeDomains({
+  required List<String> customProbeDomains,
+  required List<CustomUnlockTarget> customUnlockTargets,
+}) {
+  final Set<String> seen = <String>{};
+  final List<String> result = <String>[];
+  void add(String? domain, {required bool skipBuiltin}) {
+    if (domain == null || isPresetProbeDomain(domain)) return;
+    if (skipBuiltin && _builtinSiteDomains.contains(domain)) return;
+    if (seen.add(domain)) result.add(domain);
+  }
+
+  for (final String domain in customProbeDomains) {
+    add(normalizeProbeDomain(domain), skipBuiltin: false);
+  }
+  for (final CustomUnlockTarget target in customUnlockTargets) {
+    add(customTargetDomain(target), skipBuiltin: true);
+  }
+  return result;
+}
+
+/// Custom reachability targets to show in the panel: the saved
+/// customs plus one entry per saved candidate domain that is
+/// not already represented. Candidate-derived entries start
+/// disabled — appearing in the list is global, but joining a
+/// probe run stays an explicit opt-in, so saving a candidate
+/// domain never silently adds a reachability probe.
+List<CustomUnlockTarget> mergedCustomUnlockTargets({
+  required List<CustomUnlockTarget> customUnlockTargets,
+  required List<String> customProbeDomains,
+}) {
+  final Set<String> seenDomains = <String>{
+    for (final CustomUnlockTarget t in customUnlockTargets)
+      if (customTargetDomain(t) != null) customTargetDomain(t)!,
+  };
+  final List<CustomUnlockTarget> result =
+      List<CustomUnlockTarget>.of(customUnlockTargets);
+  for (final String raw in customProbeDomains) {
+    final String? domain = normalizeProbeDomain(raw);
+    if (domain == null ||
+        isPresetProbeDomain(domain) ||
+        _builtinSiteDomains.contains(domain) ||
+        !seenDomains.add(domain)) {
+      continue;
+    }
+    result.add(CustomUnlockTarget(
+      name: domain,
+      url: 'https://$domain',
+      enabled: false,
+    ));
+  }
+  return result;
 }
 
 /// Whether a built-in target's switch is on: default-on targets

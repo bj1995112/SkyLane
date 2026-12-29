@@ -403,6 +403,17 @@ class EngineController extends ChangeNotifier {
       s.ipv6LeakProtection,
       s.webrtcLeakProtection,
       s.dnsRespectRules,
+      s.dnsFallbackFilter,
+      // DNS advanced (merged into the DNS settings drawer): these
+      // are compiler-consumed, so changing them must hot-reload.
+      s.dnsEcsSubnet,
+      s.dnsCacheCapacity,
+      s.dnsDisableCache,
+      s.dnsDisableExpire,
+      s.dnsReverseMapping,
+      s.dnsOptimisticCache,
+      s.dnsQueryTimeoutSeconds,
+      s.cacheStoreDns,
       s.tlsSkipVerify,
       s.tlsFingerprint,
       s.lanShareEnabled,
@@ -417,6 +428,34 @@ class EngineController extends ChangeNotifier {
       s.urltestIntervalMinutes,
       s.urltestToleranceMs,
       s.failoverCheckIntervalSeconds,
+      s.ipv6Mode,
+      // Kernel-advanced fields: every CompileOptions input must be
+      // here, otherwise editing it while connected silently waits
+      // for the next connect despite the UI saying 热重载.
+      s.dnsEcsSubnet,
+      s.dnsCacheCapacity,
+      s.dnsDisableCache,
+      s.dnsDisableExpire,
+      s.dnsReverseMapping,
+      s.dnsOptimisticCache,
+      s.dnsQueryTimeoutSeconds,
+      s.cacheFileEnabled,
+      s.cacheStoreDns,
+      s.clashApiEnabled,
+      s.clashApiPort,
+      s.clashApiSecret,
+      s.multiplexEnabled,
+      s.multiplexProtocol,
+      s.brutalUpMbps,
+      s.brutalDownMbps,
+      s.tcpFastOpen,
+      s.udpFragment,
+      s.connectTimeoutSeconds,
+      s.networkStrategy,
+      s.sniffTimeoutMs,
+      s.tlsFragment,
+      s.socksInboundPort,
+      s.httpInboundPort,
     ]);
   }
 
@@ -431,8 +470,13 @@ class EngineController extends ChangeNotifier {
       sniffEnabled: s.sniffEnabled,
       dnsLeakProtection: s.dnsLeakProtection,
       ipv6LeakProtection: s.ipv6LeakProtection,
+      ipv6Mode: s.ipv6Mode,
       webrtcLeakProtection: s.webrtcLeakProtection,
       dnsRespectRules: s.dnsRespectRules,
+      // Tri-state resolved against the active scene: auto is off
+      // for privacy, on elsewhere; explicit choice wins. A scene
+      // switch reloads via the profile change, so auto follows.
+      dnsFallbackFilter: s.resolveDnsFallbackFilter(_profile.id),
       tlsSkipVerify: s.tlsSkipVerify,
       tlsFingerprint: s.tlsFingerprint,
       lanShareEnabled: s.lanShareEnabled,
@@ -605,9 +649,12 @@ class EngineController extends ChangeNotifier {
 
   // -- profile editing ---------------------------------------------------------
 
-  /// Switch the whole four-layer wiring to a preset. Pool selector
-  /// choices (auto/manual + picked node) carry over by pool id so
-  /// flipping presets does not lose the user's exit selection.
+  /// Switch the whole four-layer wiring to a preset. User assets
+  /// that are not part of the scene template — self-made / region /
+  /// imported pools, customized purpose pools, user-created
+  /// policies and their pool bindings — merge into the target
+  /// built-in scene instead of being dropped; see
+  /// [_applySceneProfile].
   RoutingProfile? _snapshot;
   DateTime? _snapshotAt;
   bool get hasSnapshot => _snapshot != null;
@@ -638,8 +685,12 @@ class EngineController extends ChangeNotifier {
   /// (resetting in-place edits) instead of being swallowed.
   bool selectPreset(String presetId) {
     RoutingProfile? next;
+    var isBuiltin = false;
     for (final preset in presetProfiles()) {
-      if (preset.id == presetId) next = preset;
+      if (preset.id == presetId) {
+        next = preset;
+        isBuiltin = true;
+      }
     }
     if (next == null) {
       for (final scene in userScenarios) {
@@ -654,80 +705,319 @@ class EngineController extends ChangeNotifier {
         jsonEncode(next.toJson()) == jsonEncode(_profile.toJson())) {
       return false;
     }
-    _applySceneProfile(next);
+    // Built-in scenes are templates: user pools / custom policies
+    // merge in. A user scene is a saved snapshot and applies
+    // exactly as saved.
+    _applySceneProfile(next, mergeUserAssets: isBuiltin);
     return _profile.id == presetId;
   }
 
-  /// Applies a scene/preset wiring: snapshot for rollback, pool
-  /// selector choices and custom rules carry over, cached rule-set
-  /// copies and user-added single sets survive.
-  void _applySceneProfile(RoutingProfile next) {
+  /// Drops binding references to pools that no longer exist.
+  PolicyPoolBinding _sanitizeBinding(
+    PolicyPoolBinding binding,
+    Set<String> poolIds,
+  ) =>
+      PolicyPoolBinding(
+        poolId: poolIds.contains(binding.poolId) ? binding.poolId : null,
+        chainPoolId:
+            poolIds.contains(binding.chainPoolId) ? binding.chainPoolId : null,
+        fallbackPoolId: poolIds.contains(binding.fallbackPoolId)
+            ? binding.fallbackPoolId
+            : null,
+        fallbackDirect: binding.fallbackDirect,
+      );
+
+  /// Applies a scene/preset wiring: snapshot for rollback, custom
+  /// rules carry over, cached rule-set copies and user-added
+  /// single sets survive.
+  ///
+  /// With [mergeUserAssets] (built-in scene templates), assets the
+  /// template does not own merge into the target instead of being
+  /// dropped:
+  ///  - every non-built-in pool (self-made / region / chain /
+  ///    subscription-imported), plus customized purpose pools the
+  ///    target scene does not preset (minimal / global / direct)
+  ///    and any pool a preserved binding still references;
+  ///    pristine purpose pools are dropped and recreated fresh by
+  ///    the next multi-pool scene, so passing through 极简 does not
+  ///    accumulate unbound urltest groups;
+  ///  - built-in pools present in both wirings keep the user's
+  ///    full definition (membership, exclusions, selector, pick),
+  ///    and a legacy single-pool wiring splits its `pool-proxy`
+  ///    membership into the new purpose pools;
+  ///  - a scene policy the user had bound to their own pool (or
+  ///    given a chain / fallback pool) keeps that binding, a
+  ///    user-pool final exit stays final in non-direct scenes, and
+  ///    user-created policies (`pol-*`, incl. custom rule-set
+  ///    policies) carry over with their bindings and rule-sets,
+  ///    ahead of the scene categories.
+  ///
+  /// Without it (user scenes), the saved wiring applies exactly;
+  /// only the historical selector-pick carry-over by pool id and
+  /// the custom-rules / rule-set-cache survival above apply.
+  void _applySceneProfile(
+    RoutingProfile next, {
+    bool mergeUserAssets = false,
+  }) {
     // Keep a snapshot so applying a scene is reversible.
     _snapshot = _profile;
     _snapshotAt = DateTime.now();
+    final RoutingProfile old = _profile;
 
-    final carry = <String, FlowPolicy>{};
-    for (final policy in _profile.policies) {
+    final Map<String, ExitPool> oldPoolsById = <String, ExitPool>{
+      for (final ExitPool pool in old.pools) pool.id: pool,
+    };
+    final Set<String> nextPoolIds =
+        next.pools.map((ExitPool pool) => pool.id).toSet();
+    final Set<String> nextPolicyIds =
+        next.policies.map((FlowPolicy policy) => policy.id).toSet();
+    final List<FlowPolicy> preservedPolicies = mergeUserAssets
+        ? old.policies
+            .where((FlowPolicy policy) =>
+                policy.id.startsWith('pol-') &&
+                !nextPolicyIds.contains(policy.id))
+            .toList()
+        : <FlowPolicy>[];
+    // Pools a preserved binding still references must survive even
+    // when pristine built-ins: a custom policy's pool, and the
+    // chain / fallback / final pools the user attached to scene
+    // policies (the template itself never sets those).
+    final Set<String> referencedPoolIds = <String>{
+      for (final FlowPolicy policy in preservedPolicies)
+        ...<String?>[policy.poolId, policy.chainPoolId, policy.fallbackPoolId]
+            .whereType<String>(),
+      if (mergeUserAssets)
+        for (final FlowPolicy policy in old.policies)
+          ...<String?>[policy.chainPoolId, policy.fallbackPoolId]
+              .whereType<String>(),
+      if (mergeUserAssets && !old.finalDirect && old.finalPoolId != null)
+        old.finalPoolId!,
+      if (mergeUserAssets)
+        for (final PolicyPoolBinding binding
+            in old.preservedPolicyBindings.values)
+          ...<String?>[
+            binding.poolId,
+            binding.chainPoolId,
+            binding.fallbackPoolId
+          ].whereType<String>(),
+      if (mergeUserAssets && old.preservedFinalPoolId != null)
+        old.preservedFinalPoolId!,
+    };
+    final bool oldHasPurposePool = old.pools.any((ExitPool pool) =>
+        isBuiltinPoolId(pool.id) && pool.id != kFallbackPoolId);
+    final ExitPool? oldFallback = old.poolById(kFallbackPoolId);
+
+    final List<ExitPool> pools = <ExitPool>[];
+    for (final ExitPool pool in next.pools) {
+      final ExitPool? oldPool = oldPoolsById[pool.id];
+      if (oldPool != null && mergeUserAssets) {
+        // The user's edited definition wins over the template's.
+        pools.add(oldPool);
+      } else if (oldPool != null) {
+        pools.add(pool.copyWith(
+          selectorType: oldPool.selectorType,
+          selectedNodeId: oldPool.selectedNodeId,
+          clearSelectedNodeId: oldPool.selectedNodeId == null,
+        ));
+      } else if (mergeUserAssets &&
+          isBuiltinPoolId(pool.id) &&
+          pool.id != kFallbackPoolId &&
+          !oldHasPurposePool &&
+          oldFallback != null) {
+        // Legacy single-pool wiring: purpose pools inherit the
+        // shared pool's membership and pick, so the split does
+        // not silently widen a narrowed exit to every node.
+        pools.add(
+            inheritPoolMembership(oldFallback, id: pool.id, name: pool.name));
+      } else {
+        pools.add(pool);
+      }
+    }
+    if (mergeUserAssets) {
+      for (final ExitPool oldPool in old.pools) {
+        if (nextPoolIds.contains(oldPool.id)) continue;
+        if (!isBuiltinPoolId(oldPool.id) ||
+            isCustomizedBuiltinPool(oldPool) ||
+            referencedPoolIds.contains(oldPool.id)) {
+          pools.add(oldPool);
+        }
+      }
+    }
+    final Set<String> poolIds = pools.map((ExitPool pool) => pool.id).toSet();
+
+    final Map<String, FlowPolicy> carry = <String, FlowPolicy>{};
+    final Map<String, FlowPolicy> oldPoliciesById = <String, FlowPolicy>{};
+    for (final FlowPolicy policy in old.policies) {
+      oldPoliciesById[policy.id] = policy;
       if (policy.poolId != null) {
         carry.putIfAbsent(policy.poolId!, () => policy);
       }
     }
-    final Set<String> nextTags = next.ruleSets.map((r) => r.tag).toSet();
-    _profile = next.copyWith(
-      pools: next.pools.map((pool) {
-        for (final old in _profile.pools) {
-          if (old.id == pool.id) {
-            return pool.copyWith(
-              selectorType: old.selectorType,
-              selectedNodeId: old.selectedNodeId,
-              clearSelectedNodeId: old.selectedNodeId == null,
+    // The user wiring of one policy: a binding to a user pool,
+    // plus any chain / fallback exit (templates set neither).
+    PolicyPoolBinding bindingOf(FlowPolicy policy) => PolicyPoolBinding(
+          poolId: policy.poolId != null && !isBuiltinPoolId(policy.poolId!)
+              ? policy.poolId
+              : null,
+          chainPoolId: policy.chainPoolId,
+          fallbackPoolId: policy.fallbackDirect ? null : policy.fallbackPoolId,
+          fallbackDirect: policy.fallbackDirect,
+        );
+    final List<FlowPolicy> policies = <FlowPolicy>[];
+    for (final FlowPolicy policy in next.policies) {
+      FlowPolicy out = policy;
+      final FlowPolicy? oldPolicy = oldPoliciesById[policy.id];
+      if (mergeUserAssets) {
+        // Bindings to user pools are user wiring, not scene
+        // wiring: they survive the template swap, including via
+        // the stash when an intermediate scene had no such
+        // policy. A live policy with no user binding wins over a
+        // stale stash entry (the user rebound it on purpose).
+        final PolicyPoolBinding? binding = oldPolicy != null
+            ? bindingOf(oldPolicy)
+            : old.preservedPolicyBindings[policy.id];
+        if (binding != null) {
+          if (binding.poolId != null && poolIds.contains(binding.poolId)) {
+            out = out.copyWith(poolId: binding.poolId);
+          }
+          if (binding.chainPoolId != null &&
+              poolIds.contains(binding.chainPoolId)) {
+            out = out.copyWith(chainPoolId: binding.chainPoolId);
+          }
+          if (binding.fallbackDirect) {
+            out = out
+                .copyWith(clearFallback: true)
+                .copyWith(fallbackDirect: true);
+          } else if (binding.fallbackPoolId != null &&
+              poolIds.contains(binding.fallbackPoolId)) {
+            out = out.copyWith(
+              fallbackPoolId: binding.fallbackPoolId,
+              fallbackDirect: false,
             );
           }
         }
-        return pool;
-      }).toList(),
-      policies: next.policies.map((policy) {
-        final old = policy.poolId == null ? null : carry[policy.poolId];
-        // Only a manual node pick carries over; the scene's own
-        // selector (e.g. 游戏智能） must not be overwritten by
-        // whatever the previous scene used for the shared pool.
-        if (old == null || old.selectorType != SelectorType.manual) {
-          return policy;
+      }
+      // Only a manual node pick carries over; the scene's own
+      // selector (e.g. 游戏智能） must not be overwritten by
+      // whatever the previous scene used for the shared pool.
+      // The same policy's own pick wins over another policy that
+      // happened to share its pool.
+      for (final FlowPolicy? candidate in <FlowPolicy?>[
+        oldPolicy,
+        out.poolId == null ? null : carry[out.poolId],
+      ]) {
+        if (candidate != null &&
+            candidate.selectorType == SelectorType.manual) {
+          out = out.copyWith(
+            selectorType: SelectorType.manual,
+            selectedNodeId: candidate.selectedNodeId,
+            clearSelectedNodeId: candidate.selectedNodeId == null,
+          );
+          break;
         }
-        return policy.copyWith(
-          selectorType: old.selectorType,
-          selectedNodeId: old.selectedNodeId,
-          clearSelectedNodeId: old.selectedNodeId == null,
-        );
-      }).toList(),
+      }
+      policies.add(out);
+    }
+
+    // Stash the user bindings of policies the target scene does
+    // not contain, and carry earlier stash entries forward while
+    // their policy is still absent. Entries pointing at pools
+    // that did not survive (deleted) are dropped field by field.
+    final Map<String, PolicyPoolBinding> stash = <String, PolicyPoolBinding>{};
+    if (mergeUserAssets) {
+      for (final MapEntry<String, PolicyPoolBinding> entry
+          in old.preservedPolicyBindings.entries) {
+        if (oldPoliciesById.containsKey(entry.key) ||
+            nextPolicyIds.contains(entry.key)) {
+          continue;
+        }
+        stash[entry.key] = entry.value;
+      }
+      for (final FlowPolicy policy in old.policies) {
+        if (nextPolicyIds.contains(policy.id) || policy.id.startsWith('pol-')) {
+          continue;
+        }
+        final PolicyPoolBinding binding = bindingOf(policy);
+        if (!binding.isEmpty) stash[policy.id] = binding;
+      }
+      for (final String key in stash.keys.toList()) {
+        final PolicyPoolBinding sanitized =
+            _sanitizeBinding(stash[key]!, poolIds);
+        if (sanitized.isEmpty) {
+          stash.remove(key);
+        } else {
+          stash[key] = sanitized;
+        }
+      }
+    }
+
+    // A user-pool final exit stays final unless the target scene
+    // is final-direct by design （流媒体 / 工作 / 全部直连）; then it
+    // is stashed and restored by the next non-direct scene. The
+    // pool itself is preserved either way.
+    String? finalPoolId = next.finalPoolId;
+    String? preservedFinalPoolId;
+    if (mergeUserAssets) {
+      final String? candidate = (!old.finalDirect &&
+              old.finalPoolId != null &&
+              !isBuiltinPoolId(old.finalPoolId!))
+          ? old.finalPoolId
+          : old.preservedFinalPoolId;
+      if (candidate != null && poolIds.contains(candidate)) {
+        if (next.finalDirect) {
+          preservedFinalPoolId = candidate;
+        } else {
+          finalPoolId = candidate;
+        }
+      }
+    }
+
+    final Set<String> nextTags = next.ruleSets.map((r) => r.tag).toSet();
+    final Set<String> preservedTags = <String>{
+      for (final FlowPolicy policy in preservedPolicies)
+        ...policy.flowClass.ruleSetTags,
+    };
+    _profile = next.copyWith(
+      pools: pools,
+      policies: <FlowPolicy>[...preservedPolicies, ...policies],
       // Keep locally cached rule-set copies across preset switches.
       ruleSets: next.ruleSets.map((ref) {
         final sourced = rulesetUrlFor(
-          _profile.rulesetSource,
+          old.rulesetSource,
           ref.tag,
-          customTemplate: _profile.customRulesetTemplate,
+          customTemplate: old.customRulesetTemplate,
         );
         var out = sourced == null ? ref : ref.copyWith(url: sourced);
-        for (final old in _profile.ruleSets) {
-          if (old.tag == ref.tag && old.path != null) {
+        for (final oldRef in old.ruleSets) {
+          if (oldRef.tag == ref.tag && oldRef.path != null) {
             out = out.copyWith(
-              path: old.path,
-              version: old.version,
-              updatedAt: old.updatedAt,
-              sizeBytes: old.sizeBytes,
-              lastSource: old.lastSource,
+              path: oldRef.path,
+              version: oldRef.version,
+              updatedAt: oldRef.updatedAt,
+              sizeBytes: oldRef.sizeBytes,
+              lastSource: oldRef.lastSource,
             );
           }
         }
         return out;
       }).toList()
-        // User-added single sets survive preset switches too.
-        ..addAll(_profile.ruleSets.where(
-            (r) => r.sourceId == 'custom-single' && !nextTags.contains(r.tag))),
-      customRules: _profile.customRules,
-      rulesetSource: _profile.rulesetSource,
-      enabledRulesetSources: _profile.enabledRulesetSources,
-      customRulesetTemplate: _profile.customRulesetTemplate,
+        // User-added single sets survive preset switches too, as
+        // do sets a preserved custom policy still references.
+        ..addAll(old.ruleSets.where((r) =>
+            !nextTags.contains(r.tag) &&
+            (r.sourceId == 'custom-single' ||
+                preservedTags.contains(r.logicalTag)))),
+      finalPoolId: finalPoolId,
+      finalDirect: next.finalDirect,
+      preservedPolicyBindings:
+          mergeUserAssets ? stash : next.preservedPolicyBindings,
+      preservedFinalPoolId: preservedFinalPoolId,
+      clearPreservedFinalPoolId:
+          mergeUserAssets && preservedFinalPoolId == null,
+      customRules: old.customRules,
+      rulesetSource: old.rulesetSource,
+      enabledRulesetSources: old.enabledRulesetSources,
+      customRulesetTemplate: old.customRulesetTemplate,
     );
     _log('info', '已切换场景方案：${_profile.name}');
     notifyListeners();
@@ -906,6 +1196,9 @@ class EngineController extends ChangeNotifier {
     return saved;
   }
 
+  /// Applies a saved user scene exactly as saved (no user-asset
+  /// merge: the snapshot already contains the pools and policies
+  /// it was saved with, and re-applying it resets later edits).
   bool applyUserScenario(RoutingProfile scene) {
     if (scene.id == _profile.id &&
         jsonEncode(scene.toJson()) == jsonEncode(_profile.toJson())) {
@@ -1105,6 +1398,25 @@ class EngineController extends ChangeNotifier {
     }
     _profile = _profile.copyWith(
       pools: _profile.pools.where((p) => p.id != poolId).toList(),
+      // Stashed bindings to the deleted pool go with it.
+      preservedPolicyBindings: <String, PolicyPoolBinding>{
+        for (final MapEntry<String, PolicyPoolBinding> e
+            in _profile.preservedPolicyBindings.entries)
+          if (!_sanitizeBinding(
+                  e.value,
+                  _profile.pools
+                      .map((ExitPool pool) => pool.id)
+                      .where((String id) => id != poolId)
+                      .toSet())
+              .isEmpty)
+            e.key: _sanitizeBinding(
+                e.value,
+                _profile.pools
+                    .map((ExitPool pool) => pool.id)
+                    .where((String id) => id != poolId)
+                    .toSet()),
+      },
+      clearPreservedFinalPoolId: _profile.preservedFinalPoolId == poolId,
     );
     _persist();
     notifyListeners();
@@ -1640,6 +1952,17 @@ class EngineController extends ChangeNotifier {
         preset.ruleSets.where((r) => !haveTags.contains(r.tag)).toList();
     final newPolicies =
         preset.policies.where((p) => !havePolicies.contains(p.id)).toList();
+    // New policies bind purpose pools; heal any such pool the
+    // persisted profile lacks so the binding never dangles.
+    final havePools = profile.pools.map((pool) => pool.id).toSet();
+    final referencedPools = <String>{
+      for (final policy in <FlowPolicy>[...profile.policies, ...newPolicies])
+        if (policy.poolId != null) policy.poolId!,
+    };
+    final newPools = preset.pools
+        .where((pool) =>
+            !havePools.contains(pool.id) && referencedPools.contains(pool.id))
+        .toList();
     // Refresh tag lists of existing preset policies (new categories
     // joined AI/streaming/social) without touching user choices.
     final presetById = <String, FlowPolicy>{
@@ -1685,7 +2008,10 @@ class EngineController extends ChangeNotifier {
       }
     }
     if (newSets.isEmpty && newPolicies.isEmpty) {
-      return profile.copyWith(policies: policies);
+      return profile.copyWith(
+        policies: policies,
+        pools: <ExitPool>[...profile.pools, ...newPools],
+      );
     }
     // Insert new policies before 国内直连 to keep chain order sane.
     final cnIndex = policies.indexWhere((p) => p.id == 'policy-cn');
@@ -1705,6 +2031,7 @@ class EngineController extends ChangeNotifier {
     }).toList();
     return profile.copyWith(
       policies: policies,
+      pools: <ExitPool>[...profile.pools, ...newPools],
       ruleSets: <RuleSetRef>[...profile.ruleSets, ...sourcedSets],
     );
   }
@@ -2339,8 +2666,7 @@ class EngineController extends ChangeNotifier {
   /// settings (strategy page has no direct AppController).
   List<String> get customProbeDomains =>
       _app?.settings.customProbeDomains ?? const <String>[];
-  List<String> get simHistory =>
-      _app?.settings.simHistory ?? const <String>[];
+  List<String> get simHistory => _app?.settings.simHistory ?? const <String>[];
 
   void addCustomProbeDomain(String domain) =>
       _app?.updateSettings((AppSettings settings) {
@@ -2349,9 +2675,8 @@ class EngineController extends ChangeNotifier {
         }
       });
 
-  void removeCustomProbeDomain(String domain) =>
-      _app?.updateSettings((AppSettings settings) =>
-          settings.customProbeDomains.remove(domain));
+  void removeCustomProbeDomain(String domain) => _app?.updateSettings(
+      (AppSettings settings) => settings.customProbeDomains.remove(domain));
 
   void recordSimHistory(List<String> targets) =>
       _app?.updateSettings((AppSettings settings) {
@@ -2364,8 +2689,8 @@ class EngineController extends ChangeNotifier {
         }
       });
 
-  void clearSimHistory() => _app?.updateSettings(
-      (AppSettings settings) => settings.simHistory.clear());
+  void clearSimHistory() => _app
+      ?.updateSettings((AppSettings settings) => settings.simHistory.clear());
 
   Map<String, dynamic> compiledConfigForSimulation() => compileConfig(
         _profileForCompile(),
@@ -3327,7 +3652,7 @@ class EngineController extends ChangeNotifier {
 
   String? get _defaultPoolId {
     for (final pool in _profile.pools) {
-      if (pool.id == 'pool-proxy') return pool.id;
+      if (pool.id == kFallbackPoolId) return pool.id;
     }
     final String? finalPoolId = _profile.finalPoolId;
     if (finalPoolId != null && _profile.pools.any((p) => p.id == finalPoolId)) {

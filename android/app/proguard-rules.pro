@@ -9,7 +9,7 @@
 # Our own classes: VpnService/BootReceiver are referenced from the
 # manifest, KernelChannel/MainActivity from Flutter, and the kernel
 # package implements libbox callbacks invoked from native code.
--keep class com.bj1995112.skylane.** { *; }
+-keep class com.skylane.app.** { *; }
 # Flutter embedding + plugins are invoked via JNI/reflection.
 -keep class io.flutter.** { *; }
 -keep class * extends io.flutter.embedding.engine.plugins.FlutterPlugin { *; }

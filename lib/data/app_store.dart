@@ -175,6 +175,7 @@ class AppSettings {
     this.tunMtu = 9000,
     this.dnsLeakProtection = true,
     this.ipv6LeakProtection = true,
+    this.ipv6Mode = 'tunnel',
     this.webrtcLeakProtection = false,
     this.sniffEnabled = true,
     this.verboseCoreLogs = false,
@@ -223,6 +224,7 @@ class AppSettings {
     this.language = 'zh-Hans',
     this.dnsSegment = 'remote',
     this.dnsRespectRules = true,
+    this.dnsFallbackFilter,
     this.webdavUrl = '',
     this.webdavUsername = '',
     this.webdavPassword = '',
@@ -293,9 +295,57 @@ class AppSettings {
   /// DNS leak guard: off drops the `hijack-dns` route rule.
   bool dnsLeakProtection;
 
-  /// IPv6 leak guard: on carries a v6 TUN address/route so v6
-  /// cannot bypass the tunnel; off lets v6 go direct.
+  /// Legacy IPv6 guard mirror (kept in JSON for older builds):
+  /// true for tunnel/block, false for direct.
   bool ipv6LeakProtection;
+
+  /// IPv6 handling: `tunnel` (carry v6 in TUN), `block` (carry
+  /// then reject + ipv4_only DNS, for nodes without v6), or
+  /// `direct` (no v6 TUN route; real v6 address may leak).
+  String ipv6Mode;
+
+  /// Leak-protection preset derived from the individual switches
+  /// plus the profile QUIC guard: `balanced` / `strict` /
+  /// `compat`, or `custom` after any manual change.
+  String leakPresetName(bool blockQuic) {
+    if (killSwitchEnabled && dnsLeakProtection && sniffEnabled) {
+      if (ipv6Mode == 'tunnel' && !webrtcLeakProtection && !blockQuic) {
+        return 'balanced';
+      }
+      if (ipv6Mode == 'tunnel' && webrtcLeakProtection && blockQuic) {
+        return 'strict';
+      }
+      if (ipv6Mode == 'block' && !webrtcLeakProtection && !blockQuic) {
+        return 'compat';
+      }
+    }
+    return 'custom';
+  }
+
+  /// Apply a leak preset; returns the profile `blockQuic` value
+  /// the caller must persist alongside (QUIC guard is profile-level).
+  bool applyLeakPreset(String preset) {
+    killSwitchEnabled = true;
+    dnsLeakProtection = true;
+    sniffEnabled = true;
+    switch (preset) {
+      case 'strict':
+        ipv6Mode = 'tunnel';
+        webrtcLeakProtection = true;
+        ipv6LeakProtection = true;
+        return true;
+      case 'compat':
+        ipv6Mode = 'block';
+        webrtcLeakProtection = false;
+        ipv6LeakProtection = true;
+        return false;
+      default: // balanced
+        ipv6Mode = 'tunnel';
+        webrtcLeakProtection = false;
+        ipv6LeakProtection = true;
+        return false;
+    }
+  }
 
   /// WebRTC leak guard: rejects sniffed STUN so ICE cannot expose
   /// real addresses. Breaks WebRTC calls while on.
@@ -356,6 +406,19 @@ class AppSettings {
   /// (CN/private direct). Off: remote resolver for everything
   /// except ads rejection and fake-IP.
   bool dnsRespectRules;
+
+  /// Fallback filter （回退过滤） tri-state: null = auto (off in the
+  /// privacy scene, on in every other scene), true/false = the
+  /// user's explicit choice, which wins across scene switches
+  /// until set back to auto. See [resolveDnsFallbackFilter].
+  bool? dnsFallbackFilter;
+
+  /// Effective fallback-filter state for the active profile:
+  /// explicit choice first, otherwise scene default — privacy
+  /// never probes unclassified names against the domestic
+  /// resolver, daily/minimal/etc. keep domestic names direct.
+  bool resolveDnsFallbackFilter(String profileId) =>
+      dnsFallbackFilter ?? profileId != 'preset-privacy';
 
   /// WebDAV backup target (see lib/data/webdav_sync.dart). The
   /// password is stored in plain text inside the app-private state
@@ -488,6 +551,7 @@ class AppSettings {
         'tunMtu': tunMtu,
         'dnsLeakProtection': dnsLeakProtection,
         'ipv6LeakProtection': ipv6LeakProtection,
+        'ipv6Mode': ipv6Mode,
         'webrtcLeakProtection': webrtcLeakProtection,
         'sniffEnabled': sniffEnabled,
         'verboseCoreLogs': verboseCoreLogs,
@@ -536,6 +600,9 @@ class AppSettings {
         'language': language,
         'dnsSegment': dnsSegment,
         'dnsRespectRules': dnsRespectRules,
+        // Absent key = auto (scene default); only an explicit
+        // user choice is persisted.
+        if (dnsFallbackFilter != null) 'dnsFallbackFilter': dnsFallbackFilter,
         'webdavUrl': webdavUrl,
         'webdavUsername': webdavUsername,
         'perAppMode': perAppMode,
@@ -578,7 +645,13 @@ class AppSettings {
         tunStack: json['tunStack']?.toString() ?? 'gvisor',
         tunMtu: (json['tunMtu'] as num?)?.toInt() ?? 9000,
         dnsLeakProtection: json['dnsLeakProtection'] != false,
-        ipv6LeakProtection: json['ipv6LeakProtection'] != false,
+        ipv6LeakProtection: json['ipv6Mode'] == 'direct'
+            ? false
+            : json['ipv6LeakProtection'] != false,
+        ipv6Mode: const <String>{'tunnel', 'block', 'direct'}
+                .contains(json['ipv6Mode'])
+            ? json['ipv6Mode'].toString()
+            : (json['ipv6LeakProtection'] == false ? 'direct' : 'tunnel'),
         webrtcLeakProtection: json['webrtcLeakProtection'] == true,
         sniffEnabled: json['sniffEnabled'] != false,
         verboseCoreLogs: json['verboseCoreLogs'] == true,
@@ -640,6 +713,9 @@ class AppSettings {
         language: json['language'] == 'en' ? 'en' : 'zh-Hans',
         dnsSegment: json['dnsSegment']?.toString() ?? 'remote',
         dnsRespectRules: json['dnsRespectRules'] != false,
+        dnsFallbackFilter: json['dnsFallbackFilter'] is bool
+            ? json['dnsFallbackFilter'] as bool
+            : null,
         webdavUrl: json['webdavUrl']?.toString() ?? '',
         webdavUsername: json['webdavUsername']?.toString() ?? '',
         perAppMode:
@@ -737,6 +813,11 @@ class SubscriptionMeta {
     this.containsStrategy = false,
     this.lastError,
     this.fetchViaProxy = false,
+    this.profileWebPageUrl,
+    this.profileUpdateIntervalHours,
+    this.sourceFileName,
+    this.contentType,
+    this.finalUrl,
   });
 
   bool enabled;
@@ -751,6 +832,16 @@ class SubscriptionMeta {
   /// (127.0.0.1:mixedPort) instead of a direct connection.
   bool fetchViaProxy;
 
+  /// Provider metadata from response headers (`profile-web-page-url`,
+  /// `profile-update-interval`, Content-Disposition / Content-Type,
+  /// post-redirect URL). Shown/used by the subscription card; all
+  /// optional and absent on old stored data.
+  String? profileWebPageUrl;
+  int? profileUpdateIntervalHours;
+  String? sourceFileName;
+  String? contentType;
+  String? finalUrl;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'enabled': enabled,
         'usedBytes': usedBytes,
@@ -760,6 +851,12 @@ class SubscriptionMeta {
         'containsStrategy': containsStrategy,
         if (lastError != null) 'lastError': lastError,
         'fetchViaProxy': fetchViaProxy,
+        if (profileWebPageUrl != null) 'profileWebPageUrl': profileWebPageUrl,
+        if (profileUpdateIntervalHours != null)
+          'profileUpdateIntervalHours': profileUpdateIntervalHours,
+        if (sourceFileName != null) 'sourceFileName': sourceFileName,
+        if (contentType != null) 'contentType': contentType,
+        if (finalUrl != null) 'finalUrl': finalUrl,
       };
 
   factory SubscriptionMeta.fromJson(Map<String, dynamic> json) =>
@@ -772,6 +869,12 @@ class SubscriptionMeta {
         containsStrategy: json['containsStrategy'] == true,
         lastError: json['lastError']?.toString(),
         fetchViaProxy: json['fetchViaProxy'] == true,
+        profileWebPageUrl: json['profileWebPageUrl']?.toString(),
+        profileUpdateIntervalHours:
+            (json['profileUpdateIntervalHours'] as num?)?.toInt(),
+        sourceFileName: json['sourceFileName']?.toString(),
+        contentType: json['contentType']?.toString(),
+        finalUrl: json['finalUrl']?.toString(),
       );
 }
 

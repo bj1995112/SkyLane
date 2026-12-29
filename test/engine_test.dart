@@ -425,7 +425,7 @@ void main() {
     });
 
     test('kernel never reports running: watchdog errors, not hang', () async {
-      const channel = MethodChannel('com.bj1995112.skylane/kernel');
+      const channel = MethodChannel('com.skylane.app/kernel');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       messenger.setMockMethodCallHandler(channel, (call) async {
@@ -463,7 +463,7 @@ void main() {
 
     test('vpn permission grant continues connect automatically (one tap)',
         () async {
-      const channel = MethodChannel('com.bj1995112.skylane/kernel');
+      const channel = MethodChannel('com.skylane.app/kernel');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       var startCalls = 0;
@@ -501,7 +501,7 @@ void main() {
     });
 
     test('vpn permission denied returns to stopped without starting', () async {
-      const channel = MethodChannel('com.bj1995112.skylane/kernel');
+      const channel = MethodChannel('com.skylane.app/kernel');
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       var startCalls = 0;

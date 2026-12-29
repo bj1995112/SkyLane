@@ -9,7 +9,7 @@ under GPL-3.0-or-later.
 ## sing-box-for-android service layer
 
 The Android service layer structure under
-`android/app/src/kernel/kotlin/com/bj1995112/skylane/bg/`
+`android/app/src/kernel/kotlin/com/skylane/app/bg/`
 (BoxService, PlatformInterfaceWrapper, DefaultNetworkMonitor,
 LocalResolver) and the VPN service are adapted from
 SagerNet/sing-box-for-android

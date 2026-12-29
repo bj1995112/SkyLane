@@ -155,10 +155,9 @@ class KernelLogEvent extends KernelEvent {
 class KernelChannel {
   KernelChannel._();
 
-  static const MethodChannel _methods =
-      MethodChannel('com.bj1995112.skylane/kernel');
+  static const MethodChannel _methods = MethodChannel('com.skylane.app/kernel');
   static const EventChannel _events =
-      EventChannel('com.bj1995112.skylane/kernel_events');
+      EventChannel('com.skylane.app/kernel_events');
 
   /// 请求 VPN 授权。未授权时拉起系统授权页并挂起等待用户决定：
   /// 允许返回 true（调用方随即自动继续启动，只需点一次连接），
@@ -220,6 +219,34 @@ class KernelChannel {
       coreVersion: map?['coreVersion'] as String? ?? 'unavailable',
       profileName: map?['profileName'] as String?,
     );
+  }
+
+  /// System Always-on VPN state for this app: `alwaysOn` (this
+  /// app is the always-on VPN) and `lockdown` ("block connections
+  /// without VPN"). Null on non-Android / old builds. This is the
+  /// only true kill switch when the tunnel process dies.
+  static Future<({bool alwaysOn, bool lockdown})?> alwaysOnVpnState() async {
+    try {
+      final map =
+          await _methods.invokeMapMethod<String, Object?>('alwaysOnVpnState');
+      if (map == null) return null;
+      return (
+        alwaysOn: map['alwaysOn'] == true,
+        lockdown: map['lockdown'] == true,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Open the system VPN settings page (Always-on / lockdown
+  /// toggles live there; apps cannot set them directly).
+  static Future<bool> openVpnSettings() async {
+    try {
+      return await _methods.invokeMethod<bool>('openVpnSettings') ?? false;
+    } catch (_) {
+      return false;
+    }
   }
 
   static Future<String> getCoreVersion() async =>

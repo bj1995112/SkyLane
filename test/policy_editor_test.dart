@@ -71,7 +71,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     // Bound pool members are listed for single choice.
-    expect(find.textContaining('选择节点（Proxy · 2 个）'), findsOneWidget);
+    expect(find.textContaining('选择节点（AI池 · 2 个）'), findsOneWidget);
     expect(find.text('HK 01'), findsOneWidget);
     expect(find.text('JP 01'), findsOneWidget);
 
@@ -82,8 +82,8 @@ void main() {
     await tester.tap(find.text('保存'));
     await tester.pump(const Duration(milliseconds: 600));
 
-    // The policy is the selector source of truth; the shared pool
-    // keeps its own mode so other policies are unaffected.
+    // The policy is the selector source of truth; the catch-all
+    // pool keeps its own mode so other policies are unaffected.
     final ExitPool pool = engine.profile.poolById('pool-proxy')!;
     expect(pool.selectorType, SelectorType.auto);
     expect(pool.selectedNodeId, isNull);
@@ -125,9 +125,9 @@ void main() {
       _node('hk1', 'HK 01', 'HK'),
     ]);
     final EngineController engine = EngineController(app: app);
-  // Default scene is minimal (no AI policy); this editor test
-  // exercises the recommended wiring.
-  engine.selectPreset('preset-recommended');
+    // Default scene is minimal (no AI policy); this editor test
+    // exercises the recommended wiring.
+    engine.selectPreset('preset-recommended');
     // Imported strategy-group style pool: explicit nodeIds, no
     // region filter. Editing must prefill the name and must not
     // present it as 全部.
@@ -151,12 +151,20 @@ void main() {
     // Pool card shows reference count.
     expect(find.textContaining('未被引用'), findsWidgets);
     final Finder jpCard = find.text('日本').first;
-    await tester.ensureVisible(jpCard);
+    // Purpose pools push the appended 日本 card below the fold.
+    await tester.scrollUntilVisible(jpCard, 200,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pump(const Duration(milliseconds: 300));
     // Expand the 日本 pool via its chevron, then open the editor.
-    await tester.tap(find.byIcon(Icons.keyboard_arrow_down).last);
+    final Finder chevron = find.byIcon(Icons.keyboard_arrow_down).last;
+    await tester.ensureVisible(chevron);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(chevron);
     await tester.pump(const Duration(milliseconds: 400));
     final Finder edit = find.text('编辑出口池').last;
-    await tester.ensureVisible(edit);
+    await tester.scrollUntilVisible(edit, 200,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(edit);
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('编辑出口池'), findsWidgets);
@@ -190,9 +198,9 @@ void main() {
       _node('jp1', 'JP 01', 'JP'),
     ]);
     final EngineController engine = EngineController(app: app);
-  // Default scene is minimal (no AI policy); this editor test
-  // exercises the recommended wiring.
-  engine.selectPreset('preset-recommended');
+    // Default scene is minimal (no AI policy); this editor test
+    // exercises the recommended wiring.
+    engine.selectPreset('preset-recommended');
     engine.setPoolNodeExcluded('pool-proxy', 'hk1', true);
     final ExitPool pool = engine.profile.poolById('pool-proxy')!;
     expect(engine.poolMembers(pool).map((n) => n.id), <String>['jp1']);

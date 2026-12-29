@@ -11,7 +11,7 @@ import 'dart:io';
 import '../core/models.dart';
 import '../core/parsers.dart';
 
-/// One fetched subscription payload plus header-derived quota info.
+/// One fetched subscription payload plus header-derived metadata.
 class FetchedSubscription {
   const FetchedSubscription({
     required this.body,
@@ -19,6 +19,16 @@ class FetchedSubscription {
     this.totalBytes = 0,
     this.expiresAt,
     this.profileTitle,
+    this.finalUrl,
+    this.contentType,
+    this.fileName,
+    this.profileUpdateIntervalHours,
+    this.profileWebPageUrl,
+    this.requestedFormat = ImportFormatChoice.auto,
+    this.effectiveFormat = ImportFormatChoice.auto,
+    this.userAgentUsed,
+    this.customTemplateId,
+    this.usedCustomUserAgent = false,
   });
 
   final String body;
@@ -28,11 +38,80 @@ class FetchedSubscription {
 
   /// `profile-title` header (plain or base64: prefixed), when present.
   final String? profileTitle;
+
+  /// URL after redirects, when it differs / is known.
+  final String? finalUrl;
+
+  /// Response `Content-Type` (hint only; panels often lie).
+  final String? contentType;
+
+  /// `Content-Disposition` filename, when present.
+  final String? fileName;
+
+  /// `profile-update-interval` header, in hours.
+  final int? profileUpdateIntervalHours;
+
+  /// `profile-web-page-url` header (provider home page).
+  final String? profileWebPageUrl;
+
+  /// Format the user asked for, and the format whose User-Agent
+  /// actually produced a usable payload (differs after a fallback
+  /// retry). The effective one is remembered per subscription.
+  final ImportFormatChoice requestedFormat;
+  final ImportFormatChoice effectiveFormat;
+
+  /// User-Agent sent on the successful fetch.
+  final String? userAgentUsed;
+
+  /// Custom template used, when [effectiveFormat] is custom.
+  final String? customTemplateId;
+
+  /// True when [userAgentUsed] is a user/remembered override rather
+  /// than the preset for [effectiveFormat].
+  final bool usedCustomUserAgent;
+
+  FetchedSubscription copyWith({
+    ImportFormatChoice? requestedFormat,
+    ImportFormatChoice? effectiveFormat,
+    String? userAgentUsed,
+    String? customTemplateId,
+    bool clearCustomTemplateId = false,
+    bool? usedCustomUserAgent,
+  }) =>
+      FetchedSubscription(
+        body: body,
+        usedBytes: usedBytes,
+        totalBytes: totalBytes,
+        expiresAt: expiresAt,
+        profileTitle: profileTitle,
+        finalUrl: finalUrl,
+        contentType: contentType,
+        fileName: fileName,
+        profileUpdateIntervalHours: profileUpdateIntervalHours,
+        profileWebPageUrl: profileWebPageUrl,
+        requestedFormat: requestedFormat ?? this.requestedFormat,
+        effectiveFormat: effectiveFormat ?? this.effectiveFormat,
+        userAgentUsed: userAgentUsed ?? this.userAgentUsed,
+        customTemplateId: clearCustomTemplateId
+            ? null
+            : (customTemplateId ?? this.customTemplateId),
+        usedCustomUserAgent: usedCustomUserAgent ?? this.usedCustomUserAgent,
+      );
 }
 
 class SubscriptionFetchException implements Exception {
-  SubscriptionFetchException(this.message);
+  SubscriptionFetchException(
+    this.message, {
+    this.statusCode,
+    this.retryableWithOtherUserAgent = false,
+  });
   final String message;
+  final int? statusCode;
+
+  /// True when another client User-Agent might get a usable
+  /// payload (panel gating by UA): 401/403/404/406/415 or an empty
+  /// body. Network/TLS failures are not retried with other UAs.
+  final bool retryableWithOtherUserAgent;
   @override
   String toString() => message;
 }
@@ -47,25 +126,51 @@ class SubscriptionFetcher {
   final Duration timeout;
   final HttpClient Function() _clientFactory;
 
-  /// Many providers gate the Clash YAML format behind a client UA.
-  static const String defaultUserAgent = 'clash.meta/1.18.0 SkyLane/0.1.0';
+  /// Preset User-Agents per request format. Panels dispatch the
+  /// payload shape by UA identifier words, so each preset carries
+  /// exactly one family marker: `meta` for Clash YAML, `sing-box`
+  /// for sing-box JSON, neither for generic Base64 links. Never
+  /// mix markers — panel match order is not controllable.
+  static String userAgentFor(ImportFormatChoice format) => switch (format) {
+        ImportFormatChoice.singBoxJson =>
+          'SFA/1.15.0-beta.6 (sing-box 1.15.0-beta.6; SkyLane/0.1.0)',
+        ImportFormatChoice.shareLinks ||
+        ImportFormatChoice.base64 =>
+          'v2rayNG/1.10.0 SkyLane/0.1.0',
+        // auto / clashYaml / custom: Clash YAML is the richest
+        // shape (nodes + groups + rules), so ask for it by default.
+        _ => 'clash.meta/1.19.0 SkyLane/0.1.0',
+      };
+
+  static const String defaultUserAgent = 'clash.meta/1.19.0 SkyLane/0.1.0';
 
   /// [proxy] is `host:port` of a local HTTP proxy (the mixed
-  /// inbound); null fetches directly.
+  /// inbound); null fetches directly. [format] selects the preset
+  /// User-Agent unless [userAgent] overrides it.
   Future<FetchedSubscription> fetch(
     String url, {
     String? userAgent,
+    ImportFormatChoice format = ImportFormatChoice.auto,
     String? proxy,
   }) async {
-    final Uri? uri = Uri.tryParse(url.trim());
-    if (uri == null ||
-        (uri.scheme != 'http' && uri.scheme != 'https') ||
-        uri.host.isEmpty) {
-      throw SubscriptionFetchException('订阅链接无效：$url');
+    final Uri? parsed = Uri.tryParse(url.trim());
+    if (parsed == null ||
+        (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+        parsed.host.isEmpty) {
+      throw SubscriptionFetchException('订阅链接无效，请检查链接是否完整');
     }
+    // URL-embedded credentials become a Basic Auth header (some
+    // panels / self-hosted converters use them); HttpClient does
+    // not send userInfo by itself.
+    final String userInfo = parsed.userInfo;
+    final Uri uri = userInfo.isEmpty ? parsed : parsed.replace(userInfo: '');
+    final String effectiveUserAgent =
+        (userAgent != null && userAgent.trim().isNotEmpty)
+            ? userAgent.trim()
+            : userAgentFor(format);
     final HttpClient client = _clientFactory()
       ..connectionTimeout = timeout
-      ..userAgent = userAgent ?? defaultUserAgent;
+      ..userAgent = effectiveUserAgent;
     if (proxy != null && proxy.isNotEmpty) {
       client.findProxy = (Uri _) => 'PROXY $proxy';
     }
@@ -73,22 +178,36 @@ class SubscriptionFetcher {
       final HttpClientRequest request =
           await client.getUrl(uri).timeout(timeout);
       request.headers.set(HttpHeaders.acceptHeader, '*/*');
+      if (userInfo.isNotEmpty) {
+        request.headers.set(
+          HttpHeaders.authorizationHeader,
+          'Basic ${base64Encode(utf8.encode(Uri.decodeComponent(userInfo)))}',
+        );
+      }
       final HttpClientResponse response =
           await request.close().timeout(timeout);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         await response.drain<void>().catchError((_) {});
         throw SubscriptionFetchException(
           '订阅拉取失败：HTTP ${response.statusCode}',
+          statusCode: response.statusCode,
+          retryableWithOtherUserAgent: const <int>{401, 403, 404, 406, 415}
+              .contains(response.statusCode),
         );
       }
       final List<int> bytes = await response.fold<List<int>>(
           <int>[], (acc, chunk) => acc..addAll(chunk)).timeout(timeout);
       final String body = utf8.decode(bytes, allowMalformed: true);
       if (body.trim().isEmpty) {
-        throw SubscriptionFetchException('订阅内容为空');
+        throw SubscriptionFetchException(
+          '订阅内容为空',
+          retryableWithOtherUserAgent: true,
+        );
       }
       final _UserInfo info =
           _parseUserInfo(response.headers.value('subscription-userinfo'));
+      final int? updateInterval =
+          int.tryParse(response.headers.value('profile-update-interval') ?? '');
       return FetchedSubscription(
         body: body,
         usedBytes: info.usedBytes,
@@ -96,6 +215,23 @@ class SubscriptionFetcher {
         expiresAt: info.expiresAt,
         profileTitle:
             _decodeProfileTitle(response.headers.value('profile-title')),
+        finalUrl: response.redirects.isEmpty
+            ? uri.toString()
+            : response.redirects.last.location.toString(),
+        contentType: response.headers.contentType?.toString(),
+        fileName: _dispositionFileName(
+          response.headers.value('content-disposition'),
+        ),
+        profileUpdateIntervalHours:
+            (updateInterval != null && updateInterval > 0)
+                ? updateInterval
+                : null,
+        profileWebPageUrl:
+            _nonEmpty(response.headers.value('profile-web-page-url')),
+        requestedFormat: format,
+        effectiveFormat: format,
+        userAgentUsed: effectiveUserAgent,
+        usedCustomUserAgent: userAgent != null && userAgent.trim().isNotEmpty,
       );
     } on SubscriptionFetchException {
       rethrow;
@@ -109,6 +245,32 @@ class SubscriptionFetcher {
       client.close(force: true);
     }
   }
+}
+
+String? _nonEmpty(String? value) {
+  final String trimmed = value?.trim() ?? '';
+  return trimmed.isEmpty ? null : trimmed;
+}
+
+/// Extracts `filename=` / RFC 5987 `filename*=UTF-8''...` from a
+/// Content-Disposition header.
+String? _dispositionFileName(String? header) {
+  if (header == null || header.isEmpty) return null;
+  final RegExpMatch? star =
+      RegExp(r"filename\*\s*=\s*(?:UTF-8'')?([^;]+)", caseSensitive: false)
+          .firstMatch(header);
+  if (star != null) {
+    final String raw = star.group(1)!.trim().replaceAll('"', '');
+    try {
+      return Uri.decodeComponent(raw);
+    } catch (_) {
+      return raw;
+    }
+  }
+  final RegExpMatch? plain =
+      RegExp(r'filename\s*=\s*"?([^";]+)"?', caseSensitive: false)
+          .firstMatch(header);
+  return plain?.group(1)?.trim();
 }
 
 class _UserInfo {

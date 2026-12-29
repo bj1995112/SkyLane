@@ -29,8 +29,10 @@ class CompileOptions {
     this.sniffEnabled = true,
     this.dnsLeakProtection = true,
     this.ipv6LeakProtection = true,
+    this.ipv6Mode = '',
     this.webrtcLeakProtection = false,
     this.dnsRespectRules = true,
+    this.dnsFallbackFilter = true,
     this.tlsSkipVerify = false,
     this.tlsFingerprint = '',
     this.lanShareEnabled = false,
@@ -95,6 +97,15 @@ class CompileOptions {
   /// Off removes the v6 TUN address (v6 then goes direct).
   final bool ipv6LeakProtection;
 
+  /// `tunnel` / `block` / `direct`; empty derives from
+  /// [ipv6LeakProtection] (legacy callers/tests).
+  final String ipv6Mode;
+
+  String get effectiveIpv6Mode =>
+      const <String>{'tunnel', 'block', 'direct'}.contains(ipv6Mode)
+          ? ipv6Mode
+          : (ipv6LeakProtection ? 'tunnel' : 'direct');
+
   /// Reject sniffed STUN (WebRTC ICE) so browsers cannot learn the
   /// real local/public addresses via WebRTC. Breaks WebRTC calls.
   final bool webrtcLeakProtection;
@@ -103,6 +114,16 @@ class CompileOptions {
   /// names resolve direct). Off: everything except ads/fake-IP uses
   /// the remote (proxied) resolver.
   final bool dnsRespectRules;
+
+  /// Fallback filter (evaluate + match_response): names no category
+  /// claimed are first probed against the direct resolver and only
+  /// handed back real when the answer is private/CN, so unlisted
+  /// domestic names still route direct. Trade-off: every such name
+  /// is exposed to the domestic resolver. The engine resolves the
+  /// persisted tri-state (auto: off in the privacy scene, on
+  /// elsewhere; explicit on/off wins) into this bool. Only takes
+  /// effect together with [dnsRespectRules].
+  final bool dnsFallbackFilter;
 
   /// Global TLS skip-verify default; a node that explicitly sets
   /// `insecure` (true or false) keeps its own value.
@@ -136,10 +157,13 @@ class CompileOptions {
   /// re-enables verbose levels explicitly.
   final bool verboseCoreLogs;
 
-  /// Auto/smart urltest interval (minutes, clamped 1..60) and
-  /// switch tolerance (ms). Failover/load-balance groups use
-  /// [failoverCheckIntervalSeconds] instead (frequent checks keep
-  /// traffic off a dead node); failover tolerance stays 0.
+  /// Auto urltest interval (minutes, clamped 1..60) and switch
+  /// tolerance (ms). Smart groups derive from these (half the
+  /// interval, tolerance at least 100ms — see [_smartUrltestInterval]
+  /// / [_smartUrltestTolerance]) so 智能 genuinely differs from 自动
+  /// instead of only relabelling it. Failover/load-balance groups
+  /// use [failoverCheckIntervalSeconds] instead (frequent checks
+  /// keep traffic off a dead node); failover tolerance stays 0.
   final int urltestIntervalMinutes;
   final int urltestToleranceMs;
   final int failoverCheckIntervalSeconds;
@@ -218,6 +242,24 @@ class CompileOptions {
 
   String get _urltestInterval => '${urltestIntervalMinutes.clamp(1, 60)}m';
   int get _urltestTolerance => urltestToleranceMs.clamp(0, 1000).toInt();
+
+  /// Smart （智能） urltest interval: half the auto interval, floored
+  /// at 1 minute so a 1–2 minute auto setting cannot spin the kernel
+  /// into sub-minute probing. Odd minutes keep their half minute
+  /// (15m auto -> 7m30s smart) instead of rounding the cadence away.
+  String get _smartUrltestInterval {
+    final int halfSeconds = urltestIntervalMinutes.clamp(1, 60) * 30;
+    final int seconds = halfSeconds < 60 ? 60 : halfSeconds;
+    final int minutes = seconds ~/ 60;
+    final int rest = seconds % 60;
+    return rest == 0 ? '${minutes}m' : '${minutes}m${rest}s';
+  }
+
+  /// Smart switch tolerance: at least 100ms, so probing twice as
+  /// often does not flap between near-equal exits. A user tolerance
+  /// above 100 (deliberately extra-stable) is kept, never lowered.
+  int get _smartUrltestTolerance =>
+      _urltestTolerance < 100 ? 100 : _urltestTolerance;
   String get _failoverInterval =>
       '${failoverCheckIntervalSeconds.clamp(10, 3600)}s';
 
@@ -575,9 +617,11 @@ class _Compiler {
               interval: options._urltestInterval,
               tolerance: options._urltestTolerance);
         case SelectorType.smart:
+          // 智能真差异化：间隔减半（下限 1 分钟）更快发现变差的
+          // 节点，容差至少 100ms 避免在延迟接近的出口间来回跳。
           return _urltest(tag, memberTags,
-              interval: options._urltestInterval,
-              tolerance: options._urltestTolerance);
+              interval: options._smartUrltestInterval,
+              tolerance: options._smartUrltestTolerance);
         case SelectorType.failover:
           // Approximation: sing-box has no ordered-failover outbound.
           // Frequent probing + zero tolerance keeps traffic on the best
@@ -748,9 +792,10 @@ class _Compiler {
               interval: options._urltestInterval,
               tolerance: options._urltestTolerance));
         case SelectorType.smart:
+          // 与池出口一致的智能差异化（间隔减半、容差至少 100ms）。
           outbounds.add(_urltest(tag, memberTags,
-              interval: options._urltestInterval,
-              tolerance: options._urltestTolerance));
+              interval: options._smartUrltestInterval,
+              tolerance: options._smartUrltestTolerance));
         case SelectorType.failover:
           outbounds.add(_urltest(tag, memberTags,
               interval: options._failoverInterval, tolerance: 0));
@@ -1175,7 +1220,10 @@ class _Compiler {
       <String, dynamic>{
         'type': 'https',
         'tag': 'dns-remote',
-        'server': dns.remoteServer,
+        // normalize*: a plain-DNS IP (old presets / hand-edited
+        // profile) is not a DoH endpoint; swap in the provider's
+        // real DoH host instead of emitting a broken https server.
+        'server': normalizeDohServerHost(dns.remoteServer),
         'path': dns.remotePath,
         // Foreign names resolve through the proxy to avoid pollution.
         // No detour when final is direct: sing-box fatals at runtime
@@ -1186,7 +1234,7 @@ class _Compiler {
       <String, dynamic>{
         'type': 'https',
         'tag': 'dns-direct',
-        'server': dns.directServer,
+        'server': normalizeDohServerHost(dns.directServer),
         'path': dns.directPath,
         // No detour: direct is the default, and an explicit detour
         // to the empty direct outbound is a runtime FATAL in
@@ -1283,8 +1331,13 @@ class _Compiler {
     // before. A queries only: an AAAA direct answer would
     // reintroduce unreachable-v6 dials under prefer_ipv4, and
     // the A answer already decides domestic vs foreign.
+    // Gated by the explicit fallback-filter switch: off means
+    // unclassified names are never probed against the domestic
+    // resolver (privacy), at the cost of unlisted domestic names
+    // taking FakeIP/proxy like foreign ones.
     final geoipCnVariants = variantsOf('geoip-cn');
     if (options.dnsRespectRules &&
+        options.dnsFallbackFilter &&
         geoipCnVariants.isNotEmpty &&
         _finalTag != kDirectTag) {
       rules.add(<String, dynamic>{
@@ -1318,7 +1371,8 @@ class _Compiler {
       'servers': servers,
       'rules': rules,
       'final': 'dns-remote',
-      'strategy': dns.strategy,
+      'strategy':
+          options.effectiveIpv6Mode == 'block' ? 'ipv4_only' : dns.strategy,
       if (options.dnsDisableCache) 'disable_cache': true,
       if (options.dnsDisableExpire) 'disable_expire': true,
       if (options.dnsCacheCapacity >= 1024)
@@ -1350,7 +1404,13 @@ class _Compiler {
 
   List<Map<String, dynamic>> _inbounds() {
     final List<String> perApp = options.effectivePerAppPackages;
+    // Fail closed: auth on but credentials incomplete must never
+    // degrade into an open LAN proxy — the LAN inbound is not
+    // emitted at all until username+password are both set.
+    final bool lanAuthIncomplete = options.lanAuthEnabled &&
+        (options.lanUsername.trim().isEmpty || options.lanPassword.isEmpty);
     final bool lan = options.lanShareEnabled &&
+        !lanAuthIncomplete &&
         options.lanPort >= 1 &&
         options.lanPort <= 65535;
     // LAN sharing on the same port as the local mixed inbound
@@ -1358,15 +1418,16 @@ class _Compiler {
     // so loopback clients (subscription fetch via proxy, urltest
     // tooling) keep working without LAN auth.
     final bool lanSharesMixed = lan && options.lanPort == profile.mixedPort;
-    final List<Map<String, dynamic>> lanUsers =
-        options.lanAuthEnabled && options.lanUsername.trim().isNotEmpty
-            ? <Map<String, dynamic>>[
-                <String, dynamic>{
-                  'username': options.lanUsername.trim(),
-                  'password': options.lanPassword,
-                },
-              ]
-            : const <Map<String, dynamic>>[];
+    final List<Map<String, dynamic>> lanUsers = options.lanAuthEnabled &&
+            options.lanUsername.trim().isNotEmpty &&
+            options.lanPassword.isNotEmpty
+        ? <Map<String, dynamic>>[
+            <String, dynamic>{
+              'username': options.lanUsername.trim(),
+              'password': options.lanPassword,
+            },
+          ]
+        : const <Map<String, dynamic>>[];
     return <Map<String, dynamic>>[
       if (profile.tunEnabled)
         <String, dynamic>{
@@ -1374,7 +1435,7 @@ class _Compiler {
           'tag': kTunInTag,
           'address': <String>[
             '172.19.0.1/30',
-            if (options.ipv6LeakProtection) 'fdfe:dcba:9876::1/126',
+            if (options.effectiveIpv6Mode != 'direct') 'fdfe:dcba:9876::1/126',
           ],
           'auto_route': true,
           // Kill switch: strict routing forces traffic into the
@@ -1401,7 +1462,10 @@ class _Compiler {
         },
       if (options.socksInboundPort > 0 &&
           options.socksInboundPort <= 65535 &&
-          options.socksInboundPort != profile.mixedPort)
+          options.socksInboundPort != profile.mixedPort &&
+          !(lan && options.socksInboundPort == options.lanPort) &&
+          !(options.clashApiEnabled &&
+              options.socksInboundPort == options.clashApiPort))
         <String, dynamic>{
           'type': 'socks',
           'tag': 'socks-in',
@@ -1411,7 +1475,10 @@ class _Compiler {
       if (options.httpInboundPort > 0 &&
           options.httpInboundPort <= 65535 &&
           options.httpInboundPort != profile.mixedPort &&
-          options.httpInboundPort != options.socksInboundPort)
+          options.httpInboundPort != options.socksInboundPort &&
+          !(lan && options.httpInboundPort == options.lanPort) &&
+          !(options.clashApiEnabled &&
+              options.httpInboundPort == options.clashApiPort))
         <String, dynamic>{
           'type': 'http',
           'tag': 'http-in',
@@ -1463,6 +1530,15 @@ class _Compiler {
           'action': 'hijack-dns',
         },
       ],
+      // IPv6 block mode: v6 enters TUN (address above) and is
+      // rejected here instead of leaking direct or hanging on
+      // nodes without v6. DNS strategy is forced ipv4_only below.
+      if (options.effectiveIpv6Mode == 'block')
+        <String, dynamic>{
+          'ip_version': 6,
+          'action': 'reject',
+          'method': 'default',
+        },
       <String, dynamic>{
         'ip_is_private': true,
         'action': 'route',
@@ -1766,7 +1842,8 @@ class _Compiler {
         // Persist fake-IP mappings across runs.
         'store_fakeip': profile.dns.fakeIpEnabled,
         // 1.14+: store_dns replaces deprecated store_rdrc.
-        if (options.cacheStoreDns) 'store_dns': true,
+        if (options.cacheFileEnabled && options.cacheStoreDns)
+          'store_dns': true,
       },
       // Clash API is opt-in (default off): control plane stays the
       // libbox CommandClient; enabling exposes a loopback REST API
@@ -1774,12 +1851,22 @@ class _Compiler {
       // with_clash_api (official docs: not included by default);
       // if the build lacks it the kernel refuses to start, which
       // the crash-recovery rollback surfaces instead of hiding.
-      if (options.clashApiEnabled)
+      // Precheck: no secret = no Clash API (never an unauthenticated
+      // loopback control plane); a port colliding with mixed/LAN/
+      // SOCKS/HTTP inbounds is skipped instead of failing bind and
+      // triggering crash rollback.
+      if (options.clashApiEnabled &&
+          options.clashApiSecret.isNotEmpty &&
+          options.clashApiPort >= 1 &&
+          options.clashApiPort <= 65535 &&
+          options.clashApiPort != profile.mixedPort &&
+          !(options.lanShareEnabled &&
+              options.clashApiPort == options.lanPort) &&
+          options.clashApiPort != options.socksInboundPort &&
+          options.clashApiPort != options.httpInboundPort)
         'clash_api': <String, dynamic>{
-          'external_controller':
-              '127.0.0.1:${options.clashApiPort.clamp(1, 65535)}',
-          if (options.clashApiSecret.isNotEmpty)
-            'secret': options.clashApiSecret,
+          'external_controller': '127.0.0.1:${options.clashApiPort}',
+          'secret': options.clashApiSecret,
           'default_mode': 'rule',
         },
     };

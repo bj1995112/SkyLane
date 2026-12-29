@@ -381,7 +381,8 @@ rules:
       expect(cnIndex, greaterThan(adsIndex));
       expect(rules[cnIndex]['outbound'], 'direct');
       expect(aiIndex, greaterThan(cnIndex));
-      expect(rules[aiIndex]['outbound'], 'Proxy');
+      // AI binds its purpose pool, not the catch-all.
+      expect(rules[aiIndex]['outbound'], 'AI池');
 
       // Rule-set definitions are remote .srs with update interval.
       final ruleSets =

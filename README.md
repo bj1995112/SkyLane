@@ -24,7 +24,7 @@ SkyLane 本身不提供任何代理节点、订阅或网络服务；它只是一
 - 界面层：Flutter（Dart）
 - 系统层：Kotlin + Android `VpnService`
 - 内核：sing-box 官方 libbox（AAR 形式集成，构建时获取，不随仓库分发）
-- 应用包名：`com.bj1995112.skylane`
+- 应用包名：`com.skylane.app`
 - 目标架构：`arm64-v8a`
 
 ## 构建

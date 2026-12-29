@@ -22,8 +22,7 @@ ProxyNode _vless() => ProxyNode(
     );
 
 Map<String, dynamic> _compile(CompileOptions o, [List<ProxyNode>? nodes]) =>
-    compileConfig(defaultProfile(), nodes ?? <ProxyNode>[_vless()],
-        options: o);
+    compileConfig(defaultProfile(), nodes ?? <ProxyNode>[_vless()], options: o);
 
 Map<String, dynamic> _outbound(Map<String, dynamic> c, String type) =>
     (c['outbounds'] as List)
@@ -54,8 +53,7 @@ void main() {
       expect(back.dnsEcsSubnet, '');
       expect(back.socksInboundPort, 0);
       final rt = AppSettings.fromJson(
-          AppSettings(clashApiEnabled: true, tlsFragment: 'record')
-              .toJson());
+          AppSettings(clashApiEnabled: true, tlsFragment: 'record').toJson());
       expect(rt.clashApiEnabled, isTrue);
       expect(rt.tlsFragment, 'record');
     });
@@ -104,7 +102,8 @@ void main() {
       ));
       final exp = c['experimental'] as Map<String, dynamic>;
       expect((exp['cache_file'] as Map)['enabled'], isFalse);
-      expect((exp['cache_file'] as Map)['store_dns'], isTrue);
+      // store_dns depends on cache_file: not emitted while disabled.
+      expect((exp['cache_file'] as Map).containsKey('store_dns'), isFalse);
       final api = exp['clash_api'] as Map<String, dynamic>;
       expect(api['external_controller'], '127.0.0.1:19090');
       expect(api['secret'], 's3cret');
@@ -142,8 +141,8 @@ void main() {
     });
 
     test('extra socks/http inbounds, port conflicts skipped', () {
-      final c = _compile(const CompileOptions(
-          socksInboundPort: 1080, httpInboundPort: 1080));
+      final c = _compile(
+          const CompileOptions(socksInboundPort: 1080, httpInboundPort: 1080));
       final types = (c['inbounds'] as List)
           .cast<Map<String, dynamic>>()
           .map((i) => i['type'])
@@ -158,8 +157,8 @@ void main() {
       final node = parseShareLink(
           'anytls://pw123@a.example.com:8443?sni=a.example.com#Any');
       expect(node.protocol, ProxyProtocol.anytls);
-      final c = _compile(
-          const CompileOptions(tcpFastOpen: true), <ProxyNode>[node]);
+      final c =
+          _compile(const CompileOptions(tcpFastOpen: true), <ProxyNode>[node]);
       final o = _outbound(c, 'anytls');
       expect(o['password'], 'pw123');
       expect((o['tls'] as Map)['enabled'], isTrue);
@@ -170,8 +169,7 @@ void main() {
       final node = parseShareLink(
           'hysteria://h.example.com:443?auth=tok&peer=h.example.com&upmbps=20#Hy');
       expect(node.protocol, ProxyProtocol.hysteria);
-      final o = _outbound(_compile(const CompileOptions(), [node]),
-          'hysteria');
+      final o = _outbound(_compile(const CompileOptions(), [node]), 'hysteria');
       expect(o['auth_str'], 'tok');
       expect(o['up_mbps'], 20);
       expect(o['down_mbps'], 100);

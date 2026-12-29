@@ -303,12 +303,15 @@ enum ImportMode {
   }
 }
 
-/// Which kernel payload shape an import should be parsed as.
+/// Which kernel payload shape to request / parse an import as.
 ///
-/// [auto] (the default) sniffs the payload; the rest force one
-/// shape so a mis-detected subscription can be corrected by hand
-/// instead of failing. [custom] parses through a user-saved
-/// [CustomImportTemplate] field mapping.
+/// For URL subscriptions this is a *request* format: it selects the
+/// User-Agent sent to the provider (panels dispatch Clash YAML vs
+/// sing-box JSON vs Base64 by UA) and is remembered per
+/// subscription for updates. [auto] (the default) requests Clash
+/// YAML and sniffs the payload; if a provider ignores the UA and
+/// returns another shape, parsing auto-corrects with a notice.
+/// [custom] parses through a user-saved [CustomImportTemplate].
 enum ImportFormatChoice {
   auto('自动识别'),
   clashYaml('Clash YAML'),
@@ -416,6 +419,8 @@ class Subscription {
     List<ProxyNode>? nodes,
     this.lastUpdatedAt,
     this.userAgent,
+    this.requestFormat = ImportFormatChoice.auto,
+    this.customTemplateId,
     this.lastImportMode = ImportMode.nodesOnly,
   }) : nodes = nodes ?? <ProxyNode>[];
 
@@ -429,11 +434,49 @@ class Subscription {
   final List<ProxyNode> nodes;
   final DateTime? lastUpdatedAt;
 
-  /// Some providers gate the Clash format behind a client User-Agent.
+  /// Custom User-Agent override for this subscription. Null uses
+  /// the preset UA for [requestFormat]; a remembered working UA
+  /// from a fallback retry is stored here too.
   final String? userAgent;
+
+  /// Requested payload shape, remembered for updates so the same
+  /// User-Agent preset is sent every fetch.
+  final ImportFormatChoice requestFormat;
+
+  /// Saved custom template to parse with when [requestFormat] is
+  /// [ImportFormatChoice.custom].
+  final String? customTemplateId;
 
   /// Last import mode chosen for this subscription; default for updates.
   final ImportMode lastImportMode;
+
+  Subscription copyWith({
+    String? name,
+    String? url,
+    int? updateIntervalHours,
+    List<ProxyNode>? nodes,
+    DateTime? lastUpdatedAt,
+    String? userAgent,
+    bool clearUserAgent = false,
+    ImportFormatChoice? requestFormat,
+    String? customTemplateId,
+    bool clearCustomTemplateId = false,
+    ImportMode? lastImportMode,
+  }) =>
+      Subscription(
+        id: id,
+        name: name ?? this.name,
+        url: url ?? this.url,
+        updateIntervalHours: updateIntervalHours ?? this.updateIntervalHours,
+        nodes: nodes ?? this.nodes,
+        lastUpdatedAt: lastUpdatedAt ?? this.lastUpdatedAt,
+        userAgent: clearUserAgent ? null : (userAgent ?? this.userAgent),
+        requestFormat: requestFormat ?? this.requestFormat,
+        customTemplateId: clearCustomTemplateId
+            ? null
+            : (customTemplateId ?? this.customTemplateId),
+        lastImportMode: lastImportMode ?? this.lastImportMode,
+      );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
@@ -444,6 +487,8 @@ class Subscription {
         if (lastUpdatedAt != null)
           'lastUpdatedAt': lastUpdatedAt!.toIso8601String(),
         if (userAgent != null) 'userAgent': userAgent,
+        'requestFormat': requestFormat.name,
+        if (customTemplateId != null) 'customTemplateId': customTemplateId,
         'lastImportMode': lastImportMode.name,
       };
 
@@ -460,6 +505,9 @@ class Subscription {
             : <ProxyNode>[],
         lastUpdatedAt: DateTime.tryParse(_str(json['lastUpdatedAt'])),
         userAgent: _strOrNull(json['userAgent']),
+        requestFormat:
+            ImportFormatChoice.fromWire(_strOrNull(json['requestFormat'])),
+        customTemplateId: _strOrNull(json['customTemplateId']),
         lastImportMode: ImportMode.fromWire(_strOrNull(json['lastImportMode'])),
       );
 }
@@ -1287,6 +1335,44 @@ class CustomRule {
       );
 }
 
+/// Default DoH host for foreign names (resolved via the proxy).
+const String kDefaultRemoteDnsServer = 'dns.google';
+
+/// Default DoH host for domestic names (resolved directly).
+/// Must be a host that actually serves DoH over HTTPS — the plain
+/// public-DNS IPs (223.5.5.5 / 119.29.29.29) do not, and emitting
+/// them as `type: https` servers just breaks direct resolution.
+const String kDefaultDirectDnsServer = 'dns.alidns.com';
+
+/// Foreign DoH presets offered in the DNS settings drawer.
+/// Domestic providers deliberately do not belong here: the remote
+/// resolver is reached through the proxy exit, so a domestic DoH
+/// would both leak the query set home and return domestic CDN
+/// answers for foreign names.
+const List<(String, String)> kRemoteDohPresets = <(String, String)>[
+  ('dns.google', 'Google DoH'),
+  ('cloudflare-dns.com', 'Cloudflare DoH'),
+  ('dns.quad9.net', 'Quad9 DoH'),
+];
+
+/// Domestic DoH presets: only hosts that truly serve DoH.
+/// Plain UDP/53 public-DNS IPs are not DoH endpoints and must
+/// never be offered (or emitted) as `type: https` servers.
+const List<(String, String)> kDirectDohPresets = <(String, String)>[
+  ('dns.alidns.com', '阿里 DoH'),
+  ('doh.pub', '腾讯 DoH'),
+];
+
+/// Maps a well-known plain-DNS IP (the old, broken presets/default)
+/// to the same provider's real DoH host; anything else passes
+/// through unchanged so deliberate custom hosts/IPs keep working.
+String normalizeDohServerHost(String host) =>
+    switch (host.trim().toLowerCase()) {
+      '223.5.5.5' || '223.6.6.6' => 'dns.alidns.com',
+      '119.29.29.29' => 'doh.pub',
+      _ => host.trim(),
+    };
+
 /// DNS behaviour compiled into the sing-box `dns` section.
 ///
 /// Servers use the typed format of sing-box >= 1.12
@@ -1294,9 +1380,9 @@ class CustomRule {
 /// form was removed upstream, so we do not emit it.
 class DnsSettings {
   const DnsSettings({
-    this.remoteServer = 'dns.google',
+    this.remoteServer = kDefaultRemoteDnsServer,
     this.remotePath = '/dns-query',
-    this.directServer = '223.5.5.5',
+    this.directServer = kDefaultDirectDnsServer,
     this.directPath = '/dns-query',
     this.strategy = 'prefer_ipv4',
     this.fakeIpEnabled = true,
@@ -1352,14 +1438,61 @@ class DnsSettings {
       };
 
   factory DnsSettings.fromJson(Map<String, dynamic> json) => DnsSettings(
-        remoteServer: _str(json['remoteServer'], 'dns.google'),
+        // normalize*: profiles persisted with the old plain-DNS IP
+        // presets/default migrate to the provider's real DoH host
+        // instead of staying broken as an https server.
+        remoteServer: normalizeDohServerHost(
+            _str(json['remoteServer'], kDefaultRemoteDnsServer)),
         remotePath: _str(json['remotePath'], '/dns-query'),
-        directServer: _str(json['directServer'], '223.5.5.5'),
+        directServer: normalizeDohServerHost(
+            _str(json['directServer'], kDefaultDirectDnsServer)),
         directPath: _str(json['directPath'], '/dns-query'),
         strategy: _str(json['strategy'], 'prefer_ipv4'),
         fakeIpEnabled: _bool(json['fakeIpEnabled'], true),
         fakeIpInet4Range: _str(json['fakeIpInet4Range'], '198.18.0.0/15'),
         fakeIpInet6Range: _str(json['fakeIpInet6Range'], 'fc00::/18'),
+      );
+}
+
+/// A user-chosen pool binding for one preset policy, stashed on
+/// the profile while the active scene does not contain that
+/// policy (e.g. AI bound to a region pool, then passing through
+/// 极简 which has no AI policy). Scene switches restore it when a
+/// scene with the policy returns, so the binding is not forgotten
+/// by an intermediate scene. Only user wiring is stashed: a
+/// non-built-in [poolId], plus any chain / fallback exit.
+class PolicyPoolBinding {
+  const PolicyPoolBinding({
+    this.poolId,
+    this.chainPoolId,
+    this.fallbackPoolId,
+    this.fallbackDirect = false,
+  });
+
+  final String? poolId;
+  final String? chainPoolId;
+  final String? fallbackPoolId;
+  final bool fallbackDirect;
+
+  bool get isEmpty =>
+      poolId == null &&
+      chainPoolId == null &&
+      fallbackPoolId == null &&
+      !fallbackDirect;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        if (poolId != null) 'poolId': poolId,
+        if (chainPoolId != null) 'chainPoolId': chainPoolId,
+        if (fallbackPoolId != null) 'fallbackPoolId': fallbackPoolId,
+        if (fallbackDirect) 'fallbackDirect': true,
+      };
+
+  factory PolicyPoolBinding.fromJson(Map<String, dynamic> json) =>
+      PolicyPoolBinding(
+        poolId: _strOrNull(json['poolId']),
+        chainPoolId: _strOrNull(json['chainPoolId']),
+        fallbackPoolId: _strOrNull(json['fallbackPoolId']),
+        fallbackDirect: _bool(json['fallbackDirect']),
       );
 }
 
@@ -1386,11 +1519,15 @@ class RoutingProfile {
     this.rulesetSource = 'sagernet',
     List<String>? enabledRulesetSources,
     this.customRulesetTemplate,
+    Map<String, PolicyPoolBinding>? preservedPolicyBindings,
+    this.preservedFinalPoolId,
   })  : policies = policies ?? <FlowPolicy>[],
         pools = pools ?? <ExitPool>[],
         ruleSets = ruleSets ?? <RuleSetRef>[],
         customRules = customRules ?? <CustomRule>[],
-        enabledRulesetSources = enabledRulesetSources ?? <String>['sagernet'];
+        enabledRulesetSources = enabledRulesetSources ?? <String>['sagernet'],
+        preservedPolicyBindings =
+            preservedPolicyBindings ?? <String, PolicyPoolBinding>{};
 
   final String id;
   final String name;
@@ -1440,6 +1577,16 @@ class RoutingProfile {
   /// URL template for the custom source ({tag} / {category}).
   final String? customRulesetTemplate;
 
+  /// Stashed user pool bindings for preset policies absent from
+  /// this scene, keyed by policy id; see [PolicyPoolBinding].
+  /// Empty in profiles saved before purpose pools existed.
+  final Map<String, PolicyPoolBinding> preservedPolicyBindings;
+
+  /// Stashed user-pool final exit while a final-direct scene
+  /// （流媒体 / 工作 / 全部直连） is active; restored by the next
+  /// non-direct scene switch.
+  final String? preservedFinalPoolId;
+
   ExitPool? poolById(String? id) {
     if (id == null) return null;
     for (final p in pools) {
@@ -1468,6 +1615,9 @@ class RoutingProfile {
     String? rulesetSource,
     List<String>? enabledRulesetSources,
     String? customRulesetTemplate,
+    Map<String, PolicyPoolBinding>? preservedPolicyBindings,
+    String? preservedFinalPoolId,
+    bool clearPreservedFinalPoolId = false,
   }) {
     return RoutingProfile(
       id: id ?? this.id,
@@ -1491,6 +1641,11 @@ class RoutingProfile {
           enabledRulesetSources ?? List<String>.of(this.enabledRulesetSources),
       customRulesetTemplate:
           customRulesetTemplate ?? this.customRulesetTemplate,
+      preservedPolicyBindings: preservedPolicyBindings ??
+          Map<String, PolicyPoolBinding>.of(this.preservedPolicyBindings),
+      preservedFinalPoolId: clearPreservedFinalPoolId
+          ? null
+          : (preservedFinalPoolId ?? this.preservedFinalPoolId),
     );
   }
 
@@ -1518,6 +1673,14 @@ class RoutingProfile {
         'enabledRulesetSources': enabledRulesetSources,
         if (customRulesetTemplate != null)
           'customRulesetTemplate': customRulesetTemplate,
+        if (preservedPolicyBindings.isNotEmpty)
+          'preservedPolicyBindings': <String, dynamic>{
+            for (final MapEntry<String, PolicyPoolBinding> e
+                in preservedPolicyBindings.entries)
+              e.key: e.value.toJson(),
+          },
+        if (preservedFinalPoolId != null)
+          'preservedFinalPoolId': preservedFinalPoolId,
       };
 
   factory RoutingProfile.fromJson(Map<String, dynamic> json) => RoutingProfile(
@@ -1567,6 +1730,15 @@ class RoutingProfile {
             ? <String>[_str(json['rulesetSource'], 'sagernet')]
             : _strList(json['enabledRulesetSources']),
         customRulesetTemplate: _strOrNull(json['customRulesetTemplate']),
+        preservedPolicyBindings: json['preservedPolicyBindings'] is Map
+            ? <String, PolicyPoolBinding>{
+                for (final MapEntry<dynamic, dynamic> e
+                    in (json['preservedPolicyBindings'] as Map).entries)
+                  if (e.value is Map)
+                    e.key.toString(): PolicyPoolBinding.fromJson(_map(e.value)),
+              }
+            : <String, PolicyPoolBinding>{},
+        preservedFinalPoolId: _strOrNull(json['preservedFinalPoolId']),
       );
 }
 

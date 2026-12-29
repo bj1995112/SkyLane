@@ -53,7 +53,7 @@ List<String> splitPackageNames(String value) => value
 /// [MissingPluginException] / [PlatformException] when unavailable
 /// (non-Android, old build) so the picker can show a retry state.
 Future<List<InstalledApp>> listInstalledApps() async {
-  const MethodChannel channel = MethodChannel('com.bj1995112.skylane/kernel');
+  const MethodChannel channel = MethodChannel('com.skylane.app/kernel');
   final List<Object?>? raw =
       await channel.invokeListMethod<Object?>('listInstalledApps');
   final List<InstalledApp> apps = <InstalledApp>[

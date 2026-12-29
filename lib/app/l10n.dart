@@ -260,7 +260,7 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '诊断结果': 'Results',
   '当前连接': 'Current Connection',
   '本机网卡': 'Network Interfaces',
-  '参数设置 · 省电': 'Parameters · Power',
+  '测速与省电': 'Speed Test & Power',
   '分应用与 Wi-Fi': 'Per-App & Wi-Fi',
   '防泄漏': 'Leak Guard',
   '更新': 'Updates',

@@ -142,10 +142,14 @@ void main() {
         unlockStatusLabel(const FetchResult(statusCode: 200)),
         contains('可达'),
       );
-      expect(
-        unlockStatusLabel(const FetchResult(statusCode: 403)),
-        contains('被拒绝'),
-      );
+      // Refusals are plain 不可达 + code: the probe cannot judge
+      // region unlocking, so the label must not imply it.
+      for (final int code in <int>[403, 451, 500]) {
+        final String label = unlockStatusLabel(FetchResult(statusCode: code));
+        expect(label, '不可达 · HTTP $code');
+        expect(label, isNot(contains('地区')));
+        expect(label, isNot(contains('解锁')));
+      }
       expect(
         unlockStatusLabel(const FetchResult(error: '请求超时')),
         contains('不可达'),
@@ -394,6 +398,113 @@ void main() {
           isTrue);
     });
 
+    test('single registry derives both lists, overlap declared once', () {
+      // Derived reachability list: same 18 sites, order, defaults.
+      expect(kUnlockTargets.length, 18);
+      expect(
+        kUnlockTargets.map((UnlockTarget t) => t.name),
+        <String>[
+          'Netflix',
+          'YouTube',
+          'Disney+',
+          'Spotify',
+          'HBO Max',
+          'Prime Video',
+          'Hulu',
+          'ChatGPT',
+          'Gemini',
+          'Claude',
+          'TikTok',
+          'Instagram',
+          'X',
+          'Telegram',
+          'Discord',
+          'Reddit',
+          'Google',
+          'GitHub',
+        ],
+      );
+      expect(kUnlockCategories, <String>['流媒体', 'AI', '社交', '通用']);
+      // Derived presets: same groups, domains and chip order.
+      expect(kProbeDomainPresets.keys, <String>['国内', '国外']);
+      expect(kProbeDomainPresets['国内'], <String>[
+        'www.bilibili.com',
+        'www.baidu.com',
+        'www.taobao.com',
+        'www.qq.com',
+        'www.zhihu.com',
+        'music.163.com',
+      ]);
+      expect(kProbeDomainPresets['国外'], <String>[
+        'www.google.com',
+        'www.youtube.com',
+        'chat.openai.com',
+        'github.com',
+        'www.wikipedia.org',
+        'x.com',
+        'www.netflix.com',
+        'web.telegram.org',
+        'www.example.com',
+      ]);
+      // No site or probe domain is declared twice.
+      expect(kSiteRegistry.map((SiteEntry e) => e.name).toSet().length,
+          kSiteRegistry.length);
+      final List<String> probeDomains = <String>[
+        for (final SiteEntry e in kSiteRegistry)
+          if (e.probeDomain != null) e.probeDomain!,
+      ];
+      expect(probeDomains.toSet().length, probeDomains.length);
+      // Overlapping sites resolve to the one entry from either
+      // side, including ChatGPT whose hosts differ.
+      expect(siteEntryForDomain('chat.openai.com')?.name, 'ChatGPT');
+      expect(siteEntryForDomain('chatgpt.com')?.name, 'ChatGPT');
+      expect(siteEntryForDomain('www.netflix.com')?.name, 'Netflix');
+      expect(siteEntryForDomain('github.com')?.unlockCategory, '通用');
+      expect(siteEntryForDomain('unknown.example.org'), isNull);
+      expect(isPresetProbeDomain('x.com'), isTrue);
+      expect(isPresetProbeDomain('www.disneyplus.com'), isFalse);
+    });
+
+    test('custom sites merge across both lists without duplicates', () {
+      const List<CustomUnlockTarget> customs = <CustomUnlockTarget>[
+        CustomUnlockTarget(name: '我的站', url: 'https://example.org'),
+        CustomUnlockTarget(name: '重复预设', url: 'https://www.google.com/'),
+      ];
+      // Unlock customs surface as candidates; presets never repeat.
+      expect(
+        mergedCustomProbeDomains(
+          customProbeDomains: const <String>[
+            'example.org',
+            'www.google.com',
+            'other.example.net',
+          ],
+          customUnlockTargets: customs,
+        ),
+        <String>['example.org', 'other.example.net'],
+      );
+      // Candidate domains surface as disabled unlock entries;
+      // represented / preset / built-in domains are not repeated.
+      final List<CustomUnlockTarget> merged = mergedCustomUnlockTargets(
+        customUnlockTargets: customs,
+        customProbeDomains: const <String>[
+          'example.org',
+          'www.google.com',
+          'www.disneyplus.com',
+          'other.example.net',
+        ],
+      );
+      expect(merged.map((CustomUnlockTarget t) => t.name),
+          <String>['我的站', '重复预设', 'other.example.net']);
+      expect(merged.last.enabled, isFalse);
+      // ...so a saved candidate never silently joins a run.
+      final List<UnlockTarget> enabled = enabledUnlockTargets(
+        disabledNames: const <String>[],
+        custom: merged,
+      );
+      expect(enabled.map((UnlockTarget t) => t.name),
+          isNot(contains('other.example.net')));
+    });
+
     test('settings persist unlock switches and customs, old json loads', () {
       final AppSettings settings = AppSettings(
         disabledUnlockTargets: <String>['Netflix'],
@@ -441,6 +552,27 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Netflix'), findsOneWidget);
     expect(find.textContaining('已开启 5 项'), findsOneWidget);
+    // Compact + folded: enabled items listed, the rest hidden
+    // behind their category headers (counts still visible).
+    expect(find.text('HBO Max'), findsNothing);
+    expect(find.text('TikTok'), findsNothing);
+    expect(find.text('Google'), findsNothing);
+    expect(find.text('已开启 0/6'), findsOneWidget); // 社交
+    expect(find.text('已开启 4/7'), findsOneWidget); // 流媒体
+    expect(find.byType(Switch), findsNWidgets(5));
+
+    // Expanding 流媒体 reveals its folded items; opting one in
+    // persists via extraEnabledUnlockTargets.
+    await tester.tap(find.text('展开未开启 3 项').first);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('HBO Max'), findsOneWidget);
+    await tester.tap(find.byType(Switch).at(4)); // HBO Max
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.settings.extraEnabledUnlockTargets, contains('HBO Max'));
+    expect(find.textContaining('已开启 6 项'), findsOneWidget);
+    await tester.tap(find.byType(Switch).at(4));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('已开启 5 项'), findsOneWidget);
 
     // Switch Netflix off: persisted as disabled, count drops.
     await tester.tap(find.byType(Switch).first);
@@ -461,11 +593,75 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(controller.settings.customUnlockTargets.single.name, '我的站');
     expect(find.textContaining('已开启 5 项'), findsOneWidget);
+    // One custom site everywhere: also a probe candidate.
+    expect(controller.settings.customProbeDomains, contains('example.com'));
 
-    // Delete it again.
+    // Delete it again: both lists drop it, nothing resurfaces.
     await tester.tap(find.byIcon(Icons.delete_outline));
     await tester.pump(const Duration(milliseconds: 300));
     expect(controller.settings.customUnlockTargets, isEmpty);
+    expect(
+        controller.settings.customProbeDomains, isNot(contains('example.com')));
+    await tester.pumpWidget(const SizedBox.shrink());
+    engine.dispose();
+    controller.dispose();
+  });
+
+  testWidgets('candidate saved in trace appears in unlock list, disabled',
+      (tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    tester.view.physicalSize = const Size(780, 3200);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: ListView(
+            children: <Widget>[
+              DiagnosticsPanel(
+                engine: engine,
+                controller: controller,
+                onOpenNetwork: () {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    // Default trace input openai.com is not a preset/custom yet.
+    await tester.tap(find.textContaining('存为候选'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.settings.customProbeDomains, contains('openai.com'));
+    expect(controller.settings.customUnlockTargets.single.name, 'openai.com');
+    expect(controller.settings.customUnlockTargets.single.enabled, isFalse);
+
+    await tester.tap(find.text('解锁检测').first);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    // Present under 自定义 but folded (not enabled) and not in
+    // the run count; expanding and opting in joins the run.
+    expect(find.text('自定义'), findsWidgets);
+    expect(find.textContaining('已开启 5 项'), findsOneWidget);
+    expect(find.text('openai.com'), findsNothing);
+    await tester.tap(find.text('展开未开启 1 项'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('openai.com'), findsOneWidget);
+
+    // Adding the same site by name upgrades the placeholder
+    // instead of reporting a duplicate.
+    await tester.enterText(find.widgetWithText(TextField, '名称'), 'OpenAI');
+    await tester.enterText(
+      find.widgetWithText(TextField, '网址，如 example.com'),
+      'openai.com',
+    );
+    await tester.tap(find.text('添加'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.settings.customUnlockTargets.single.name, 'OpenAI');
+    expect(controller.settings.customUnlockTargets.single.enabled, isTrue);
+    expect(find.textContaining('已开启 6 项'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     engine.dispose();
     controller.dispose();

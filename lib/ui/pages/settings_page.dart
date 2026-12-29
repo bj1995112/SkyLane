@@ -11,6 +11,7 @@ import '../../app/l10n.dart';
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
+import '../../data/probe_preset.dart';
 import '../../data/update_service.dart';
 import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
@@ -277,7 +278,7 @@ class SkySwitchRow extends StatelessWidget {
   final String title;
   final String? subtitle;
   final bool value;
-  final ValueChanged<bool> onChanged;
+  final ValueChanged<bool>? onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -312,7 +313,7 @@ class SkyDropdownRow extends StatelessWidget {
   final String? subtitle;
   final List<(String, String)> options;
   final String value;
-  final ValueChanged<String> onChanged;
+  final ValueChanged<String>? onChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -352,9 +353,11 @@ class SkyDropdownRow extends StatelessWidget {
                   ),
                 )
                 .toList(),
-            onChanged: (String? v) {
-              if (v != null) onChanged(v);
-            },
+            onChanged: onChanged == null
+                ? null
+                : (String? v) {
+                    if (v != null) onChanged!(v);
+                  },
           ),
         ),
       ),
@@ -506,7 +509,8 @@ class _SettingsContent extends StatefulWidget {
   State<_SettingsContent> createState() => _SettingsContentState();
 }
 
-class _SettingsContentState extends State<_SettingsContent> {
+class _SettingsContentState extends State<_SettingsContent>
+    with WidgetsBindingObserver {
   EngineController get _engine => widget.engine;
   AppController get _controller => widget.controller;
   AppSettings get _settings => _controller.settings;
@@ -522,10 +526,6 @@ class _SettingsContentState extends State<_SettingsContent> {
       TextEditingController(text: _settings.lanUsername);
   late final TextEditingController _lanPasswordController =
       TextEditingController(text: _settings.lanPassword);
-  late final TextEditingController _ecsController =
-      TextEditingController(text: _settings.dnsEcsSubnet);
-  late final TextEditingController _dnsTimeoutController =
-      TextEditingController(text: '${_settings.dnsQueryTimeoutSeconds}');
   late final TextEditingController _brutalUpController =
       TextEditingController(text: '${_settings.brutalUpMbps}');
   late final TextEditingController _brutalDownController =
@@ -550,14 +550,29 @@ class _SettingsContentState extends State<_SettingsContent> {
   double? _downloadFraction;
   String? _lanAddress;
   DeviceState? _deviceState;
+  ({bool alwaysOn, bool lockdown})? _alwaysOn;
 
   @override
   void initState() {
     super.initState();
     _engine.addListener(_onChanged);
     _controller.addListener(_onChanged);
+    WidgetsBinding.instance.addObserver(this);
     _loadLanAddress();
     _loadDeviceState();
+    _loadAlwaysOn();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Returning from system VPN settings: refresh Always-on state.
+    if (state == AppLifecycleState.resumed) _loadAlwaysOn();
+  }
+
+  Future<void> _loadAlwaysOn() async {
+    final ({bool alwaysOn, bool lockdown})? state =
+        await KernelChannel.alwaysOnVpnState();
+    if (mounted && state != null) setState(() => _alwaysOn = state);
   }
 
   Future<void> _loadLanAddress() async {
@@ -597,6 +612,15 @@ class _SettingsContentState extends State<_SettingsContent> {
     _lanPortController.dispose();
     _lanUserController.dispose();
     _lanPasswordController.dispose();
+    _brutalUpController.dispose();
+    _brutalDownController.dispose();
+    _connectTimeoutController.dispose();
+    _sniffTimeoutController.dispose();
+    _clashPortController.dispose();
+    _clashSecretController.dispose();
+    _socksPortController.dispose();
+    _httpPortController.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -617,6 +641,20 @@ class _SettingsContentState extends State<_SettingsContent> {
     bool? enabled,
     bool? authEnabled,
   }) {
+    // Intercept empty credentials: auth on with blank user/pass
+    // used to compile into an open LAN proxy. Auto-generate so
+    // the fields the user sees are the credentials that apply.
+    final bool wantAuth = authEnabled ?? _settings.lanAuthEnabled;
+    if (wantAuth) {
+      if (_lanUserController.text.trim().isEmpty) {
+        _lanUserController.text = 'skylane';
+      }
+      if (_lanPasswordController.text.isEmpty) {
+        _lanPasswordController.text =
+            DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+        showSkySnackBar(context, '已自动生成局域网密码，可在下方修改');
+      }
+    }
     final int port =
         int.tryParse(_lanPortController.text.trim()) ?? _settings.lanPort;
     _controller.setLanShare(
@@ -733,10 +771,13 @@ class _SettingsContentState extends State<_SettingsContent> {
     );
   }
 
-  // -- 参数设置：省电 ------------------------------------------------------
-  // 分段选项形态借鉴参考图，文案与实现自写；每项都真消费
-  // （引擎定时测速 / 流量节流 / 首页动画 / 内核日志级别），
-  // 推荐值在选项上标注「推荐」。
+  // -- 测速与省电 ----------------------------------------------------------
+  // 原参数设置省电 7 项 + 内核组 urltest 3 项（间隔 / 容差 /
+  // Unified delay）收敛一组：三档预设一键套用，高级折叠里逐项
+  // 微调，改任一项档位变「自定义」（取值表与派生逻辑见
+  // data/probe_preset.dart）。每项都真消费（引擎定时测速 / 内核
+  // urltest / 流量节流 / 首页动画 / 内核日志级别），推荐值标注
+  // 「推荐」。
 
   Widget _chipRow({
     required String title,
@@ -745,6 +786,7 @@ class _SettingsContentState extends State<_SettingsContent> {
     required String value,
     required String recommended,
     required ValueChanged<String> onChanged,
+    bool enabled = true,
   }) {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
@@ -769,7 +811,7 @@ class _SettingsContentState extends State<_SettingsContent> {
                 ChoiceChip(
                   label: Text(v == recommended ? '$label · 推荐' : label),
                   selected: value == v,
-                  onSelected: (_) => onChanged(v),
+                  onSelected: enabled ? (_) => onChanged(v) : null,
                 ),
             ],
           ),
@@ -778,114 +820,238 @@ class _SettingsContentState extends State<_SettingsContent> {
     );
   }
 
+  /// 一键套用测速预设：十个单项一起写（引擎监听后热重载 /
+  /// 重启测速定时器）。三档都关详细日志，若当前开着，与高级里
+  /// 手动切「仅警告」一致地同步方案日志级别。
+  void _applyProbePreset(ProbePreset preset) {
+    final bool wasVerbose = _settings.verboseCoreLogs;
+    _save((AppSettings s) => s.applyProbePreset(preset));
+    if (wasVerbose) {
+      _applyProfile(_profile.copyWith(logLevel: 'warn'));
+    }
+  }
+
+  /// 三档预设选择行；当前为自定义时多出一枚选中的「自定义」
+  /// （点它无动作，点任一档即一键套用覆盖单项微调）。
+  Widget _probePresetRow(ProbePreset current) {
+    final String currentDesc = switch (current) {
+      ProbePreset.powerSaver => '当前省电：出口打开时测、全部节点手动、urltest 30 分钟、后台停采样',
+      ProbePreset.balanced => '当前均衡：出口打开时测、全部节点手动、urltest 15 分钟',
+      ProbePreset.sensitive => '当前灵敏：出口 30 秒、全部节点 15 分钟、urltest 5 分钟、'
+          'Unified delay 开，更费电',
+      ProbePreset.custom => '当前自定义：单项已微调，点任一档可一键套用覆盖',
+    };
+    return _chipRow(
+      title: '测速预设',
+      subtitle: '一键套用四套测速调度（当前出口 / 全部节点 / 故障切换 / '
+          'urltest）与流量刷新等省电项。$currentDesc',
+      options: <(String, String)>[
+        (ProbePreset.powerSaver.name, '省电'),
+        (ProbePreset.balanced.name, '均衡'),
+        (ProbePreset.sensitive.name, '灵敏'),
+        if (current == ProbePreset.custom) (ProbePreset.custom.name, '自定义'),
+      ],
+      value: current.name,
+      recommended: ProbePreset.balanced.name,
+      onChanged: (String v) {
+        final ProbePreset preset = ProbePreset.values.firstWhere(
+          (ProbePreset p) => p.name == v,
+          orElse: () => ProbePreset.custom,
+        );
+        if (preset != ProbePreset.custom) _applyProbePreset(preset);
+      },
+    );
+  }
+
   Widget _powerGroup() {
     final AppSettings st = _settings;
     final bool verboseLog = st.verboseCoreLogs;
+    // 高级折叠的十个单项：四套测速调度在前，省电项在后。
+    final List<Widget> advancedItems = <Widget>[
+      _chipRow(
+        title: '当前出口测速',
+        subtitle: '「打开时」只在连接后、切换出口和回到 App 时测；'
+            '定时测能更快看到延迟变化，但会反复唤醒网络',
+        options: const <(String, String)>[
+          ('onOpen', '打开时'),
+          ('30', '30 秒'),
+          ('60', '1 分钟'),
+          ('300', '5 分钟'),
+        ],
+        value: st.exitProbeTiming,
+        recommended: 'onOpen',
+        onChanged: (String v) =>
+            _save((AppSettings s) => s.exitProbeTiming = v),
+      ),
+      _chipRow(
+        title: '全部节点测速',
+        subtitle: '「手动」只在你点测速时测全部节点；节点越多，'
+            '定时测越费电',
+        options: const <(String, String)>[
+          ('0', '手动'),
+          ('15', '15 分钟'),
+          ('30', '30 分钟'),
+          ('60', '1 小时'),
+        ],
+        value: '${st.allNodesProbeIntervalMinutes}',
+        recommended: '0',
+        onChanged: (String v) => _save(
+            (AppSettings s) => s.allNodesProbeIntervalMinutes = int.parse(v)),
+      ),
+      _chipRow(
+        title: '故障切换检查',
+        subtitle: '故障转移和负载均衡组多久检查一次节点（写入内核配置，'
+            '连接中热重载）；间隔越短切换越快、越费电',
+        options: const <(String, String)>[
+          ('30', '30 秒'),
+          ('60', '1 分钟'),
+          ('120', '2 分钟'),
+          ('300', '5 分钟'),
+        ],
+        value: '${st.failoverCheckIntervalSeconds}',
+        recommended: '120',
+        onChanged: (String v) => _save(
+            (AppSettings s) => s.failoverCheckIntervalSeconds = int.parse(v)),
+      ),
+      SkyRow(
+        icon: Icons.speed_outlined,
+        color: AppColors.catBlue,
+        title: 'urltest 测试间隔',
+        subtitle: '自动选优重新测速排名的周期，智能模式取一半'
+            '（下限 1 分钟）· 推荐 15 分钟 · 热重载',
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            IconButton(
+              tooltip: '减少',
+              onPressed: st.urltestIntervalMinutes <= 1
+                  ? null
+                  : () => _save((AppSettings s) => s.urltestIntervalMinutes =
+                      (s.urltestIntervalMinutes - 1).clamp(1, 60)),
+              icon: const Icon(Icons.remove_circle_outline, size: 20),
+            ),
+            Text('${st.urltestIntervalMinutes} 分钟',
+                style: AppText.of(context).mono(size: 14)),
+            IconButton(
+              tooltip: '增加',
+              onPressed: st.urltestIntervalMinutes >= 60
+                  ? null
+                  : () => _save((AppSettings s) => s.urltestIntervalMinutes =
+                      (s.urltestIntervalMinutes + 1).clamp(1, 60)),
+              icon: const Icon(Icons.add_circle_outline, size: 20),
+            ),
+          ],
+        ),
+      ),
+      _chipRow(
+        title: 'urltest 切换容差',
+        subtitle: '候选出口比当前出口快过容差才切换（智能模式至少 '
+            '100ms）；容差越大出口越稳定，越小越追求最低延迟',
+        options: const <(String, String)>[
+          ('0', '敏感'),
+          ('50', '50ms'),
+          ('100', '100ms'),
+          ('200', '200ms'),
+        ],
+        value: '${st.urltestToleranceMs}',
+        recommended: '50',
+        onChanged: (String v) =>
+            _save((AppSettings s) => s.urltestToleranceMs = int.parse(v)),
+      ),
+      SkySwitchRow(
+        icon: Icons.timer_outlined,
+        color: AppColors.catTeal,
+        title: 'Unified delay',
+        subtitle: '测速跑两轮经代理 urltest，取第二轮统一口径',
+        value: st.unifiedDelayEnabled,
+        onChanged: (bool v) =>
+            _save((AppSettings s) => s.unifiedDelayEnabled = v),
+      ),
+      _chipRow(
+        title: '流量刷新',
+        subtitle: 'App 打开时，网速和连接列表多久刷新一次（总量始终累计）',
+        options: const <(String, String)>[
+          ('1', '1 秒'),
+          ('2', '2 秒'),
+          ('5', '5 秒'),
+          ('10', '10 秒'),
+        ],
+        value: '${st.trafficRefreshSeconds}',
+        recommended: '2',
+        onChanged: (String v) =>
+            _save((AppSettings s) => s.trafficRefreshSeconds = int.parse(v)),
+      ),
+      _chipRow(
+        title: '后台流量统计',
+        subtitle: 'App 在后台多久采样统计一次；间隔越长越省电，'
+            '「停止」回前台后按内核计数追平总量',
+        options: const <(String, String)>[
+          ('0', '停止'),
+          ('60', '1 分钟'),
+          ('300', '5 分钟'),
+        ],
+        value: '${st.backgroundTrafficStatsSeconds}',
+        recommended: '60',
+        onChanged: (String v) => _save(
+            (AppSettings s) => s.backgroundTrafficStatsSeconds = int.parse(v)),
+      ),
+      _chipRow(
+        title: '首页动画',
+        subtitle: '连接后的光环动画，默认一直播放；几秒后停止更省电',
+        options: const <(String, String)>[
+          ('always', '一直播放'),
+          ('stopAfter', '几秒后停止'),
+        ],
+        value: st.homeAnimation,
+        recommended: 'always',
+        onChanged: (String v) => _save((AppSettings s) => s.homeAnimation = v),
+      ),
+      _chipRow(
+        title: '内核日志',
+        subtitle: '「详细」会记录每条连接，只建议排查问题时打开（热重载）',
+        options: const <(String, String)>[
+          ('warn', '仅警告'),
+          ('verbose', '详细'),
+        ],
+        value: verboseLog ? 'verbose' : 'warn',
+        recommended: 'warn',
+        onChanged: (String v) {
+          _save((AppSettings s) => s.verboseCoreLogs = v == 'verbose');
+          _applyProfile(
+              _profile.copyWith(logLevel: v == 'verbose' ? 'debug' : 'warn'));
+        },
+      ),
+    ];
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        const SkyGroupTitle('参数设置 · 省电'),
+        const SkyGroupTitle('测速与省电'),
         SkyGroupCard(
           children: <Widget>[
-            _chipRow(
-              title: '当前出口测速',
-              subtitle: '「打开时」只在连接后、切换出口和回到 App 时测；'
-                  '定时测能更快看到延迟变化，但会反复唤醒网络',
-              options: const <(String, String)>[
-                ('onOpen', '打开时'),
-                ('30', '30 秒'),
-                ('60', '1 分钟'),
-                ('300', '5 分钟'),
+            _probePresetRow(st.probePreset),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              childrenPadding: const EdgeInsets.only(bottom: AppSpacing.sm),
+              shape: const Border(),
+              collapsedShape: const Border(),
+              title: Text(
+                '高级（单项微调）',
+                style: AppText.of(context)
+                    .body()
+                    .copyWith(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                '改动任一项后预设变为「自定义」',
+                style: AppText.of(context)
+                    .bodySmall()
+                    .copyWith(fontSize: AppType.bodyCompact, height: 1.35),
+              ),
+              children: <Widget>[
+                for (int i = 0; i < advancedItems.length; i++) ...<Widget>[
+                  if (i > 0) Divider(height: 1, color: context.palette.border),
+                  advancedItems[i],
+                ],
               ],
-              value: st.exitProbeTiming,
-              recommended: 'onOpen',
-              onChanged: (String v) =>
-                  _save((AppSettings s) => s.exitProbeTiming = v),
-            ),
-            _chipRow(
-              title: '全部节点测速',
-              subtitle: '「手动」只在你点测速时测全部节点；节点越多，'
-                  '定时测越费电',
-              options: const <(String, String)>[
-                ('0', '手动'),
-                ('15', '15 分钟'),
-                ('30', '30 分钟'),
-                ('60', '1 小时'),
-              ],
-              value: '${st.allNodesProbeIntervalMinutes}',
-              recommended: '0',
-              onChanged: (String v) => _save((AppSettings s) =>
-                  s.allNodesProbeIntervalMinutes = int.parse(v)),
-            ),
-            _chipRow(
-              title: '故障切换检查',
-              subtitle: '故障转移和负载均衡组多久检查一次节点（写入内核配置，'
-                  '连接中热重载）；间隔越短切换越快、越费电',
-              options: const <(String, String)>[
-                ('30', '30 秒'),
-                ('60', '1 分钟'),
-                ('120', '2 分钟'),
-                ('300', '5 分钟'),
-              ],
-              value: '${st.failoverCheckIntervalSeconds}',
-              recommended: '120',
-              onChanged: (String v) => _save((AppSettings s) =>
-                  s.failoverCheckIntervalSeconds = int.parse(v)),
-            ),
-            _chipRow(
-              title: '流量刷新',
-              subtitle: 'App 打开时，网速和连接列表多久刷新一次（总量始终累计）',
-              options: const <(String, String)>[
-                ('1', '1 秒'),
-                ('2', '2 秒'),
-                ('5', '5 秒'),
-                ('10', '10 秒'),
-              ],
-              value: '${st.trafficRefreshSeconds}',
-              recommended: '2',
-              onChanged: (String v) => _save(
-                  (AppSettings s) => s.trafficRefreshSeconds = int.parse(v)),
-            ),
-            _chipRow(
-              title: '后台流量统计',
-              subtitle: 'App 在后台多久采样统计一次；间隔越长越省电，'
-                  '「停止」回前台后按内核计数追平总量',
-              options: const <(String, String)>[
-                ('0', '停止'),
-                ('60', '1 分钟'),
-                ('300', '5 分钟'),
-              ],
-              value: '${st.backgroundTrafficStatsSeconds}',
-              recommended: '60',
-              onChanged: (String v) => _save((AppSettings s) =>
-                  s.backgroundTrafficStatsSeconds = int.parse(v)),
-            ),
-            _chipRow(
-              title: '首页动画',
-              subtitle: '连接后的光环动画，默认一直播放；几秒后停止更省电',
-              options: const <(String, String)>[
-                ('always', '一直播放'),
-                ('stopAfter', '几秒后停止'),
-              ],
-              value: st.homeAnimation,
-              recommended: 'always',
-              onChanged: (String v) =>
-                  _save((AppSettings s) => s.homeAnimation = v),
-            ),
-            _chipRow(
-              title: '内核日志',
-              subtitle: '「详细」会记录每条连接，只建议排查问题时打开（热重载）',
-              options: const <(String, String)>[
-                ('warn', '仅警告'),
-                ('verbose', '详细'),
-              ],
-              value: verboseLog ? 'verbose' : 'warn',
-              recommended: 'warn',
-              onChanged: (String v) {
-                _save((AppSettings s) => s.verboseCoreLogs = v == 'verbose');
-                _applyProfile(_profile.copyWith(
-                    logLevel: v == 'verbose' ? 'debug' : 'warn'));
-              },
             ),
           ],
         ),
@@ -915,8 +1081,8 @@ class _SettingsContentState extends State<_SettingsContent> {
             SkySwitchRow(
               icon: Icons.shield_outlined,
               color: AppColors.catOrange,
-              title: 'Kill switch',
-              subtitle: '严格路由防泄漏 · 进程被杀时靠系统始终开启 VPN 阻断',
+              title: '严格路由（Kill switch）',
+              subtitle: '流量强制进隧道 · 进程被杀的真阻断需在防泄漏组开启系统始终开启 VPN',
               value: _settings.killSwitchEnabled,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.killSwitchEnabled = v),
@@ -925,9 +1091,11 @@ class _SettingsContentState extends State<_SettingsContent> {
               icon: Icons.lan_outlined,
               color: AppColors.catBlue,
               title: '允许局域网连接',
-              subtitle: _lanAddress == null
-                  ? '同网设备经本机端口上网 · 热重载'
-                  : '同网设备连 $_lanAddress:${_settings.lanPort} 上网',
+              subtitle: lan && !_settings.lanAuthEnabled
+                  ? '⚠ 未开认证：同网任何设备都可用此代理'
+                  : _lanAddress == null
+                      ? '同网设备经本机端口上网 · 热重载'
+                      : '同网设备连 $_lanAddress:${_settings.lanPort} 上网',
               value: lan,
               onChanged: (bool v) => _saveLan(enabled: v),
             ),
@@ -1201,39 +1369,135 @@ class _SettingsContentState extends State<_SettingsContent> {
   // -- 泄漏防护 ----------------------------------------------------------
 
   Widget _leakGroup() {
+    final AppSettings st = _settings;
+    final bool tun = _profile.tunEnabled;
+    final String preset = st.leakPresetName(_profile.blockQuic);
+    final String presetLabel = switch (preset) {
+      'balanced' => '均衡',
+      'strict' => '严格',
+      'compat' => '兼容',
+      _ => '自定义',
+    };
+    String mark(bool ok) => ok ? '✓' : '✗';
+    final ({bool alwaysOn, bool lockdown})? ao = _alwaysOn;
+    final String alwaysOnLabel = ao == null
+        ? '读取中…'
+        : ao.alwaysOn
+            ? (ao.lockdown ? '已开启 · 无 VPN 时阻断' : '已开启 · 未阻断')
+            : '未开启';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         const SkyGroupTitle('防泄漏'),
         SkyGroupCard(
           children: <Widget>[
-            SkySwitchRow(
+            SkyRow(
+              icon: Icons.shield_outlined,
+              color: AppColors.catGreenStrong,
+              title: '当前等级：$presetLabel',
+              subtitle: tun
+                  ? 'DNS ${mark(st.dnsLeakProtection)} · '
+                      'IPv6 ${st.ipv6Mode == 'direct' ? '✗ 直连' : '✓'} · '
+                      'WebRTC ${mark(st.webrtcLeakProtection)} · '
+                      'QUIC ${mark(_profile.blockQuic)} · '
+                      '严格路由 ${mark(st.killSwitchEnabled)}'
+                  : 'TUN 已关闭：以下防泄漏开关不生效，仅手动配置代理的 App 走隧道',
+            ),
+            _chipRow(
+              title: '防泄漏预设',
+              subtitle: '均衡：DNS+IPv6 进隧道；严格：全开+QUIC 拦截；'
+                  '兼容：IPv6 拦截（节点不支持 v6 时）；手动改任一项变自定义',
+              options: const <(String, String)>[
+                ('balanced', '均衡'),
+                ('strict', '严格'),
+                ('compat', '兼容'),
+              ],
+              value: preset,
+              recommended: 'balanced',
+              enabled: tun,
+              onChanged: (String v) {
+                late bool blockQuic;
+                _save((AppSettings s) => blockQuic = s.applyLeakPreset(v));
+                _applyProfile(_profile.copyWith(blockQuic: blockQuic));
+              },
+            ),
+            // DNS editing lives only in the DNS settings drawer;
+            // this group keeps just the entry (state in subtitle).
+            SkyRow(
               icon: Icons.dns_outlined,
               color: AppColors.catTeal,
-              title: 'DNS 泄漏防护',
-              subtitle: '劫持 DNS 经隧道解析 · 关闭则不劫持',
-              value: _settings.dnsLeakProtection,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.dnsLeakProtection = v),
+              title: 'DNS 设置',
+              subtitle: '服务器、策略、FakeIP、回退过滤、泄漏防护与高级 · '
+                  '泄漏防护${st.dnsLeakProtection ? '开' : '关'}',
+              onTap: () => showDnsSettingsDrawer(
+                context,
+                engine: _engine,
+                controller: _controller,
+              ),
             ),
-            SkySwitchRow(
+            SkyDropdownRow(
               icon: Icons.language_outlined,
               color: AppColors.catBlue,
-              title: '接管 IPv6',
-              subtitle: '让 IPv6 流量也经过隧道，避免暴露真实地址；'
-                  '有些节点不支持 IPv6，打开后若网页打不开或变慢，请换节点或关闭',
-              value: _settings.ipv6LeakProtection,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.ipv6LeakProtection = v),
+              title: 'IPv6 处理',
+              subtitle: switch (st.ipv6Mode) {
+                'block' => '拦截：IPv6 进隧道后拒绝，不泄漏也不卡在不支持 v6 的节点',
+                'direct' => '直连：会泄漏真实 IPv6 地址',
+                _ => '进隧道：IPv6 流量经代理，避免暴露真实地址',
+              },
+              options: const <(String, String)>[
+                ('tunnel', '进隧道'),
+                ('block', '拦截'),
+                ('direct', '直连'),
+              ],
+              value: st.ipv6Mode,
+              onChanged: tun
+                  ? (String v) => _save((AppSettings s) {
+                        s.ipv6Mode = v;
+                        s.ipv6LeakProtection = v != 'direct';
+                      })
+                  : null,
             ),
             SkySwitchRow(
               icon: Icons.videocam_outlined,
               color: AppColors.catPink,
-              title: '严格防泄漏',
-              subtitle: '拦截常用的 WebRTC 探测端口，可能影响网页语音和视频通话',
-              value: _settings.webrtcLeakProtection,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.webrtcLeakProtection = v),
+              title: 'WebRTC 防泄漏',
+              subtitle: '拦截 STUN 探测防暴露真实地址，可能影响网页语音和视频通话',
+              value: st.webrtcLeakProtection,
+              onChanged: tun
+                  ? (bool v) =>
+                      _save((AppSettings s) => s.webrtcLeakProtection = v)
+                  : null,
+            ),
+            SkySwitchRow(
+              icon: Icons.block_outlined,
+              color: AppColors.catOrange,
+              title: 'QUIC 拦截',
+              subtitle: '拒绝境外 QUIC（UDP/443）回退 TCP，域名规则更准；随场景保存',
+              value: _profile.blockQuic,
+              onChanged: tun
+                  ? (bool v) => _applyProfile(_profile.copyWith(blockQuic: v))
+                  : null,
+            ),
+            SkyRow(
+              icon: Icons.lock_outline,
+              color: AppColors.catSlate,
+              title: '始终开启 VPN（真 Kill switch）',
+              subtitle: '$alwaysOnLabel · 进程被杀时只有系统 Always-on + '
+                  '「无 VPN 时阻断连接」能防直连泄漏，点开去系统设置开启',
+              trailing: Text(
+                ao != null && ao.alwaysOn && ao.lockdown ? '已阻断' : '去开启',
+                style: AppText.of(context).bodySmall(
+                  ao != null && ao.alwaysOn && ao.lockdown
+                      ? AppColors.success
+                      : context.palette.primarySolid,
+                ),
+              ),
+              onTap: () async {
+                final bool ok = await KernelChannel.openVpnSettings();
+                if (!ok && mounted) {
+                  showSkySnackBar(context, '打不开系统 VPN 设置，请手动到系统设置开启');
+                }
+              },
             ),
           ],
         ),
@@ -1282,62 +1546,6 @@ class _SettingsContentState extends State<_SettingsContent> {
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.sniffEnabled = v),
             ),
-            SkySwitchRow(
-              icon: Icons.timer_outlined,
-              color: AppColors.catTeal,
-              title: 'Unified delay',
-              subtitle: '测速跑两轮经代理 urltest，取第二轮统一口径',
-              value: _settings.unifiedDelayEnabled,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.unifiedDelayEnabled = v),
-            ),
-            SkyRow(
-              icon: Icons.speed_outlined,
-              color: AppColors.catBlue,
-              title: 'urltest 测试间隔',
-              subtitle: '自动选优（流媒体/兜底）重新测速排名的周期 · '
-                  '推荐 15 分钟 · 热重载',
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  IconButton(
-                    tooltip: '减少',
-                    onPressed: _settings.urltestIntervalMinutes <= 1
-                        ? null
-                        : () => _save((AppSettings s) =>
-                            s.urltestIntervalMinutes =
-                                (s.urltestIntervalMinutes - 1).clamp(1, 60)),
-                    icon: const Icon(Icons.remove_circle_outline, size: 20),
-                  ),
-                  Text('${_settings.urltestIntervalMinutes} 分钟',
-                      style: AppText.of(context).mono(size: 14)),
-                  IconButton(
-                    tooltip: '增加',
-                    onPressed: _settings.urltestIntervalMinutes >= 60
-                        ? null
-                        : () => _save((AppSettings s) =>
-                            s.urltestIntervalMinutes =
-                                (s.urltestIntervalMinutes + 1).clamp(1, 60)),
-                    icon: const Icon(Icons.add_circle_outline, size: 20),
-                  ),
-                ],
-              ),
-            ),
-            _chipRow(
-              title: 'urltest 切换容差',
-              subtitle: '候选出口比当前出口快过容差才切换；容差越大出口越稳定'
-                  '（不频繁跳节点），越小越追求最低延迟',
-              options: const <(String, String)>[
-                ('0', '敏感'),
-                ('50', '50ms'),
-                ('100', '100ms'),
-                ('200', '200ms'),
-              ],
-              value: '${_settings.urltestToleranceMs}',
-              recommended: '50',
-              onChanged: (String v) =>
-                  _save((AppSettings s) => s.urltestToleranceMs = int.parse(v)),
-            ),
           ],
         ),
       ],
@@ -1348,6 +1556,52 @@ class _SettingsContentState extends State<_SettingsContent> {
   // sing-box 1.15 官方字段逐项对应（docs/kernel-features.md）；
   // 全部经 CompileOptions 编译消费，连接中修改热重载。
 
+  /// Name of the inbound [port] collides with, or null. [self] is
+  /// the inbound being edited ('clash' / 'socks' / 'http').
+  String? _portConflict(int port, String self) {
+    if (port == _profile.mixedPort) return '混合入站端口';
+    if (_settings.lanShareEnabled && port == _settings.lanPort) {
+      return '局域网端口';
+    }
+    if (self != 'clash' &&
+        _settings.clashApiEnabled &&
+        port == _settings.clashApiPort) {
+      return 'Clash API 端口';
+    }
+    if (self != 'socks' &&
+        _settings.socksInboundPort > 0 &&
+        port == _settings.socksInboundPort) {
+      return 'SOCKS 入站端口';
+    }
+    if (self != 'http' &&
+        _settings.httpInboundPort > 0 &&
+        port == _settings.httpInboundPort) {
+      return 'HTTP 入站端口';
+    }
+    return null;
+  }
+
+  void _saveInboundPort(
+    TextEditingController controller,
+    String self,
+    void Function(AppSettings, int) apply,
+  ) {
+    final int? port = int.tryParse(controller.text.trim());
+    if (port == null || port < 0 || port > 65535) {
+      showSkySnackBar(context, '端口需为 0（关闭）或 1–65535');
+      return;
+    }
+    if (port > 0) {
+      final String? clash = _portConflict(port, self);
+      if (clash != null) {
+        showSkySnackBar(context, '端口与$clash相同，未保存');
+        return;
+      }
+    }
+    _save((AppSettings s) => apply(s, port));
+    showSkySnackBar(context, port == 0 ? '入站已关闭' : '端口已保存');
+  }
+
   Widget _kernelAdvancedGroup() {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1355,41 +1609,18 @@ class _SettingsContentState extends State<_SettingsContent> {
         const SkyGroupTitle('内核高级'),
         SkyGroupCard(
           children: <Widget>[
-            SkySwitchRow(
+            // DNS advanced options moved into the DNS settings
+            // drawer (高级折叠); only the entry stays here.
+            SkyRow(
               icon: Icons.dns_outlined,
               color: AppColors.catTeal,
-              title: 'DNS 反向映射',
-              subtitle: 'IP 反查域名参与路由（reverse_mapping）· 热重载',
-              value: _settings.dnsReverseMapping,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.dnsReverseMapping = v),
-            ),
-            SkySwitchRow(
-              icon: Icons.cached_outlined,
-              color: AppColors.catTeal,
-              title: 'DNS 乐观缓存',
-              subtitle: '过期先返回旧答案后台刷新（optimistic）· 热重载',
-              value: _settings.dnsOptimisticCache,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.dnsOptimisticCache = v),
-            ),
-            SkySwitchRow(
-              icon: Icons.block_outlined,
-              color: AppColors.catOrange,
-              title: '禁用 DNS 缓存',
-              subtitle: '每次查询都走上游（disable_cache）· 热重载',
-              value: _settings.dnsDisableCache,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.dnsDisableCache = v),
-            ),
-            SkySwitchRow(
-              icon: Icons.hourglass_disabled_outlined,
-              color: AppColors.catOrange,
-              title: 'DNS 缓存不过期',
-              subtitle: 'disable_expire · 热重载',
-              value: _settings.dnsDisableExpire,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.dnsDisableExpire = v),
+              title: 'DNS 高级选项',
+              subtitle: '反向映射、缓存、ECS、查询超时已合并到 DNS 设置',
+              onTap: () => showDnsSettingsDrawer(
+                context,
+                engine: _engine,
+                controller: _controller,
+              ),
             ),
             SkySwitchRow(
               icon: Icons.save_outlined,
@@ -1401,22 +1632,47 @@ class _SettingsContentState extends State<_SettingsContent> {
                   _save((AppSettings s) => s.cacheFileEnabled = v),
             ),
             SkySwitchRow(
-              icon: Icons.storage_outlined,
-              color: AppColors.catBlue,
-              title: '缓存 DNS 答案',
-              subtitle: 'store_dns 跨重启保留 DNS 缓存 · 热重载',
-              value: _settings.cacheStoreDns,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.cacheStoreDns = v),
-            ),
-            SkySwitchRow(
               icon: Icons.api_outlined,
               color: AppColors.catViolet,
               title: 'Clash API 兼容',
-              subtitle: '本机 127.0.0.1 REST 接口供外部面板 · 需内核含 clash_api · 热重载',
+              subtitle: '本机 127.0.0.1 REST 接口供外部面板 · 需内核含 clash_api 标签，'
+                  '缺失时内核拒启并回滚 · 必须设密钥 · 热重载',
               value: _settings.clashApiEnabled,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.clashApiEnabled = v),
+              onChanged: (bool v) async {
+                if (!v) {
+                  _save((AppSettings s) => s.clashApiEnabled = false);
+                  return;
+                }
+                final bool? ok = await showDialog<bool>(
+                  context: context,
+                  builder: (BuildContext dialogContext) => AlertDialog(
+                    title: const Text('开启 Clash API？'),
+                    content: const Text(
+                        '当前内核构建若未含 with_clash_api 标签，开启后内核会拒启并自动回滚到上次可用配置。'
+                        '接口仅监听 127.0.0.1 且强制密钥。'),
+                    actions: <Widget>[
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext, false),
+                        child: const Text('取消'),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext, true),
+                        child: const Text('开启'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok != true || !mounted) return;
+                if (_clashSecretController.text.isEmpty) {
+                  _clashSecretController.text =
+                      DateTime.now().microsecondsSinceEpoch.toRadixString(36);
+                  showSkySnackBar(context, '已自动生成 Clash API 密钥');
+                }
+                _save((AppSettings s) {
+                  s.clashApiEnabled = true;
+                  s.clashApiSecret = _clashSecretController.text;
+                });
+              },
             ),
             SkySwitchRow(
               icon: Icons.hub_outlined,
@@ -1455,6 +1711,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               ],
               value: _settings.multiplexProtocol,
               recommended: 'h2mux',
+              enabled: _settings.multiplexEnabled,
               onChanged: (String v) =>
                   _save((AppSettings s) => s.multiplexProtocol = v),
             ),
@@ -1485,43 +1742,13 @@ class _SettingsContentState extends State<_SettingsContent> {
               onChanged: (String v) =>
                   _save((AppSettings s) => s.networkStrategy = v),
             ),
-            _chipRow(
-              title: 'DNS 缓存容量',
-              subtitle: 'cache_capacity · 小于 1024 内核忽略',
-              options: const <(String, String)>[
-                ('0', '默认'),
-                ('1024', '1024'),
-                ('4096', '4096'),
-                ('16384', '16384'),
-              ],
-              value: '${_settings.dnsCacheCapacity}',
-              recommended: '0',
-              onChanged: (String v) =>
-                  _save((AppSettings s) => s.dnsCacheCapacity = int.parse(v)),
-            ),
-            _textRow(
-              icon: Icons.travel_explore_outlined,
-              color: AppColors.catTeal,
-              title: 'ECS 子网（client_subnet）',
-              controller: _ecsController,
-              onApply: () => _save((AppSettings s) =>
-                  s.dnsEcsSubnet = _ecsController.text.trim()),
-            ),
-            _numberRow(
-              icon: Icons.timer_outlined,
-              color: AppColors.catTeal,
-              title: 'DNS 查询超时（秒）',
-              subtitle: 'dns.timeout · 0 为官方默认 10 秒 · 热重载',
-              controller: _dnsTimeoutController,
-              onApply: () => _save((AppSettings s) => s.dnsQueryTimeoutSeconds =
-                  int.tryParse(_dnsTimeoutController.text.trim()) ?? 0),
-            ),
             _numberRow(
               icon: Icons.speed_outlined,
               color: AppColors.catIndigo,
               title: 'Brutal 上行带宽 Mbps',
               subtitle: '多路复用 TCP Brutal 声明带宽 · 0 关闭 · 非硬限速',
               controller: _brutalUpController,
+              enabled: _settings.multiplexEnabled,
               onApply: () => _save((AppSettings s) => s.brutalUpMbps =
                   int.tryParse(_brutalUpController.text.trim()) ?? 0),
             ),
@@ -1531,6 +1758,7 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: 'Brutal 下行带宽 Mbps',
               subtitle: '同上 · 热重载',
               controller: _brutalDownController,
+              enabled: _settings.multiplexEnabled,
               onApply: () => _save((AppSettings s) => s.brutalDownMbps =
                   int.tryParse(_brutalDownController.text.trim()) ?? 0),
             ),
@@ -1552,33 +1780,58 @@ class _SettingsContentState extends State<_SettingsContent> {
               onApply: () => _save((AppSettings s) => s.sniffTimeoutMs =
                   int.tryParse(_sniffTimeoutController.text.trim()) ?? 0),
             ),
-            _numberRow(
-              icon: Icons.api_outlined,
-              color: AppColors.catViolet,
-              title: 'Clash API 端口',
-              subtitle: '仅监听 127.0.0.1 · 热重载',
-              controller: _clashPortController,
-              onApply: () => _save((AppSettings s) => s.clashApiPort =
-                  (int.tryParse(_clashPortController.text.trim()) ?? 9090)
-                      .clamp(1, 65535)),
-            ),
-            _textRow(
-              icon: Icons.key_outlined,
-              color: AppColors.catViolet,
-              title: 'Clash API 密钥',
-              controller: _clashSecretController,
-              obscure: true,
-              onApply: () => _save((AppSettings s) =>
-                  s.clashApiSecret = _clashSecretController.text),
-            ),
+            if (_settings.clashApiEnabled) ...<Widget>[
+              _numberRow(
+                icon: Icons.api_outlined,
+                color: AppColors.catViolet,
+                title: 'Clash API 端口',
+                subtitle: '仅监听 127.0.0.1 · 不能与混合/局域网/SOCKS/HTTP 端口相同',
+                controller: _clashPortController,
+                onApply: () {
+                  final int? port =
+                      int.tryParse(_clashPortController.text.trim());
+                  if (port == null || port < 1 || port > 65535) {
+                    showSkySnackBar(context, '端口需为 1–65535');
+                    return;
+                  }
+                  final String? clash = _portConflict(port, 'clash');
+                  if (clash != null) {
+                    showSkySnackBar(context, '端口与$clash相同，未保存');
+                    return;
+                  }
+                  _save((AppSettings s) => s.clashApiPort = port);
+                  showSkySnackBar(context, 'Clash API 端口已保存');
+                },
+              ),
+              _textRow(
+                icon: Icons.key_outlined,
+                color: AppColors.catViolet,
+                title: 'Clash API 密钥',
+                subtitle: '必填 · 备份时不上传',
+                controller: _clashSecretController,
+                obscure: true,
+                onApply: () {
+                  if (_clashSecretController.text.isEmpty) {
+                    showSkySnackBar(context, '密钥不能为空，未保存');
+                    return;
+                  }
+                  _save((AppSettings s) =>
+                      s.clashApiSecret = _clashSecretController.text);
+                  showSkySnackBar(context, 'Clash API 密钥已保存');
+                },
+              ),
+            ],
             _numberRow(
               icon: Icons.input_outlined,
               color: AppColors.catBlue,
               title: 'SOCKS 入站端口',
               subtitle: '额外本机 SOCKS 入站 · 0 关闭 · 热重载',
               controller: _socksPortController,
-              onApply: () => _save((AppSettings s) => s.socksInboundPort =
-                  int.tryParse(_socksPortController.text.trim()) ?? 0),
+              onApply: () => _saveInboundPort(
+                _socksPortController,
+                'socks',
+                (AppSettings s, int v) => s.socksInboundPort = v,
+              ),
             ),
             _numberRow(
               icon: Icons.input_outlined,
@@ -1586,8 +1839,11 @@ class _SettingsContentState extends State<_SettingsContent> {
               title: 'HTTP 入站端口',
               subtitle: '额外本机 HTTP 入站 · 0 关闭 · 热重载',
               controller: _httpPortController,
-              onApply: () => _save((AppSettings s) => s.httpInboundPort =
-                  int.tryParse(_httpPortController.text.trim()) ?? 0),
+              onApply: () => _saveInboundPort(
+                _httpPortController,
+                'http',
+                (AppSettings s, int v) => s.httpInboundPort = v,
+              ),
             ),
           ],
         ),
@@ -1662,11 +1918,38 @@ class _SettingsContentState extends State<_SettingsContent> {
             SkySwitchRow(
               icon: Icons.verified_user_outlined,
               color: AppColors.catOrange,
-              title: '跳过证书验证',
-              subtitle: '全局默认 · 节点显式设置优先 · 热重载',
+              title: _settings.tlsSkipVerify ? '⚠ 跳过证书验证（已开启）' : '跳过证书验证',
+              subtitle: _settings.tlsSkipVerify
+                  ? '所有未显式设置的节点都不验证书，有中间人风险 · 建议仅自签节点临时开启'
+                  : '全局默认 · 节点显式设置优先 · 热重载',
               value: _settings.tlsSkipVerify,
-              onChanged: (bool v) =>
-                  _save((AppSettings s) => s.tlsSkipVerify = v),
+              onChanged: (bool v) async {
+                if (!v) {
+                  _save((AppSettings s) => s.tlsSkipVerify = false);
+                  return;
+                }
+                final bool? ok = await showDialog<bool>(
+                  context: context,
+                  builder: (BuildContext dialogContext) => AlertDialog(
+                    title: const Text('跳过证书验证？'),
+                    content: const Text('开启后，所有未显式设置的节点都不验证 TLS 证书，连接可能被中间人冒充。'
+                        '仅建议自签证书节点临时开启，用完请关闭。'),
+                    actions: <Widget>[
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext, false),
+                        child: const Text('取消'),
+                      ),
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext, true),
+                        child: const Text('仍要开启'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok == true && mounted) {
+                  _save((AppSettings s) => s.tlsSkipVerify = true);
+                }
+              },
             ),
             SkyDropdownRow(
               icon: Icons.fingerprint,
@@ -1869,6 +2152,7 @@ class _SettingsContentState extends State<_SettingsContent> {
     required String subtitle,
     required TextEditingController controller,
     required VoidCallback onApply,
+    bool enabled = true,
   }) {
     return SkyRow(
       icon: icon,
@@ -1882,9 +2166,286 @@ class _SettingsContentState extends State<_SettingsContent> {
             width: 84,
             child: TextField(
               controller: controller,
+              enabled: enabled,
               keyboardType: TextInputType.number,
               textAlign: TextAlign.right,
               style: AppText.of(context).mono(size: 14),
+              decoration: skyOutlineInputDecoration(
+                context,
+                fill: context.palette.background,
+                radius: 12,
+                dense: true,
+              ),
+              onSubmitted: (_) => onApply(),
+            ),
+          ),
+          IconButton(
+            tooltip: '保存',
+            onPressed: enabled ? onApply : null,
+            icon: Icon(Icons.check_circle_outline,
+                size: 20, color: context.palette.primarySolid),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _textRow({
+    required IconData icon,
+    required Color color,
+    required String title,
+    required TextEditingController controller,
+    required VoidCallback onApply,
+    bool obscure = false,
+    bool enabled = true,
+    String? subtitle,
+  }) {
+    return SkyRow(
+      icon: icon,
+      color: color,
+      title: title,
+      subtitle: subtitle,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SizedBox(
+            width: 128,
+            child: TextField(
+              controller: controller,
+              enabled: enabled,
+              obscureText: obscure,
+              textAlign: TextAlign.right,
+              style: AppText.of(context).body(),
+              decoration: skyOutlineInputDecoration(
+                context,
+                fill: context.palette.background,
+                radius: 12,
+                dense: true,
+              ),
+              onSubmitted: (_) => onApply(),
+            ),
+          ),
+          IconButton(
+            tooltip: '保存',
+            onPressed: enabled ? onApply : null,
+            icon: Icon(Icons.check_circle_outline,
+                size: 20, color: context.palette.primarySolid),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// DNS 设置：全应用唯一的 DNS 编辑入口（工具页 / 设置防泄漏 /
+// 内核高级都只留跳转行到这里，不再各编一份）。
+// 服务器、解析策略、FakeIP、回退过滤、泄漏防护、高级（折叠）
+// 全部真消费：方案级字段写 profile.dns，全局开关写 AppSettings，
+// 连接中经引擎指纹/方案变更热重载。
+// ---------------------------------------------------------------------------
+
+/// Opens the single DNS settings drawer.
+Future<void> showDnsSettingsDrawer(
+  BuildContext context, {
+  required EngineController engine,
+  required AppController controller,
+}) {
+  return showSkyDrawer(
+    context,
+    title: 'DNS 设置',
+    subtitle: '服务器、策略、FakeIP、泄漏防护与高级 · 连接中修改热重载',
+    child: DnsSettingsDrawer(engine: engine, controller: controller),
+  );
+}
+
+class DnsSettingsDrawer extends StatefulWidget {
+  const DnsSettingsDrawer({
+    super.key,
+    required this.engine,
+    required this.controller,
+  });
+
+  final EngineController engine;
+  final AppController controller;
+
+  @override
+  State<DnsSettingsDrawer> createState() => _DnsSettingsDrawerState();
+}
+
+class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
+  EngineController get _engine => widget.engine;
+  AppController get _controller => widget.controller;
+  AppSettings get _settings => _controller.settings;
+  DnsSettings get _dns => _engine.profile.dns;
+
+  late String _segment = switch (_settings.dnsSegment) {
+    'direct' => 'direct',
+    'custom' => 'custom',
+    _ => 'remote',
+  };
+  late final TextEditingController _remoteController =
+      TextEditingController(text: normalizeDohServerHost(_dns.remoteServer));
+  late final TextEditingController _directController =
+      TextEditingController(text: normalizeDohServerHost(_dns.directServer));
+  late final TextEditingController _ecsController =
+      TextEditingController(text: _settings.dnsEcsSubnet);
+  late final TextEditingController _timeoutController =
+      TextEditingController(text: '${_settings.dnsQueryTimeoutSeconds}');
+  bool _advancedExpanded = false;
+  String? _error;
+  String? _info;
+
+  @override
+  void initState() {
+    super.initState();
+    _engine.addListener(_onChanged);
+    _controller.addListener(_onChanged);
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _engine.removeListener(_onChanged);
+    _controller.removeListener(_onChanged);
+    _remoteController.dispose();
+    _directController.dispose();
+    _ecsController.dispose();
+    _timeoutController.dispose();
+    super.dispose();
+  }
+
+  void _save(void Function(AppSettings settings) mutate) {
+    _controller.updateSettings(mutate);
+    if (mounted) setState(() {});
+  }
+
+  void _applyDns(DnsSettings dns) {
+    _engine.setProfile(_engine.profile.copyWith(dns: dns));
+    if (mounted) setState(() {});
+  }
+
+  String get _segmentLabel => switch (_segment) {
+        'direct' => '国内',
+        'custom' => '自定义',
+        _ => '境外',
+      };
+
+  /// Parses `host`, `host/path` or a full DoH URL into (host, path).
+  (String, String?)? _parseServer(String raw) {
+    final String value = raw.trim();
+    if (value.isEmpty || value.contains(' ')) return null;
+    if (value.contains('://')) {
+      final Uri? uri = Uri.tryParse(value);
+      if (uri == null || uri.host.isEmpty) return null;
+      return (uri.host, uri.path.isEmpty ? null : uri.path);
+    }
+    final int slash = value.indexOf('/');
+    final String host = slash < 0 ? value : value.substring(0, slash);
+    final String? path = slash < 0 ? null : value.substring(slash);
+    if (host.isEmpty) return null;
+    return (host, path);
+  }
+
+  void _applyServers() {
+    final (String, String?)? remote = _parseServer(_remoteController.text);
+    final (String, String?)? direct = _parseServer(_directController.text);
+    if (remote == null || direct == null) {
+      setState(() {
+        _error = 'DNS 地址不合法：填写 DoH 域名或完整 DoH 地址';
+        _info = null;
+      });
+      return;
+    }
+    // Plain public-DNS IPs do not serve DoH; swap in the same
+    // provider's real DoH host and say so instead of silently
+    // emitting a broken https server.
+    final String remoteHost = normalizeDohServerHost(remote.$1);
+    final String directHost = normalizeDohServerHost(direct.$1);
+    final List<String> swapped = <String>[
+      if (remoteHost != remote.$1) '${remote.$1} → $remoteHost',
+      if (directHost != direct.$1) '${direct.$1} → $directHost',
+    ];
+    _remoteController.text = remoteHost;
+    _directController.text = directHost;
+    _applyDns(_dns.copyWith(
+      remoteServer: remoteHost,
+      remotePath: remote.$2 ?? _dns.remotePath,
+      directServer: directHost,
+      directPath: direct.$2 ?? _dns.directPath,
+    ));
+    setState(() {
+      _error = null;
+      _info = swapped.isEmpty
+          ? null
+          : '普通 DNS IP 不提供 DoH，已换成同服务商 DoH：${swapped.join('、')}';
+    });
+    showSkySnackBar(
+      context,
+      _engine.connected ? 'DNS 服务器已应用，内核正在热重载' : 'DNS 服务器已应用到当前方案',
+    );
+  }
+
+  Widget _serverField({
+    required String label,
+    required TextEditingController controller,
+    required String hint,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+      child: TextField(
+        controller: controller,
+        keyboardType: TextInputType.url,
+        autocorrect: false,
+        style: AppText.of(context).mono(size: 13.5),
+        decoration: skyInputDecoration(
+          context,
+          label: label,
+          hint: hint,
+          icon: Icons.dns_outlined,
+        ),
+        onChanged: (_) => setState(() => _error = null),
+      ),
+    );
+  }
+
+  Widget _note(String text) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+      child: Text(
+        text,
+        style: AppText.of(context)
+            .bodySmall()
+            .copyWith(fontSize: AppType.bodyCompact, height: 1.45),
+      ),
+    );
+  }
+
+  Widget _textRow({
+    required IconData icon,
+    required Color color,
+    required String title,
+    required String subtitle,
+    required TextEditingController controller,
+    required VoidCallback onApply,
+  }) {
+    return SkyRow(
+      icon: icon,
+      color: color,
+      title: title,
+      subtitle: subtitle,
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SizedBox(
+            width: 128,
+            child: TextField(
+              controller: controller,
+              textAlign: TextAlign.right,
+              style: AppText.of(context).body(),
               decoration: skyOutlineInputDecoration(
                 context,
                 fill: context.palette.background,
@@ -1905,45 +2466,347 @@ class _SettingsContentState extends State<_SettingsContent> {
     );
   }
 
-  Widget _textRow({
-    required IconData icon,
-    required Color color,
-    required String title,
-    required TextEditingController controller,
-    required VoidCallback onApply,
-    bool obscure = false,
-  }) {
-    return SkyRow(
-      icon: icon,
-      color: color,
-      title: title,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          SizedBox(
-            width: 128,
-            child: TextField(
-              controller: controller,
-              obscureText: obscure,
-              textAlign: TextAlign.right,
-              style: AppText.of(context).body(),
-              decoration: skyOutlineInputDecoration(
-                context,
-                fill: context.palette.background,
-                radius: 12,
-                dense: true,
+  Widget _serversGroup() {
+    final bool isRemote = _segment == 'remote';
+    final bool isCustom = _segment == 'custom';
+    final List<(String, String)> presets =
+        isRemote ? kRemoteDohPresets : kDirectDohPresets;
+    final TextEditingController activeController =
+        isRemote ? _remoteController : _directController;
+    final String activeValue = activeController.text.trim();
+    final List<(String, String)> presetOptions = <(String, String)>[
+      if (!presets.any(((String, String) p) => p.$1 == activeValue))
+        (activeValue, '当前：$activeValue'),
+      ...presets,
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SegmentedCapsule(
+          options: const <String>['境外', '国内', '自定义'],
+          selected: _segmentLabel,
+          onSelected: (String v) {
+            setState(() {
+              _segment = switch (v) {
+                '国内' => 'direct',
+                '自定义' => 'custom',
+                _ => 'remote',
+              };
+              _error = null;
+            });
+            _save((AppSettings s) => s.dnsSegment = _segment);
+          },
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Text(
+          switch (_segment) {
+            'direct' => '国内域名直连解析用的 DoH 服务器',
+            'custom' => '分别填写境外与国内 DoH 服务器',
+            _ => '境外域名经代理出口解析用的 DoH 服务器',
+          },
+          style: AppText.of(context)
+              .bodySmall()
+              .copyWith(fontSize: AppType.bodyCompact),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        SkyGroupCard(
+          children: <Widget>[
+            if (!isCustom)
+              SkyDropdownRow(
+                icon: Icons.cloud_outlined,
+                color: AppColors.catBlue,
+                title: 'DoH 服务',
+                subtitle: '预设均为真 DoH · 选择会填入下方主 DNS',
+                options: presetOptions,
+                value: activeValue,
+                onChanged: (String v) {
+                  setState(() {
+                    activeController.text = v;
+                    _error = null;
+                  });
+                },
               ),
-              onSubmitted: (_) => onApply(),
-            ),
-          ),
-          IconButton(
-            tooltip: '保存',
-            onPressed: onApply,
-            icon: Icon(Icons.check_circle_outline,
-                size: 20, color: context.palette.primarySolid),
-          ),
+            if (isCustom) ...<Widget>[
+              _serverField(
+                label: '境外主 DNS',
+                controller: _remoteController,
+                hint: kDefaultRemoteDnsServer,
+              ),
+              _serverField(
+                label: '国内主 DNS',
+                controller: _directController,
+                hint: kDefaultDirectDnsServer,
+              ),
+            ] else
+              _serverField(
+                label: isRemote ? '境外主 DNS' : '国内主 DNS',
+                controller: activeController,
+                hint: isRemote
+                    ? kDefaultRemoteDnsServer
+                    : kDefaultDirectDnsServer,
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        Text(
+          '当前已应用：境外 ${normalizeDohServerHost(_dns.remoteServer)} · '
+          '国内 ${normalizeDohServerHost(_dns.directServer)}',
+          style: AppText.of(context)
+              .bodySmall()
+              .copyWith(fontSize: AppType.bodyCompact),
+        ),
+        if (_error != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          Text(_error!, style: AppText.of(context).bodySmall(AppColors.danger)),
         ],
-      ),
+        if (_info != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          Text(_info!, style: AppText.of(context).bodySmall()),
+        ],
+        const SizedBox(height: AppSpacing.md),
+        SkyPrimaryButton(label: '应用 DNS 服务器', onPressed: _applyServers),
+      ],
+    );
+  }
+
+  Widget _strategyGroup() {
+    final bool fallbackEffective =
+        _settings.resolveDnsFallbackFilter(_engine.profile.id);
+    final String fallbackValue = switch (_settings.dnsFallbackFilter) {
+      true => 'on',
+      false => 'off',
+      null => 'auto',
+    };
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('解析策略'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkyDropdownRow(
+              icon: Icons.swap_horiz_outlined,
+              color: AppColors.catViolet,
+              title: '解析策略',
+              subtitle: '写入当前方案的 DNS strategy · 热重载',
+              options: const <(String, String)>[
+                ('prefer_ipv4', '优先 IPv4'),
+                ('prefer_ipv6', '优先 IPv6'),
+                ('ipv4_only', '仅 IPv4'),
+                ('ipv6_only', '仅 IPv6'),
+              ],
+              value: _dns.strategy,
+              onChanged: (String v) => _applyDns(_dns.copyWith(strategy: v)),
+            ),
+            SkySwitchRow(
+              icon: Icons.badge_outlined,
+              color: AppColors.catTeal,
+              title: 'FakeIP',
+              subtitle: '虚拟 IP 占位解析结果 · 网段 '
+                  '${_dns.fakeIpInet4Range} / ${_dns.fakeIpInet6Range}',
+              value: _dns.fakeIpEnabled,
+              onChanged: (bool v) => _applyDns(_dns.copyWith(fakeIpEnabled: v)),
+            ),
+            SkySwitchRow(
+              icon: Icons.alt_route_outlined,
+              color: AppColors.catOrange,
+              title: '遵循路由规则',
+              subtitle: '国内域名直连解析 · 关闭则全部经代理解析',
+              value: _settings.dnsRespectRules,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.dnsRespectRules = v),
+            ),
+            SkyDropdownRow(
+              icon: Icons.filter_alt_outlined,
+              color: AppColors.catIndigo,
+              title: '回退过滤',
+              subtitle: '当前生效：${fallbackEffective ? '开' : '关'}'
+                  '${_settings.dnsFallbackFilter == null ? '（自动）' : ''}'
+                  ' · 热重载',
+              options: const <(String, String)>[
+                ('auto', '自动'),
+                ('on', '开启'),
+                ('off', '关闭'),
+              ],
+              value: fallbackValue,
+              onChanged: (String v) =>
+                  _save((AppSettings s) => s.dnsFallbackFilter = switch (v) {
+                        'on' => true,
+                        'off' => false,
+                        _ => null,
+                      }),
+            ),
+            _note(
+              '回退过滤取舍：开时，未被规则分类的域名会先用国内 DNS 探一次，'
+              '答出国内 IP 就直连，避免国内流量误走代理；代价是这些域名会暴露给国内 DNS。'
+              '关时不探，未分类的国内域名可能跟境外域名一样走代理。'
+              '自动 = 隐私场景关、其他场景（含日常）开；手动开/关后跨场景保持，选回自动恢复场景默认。'
+              '「遵循路由规则」关闭时回退过滤不生效。',
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _leakGroup() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('泄漏防护'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkySwitchRow(
+              icon: Icons.dns_outlined,
+              color: AppColors.catTeal,
+              title: 'DNS 泄漏防护',
+              subtitle: '劫持 DNS 经隧道解析 · 关闭则不劫持',
+              value: _settings.dnsLeakProtection,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.dnsLeakProtection = v),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _advancedGroup() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const SkyGroupTitle('高级'),
+        SkyGroupCard(
+          children: <Widget>[
+            SkyRow(
+              icon: Icons.tune_outlined,
+              color: AppColors.catSlate,
+              title: 'DNS 高级选项',
+              subtitle: '反向映射、缓存、ECS、查询超时 · 热重载',
+              trailing: Icon(
+                _advancedExpanded ? Icons.expand_less : Icons.expand_more,
+                size: 20,
+                color: context.palette.textMuted,
+              ),
+              onTap: () =>
+                  setState(() => _advancedExpanded = !_advancedExpanded),
+            ),
+            if (_advancedExpanded) ...<Widget>[
+              SkySwitchRow(
+                icon: Icons.dns_outlined,
+                color: AppColors.catTeal,
+                title: 'DNS 反向映射',
+                subtitle: 'IP 反查域名参与路由（reverse_mapping）· 热重载',
+                value: _settings.dnsReverseMapping,
+                onChanged: (bool v) =>
+                    _save((AppSettings s) => s.dnsReverseMapping = v),
+              ),
+              SkySwitchRow(
+                icon: Icons.cached_outlined,
+                color: AppColors.catTeal,
+                title: 'DNS 乐观缓存',
+                subtitle: '过期先返回旧答案后台刷新（optimistic）· 热重载',
+                value: _settings.dnsOptimisticCache,
+                onChanged: (bool v) => _save((AppSettings s) {
+                  s.dnsOptimisticCache = v;
+                  if (v) {
+                    s.dnsDisableCache = false;
+                    s.dnsDisableExpire = false;
+                  }
+                }),
+              ),
+              SkySwitchRow(
+                icon: Icons.block_outlined,
+                color: AppColors.catOrange,
+                title: '禁用 DNS 缓存',
+                subtitle: '每次查询都走上游（disable_cache）· 热重载',
+                value: _settings.dnsDisableCache,
+                onChanged: (bool v) => _save((AppSettings s) {
+                  s.dnsDisableCache = v;
+                  if (v) s.dnsOptimisticCache = false;
+                }),
+              ),
+              SkySwitchRow(
+                icon: Icons.hourglass_disabled_outlined,
+                color: AppColors.catOrange,
+                title: 'DNS 缓存不过期',
+                subtitle: 'disable_expire · 热重载',
+                value: _settings.dnsDisableExpire,
+                onChanged: (bool v) => _save((AppSettings s) {
+                  s.dnsDisableExpire = v;
+                  if (v) s.dnsOptimisticCache = false;
+                }),
+              ),
+              SkySwitchRow(
+                icon: Icons.storage_outlined,
+                color: AppColors.catBlue,
+                title: '缓存 DNS 答案',
+                subtitle: _settings.cacheFileEnabled
+                    ? 'store_dns 跨重启保留 DNS 缓存 · 热重载'
+                    : '需先在内核高级开启内核缓存文件',
+                value: _settings.cacheStoreDns,
+                onChanged: _settings.cacheFileEnabled
+                    ? (bool v) => _save((AppSettings s) => s.cacheStoreDns = v)
+                    : null,
+              ),
+              SkyDropdownRow(
+                icon: Icons.dataset_outlined,
+                color: AppColors.catBlue,
+                title: 'DNS 缓存容量',
+                subtitle: 'cache_capacity · 小于 1024 内核忽略',
+                options: const <(String, String)>[
+                  ('0', '默认'),
+                  ('1024', '1024'),
+                  ('4096', '4096'),
+                  ('16384', '16384'),
+                ],
+                value: '${_settings.dnsCacheCapacity}',
+                onChanged: (String v) =>
+                    _save((AppSettings s) => s.dnsCacheCapacity = int.parse(v)),
+              ),
+              _textRow(
+                icon: Icons.travel_explore_outlined,
+                color: AppColors.catTeal,
+                title: 'ECS 子网（client_subnet）',
+                subtitle: 'IP 或网段，如 1.2.3.0/24 · 留空关闭',
+                controller: _ecsController,
+                onApply: () {
+                  final String v = _ecsController.text.trim();
+                  if (v.isNotEmpty &&
+                      InternetAddress.tryParse(v.split('/').first) == null) {
+                    showSkySnackBar(context, 'ECS 需为有效 IP 或网段，未保存');
+                    return;
+                  }
+                  _save((AppSettings s) => s.dnsEcsSubnet = v);
+                  showSkySnackBar(context, 'ECS 已保存');
+                },
+              ),
+              _textRow(
+                icon: Icons.timer_outlined,
+                color: AppColors.catTeal,
+                title: 'DNS 查询超时（秒）',
+                subtitle: 'dns.timeout · 0 为官方默认 10 秒 · 热重载',
+                controller: _timeoutController,
+                onApply: () => _save((AppSettings s) =>
+                    s.dnsQueryTimeoutSeconds =
+                        int.tryParse(_timeoutController.text.trim()) ?? 0),
+              ),
+            ],
+          ],
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _serversGroup(),
+        _strategyGroup(),
+        _leakGroup(),
+        _advancedGroup(),
+      ],
     );
   }
 }
