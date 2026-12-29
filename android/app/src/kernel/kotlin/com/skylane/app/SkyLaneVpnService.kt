@@ -919,7 +919,13 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                                 // it (every proxied policy read as
                                 // zero-hit). Chain head (last) is
                                 // the route rule's outbound tag.
-                                "chain" to conn.chainList,
+                                // Binding: Go's ChainList []string
+                                // field is not exposed; the Chain()
+                                // StringIterator accessor becomes a
+                                // List<String> property `chain`
+                                // under sing-ffi (same shape as
+                                // group.items / options.includePackage).
+                                "chain" to conn.chain,
                                 "rule" to conn.rule,
                                 "domain" to conn.domain,
                                 "destination" to conn.destination,
