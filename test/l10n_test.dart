@@ -11,6 +11,7 @@ import 'package:skylane/app/l10n.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/ui/widgets/common_widgets.dart';
+import 'temp_dir_cleanup.dart';
 
 void main() {
   group('SkyLanguage', () {
@@ -39,7 +40,7 @@ void main() {
     test('setLanguage persists through the store', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane-l10n-');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final AppController controller =
           AppController(store: AppStore(directory: dir));
       expect(controller.settings.language, 'zh-Hans');

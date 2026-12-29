@@ -8,6 +8,7 @@ import 'package:skylane/core/models.dart';
 import 'package:skylane/core/presets.dart';
 import 'package:skylane/core/ruleset_sources.dart';
 import 'package:skylane/core/ruleset_updater.dart';
+import 'temp_dir_cleanup.dart';
 
 void main() {
   group('ruleset sources', () {
@@ -107,7 +108,7 @@ void main() {
         req.response.close();
       });
       final dir = await Directory.systemTemp.createTemp('skylane-rs-');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final updater = HttpRulesetUpdater(
         directoryPath: dir.path,
         candidatesFor: (_) => <String>[

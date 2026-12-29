@@ -12,6 +12,7 @@ import 'package:skylane/core/parsers.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/subscription_service.dart';
+import 'temp_dir_cleanup.dart';
 
 String clash(String group) => '''
 proxies:
@@ -49,7 +50,7 @@ void main() {
 
   tearDown(() async {
     await server.close(force: true);
-    await dir.delete(recursive: true);
+    await dir.deleteTemp();
   });
 
   AppController controller() => AppController(

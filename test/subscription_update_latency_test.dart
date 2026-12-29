@@ -10,6 +10,7 @@ import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/node_probe.dart';
 import 'package:skylane/data/node_view.dart';
 import 'package:skylane/data/subscription_service.dart';
+import 'temp_dir_cleanup.dart';
 
 const String _ss =
     'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@hk.example.com:8388#HK-01';
@@ -35,7 +36,7 @@ void main() {
 
     tearDown(() async {
       await server.close(force: true);
-      await dir.delete(recursive: true);
+      await dir.deleteTemp();
     });
 
     AppController controller() => AppController(
@@ -203,7 +204,7 @@ void main() {
     test('timeout result persists and renders 超时, not 未测速', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane-test-');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final AppController c = AppController(store: AppStore(directory: dir));
       await c.load();
       final ProxyNode node = parseSubscription(_trojan).nodes.single;

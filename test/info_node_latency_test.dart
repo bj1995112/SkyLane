@@ -14,6 +14,7 @@ import 'package:skylane/core/compiler.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode _node(String id, String name, {String? region}) => ProxyNode(
       id: id,
@@ -139,7 +140,7 @@ void main() {
     });
 
     tearDown(() async {
-      await dir.delete(recursive: true);
+      await dir.deleteTemp();
     });
 
     AppController controller() =>

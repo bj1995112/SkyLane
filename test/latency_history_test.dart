@@ -17,6 +17,7 @@ import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/node_probe.dart';
 import 'package:skylane/ui/pages/tools_page.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode _node(
   String id,
@@ -163,7 +164,7 @@ void main() {
 
     tearDown(() async {
       await app.flushSaves();
-      await dir.delete(recursive: true);
+      await dir.deleteTemp();
     });
 
     test('recordLatencies appends history, dedupes identical repeat', () {

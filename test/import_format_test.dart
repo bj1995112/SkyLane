@@ -12,6 +12,7 @@ import 'package:skylane/core/parsers.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/subscription_service.dart';
+import 'temp_dir_cleanup.dart';
 
 const String clashWithGroups = '''
 proxies:
@@ -203,7 +204,7 @@ void main() {
   group('controller conflict overwrite', () {
     test('commit with replace id overwrites same subscription', () async {
       final dir = await Directory.systemTemp.createTemp('skylane-import-');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final controller = AppController(store: AppStore(directory: dir));
       await controller.load();
       const fetched = FetchedSubscription(body: clashWithGroups);
@@ -237,7 +238,7 @@ void main() {
 
     test('custom template save/delete persists in controller', () async {
       final dir = await Directory.systemTemp.createTemp('skylane-tpl-');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final controller = AppController(store: AppStore(directory: dir));
       await controller.load();
       controller.saveCustomImportTemplate(

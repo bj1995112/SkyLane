@@ -8,6 +8,7 @@ import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/qr_scanner.dart';
 import 'package:skylane/data/subscription_service.dart';
+import 'temp_dir_cleanup.dart';
 
 const String _ssLink =
     'ss://YWVzLTI1Ni1nY206cGFzc3dvcmQ=@hk.example.com:8388#HK-01';
@@ -23,7 +24,7 @@ void main() {
     });
 
     tearDown(() async {
-      await dir.delete(recursive: true);
+      await dir.deleteTemp();
     });
 
     test('empty on first run, then save/load round-trips everything', () async {
@@ -153,7 +154,7 @@ void main() {
 
     tearDown(() async {
       await server.close(force: true);
-      await dir.delete(recursive: true);
+      await dir.deleteTemp();
     });
 
     AppController controller() => AppController(

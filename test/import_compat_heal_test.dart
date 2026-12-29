@@ -16,6 +16,7 @@ import 'package:skylane/core/compiler.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/core/parsers.dart';
 import 'package:skylane/data/app_store.dart';
+import 'temp_dir_cleanup.dart';
 
 const String _hkProxy = '''
   - name: HK 01
@@ -372,7 +373,7 @@ rules:
     test('AppStore.load heals and reports healedPolicyCount', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane-heal-');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final StoredState state = StoredState(
         activeProfile: RoutingProfile(
           id: 'sub-template-x',
@@ -392,7 +393,7 @@ rules:
     test('corrupt activeProfile salvages the rest of the state', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane-salvage-');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final File file = File('${dir.path}/skylane_state.json');
       await file.writeAsString(jsonEncode(<String, dynamic>{
         'schemaVersion': 1,

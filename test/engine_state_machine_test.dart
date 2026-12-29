@@ -15,6 +15,7 @@ import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/daily_traffic.dart';
 import 'package:skylane/data/node_probe.dart';
 import 'package:skylane/platform/kernel_channel.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode node(String id, {int port = 443}) => ProxyNode(
       id: id,
@@ -239,7 +240,7 @@ void main() {
 
     test('detour change via app controller hot-reloads', () async {
       final dir = await Directory.systemTemp.createTemp('skylane-detour');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final app = AppController(store: AppStore(directory: dir));
       addTearDown(app.dispose);
       app.state.manualNodes.addAll(<ProxyNode>[node('hk1'), node('jp1')]);
@@ -364,7 +365,7 @@ void main() {
   group('ruleset cache sanitation', () {
     test('corrupt cached path cleared before connect compile', () async {
       final dir = await Directory.systemTemp.createTemp('skylane-corrupt');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final corrupt = File('${dir.path}/bad.srs');
       await corrupt.writeAsString('not an srs file at all');
       final e = engine();
@@ -403,7 +404,7 @@ void main() {
     test('timeout does not overwrite fresh good latency; refused does',
         () async {
       final dir = await Directory.systemTemp.createTemp('skylane-latency');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final app = AppController(store: AppStore(directory: dir));
       addTearDown(app.dispose);
       app.state.manualNodes.add(node('hk1'));
@@ -429,7 +430,7 @@ void main() {
   group('persist splitting + revisions', () {
     test('traffic accounting does not rewrite profile/app state', () async {
       final dir = await Directory.systemTemp.createTemp('skylane-persist');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final app = AppController(store: AppStore(directory: dir));
       addTearDown(app.dispose);
       app.state.manualNodes.add(node('hk1'));
@@ -462,7 +463,7 @@ void main() {
 
     test('profileRevision bumps only on profile replacement', () async {
       final dir = await Directory.systemTemp.createTemp('skylane-revision');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final app = AppController(store: AppStore(directory: dir));
       addTearDown(app.dispose);
       final int p0 = app.profileRevision;

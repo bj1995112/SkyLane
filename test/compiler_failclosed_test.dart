@@ -16,6 +16,7 @@ import 'package:skylane/core/models.dart';
 import 'package:skylane/core/presets.dart';
 import 'package:skylane/core/ruleset_sources.dart';
 import 'package:skylane/core/ruleset_updater.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode _node(String id, {Map<String, dynamic>? options}) => ProxyNode(
       id: id,
@@ -419,7 +420,7 @@ void main() {
       dir = await Directory.systemTemp.createTemp('skylane_rs_test');
     });
     tearDown(() async {
-      await dir.delete(recursive: true);
+      await dir.deleteTemp();
     });
 
     test('corrupt cache detected and cleared, outside path untouched',

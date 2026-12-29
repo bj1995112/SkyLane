@@ -12,6 +12,7 @@ import 'package:skylane/core/presets.dart';
 import 'package:skylane/core/ruleset_match.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/platform/device_state.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode _node() => ProxyNode(
       id: 'n1',
@@ -198,7 +199,7 @@ void main() {
     test('cached files: source decidable, .srs and missing unknown', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane_sim_test');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final File source = File('${dir.path}/geosite-ai.json');
       await source.writeAsString(jsonEncode(<String, dynamic>{
         'version': 3,
@@ -237,7 +238,7 @@ void main() {
     test('flow class combines explicit rules with rule-sets', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane_sim_test2');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final File source = File('${dir.path}/custom.json');
       await source.writeAsString(jsonEncode(<String, dynamic>{
         'version': 3,

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/core/bundled_rulesets.dart';
+import 'temp_dir_cleanup.dart';
 
 List<int> _srs(String marker) =>
     <int>[0x53, 0x52, 0x53, 0x01, ...utf8.encode(marker)];
@@ -38,7 +39,7 @@ void main() {
   });
 
   tearDown(() async {
-    await dir.delete(recursive: true);
+    await dir.deleteTemp();
   });
 
   test('fresh install extracts bundled copy', () async {

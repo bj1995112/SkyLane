@@ -20,6 +20,7 @@ import 'package:skylane/core/presets.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/platform/kernel_channel.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode _node(String id, {Map<String, dynamic>? options, String? uuid}) =>
     ProxyNode(
@@ -421,7 +422,7 @@ void main() {
     test('connect repairs corrupt rule-set cache before compiling', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane-wiring');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       var requests = 0;
       final HttpServer server =
           await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

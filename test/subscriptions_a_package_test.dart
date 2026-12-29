@@ -9,6 +9,7 @@ import 'package:skylane/ui/pages/subscriptions_page.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode _node(String id) => ProxyNode(
       id: id,
@@ -49,7 +50,7 @@ void main() {
   tearDown(() async {
     await c.flushSaves();
     c.dispose();
-    await dir.delete(recursive: true);
+    await dir.deleteTemp();
   });
 
   test('display order sanitises, includes manual, keeps routing order', () {

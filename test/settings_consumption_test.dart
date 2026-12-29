@@ -15,6 +15,7 @@ import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/update_service.dart';
 import 'package:skylane/platform/kernel_channel.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode _node(
   String id,
@@ -264,7 +265,7 @@ void main() {
     test('groups event persists through-proxy delays by node id', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane-urltest-');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final AppController app = AppController(store: AppStore(directory: dir));
       await app.load();
       app.updateSettings((AppSettings s) {});
@@ -344,7 +345,7 @@ void main() {
       });
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane-update-');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       double? lastFraction;
       final File file = await UpdateService().downloadApk(
         ApkAsset(

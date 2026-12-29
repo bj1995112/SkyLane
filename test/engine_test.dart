@@ -14,6 +14,7 @@ import 'package:skylane/core/models.dart';
 import 'package:skylane/core/presets.dart';
 import 'package:skylane/core/ruleset_updater.dart';
 import 'package:skylane/platform/kernel_channel.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode node(String id, String name, {String? region}) => ProxyNode(
       id: id,
@@ -556,7 +557,7 @@ void main() {
     });
 
     tearDown(() async {
-      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      if (await tempDir.exists()) await tempDir.deleteTemp();
     });
 
     final srsBytes = <int>[

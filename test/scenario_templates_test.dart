@@ -11,6 +11,7 @@ import 'package:skylane/core/models.dart';
 import 'package:skylane/core/presets.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode _node() => ProxyNode(
       id: 'n1',
@@ -169,7 +170,7 @@ void main() {
     test('save, apply and delete through engine + store', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane_scene_test');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final AppController app = AppController(store: AppStore(directory: dir));
       await app.load();
       final EngineController engine = EngineController(app: app);
@@ -200,7 +201,7 @@ void main() {
         () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane_scene_test2');
-      addTearDown(() => dir.delete(recursive: true));
+      addTearDown(() => dir.deleteTemp());
       final AppController app = AppController(store: AppStore(directory: dir));
       await app.load();
       final EngineController engine = EngineController(app: app);

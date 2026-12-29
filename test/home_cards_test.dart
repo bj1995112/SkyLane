@@ -12,6 +12,7 @@ import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/home_cards.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/pages/dashboard_page.dart';
+import 'temp_dir_cleanup.dart';
 
 void main() {
   test('sanitize: null is default, unknown/dupes drop, empty honoured', () {
@@ -49,7 +50,7 @@ void main() {
   test('home cards persist through the store and reset to default', () async {
     final Directory dir =
         await Directory.systemTemp.createTemp('skylane_home_cards');
-    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => dir.deleteTemp());
     final AppController controller =
         AppController(store: AppStore(directory: dir));
     await controller.load();

@@ -7,6 +7,7 @@ import 'package:skylane/core/match_simulator.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/core/ruleset_match.dart';
 import 'package:skylane/core/srs_ruleset.dart';
+import 'temp_dir_cleanup.dart';
 
 // ---------------------------------------------------------------------------
 // Minimal .srs writer mirroring the kernel format, so fixtures are
@@ -345,7 +346,7 @@ void main() {
       dir = await Directory.systemTemp.createTemp('skylane-srs-test');
     });
     tearDown(() async {
-      await dir.delete(recursive: true);
+      await dir.deleteTemp();
     });
 
     Future<RuleSetRef> writeSet(String tag, List<int> bytes) async {

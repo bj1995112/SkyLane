@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/core/custom_ruleset.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/core/ruleset_updater.dart';
+import 'temp_dir_cleanup.dart';
 
 void main() {
   group('extractRulesetUrls', () {
@@ -332,7 +333,7 @@ DOMAIN-SUFFIX,example.com
       tempDir = await Directory.systemTemp.createTemp('skylane-custom-rs');
     });
     tearDown(() async {
-      if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      if (await tempDir.exists()) await tempDir.deleteTemp();
     });
 
     test('localPathFor follows format extension', () {

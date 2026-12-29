@@ -6,6 +6,7 @@ import 'package:skylane/core/compiler.dart';
 import 'package:skylane/core/match_simulator.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/core/ruleset_match.dart';
+import 'temp_dir_cleanup.dart';
 
 ProxyNode _node(String id, String name) => ProxyNode(
       id: id,
@@ -158,7 +159,7 @@ void main() {
 
   test('binary .srs cache is unknown with guidance, not a guess', () async {
     final Directory dir = await Directory.systemTemp.createTemp('sim_test');
-    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => dir.deleteTemp());
     final File f = File('${dir.path}/geosite-cn.srs');
     // Minimal .srs magic-ish bytes; inspection treats as binary.
     await f.writeAsBytes(<int>[0x53, 0x52, 0x53, 0x01, 1, 2, 3, 4]);
@@ -178,7 +179,7 @@ void main() {
 
   test('source JSON cache decides domain and IP for real', () async {
     final Directory dir = await Directory.systemTemp.createTemp('sim_test2');
-    addTearDown(() => dir.delete(recursive: true));
+    addTearDown(() => dir.deleteTemp());
     final File f = File('${dir.path}/geosite-cn.json');
     await f.writeAsString(jsonEncode(<String, dynamic>{
       'version': 3,
