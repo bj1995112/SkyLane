@@ -1,8 +1,11 @@
 /// Real network egress detail for the home 网络卡片.
 ///
-/// Requests go through the normal app network path, so while the
-/// TUN is connected they observe the actual proxy egress; while
-/// disconnected they observe the direct baseline. Nothing here is
+/// The app's own package is excluded from the TUN (anti-loop), so
+/// a plain request ALWAYS observes the direct egress even while
+/// connected. While connected the fetches therefore go through
+/// the local mixed inbound ([fetchNetworkSnapshot] proxyPort) so
+/// kernel routing picks the exit; disconnected they observe the
+/// direct baseline. Nothing here is
 /// fabricated: a field the provider did not return stays null and
 /// the UI renders 未知 / 未检测到 instead of inventing a value.
 library;
@@ -168,8 +171,11 @@ ExitIpDetail? parseIpInfo(String body) {
 }
 
 Future<String?> _get(String url,
-    {Duration timeout = const Duration(seconds: 8)}) async {
-  final HttpClient client = HttpClient()..connectionTimeout = timeout;
+    {Duration timeout = const Duration(seconds: 8), int proxyPort = 0}) async {
+  final HttpClient client = HttpClient()
+    ..connectionTimeout = timeout
+    ..findProxy =
+        (Uri _) => proxyPort > 0 ? 'PROXY 127.0.0.1:$proxyPort' : 'DIRECT';
   try {
     final HttpClientRequest req = await client.getUrl(Uri.parse(url));
     req.headers.set(HttpHeaders.userAgentHeader, 'SkyLane');
@@ -183,14 +189,16 @@ Future<String?> _get(String url,
   }
 }
 
-Future<ExitIpDetail?> _fetchExitDetail() async {
-  final String? who = await _get('https://ipwho.is/');
+Future<ExitIpDetail?> _fetchExitDetail({int proxyPort = 0}) async {
+  final String? who = await _get('https://ipwho.is/', proxyPort: proxyPort);
   final ExitIpDetail? parsed = who == null ? null : parseIpWho(who);
   if (parsed != null) return parsed;
-  final String? info = await _get('https://ipinfo.io/json');
+  final String? info =
+      await _get('https://ipinfo.io/json', proxyPort: proxyPort);
   final ExitIpDetail? parsedInfo = info == null ? null : parseIpInfo(info);
   if (parsedInfo != null) return parsedInfo;
-  final String? plain = await _get('https://api.ipify.org?format=json');
+  final String? plain =
+      await _get('https://api.ipify.org?format=json', proxyPort: proxyPort);
   final String? ip = plain == null ? null : parseIpifyIp(plain);
   return ip == null ? null : ExitIpDetail(ip: ip, source: 'api.ipify.org');
 }
@@ -217,13 +225,15 @@ Future<List<LocalInterfaceInfo>> _localInterfaces() async {
 }
 
 /// One full snapshot: exit detail + IPv6 exit + DNS resolver
-/// egress + local interfaces, fetched in parallel.
-Future<NetworkSnapshot> fetchNetworkSnapshot() async {
+/// egress + local interfaces, fetched in parallel. [proxyPort]
+/// > 0 routes the egress probes through the local mixed inbound
+/// (required while connected: own package bypasses the TUN).
+Future<NetworkSnapshot> fetchNetworkSnapshot({int proxyPort = 0}) async {
   final Stopwatch watch = Stopwatch()..start();
   final List<Object?> results = await Future.wait<Object?>(<Future<Object?>>[
-    _fetchExitDetail(),
-    _get(kPublicIp64Url),
-    _get(kEdnsUrl),
+    _fetchExitDetail(proxyPort: proxyPort),
+    _get(kPublicIp64Url, proxyPort: proxyPort),
+    _get(kEdnsUrl, proxyPort: proxyPort),
     _localInterfaces(),
   ]);
   watch.stop();

@@ -281,6 +281,9 @@ void main() {
       ),
     );
     await tester.pump();
+    // Groups start folded; expand 测速与省电 first.
+    await tester.tap(find.text('测速与省电'));
+    await tester.pump();
 
     // Merged group with the three presets; advanced items folded.
     expect(find.text('测速与省电'), findsOneWidget);

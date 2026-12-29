@@ -287,7 +287,10 @@ void main() {
     engine.setNodes(nodes);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('延迟 5 ms'), findsOneWidget);
-    expect(find.text(longName), findsNothing);
+    // Previous fastest now appears once in the merged 最快节点
+    // section of the exit card (no longer the current row).
+    expect(find.text('最快节点'), findsOneWidget);
+    expect(find.text(longName), findsOneWidget);
 
     // Manual list: first 5 in-page, no nested scroll; the rest
     // appear via 展开全部 and hide again via 收起.

@@ -8,6 +8,7 @@ import '../../core/custom_ruleset.dart';
 import '../../core/compiler.dart' show compileTags;
 import '../../core/match_simulator.dart';
 import '../../core/models.dart';
+import '../../core/policy_diagnosis.dart';
 import '../../core/presets.dart';
 import '../../core/ruleset_match.dart';
 import '../../core/ruleset_recommendation.dart';
@@ -25,7 +26,7 @@ import 'settings_page.dart' show skyIosSwitch, skyOutlineInputDecoration;
 
 /// 03 策略 — four-layer routing model with sub-pages:
 /// 总览 / 出口池 / 规则集 / 流分类 / 流行为 / 流策略 / 路由链 /
-/// 命中分析 / 匹配模拟.
+/// 命中诊断 / 匹配模拟.
 ///
 /// Layout follows the measured component spec (390-wide reference):
 /// strategy tiles are a 2-column grid (~44% of screen width each,
@@ -39,6 +40,9 @@ class StrategyPage extends StatefulWidget {
     required this.engine,
     this.initialSubPage,
     this.sourceNameOf,
+    this.simDomain,
+    this.simRequestId = 0,
+    this.onOpenInsights,
   });
 
   final EngineController engine;
@@ -49,6 +53,14 @@ class StrategyPage extends StatefulWidget {
 
   /// Optional sub-page to open first (deep links / screenshot harness).
   final String? initialSubPage;
+
+  /// Domain to prefill in 匹配模拟 when [simRequestId] changes
+  /// (洞察 → 连接详情 → 匹配模拟).
+  final String? simDomain;
+  final int simRequestId;
+
+  /// Jump to the 洞察 tab (命中诊断 → 查看会话去向).
+  final VoidCallback? onOpenInsights;
 
   @override
   State<StrategyPage> createState() => _StrategyPageState();
@@ -102,6 +114,9 @@ class _StrategyPageState extends State<StrategyPage> {
       ),
     );
   }
+
+  /// 命中诊断 filter: 全部 / 已命中 / 零命中 / 需关注.
+  String _diagFilter = '全部';
 
   bool _simWhy = false;
   List<SimOutcome> _simResults = const <SimOutcome>[];
@@ -486,6 +501,7 @@ class _StrategyPageState extends State<StrategyPage> {
       SnackBar(
         content: Text(message),
         duration: const Duration(seconds: 6),
+        persist: false, // action snackbars persist by default
         behavior: SnackBarBehavior.floating,
         margin: EdgeInsets.fromLTRB(
           AppSpacing.lg,
@@ -880,7 +896,8 @@ class _StrategyPageState extends State<StrategyPage> {
           null
         ),
       '命中分析' => (
-          context.pick('每个出口的命中次数与流量', 'Hits and traffic per exit'),
+          context.pick('逐策略诊断：谁命中、谁零命中、为什么',
+              'Per-policy diagnosis: hits, zeros and why'),
           null,
           null
         ),
@@ -1029,6 +1046,17 @@ class _StrategyPageState extends State<StrategyPage> {
     // inherits the overview scroll offset and its header starts
     // off-screen.
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
+  }
+
+  @override
+  void didUpdateWidget(covariant StrategyPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.simRequestId != oldWidget.simRequestId &&
+        (widget.simDomain?.isNotEmpty ?? false)) {
+      _simController.text = widget.simDomain!;
+      _subPage = '匹配模拟';
+      if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    }
   }
 
   // ------------------------------------------------------------------
@@ -1303,7 +1331,11 @@ class _StrategyPageState extends State<StrategyPage> {
       ('流策略', '${_profile.policies.length} 条', Icons.account_tree_outlined),
       ('自定义规则', '${_profile.customRules.length} 条', Icons.tune_outlined),
       ('路由链', '匹配顺序', Icons.swap_vert),
-      ('命中分析', '流量统计', Icons.bar_chart_outlined),
+      (
+        '命中分析',
+        _hitSummaryLabel(),
+        Icons.bar_chart_outlined,
+      ),
     ];
     return _plainCard(
       child: Column(
@@ -4566,78 +4598,245 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   // ------------------------------------------------------------------
-  // Hit analysis: today / cumulative hits and traffic per policy;
-  // zero-hit rows are visually weakened.
+  // Hit diagnosis: per-policy hit / zero / why, with real actions
+  // (enable, turn hit-recording on, edit, simulate). Session scope;
+  // shared outbounds are never split by guesswork.
   // ------------------------------------------------------------------
+  String _hitSummaryLabel() {
+    final List<PolicyDiagnosis> diags =
+        diagnosePolicies(_profile, _engine.outboundHits);
+    if (diags.isEmpty) return '逐策略诊断';
+    final int hit = diags
+        .where((PolicyDiagnosis d) =>
+            d.kind == PolicyDiagnosisKind.hit ||
+            d.kind == PolicyDiagnosisKind.sharedHit)
+        .length;
+    final int attention =
+        diags.where((PolicyDiagnosis d) => d.needsAttention).length;
+    return '命中 $hit/${diags.length} · 需关注 $attention';
+  }
+
+  void _diagFixPolicy(FlowPolicy policy, {bool? enabled, bool? logHits}) {
+    final List<FlowPolicy> policies = <FlowPolicy>[
+      for (final FlowPolicy p in _profile.policies)
+        if (p.id == policy.id)
+          p.copyWith(enabled: enabled, logHits: logHits)
+        else
+          p,
+    ];
+    _engine.applyProfile(_profile.copyWith(policies: policies));
+    showSkySnackBar(
+      context,
+      _engine.connected
+          ? '已更新并热重载，产生新流量后诊断会刷新'
+          : '已保存，连接后生效',
+    );
+  }
+
   Widget _hitsCard() {
-    final hits = _engine.outboundHits;
-    if (hits.isEmpty) {
-      return _plainCard(
-        child: Text(
-          _engine.connected
-              ? '内核运行中，等待连接事件上报…产生流量后这里会按出口'
-                  '聚合命中次数与流量。'
-              : '暂无数据：连接内核并产生流量后，这里会显示逐出口命中统计。'
-                  '当前不会用模拟数据填充。',
-          style: AppText.of(context).bodySmall(),
-        ),
-      );
+    final List<PolicyDiagnosis> diags =
+        diagnosePolicies(_profile, _engine.outboundHits);
+    final int totalConnections =
+        _engine.outboundHits.fold(0, (int sum, h) => sum + h.connections);
+    bool inFilter(PolicyDiagnosis d) => switch (_diagFilter) {
+          '已命中' => d.kind == PolicyDiagnosisKind.hit ||
+              d.kind == PolicyDiagnosisKind.sharedHit,
+          '零命中' => d.kind == PolicyDiagnosisKind.zero ||
+              d.kind == PolicyDiagnosisKind.sharedZero,
+          '需关注' => d.needsAttention ||
+              d.kind == PolicyDiagnosisKind.unverifiable,
+          _ => true,
+        };
+    int countOf(String filter) {
+      final String keep = _diagFilter;
+      _diagFilter = filter;
+      final int n = diags.where(inFilter).length;
+      _diagFilter = keep;
+      return n;
     }
-    final int totalConnections = hits.fold(0, (sum, h) => sum + h.connections);
+
+    final List<PolicyDiagnosis> shown = diags.where(inFilter).toList();
+    (String, Color) chipOf(PolicyDiagnosisKind kind) => switch (kind) {
+          PolicyDiagnosisKind.hit => ('已命中', AppColors.success),
+          PolicyDiagnosisKind.sharedHit => ('共用命中', AppColors.accentBlue),
+          PolicyDiagnosisKind.zero => ('零命中', AppColors.warning),
+          PolicyDiagnosisKind.sharedZero => ('共用零命中', AppColors.warning),
+          PolicyDiagnosisKind.disabled => ('已停用', AppColors.neutral),
+          PolicyDiagnosisKind.logHitsOff => ('未记录', AppColors.danger),
+          PolicyDiagnosisKind.unverifiable => ('不可验证', AppColors.neutral),
+        };
+    String targetOf(FlowPolicy policy) => switch (policy.action.type) {
+          FlowActionType.route =>
+            _profile.poolById(policy.poolId)?.name ?? '未绑定出口池',
+          FlowActionType.direct => '直连',
+          FlowActionType.reject || FlowActionType.block => '拦截',
+          FlowActionType.dns => 'DNS',
+        };
+
     return _plainCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          _cardHeader('出口命中'),
+          _cardHeader('命中诊断'),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            '本次会话 $totalConnections 条连接 · '
-            '当前活跃 ${_engine.activeConnections} 条',
+            _engine.connected
+                ? '本次会话 $totalConnections 条连接 · 活跃 ${_engine.activeConnections} 条 · ${_hitSummaryLabel()}'
+                : '未连接：以下为上次会话口径（内核停止即清空），连接并产生流量后刷新',
             style: AppText.of(context).bodySmall(),
           ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            '命中只能定位到出口：共用出口不硬拆；拦截/DNS 不回传出口，标为不可验证。',
+            style: AppText.of(context).caption(),
+          ),
           const SizedBox(height: AppSpacing.sm),
-          for (final hit in hits) ...<Widget>[
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: AppSpacing.s6),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Text(
-                          hit.outbound,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.of(context).body(
-                            context.palette.textPrimary,
+          Wrap(
+            spacing: AppSpacing.xs,
+            runSpacing: AppSpacing.xs,
+            children: <Widget>[
+              for (final String filter in <String>['全部', '已命中', '零命中', '需关注'])
+                GestureDetector(
+                  key: ValueKey<String>('diag-filter-$filter'),
+                  onTap: () => setState(() => _diagFilter = filter),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                    decoration: BoxDecoration(
+                      color: _diagFilter == filter
+                          ? context.palette.primarySolid
+                          : context.palette.surfaceMuted,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                    child: Text(
+                      '$filter ${countOf(filter)}',
+                      style: AppText.of(context).caption().copyWith(
+                            color: _diagFilter == filter
+                                ? context.palette.onPrimary
+                                : context.palette.textSecondary,
+                            fontWeight: FontWeight.w600,
                           ),
-                        ),
-                        Text(
-                          <String>[
-                            if (hit.outboundType.isNotEmpty) hit.outboundType,
-                            if (hit.rule.isNotEmpty) hit.rule,
-                            '${hit.connections} 条连接',
-                          ].join(' · '),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.of(context).bodySmall(),
-                        ),
-                      ],
                     ),
                   ),
-                  const SizedBox(width: AppSpacing.sm),
-                  Text(
-                    '↓${formatBytes(hit.downlinkBytes)} '
-                    '↑${formatBytes(hit.uplinkBytes)}',
-                    style: AppText.of(context).mono(size: 12),
+                ),
+              if (widget.onOpenInsights != null)
+                TextButton.icon(
+                  onPressed: widget.onOpenInsights,
+                  icon: const Icon(Icons.insights_outlined, size: 16),
+                  label: const Text('查看会话去向'),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          if (diags.isEmpty)
+            Text('当前方案没有策略。', style: AppText.of(context).bodySmall())
+          else if (shown.isEmpty)
+            Text('该筛选下没有策略。', style: AppText.of(context).bodySmall())
+          else
+            for (int i = 0; i < shown.length; i++) ...<Widget>[
+              InkWell(
+                key: ValueKey<String>('diag-${shown[i].policy.id}'),
+                onTap: () => _editPolicy(shown[i].policy),
+                borderRadius: BorderRadius.circular(AppRadius.md),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Row(
+                        children: <Widget>[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.sm,
+                                vertical: AppSpacing.xxs),
+                            decoration: BoxDecoration(
+                              color: chipOf(shown[i].kind)
+                                  .$2
+                                  .withValues(alpha: 0.14),
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.pill),
+                            ),
+                            child: Text(
+                              chipOf(shown[i].kind).$1,
+                              style: AppText.of(context).caption().copyWith(
+                                    color: chipOf(shown[i].kind).$2,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                            ),
+                          ),
+                          const SizedBox(width: AppSpacing.sm),
+                          Expanded(
+                            child: Text(
+                              shown[i].policy.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.of(context)
+                                  .body(context.palette.textPrimary)
+                                  .copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          Text(
+                            shown[i].hasHits
+                                ? '${shown[i].connections} 连接 · ↓${formatBytes(shown[i].downlinkBytes)} ↑${formatBytes(shown[i].uplinkBytes)}'
+                                : '—',
+                            style: AppText.of(context).mono(size: 12),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpacing.xxs),
+                      Text(
+                        '${shown[i].policy.flowClass.name} → ${targetOf(shown[i].policy)}'
+                        '${shown[i].outboundLabel.isEmpty ? '' : ' · 出口 ${shown[i].outboundLabel}'}',
+                        style: AppText.of(context).caption(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Text(
+                        shown[i].reason,
+                        style: AppText.of(context).bodySmall(),
+                      ),
+                      if (shown[i].kind == PolicyDiagnosisKind.disabled ||
+                          shown[i].kind == PolicyDiagnosisKind.logHitsOff ||
+                          shown[i].kind == PolicyDiagnosisKind.zero ||
+                          shown[i].kind == PolicyDiagnosisKind.sharedZero ||
+                          shown[i].kind ==
+                              PolicyDiagnosisKind.unverifiable)
+                        Wrap(
+                          spacing: AppSpacing.xs,
+                          children: <Widget>[
+                            if (shown[i].kind ==
+                                PolicyDiagnosisKind.disabled)
+                              TextButton(
+                                onPressed: () => _diagFixPolicy(
+                                    shown[i].policy,
+                                    enabled: true),
+                                child: const Text('启用这条策略'),
+                              ),
+                            if (shown[i].kind ==
+                                PolicyDiagnosisKind.logHitsOff)
+                              TextButton(
+                                onPressed: () => _diagFixPolicy(
+                                    shown[i].policy,
+                                    logHits: true),
+                                child: const Text('开启记录命中'),
+                              ),
+                            TextButton(
+                              onPressed: () => _goTo('匹配模拟'),
+                              child: const Text('去匹配模拟验证'),
+                            ),
+                            TextButton(
+                              onPressed: () => _editPolicy(shown[i].policy),
+                              child: const Text('编辑策略'),
+                            ),
+                          ],
+                        ),
+                    ],
                   ),
-                ],
+                ),
               ),
-            ),
-            if (hit != hits.last)
-              Divider(height: 1, color: context.palette.border),
-          ],
+              if (i != shown.length - 1)
+                Divider(height: 1, color: context.palette.border),
+            ],
         ],
       ),
     );
@@ -6305,7 +6504,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         ),
                         _switchRow(
                           title: '记录命中',
-                          subtitle: '在命中分析中统计这条策略出口的连接与流量',
+                          subtitle: '在命中诊断中统计这条策略出口的连接与流量',
                           value: logHits,
                           onChanged: (bool v) =>
                               setSheetState(() => logHits = v),

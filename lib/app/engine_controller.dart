@@ -304,6 +304,83 @@ class ActiveConnection {
   String get host => domain.isNotEmpty ? domain : destination;
 }
 
+
+/// One destination accumulated over the whole connection session:
+/// byte deltas keep counting after individual connections close,
+/// so 热门目的地 is a session ranking, not just the live set.
+/// Session memory only — cleared when the kernel stops, never
+/// persisted (domains are sensitive; no history is kept).
+class SessionDestination {
+  const SessionDestination({
+    required this.host,
+    required this.connections,
+    required this.uplinkBytes,
+    required this.downlinkBytes,
+    required this.outbounds,
+    required this.lastActiveAt,
+    required this.liveConnections,
+  });
+
+  final String host;
+
+  /// Connections seen this session (new events; an update for an
+  /// unseen id counts once, e.g. UI attached mid-session).
+  final int connections;
+  final int uplinkBytes;
+  final int downlinkBytes;
+  final List<String> outbounds;
+  final DateTime lastActiveAt;
+
+  /// Of [connections], how many are still live right now.
+  final int liveConnections;
+
+  int get totalBytes => uplinkBytes + downlinkBytes;
+}
+
+/// Snapshot of a connection at close time (ring buffer of the most
+/// recent ones, session only) so 最近连接 can show what just ended.
+class ClosedConnection {
+  const ClosedConnection({
+    required this.id,
+    required this.domain,
+    required this.destination,
+    required this.outbound,
+    required this.outboundType,
+    required this.rule,
+    required this.network,
+    required this.uplinkBytes,
+    required this.downlinkBytes,
+    required this.since,
+    required this.closedAt,
+  });
+
+  final String id;
+  final String domain;
+  final String destination;
+  final String outbound;
+  final String outboundType;
+  final String rule;
+  final String network;
+  final int uplinkBytes;
+  final int downlinkBytes;
+  final DateTime since;
+  final DateTime closedAt;
+
+  int get totalBytes => uplinkBytes + downlinkBytes;
+  String get host => domain.isNotEmpty ? domain : destination;
+}
+
+class _SessionDestinationAcc {
+  _SessionDestinationAcc(this.host, this.lastActiveAt);
+  final String host;
+  int connections = 0;
+  int uplinkBytes = 0;
+  int downlinkBytes = 0;
+  final List<String> outbounds = <String>[];
+  DateTime lastActiveAt;
+  int get totalBytes => uplinkBytes + downlinkBytes;
+}
+
 class _ActiveConnectionAcc {
   _ActiveConnectionAcc(this.since);
   final DateTime since;
@@ -2186,6 +2263,9 @@ class EngineController extends ChangeNotifier {
           _connectedSince = null;
           _hits.clear();
           _activeConnections.clear();
+          _sessionDestinations.clear();
+          _sessionDestinationSeenIds.clear();
+          _closedConnections.clear();
         }
         if (state == KernelState.error && message != null) {
           _lastError = message;
@@ -3055,6 +3135,58 @@ class EngineController extends ChangeNotifier {
   final Map<String, _HitsAccumulator> _hits = <String, _HitsAccumulator>{};
   final Map<String, _ActiveConnectionAcc> _activeConnections =
       <String, _ActiveConnectionAcc>{};
+  final Map<String, _SessionDestinationAcc> _sessionDestinations =
+      <String, _SessionDestinationAcc>{};
+  final Map<String, String> _sessionDestinationSeenIds = <String, String>{};
+  final List<ClosedConnection> _closedConnections = <ClosedConnection>[];
+
+  /// Session destinations, busiest first. Live counts are derived
+  /// from the active set at read time.
+  List<SessionDestination> get sessionDestinations {
+    final Map<String, int> liveByHost = <String, int>{};
+    for (final _ActiveConnectionAcc acc in _activeConnections.values) {
+      final String host = _sessionHostOf(acc.domain, acc.destination);
+      if (host.isNotEmpty) liveByHost[host] = (liveByHost[host] ?? 0) + 1;
+    }
+    final list = _sessionDestinations.values
+        .map((a) => SessionDestination(
+              host: a.host,
+              connections: a.connections,
+              uplinkBytes: a.uplinkBytes,
+              downlinkBytes: a.downlinkBytes,
+              outbounds: List<String>.unmodifiable(a.outbounds),
+              lastActiveAt: a.lastActiveAt,
+              liveConnections: liveByHost[a.host] ?? 0,
+            ))
+        .toList()
+      ..sort((a, b) {
+        final byBytes = b.totalBytes.compareTo(a.totalBytes);
+        if (byBytes != 0) return byBytes;
+        final byCount = b.connections.compareTo(a.connections);
+        return byCount != 0 ? byCount : a.host.compareTo(b.host);
+      });
+    return list;
+  }
+
+  /// Most recently closed connections first (ring buffer, max 500,
+  /// session only — cleared when the kernel stops).
+  List<ClosedConnection> get recentClosedConnections =>
+      List<ClosedConnection>.unmodifiable(_closedConnections.reversed);
+
+  static String _sessionHostOf(String domain, String destination) {
+    if (domain.trim().isNotEmpty) return domain.trim().toLowerCase();
+    final String dest = destination.trim();
+    if (dest.isEmpty) return '';
+    if (dest.startsWith('[')) {
+      final int end = dest.indexOf(']');
+      return end > 0 ? dest.substring(1, end).toLowerCase() : dest.toLowerCase();
+    }
+    final List<String> parts = dest.split(':');
+    if (parts.length == 2 && int.tryParse(parts[1]) != null) {
+      return parts[0].toLowerCase();
+    }
+    return dest.toLowerCase();
+  }
 
   /// Live connections tracked from CommandConnections events.
   int get activeConnections => _activeConnections.length;
@@ -3110,7 +3242,37 @@ class EngineController extends ChangeNotifier {
       // attached mid-session) still create the entry.
       if (event.id.isNotEmpty) {
         if (event.isClosed) {
-          _activeConnections.remove(event.id);
+          final _ActiveConnectionAcc? closing =
+              _activeConnections.remove(event.id);
+          // Snapshot for 最近已关闭 (final deltas included). An
+          // unseen id still records what the event itself carries.
+          _closedConnections.add(ClosedConnection(
+            id: event.id,
+            domain: event.domain.isNotEmpty
+                ? event.domain
+                : (closing?.domain ?? ''),
+            destination: event.destination.isNotEmpty
+                ? event.destination
+                : (closing?.destination ?? ''),
+            outbound: event.outbound.isNotEmpty
+                ? event.outbound
+                : (closing?.outbound ?? ''),
+            outboundType: event.outboundType.isNotEmpty
+                ? event.outboundType
+                : (closing?.outboundType ?? ''),
+            rule: event.rule.isNotEmpty ? event.rule : (closing?.rule ?? ''),
+            network:
+                event.network.isNotEmpty ? event.network : (closing?.network ?? ''),
+            uplinkBytes: (closing?.uplinkBytes ?? 0) +
+                (event.uplinkDelta > 0 ? event.uplinkDelta : 0),
+            downlinkBytes: (closing?.downlinkBytes ?? 0) +
+                (event.downlinkDelta > 0 ? event.downlinkDelta : 0),
+            since: closing?.since ?? _clock(),
+            closedAt: _clock(),
+          ));
+          while (_closedConnections.length > 500) {
+            _closedConnections.removeAt(0);
+          }
         } else {
           final acc = _activeConnections.putIfAbsent(
             event.id,
@@ -3143,6 +3305,66 @@ class EngineController extends ChangeNotifier {
             });
             if (oldestId == null) break;
             _activeConnections.remove(oldestId);
+          }
+        }
+      }
+      // Session destination accumulation: independent of the
+      // per-policy 记录命中 opt-out below (this is the user's own
+      // destination ranking, not policy hit statistics).
+      {
+        String host = _sessionHostOf(event.domain, event.destination);
+        if (host.isEmpty && event.isClosed && event.id.isNotEmpty) {
+          host = _sessionDestinationSeenIds[event.id] ?? '';
+        }
+        if (host.isNotEmpty) {
+          final _SessionDestinationAcc dest = _sessionDestinations.putIfAbsent(
+            host,
+            () => _SessionDestinationAcc(host, _clock()),
+          );
+          if (event.id.isEmpty) {
+            dest.connections++;
+          } else {
+            final String? previousHost = _sessionDestinationSeenIds[event.id];
+            if (previousHost == null) {
+              dest.connections++;
+              _sessionDestinationSeenIds[event.id] = host;
+              while (_sessionDestinationSeenIds.length > 5000) {
+                _sessionDestinationSeenIds
+                    .remove(_sessionDestinationSeenIds.keys.first);
+              }
+            } else if (previousHost != host) {
+              // Domain sniffed after connect: move the connection
+              // count to the real host (bytes already counted stay
+              // where their deltas landed).
+              final _SessionDestinationAcc? prev =
+                  _sessionDestinations[previousHost];
+              if (prev != null && prev.connections > 0) prev.connections--;
+              dest.connections++;
+              _sessionDestinationSeenIds[event.id] = host;
+            }
+          }
+          if (event.uplinkDelta > 0) dest.uplinkBytes += event.uplinkDelta;
+          if (event.downlinkDelta > 0) {
+            dest.downlinkBytes += event.downlinkDelta;
+          }
+          if (event.outbound.isNotEmpty &&
+              !dest.outbounds.contains(event.outbound)) {
+            dest.outbounds.add(event.outbound);
+          }
+          dest.lastActiveAt = _clock();
+          // Bound memory: evict the quietest destination past cap.
+          while (_sessionDestinations.length > 500) {
+            String? quietest;
+            int? quietestBytes;
+            _sessionDestinations.forEach((String h, _SessionDestinationAcc a) {
+              if (h == host) return;
+              if (quietestBytes == null || a.totalBytes < quietestBytes!) {
+                quietest = h;
+                quietestBytes = a.totalBytes;
+              }
+            });
+            if (quietest == null) break;
+            _sessionDestinations.remove(quietest);
           }
         }
       }

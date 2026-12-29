@@ -115,7 +115,10 @@ void main() {
 
   test('leak presets derive and manual change becomes custom', () {
     final AppSettings s = AppSettings();
-    expect(s.leakPresetName(false), 'balanced');
+    // Out-of-box defaults + scene QUIC guard = balanced (recommended).
+    expect(s.leakPresetName(true), 'balanced');
+    expect(s.applyLeakPreset('balanced'), isTrue);
+    expect(s.leakPresetName(true), 'balanced');
     expect(s.applyLeakPreset('strict'), isTrue);
     expect(s.leakPresetName(true), 'strict');
     expect(s.webrtcLeakProtection, isTrue);

@@ -10,8 +10,9 @@ void main() {
     expect(HomeCards.all, contains(HomeCards.network));
     final List<String> d = HomeCards.defaults;
     expect(d.indexOf(HomeCards.network), d.indexOf(HomeCards.exit) + 1);
-    expect(d.indexOf(HomeCards.network),
-        lessThan(d.indexOf(HomeCards.quickActions)));
+    expect(HomeCards.all, isNot(contains('quickActions')));
+    expect(HomeCards.sanitize(<String>['quickActions', HomeCards.network]),
+        <String>[HomeCards.network]);
   });
 
   test('parseIpWho / parseIpInfo extract detail, reject garbage', () {
@@ -90,5 +91,40 @@ void main() {
     expect(find.textContaining('192.168.1.5'), findsOneWidget);
     expect(find.textContaining('8.8.8.8'), findsOneWidget);
     expect(find.text('未检测到'), findsOneWidget); // IPv6 honest empty
+  });
+
+  testWidgets('refreshKey change re-measures (node switch)', (tester) async {
+    int calls = 0;
+    Future<NetworkSnapshot> fetcher() async {
+      calls++;
+      return NetworkSnapshot(
+        exit: ExitIpDetail(ip: '10.0.0.$calls', source: 'test'),
+      );
+    }
+
+    Widget card(String key) => MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: NetworkCard(
+              connected: true,
+              proxyPort: 7890,
+              refreshKey: key,
+              fetcher: fetcher,
+            ),
+          ),
+        );
+    await tester.pumpWidget(card('node-a'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('10.0.0.1'), findsOneWidget);
+    await tester.pumpWidget(card('node-b'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('10.0.0.2'), findsOneWidget);
+    // Delayed retest after hot reload lands.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('10.0.0.3'), findsOneWidget);
   });
 }

@@ -95,7 +95,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('video.example.com').first);
     await tester.pumpAndSettle();
-    expect(find.textContaining('条活动连接'), findsWidgets);
+    expect(find.textContaining('本次会话 1 条连接'), findsOneWidget);
     await tester.tap(find.text('video.example.com').last);
     await tester.pumpAndSettle();
     expect(find.text('连接详情'), findsOneWidget);

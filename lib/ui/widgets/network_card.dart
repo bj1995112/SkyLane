@@ -1,13 +1,17 @@
 /// 首页「网络」卡片：出口 IP 详细 + 本地网络。
 ///
-/// 位置：默认布局在「当前出口」之后、「快捷操作」之前——先看
+/// 位置：默认布局在「当前出口」之后——先看
 /// 走哪个节点，再看实际出口是什么，最后才是快捷入口。卡片可
 /// 在编辑模式拖拽/移除，也可从卡片库加回。
 ///
-/// 数据全部实测（见 data/network_info.dart）：连接时请求经
-/// TUN 发出，显示真实代理出口；未连接显示直连基线并明示。
-/// 连接状态变化时自动重测，右上角可手动刷新；点出口 IP 复制。
+/// 数据全部实测（见 data/network_info.dart）：自身包被排除出
+/// TUN，连接时请求改经本地混合入站发出，显示真实代理出口；
+/// 未连接显示直连基线并明示。连接状态或当前出口变化时自动
+/// 重测（切换后延迟复测一次，等热重载生效），右上角可手动
+/// 刷新；点出口 IP 复制。
 library;
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,13 +25,23 @@ class NetworkCard extends StatefulWidget {
   const NetworkCard({
     super.key,
     required this.connected,
-    this.fetcher = fetchNetworkSnapshot,
+    this.proxyPort = 0,
+    this.refreshKey = '',
+    this.fetcher,
   });
 
   final bool connected;
 
-  /// Injectable for tests.
-  final Future<NetworkSnapshot> Function() fetcher;
+  /// Local mixed inbound port while connected (0 = direct).
+  final int proxyPort;
+
+  /// Changes when the current exit node/mode changes, so the
+  /// card re-measures instead of showing the previous exit.
+  final String refreshKey;
+
+  /// Injectable for tests; defaults to the real snapshot fetch
+  /// through [proxyPort].
+  final Future<NetworkSnapshot> Function()? fetcher;
 
   @override
   State<NetworkCard> createState() => _NetworkCardState();
@@ -45,16 +59,38 @@ class _NetworkCardState extends State<NetworkCard> {
     _refresh();
   }
 
+  Timer? _retestTimer;
+
+  @override
+  void dispose() {
+    _retestTimer?.cancel();
+    super.dispose();
+  }
+
   @override
   void didUpdateWidget(NetworkCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.connected != widget.connected) _refresh();
+    if (oldWidget.connected != widget.connected ||
+        oldWidget.proxyPort != widget.proxyPort ||
+        oldWidget.refreshKey != widget.refreshKey) {
+      _refresh();
+      // Node switches hot-reload the kernel asynchronously; the
+      // first probe can still exit via the old node, so retest
+      // once the reload has had time to land.
+      _retestTimer?.cancel();
+      if (widget.connected) {
+        _retestTimer = Timer(const Duration(seconds: 3), () {
+          if (mounted) _refresh();
+        });
+      }
+    }
   }
 
   Future<void> _refresh() async {
     final int gen = ++_generation;
     setState(() => _loading = true);
-    final NetworkSnapshot snap = await widget.fetcher();
+    final NetworkSnapshot snap = await (widget.fetcher ??
+        () => fetchNetworkSnapshot(proxyPort: widget.proxyPort))();
     if (!mounted || gen != _generation) return;
     setState(() {
       _snap = snap;
@@ -66,7 +102,11 @@ class _NetworkCardState extends State<NetworkCard> {
     await Clipboard.setData(ClipboardData(text: value));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('已复制$label：$value')),
+      SnackBar(
+        content: Text('已复制$label：$value'),
+        duration: const Duration(milliseconds: 2400),
+        persist: false,
+      ),
     );
   }
 

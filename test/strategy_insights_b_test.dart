@@ -173,12 +173,17 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.textContaining('时间范围只作用于流量总览与活跃热力'), findsOneWidget);
+    expect(find.text('现在怎么样'), findsOneWidget);
+    expect(find.textContaining('本次会话口径'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('今日（未满一天）'), 300,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('今日（未满一天）'), findsOneWidget);
     expect(find.text('近 7 天日均'), findsOneWidget);
     expect(find.text('峰值日（近 30 天）'), findsOneWidget);
 
     // Destinations collapse to 8 with an expand-all affordance.
+    await tester.scrollUntilVisible(find.text('host0.example.com'), -300,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('host9.example.com'), findsNothing);
     await tester.scrollUntilVisible(find.text('展开全部 10 条'), 300,
         scrollable: find.byType(Scrollable).first);
@@ -242,9 +247,11 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Traffic overview'), findsOneWidget);
-    expect(find.text('Decision Mix'), findsOneWidget);
-    expect(find.textContaining('The range only drives'), findsOneWidget);
+    expect(find.text('Right now'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Traffic history'), 300,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Traffic history'), findsOneWidget);
+    expect(find.textContaining('range drives this card only'), findsOneWidget);
     expect(find.text('Today (partial)'), findsOneWidget);
   });
 }

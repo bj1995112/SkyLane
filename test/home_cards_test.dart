@@ -18,7 +18,12 @@ void main() {
     expect(HomeCards.sanitize(null), HomeCards.defaults);
     expect(
       HomeCards.sanitize(<String>['exit', 'bogus', 'exit', 'traffic']),
-      <String>['exit', 'traffic'],
+      <String>['exit', 'trafficSession'],
+    );
+    // Legacy traffic + session merge into one card at first position.
+    expect(
+      HomeCards.sanitize(<String>['session', 'exit', 'traffic']),
+      <String>['trafficSession', 'exit'],
     );
     expect(HomeCards.sanitize(<String>[]), isEmpty);
     // Legacy 'scenario' card id (removed home card) drops out.
@@ -26,6 +31,19 @@ void main() {
       HomeCards.sanitize(<String>['scenario', 'exit']),
       <String>['exit'],
     );
+    // Deleted/merged cards: connections + quickActions drop,
+    // todayTraffic merges into trafficSession, latency into exit.
+    expect(
+      HomeCards.sanitize(
+          <String>['connections', 'quickActions', 'todayTraffic', 'latency']),
+      <String>['trafficSession', 'exit'],
+    );
+    expect(HomeCards.all, <String>[
+      'connection',
+      'exit',
+      'trafficSession',
+      'network',
+    ]);
   });
 
   test('home cards persist through the store and reset to default', () async {
@@ -39,9 +57,9 @@ void main() {
     expect(controller.homeCardsCustomised, isFalse);
 
     controller.setHomeCards(<String>[
-      HomeCards.latency,
+      HomeCards.network,
       HomeCards.connection,
-      HomeCards.todayTraffic,
+      HomeCards.trafficSession,
     ]);
     await controller.flushSaves();
 
@@ -49,9 +67,9 @@ void main() {
         AppController(store: AppStore(directory: dir));
     await reloaded.load();
     expect(reloaded.homeCardIds, <String>[
-      HomeCards.latency,
+      HomeCards.network,
       HomeCards.connection,
-      HomeCards.todayTraffic,
+      HomeCards.trafficSession,
     ]);
     expect(reloaded.homeCardsCustomised, isTrue);
 
@@ -88,9 +106,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     // Default borrowed form.
-    expect(find.text('实时流量'), findsOneWidget);
-    expect(find.text('快捷操作'), findsOneWidget);
-    expect(find.text('今日流量'), findsNothing);
+    expect(find.text('流量与会话'), findsOneWidget);
+    expect(find.text('快捷操作'), findsNothing);
+    expect(find.text('今日合计'), findsOneWidget);
 
     Future<void> reveal(Finder finder, double delta) async {
       await tester.scrollUntilVisible(
@@ -108,26 +126,25 @@ void main() {
       }
     }
 
-    // Enter edit mode, open the library, add 今日流量 + 延迟.
-    // （场景切换卡已移除：模板单一入口在策略页场景卡。）
+    // Enter edit mode: library now only holds cards not on the
+    // home (defaults cover the whole library), so remove 网络
+    // first, then add it back from the library.
     await tester.tap(find.byIcon(Icons.dashboard_customize_outlined));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('编辑首页卡片'), findsOneWidget);
+    await reveal(find.byTooltip('移除网络卡片'), 300);
+    await tester.tap(find.byTooltip('移除网络卡片'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(controller.homeCardIds, isNot(contains(HomeCards.network)));
     await reveal(find.text('添加卡片'), 300);
     await tester.tap(find.text('添加卡片'));
     await settle();
     expect(find.text('卡片库'), findsOneWidget);
-    await tester.tap(find.text('今日流量'));
+    expect(find.text('今日流量'), findsNothing);
+    expect(find.text('延迟'), findsNothing);
+    await tester.tap(find.text('网络'));
     await settle();
-    expect(controller.homeCardIds.last, HomeCards.todayTraffic);
-
-    await reveal(find.text('添加卡片'), 300);
-    await tester.tap(find.text('添加卡片'));
-    await settle();
-    expect(find.text('场景切换'), findsNothing);
-    await tester.tap(find.text('延迟'));
-    await settle();
-    expect(controller.homeCardIds.last, HomeCards.latency);
+    expect(controller.homeCardIds.last, HomeCards.network);
 
     // Drag the first card down: order changes and persists.
     final List<String> beforeDrag = controller.homeCardIds;
@@ -145,22 +162,14 @@ void main() {
     expect(controller.homeCardIds, isNot(beforeDrag));
     expect(controller.homeCardIds.toSet(), beforeDrag.toSet());
 
-    // Remove 快捷操作 from edit mode.
-    await reveal(find.byTooltip('移除快捷操作卡片'), 300);
-    await tester.tap(find.byTooltip('移除快捷操作卡片'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(controller.homeCardIds, isNot(contains(HomeCards.quickActions)));
-
-    // Done: optional cards render with real/honest content.
+    // Done: merged sections render inside their host cards.
     await reveal(find.text('完成'), -300);
     await tester.tap(find.text('完成'));
     await tester.pump(const Duration(milliseconds: 400));
-    await reveal(find.text('今日流量'), 300);
+    await reveal(find.text('今日合计'), 300);
     expect(find.text('今日合计'), findsOneWidget);
-    // No scenario card on home anymore (single entry: strategy
-    // page scene card); the added latency card renders instead.
     expect(find.text('场景切换'), findsNothing);
-    await reveal(find.text('延迟'), 300);
-    expect(find.text('尚未导入节点'), findsWidgets);
+    await reveal(find.text('最快节点'), 300);
+    expect(find.text('最快节点'), findsOneWidget);
   });
 }

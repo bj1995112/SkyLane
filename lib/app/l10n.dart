@@ -106,6 +106,7 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '测速': 'Test',
   '搜索节点 / 地区 / 协议': 'Search node / region / protocol',
   '实时流量': 'Live Traffic',
+  '流量与会话': 'Traffic & Session',
   '本次会话': 'This Session',
   '今日流量': 'Today',
   '场景切换': 'Scene',

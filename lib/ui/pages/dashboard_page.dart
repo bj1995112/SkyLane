@@ -1,6 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -16,26 +14,21 @@ import '../../data/home_cards.dart';
 import '../../data/node_probe.dart';
 import '../../data/app_store.dart' show NodeLatency;
 import '../../data/node_view.dart' show protocolLabelOf, regionNameOf;
-import '../../data/share_link.dart';
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/exit_node_tile.dart';
 import '../widgets/log_center.dart';
 import '../widgets/network_card.dart';
-import 'network_page.dart';
-import 'settings_page.dart' show showSettingsDrawer;
-import '../widgets/qr_share.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 
-/// 首页 — 连接开关、模式分段、实时流量、本次会话、当前出口与快捷入口。
+/// 首页 — 连接开关、模式分段、流量与会话、当前出口与网络。
 ///
 /// Everything shown is wired to real state: connection/mode go through
 /// [EngineController] (mode = the built-in direct / recommended /
 /// global presets, hot-reloaded while running), traffic and session
-/// numbers come from kernel traffic events, and the quick actions run
-/// real TCP latency probes / a real HTTPS IP lookup. Where the kernel
+/// numbers come from kernel traffic events. Where the kernel
 /// does not report a metric yet (per-connection count, measured exit
 /// IP) the UI says so instead of inventing a number.
 class DashboardPage extends StatefulWidget {
@@ -148,7 +141,7 @@ class _DashboardPageState extends State<DashboardPage>
     _cardTickTimer = Timer(_cardTickInterval, _bumpCardTick);
   }
 
-  /// Session-duration seconds for the 本次会话 card. The 1 s
+  /// Session-duration seconds for the 流量与会话 card. The 1 s
   /// ticker writes here only, so ticking rebuilds just the
   /// duration text, never the page.
   final ValueNotifier<int> _durationSeconds = ValueNotifier<int>(0);
@@ -230,7 +223,6 @@ class _DashboardPageState extends State<DashboardPage>
   /// Home card edit mode: drag to reorder, remove, add from the
   /// library. Every change persists immediately via the controller.
   bool _editingCards = false;
-  String? _lastExitIp;
 
   /// Manual-mode node list search on the current-exit card.
   final TextEditingController _exitSearchController = TextEditingController();
@@ -426,26 +418,13 @@ class _DashboardPageState extends State<DashboardPage>
     _shellSignature = _computeShellSignature();
     final List<String> cards = widget.controller.homeCardIds;
     if (_editingCards) return _editList(context, cards);
-    // Lazy list: only visible cards are built. 实时流量 + 本次会话
-    // sit side by side on wide layouts when adjacent (the
-    // default form); that pairing is one list item.
-    final List<List<String>> items = <List<String>>[];
-    for (int i = 0; i < cards.length; i++) {
-      final bool pair = i + 1 < cards.length &&
-          ((cards[i] == HomeCards.traffic &&
-                  cards[i + 1] == HomeCards.session) ||
-              (cards[i] == HomeCards.session &&
-                  cards[i + 1] == HomeCards.traffic));
-      if (pair) {
-        items.add(<String>[cards[i], cards[i + 1]]);
-        i++;
-      } else {
-        items.add(<String>[cards[i]]);
-      }
-    }
+    // Lazy list: only visible cards are built, one item per card.
+    final List<List<String>> items = <List<String>>[
+      for (final String id in cards) <String>[id],
+    ];
     final bool showError = engine.lastError != null && !connected;
     // Item 0 is the top bar, then the optional error banner,
-    // then one item per card (or traffic/session pair), then
+    // then one item per card, then
     // the empty-home placeholder when every card was removed.
     final int headerCount = showError ? 2 : 1;
     final int itemCount = headerCount + items.length + (cards.isEmpty ? 1 : 0);
@@ -490,29 +469,7 @@ class _DashboardPageState extends State<DashboardPage>
         return Padding(
           key: ValueKey<String>('home-item-${group.join('-')}'),
           padding: EdgeInsets.only(bottom: last ? 0 : AppSpacing.cardGap),
-          child: group.length == 1
-              ? _isolatedCard(context, group.first)
-              : LayoutBuilder(
-                  builder: (BuildContext context, BoxConstraints constraints) {
-                    if (constraints.maxWidth >= 760) {
-                      return Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Expanded(child: _isolatedCard(context, group[0])),
-                          const SizedBox(width: AppSpacing.cardGap),
-                          Expanded(child: _isolatedCard(context, group[1])),
-                        ],
-                      );
-                    }
-                    return Column(
-                      children: <Widget>[
-                        _isolatedCard(context, group[0]),
-                        const SizedBox(height: AppSpacing.cardGap),
-                        _isolatedCard(context, group[1]),
-                      ],
-                    );
-                  },
-                ),
+          child: _isolatedCard(context, group.first),
         );
       },
     );
@@ -610,8 +567,8 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   /// Data signature for cards that are expensive or static
-  /// enough to memoize; null for the live cards （实时流量 /
-  /// 本次会话 / 连接数）, which rebuild on each tick but only
+  /// enough to memoize; null for the live cards （流量与会话 /
+  /// 连接数）, which rebuild on each tick but only
   /// themselves. Every field the card reads must appear here,
   /// or the card would serve stale data.
   int? _cardSignature(BuildContext context, String id) {
@@ -635,36 +592,6 @@ class _DashboardPageState extends State<DashboardPage>
         );
       case HomeCards.exit:
         return Object.hash(common, _exitSignature());
-      case HomeCards.quickActions:
-        return Object.hash(
-          common,
-          _lastExitIp,
-          widget.selectedExit?.id,
-          widget.selectedExit?.name,
-        );
-      case HomeCards.latency:
-        return Object.hash(
-          common,
-          _probing,
-          widget.selectedExit?.id,
-          widget.selectedExit?.name,
-          identityHashCode(widget.exits),
-          _latencyGeneration,
-          widget.selectedExit == null
-              ? null
-              : _latencyFailureLabel(widget.selectedExit!.id),
-        );
-      case HomeCards.todayTraffic:
-        final InsightsSnapshot snap = engine.insights;
-        final List<DailyTraffic> week = engine.dailyTrafficLastDays(7);
-        return Object.hash(
-          common,
-          snap.todayDownlinkBytes,
-          snap.todayUplinkBytes,
-          Object.hashAll(
-            week.map((DailyTraffic d) => Object.hash(d.day, d.totalBytes)),
-          ),
-        );
       default:
         return null;
     }
@@ -757,14 +684,19 @@ class _DashboardPageState extends State<DashboardPage>
               _modeSegment(context),
             ],
           ),
-        HomeCards.traffic => _trafficCard(context),
-        HomeCards.session => _sessionCard(context),
+        HomeCards.trafficSession => _trafficSessionCard(context),
         HomeCards.exit => _exitStackCard(context),
-        HomeCards.quickActions => _quickActions(context),
-        HomeCards.todayTraffic => _todayTrafficCard(context),
-        HomeCards.latency => _latencyCard(context),
-        HomeCards.connections => _connectionsCard(context),
-        HomeCards.network => NetworkCard(connected: connected),
+        HomeCards.network => NetworkCard(
+            connected: connected,
+            proxyPort: connected ? engine.profile.mixedPort : 0,
+            refreshKey: <String>[
+              widget.selectedExit?.id ?? '',
+              engine.profile.finalPoolId ?? '',
+              for (final ExitPool pool in engine.profile.pools)
+                '${pool.id}:${pool.selectorType.name}:'
+                    '${pool.selectedNodeId ?? ''}',
+            ].join('|'),
+          ),
         _ => const SizedBox.shrink(),
       };
 
@@ -775,29 +707,12 @@ class _DashboardPageState extends State<DashboardPage>
       '连接状态',
       '连接圆环与直连/规则/全局模式',
     ),
-    HomeCards.exit: (Icons.route_outlined, '当前出口', '当前节点与各出口池路线'),
-    HomeCards.traffic: (Icons.show_chart, '实时速率', '上下行速率与折线'),
-    HomeCards.todayTraffic: (
-      Icons.calendar_today_outlined,
-      '今日流量',
-      '今日上下行与近 7 天用量',
-    ),
-    HomeCards.latency: (Icons.speed_outlined, '延迟', '当前出口延迟与最快节点'),
-    HomeCards.connections: (
-      Icons.swap_horiz,
-      '连接数',
-      '活跃连接数与热门目的地',
-    ),
-    HomeCards.session: (Icons.timer_outlined, '本次会话', '连接时长与会话流量'),
+    HomeCards.exit: (Icons.route_outlined, '当前出口', '当前节点、路线与最快节点'),
+    HomeCards.trafficSession: (Icons.show_chart, '流量与会话', '实时速率、会话与今日流量'),
     HomeCards.network: (
       Icons.public_outlined,
       '网络',
       '出口 IP / 地区 / 运营商 / ASN 与本地网络',
-    ),
-    HomeCards.quickActions: (
-      Icons.grid_view_outlined,
-      '快捷操作',
-      '网络诊断 / IP 检测 / 分享 / 设置',
     ),
   };
 
@@ -1000,219 +915,6 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   // ------------------------------------------------------------------
-  // Optional cards: today traffic / scenario / latency / connections
-  // ------------------------------------------------------------------
-  Widget _todayTrafficCard(BuildContext context) {
-    final InsightsSnapshot snap = engine.insights;
-    final List<DailyTraffic> week = engine.dailyTrafficLastDays(7);
-    final int maxBytes = week.fold(
-      1,
-      (int m, DailyTraffic d) => d.totalBytes > m ? d.totalBytes : m,
-    );
-    return SectionCard(
-      title: context.tr('今日流量'),
-      subtitle: '按本地自然日累计（内核上报）',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: _sessionStat(
-                  context,
-                  label: context.tr('今日合计'),
-                  value: _formatBytes(
-                    snap.todayDownlinkBytes + snap.todayUplinkBytes,
-                  ),
-                ),
-              ),
-              Expanded(
-                child: _sessionStat(
-                  context,
-                  label: context.tr('下载'),
-                  value: _formatBytes(snap.todayDownlinkBytes),
-                ),
-              ),
-              Expanded(
-                child: _sessionStat(
-                  context,
-                  label: context.tr('上传'),
-                  value: _formatBytes(snap.todayUplinkBytes),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              for (final DailyTraffic day in week)
-                Expanded(
-                  child: Column(
-                    children: <Widget>[
-                      Container(
-                        height: 6 + 42 * (day.totalBytes / maxBytes),
-                        margin: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.s3),
-                        decoration: BoxDecoration(
-                          color: day.day == week.last.day
-                              ? AppColors.accent
-                              : AppColors.accent.withValues(alpha: 0.35),
-                          borderRadius: BorderRadius.circular(AppRadius.xxs),
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.xs),
-                      Text(
-                        day.day.substring(8),
-                        style: AppText.of(context).caption(),
-                      ),
-                    ],
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xxs),
-          Text('近 7 天（柱高为当日总流量）', style: AppText.of(context).caption()),
-        ],
-      ),
-    );
-  }
-
-  Widget _latencyCard(BuildContext context) {
-    final ExitNode? node = widget.selectedExit;
-    final Map<String, int?> latencies = _latencyMs;
-    final List<ExitNode> measured =
-        widget.exits.where((ExitNode e) => latencies[e.id] != null).toList()
-          ..sort(
-            (ExitNode a, ExitNode b) =>
-                latencies[a.id]!.compareTo(latencies[b.id]!),
-          );
-    return SectionCard(
-      title: context.tr('延迟'),
-      subtitle: node == null
-          ? context.tr('尚未导入节点')
-          : '${context.tr('当前出口')} ${node.name}${_latencyLabel(node.id)}',
-      // No speed-test button here: the current-exit card header
-      // is the single home speed-test entry.
-      child: measured.isEmpty
-          ? Text(
-              widget.exits.isEmpty
-                  ? context.pick('导入节点后测速，这里显示最快节点。',
-                      'Import nodes and run a speed test to see the fastest.')
-                  : context.pick('还没有测速结果，在当前出口卡点「测速」。',
-                      'No results yet — tap Test on the Current Exit card.'),
-              style: AppText.of(context).bodySmall(),
-            )
-          : Column(
-              children: <Widget>[
-                for (final ExitNode exit in measured.take(3))
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(vertical: AppSpacing.s3),
-                    child: Row(
-                      children: <Widget>[
-                        RegionBadge(code: exit.regionCode, size: 30),
-                        const SizedBox(width: AppSpacing.sm),
-                        Expanded(
-                          child: Text(
-                            exit.name,
-                            style: AppText.of(context).bodySmall(
-                              context.palette.textPrimary,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        Text(
-                          '${latencies[exit.id]} ms',
-                          style: AppText.of(context).mono(
-                            size: 13,
-                            color: AppColors.latencyColor(latencies[exit.id]!),
-                            weight: FontWeight.w700,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-              ],
-            ),
-    );
-  }
-
-  Widget _connectionsCard(BuildContext context) {
-    final List<ActiveConnection> active = engine.activeConnectionList;
-    final Map<String, int> byHost = <String, int>{};
-    for (final ActiveConnection c in active) {
-      byHost[c.host] = (byHost[c.host] ?? 0) + c.totalBytes;
-    }
-    final List<MapEntry<String, int>> top = byHost.entries.toList()
-      ..sort((a, b) => b.value.compareTo(a.value));
-    return SectionCard(
-      title: context.tr('连接数'),
-      subtitle: connected ? '内核上报的活跃连接' : '未连接 · 无活跃连接',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: _sessionStat(
-                  context,
-                  label: context.tr('活跃连接'),
-                  value: connected ? '${engine.activeConnections}' : '—',
-                ),
-              ),
-              Expanded(
-                child: _sessionStat(
-                  context,
-                  label: context.tr('入站'),
-                  value: engine.connectionsIn?.toString() ?? '—',
-                ),
-              ),
-              Expanded(
-                child: _sessionStat(
-                  context,
-                  label: context.tr('出站'),
-                  value: engine.connectionsOut?.toString() ?? '—',
-                ),
-              ),
-            ],
-          ),
-          if (top.isNotEmpty) ...<Widget>[
-            const SizedBox(height: AppSpacing.md),
-            Text(context.tr('热门目的地'), style: AppText.of(context).caption()),
-            const SizedBox(height: AppSpacing.xs),
-            for (final MapEntry<String, int> e in top.take(3))
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
-                child: Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        e.key,
-                        style: AppText.of(context).bodySmall(
-                          context.palette.textPrimary,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    Text(
-                      _formatBytes(e.value),
-                      style: AppText.of(context).mono(size: 12),
-                    ),
-                  ],
-                ),
-              ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------------
   // Top bar: title + version, status capsule, notification bell
   // ------------------------------------------------------------------
   Widget _topBar(BuildContext context) {
@@ -1225,15 +927,19 @@ class _DashboardPageState extends State<DashboardPage>
         // Narrow screens: the status capsule drops the inbound
         // detail and ellipsizes instead of squeezing the title
         // or overflowing the row.
-        final bool narrow = constraints.maxWidth < 360;
-        return Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
+        final bool narrow = constraints.maxWidth < 380;
+        // Two rows: title + right-aligned options on row one,
+        // version · kernel full-width on row two so the kernel
+        // version is never ellipsized away by the capsule.
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  FittedBox(
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: narrow ? 140 : 190),
+                  child: FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Text(
@@ -1247,42 +953,31 @@ class _DashboardPageState extends State<DashboardPage>
                           .copyWith(fontSize: AppType.hero, height: 1.15),
                     ),
                   ),
-                  const SizedBox(height: AppSpacing.xxs),
-                  Text(
-                    '${context.pick('版本', 'Version')} ${AppConfig.versionLabel}'
-                    '${engine.kernelVersion != null ? ' · ${context.pick('内核', 'Core')} ${engine.kernelVersion}' : ''}',
-                    style: AppText.of(context).caption(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            Flexible(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.s10, vertical: AppSpacing.s6),
-                decoration: BoxDecoration(
-                  color: context.palette.surface,
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                  border: Border.all(color: context.palette.border),
                 ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    StatusDot(
-                      color: connected
-                          ? AppColors.success
-                          : (_busy
-                              ? AppColors.warning
-                              : (engine.kernelState == KernelState.error
-                                  ? AppColors.danger
-                                  : AppColors.neutral)),
-                      size: 7,
-                    ),
-                    const SizedBox(width: AppSpacing.s6),
-                    Flexible(
-                      child: Text(
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.s10, vertical: AppSpacing.s6),
+                  decoration: BoxDecoration(
+                    color: context.palette.surface,
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                    border: Border.all(color: context.palette.border),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      StatusDot(
+                        color: connected
+                            ? AppColors.success
+                            : (_busy
+                                ? AppColors.warning
+                                : (engine.kernelState == KernelState.error
+                                    ? AppColors.danger
+                                    : AppColors.neutral)),
+                        size: 7,
+                      ),
+                      const SizedBox(width: AppSpacing.s6),
+                      Text(
                         narrow
                             ? context.tr(_stateLabel)
                             : '${context.tr(_stateLabel)} · $inbound',
@@ -1291,44 +986,12 @@ class _DashboardPageState extends State<DashboardPage>
                         style: AppText.of(context)
                             .caption(context.palette.textPrimary),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Tooltip(
-              message: context.tr(_editingCards ? '完成编辑' : '编辑首页卡片'),
-              child: Material(
-                color: context.palette.surface,
-                shape: CircleBorder(
-                  side: BorderSide(color: context.palette.border),
-                ),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: () => setState(() => _editingCards = !_editingCards),
-                  child: SizedBox(
-                    width: 40,
-                    height: 40,
-                    child: Icon(
-                      _editingCards
-                          ? Icons.check
-                          : Icons.dashboard_customize_outlined,
-                      size: 20,
-                    ),
+                    ],
                   ),
                 ),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Stack(
-              clipBehavior: Clip.none,
-              children: <Widget>[
+                const SizedBox(width: AppSpacing.sm),
                 Tooltip(
-                  message: errors > 0
-                      ? context.pick(
-                          '日志中心（$errors 条错误）', 'Log Center ($errors errors)')
-                      : context.tr('日志中心'),
+                  message: context.tr(_editingCards ? '完成编辑' : '编辑首页卡片'),
                   child: Material(
                     color: context.palette.surface,
                     shape: CircleBorder(
@@ -1336,44 +999,86 @@ class _DashboardPageState extends State<DashboardPage>
                     ),
                     child: InkWell(
                       customBorder: const CircleBorder(),
-                      onTap: () => showLogCenter(
-                        context,
-                        engine: engine,
-                        initialLevel: errors > 0 ? '错误' : '全部级别',
-                      ),
-                      child: const SizedBox(
+                      onTap: () =>
+                          setState(() => _editingCards = !_editingCards),
+                      child: SizedBox(
                         width: 40,
                         height: 40,
-                        child:
-                            Icon(Icons.notifications_none_outlined, size: 20),
-                      ),
-                    ),
-                  ),
-                ),
-                if (errors > 0)
-                  Positioned(
-                    right: -2,
-                    top: -2,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.s5,
-                        vertical: AppSpacing.s1,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.danger,
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                      ),
-                      child: Text(
-                        errors > 99 ? '99+' : '$errors',
-                        style: const TextStyle(
-                          color: AppColors.white,
-                          fontSize: AppType.micro,
-                          fontWeight: FontWeight.w700,
+                        child: Icon(
+                          _editingCards
+                              ? Icons.check
+                              : Icons.dashboard_customize_outlined,
+                          size: 20,
                         ),
                       ),
                     ),
                   ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    Tooltip(
+                      message: errors > 0
+                          ? context.pick('日志中心（$errors 条错误）',
+                              'Log Center ($errors errors)')
+                          : context.tr('日志中心'),
+                      child: Material(
+                        color: context.palette.surface,
+                        shape: CircleBorder(
+                          side: BorderSide(color: context.palette.border),
+                        ),
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () => showLogCenter(
+                            context,
+                            engine: engine,
+                            initialLevel: errors > 0 ? '错误' : '全部级别',
+                          ),
+                          child: const SizedBox(
+                            width: 40,
+                            height: 40,
+                            child: Icon(Icons.notifications_none_outlined,
+                                size: 20),
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (errors > 0)
+                      Positioned(
+                        right: -2,
+                        top: -2,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.s5,
+                            vertical: AppSpacing.s1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.danger,
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                          ),
+                          child: Text(
+                            errors > 99 ? '99+' : '$errors',
+                            style: const TextStyle(
+                              color: AppColors.white,
+                              fontSize: AppType.micro,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ],
+            ),
+            const SizedBox(height: AppSpacing.xxs),
+            Text(
+              '${context.pick('版本', 'Version')} ${AppConfig.versionLabel}'
+              '${engine.kernelVersion != null ? ' · ${context.pick('内核', 'Core')} ${engine.kernelVersion}' : ''}'
+              ' · $inbound',
+              style: AppText.of(context).caption(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
           ],
         );
@@ -1595,14 +1300,20 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   // ------------------------------------------------------------------
-  // Live traffic card (kernel events)
+  // Merged traffic + session card: live rates + sparkline on top,
+  // session duration / bytes / connections below one divider.
   // ------------------------------------------------------------------
-  Widget _trafficCard(BuildContext context) {
+  Widget _trafficSessionCard(BuildContext context) {
     final TrafficStats? traffic = engine.lastTraffic;
     final List<TrafficPoint> history = engine.trafficHistory;
+    final InsightsSnapshot snap = engine.insights;
+    final int sessionTotal =
+        snap.sessionDownlinkBytes + snap.sessionUplinkBytes;
     return SectionCard(
-      title: context.tr('实时流量'),
-      subtitle: connected ? '内核上报的上下行速率' : '未连接 · 无实时数据',
+      title: context.tr('流量与会话'),
+      subtitle: connected
+          ? '实时速率 · 自连接建立起累计'
+          : (snap.hasData ? '未连接 · 上次会话数据' : '未连接 · 无实时数据'),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
@@ -1662,8 +1373,126 @@ class _DashboardPageState extends State<DashboardPage>
               ],
             ),
           ],
+          const SizedBox(height: AppSpacing.md),
+          Divider(height: 1, color: context.palette.border),
+          const SizedBox(height: AppSpacing.md),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: ValueListenableBuilder<int>(
+                  valueListenable: _durationSeconds,
+                  builder:
+                      (BuildContext context, int seconds, Widget? child) {
+                    return _sessionStat(
+                      context,
+                      label: '连接时长',
+                      value: formatDuration(seconds),
+                    );
+                  },
+                ),
+              ),
+              Expanded(
+                child: _sessionStat(
+                  context,
+                  label: '会话流量',
+                  value: _formatBytes(sessionTotal),
+                  detail:
+                      '↓ ${_formatBytes(snap.sessionDownlinkBytes)} · ↑ ${_formatBytes(snap.sessionUplinkBytes)}',
+                ),
+              ),
+              Expanded(
+                child: _sessionStat(
+                  context,
+                  label: '连接数',
+                  value: engine.connectionsIn?.toString() ?? '—',
+                  detail: engine.connectionsIn == null
+                      ? (connected ? '等待上报' : '未连接')
+                      : '入 ${engine.connectionsIn} · 出 ${engine.connectionsOut ?? 0}',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Divider(height: 1, color: context.palette.border),
+          const SizedBox(height: AppSpacing.md),
+          _todaySection(context, snap),
         ],
       ),
+    );
+  }
+
+  /// 今日流量 section merged into the traffic/session card:
+  /// today's totals + last-7-days mini bars (daily buckets).
+  Widget _todaySection(BuildContext context, InsightsSnapshot snap) {
+    final List<DailyTraffic> week = engine.dailyTrafficLastDays(7);
+    final int maxBytes = week.fold(
+      1,
+      (int m, DailyTraffic d) => d.totalBytes > m ? d.totalBytes : m,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: _sessionStat(
+                context,
+                label: context.tr('今日合计'),
+                value: _formatBytes(
+                  snap.todayDownlinkBytes + snap.todayUplinkBytes,
+                ),
+              ),
+            ),
+            Expanded(
+              child: _sessionStat(
+                context,
+                label: context.tr('下载'),
+                value: _formatBytes(snap.todayDownlinkBytes),
+              ),
+            ),
+            Expanded(
+              child: _sessionStat(
+                context,
+                label: context.tr('上传'),
+                value: _formatBytes(snap.todayUplinkBytes),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: <Widget>[
+            for (final DailyTraffic day in week)
+              Expanded(
+                child: Column(
+                  children: <Widget>[
+                    Container(
+                      height: 6 + 36 * (day.totalBytes / maxBytes),
+                      margin: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.s3),
+                      decoration: BoxDecoration(
+                        color: day.day == week.last.day
+                            ? AppColors.accent
+                            : AppColors.accent.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(AppRadius.xxs),
+                      ),
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    Text(
+                      day.day.substring(8),
+                      style: AppText.of(context).caption(),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.xxs),
+        Text('近 7 天（柱高为当日总流量）', style: AppText.of(context).caption()),
+      ],
     );
   }
 
@@ -1703,58 +1532,6 @@ class _DashboardPageState extends State<DashboardPage>
           ),
         ),
       ],
-    );
-  }
-
-  // ------------------------------------------------------------------
-  // Session card (real accumulated counters)
-  // ------------------------------------------------------------------
-  Widget _sessionCard(BuildContext context) {
-    final InsightsSnapshot snap = engine.insights;
-    final int sessionTotal =
-        snap.sessionDownlinkBytes + snap.sessionUplinkBytes;
-    return SectionCard(
-      title: context.tr('本次会话'),
-      subtitle: connected ? '自连接建立起累计' : (snap.hasData ? '上次会话数据' : '尚未连接过'),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Expanded(
-            child: ValueListenableBuilder<int>(
-              valueListenable: _durationSeconds,
-              builder: (BuildContext context, int seconds, Widget? child) {
-                return _sessionStat(
-                  context,
-                  label: '连接时长',
-                  value: formatDuration(seconds),
-                );
-              },
-            ),
-          ),
-          Expanded(
-            child: _sessionStat(
-              context,
-              label: '会话流量',
-              value: _formatBytes(sessionTotal),
-              detail:
-                  '↓ ${_formatBytes(snap.sessionDownlinkBytes)} · ↑ ${_formatBytes(snap.sessionUplinkBytes)}',
-            ),
-          ),
-          Expanded(
-            child: _sessionStat(
-              context,
-              label: '连接数',
-              // CommandStatus connectionsIn/Out, reported ~1/s
-              // while connected; null = not connected / no
-              // sample yet, shown honestly instead of a fake 0.
-              value: engine.connectionsIn?.toString() ?? '—',
-              detail: engine.connectionsIn == null
-                  ? (connected ? '等待上报' : '未连接')
-                  : '入 ${engine.connectionsIn} · 出 ${engine.connectionsOut ?? 0}',
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -2056,6 +1833,11 @@ class _DashboardPageState extends State<DashboardPage>
                               ],
                             ),
                     ),
+                    // Manual mode already lists nodes in latency
+                    // order; fastest section would duplicate it.
+                    if (pool?.selectorType != SelectorType.manual)
+                      _fastestNodesSection(context,
+                          excludeId: current.node?.id),
                     if (expandable) ...<Widget>[
                       const SizedBox(height: AppSpacing.sm),
                       Align(
@@ -2086,6 +1868,93 @@ class _DashboardPageState extends State<DashboardPage>
             ),
           ],
         ),
+      ],
+    );
+  }
+
+  /// Fastest measured nodes, merged from the old standalone 延迟
+  /// card into the exit card. Tap a row to pin that exit.
+  Widget _fastestNodesSection(BuildContext context, {String? excludeId}) {
+    final Map<String, int?> latencies = _latencyMs;
+    final List<ExitNode> allMeasured =
+        widget.exits.where((ExitNode e) => latencies[e.id] != null).toList()
+          ..sort(
+            (ExitNode a, ExitNode b) =>
+                latencies[a.id]!.compareTo(latencies[b.id]!),
+          );
+    // Current exit already shows above with its latency; the
+    // fastest list is for switching, so exclude it.
+    final List<ExitNode> measured = allMeasured
+        .where((ExitNode e) =>
+            e.id != (excludeId ?? widget.selectedExit?.id))
+        .toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const SizedBox(height: AppSpacing.md),
+        Divider(height: 1, color: context.palette.border),
+        const SizedBox(height: AppSpacing.sm),
+        Row(
+          children: <Widget>[
+            Text(
+              context.tr('最快节点'),
+              style: AppText.of(context)
+                  .caption(context.palette.textSecondary)
+                  .copyWith(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Text(
+                measured.isEmpty
+                    ? (widget.exits.isEmpty
+                        ? context.pick('导入节点后测速，这里显示最快节点。',
+                            'Import nodes and test to see the fastest.')
+                        : allMeasured.isNotEmpty
+                            ? context.pick('当前出口已在最快之列',
+                                'Current exit is already among the fastest')
+                            : context.pick('还没有测速结果，点右上角「测速」。',
+                                'No results yet — tap Test above.'))
+                    : context.pick('点按切换到该节点', 'Tap to switch'),
+                style: AppText.of(context).caption(),
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        for (final ExitNode exit in measured.take(3))
+          InkWell(
+            onTap: () => widget.onExitSelected(exit),
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: AppSpacing.s3),
+              child: Row(
+                children: <Widget>[
+                  RegionBadge(code: exit.regionCode, size: 30),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Text(
+                      exit.name,
+                      style: AppText.of(context).bodySmall(
+                        context.palette.textPrimary,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text(
+                    '${latencies[exit.id]} ms',
+                    style: AppText.of(context).mono(
+                      size: 13,
+                      color: AppColors.latencyColor(latencies[exit.id]!),
+                      weight: FontWeight.w700,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -3049,133 +2918,6 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   // ------------------------------------------------------------------
-  // Quick actions (2x2)
-  // ------------------------------------------------------------------
-  Widget _quickActions(BuildContext context) {
-    final ExitNode? node = widget.selectedExit;
-    final List<_QuickAction> actions = <_QuickAction>[
-      // Speed test lives on the current-exit card header only;
-      // this slot is network diagnostics instead of a second
-      // entry to the same sheet.
-      _QuickAction(
-        icon: Icons.monitor_heart_outlined,
-        color: AppColors.catBlue,
-        title: '网络诊断',
-        subtitle: '连接、DNS、出口与泄漏',
-        onTap: () => Navigator.of(context).push(
-          MaterialPageRoute<void>(
-            builder: (BuildContext routeContext) => Scaffold(
-              body: NetworkPage(engine: engine, controller: widget.controller),
-            ),
-          ),
-        ),
-      ),
-      _QuickAction(
-        icon: Icons.travel_explore_outlined,
-        color: AppColors.catTeal,
-        title: context.tr('IP 检测'),
-        subtitle: _lastExitIp ?? '查看当前出口 IP',
-        onTap: () => _showIpCheck(context),
-      ),
-      _QuickAction(
-        icon: Icons.qr_code_2_outlined,
-        color: AppColors.catViolet,
-        title: context.tr('分享节点'),
-        subtitle: node == null ? '先选择节点' : node.name,
-        onTap: () => _showShare(context),
-      ),
-      _QuickAction(
-        icon: Icons.settings_outlined,
-        color: AppColors.catAmber,
-        title: '设置',
-        subtitle: '连接、内核与日志中心',
-        onTap: () => showSettingsDrawer(
-          context,
-          engine: engine,
-          controller: widget.controller,
-        ),
-      ),
-    ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.only(
-              left: AppSpacing.xxs, bottom: AppSpacing.sm),
-          child: Text(context.tr('快捷操作'),
-              style: AppText.of(context).sectionTitle()),
-        ),
-        GridView.count(
-          crossAxisCount: 2,
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: AppSpacing.cardGap,
-          crossAxisSpacing: AppSpacing.cardGap,
-          childAspectRatio: 2.35,
-          children: <Widget>[
-            for (final _QuickAction action in actions)
-              _quickTile(context, action),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _quickTile(BuildContext context, _QuickAction action) {
-    return Material(
-      color: context.palette.surface,
-      borderRadius: BorderRadius.circular(AppRadius.tile),
-      child: InkWell(
-        onTap: action.onTap,
-        borderRadius: BorderRadius.circular(AppRadius.tile),
-        child: Container(
-          padding: const EdgeInsets.all(AppSpacing.s14),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.tile),
-            border: Border.all(color: context.palette.border),
-          ),
-          child: Row(
-            children: <Widget>[
-              Container(
-                width: AppSpacing.iconTile,
-                height: AppSpacing.iconTile,
-                decoration: BoxDecoration(
-                  color: action.color.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(AppRadius.iconTile),
-                ),
-                child: Icon(action.icon, size: 18, color: action.color),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      context.tr(action.title),
-                      style: AppText.of(context)
-                          .body(context.palette.textPrimary)
-                          .copyWith(fontWeight: FontWeight.w700),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    Text(
-                      context.tr(action.subtitle),
-                      style: AppText.of(context).caption(),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------------
   // Bottom sheets
   // ------------------------------------------------------------------
   void _showSheet(
@@ -3452,67 +3194,6 @@ class _DashboardPageState extends State<DashboardPage>
     }
   }
 
-  /// Real HTTPS lookup of the current egress IP. With TUN connected
-  /// the request leaves through the proxy exit; otherwise it shows
-  /// the direct network's IP — the sheet states which.
-  void _showIpCheck(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (BuildContext sheetContext) {
-        return StatefulBuilder(
-          builder: (BuildContext context, StateSetter setSheetState) {
-            return _IpCheckSheet(
-              connected: connected,
-              modeLabel: _modeLabels[_mode]!,
-              onResult: (String ip) {
-                _lastExitIp = ip;
-                if (mounted) setState(() {});
-              },
-            );
-          },
-        );
-      },
-    );
-  }
-
-  /// Share the selected node: QR code of its standard protocol
-  /// link (qr_flutter) plus the link text for copying, in the
-  /// shared share drawer.
-  void _showShare(BuildContext context) {
-    final ExitNode? exit = widget.selectedExit;
-    ProxyNode? node;
-    if (exit != null) {
-      for (final ProxyNode n in engine.nodes) {
-        if (n.id == exit.id) node = n;
-      }
-    }
-    if (node == null) {
-      _showSheet(
-        context,
-        title: context.tr('分享节点'),
-        children: const <Widget>[
-          _SheetEmpty(
-            icon: Icons.qr_code_2_outlined,
-            title: '暂无可分享的节点',
-            detail: '先导入节点并选定当前出口，再回来分享。',
-          ),
-        ],
-      );
-      return;
-    }
-    showQrShareSheet(
-      context,
-      title: context.tr('分享节点'),
-      subtitle: node.name,
-      data: shareLinkOf(node),
-      copyLabel: '复制节点链接',
-      copiedMessage: '节点链接已复制（含凭据，勿公开传播）',
-      warning: '对方扫码或在任意客户端粘贴链接即可导入此节点。'
-          '链接内含节点凭据，请勿公开传播。',
-    );
-  }
-
   static String _formatBytes(int bytes) {
     if (bytes < 1024) return '$bytes B';
     if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
@@ -3566,22 +3247,6 @@ ButtonStyle _blackCapsuleStyle(BuildContext context) {
   );
 }
 
-class _QuickAction {
-  const _QuickAction({
-    required this.icon,
-    required this.color,
-    required this.title,
-    required this.subtitle,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final Color color;
-  final String title;
-  final String subtitle;
-  final VoidCallback onTap;
-}
-
 /// Centred honest empty state for sheets.
 class _SheetEmpty extends StatelessWidget {
   const _SheetEmpty({
@@ -3624,166 +3289,6 @@ class _SheetEmpty extends StatelessWidget {
             textAlign: TextAlign.center,
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// IP-check sheet: performs a real HTTPS request on open.
-class _IpCheckSheet extends StatefulWidget {
-  const _IpCheckSheet({
-    required this.connected,
-    required this.modeLabel,
-    required this.onResult,
-  });
-
-  final bool connected;
-  final String modeLabel;
-  final ValueChanged<String> onResult;
-
-  @override
-  State<_IpCheckSheet> createState() => _IpCheckSheetState();
-}
-
-class _IpCheckSheetState extends State<_IpCheckSheet> {
-  bool _loading = true;
-  String? _ip;
-  String? _source;
-  int? _elapsedMs;
-  String? _error;
-
-  @override
-  void initState() {
-    super.initState();
-    _run();
-  }
-
-  Future<void> _run() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    const List<String> endpoints = <String>[
-      'https://api.ipify.org?format=json',
-      'https://ipinfo.io/json',
-    ];
-    final Stopwatch watch = Stopwatch()..start();
-    Object? lastError;
-    for (final String endpoint in endpoints) {
-      final HttpClient client = HttpClient()
-        ..connectionTimeout = const Duration(seconds: 8);
-      try {
-        final HttpClientRequest request = await client.getUrl(
-          Uri.parse(endpoint),
-        );
-        request.headers.set(HttpHeaders.userAgentHeader, 'SkyLane');
-        final HttpClientResponse response = await request.close().timeout(
-              const Duration(seconds: 10),
-            );
-        final String body = await response.transform(utf8.decoder).join();
-        if (response.statusCode != 200) {
-          throw HttpException('HTTP ${response.statusCode}');
-        }
-        final Object? decoded = jsonDecode(body);
-        final String? ip = decoded is Map ? decoded['ip']?.toString() : null;
-        if (ip == null || ip.isEmpty) {
-          throw const FormatException('响应中没有 IP 字段');
-        }
-        watch.stop();
-        if (!mounted) return;
-        setState(() {
-          _loading = false;
-          _ip = ip;
-          _source = Uri.parse(endpoint).host;
-          _elapsedMs = watch.elapsedMilliseconds;
-        });
-        widget.onResult(ip);
-        return;
-      } catch (e) {
-        lastError = e;
-      } finally {
-        client.close(force: true);
-      }
-    }
-    if (!mounted) return;
-    setState(() {
-      _loading = false;
-      _error = '检测失败：$lastError';
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-          AppSpacing.page,
-          AppSpacing.s10,
-          AppSpacing.page,
-          AppSpacing.xl,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const _SheetHandle(),
-            const SizedBox(height: AppSpacing.lg),
-            Text(
-              context.tr('IP 检测'),
-              style: AppText.of(context)
-                  .pageTitle()
-                  .copyWith(fontSize: AppType.metric),
-            ),
-            const SizedBox(height: AppSpacing.xxs),
-            Text(
-              widget.connected
-                  ? '已连接（${widget.modeLabel}模式），请求经当前网络路径发出，'
-                      '显示的是实际出口 IP。'
-                  : '未连接，显示的是当前直连网络的出口 IP。',
-              style: AppText.of(context).bodySmall(),
-            ),
-            const SizedBox(height: AppSpacing.lg),
-            if (_loading)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: AppSpacing.xl),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else if (_error != null)
-              _SheetEmpty(
-                icon: Icons.cloud_off_outlined,
-                title: '没能拿到出口 IP',
-                detail: _error!,
-              )
-            else
-              Center(
-                child: Column(
-                  children: <Widget>[
-                    Text(
-                      _ip ?? '—',
-                      style: AppText.of(
-                        context,
-                      ).mono(size: 26, weight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: AppSpacing.xs),
-                    Text(
-                      '来源 $_source · 耗时 $_elapsedMs ms',
-                      style: AppText.of(context).caption(),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: AppSpacing.lg),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                style: _blackCapsuleStyle(context),
-                onPressed: _loading ? null : _run,
-                icon: const Icon(Icons.refresh, size: 17),
-                label: Text(context.tr('重新检测')),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

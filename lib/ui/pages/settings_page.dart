@@ -32,12 +32,14 @@ void persistAppSettings(AppController controller) {
   controller.updateSettings((AppSettings _) {});
 }
 
-/// 「一键推荐」button shown in every settings group header (main
-/// settings groups and the DNS drawer sub-groups). One tap applies
-/// that group's recommended defaults through the same save paths
-/// as the individual rows (so a running kernel hot-reloads), and
-/// the confirmation snackbar carries an undo that restores the
-/// exact pre-apply values of that group only.
+/// Small 「恢复推荐」 text link in a settings group header (main
+/// settings groups and the DNS drawer sub-groups). The prominent
+/// one-tap entry lives once at the top of the page/drawer
+/// (「一键全部推荐」); per-group restore stays deliberately quiet.
+/// One tap applies that group's recommended defaults through the
+/// same save paths as the individual rows (so a running kernel
+/// hot-reloads), and the confirmation snackbar carries an undo
+/// that restores the exact pre-apply values of that group only.
 class _RecommendedButton extends StatelessWidget {
   const _RecommendedButton({required this.group, required this.onPressed});
 
@@ -47,18 +49,47 @@ class _RecommendedButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return TextButton.icon(
+    return TextButton(
       key: ValueKey<String>('recommended-$group'),
       style: TextButton.styleFrom(
         minimumSize: const Size(0, 40),
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-        foregroundColor: context.palette.primarySolid,
-        textStyle: AppText.of(context).bodySmall().copyWith(
-            fontSize: AppType.bodyCompact, fontWeight: FontWeight.w600),
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+        foregroundColor: context.palette.textMuted,
+        textStyle: AppText.of(context)
+            .bodySmall()
+            .copyWith(fontSize: AppType.caption, fontWeight: FontWeight.w500),
       ),
       onPressed: onPressed,
-      icon: const Icon(Icons.auto_fix_high_outlined, size: 16),
-      label: Text(context.pick('一键推荐', 'Recommended')),
+      child: Text(context.pick('恢复推荐', 'Restore recommended')),
+    );
+  }
+}
+
+/// The single prominent 「一键全部推荐」 entry at the top of the
+/// settings page / DNS drawer: applies every group's recommended
+/// defaults at once (one confirmation, one undo for all).
+class _AllRecommendedButton extends StatelessWidget {
+  const _AllRecommendedButton({required this.onPressed, this.label});
+
+  final VoidCallback onPressed;
+
+  /// Defaults to 一键全部推荐； the DNS drawer passes its own.
+  final String? label;
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton.icon(
+      key: const ValueKey<String>('recommended-all'),
+      style: FilledButton.styleFrom(
+        minimumSize: const Size.fromHeight(44),
+        backgroundColor: context.palette.primarySolid,
+        foregroundColor: context.palette.onPrimary,
+        textStyle:
+            AppText.of(context).body().copyWith(fontWeight: FontWeight.w700),
+      ),
+      onPressed: onPressed,
+      icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
+      label: Text(label ?? context.pick('一键全部推荐', 'Apply all recommended')),
     );
   }
 }
@@ -84,6 +115,7 @@ void _showRecommendedApplied(
         'Recommended $group settings applied (hot-reloads while connected)',
       )),
       duration: const Duration(seconds: 6),
+      persist: false, // action snackbars persist by default
       behavior: SnackBarBehavior.floating,
       margin: EdgeInsets.fromLTRB(
         AppSpacing.lg,
@@ -148,7 +180,7 @@ class SkyGroupCard extends StatelessWidget {
 }
 
 /// Small group heading above a [SkyGroupCard]. Pass
-/// [onRecommended] to add the group's 「一键推荐」 button;
+/// [onRecommended] to add the group's small 「恢复推荐」 link;
 /// [recommendedGroup] names the group for the button when the
 /// visible [title] is not distinctive enough (e.g. DNS 高级).
 class SkyGroupTitle extends StatelessWidget {
@@ -800,9 +832,22 @@ class _SettingsContentState extends State<_SettingsContent>
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
 
-  /// Collapsed setting groups by title. 内核高级 (the longest
-  /// group) starts folded; searching force-expands matches.
-  final Set<String> _collapsedGroups = <String>{'内核高级'};
+  /// Collapsed setting groups by title. Every group starts
+  /// folded (headers + 恢复推荐 stay visible, tap to expand);
+  /// searching force-expands matches.
+  final Set<String> _collapsedGroups = <String>{
+    '测速与省电',
+    '连接',
+    '分应用与 Wi-Fi',
+    'TUN',
+    '防泄漏',
+    '内核',
+    '内核高级',
+    '日志',
+    'TLS',
+    '更新',
+    '订阅与关于',
+  };
 
   bool _checkingUpdate = false;
   String? _latestReleaseUrl;
@@ -972,10 +1017,62 @@ class _SettingsContentState extends State<_SettingsContent>
   }
 
   void _showUndone() {
-    if (mounted) showSkySnackBar(context, '已撤销，恢复应用前设置');
+    if (mounted && !_batchUndoing) {
+      showSkySnackBar(context, '已撤销，恢复应用前设置');
+    }
   }
 
-  /// 「一键推荐」 per settings group: apply the group's
+  /// Batch state for the top 「一键全部推荐」: while applying all
+  /// groups, per-group confirmations are collected instead of
+  /// shown, so the user gets one snackbar whose undo restores
+  /// every group (reverse order, so overlapping fields such as
+  /// verbose logs / sniff end back at their original values).
+  bool _batchApplying = false;
+  bool _batchUndoing = false;
+  final List<VoidCallback> _batchUndos = <VoidCallback>[];
+
+  void _notifyRecommended(String group, VoidCallback undo) {
+    if (_batchApplying) {
+      _batchUndos.add(undo);
+    } else {
+      _showRecommendedApplied(context, group, undo);
+    }
+  }
+
+  static const List<String> _allRecommendedGroups = <String>[
+    '测速与省电',
+    '连接',
+    '分应用与 Wi-Fi',
+    'TUN',
+    '防泄漏',
+    '内核',
+    '内核高级',
+    '日志',
+    'TLS',
+    '更新',
+    '订阅与关于',
+  ];
+
+  void _applyAllRecommended() {
+    _batchApplying = true;
+    _batchUndos.clear();
+    for (final String group in _allRecommendedGroups) {
+      _applyRecommended(group);
+    }
+    _batchApplying = false;
+    final List<VoidCallback> undos = List<VoidCallback>.of(_batchUndos);
+    _batchUndos.clear();
+    _showRecommendedApplied(context, '全部设置', () {
+      _batchUndoing = true;
+      for (final VoidCallback undo in undos.reversed) {
+        undo();
+      }
+      _batchUndoing = false;
+      _showUndone();
+    });
+  }
+
+  /// 「恢复推荐」 per settings group: apply the group's
   /// recommended defaults — the values the rows already label
   /// 推荐 where labelled (均衡测速预设 / 防泄漏均衡 / MTU 9000 /
   /// h2mux / 分片与网络策略关闭·默认 / 规则集每周), otherwise the
@@ -1005,7 +1102,7 @@ class _SettingsContentState extends State<_SettingsContent>
           final String logLevel = _profile.logLevel;
           // 均衡 is the chip labelled 推荐.
           _applyProbePreset(ProbePreset.balanced);
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.exitProbeTiming = exitProbeTiming;
               v.allNodesProbeIntervalMinutes = allNodes;
@@ -1050,7 +1147,7 @@ class _SettingsContentState extends State<_SettingsContent>
             password: lanPassword,
           );
           _syncFieldControllers();
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.autoConnectOnBoot = autoConnect;
               v.killSwitchEnabled = killSwitch;
@@ -1071,7 +1168,7 @@ class _SettingsContentState extends State<_SettingsContent>
           final String mode = _settings.perAppMode;
           // 全部进隧道；已选应用列表保留，手动切回模式即恢复。
           _save((AppSettings v) => v.perAppMode = 'off');
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) => v.perAppMode = mode);
             _showUndone();
           });
@@ -1095,7 +1192,7 @@ class _SettingsContentState extends State<_SettingsContent>
             mixedPort: mixedPortTaken ? mixedPort : 7890,
           ));
           _syncFieldControllers();
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) => v.tunMtu = mtu);
             _applyProfile(_profile.copyWith(
               tunEnabled: tunEnabled,
@@ -1126,7 +1223,7 @@ class _SettingsContentState extends State<_SettingsContent>
             blockQuic: recommendedBlockQuic,
             tunEnabled: true,
           ));
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.killSwitchEnabled = killSwitch;
               v.dnsLeakProtection = dnsLeak;
@@ -1146,7 +1243,7 @@ class _SettingsContentState extends State<_SettingsContent>
         {
           final bool sniff = _settings.sniffEnabled;
           _save((AppSettings v) => v.sniffEnabled = true);
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) => v.sniffEnabled = sniff);
             _showUndone();
           });
@@ -1191,7 +1288,7 @@ class _SettingsContentState extends State<_SettingsContent>
             v.httpInboundPort = 0;
           });
           _syncFieldControllers();
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.cacheFileEnabled = cacheFile;
               v.clashApiEnabled = clashEnabled;
@@ -1219,7 +1316,7 @@ class _SettingsContentState extends State<_SettingsContent>
           final String logLevel = _profile.logLevel;
           _save((AppSettings v) => v.verboseCoreLogs = false);
           _applyProfile(_profile.copyWith(logLevel: 'info'));
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) => v.verboseCoreLogs = verbose);
             _applyProfile(_profile.copyWith(logLevel: logLevel));
             _showUndone();
@@ -1235,7 +1332,7 @@ class _SettingsContentState extends State<_SettingsContent>
             v.tlsSkipVerify = false;
             v.tlsFingerprint = '';
           });
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.tlsSkipVerify = skipVerify;
               v.tlsFingerprint = fingerprint;
@@ -1257,7 +1354,7 @@ class _SettingsContentState extends State<_SettingsContent>
           // the engine setter so the maintenance timer sees it.
           _engine.setRulesetAutoUpdate(enabled: true, intervalHours: 168);
           if (mounted) setState(() {});
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.autoCheckUpdate = autoCheck;
               v.rulesetDownloadViaProxy = viaProxy;
@@ -1274,7 +1371,7 @@ class _SettingsContentState extends State<_SettingsContent>
         {
           final bool askImportScope = _settings.askImportScope;
           _controller.setAskImportScope(true);
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _controller.setAskImportScope(askImportScope);
             _showUndone();
           });
@@ -1452,6 +1549,8 @@ class _SettingsContentState extends State<_SettingsContent>
             ),
           ],
         ),
+        const SizedBox(height: AppSpacing.sm),
+        _AllRecommendedButton(onPressed: _applyAllRecommended),
         if (visible.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
@@ -2145,7 +2244,7 @@ class _SettingsContentState extends State<_SettingsContent>
             ),
             _chipRow(
               title: '防泄漏预设',
-              subtitle: '均衡：DNS+IPv6 进隧道；严格：全开+QUIC 拦截；'
+              subtitle: '均衡（推荐/默认）：DNS+IPv6 进隧道+QUIC 拦截；严格：再加 WebRTC；'
                   '兼容：IPv6 拦截（节点不支持 v6 时）；手动改任一项变自定义',
               options: const <(String, String)>[
                 ('balanced', '均衡'),
@@ -3079,10 +3178,51 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
   }
 
   void _showUndone() {
-    if (mounted) showSkySnackBar(context, '已撤销，恢复应用前设置');
+    if (mounted && !_batchUndoing) {
+      showSkySnackBar(context, '已撤销，恢复应用前设置');
+    }
   }
 
-  /// 「一键推荐」 per DNS sub-group, same contract as the main
+  /// Batch state for the drawer's top 「一键全部推荐」 (same
+  /// contract as the main settings page): one confirmation,
+  /// one undo restoring every DNS sub-group in reverse order.
+  bool _batchApplying = false;
+  bool _batchUndoing = false;
+  final List<VoidCallback> _batchUndos = <VoidCallback>[];
+
+  void _notifyRecommended(String group, VoidCallback undo) {
+    if (_batchApplying) {
+      _batchUndos.add(undo);
+    } else {
+      _showRecommendedApplied(context, group, undo);
+    }
+  }
+
+  void _applyAllDnsRecommended() {
+    _batchApplying = true;
+    _batchUndos.clear();
+    for (final String group in const <String>[
+      'DNS 服务器',
+      '解析策略',
+      'DNS 泄漏防护',
+      'DNS 高级',
+    ]) {
+      _applyDnsRecommended(group);
+    }
+    _batchApplying = false;
+    final List<VoidCallback> undos = List<VoidCallback>.of(_batchUndos);
+    _batchUndos.clear();
+    _showRecommendedApplied(context, '全部 DNS 设置', () {
+      _batchUndoing = true;
+      for (final VoidCallback undo in undos.reversed) {
+        undo();
+      }
+      _batchUndoing = false;
+      _showUndone();
+    });
+  }
+
+  /// 「恢复推荐」 per DNS sub-group, same contract as the main
   /// settings groups: defaults through the manual-edit save
   /// paths (profile DNS via _applyDns, globals via _save, both
   /// hot-reload a running kernel), prior values snapshotted for
@@ -3110,7 +3250,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
             directPath: '/dns-query',
           ));
           _syncDnsControllers();
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) => v.dnsSegment = dnsSegment);
             if (mounted) {
               setState(() {
@@ -3144,7 +3284,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
             v.dnsRespectRules = true;
             v.dnsFallbackFilter = null;
           });
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _applyDns(_dns.copyWith(
               strategy: strategy,
               fakeIpEnabled: fakeIp,
@@ -3160,7 +3300,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
         {
           final bool dnsLeak = _settings.dnsLeakProtection;
           _save((AppSettings v) => v.dnsLeakProtection = true);
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) => v.dnsLeakProtection = dnsLeak);
             _showUndone();
           });
@@ -3187,7 +3327,7 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
             v.dnsQueryTimeoutSeconds = 0;
           });
           _syncDnsControllers();
-          _showRecommendedApplied(context, group, () {
+          _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.dnsReverseMapping = reverseMapping;
               v.dnsOptimisticCache = optimisticCache;
@@ -3690,6 +3830,10 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        _AllRecommendedButton(
+          onPressed: _applyAllDnsRecommended,
+          label: context.pick('一键全部推荐（DNS）', 'Apply all DNS recommended'),
+        ),
         _serversGroup(),
         _strategyGroup(),
         _leakGroup(),

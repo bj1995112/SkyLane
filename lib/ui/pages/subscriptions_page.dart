@@ -419,6 +419,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       SnackBar(
         content: Text(message),
         duration: const Duration(seconds: 6),
+        // Flutter defaults persist=true when an action is present,
+        // which would keep this toast on screen forever.
+        persist: false,
         behavior: SnackBarBehavior.floating,
         margin: EdgeInsets.fromLTRB(
           AppSpacing.lg,

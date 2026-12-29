@@ -309,7 +309,9 @@ class AppSettings {
   /// `compat`, or `custom` after any manual change.
   String leakPresetName(bool blockQuic) {
     if (killSwitchEnabled && dnsLeakProtection && sniffEnabled) {
-      if (ipv6Mode == 'tunnel' && !webrtcLeakProtection && !blockQuic) {
+      // Balanced (recommended, and the out-of-box default) keeps
+      // the scene QUIC guard on; strict adds WebRTC on top.
+      if (ipv6Mode == 'tunnel' && !webrtcLeakProtection && blockQuic) {
         return 'balanced';
       }
       if (ipv6Mode == 'tunnel' && webrtcLeakProtection && blockQuic) {
@@ -339,11 +341,11 @@ class AppSettings {
         webrtcLeakProtection = false;
         ipv6LeakProtection = true;
         return false;
-      default: // balanced
+      default: // balanced (recommended default)
         ipv6Mode = 'tunnel';
         webrtcLeakProtection = false;
         ipv6LeakProtection = true;
-        return false;
+        return true; // QUIC guard on, matching scene defaults
     }
   }
 

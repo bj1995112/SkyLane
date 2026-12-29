@@ -1,4 +1,5 @@
-/// 设置页「一键推荐」: every group header (main settings + DNS
+/// 设置页推荐收敛：顶部「一键全部推荐」一次应用全部组（一次确认、
+/// 一次撤销），组头只留小字「恢复推荐」。每组恢复 (main settings + DNS
 /// drawer sub-groups) applies that group's recommended defaults
 /// through the real save paths, dangerous switches only turn
 /// off, secrets/lists survive, and the snackbar undo restores
@@ -19,7 +20,7 @@ Finder _recommended(String group) =>
 
 Future<void> _tapRecommended(WidgetTester tester, String group) async {
   final Finder button = _recommended(group);
-  expect(button, findsOneWidget, reason: '$group 一键推荐按钮');
+  expect(button, findsOneWidget, reason: '$group 恢复推荐小字');
   await tester.ensureVisible(button);
   await tester.pump();
   await tester.tap(button);
@@ -53,7 +54,7 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('每个设置组一键推荐应用推荐值，危险开关只关不打开', (tester) async {
+  testWidgets('每个设置组恢复推荐应用推荐值，危险开关只关不打开', (tester) async {
     final AppController controller = AppController();
     final AppSettings s = controller.settings;
     // Drive every group away from its recommended values.
@@ -139,7 +140,7 @@ void main() {
     expect(s.tunMtu, 9000);
     expect(engine.profile.mixedPort, 7890);
 
-    // 防泄漏 -> 均衡预设（推荐）: DNS+IPv6 进隧道，WebRTC/QUIC 关。
+    // 防泄漏 -> 均衡预设（推荐/默认）: DNS+IPv6 进隧道+QUIC 拦截，WebRTC 关。
     s
       ..dnsLeakProtection = false
       ..ipv6Mode = 'direct'
@@ -151,7 +152,7 @@ void main() {
     expect(s.dnsLeakProtection, isTrue);
     expect(s.ipv6Mode, 'tunnel');
     expect(s.webrtcLeakProtection, isFalse);
-    expect(engine.profile.blockQuic, isFalse);
+    expect(engine.profile.blockQuic, isTrue);
     expect(engine.profile.tunEnabled, isTrue);
 
     // 内核 -> 协议嗅探开。
@@ -206,7 +207,7 @@ void main() {
     expect(s.askImportScope, isTrue);
   });
 
-  testWidgets('一键推荐可撤销，恢复应用前的值', (tester) async {
+  testWidgets('恢复推荐可撤销，恢复应用前的值', (tester) async {
     final AppController controller = AppController();
     controller.settings
       ..tlsSkipVerify = true
@@ -256,7 +257,7 @@ void main() {
     expect(controller.settings.tunMtu, 1420);
   });
 
-  testWidgets('DNS 抽屉每组一键推荐 + 高级组撤销', (tester) async {
+  testWidgets('DNS 抽屉每组恢复推荐 + 高级组撤销', (tester) async {
     tester.view.physicalSize = const Size(390, 6000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -344,5 +345,83 @@ void main() {
     expect(s.dnsCacheCapacity, 4096);
     expect(s.dnsEcsSubnet, '1.2.3.0/24');
     expect(s.dnsQueryTimeoutSeconds, 3);
+  });
+
+  testWidgets('顶部一键全部推荐一次应用全部组，一次撤销全恢复', (tester) async {
+    final AppController controller = AppController();
+    final AppSettings s = controller.settings;
+    s
+      ..verboseCoreLogs = true
+      ..autoConnectOnBoot = true
+      ..lanShareEnabled = true
+      ..perAppMode = 'exclude'
+      ..tunMtu = 1500
+      ..dnsLeakProtection = false
+      ..ipv6Mode = 'direct'
+      ..sniffEnabled = false
+      ..clashApiEnabled = true
+      ..tlsSkipVerify = true
+      ..autoCheckUpdate = false
+      ..askImportScope = false;
+    final EngineController engine =
+        EngineController(app: controller, store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    engine.setProfile(engine.profile.copyWith(
+      tunEnabled: false,
+      mixedPort: 1081,
+      blockQuic: false,
+      logLevel: 'debug',
+    ));
+    await pumpSettings(tester, controller, engine);
+
+    // One prominent top entry; group headers are quiet small text.
+    expect(
+        find.byKey(const ValueKey<String>('recommended-all')), findsOneWidget);
+    expect(find.text('一键全部推荐'), findsOneWidget);
+    expect(find.text('恢复推荐'), findsNWidgets(11));
+    expect(find.text('一键推荐'), findsNothing);
+
+    await tester.tap(find.byKey(const ValueKey<String>('recommended-all')));
+    await tester.pump();
+    expect(find.textContaining('「全部设置」已应用推荐设置'), findsOneWidget);
+    expect(s.verboseCoreLogs, isFalse);
+    expect(s.autoConnectOnBoot, isFalse);
+    expect(s.lanShareEnabled, isFalse);
+    expect(s.perAppMode, 'off');
+    expect(s.tunMtu, 9000);
+    expect(s.dnsLeakProtection, isTrue);
+    expect(s.ipv6Mode, 'tunnel');
+    expect(s.sniffEnabled, isTrue);
+    expect(s.clashApiEnabled, isFalse);
+    expect(s.tlsSkipVerify, isFalse);
+    expect(s.autoCheckUpdate, isTrue);
+    expect(s.askImportScope, isTrue);
+    expect(engine.profile.tunEnabled, isTrue);
+    expect(engine.profile.mixedPort, 7890);
+    expect(engine.profile.blockQuic, isTrue);
+    expect(engine.profile.logLevel, 'info');
+
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('撤销'));
+    await tester.pumpAndSettle();
+    expect(s.verboseCoreLogs, isTrue);
+    expect(s.autoConnectOnBoot, isTrue);
+    expect(s.lanShareEnabled, isTrue);
+    expect(s.perAppMode, 'exclude');
+    expect(s.tunMtu, 1500);
+    expect(s.dnsLeakProtection, isFalse);
+    expect(s.ipv6Mode, 'direct');
+    expect(s.sniffEnabled, isFalse);
+    expect(s.clashApiEnabled, isTrue);
+    expect(s.tlsSkipVerify, isTrue);
+    expect(s.autoCheckUpdate, isFalse);
+    expect(s.askImportScope, isFalse);
+    expect(engine.profile.tunEnabled, isFalse);
+    expect(engine.profile.mixedPort, 1081);
+    expect(engine.profile.blockQuic, isFalse);
+    expect(engine.profile.logLevel, 'debug');
+    expect(find.textContaining('已撤销'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
   });
 }

@@ -1,7 +1,7 @@
-/// Insights wiring: destinations / recent connections aggregate the
-/// live connection list, decision donut + per-policy rows come from
-/// outbound hits (shared outbounds are not split per policy), and
-/// the overview total follows the selected range.
+/// Insights wiring (four-block redesign): status strip, session
+/// destinations / live / closed connections, decision share bar +
+/// per-policy/by-rule routing, and traffic history whose total
+/// follows the in-card range.
 library;
 
 import 'package:flutter/material.dart';
@@ -263,20 +263,23 @@ void main() {
           EngineController(store: MemoryEngineStateStore());
       addTearDown(engine.dispose);
       await pumpPage(tester, engine);
-      expect(find.text('暂无命中数据'), findsOneWidget);
+      // Block 1 + 2 + 3 empty states.
+      expect(find.text('现在怎么样'), findsOneWidget);
       expect(find.text('暂无目的地数据'), findsOneWidget);
-      // 明细区分段切换：连接 / 规则各自诚实空状态。
-      await tester.tap(find.text('连接'));
+      expect(find.text('暂无命中数据'), findsOneWidget);
+      expect(find.textContaining('不会用策略条数冒充'), findsOneWidget);
+      await tester.tap(find.text('连接 0'));
       await tester.pump();
       expect(find.text('暂无连接明细'), findsOneWidget);
-      await tester.tap(find.text('规则'));
+      await tester.tap(find.text('已关闭 0'));
       await tester.pump();
-      expect(find.text('暂无规则命中'), findsOneWidget);
-      await tester.tap(find.text('目的地'));
+      expect(find.text('暂无已关闭连接'), findsOneWidget);
+      await tester.tap(find.text('目的地 0'));
       await tester.pump();
-      expect(find.textContaining('不会用策略条数冒充'), findsOneWidget);
+      // Block 4: headline total follows the in-card range.
+      await tester.scrollUntilVisible(find.text('今日流量'), 300,
+          scrollable: find.byType(Scrollable).first);
       expect(find.text('今日流量'), findsOneWidget);
-      // Headline total follows the selected range.
       await tester.tap(find.text('7 天'));
       await tester.pump();
       expect(find.text('近 7 天流量'), findsOneWidget);
@@ -285,13 +288,11 @@ void main() {
       expect(find.text('近 30 天流量'), findsOneWidget);
     });
 
-    testWidgets('live connections and hits render in all three cards',
+    testWidgets('live connections and hits render across the four blocks',
         (tester) async {
       final EngineController engine =
           EngineController(store: MemoryEngineStateStore());
       addTearDown(engine.dispose);
-      // Outbound tags from the engine's own (recommended) profile so
-      // the policy mapping exercises the real names.
       final String poolName = engine.profile.pools.first.name;
       engine.debugIngestKernelEvent(
         KernelConnectionsEvent(<KernelConnectionEvent>[
@@ -301,23 +302,46 @@ void main() {
         ]),
       );
       await pumpPage(tester, engine);
-      // Hot destinations: aggregated host appears once per card
-      // (destinations + recent rows are per-connection).
+      // Session destinations aggregated by host.
       expect(find.text('video.example.com'), findsWidgets);
-      expect(find.textContaining('2 条活动连接'), findsOneWidget);
+      expect(find.textContaining('本次 2 条连接'), findsOneWidget);
       expect(find.text('cn.example.com'), findsWidgets);
-      // Decision donut is hit-weighted, labelled as session scope.
-      expect(find.textContaining('本次连接会话 · 按流量加权'), findsOneWidget);
-      expect(find.text('走代理'), findsOneWidget);
-      expect(find.text('直连'), findsWidgets);
-      // Per-policy card shows real connection count, not dashes only.
-      expect(find.textContaining('条连接命中'), findsOneWidget);
-      expect(find.textContaining('不随时间范围'), findsWidgets);
-      // 出口分布小环 + 规则排行分段。
-      expect(find.textContaining('个出口'), findsOneWidget);
-      await tester.tap(find.text('规则'));
+      // Decision share bar is hit-weighted, session scope.
+      await tester.scrollUntilVisible(find.textContaining('决策占比'), 300,
+          scrollable: find.byType(Scrollable).first);
+      expect(find.textContaining('决策占比 · 按流量加权'), findsOneWidget);
+      expect(find.textContaining('走代理'), findsWidgets);
+      expect(find.textContaining('直连'), findsWidgets);
+      // By-policy is the default routing view; by-rule is a toggle
+      // inside the same card (no separate rule-ranking card).
+      expect(find.text('按策略'), findsOneWidget);
+      await tester.tap(find.text('按规则'));
       await tester.pump();
-      expect(find.text('命中规则排行'), findsOneWidget);
+      expect(find.text('未标注规则'), findsOneWidget);
+    });
+
+    testWidgets('destination survives close; closed list keeps the route',
+        (tester) async {
+      final EngineController engine =
+          EngineController(store: MemoryEngineStateStore());
+      addTearDown(engine.dispose);
+      final String poolName = engine.profile.pools.first.name;
+      engine.debugIngestKernelEvent(
+        KernelConnectionsEvent(<KernelConnectionEvent>[
+          ev(0, 'a', 'gone.example.com', poolName, 100, 900),
+          ev(2, 'a', 'gone.example.com', poolName, 0, 100),
+        ]),
+      );
+      await pumpPage(tester, engine);
+      // Session cumulative: still ranked after closing, 0 live.
+      expect(find.text('gone.example.com'), findsWidgets);
+      expect(find.textContaining('活跃 0'), findsOneWidget);
+      expect(engine.sessionDestinations.single.totalBytes, 1100);
+      expect(engine.recentClosedConnections.single.totalBytes, 1100);
+      await tester.tap(find.text('已关闭 1'));
+      await tester.pump();
+      expect(find.text('gone.example.com'), findsWidgets);
+      expect(find.textContaining('关闭 · 持续'), findsOneWidget);
     });
   });
 }

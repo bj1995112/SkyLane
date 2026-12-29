@@ -65,6 +65,9 @@ void main() {
     await pumpSettings(tester, controller, engine);
 
     expect(controller.settings.tunMtu, 9000);
+    // Groups start folded; expand TUN first.
+    await tester.tap(find.text('TUN'));
+    await tester.pump();
     final Finder mtuField = find.widgetWithText(TextField, '9000');
     await tester.ensureVisible(mtuField);
     await tester.pump();

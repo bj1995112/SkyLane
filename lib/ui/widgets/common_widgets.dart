@@ -366,6 +366,7 @@ void showSkySnackBar(BuildContext context, String message) {
     SnackBar(
       content: Text(message),
       duration: AppMotion.toast,
+      persist: false,
       behavior: SnackBarBehavior.floating,
       margin: EdgeInsets.fromLTRB(
         AppSpacing.lg,

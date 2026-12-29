@@ -570,6 +570,7 @@ class _AutomationPageState extends State<_AutomationPage> {
         content: Text(
             context.pick('规则「${rule.name}」已删除', 'Rule "${rule.name}" deleted')),
         duration: const Duration(seconds: 6),
+        persist: false, // action snackbars persist by default
         behavior: SnackBarBehavior.floating,
         action: SnackBarAction(
           label: context.pick('撤销', 'Undo'),

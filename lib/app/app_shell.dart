@@ -74,6 +74,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   EngineController get _engine => widget.engine;
   int _selectedIndex = 0;
 
+  /// 洞察 → 匹配模拟 deep link (domain + request counter).
+  String? _simDomain;
+  int _simRequestId = 0;
+
   /// Tabs mounted so far. Only these get a real page in the stack;
   /// the rest are placeholders until first selected (lazy mount).
   final Set<int> _visited = <int>{0};
@@ -329,9 +333,25 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           onAskImportScopeChanged: _setAskImportScope,
         );
       case 2:
-        return StrategyPage(engine: _engine, sourceNameOf: _sourceNameOf);
+        return StrategyPage(
+          engine: _engine,
+          sourceNameOf: _sourceNameOf,
+          simDomain: _simDomain,
+          simRequestId: _simRequestId,
+          onOpenInsights: () => _selectTab(3),
+        );
       case 3:
-        return InsightsPage(engine: _engine);
+        return InsightsPage(
+          engine: _engine,
+          controller: _controller,
+          onSimulateDomain: (String domain) {
+            setState(() {
+              _simDomain = domain;
+              _simRequestId++;
+            });
+            _selectTab(2);
+          },
+        );
       default:
         // Tools/settings redraw: the page now takes the controller
         // directly (settings + automation persistence) instead of
