@@ -152,6 +152,38 @@ class TrafficPoint {
       value.isFinite && value > 0 ? value : 0;
 }
 
+/// Known-benign native `[stage]` lifecycle diagnostics that older
+/// builds persisted at warn level. They describe a start that
+/// worked (service returned, TUN established, log client up,
+/// watchdog saw a running kernel, a localDNS exchange completed),
+/// so restoring / ingesting them as warnings left stale 警告
+/// entries (and notification noise) for a healthy session.
+/// Returns the downgraded level for such a warn line, or null
+/// when the line is not one of these. Errors are never
+/// downgraded, and any line carrying a failure word stays warn
+/// even if it mentions a benign stage.
+String? _benignStageDowngrade(String level, String message) {
+  if (level != 'warn' || !message.contains('[stage]')) return null;
+  final String m = message.toLowerCase();
+  if (m.contains('fail') ||
+      m.contains('error') ||
+      m.contains('timeout') ||
+      m.contains('panic') ||
+      m.contains('refused')) {
+    return null;
+  }
+  // High-frequency per-query diagnostic: debug, and aggregated
+  // into one counted entry by _logKey.
+  if (message.contains('localDNS exchange')) return 'debug';
+  final bool benign = message.contains('startOrReloadService returned') ||
+      message.contains('stable run') ||
+      message.contains('openTun establish ok') ||
+      message.contains('logClient connected') ||
+      message.contains('logClient ready') ||
+      (message.contains('watchdog fired') && message.contains('state=running'));
+  return benign ? 'info' : null;
+}
+
 class EngineLogEntry {
   const EngineLogEntry({
     required this.at,
@@ -231,13 +263,19 @@ class EngineLogEntry {
         if (lastAt != null) 'lastAt': lastAt!.toIso8601String(),
       };
 
-  factory EngineLogEntry.fromJson(Map<String, dynamic> json) => EngineLogEntry(
-        at: DateTime.tryParse('${json['at']}') ?? DateTime.now(),
-        level: '${json['level'] ?? 'info'}',
-        message: '${json['message'] ?? ''}',
-        count: (json['count'] as num?)?.toInt() ?? 1,
-        lastAt: DateTime.tryParse('${json['lastAt'] ?? ''}'),
-      );
+  factory EngineLogEntry.fromJson(Map<String, dynamic> json) {
+    final String level = '${json['level'] ?? 'info'}';
+    final String message = '${json['message'] ?? ''}';
+    return EngineLogEntry(
+      at: DateTime.tryParse('${json['at']}') ?? DateTime.now(),
+      // Persisted benign [stage] warnings from older builds do
+      // not come back as warnings (see _benignStageDowngrade).
+      level: _benignStageDowngrade(level, message) ?? level,
+      message: message,
+      count: (json['count'] as num?)?.toInt() ?? 1,
+      lastAt: DateTime.tryParse('${json['lastAt'] ?? ''}'),
+    );
+  }
 }
 
 /// Aggregated numbers for the insights page. Everything derives from
@@ -255,9 +293,18 @@ class InsightsSnapshot {
     required this.logCount,
     required this.errorCount,
     required this.connectedSince,
+    this.trafficReported = false,
   });
 
   final bool hasData;
+
+  /// Whether the kernel has reported a traffic/status frame for
+  /// the current connect session. False while connected means
+  /// the stats subscription has not delivered yet: session bytes
+  /// reading 0 then is "unknown", not "no traffic", and the UI
+  /// must say so instead of 本次 0 B. A reported true zero keeps
+  /// the ordinary zero display.
+  final bool trafficReported;
   final int sessionUplinkBytes;
   final int sessionDownlinkBytes;
 
@@ -3928,6 +3975,7 @@ class EngineController extends ChangeNotifier {
         }
         if (state == KernelState.stopped || state == KernelState.error) {
           _connectStage = null;
+          _trafficReportedThisSession = false;
           _cancelWatchdog();
           _onKernelDown(previousState, state, message);
         }
@@ -3974,7 +4022,13 @@ class EngineController extends ChangeNotifier {
         // verbose logs are explicitly on: at debug level the core
         // emits hundreds of lines a minute and every one used to
         // rebuild the whole UI (device jank report 2026-12-28).
-        if (!_verboseCoreLogs && _isVerboseCoreLine(level, message)) {
+        // Native [stage] diagnostics are exempt: they are bounded
+        // lifecycle lines and repeats aggregate into one counted
+        // entry in _log, so a downgrade to debug stays visible
+        // without flooding.
+        if (!_verboseCoreLogs &&
+            _isVerboseCoreLine(level, message) &&
+            !message.contains('[stage]')) {
           return;
         }
         _log(
@@ -4398,6 +4452,9 @@ class EngineController extends ChangeNotifier {
 
     final generation = ++_connectGeneration;
     bool cancelled() => generation != _connectGeneration;
+    // New session: no status frame yet, whatever the previous
+    // session reported.
+    _trafficReportedThisSession = false;
     _kernelState = KernelState.starting;
     _startingConfigCompiled = false;
     _lastError = null;
@@ -5252,11 +5309,26 @@ class EngineController extends ChangeNotifier {
           detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
       final String? tag = tags.poolTags[exitPoolId];
       if (tag != null) {
-        _stampPoolProbed(<String>[exitPoolId]);
-        await KernelChannel.urlTestGroup(tag).catchError((Object e) {
-          _log('warn', '出口测速触发失败（$tag）：$e');
-          return false;
-        });
+        // Re-check right before triggering: the kernel may have
+        // gone down since entry, and a trigger that never landed
+        // must not stamp the ledger as if the pool was probed
+        // (that suppressed every due-check for a full interval).
+        if (!connected) return;
+        bool triggered = false;
+        try {
+          triggered = await KernelChannel.urlTestGroup(tag)
+              .timeout(const Duration(seconds: 15), onTimeout: () => false);
+        } catch (e) {
+          _log('info', '出口测速跳过：内核未就绪，本次未测（$tag）：$e');
+          return;
+        }
+        if (triggered) {
+          _stampPoolProbed(<String>[exitPoolId]);
+        } else {
+          // RPC refused (stats/command client not ready yet):
+          // not a measurement, no ledger stamp, not a warning.
+          _log('info', '出口测速跳过：内核未就绪，本次未测（$tag）');
+        }
       }
     } finally {
       _probingCurrentExit = false;
@@ -5446,11 +5518,14 @@ class EngineController extends ChangeNotifier {
 
   /// Manual 测速全部： force-sweeps every urltest pool group and
   /// waits for fresh delay reports. Returns node id -> delay ms
-  /// (null = no report within [timeout]). With unified delay on,
-  /// runs a second warm round and reports that. Requires a
-  /// running kernel; returns empty when not connected. Manual
-  /// sweeps ignore due-checks and stamp the ledger, resetting
-  /// every automatic schedule's clock for the swept pools.
+  /// (null = triggered but no report within [timeout]). With
+  /// unified delay on, runs a second warm round and reports
+  /// that. Requires a running kernel; returns empty when not
+  /// connected or when no pool's trigger landed (kernel not
+  /// ready: nothing was measured, so no member is recorded as a
+  /// timeout and the ledger is not stamped). Manual sweeps
+  /// ignore due-checks; pools whose trigger landed stamp the
+  /// ledger, resetting every automatic schedule's clock.
   Future<Map<String, int?>> urlTestAll({
     Duration timeout = const Duration(seconds: 15),
   }) =>
@@ -5482,11 +5557,15 @@ class EngineController extends ChangeNotifier {
     sweep = () async {
       try {
         if (!connected || _nodes.isEmpty) return const <String, int?>{};
-        _stampPoolProbed(wantedPools);
         final bool unified = _app?.settings.unifiedDelayEnabled ?? false;
-        Map<String, int?> result = await _urlTestRound(wantedPools, timeout);
+        // Null = no trigger landed (kernel not ready): the whole
+        // sweep is abandoned — no ledger stamp, no latency
+        // writes, and no unified second round against a kernel
+        // that just refused the first.
+        Map<String, int?>? result = await _urlTestRound(wantedPools, timeout);
+        if (result == null) return const <String, int?>{};
         if (unified && connected) {
-          result = await _urlTestRound(wantedPools, timeout);
+          result = await _urlTestRound(wantedPools, timeout) ?? result;
         }
         return result;
       } finally {
@@ -5529,7 +5608,13 @@ class EngineController extends ChangeNotifier {
     return urlTestPools(<String>{bestPoolId}, timeout: timeout);
   }
 
-  Future<Map<String, int?>> _urlTestRound(
+  /// One sweep round. Returns null when no pool's trigger
+  /// landed (disconnected at trigger time, or every urlTestGroup
+  /// RPC refused / errored): the round is abandoned whole — no
+  /// ledger stamp, no latency writes — because nothing was
+  /// measured. Members of pools whose trigger refused stay
+  /// absent from a partial round's result for the same reason.
+  Future<Map<String, int?>?> _urlTestRound(
       Set<String> sweepPoolIds, Duration timeout) async {
     final tags = compileTags(_profile, _nodes,
         detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
@@ -5539,15 +5624,18 @@ class EngineController extends ChangeNotifier {
     // (unmeasured), never a fake timeout overwriting good data.
     final Set<String> urltestPools =
         sweepPoolIds.intersection(urltestPoolIds(_profile, _nodes));
-    final Set<String> wanted = <String>{
+    final Map<String, Set<String>> membersByPool = <String, Set<String>>{
       for (final ExitPool pool in _profile.pools)
         if (urltestPools.contains(pool.id))
-          for (final ProxyNode n in poolMembers(pool))
-            if (tags.nodeTags.containsKey(n.id)) n.id,
+          pool.id: <String>{
+            for (final ProxyNode n in poolMembers(pool))
+              if (tags.nodeTags.containsKey(n.id)) n.id,
+          },
     };
-    final Map<String, int?> results = <String, int?>{
-      for (final String id in wanted) id: null,
-    };
+    // Filled in once triggers land: only members of pools whose
+    // trigger returned true are waited on / recorded.
+    final Set<String> wanted = <String>{};
+    final Map<String, int?> results = <String, int?>{};
     // Only reports stamped in/after the trigger second count, so
     // stale history cannot masquerade as a fresh measurement (a
     // same-second stamp is at most a second old, which is fresh
@@ -5556,7 +5644,7 @@ class EngineController extends ChangeNotifier {
     final Set<String> reported = <String>{};
     final Completer<void> done = Completer<void>();
     void check() {
-      if (done.isCompleted) return;
+      if (done.isCompleted || wanted.isEmpty) return;
       for (final String id in wanted) {
         final int? at = _urlTestTimes[id];
         if (at != null && at >= triggerSec) {
@@ -5569,22 +5657,65 @@ class EngineController extends ChangeNotifier {
 
     _groupsWaiters.add(check);
     try {
-      for (final String poolId in urltestPools)
-        if (tags.poolTags[poolId] case final String poolTag) {
-          unawaited(KernelChannel.urlTestGroup(poolTag).catchError((Object e) {
-            _log('warn', '经代理测速触发失败（$poolTag）：$e');
-            return false;
-          }));
-        }
+      // Re-check right before triggering, then wait for every
+      // trigger's verdict: urlTestGroup returning false (or
+      // throwing) means the kernel command client was not ready
+      // and no probe ran. Treating that as a measurement used
+      // to stamp the ledger and, after the full timeout, record
+      // every member as 经代理测速超时 over its real latency.
+      if (!connected) {
+        _log('info', '经代理测速跳过：内核未就绪，本次未测');
+        return null;
+      }
+      final DateTime deadline = DateTime.now().add(timeout);
+      final List<Future<(String, bool)>> triggers = <Future<(String, bool)>>[
+        for (final String poolId in urltestPools)
+          if (tags.poolTags[poolId] case final String poolTag)
+            () async {
+              try {
+                // Bounded by the round timeout: a wedged RPC
+                // that never answers counts as not landed, it
+                // must not hang the sweep forever.
+                final bool ok = await KernelChannel.urlTestGroup(poolTag)
+                    .timeout(timeout, onTimeout: () => false);
+                return (poolId, ok);
+              } catch (e) {
+                _log('info', '经代理测速跳过：内核未就绪，本次未测（$poolTag）：$e');
+                return (poolId, false);
+              }
+            }(),
+      ];
+      final List<(String, bool)> verdicts = await Future.wait(triggers);
+      final Set<String> triggeredPools = <String>{
+        for (final (String poolId, bool ok) in verdicts)
+          if (ok) poolId,
+      };
+      if (triggeredPools.isEmpty) {
+        _log('info', '经代理测速跳过：内核未就绪，本次未测');
+        return null;
+      }
+      // Only pools that really probed stamp the ledger and have
+      // their members waited on / recorded.
+      _stampPoolProbed(triggeredPools);
+      for (final String poolId in triggeredPools) {
+        wanted.addAll(membersByPool[poolId] ?? const <String>{});
+      }
+      for (final String id in wanted) {
+        results[id] = null;
+      }
       check();
-      await done.future.timeout(timeout, onTimeout: () {});
+      final Duration remaining = deadline.difference(DateTime.now());
+      if (!done.isCompleted && remaining > Duration.zero) {
+        await done.future.timeout(remaining, onTimeout: () {});
+      }
     } finally {
       _groupsWaiters.remove(check);
     }
     // Record the round (including failures) as urltest latencies
     // with the reason kept: reported-but-failed is 未连通, no
     // report within the round timeout is 超时 — neither may fall
-    // back to 未测速 in the lists.
+    // back to 未测速 in the lists. Only triggered pools' members
+    // are in [results], so an untriggered pool never lands here.
     _app?.recordLatencyOutcomes(
       <String, ({int? ms, String? error})>{
         for (final MapEntry<String, int?> e in results.entries)
@@ -5617,6 +5748,16 @@ class EngineController extends ChangeNotifier {
 
   TrafficStats? _lastTraffic;
   TrafficStats? get lastTraffic => _lastTraffic;
+
+  /// A traffic/status frame arrived for the current connect
+  /// session. Reset on every new connect and when the kernel
+  /// goes down, so a reconnect whose stats subscription never
+  /// delivers reads as 未上报 instead of inheriting the previous
+  /// session's frame (or a stale zero). Hot reloads keep it:
+  /// they reuse the session and its subscription.
+  bool _trafficReportedThisSession = false;
+  bool get trafficReported =>
+      _trafficReportedThisSession && _lastTraffic != null;
 
   double? _cpuPercent;
 
@@ -5703,6 +5844,13 @@ class EngineController extends ChangeNotifier {
       }
     }
     _lastTraffic = stats;
+    // A frame landing after the kernel already went down is a
+    // stale tail of the old session; it must not mark the next
+    // session as reported before its own subscription delivers.
+    if (_kernelState == KernelState.running ||
+        _kernelState == KernelState.starting) {
+      _trafficReportedThisSession = true;
+    }
     if (stats.cpuPercent != null) _cpuPercent = stats.cpuPercent;
     if (!_trafficSampleDue()) return;
     // Bps are signed diffs from the kernel; clamp the counter-reset
@@ -5733,7 +5881,22 @@ class EngineController extends ChangeNotifier {
   /// elapsed), so repeats against the same target with the
   /// same error merge into one counted entry.
   static String _logKey(String level, String message) {
-    final String normalized = message
+    // Benign localDNS exchanges are per-query diagnostics whose
+    // only varying parts are sizes / ids / names: one counted
+    // entry per level bucket, whatever the byte counts were.
+    // (Failures keep their tail below so distinct errors stay
+    // distinct, and an error-level line never merges into a
+    // benign bucket.)
+    final String lower = message.toLowerCase();
+    final bool benignLocalDns = message.contains('localDNS exchange') &&
+        !lower.contains('fail') &&
+        !lower.contains('error') &&
+        !lower.contains('timeout') &&
+        !lower.contains('refused');
+    if (benignLocalDns && level != 'error' && level != 'warn') {
+      return 'stage-info|[stage] localDNS exchange';
+    }
+    String normalized = message
         // replaceAllMapped, not a '$1' replacement string:
         // Dart does not expand group references in the latter,
         // it inserts them literally (which happened to still
@@ -5753,18 +5916,56 @@ class EngineController extends ChangeNotifier {
           RegExp(r'(dns exchange failed for) \S+ (IN \w+:)'),
           (Match m) => '${m[1]} * ${m[2]}',
         )
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-    return '$level|$normalized';
+        // Volatile native [stage] fields: sizes, fds, generations
+        // and line counts change on every start / exchange, so
+        // keying on them defeated aggregation exactly for the
+        // lines that repeat most (and downgrading them from warn
+        // to info/debug would have flooded worse without this).
+        .replaceAllMapped(
+          RegExp(
+              r'\b(bytes|byteCount|sizeBytes|configBytes|fd|gen|generation|totalLines|lines|lineCount|elapsedMs|durationMs|tookMs|attempt|seq)\s*[:=]\s*-?\d+(?:\.\d+)?'),
+          (Match m) => '${m[1]}=*',
+        )
+        .replaceAllMapped(
+          RegExp(r'\b(bytes|fd|gen|totalLines|configBytes)\s+\d+\b'),
+          (Match m) => '${m[1]} *',
+        );
+    if (message.contains('[stage]')) {
+      // Remaining bare numbers in a stage line are the same
+      // class of volatile diagnostics (counts, ids, elapsed);
+      // the event wording is the identity. First example stays
+      // visible in the merged entry's message.
+      normalized = normalized.replaceAll(RegExp(r'-?\d+(?:\.\d+)?'), '*');
+    }
+    normalized = normalized.replaceAll(RegExp(r'\s+'), ' ').trim();
+    // debug/info stage lines share one bucket so a line the
+    // native side tags either way still merges into one entry;
+    // warn/error keep their own buckets so a real warning or
+    // error is never swallowed by a benign entry (and the
+    // important-error count still counts it exactly once).
+    final String bucket =
+        message.contains('[stage]') && level != 'error' && level != 'warn'
+            ? 'stage-info'
+            : level;
+    return '$bucket|$normalized';
   }
 
   void _log(String level, String message, {DateTime? at}) {
     final DateTime when = at ?? DateTime.now();
     final String clean = stripAnsi(message);
+    // Known-benign [stage] lifecycle lines are not warnings,
+    // whichever side tagged them (see _benignStageDowngrade).
+    final String effectiveLevel = _benignStageDowngrade(level, clean) ?? level;
     // Merge repeats (warn/error bursts especially) into the
     // existing entry, bumped to the end so it sorts as latest.
-    if (level == 'error' || level == 'warn') {
-      final String key = _logKey(level, clean);
+    // debug/info [stage] lines aggregate too: downgrading them
+    // out of warn must not turn one counted entry into a flood
+    // of per-exchange lines.
+    if (effectiveLevel == 'error' ||
+        effectiveLevel == 'warn' ||
+        clean.contains('[stage]') ||
+        clean.contains('localDNS exchange')) {
+      final String key = _logKey(effectiveLevel, clean);
       for (int i = _logs.length - 1; i >= 0; i--) {
         final EngineLogEntry e = _logs[i];
         if (_logKey(e.level, e.message) == key) {
@@ -5776,14 +5977,16 @@ class EngineController extends ChangeNotifier {
             count: e.count + 1,
             lastAt: when,
           ));
-          _persistThrottled();
+          if (effectiveLevel == 'error' || effectiveLevel == 'warn') {
+            _persistThrottled();
+          }
           return;
         }
       }
     }
     _logs.add(EngineLogEntry(
       at: when,
-      level: level,
+      level: effectiveLevel,
       message: clean,
     ));
     if (_logs.length > _maxLogEntries) {
@@ -5793,7 +5996,9 @@ class EngineController extends ChangeNotifier {
     // leaves its message behind, but throttle: _persist rewrites
     // the whole state file, and error bursts (e.g. unreachable v6
     // dials) used to trigger it per line and jank the UI.
-    if (level == 'error' || level == 'warn') _persistThrottled();
+    if (effectiveLevel == 'error' || effectiveLevel == 'warn') {
+      _persistThrottled();
+    }
   }
 
   DateTime? _lastLogPersistAt;
@@ -5823,8 +6028,12 @@ class EngineController extends ChangeNotifier {
         // log only; they must not flood notifications.
         if (e.isRoutineConnectionError) return false;
         if (e.level == 'warn' || e.level == 'error') return true;
+        // [stage] lifecycle diagnostics (incl. benign lines
+        // downgraded out of warn) are log-page material, like
+        // routine core lines — not notifications.
         return !e.message.startsWith('[core]') &&
-            !e.message.startsWith('[core-file]');
+            !e.message.startsWith('[core-file]') &&
+            !e.message.contains('[stage]');
       }).toList();
 
   /// Badge count: distinct important errors only (aggregated,
@@ -6347,6 +6556,7 @@ class EngineController extends ChangeNotifier {
         logCount: _logs.length,
         errorCount: importantErrorCount,
         connectedSince: _connectedSince,
+        trafficReported: trafficReported,
       );
 
   // -- rule-set updates ---------------------------------------------------------
@@ -7132,13 +7342,59 @@ class EngineController extends ChangeNotifier {
         pruneDailyTraffic(_dailyTraffic, now: _clock());
         final logsJson = state['logs'];
         if (logsJson is List) {
-          _logs
-            ..clear()
-            ..addAll(logsJson.whereType<Map>().map(
-                  (e) => EngineLogEntry.fromJson(
-                    e.map((k, v) => MapEntry(k.toString(), v)),
-                  ),
-                ));
+          _logs.clear();
+          // Restore through the same aggregation as live logging:
+          // fromJson already downgrades benign [stage] warnings,
+          // and repeats that only differ in volatile fields
+          // (localDNS byte counts, fds, generations…) merge into
+          // one counted entry instead of resurrecting a flood of
+          // stale lines. Counts sum; first example / earliest
+          // time and latest time are kept.
+          for (final EngineLogEntry entry in logsJson.whereType<Map>().map(
+                (e) => EngineLogEntry.fromJson(
+                  e.map((k, v) => MapEntry(k.toString(), v)),
+                ),
+              )) {
+            final EngineLogEntry clean = EngineLogEntry(
+              at: entry.at,
+              level: entry.level,
+              message: stripAnsi(entry.message),
+              count: entry.count,
+              lastAt: entry.lastAt,
+            );
+            final bool aggregatable = clean.level == 'error' ||
+                clean.level == 'warn' ||
+                clean.message.contains('[stage]') ||
+                clean.message.contains('localDNS exchange');
+            int mergedAt = -1;
+            if (aggregatable) {
+              final String key = _logKey(clean.level, clean.message);
+              for (int i = _logs.length - 1; i >= 0; i--) {
+                if (_logKey(_logs[i].level, _logs[i].message) == key) {
+                  mergedAt = i;
+                  break;
+                }
+              }
+            }
+            if (mergedAt < 0) {
+              _logs.add(clean);
+            } else {
+              final EngineLogEntry existing = _logs.removeAt(mergedAt);
+              final DateTime latest = existing.latestAt.isAfter(clean.latestAt)
+                  ? existing.latestAt
+                  : clean.latestAt;
+              _logs.add(EngineLogEntry(
+                at: existing.at.isBefore(clean.at) ? existing.at : clean.at,
+                level: existing.level,
+                message: existing.message,
+                count: existing.count + clean.count,
+                lastAt: latest,
+              ));
+            }
+          }
+          if (_logs.length > _maxLogEntries) {
+            _logs.removeRange(0, _logs.length - _maxLogEntries);
+          }
         }
       } catch (e) {
         // Keep preset defaults on any shape mismatch.
