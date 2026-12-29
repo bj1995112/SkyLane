@@ -196,10 +196,14 @@ jobs:
 
       # wrapper 已随仓库提交，CI 不生成、不改写；缺失或版本与
       # GRADLE_VERSION 不一致直接失败，避免 CI 与本地各用一套。
+      # 可执行位经快照/浏览器上传会丢失（仓库里是 100644），
+      # 先补回再校验，避免 test -x 误杀构建。
       - name: Verify Gradle wrapper
         shell: bash
         run: |
           set -euo pipefail
+          test -f android/gradlew
+          chmod +x android/gradlew
           test -x android/gradlew
           test -f android/gradle/wrapper/gradle-wrapper.jar
           if ! grep -q "gradle-${GRADLE_VERSION}-" \
