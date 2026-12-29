@@ -258,10 +258,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     .where((id) => _nodes.any((n) => n.id == id))
                     .toList()
                 : (pool.includeAll
-                    ? _nodes.where((n) => !n.isInfo).map((n) => n.id).toList()
+                    ? _nodes
+                        .where((n) => n.isSelectableExit)
+                        .map((n) => n.id)
+                        .toList()
                     : pool.nodeIds
-                        .where(
-                            (id) => _nodes.any((n) => n.id == id && !n.isInfo))
+                        .where((id) =>
+                            _nodes.any((n) => n.id == id && n.isSelectableExit))
                         .toList());
             final String? stored = pool.selectedNodeId ??
                 profile.policies
@@ -338,11 +341,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     // Default exit is the first real node; a stale selection
     // pointing at an info pseudo-node （剩余流量/到期…) or at a
     // just-disabled subscription is corrected to a visible node.
-    final bool selectionUsable =
-        _visibleNodeList.any((n) => n.id == _selectedNodeId && !n.isInfo);
+    final bool selectionUsable = _visibleNodeList
+        .any((n) => n.id == _selectedNodeId && n.isSelectableExit);
     if (!selectionUsable) {
       final List<ExitNode> usable =
-          _visibleNodeList.where((n) => !n.isInfo).toList();
+          _visibleNodeList.where((n) => n.isSelectableExit).toList();
       _selectedNodeId = usable.isEmpty ? '' : usable.first.id;
     }
   }
@@ -516,7 +519,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// speed tests, pool/chain/detour candidates and region pools
   /// draw from here; the flat list still shows info nodes marked.
   List<ExitNode> get _usableNodes =>
-      _visibleNodes.where((ExitNode n) => !n.isInfo).toList();
+      _visibleNodes.where((ExitNode n) => n.isSelectableExit).toList();
 
   ExitNode _nodeById(String id) {
     for (final ExitNode node in _nodes) {
@@ -565,12 +568,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           )
           .toList();
     }
-    // Info pseudo-nodes sink to the bottom of the list.
-    list.sort((ExitNode a, ExitNode b) =>
-        (a.isInfo ? 1 : 0).compareTo(b.isInfo ? 1 : 0));
+    // Unsupported (xhttp) then info pseudo-nodes sink to the bottom.
+    final List<ExitNode> unsupportedNodes =
+        list.where((ExitNode n) => n.isUnsupported && !n.isInfo).toList();
     final List<ExitNode> infoNodes =
         list.where((ExitNode n) => n.isInfo).toList();
-    list = list.where((ExitNode n) => !n.isInfo).toList();
+    list = list.where((ExitNode n) => n.isSelectableExit).toList();
     switch (_sortMode) {
       case '延迟':
         list.sort((ExitNode a, ExitNode b) {
@@ -583,7 +586,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       default:
         list.sort((ExitNode a, ExitNode b) => b.score.compareTo(a.score));
     }
-    return <ExitNode>[...list, ...infoNodes];
+    return <ExitNode>[...list, ...unsupportedNodes, ...infoNodes];
   }
 
   int _healthyCount(ExitGroup group) {
@@ -916,7 +919,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }) async {
     if (_speedTesting) return;
     final List<core.ProxyNode> coreNodes = <core.ProxyNode>[
-      for (final ExitNode n in targets.where((ExitNode n) => !n.isInfo))
+      for (final ExitNode n
+          in targets.where((ExitNode n) => n.isSelectableExit))
         if (_coreNodeById(n.id) != null) _coreNodeById(n.id)!,
     ];
     if (coreNodes.isEmpty) {
@@ -938,8 +942,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final Map<String, ProbeResult> results;
     if (viaUrltest) {
       final Map<String, int?> delays = await widget.engine!.urlTestAll();
-      // Absent from delays = not in any pool, urltest cannot
-      // measure it: leave unrecorded, never fake a failure.
+      // Absent from delays = not in any auto (urltest) pool —
+      // manual/chain pools are selectors the kernel never
+      // probes: leave unrecorded, never fake a timeout.
       results = <String, ProbeResult>{
         for (final core.ProxyNode n in coreNodes)
           if (delays.containsKey(n.id))
@@ -979,7 +984,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final int unsupported =
         results.values.where((ProbeResult r) => r.unsupported).length;
     final int failed = results.length - ok.length - unsupported;
-    if (ok.isEmpty) {
+    // Connected sweep only measures auto-pool members; manual /
+    // chain pool nodes are unmeasured, not failed.
+    final int unmeasured = coreNodes.length - results.length;
+    if (results.isEmpty && unmeasured > 0) {
+      showSkySnackBar(
+        context,
+        '所选节点不在自动出口池中，连接时无法经代理测速；'
+        '把池切到自动/智能，或断开连接测 TCP 延迟',
+      );
+    } else if (ok.isEmpty) {
       showSkySnackBar(
         context,
         '$scopeLabel测速完成：${results.length} 个节点均未连通'
@@ -992,6 +1006,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         '${_nodeById(ok.first.key).name} · ${ok.first.value.latencyMs} ms'
         '${failed > 0 ? '，$failed 个未连通' : ''}'
         '${unsupported > 0 ? '，$unsupported 个 UDP 不支持' : ''}'
+        '${unmeasured > 0 ? '，$unmeasured 个不在自动池未测' : ''}'
         '${viaUrltest ? '（经代理 urltest 延迟）' : '（TCP 建连延迟）'}',
       );
     }
@@ -1482,19 +1497,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
           cancelLabel: '关闭',
           children: <Widget>[
-            _menuTile(
-              sheetContext,
-              Icons.alt_route_outlined,
-              detourId == null ? '设置上游（链式）' : '更换上游',
-              'detour',
-            ),
-            _menuTile(sheetContext, Icons.bolt_outlined, '测速此节点', 'speed'),
-            _menuTile(
-              sheetContext,
-              _isFavorite(node.id) ? Icons.star : Icons.star_border,
-              _isFavorite(node.id) ? '取消全局收藏' : '全局收藏（全部池置顶）',
-              'favorite',
-            ),
+            if (!node.isUnsupported) ...<Widget>[
+              _menuTile(
+                sheetContext,
+                Icons.alt_route_outlined,
+                detourId == null ? '设置上游（链式）' : '更换上游',
+                'detour',
+              ),
+              _menuTile(sheetContext, Icons.bolt_outlined, '测速此节点', 'speed'),
+              _menuTile(
+                sheetContext,
+                _isFavorite(node.id) ? Icons.star : Icons.star_border,
+                _isFavorite(node.id) ? '取消全局收藏' : '全局收藏（全部池置顶）',
+                'favorite',
+              ),
+            ],
             _menuTile(sheetContext, Icons.ios_share_outlined, '分享节点', 'share'),
             _menuTile(
               sheetContext,
@@ -1661,6 +1678,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   void _selectNode(ExitNode node) {
     if (node.isInfo) {
       showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口');
+      return;
+    }
+    if (node.isUnsupported) {
+      showSkySnackBar(context, '「${node.name}」是 xhttp 传输，当前内核不支持，已排除出出口池');
       return;
     }
     setState(() => _selectedNodeId = node.id);
@@ -3961,17 +3982,20 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     // Info pseudo-nodes are marked, dimmed and not selectable /
     // long-pressable (no speed test, share or detour for them).
     final Widget row = Semantics(
-      button: !node.isInfo,
-      selected: selected && !node.isInfo,
+      button: node.isSelectableExit,
+      selected: selected && node.isSelectableExit,
       child: Material(
-        color: selected && !node.isInfo
+        color: selected && node.isSelectableExit
             ? AppColors.accentViolet.withValues(alpha: 0.10)
             : context.palette.surface,
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         child: InkWell(
           onTap: node.isInfo
               ? () => showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口')
-              : onTap,
+              : node.isUnsupported
+                  ? () => showSkySnackBar(
+                      context, '「${node.name}」是 xhttp 传输，当前内核不支持，已排除出出口池')
+                  : onTap,
           onLongPress: node.isInfo ? null : () => _nodeMenu(node),
           borderRadius: BorderRadius.circular(AppRadius.innerCard),
           child: Container(
@@ -4025,7 +4049,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                   ? AppColors.accentViolet
                                   : AppColors.warning,
                             ),
-                          if (node.isInfo)
+                          if (node.isInfo || node.isUnsupported)
                             Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: AppSpacing.s6,
@@ -4042,7 +4066,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                                 ),
                               ),
                               child: Text(
-                                context.tr('信息'),
+                                context.tr(node.isInfo ? '信息' : 'xhttp 不支持'),
                                 style: TextStyle(
                                   color: AppColors.warning,
                                   fontSize: AppType.label,
@@ -4053,8 +4077,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                           Text(
                             node.isInfo
                                 ? context.tr('订阅信息 · 不是可用出口')
-                                : '${node.protocol}'
-                                    '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
+                                : node.isUnsupported
+                                    ? context.tr('xhttp 传输 · 内核不支持 · 已排除出出口池')
+                                    : '${node.protocol}'
+                                        '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: AppText.of(
@@ -4113,7 +4139,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
       ),
     );
-    if (node.isInfo) return Opacity(opacity: 0.62, child: row);
+    if (node.isInfo || node.isUnsupported) {
+      return Opacity(opacity: 0.62, child: row);
+    }
     if (favoriteScope == null) return row;
     // Star badge pinned to the card's top-left corner (overlay,
     // so it never squeezes the name): gold = 全局收藏， violet =

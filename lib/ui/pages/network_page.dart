@@ -537,9 +537,9 @@ class _NetworkPageState extends State<NetworkPage> {
                   ? AppColors.catGreenStrong
                   : AppColors.catSlate,
               title: '内核状态',
-              subtitle: _engine.kernelVersion == null
+              subtitle: _engine.kernelVersionLabel == null
                   ? '当前构建未集成内核'
-                  : 'sing-box ${_engine.kernelVersion}',
+                  : _engine.kernelVersionLabel!,
               trailing: Text(
                 _kernelStateLabel(),
                 style: AppText.of(context).bodySmall(

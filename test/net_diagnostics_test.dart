@@ -182,17 +182,16 @@ void main() {
 
     // Trace is the default panel, mirroring the borrowed form.
     expect(find.text('链路追踪'), findsWidgets);
-    expect(find.text('TRACE'), findsOneWidget);
+    // Panel header no longer repeats the tab label.
+    expect(find.text('TRACE'), findsNothing);
     expect(find.text('追踪'), findsOneWidget);
 
     await tester.tap(find.text('泄漏检测').first);
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('LEAK'), findsOneWidget);
     expect(find.textContaining('尚未检测'), findsOneWidget);
 
     await tester.tap(find.text('解锁检测').first);
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('UNLOCK'), findsOneWidget);
     expect(find.textContaining('可达不等于内容解锁'), findsOneWidget);
 
     // 网络诊断 is no longer a preview-only tab; its entry is

@@ -8,6 +8,7 @@ import '../../app/app_config.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
+import '../../core/compiler.dart' show dnsEffectiveState;
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
@@ -49,18 +50,31 @@ class _RecommendedButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 44dp tap target with a quiet pill drawn inside it, so the
+    // link reads as a small chip on the group header card without
+    // shrinking the touch area.
     return TextButton(
       key: ValueKey<String>('recommended-$group'),
       style: TextButton.styleFrom(
         minimumSize: const Size(0, 44),
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+        padding: EdgeInsets.zero,
         foregroundColor: context.palette.textMuted,
         textStyle: AppText.of(context)
             .bodySmall()
-            .copyWith(fontSize: AppType.caption, fontWeight: FontWeight.w500),
+            .copyWith(fontSize: AppType.caption, fontWeight: FontWeight.w600),
       ),
       onPressed: onPressed,
-      child: Text(context.pick('恢复推荐', 'Restore recommended')),
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.s10,
+          vertical: AppSpacing.s6,
+        ),
+        decoration: BoxDecoration(
+          color: context.palette.surfaceMuted,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+        ),
+        child: Text(context.pick('恢复推荐', 'Restore recommended')),
+      ),
     );
   }
 }
@@ -1601,70 +1615,211 @@ class _SettingsContentState extends State<_SettingsContent>
     );
   }
 
-  /// One settings group: tappable header (title + chevron,
-  /// >=40px) that folds/unfolds the group body. Collapsed
-  /// bodies are not built at all.
+  /// Header identity per settings group: icon tile colour and a
+  /// one-line summary, so the folded list reads as a set of
+  /// cards you can scan instead of bare text rows floating on
+  /// the page background.
+  static const Map<String, (IconData, Color, String, String)> _groupHeaderMeta =
+      <String, (IconData, Color, String, String)>{
+    '测速与省电': (
+      Icons.speed_outlined,
+      AppColors.catBlue,
+      '测速调度 · 流量刷新 · 省电预设',
+      'Probe schedule · refresh · power preset',
+    ),
+    '连接': (
+      Icons.cable_outlined,
+      AppColors.catIndigo,
+      '开机自连 · 严格路由 · 局域网',
+      'Auto-connect · strict route · LAN',
+    ),
+    '分应用与 Wi-Fi': (
+      Icons.apps_outlined,
+      AppColors.catTeal,
+      '应用分流 · Wi-Fi 规则',
+      'Per-app routing · Wi-Fi rules',
+    ),
+    'TUN': (
+      Icons.route_outlined,
+      AppColors.catCyan,
+      'MTU · Stack · 混合入站',
+      'MTU · stack · mixed inbound',
+    ),
+    '防泄漏': (
+      Icons.shield_outlined,
+      AppColors.catGreen,
+      'DNS · IPv6 · WebRTC · QUIC',
+      'DNS · IPv6 · WebRTC · QUIC',
+    ),
+    '内核': (
+      Icons.hub_outlined,
+      AppColors.catViolet,
+      'sing-box 状态 · 协议嗅探',
+      'sing-box status · sniffing',
+    ),
+    '内核高级': (
+      Icons.tune_outlined,
+      AppColors.catPink,
+      '缓存 · Multiplex · 入站与超时',
+      'Cache · multiplex · inbounds',
+    ),
+    '日志与级别': (
+      Icons.article_outlined,
+      AppColors.catAmber,
+      '日志级别 · 日志中心 · 导出',
+      'Log level · log center · export',
+    ),
+    'TLS': (
+      Icons.lock_outlined,
+      AppColors.catCyan,
+      '证书验证 · 指纹',
+      'Certificate checks · fingerprint',
+    ),
+    '更新': (
+      Icons.system_update_alt_outlined,
+      AppColors.catOrange,
+      '应用与规则集更新',
+      'App and ruleset updates',
+    ),
+    '订阅与关于': (
+      Icons.subscriptions_outlined,
+      AppColors.catSlate,
+      '导入范围 · 版本信息',
+      'Import scope · version',
+    ),
+  };
+
+  /// One settings group: a compact header card (icon tile,
+  /// title + one-line summary, 恢复推荐 pill, chevron) that
+  /// folds/unfolds the group body below it. Collapsed bodies
+  /// are not built at all.
   Widget _groupSection(
     String title,
     Widget Function() builder, {
     required bool forceExpanded,
   }) {
     final bool expanded = forceExpanded || !_collapsedGroups.contains(title);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        InkWell(
-          onTap: () => setState(() {
-            if (_collapsedGroups.contains(title)) {
-              _collapsedGroups.remove(title);
-            } else {
-              _collapsedGroups.add(title);
-            }
-          }),
-          borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 44),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(
-                AppSpacing.xs,
-                AppSpacing.cardGap,
-                AppSpacing.xs,
-                AppSpacing.sm,
+    final (IconData, Color, String, String) meta = _groupHeaderMeta[title] ??
+        (
+          Icons.settings_outlined,
+          AppColors.catSlate,
+          '',
+          '',
+        );
+    final BorderRadius radius = BorderRadius.circular(AppRadius.card);
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.s10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Container(
+            decoration: BoxDecoration(
+              color: context.palette.surface,
+              borderRadius: radius,
+              border: Border.all(
+                color: expanded
+                    ? context.palette.primarySolid.withValues(alpha: 0.35)
+                    : context.palette.border,
               ),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      context.tr(title),
-                      style: AppText.of(context).caption().copyWith(
-                            fontSize: AppType.bodyCompact,
-                            fontWeight: FontWeight.w700,
-                            letterSpacing: 0.4,
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                  color: context.palette.shadowColor,
+                  blurRadius: 24,
+                  offset: const Offset(0, 8),
+                  spreadRadius: -14,
+                ),
+              ],
+            ),
+            child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                onTap: () => setState(() {
+                  if (_collapsedGroups.contains(title)) {
+                    _collapsedGroups.remove(title);
+                  } else {
+                    _collapsedGroups.add(title);
+                  }
+                }),
+                borderRadius: radius,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.md,
+                      vertical: AppSpacing.s10,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        SkyIconTile(icon: meta.$1, color: meta.$2),
+                        const SizedBox(width: AppSpacing.md),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Text(
+                                context.tr(title),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppText.of(context).body().copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                              ),
+                              if (meta.$3.isNotEmpty) ...<Widget>[
+                                const SizedBox(height: AppSpacing.s1),
+                                Text(
+                                  context.pick(meta.$3, meta.$4),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style:
+                                      AppText.of(context).bodySmall().copyWith(
+                                            fontSize: AppType.caption,
+                                            height: 1.3,
+                                          ),
+                                ),
+                              ],
+                            ],
                           ),
+                        ),
+                        const SizedBox(width: AppSpacing.sm),
+                        // Applies without folding/unfolding the
+                        // group: the button wins the tap over the
+                        // header card.
+                        _RecommendedButton(
+                          group: title,
+                          onPressed: () => _applyRecommended(title),
+                        ),
+                        const SizedBox(width: AppSpacing.xs),
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: context.palette.surfaceMuted,
+                            shape: BoxShape.circle,
+                          ),
+                          child: AnimatedRotation(
+                            turns: expanded ? 0.5 : 0,
+                            duration: AppMotion.quick,
+                            child: Icon(
+                              Icons.expand_more,
+                              size: 18,
+                              color: context.palette.textMuted,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  // Applies without folding/unfolding the group:
-                  // the button wins the tap over the header.
-                  _RecommendedButton(
-                    group: title,
-                    onPressed: () => _applyRecommended(title),
-                  ),
-                  AnimatedRotation(
-                    turns: expanded ? 0.5 : 0,
-                    duration: AppMotion.quick,
-                    child: Icon(
-                      Icons.expand_more,
-                      size: 20,
-                      color: context.palette.textMuted,
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
-        ),
-        if (expanded) builder(),
-      ],
+          if (expanded) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            builder(),
+          ],
+        ],
+      ),
     );
   }
 
@@ -2395,9 +2550,9 @@ class _SettingsContentState extends State<_SettingsContent>
               icon: Icons.memory_outlined,
               color: AppColors.catViolet,
               title: 'sing-box 内核',
-              subtitle: _engine.kernelVersion == null
+              subtitle: _engine.kernelVersionLabel == null
                   ? '状态 $stateLabel · 当前构建未集成内核'
-                  : '状态 $stateLabel · 版本 ${_engine.kernelVersion}',
+                  : '状态 $stateLabel · 版本 ${_engine.kernelVersionLabel}',
               trailing: Text(
                 stateLabel,
                 style: AppText.of(context).bodySmall(
@@ -3004,7 +3159,7 @@ class _SettingsContentState extends State<_SettingsContent>
               subtitle:
                   '版本 ${AppConfig.versionLabel} · ${AppConfig.packageName}',
               trailing: Text(
-                _engine.kernelVersion ?? '内核未集成',
+                _engine.kernelVersionLabel ?? '内核未集成',
                 style: AppText.of(context).mono(
                   size: 12,
                   color: context.palette.textMuted,
@@ -3136,6 +3291,50 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
   late final TextEditingController _timeoutController =
       TextEditingController(text: '${_settings.dnsQueryTimeoutSeconds}');
   late bool _advancedExpanded = widget.focusAdvanced;
+
+  /// Last values seeded into the text fields. On external changes
+  /// (scene switch, recommended apply elsewhere, undo) a field
+  /// still holding its seeded value follows the new setting; a
+  /// field the user edited (unsaved) is never overwritten.
+  late String _seededRemote = _remoteController.text;
+  late String _seededDirect = _directController.text;
+  late String _seededEcs = _ecsController.text;
+  late String _seededTimeout = _timeoutController.text;
+
+  void _syncFieldsFromExternal() {
+    void sync(TextEditingController c, String seeded, String fresh,
+        void Function(String) setSeeded) {
+      if (c.text == seeded && c.text != fresh) {
+        c.text = fresh;
+      }
+      if (c.text == fresh) setSeeded(fresh);
+    }
+
+    sync(
+        _remoteController,
+        _seededRemote,
+        normalizeDohServerHost(_dns.remoteServer),
+        (String v) => _seededRemote = v);
+    sync(
+        _directController,
+        _seededDirect,
+        normalizeDohServerHost(_dns.directServer),
+        (String v) => _seededDirect = v);
+    sync(_ecsController, _seededEcs, _settings.dnsEcsSubnet,
+        (String v) => _seededEcs = v);
+    sync(
+        _timeoutController,
+        _seededTimeout,
+        '${_settings.dnsQueryTimeoutSeconds}',
+        (String v) => _seededTimeout = v);
+    final String segment = switch (_settings.dnsSegment) {
+      'direct' => 'direct',
+      'custom' => 'custom',
+      _ => 'remote',
+    };
+    if (segment != _segment) _segment = segment;
+  }
+
   final GlobalKey _advancedKey = GlobalKey();
   String? _error;
   String? _info;
@@ -3160,7 +3359,9 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
   }
 
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncFieldsFromExternal();
+    setState(() {});
   }
 
   /// Traffic-cadence engine events do not change DNS settings;
@@ -3175,7 +3376,9 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
     );
     if (signature == _engineSignature) return;
     _engineSignature = signature;
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    _syncFieldsFromExternal();
+    setState(() {});
   }
 
   @override
@@ -3207,6 +3410,10 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
     _directController.text = normalizeDohServerHost(_dns.directServer);
     _ecsController.text = _settings.dnsEcsSubnet;
     _timeoutController.text = '${_settings.dnsQueryTimeoutSeconds}';
+    _seededRemote = _remoteController.text;
+    _seededDirect = _directController.text;
+    _seededEcs = _ecsController.text;
+    _seededTimeout = _timeoutController.text;
   }
 
   void _showUndone() {
@@ -3582,7 +3789,9 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
         const SizedBox(height: AppSpacing.sm),
         Text(
           '当前已应用：境外 ${normalizeDohServerHost(_dns.remoteServer)} · '
-          '国内 ${normalizeDohServerHost(_dns.directServer)}',
+          '国内 ${normalizeDohServerHost(_dns.directServer)}'
+          '${_engine.profile.finalDirect ? '\n当前是直连场景：境外域名也直连解析（不经代理）' : ''}'
+          '${!_engine.profile.finalDirect && dnsEffectiveState(_engine.profile, _engine.nodes, respectRules: _settings.dnsRespectRules, fallbackFilter: false, ipv6Mode: _settings.ipv6Mode).remoteRejected ? '\n默认出口没有可用节点：境外 DNS 将被拒绝（防泄漏，不会直连解析）' : ''}',
           style: AppText.of(context)
               .bodySmall()
               .copyWith(fontSize: AppType.bodyCompact),
@@ -3616,8 +3825,18 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
   }
 
   Widget _strategyGroup() {
-    final bool fallbackEffective =
+    final bool fallbackWanted =
         _settings.resolveDnsFallbackFilter(_engine.profile.id);
+    // Label what the compiled config really does in this scene:
+    // switches can be on yet inert (no geosite-cn / geoip-cn,
+    // direct scene, empty final pool, IPv6 block forcing v4).
+    final effective = dnsEffectiveState(
+      _engine.profile,
+      _engine.nodes,
+      respectRules: _settings.dnsRespectRules,
+      fallbackFilter: fallbackWanted,
+      ipv6Mode: _settings.ipv6Mode,
+    );
     final String fallbackValue = switch (_settings.dnsFallbackFilter) {
       true => 'on',
       false => 'off',
@@ -3636,7 +3855,9 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               icon: Icons.swap_horiz_outlined,
               color: AppColors.catViolet,
               title: '解析策略',
-              subtitle: '写入当前方案的 DNS strategy · 热重载',
+              subtitle: effective.effectiveStrategy != _dns.strategy
+                  ? '当前下发：仅 IPv4（IPv6 拦截强制，改回 IPv6 进隧道后按所选）'
+                  : '写入当前方案的 DNS strategy · 热重载',
               options: const <(String, String)>[
                 ('prefer_ipv4', '优先 IPv4'),
                 ('prefer_ipv6', '优先 IPv6'),
@@ -3659,7 +3880,10 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               icon: Icons.alt_route_outlined,
               color: AppColors.catOrange,
               title: '遵循路由规则',
-              subtitle: '国内域名直连解析 · 关闭则全部经代理解析',
+              subtitle:
+                  _settings.dnsRespectRules && !effective.respectRulesEffective
+                      ? '当前不生效：未启用 geosite-cn / geosite-private 规则集'
+                      : '国内域名直连解析 · 关闭则全部经代理解析',
               value: _settings.dnsRespectRules,
               onChanged: (bool v) =>
                   _save((AppSettings s) => s.dnsRespectRules = v),
@@ -3668,8 +3892,9 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               icon: Icons.filter_alt_outlined,
               color: AppColors.catIndigo,
               title: '回退过滤',
-              subtitle: '当前生效：${fallbackEffective ? '开' : '关'}'
+              subtitle: '当前生效：${effective.fallbackEffective ? '开' : '关'}'
                   '${_settings.dnsFallbackFilter == null ? '（自动）' : ''}'
+                  '${effective.fallbackBlockedReason == null ? '' : ' · 不生效：${effective.fallbackBlockedReason}'}'
                   ' · 热重载',
               options: const <(String, String)>[
                 ('auto', '自动'),
@@ -3689,7 +3914,8 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
               '答出国内 IP 就直连，避免国内流量误走代理；代价是这些域名会暴露给国内 DNS。'
               '关时不探，未分类的国内域名可能跟境外域名一样走代理。'
               '自动 = 隐私场景关、其他场景（含日常）开；手动开/关后跨场景保持，选回自动恢复场景默认。'
-              '「遵循路由规则」关闭时回退过滤不生效。',
+              '「遵循路由规则」关闭、未启用 geoip-cn、直连场景或默认出口无可用节点时回退过滤不生效，行内会标注。'
+              '保存口径：服务器 / 解析策略 / FakeIP 随场景保存；遵循路由规则、回退过滤、泄漏防护与高级是全局开关，不随场景切换。',
             ),
           ],
         ),

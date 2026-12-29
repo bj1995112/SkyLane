@@ -901,12 +901,22 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
     lines.add('兜底出口池：${poolName(current, current.finalPoolId)}'
         ' → ${poolName(target, target.finalPoolId)}');
   }
-  if (current.dns.fakeIpEnabled != target.dns.fakeIpEnabled) {
-    lines.add('FakeIP：${current.dns.fakeIpEnabled ? '开' : '关'}'
-        ' → ${target.dns.fakeIpEnabled ? '开' : '关'}');
-  }
-  if (current.dns.strategy != target.dns.strategy) {
-    lines.add('DNS 策略：${current.dns.strategy} → ${target.dns.strategy}');
+  // Built-in scene switches preserve the user's DNS settings
+  // (see EngineController._applySceneProfile), so template DNS
+  // differences are not changes the preview should promise.
+  if (!target.id.startsWith('preset-')) {
+    if (current.dns.fakeIpEnabled != target.dns.fakeIpEnabled) {
+      lines.add('FakeIP：${current.dns.fakeIpEnabled ? '开' : '关'}'
+          ' → ${target.dns.fakeIpEnabled ? '开' : '关'}');
+    }
+    if (current.dns.strategy != target.dns.strategy) {
+      lines.add('DNS 策略：${current.dns.strategy} → ${target.dns.strategy}');
+    }
+    if (current.dns.remoteServer != target.dns.remoteServer ||
+        current.dns.directServer != target.dns.directServer) {
+      lines.add('DNS 服务器：境外 ${target.dns.remoteServer} · '
+          '国内 ${target.dns.directServer}');
+    }
   }
   if (current.blockQuic != target.blockQuic) {
     lines.add('QUIC 拦截：${current.blockQuic ? '开' : '关'}'
@@ -965,6 +975,7 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
               pool,
         ],
         customRules: profile.customRules,
+        dns: profile.dns,
         rulesetSource: profile.rulesetSource,
         enabledRulesetSources: profile.enabledRulesetSources,
         customRulesetTemplate: profile.customRulesetTemplate,

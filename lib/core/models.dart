@@ -178,6 +178,21 @@ class ProxyNode {
   /// enter exit pools, the compiled config, or default-exit picks.
   bool get isInfoNode => isInfoNodeName(name);
 
+  /// xhttp / splithttp transport: sing-box has no equivalent, so
+  /// the node can never connect through this kernel. It stays
+  /// imported / visible / exportable (parameters preserved for
+  /// other clients) but is excluded from exit pools, chains,
+  /// detours, speed tests and the compiled config — compiling it
+  /// as bare TCP only produced handshake 400s and fake timeouts.
+  bool get isXhttpNode {
+    final String t = (optionString('transportType') ?? '').toLowerCase();
+    return t == 'xhttp' || t == 'splithttp';
+  }
+
+  /// Can actually carry traffic as an exit in this kernel.
+  bool get isUsableExit =>
+      protocol != ProxyProtocol.unknown && !isInfoNode && !isXhttpNode;
+
   String? optionString(String key) => _strOrNull(options[key]);
   bool optionBool(String key, [bool fallback = false]) =>
       _bool(options[key], fallback);

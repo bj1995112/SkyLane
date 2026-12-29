@@ -426,6 +426,9 @@ class CompileOptions {
     // Info pseudo-nodes （剩余流量/到期/官网…) are not exits: no tag,
     // so urltest sweeps never wait on them either.
     if (node.isInfoNode) continue;
+    // xhttp nodes never compile (see ProxyNode.isXhttpNode): no
+    // tag, so pools / urltest sweeps never wait on them either.
+    if (node.isXhttpNode) continue;
     // No de-duplication: a repeated node id (same node listed by
     // two subscriptions) still gets its own tag/outbound, mirroring
     // compileConfig. nodeTags keeps the first tag per id;
@@ -435,6 +438,133 @@ class CompileOptions {
     tagToNodeId[tag] = node.id;
   }
   return (poolTags: poolTags, nodeTags: nodeTags, tagToNodeId: tagToNodeId);
+}
+
+/// Pool ids whose compiled outbound is a real urltest group
+/// (auto / smart / failover / load-balance with at least one
+/// usable member, not a proxy chain). Manual and chain pools
+/// compile to selectors: the kernel never urltests them, so a
+/// latency sweep must neither trigger nor wait on their members
+/// — waiting recorded a fake 经代理测速超时 for every member.
+/// Policy-cloned urltest groups are not listed (their tags are
+/// claimed after chain clones); their interval reports still
+/// land via group events, they are just not sweep-triggered.
+Set<String> urltestPoolIds(RoutingProfile profile, List<ProxyNode> nodes) {
+  final List<ProxyNode> usable =
+      nodes.where((ProxyNode n) => n.isUsableExit).toList();
+  final Map<String, ProxyNode> byId = <String, ProxyNode>{
+    for (final ProxyNode n in usable) n.id: n,
+  };
+  final Set<String> out = <String>{};
+  for (final ExitPool pool in profile.pools) {
+    if (pool.selectorType == SelectorType.manual) continue;
+    // Chain pools compile to a selector on the last hop.
+    final bool hasChainHops = pool.chainNodeIds.any((String id) {
+      final ProxyNode? n = byId[id];
+      return n != null && n.protocol != ProxyProtocol.wireguard;
+    });
+    if (hasChainHops) continue;
+    if (_poolMemberIds(pool, usable, byId).isNotEmpty) out.add(pool.id);
+  }
+  return out;
+}
+
+/// Usable member ids of [pool] (explicit ∪ include-all ∪ region,
+/// minus excluded) — shared by [urltestPoolIds] / [dnsEffectiveState].
+Set<String> _poolMemberIds(
+  ExitPool pool,
+  List<ProxyNode> usable,
+  Map<String, ProxyNode> byId,
+) {
+  final Set<String> regions =
+      pool.regionFilter.map((String r) => r.toUpperCase()).toSet();
+  return <String>{
+    for (final String id in pool.nodeIds)
+      if (byId.containsKey(id)) id,
+    if (pool.includeAll)
+      for (final ProxyNode n in usable) n.id,
+    if (regions.isNotEmpty)
+      for (final ProxyNode n in usable)
+        if (n.region != null && regions.contains(n.region!.toUpperCase())) n.id,
+  }..removeAll(pool.excludedNodeIds);
+}
+
+/// What the DNS settings actually do in the compiled config for
+/// [profile], so the drawer can label switches that are on but
+/// inert in the current scene instead of implying they work.
+/// Mirrors [_Compiler._dns] gating exactly:
+/// - respect-rules needs geosite-cn / geosite-private declared;
+/// - fallback filter additionally needs geoip-cn, a proxy final
+///   (not final-direct) and a usable final pool;
+/// - final-direct resolves foreign names direct (no detour);
+/// - an empty/reject final pool refuses foreign DNS (fail-closed);
+/// - IPv6 block forces strategy ipv4_only whatever is picked.
+({
+  bool respectRulesEffective,
+  bool fallbackEffective,
+  String? fallbackBlockedReason,
+  bool remoteDirect,
+  bool remoteRejected,
+  String effectiveStrategy,
+}) dnsEffectiveState(
+  RoutingProfile profile,
+  List<ProxyNode> nodes, {
+  required bool respectRules,
+  required bool fallbackFilter,
+  required String ipv6Mode,
+}) {
+  final Set<String> declared = <String>{
+    for (final RuleSetRef r in profile.ruleSets)
+      if (r.enabled) r.logicalTag,
+  };
+  final bool hasDirectTags =
+      declared.contains('geosite-cn') || declared.contains('geosite-private');
+  final List<ProxyNode> usable =
+      nodes.where((ProxyNode n) => n.isUsableExit).toList();
+  final Map<String, ProxyNode> byId = <String, ProxyNode>{
+    for (final ProxyNode n in usable) n.id: n,
+  };
+  final ExitPool? finalPool = profile.finalDirect
+      ? null
+      : profile.poolById(profile.finalPoolId) ??
+          (profile.pools.isNotEmpty ? profile.pools.first : null);
+  bool poolUsable(ExitPool pool) =>
+      _poolMemberIds(pool, usable, byId).isNotEmpty ||
+      pool.includeDirect ||
+      pool.chainNodeIds.any((String id) {
+        final ProxyNode? n = byId[id];
+        return n != null && n.protocol != ProxyProtocol.wireguard;
+      }) ||
+      (pool.includeReject &&
+          pool.selectorType == SelectorType.manual &&
+          pool.selectedNodeId == kRejectMemberId);
+  final bool finalRejects = finalPool != null &&
+      finalPool.includeReject &&
+      finalPool.selectorType == SelectorType.manual &&
+      finalPool.selectedNodeId == kRejectMemberId;
+  final bool finalUsable = profile.finalDirect ||
+      (finalPool != null && poolUsable(finalPool) && !finalRejects);
+  final bool respectEffective = respectRules && hasDirectTags;
+  String? blocked;
+  if (!fallbackFilter) {
+    blocked = null;
+  } else if (!respectRules) {
+    blocked = '「遵循路由规则」关闭';
+  } else if (!declared.contains('geoip-cn')) {
+    blocked = '未启用 geoip-cn 规则集';
+  } else if (profile.finalDirect) {
+    blocked = '当前是直连场景';
+  } else if (!finalUsable) {
+    blocked = '默认出口没有可用节点';
+  }
+  return (
+    respectRulesEffective: respectEffective,
+    fallbackEffective: fallbackFilter && blocked == null,
+    fallbackBlockedReason: blocked,
+    remoteDirect: profile.finalDirect,
+    remoteRejected: !profile.finalDirect && !finalUsable,
+    effectiveStrategy: ipv6Mode == 'block' ? 'ipv4_only' : profile.dns.strategy,
+  );
 }
 
 /// Compiles [profile] against the currently known [nodes].
@@ -571,10 +701,8 @@ List<CompileIssue> validateCompileInputs(
         subjectId: subjectId,
       ));
 
-  final List<ProxyNode> usable = nodes
-      .where(
-          (ProxyNode n) => n.protocol != ProxyProtocol.unknown && !n.isInfoNode)
-      .toList();
+  final List<ProxyNode> usable =
+      nodes.where((ProxyNode n) => n.isUsableExit).toList();
   final Set<String> usableIds = usable.map((ProxyNode n) => n.id).toSet();
   final Map<String, ProxyNode> byId = <String, ProxyNode>{
     for (final ProxyNode n in usable) n.id: n,
@@ -853,7 +981,9 @@ class _Compiler {
     List<ProxyNode> nodes,
     this.detourByNodeId,
     this.options,
-  ) : nodes = _usableNodes(nodes);
+  )   : nodes = _usableNodes(nodes),
+        _xhttpExcluded =
+            nodes.where((ProxyNode n) => n.isXhttpNode && !n.isInfoNode).length;
 
   /// Global settings (stack/MTU/TLS/LAN/per-app/...).
   final CompileOptions options;
@@ -863,6 +993,9 @@ class _Compiler {
 
   final RoutingProfile profile;
   final List<ProxyNode> nodes;
+
+  /// xhttp nodes dropped before compile (aggregated warning).
+  final int _xhttpExcluded;
 
   /// Node object -> outbound tag. Keyed by identity, not id, so
   /// kept duplicate-id nodes each get their own outbound instead
@@ -930,6 +1063,10 @@ class _Compiler {
       // (a manual pool pinned to one falls back to its first real
       // member, since the pinned tag is absent from memberTags).
       if (n.isInfoNode) continue;
+      // xhttp excluded from pools/outbounds entirely (fail-closed
+      // empty pool beats a bare-TCP fake exit); warning is
+      // collected in _collectWarnings.
+      if (n.isXhttpNode) continue;
       out.add(n);
     }
     return out;
@@ -1026,6 +1163,10 @@ class _Compiler {
   void _collectWarnings() {
     if (options.perAppIncludeEmpty) {
       _warn('per_app_include_empty', '分应用代理为「仅代理所选应用」但没有可用应用，已拒绝启动（不会代理全部应用）');
+    }
+    if (_xhttpExcluded > 0) {
+      _warn('node_xhttp_unsupported',
+          '$_xhttpExcluded 个 xhttp 节点 sing-box 内核不支持，已排除出出口池（参数保留，可导出到其他客户端）');
     }
     for (final ExitPool pool in profile.pools) {
       if (!_poolUsable(pool)) {
@@ -1493,15 +1634,56 @@ class _Compiler {
         base['uuid'] = node.uuid ?? '';
         base['security'] = node.optionString('security') ?? 'auto';
         base['alter_id'] = node.optionInt('alterId') ?? 0;
+        final String? vmessPacketEncoding = _normalizedPacketEncoding(node);
+        if (vmessPacketEncoding != null) {
+          base['packet_encoding'] = vmessPacketEncoding;
+        }
+        if (node.optionBool('globalPadding')) {
+          base['global_padding'] = true;
+        }
+        if (node.optionBool('authenticatedLength')) {
+          base['authenticated_length'] = true;
+        }
         _applyTlsAndTransport(base, node);
         break;
       case ProxyProtocol.vless:
         base['uuid'] = node.uuid ?? '';
         final flow = node.optionString('flow');
-        if (flow != null) base['flow'] = flow;
-        final packetEncoding = node.optionString('packetEncoding');
+        if (flow != null) {
+          // xtls-rprx-vision only works over raw TCP + TLS/REALITY.
+          // Subscriptions sometimes carry it on ws/grpc nodes
+          // (mihomo ignores it there); sing-box would send vision
+          // padding over the transport and the server answers
+          // HTTP 400, so drop it outside raw TCP.
+          final String transport =
+              (node.optionString('transportType') ?? 'tcp').toLowerCase();
+          final bool rawTcp =
+              transport == 'tcp' || transport == 'raw' || transport.isEmpty;
+          final bool tlsOn = node.optionBool('tls') ||
+              node.optionString('realityPublicKey') != null;
+          final String normalizedFlow =
+              flow.trim().toLowerCase().replaceAll('-udp443', '');
+          if (rawTcp && tlsOn && normalizedFlow == 'xtls-rprx-vision') {
+            base['flow'] = normalizedFlow;
+          } else {
+            _warn(
+              'node_flow_dropped',
+              '节点「${node.name}」的 flow=$flow 与传输层 $transport 不兼容，已忽略（vision 仅支持 TCP+TLS）',
+              node.id,
+            );
+          }
+        }
+        final String? packetEncoding = _normalizedPacketEncoding(node);
         if (packetEncoding != null) {
           base['packet_encoding'] = packetEncoding;
+        }
+        final String? vlessEncryption = node.optionString('vlessEncryption');
+        if (vlessEncryption != null && vlessEncryption != 'none') {
+          _warn(
+            'node_vless_encryption_unsupported',
+            '节点「${node.name}」要求 VLESS encryption，sing-box 内核不支持，该节点大概率无法连接，请换节点或换订阅格式',
+            node.id,
+          );
         }
         _applyTlsAndTransport(base, node);
         break;
@@ -1595,6 +1777,22 @@ class _Compiler {
   /// Shared dial fields + multiplex, per official Dial Fields /
   /// Multiplex docs. AnyTLS is explicitly incompatible with TCP
   /// Fast Open upstream, so it never gets tcp_fast_open.
+  /// sing-box only accepts xudp/packetaddr; Xray's `none`,
+  /// uppercase or unknown values can make the kernel reject
+  /// (or panic on) the whole config.
+  String? _normalizedPacketEncoding(ProxyNode node) {
+    final String raw =
+        (node.optionString('packetEncoding') ?? '').trim().toLowerCase();
+    if (raw.isEmpty || raw == 'none') return null;
+    if (raw == 'xudp' || raw == 'packetaddr') return raw;
+    _warn(
+      'node_packet_encoding_dropped',
+      '节点「${node.name}」的 packetEncoding=$raw 内核不支持，已忽略',
+      node.id,
+    );
+    return null;
+  }
+
   void _applyDialFields(Map<String, dynamic> base, ProxyNode node) {
     if (options.tcpFastOpen && node.protocol != ProxyProtocol.anytls) {
       base['tcp_fast_open'] = true;
@@ -1610,11 +1808,19 @@ class _Compiler {
       ProxyProtocol.vless,
       ProxyProtocol.trojan,
     };
-    if (options.multiplexEnabled && muxProtocols.contains(node.protocol)) {
-      final String proto = const <String>{'smux', 'yamux', 'h2mux'}
-              .contains(options.multiplexProtocol)
-          ? options.multiplexProtocol
-          : 'h2mux';
+    // Node-level smux (from the subscription) wins over the
+    // global switch; vision nodes never multiplex.
+    final bool nodeMux = node.options['multiplexEnabled'] is bool
+        ? node.optionBool('multiplexEnabled')
+        : options.multiplexEnabled;
+    final bool vision = base['flow'] == 'xtls-rprx-vision';
+    if (nodeMux && !vision && muxProtocols.contains(node.protocol)) {
+      final String wanted =
+          node.optionString('multiplexProtocol') ?? options.multiplexProtocol;
+      final String proto =
+          const <String>{'smux', 'yamux', 'h2mux'}.contains(wanted)
+              ? wanted
+              : 'h2mux';
       base['multiplex'] = <String, dynamic>{
         'enabled': true,
         'protocol': proto,
@@ -1752,9 +1958,28 @@ class _Compiler {
         force || node.optionBool('tls') || realityKey != null || echWanted;
     if (!enabled) return null;
 
+    // SNI fallback: vmess/vless CDN nodes often carry only the
+    // ws/http Host (server is a preferred IP/entry domain);
+    // mihomo uses that Host as SNI, and sending the entry host
+    // instead gets HTTP 400 from the CDN vhost.
+    String? serverName = node.optionString('sni');
+    if (serverName == null &&
+        (node.protocol == ProxyProtocol.vmess ||
+            node.protocol == ProxyProtocol.vless)) {
+      final String? host = node.optionString('wsHost') ??
+          node.optionString('httpHost') ??
+          node.optionString('xhttpHost');
+      if (host != null && host.trim().isNotEmpty) {
+        serverName = host.split(',').first.trim().split(':').first;
+      }
+    }
+    serverName ??= _isIpLiteral(node.server) ? null : node.server;
+    final bool disableSni = node.optionBool('disableSni');
     final tls = <String, dynamic>{
       'enabled': true,
-      'server_name': node.optionString('sni') ?? node.server,
+      if (!disableSni && serverName != null && serverName.isNotEmpty)
+        'server_name': serverName,
+      if (disableSni) 'disable_sni': true,
       // Node-explicit insecure wins; otherwise the global default.
       'insecure': node.options['insecure'] is bool
           ? node.optionBool('insecure')
@@ -1763,17 +1988,56 @@ class _Compiler {
 
     final alpn = node.options['alpn'];
     if (alpn is List && alpn.isNotEmpty) {
-      tls['alpn'] = alpn.map((e) => e.toString()).toList();
+      tls['alpn'] = _normalizedAlpn(
+        node,
+        alpn
+            .map((e) => e.toString().trim().toLowerCase())
+            .where((e) => e.isNotEmpty)
+            .toList(),
+      );
     } else if (defaultAlpn != null) {
       tls['alpn'] = defaultAlpn;
+    } else {
+      // No explicit ALPN: uTLS Chrome fingerprint would offer h2
+      // and a CDN may negotiate it, breaking ws/httpupgrade
+      // (HTTP 400). Pin ALPN to the transport's HTTP version.
+      final String transport =
+          (node.optionString('transportType') ?? 'tcp').toLowerCase();
+      if (transport == 'ws' ||
+          transport == 'websocket' ||
+          transport == 'httpupgrade') {
+        tls['alpn'] = const <String>['http/1.1'];
+      } else if (transport == 'grpc' ||
+          transport == 'http' ||
+          transport == 'h2') {
+        tls['alpn'] = const <String>['h2'];
+      }
     }
 
     // uTLS fingerprint: node value, then global default; REALITY
     // requires uTLS, so it falls back to chrome when neither is set.
-    final fingerprint = node.optionString('fingerprint') ??
+    String? fingerprint = node.optionString('fingerprint') ??
         (options.tlsFingerprint.trim().isEmpty
             ? (realityKey != null ? 'chrome' : null)
             : options.tlsFingerprint.trim());
+    const Set<String> knownFingerprints = <String>{
+      'chrome',
+      'firefox',
+      'edge',
+      'safari',
+      '360',
+      'qq',
+      'ios',
+      'android',
+      'random',
+      'randomized',
+    };
+    if (fingerprint != null &&
+        !knownFingerprints.contains(fingerprint.trim().toLowerCase())) {
+      fingerprint = realityKey != null ? 'chrome' : null;
+    } else if (fingerprint != null) {
+      fingerprint = fingerprint.trim().toLowerCase();
+    }
     if (fingerprint != null) {
       tls['utls'] = <String, dynamic>{
         'enabled': true,
@@ -1966,10 +2230,59 @@ class _Compiler {
     };
   }
 
+  /// ALPN must match the transport: ws/httpupgrade run over
+  /// HTTP/1.1, so an `h2` ALPN copied from a Clash subscription
+  /// makes the server reject the upgrade with HTTP 400 (mihomo
+  /// strips it internally, sing-box does not). grpc/http
+  /// transports conversely need `h2`.
+  List<String> _normalizedAlpn(ProxyNode node, List<String> alpn) {
+    final String transport =
+        (node.optionString('transportType') ?? 'tcp').toLowerCase();
+    switch (transport) {
+      case 'ws':
+      case 'websocket':
+      case 'httpupgrade':
+        final List<String> filtered =
+            alpn.where((String e) => e != 'h2' && e != 'h3').toList();
+        return filtered.isEmpty ? const <String>['http/1.1'] : filtered;
+      case 'grpc':
+      case 'http':
+      case 'h2':
+        return alpn.contains('h2') ? alpn : <String>['h2', ...alpn];
+      default:
+        return alpn;
+    }
+  }
+
+  /// Splits Xray-style ws early-data out of a path:
+  /// `/ws?ed=2048` -> (`/ws`, 2048). The `ed` query is a
+  /// client-side hint, not part of the request path; emitting
+  /// it verbatim makes strict servers answer HTTP 400.
+  static (String, int?) _splitEarlyData(String rawPath) {
+    final int q = rawPath.indexOf('?');
+    if (q < 0) return (rawPath.isEmpty ? '/' : rawPath, null);
+    final String base = rawPath.substring(0, q);
+    final List<String> kept = <String>[];
+    int? earlyData;
+    for (final String pair in rawPath.substring(q + 1).split('&')) {
+      if (pair.isEmpty) continue;
+      final int eq = pair.indexOf('=');
+      final String key = eq < 0 ? pair : pair.substring(0, eq);
+      if (key == 'ed') {
+        earlyData = eq < 0 ? null : int.tryParse(pair.substring(eq + 1));
+      } else {
+        kept.add(pair);
+      }
+    }
+    final String path = base.isEmpty ? '/' : base;
+    return (kept.isEmpty ? path : '$path?${kept.join('&')}', earlyData);
+  }
+
   /// Builds the V2Ray `transport` object, or null for plain TCP.
   ///
   /// sing-box 1.15 transports: http / ws / quic / grpc /
-  /// httpupgrade. xhttp (Xray splithttp) and unknown preserved
+  /// httpupgrade. xhttp (Xray splithttp) nodes are excluded
+  /// before compile (see [_usableNodes]); unknown preserved
   /// transports have no upstream equivalent: emitting them would
   /// make the kernel reject the whole config, so they compile
   /// without a transport and warn loudly (the node will likely
@@ -1985,11 +2298,16 @@ class _Compiler {
             !headers.keys.any((String k) => k.toLowerCase() == 'host')) {
           headers['Host'] = host;
         }
-        final int? maxEarlyData = node.optionInt('wsMaxEarlyData');
+        final (String rawWsPath, int? pathEarlyData) =
+            _splitEarlyData(node.optionString('wsPath') ?? '/');
+        final String wsPath =
+            rawWsPath.startsWith('/') ? rawWsPath : '/$rawWsPath';
+        final int? maxEarlyData =
+            node.optionInt('wsMaxEarlyData') ?? pathEarlyData;
         final String? earlyDataHeader = node.optionString('wsEarlyDataHeader');
         return <String, dynamic>{
           'type': 'ws',
-          'path': node.optionString('wsPath') ?? '/',
+          'path': wsPath,
           if (headers.isNotEmpty) 'headers': headers,
           if (maxEarlyData != null && maxEarlyData > 0)
             'max_early_data': maxEarlyData,
@@ -2022,11 +2340,17 @@ class _Compiler {
         };
       case 'httpupgrade':
         final headers = _headersOf(node, 'wsHeaders');
+        // host field + Host header duplicates get 400 from strict
+        // servers; the dedicated host field wins.
+        if (node.optionString('wsHost') != null) {
+          headers
+              .removeWhere((String k, dynamic v) => k.toLowerCase() == 'host');
+        }
         return <String, dynamic>{
           'type': 'httpupgrade',
           if (node.optionString('wsHost') != null)
             'host': node.optionString('wsHost'),
-          'path': node.optionString('wsPath') ?? '/',
+          'path': _splitEarlyData(node.optionString('wsPath') ?? '/').$1,
           if (headers.isNotEmpty) 'headers': headers,
         };
       case 'quic':
@@ -2035,7 +2359,7 @@ class _Compiler {
       case 'splithttp':
         _warn(
           'node_xhttp_unsupported',
-          '节点「${node.name}」使用 xhttp 传输，sing-box 内核不支持，已按无传输层编译，该节点大概率无法连接，请换节点',
+          '节点「${node.name}」使用 xhttp 传输，sing-box 内核不支持，已排除出出口池',
           node.id,
         );
         return null;

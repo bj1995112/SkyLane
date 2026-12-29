@@ -26,6 +26,7 @@ class ExitNode {
     required this.sourceName,
     this.tags = const <String>[],
     this.isInfo = false,
+    this.isUnsupported = false,
     this.latencyLabel = '未测速',
   });
 
@@ -70,6 +71,12 @@ class ExitNode {
   /// marked 信息 in node lists, never selectable as an exit.
   final bool isInfo;
 
+  /// xhttp transport the sing-box kernel cannot run: shown marked
+  /// 不支持， never selectable / probed / pooled (export still ok).
+  final bool isUnsupported;
+
+  bool get isSelectableExit => !isInfo && !isUnsupported;
+
   bool get isProxy => protocol != 'DIRECT' && protocol != 'BLOCK';
 
   ExitNode copyWith({
@@ -99,6 +106,7 @@ class ExitNode {
       sourceName: sourceName ?? this.sourceName,
       tags: tags,
       isInfo: isInfo,
+      isUnsupported: isUnsupported,
       latencyLabel: latencyLabel ?? this.latencyLabel,
     );
   }

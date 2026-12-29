@@ -384,18 +384,29 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        Row(
-          children: <Widget>[
-            for (final (_DiagTab tab, IconData icon, String label)
-                in <(_DiagTab, IconData, String)>[
-              (_DiagTab.trace, Icons.route_outlined, '链路追踪'),
-              (_DiagTab.leak, Icons.water_drop_outlined, '泄漏检测'),
-              (_DiagTab.unlock, Icons.lock_open_outlined, '解锁检测'),
-            ])
-              Expanded(child: _tabButton(tab, icon, label)),
-          ],
+        // Compact segmented control: the three probes share one
+        // surface instead of three tall icon tiles pushing the
+        // rest of the tools page below the fold.
+        Container(
+          padding: const EdgeInsets.all(AppSpacing.xxs),
+          decoration: BoxDecoration(
+            color: context.palette.surface,
+            borderRadius: BorderRadius.circular(AppRadius.innerCard),
+            border: Border.all(color: context.palette.border),
+          ),
+          child: Row(
+            children: <Widget>[
+              for (final (_DiagTab tab, IconData icon, String label)
+                  in <(_DiagTab, IconData, String)>[
+                (_DiagTab.trace, Icons.route_outlined, '链路追踪'),
+                (_DiagTab.leak, Icons.water_drop_outlined, '泄漏检测'),
+                (_DiagTab.unlock, Icons.lock_open_outlined, '解锁检测'),
+              ])
+                Expanded(child: _tabButton(tab, icon, label)),
+            ],
+          ),
         ),
-        const SizedBox(height: AppSpacing.md),
+        const SizedBox(height: AppSpacing.sm),
         AnimatedSwitcher(
           duration: MediaQuery.of(context).disableAnimations
               ? Duration.zero
@@ -449,50 +460,46 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
       label: context.tr(label),
       child: InkWell(
         onTap: () => setState(() => _tab = tab),
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: Column(
-          children: <Widget>[
-            AnimatedScale(
-              scale: selected ? 1.06 : 1.0,
-              duration: MediaQuery.of(context).disableAnimations
-                  ? Duration.zero
-                  : AppMotion.micro,
-              curve: AppMotion.easeOut,
-              child: AnimatedContainer(
-                duration: MediaQuery.of(context).disableAnimations
-                    ? Duration.zero
-                    : AppMotion.micro,
-                width: 62,
-                height: 62,
-                decoration: BoxDecoration(
-                  color: selected
-                      ? palette.primarySolid.withValues(alpha: 0.14)
-                      : palette.surface,
-                  borderRadius: BorderRadius.circular(AppRadius.innerCard),
-                  border: Border.all(
-                    color: selected ? palette.primarySolid : palette.border,
-                    width: selected ? 1.4 : 1,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: AnimatedContainer(
+          duration: MediaQuery.of(context).disableAnimations
+              ? Duration.zero
+              : AppMotion.micro,
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.xs,
+            vertical: AppSpacing.sm,
+          ),
+          decoration: BoxDecoration(
+            color: selected
+                ? palette.primarySolid.withValues(alpha: 0.14)
+                : AppColors.transparent,
+            borderRadius: BorderRadius.circular(AppRadius.md),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              Icon(
+                icon,
+                size: 18,
+                color: selected ? palette.primarySolid : palette.textMuted,
+              ),
+              const SizedBox(width: AppSpacing.xs),
+              Flexible(
+                child: Text(
+                  context.tr(label),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: AppType.bodyCompact,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color:
+                        selected ? palette.textPrimary : palette.textSecondary,
                   ),
                 ),
-                child: Icon(
-                  icon,
-                  size: 28,
-                  color: selected ? palette.primarySolid : palette.textMuted,
-                ),
               ),
-            ),
-            const SizedBox(height: AppSpacing.s6),
-            Text(
-              context.tr(label),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: AppType.bodyCompact,
-                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                color: selected ? palette.textPrimary : palette.textSecondary,
-              ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -553,28 +560,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     );
   }
 
-  Widget _panelHeader(String title, String tag) {
-    return Row(
-      children: <Widget>[
-        Expanded(
-          child: Text(
-            title,
-            style: const TextStyle(
-                fontSize: AppType.bodyLarge, fontWeight: FontWeight.w700),
-          ),
-        ),
-        Text(
-          tag,
-          style: TextStyle(
-            fontSize: AppType.labelLarge,
-            letterSpacing: 1.2,
-            color: context.palette.textMuted,
-          ),
-        ),
-      ],
-    );
-  }
-
   // -------------------------------------------------------------------------
   // 链路追踪
   // -------------------------------------------------------------------------
@@ -583,8 +568,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _panelHeader('链路追踪', 'TRACE'),
-        const SizedBox(height: AppSpacing.md),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -1005,8 +988,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _panelHeader('泄漏检测', 'LEAK'),
-        const SizedBox(height: AppSpacing.sm),
         Text(
           '对比经本地混合端口（内核路由决定出口）与不经混合端口两条路径的'
           '出口 IP、DNS 解析器出口与 IPv6 出口。已连接时 TUN 可能同时接管'
@@ -1183,8 +1164,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _panelHeader('解锁检测', 'UNLOCK'),
-        const SizedBox(height: AppSpacing.sm),
         Text(
           _engine.connected
               ? '经本地混合端口（当前出口）请求已开启的服务，只测 HTTP 可达性：'

@@ -286,7 +286,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       for (final sub in _controller.subscriptions) sub.id: sub.name,
     };
     final List<ExitNode> exits = _engine.nodes
-        .where((ProxyNode node) => !node.isInfoNode)
+        .where((ProxyNode node) => node.isUsableExit)
         .map((ProxyNode node) => exitNodeOf(
               node,
               sourceName: sourceNames[node.subscriptionId] ?? '手动添加',

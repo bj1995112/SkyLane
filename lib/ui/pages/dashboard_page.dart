@@ -1089,7 +1089,7 @@ class _DashboardPageState extends State<DashboardPage>
             const SizedBox(height: AppSpacing.xxs),
             Text(
               '${context.pick('版本', 'Version')} ${AppConfig.versionLabel}'
-              '${engine.kernelVersion != null ? ' · ${context.pick('内核', 'Core')} ${engine.kernelVersion}' : ''}'
+              '${engine.kernelVersionLabel != null ? ' · ${context.pick('内核', 'Core')} ${engine.kernelVersionLabel}' : ''}'
               // Inbound (TUN / mixed port) already sits in the
               // status capsule; only repeat it here when the
               // narrow capsule drops it.
@@ -3205,7 +3205,7 @@ class _DashboardPageState extends State<DashboardPage>
     if (mounted) setState(() {});
     // Info pseudo-nodes are not exits and are never probed.
     final List<ProxyNode> nodes =
-        engine.nodes.where((ProxyNode n) => !n.isInfoNode).toList();
+        engine.nodes.where((ProxyNode n) => n.isUsableExit).toList();
     try {
       if (connected) {
         // Same source as the proxy page while connected: kernel

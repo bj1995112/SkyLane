@@ -26,7 +26,7 @@ class AppConfig {
 
   /// sing-box core version this UI is designed against. The engine layer
   /// owns the real value; this is only a display default for settings.
-  static const String coreVersionLabel = 'sing-box 1.14.x';
+  static const String coreVersionLabel = 'sing-box 1.15.x';
 
   /// Default local mixed (HTTP + SOCKS) inbound port.
   static const int defaultMixedPort = 7890;

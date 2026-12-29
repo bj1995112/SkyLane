@@ -573,6 +573,11 @@ class EngineController extends ChangeNotifier {
   int _computeSettingsFingerprint() {
     final CompileOptions o = compileOptions;
     return Object.hashAll(<Object?>[
+      // dnsFallbackFilter auto-resolves by profile id; without
+      // the id, an engine-internal scene switch left a stale
+      // fingerprint and the next fallback-filter edit compared
+      // equal to it, so it never hot-reloaded.
+      _profile.id,
       o.tunStack,
       o.tunMtu,
       o.killSwitch,
@@ -841,8 +846,7 @@ class EngineController extends ChangeNotifier {
   /// Members before [ExitPool.excludedNodeIds] is applied; the pool
   /// UI lists these so excluded nodes can be restored.
   List<ProxyNode> poolCandidates(ExitPool pool) {
-    bool usable(ProxyNode node) =>
-        node.protocol != ProxyProtocol.unknown && !node.isInfoNode;
+    bool usable(ProxyNode node) => node.isUsableExit;
     final Map<String, ProxyNode> byId = <String, ProxyNode>{
       for (final ProxyNode node in _nodes) node.id: node,
     };
@@ -1262,6 +1266,12 @@ class EngineController extends ChangeNotifier {
                 preservedTags.contains(r.logicalTag)))),
       finalPoolId: finalPoolId,
       finalDirect: next.finalDirect,
+      // DNS is a user setting edited in the single DNS drawer,
+      // not scene wiring: a built-in scene/mode switch must not
+      // reset it to the template defaults (that made the DNS
+      // settings "change by themselves" after switching).
+      // User scenes are snapshots and apply their saved DNS.
+      dns: mergeUserAssets ? old.dns : next.dns,
       preservedPolicyBindings:
           mergeUserAssets ? stash : next.preservedPolicyBindings,
       preservedFinalPoolId: preservedFinalPoolId,
@@ -2525,8 +2535,27 @@ class EngineController extends ChangeNotifier {
   String get coreVersion => _coreVersion;
 
   /// Null when the kernel is not merged / has not answered yet.
+  /// Raw version as reported by libbox (e.g. `1.15.0-beta.6`);
+  /// display surfaces should use [kernelVersionLabel] instead so
+  /// the number is never mistaken for the SkyLane app version.
   String? get kernelVersion =>
       _kernelAvailable && _coreVersion != 'unavailable' ? _coreVersion : null;
+
+  /// Kernel version with its `sing-box` prefix for display
+  /// (e.g. `sing-box 1.15.0-beta.6`), or null when unavailable.
+  String? get kernelVersionLabel {
+    final String? version = kernelVersion;
+    if (version == null || version.trim().isEmpty) return null;
+    return formatKernelVersionLabel(version);
+  }
+
+  /// Adds the `sing-box` prefix unless the reported version
+  /// already carries it (libbox normally returns the bare number).
+  static String formatKernelVersionLabel(String version) {
+    final String trimmed = version.trim();
+    if (trimmed.toLowerCase().startsWith('sing-box')) return trimmed;
+    return 'sing-box $trimmed';
+  }
 
   /// False until the native side answers; the UI uses this to show
   /// "内核未集成" instead of pretending.
@@ -3611,8 +3640,13 @@ class EngineController extends ChangeNotifier {
     _probingCurrentExit = true;
     try {
       final tags = compileTags(_profile, _nodes);
-      final String? tag = tags.poolTags[_profile.finalPoolId] ??
-          (tags.poolTags.isEmpty ? null : tags.poolTags.values.first);
+      // Manual / chain exit pools are selectors — no urltest
+      // group to trigger; probing them only logged failures.
+      final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
+      final String? exitPoolId = urltestPools.contains(_profile.finalPoolId)
+          ? _profile.finalPoolId
+          : (urltestPools.isEmpty ? null : urltestPools.first);
+      final String? tag = exitPoolId == null ? null : tags.poolTags[exitPoolId];
       if (tag != null) {
         await KernelChannel.urlTestGroup(tag).catchError((Object e) {
           _log('warn', '出口测速触发失败（$tag）：$e');
@@ -3635,7 +3669,7 @@ class EngineController extends ChangeNotifier {
         await urlTestAll();
       } else {
         final List<ProxyNode> targets =
-            _nodes.where((n) => !n.isInfoNode).toList();
+            _nodes.where((n) => n.isUsableExit).toList();
         final Map<String, ProbeResult> results = await probeNodes(targets);
         _app?.recordProbeResults(results);
       }
@@ -3786,13 +3820,17 @@ class EngineController extends ChangeNotifier {
 
   Future<Map<String, int?>> _urlTestRound(Duration timeout) async {
     final tags = compileTags(_profile, _nodes);
-    // Only pool members are in a urltest group; nodes outside every
-    // pool get no report and must not be recorded as unreachable
-    // (that would overwrite good TCP data with a fake failure).
+    // Only members of real urltest pools get a report. Manual /
+    // chain pools compile to selectors and nodes outside every
+    // auto pool are never probed by the kernel: absent from the
+    // result (unmeasured), never recorded as a fake timeout that
+    // would overwrite good TCP data.
+    final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
     final Set<String> wanted = <String>{
       for (final ExitPool pool in _profile.pools)
-        for (final ProxyNode n in poolMembers(pool))
-          if (tags.nodeTags.containsKey(n.id)) n.id,
+        if (urltestPools.contains(pool.id))
+          for (final ProxyNode n in poolMembers(pool))
+            if (tags.nodeTags.containsKey(n.id)) n.id,
     };
     final Map<String, int?> results = <String, int?>{
       for (final String id in wanted) id: null,
@@ -3818,12 +3856,13 @@ class EngineController extends ChangeNotifier {
 
     _groupsWaiters.add(check);
     try {
-      for (final String poolTag in tags.poolTags.values) {
-        unawaited(KernelChannel.urlTestGroup(poolTag).catchError((Object e) {
-          _log('warn', '经代理测速触发失败（$poolTag）：$e');
-          return false;
-        }));
-      }
+      for (final String poolId in urltestPools)
+        if (tags.poolTags[poolId] case final String poolTag) {
+          unawaited(KernelChannel.urlTestGroup(poolTag).catchError((Object e) {
+            _log('warn', '经代理测速触发失败（$poolTag）：$e');
+            return false;
+          }));
+        }
       check();
       await done.future.timeout(timeout, onTimeout: () {});
     } finally {

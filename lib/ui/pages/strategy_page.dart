@@ -6726,7 +6726,7 @@ class _StrategyPageState extends State<StrategyPage> {
       context,
       nodes: <PoolEditorNode>[
         for (final ProxyNode n in _engine.nodes)
-          if (n.protocol != ProxyProtocol.unknown && !n.isInfoNode)
+          if (n.isUsableExit)
             PoolEditorNode(
               id: n.id,
               name: n.name,

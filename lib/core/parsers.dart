@@ -1040,7 +1040,7 @@ ProxyNode _parseVmess(String link) {
     path: s('path'),
     headerType: s('type'),
   );
-  if (s('tls') == 'tls') options['tls'] = true;
+  if (s('tls') == 'tls' || _truthy(s('tls'))) options['tls'] = true;
   if (s('sni').isNotEmpty) options['sni'] = s('sni');
   if (s('fp').isNotEmpty) options['fingerprint'] = s('fp');
   if (s('alpn').isNotEmpty) {
@@ -1079,8 +1079,20 @@ ProxyNode _parseVlessOrTrojan(String link, ProxyProtocol protocol) {
   if (security.isNotEmpty) options['security'] = security;
   if (protocol == ProxyProtocol.trojan ||
       security == 'tls' ||
-      security == 'reality') {
+      security == 'reality' ||
+      security == 'xtls' ||
+      // Omitted security but TLS-only params present: dialing
+      // plaintext at an HTTPS port is a classic HTTP 400.
+      (security != 'none' &&
+          ((q['sni'] ?? '').isNotEmpty ||
+              (q['alpn'] ?? '').isNotEmpty ||
+              (q['fp'] ?? '').isNotEmpty ||
+              (q['pbk'] ?? '').isNotEmpty))) {
     options['tls'] = true;
+  }
+  if ((q['pbk'] ?? '').isNotEmpty) {
+    options['realityPublicKey'] = q['pbk'];
+    options['realityShortId'] = q['sid'] ?? '';
   }
   if (security == 'reality') {
     if ((q['pbk'] ?? '').isNotEmpty) {
@@ -1110,6 +1122,9 @@ ProxyNode _parseVlessOrTrojan(String link, ProxyProtocol protocol) {
   if ((q['flow'] ?? '').isNotEmpty) options['flow'] = q['flow'];
   if ((q['packetEncoding'] ?? '').isNotEmpty) {
     options['packetEncoding'] = q['packetEncoding'];
+  }
+  if ((q['encryption'] ?? '').isNotEmpty && q['encryption'] != 'none') {
+    options['vlessEncryption'] = q['encryption'];
   }
   _applyTransportOptions(
     options,
@@ -1329,6 +1344,30 @@ Map<String, String> _parseHeaderParam(String? raw) {
   return out;
 }
 
+/// Strips Xray ws early-data (`?ed=2048`) from a transport path
+/// into `wsMaxEarlyData`. The query is a client hint, not part
+/// of the request path; keeping it makes strict servers answer
+/// the ws upgrade with HTTP 400.
+String _stripEarlyData(Map<String, dynamic> options, String rawPath) {
+  final int q = rawPath.indexOf('?');
+  if (q < 0) return rawPath.isEmpty ? '/' : rawPath;
+  final String base = rawPath.substring(0, q);
+  final List<String> kept = <String>[];
+  for (final String pair in rawPath.substring(q + 1).split('&')) {
+    if (pair.isEmpty) continue;
+    final int eq = pair.indexOf('=');
+    final String key = eq < 0 ? pair : pair.substring(0, eq);
+    if (key == 'ed') {
+      final int? ed = eq < 0 ? null : int.tryParse(pair.substring(eq + 1));
+      if (ed != null && ed > 0) options['wsMaxEarlyData'] ??= ed;
+    } else {
+      kept.add(pair);
+    }
+  }
+  final String path = base.isEmpty ? '/' : base;
+  return kept.isEmpty ? path : '$path?${kept.join('&')}';
+}
+
 /// Normalises v2ray-style transport parameters into node options.
 /// xhttp and full ws/http header sets are preserved verbatim
 /// (the compiler may not consume every field yet, but import
@@ -1348,9 +1387,12 @@ void _applyTransportOptions(
     case 'ws':
     case 'websocket':
       options['transportType'] = 'ws';
-      options['wsPath'] = path.isEmpty ? '/' : path;
+      options['wsPath'] = _stripEarlyData(options, path);
       final String wsHost =
-          host.isNotEmpty ? host : (headers['Host'] ?? headers['host'] ?? '');
+          (host.isNotEmpty ? host : (headers['Host'] ?? headers['host'] ?? ''))
+              .split(',')
+              .first
+              .trim();
       if (wsHost.isNotEmpty) options['wsHost'] = wsHost;
       if (headers.isNotEmpty) options['wsHeaders'] = headers;
       break;
@@ -1371,7 +1413,7 @@ void _applyTransportOptions(
       break;
     case 'httpupgrade':
       options['transportType'] = 'httpupgrade';
-      options['wsPath'] = path.isEmpty ? '/' : path;
+      options['wsPath'] = _stripEarlyData(options, path);
       if (host.isNotEmpty) options['wsHost'] = host;
       if (headers.isNotEmpty) options['wsHeaders'] = headers;
       break;
@@ -1387,9 +1429,27 @@ void _applyTransportOptions(
     case 'quic':
       options['transportType'] = 'quic';
       break;
+    case 'tcp':
+    case 'raw':
+    case '':
+      // HTTP header camouflage over TCP.
+      if (headerType.toLowerCase() == 'http') {
+        options['transportType'] = 'http';
+        options['httpPath'] = path.isEmpty ? '/' : path;
+        if (host.isNotEmpty) {
+          options['httpHost'] = host.split(',').first.trim();
+          options['httpHosts'] =
+              host.split(',').map((String e) => e.trim()).toList();
+        }
+        if (headers.isNotEmpty) options['httpHeaders'] = headers;
+      } else if (headerType.isNotEmpty && headerType.toLowerCase() != 'none') {
+        options['transportType'] = headerType.toLowerCase();
+      }
+      break;
     default:
-      // tcp / raw / kcp: no transport object. (kcp is not supported by
-      // sing-box; such nodes will simply fail to connect.)
+      // Unknown transport (kcp/mkcp/...): preserve verbatim so
+      // the compiler warns instead of silently dialing bare TCP.
+      options['transportType'] = type.toLowerCase();
       break;
   }
 }
@@ -1543,7 +1603,7 @@ ProxyNode _nodeFromSurgeFields({
   final String wsPath = kv['ws-path'] ?? kv['path'] ?? '';
   if (kv['ws'] == 'true' || wsPath.isNotEmpty) {
     options['transportType'] = 'ws';
-    options['wsPath'] = wsPath.isEmpty ? '/' : wsPath;
+    options['wsPath'] = _stripEarlyData(options, wsPath);
     final Map<String, String> headers = _parseHeaderParam(kv['ws-headers']);
     if (headers.isNotEmpty) {
       options['wsHeaders'] = headers;
@@ -1739,11 +1799,20 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
   final sni = s('sni').isNotEmpty ? s('sni') : s('servername');
   if (sni.isNotEmpty) options['sni'] = sni;
   if (b('skip-cert-verify')) options['insecure'] = true;
+  if (b('disable-sni')) options['disableSni'] = true;
   if (s('client-fingerprint').isNotEmpty) {
     options['fingerprint'] = s('client-fingerprint');
   }
   if (m['alpn'] is List) {
     options['alpn'] = (m['alpn'] as List).map((e) => e.toString()).toList();
+  } else if (s('alpn').isNotEmpty) {
+    options['alpn'] = s('alpn').split(',').map((String e) => e.trim()).toList();
+  }
+  if (s('packet-encoding').isNotEmpty) {
+    options['packetEncoding'] = s('packet-encoding');
+  }
+  if (s('encryption').isNotEmpty && s('encryption') != 'none') {
+    options['vlessEncryption'] = s('encryption');
   }
   if (s('flow').isNotEmpty) options['flow'] = s('flow');
   if (s('dialer-proxy').isNotEmpty) {
@@ -1776,11 +1845,11 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
   final Object? smux = m['smux'];
   if (smux is Map) {
     final Map<String, dynamic> mux = _plainMap(smux);
-    if (mux['enabled'] == true) {
-      options['multiplexEnabled'] = true;
-      if ((mux['protocol'] ?? '').toString().isNotEmpty) {
-        options['multiplexProtocol'] = mux['protocol'].toString();
-      }
+    if (mux['enabled'] is bool) {
+      options['multiplexEnabled'] = mux['enabled'];
+    }
+    if ((mux['protocol'] ?? '').toString().isNotEmpty) {
+      options['multiplexProtocol'] = mux['protocol'].toString();
     }
   }
 
@@ -1801,9 +1870,19 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
   // Transport.
   final network = s('network').toLowerCase();
   if (network == 'ws') {
-    options['transportType'] = 'ws';
-    final wsOpts = m['ws-opts'] is Map ? _plainMap(m['ws-opts'] as Map) : {};
-    options['wsPath'] = (wsOpts['path'] ?? '/').toString();
+    final Map<String, dynamic> wsOpts = m['ws-opts'] is Map
+        ? _plainMap(m['ws-opts'] as Map)
+        : <String, dynamic>{
+            // Legacy Clash top-level ws fields.
+            if (s('ws-path').isNotEmpty) 'path': s('ws-path'),
+            if (m['ws-headers'] is Map) 'headers': m['ws-headers'],
+          };
+    // mihomo marks HTTPUpgrade nodes as network: ws +
+    // ws-opts.v2ray-http-upgrade; dialing them as ws gets 400.
+    options['transportType'] =
+        wsOpts['v2ray-http-upgrade'] == true ? 'httpupgrade' : 'ws';
+    options['wsPath'] =
+        _stripEarlyData(options, (wsOpts['path'] ?? '/').toString());
     final Map<String, dynamic> headers = wsOpts['headers'] is Map
         ? _plainMap(wsOpts['headers'] as Map)
         : <String, dynamic>{};
@@ -1830,19 +1909,46 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
         (grpcOpts['grpc-service-name'] ?? '').toString();
   } else if (network == 'h2' || network == 'http') {
     options['transportType'] = 'http';
-    final h2Opts = m['h2-opts'] is Map ? _plainMap(m['h2-opts'] as Map) : {};
-    options['httpPath'] = (h2Opts['path'] ?? '/').toString();
-    final hosts = h2Opts['host'];
+    // mihomo: h2 parameters live in h2-opts, http transport
+    // parameters in http-opts{method,path,headers}; reading only
+    // h2-opts dropped path/host for network: http nodes.
+    final Map<String, dynamic> h2Opts = m['h2-opts'] is Map
+        ? _plainMap(m['h2-opts'] as Map)
+        : (m['http-opts'] is Map
+            ? _plainMap(m['http-opts'] as Map)
+            : <String, dynamic>{});
+    final Object? rawPath = h2Opts['path'];
+    options['httpPath'] =
+        (rawPath is List && rawPath.isNotEmpty ? rawPath.first : rawPath ?? '/')
+            .toString();
+    final Map<String, dynamic> httpHeaders = h2Opts['headers'] is Map
+        ? _plainMap(h2Opts['headers'] as Map)
+        : <String, dynamic>{};
+    if (httpHeaders.isNotEmpty) {
+      options['httpHeaders'] = <String, String>{
+        for (final MapEntry<String, dynamic> e in httpHeaders.entries)
+          e.key: (e.value is List && (e.value as List).isNotEmpty
+                  ? (e.value as List).first
+                  : e.value)
+              .toString(),
+      };
+    }
+    final Object? hosts =
+        h2Opts['host'] ?? httpHeaders['Host'] ?? httpHeaders['host'];
     if (hosts is List && hosts.isNotEmpty) {
       options['httpHost'] = hosts.first.toString();
       options['httpHosts'] = hosts.map((Object? e) => e.toString()).toList();
+    } else if (hosts is String && hosts.isNotEmpty) {
+      options['httpHost'] = hosts;
+      options['httpHosts'] = <String>[hosts];
     }
   } else if (network == 'httpupgrade') {
     options['transportType'] = 'httpupgrade';
     final Map<String, dynamic> upOpts = m['httpupgrade-opts'] is Map
         ? _plainMap(m['httpupgrade-opts'] as Map)
         : (m['ws-opts'] is Map ? _plainMap(m['ws-opts'] as Map) : {});
-    options['wsPath'] = (upOpts['path'] ?? '/').toString();
+    options['wsPath'] =
+        _stripEarlyData(options, (upOpts['path'] ?? '/').toString());
     final Map<String, dynamic> headers =
         upOpts['headers'] is Map ? _plainMap(upOpts['headers'] as Map) : {};
     final String host =
@@ -1873,11 +1979,17 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
       };
     }
     if (xOpts['extra'] != null) options['xhttpExtra'] = xOpts['extra'];
+  } else if (network.isNotEmpty && network != 'tcp') {
+    // mkcp/quic/...: preserve so the compiler warns instead of
+    // silently dialing bare TCP.
+    options['transportType'] = network;
   }
 
   // Protocol extras.
   switch (protocol) {
     case ProxyProtocol.vmess:
+      if (b('global-padding')) options['globalPadding'] = true;
+      if (b('authenticated-length')) options['authenticatedLength'] = true;
       options['security'] = s('cipher').isEmpty ? 'auto' : s('cipher');
       options['alterId'] = m['alterId'] is num
           ? (m['alterId'] as num).toInt()
@@ -2142,17 +2254,26 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
   if (m['tcp_fast_open'] == true) options['tcpFastOpen'] = true;
   if (m['multiplex'] is Map) {
     final Map<String, dynamic> mux = _plainMap(m['multiplex'] as Map);
-    if (mux['enabled'] == true) {
-      options['multiplexEnabled'] = true;
-      if ((mux['protocol'] ?? '').toString().isNotEmpty) {
-        options['multiplexProtocol'] = mux['protocol'].toString();
-      }
+    if (mux['enabled'] is bool) {
+      options['multiplexEnabled'] = mux['enabled'];
+    }
+    if ((mux['protocol'] ?? '').toString().isNotEmpty) {
+      options['multiplexProtocol'] = mux['protocol'].toString();
     }
   }
   final tls = m['tls'];
   if (tls is Map) {
     final t = _plainMap(tls);
-    if (t['enabled'] == true) options['tls'] = true;
+    // Panels sometimes omit `enabled` and only give
+    // server_name/utls/reality; that still means TLS.
+    if (t['enabled'] == true ||
+        (t['enabled'] != false &&
+            ((t['server_name'] ?? '').toString().isNotEmpty ||
+                t['utls'] is Map ||
+                t['reality'] is Map))) {
+      options['tls'] = true;
+    }
+    if (t['disable_sni'] == true) options['disableSni'] = true;
     if ((t['server_name'] ?? '').toString().isNotEmpty) {
       options['sni'] = t['server_name'].toString();
     }
@@ -2220,7 +2341,8 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
     switch ((t['type'] ?? '').toString().toLowerCase()) {
       case 'ws':
         options['transportType'] = 'ws';
-        options['wsPath'] = (t['path'] ?? '/').toString();
+        options['wsPath'] =
+            _stripEarlyData(options, (t['path'] ?? '/').toString());
         final Map<String, dynamic> headers = t['headers'] is Map
             ? _plainMap(t['headers'] as Map)
             : <String, dynamic>{};
@@ -2264,7 +2386,8 @@ ProxyNode _nodeFromSingBoxOutbound(Map<String, dynamic> m) {
         break;
       case 'httpupgrade':
         options['transportType'] = 'httpupgrade';
-        options['wsPath'] = (t['path'] ?? '/').toString();
+        options['wsPath'] =
+            _stripEarlyData(options, (t['path'] ?? '/').toString());
         if ((t['host'] ?? '').toString().isNotEmpty) {
           options['wsHost'] = t['host'].toString();
         }
@@ -2983,7 +3106,7 @@ class _PolicyMapper {
         }
         final List<String> matched = <String>[
           for (final ProxyNode n in result.nodes)
-            if (!n.isInfoNode &&
+            if (n.isUsableExit &&
                 (includeRe == null || includeRe.hasMatch(n.name)) &&
                 (excludeRe == null || !excludeRe.hasMatch(n.name)))
               n.id,

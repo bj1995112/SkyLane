@@ -86,11 +86,14 @@ ExitNode exitNodeOf(ProxyNode node,
     sourceName: sourceName,
     tags: node.tags,
     isInfo: node.isInfoNode,
-    latencyLabel: latency == null
-        ? LatencyLabels.untested
-        : latency.ok
-            ? '${latency.latencyMs} ms'
-            : latency.failureLabel!,
+    isUnsupported: node.isXhttpNode,
+    latencyLabel: node.isXhttpNode
+        ? '不支持'
+        : latency == null
+            ? LatencyLabels.untested
+            : latency.ok
+                ? '${latency.latencyMs} ms'
+                : latency.failureLabel!,
   );
 }
 

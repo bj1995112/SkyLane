@@ -592,8 +592,9 @@ class AppController extends ChangeNotifier {
         name: t.name,
         scope: t.scope,
         profile: _sanitizeImportedProfile(t.profile),
-        baseProfile:
-            t.baseProfile == null ? null : _sanitizeImportedProfile(t.baseProfile!),
+        baseProfile: t.baseProfile == null
+            ? null
+            : _sanitizeImportedProfile(t.baseProfile!),
         updatedAt: t.updatedAt,
       );
     }
@@ -731,9 +732,11 @@ class AppController extends ChangeNotifier {
     required String source,
   }) {
     if (results.isEmpty) return;
+    // Info + xhttp nodes never record latency: a stale probe
+    // result must not resurrect them as measured exits.
     final Set<String> infoIds = <String>{
       for (final ProxyNode n in allNodes)
-        if (n.isInfoNode) n.id,
+        if (n.isInfoNode || n.isXhttpNode) n.id,
     };
     final DateTime now = DateTime.now();
     results.forEach((String id, ({int? ms, String? error}) r) {
@@ -946,9 +949,7 @@ class AppController extends ChangeNotifier {
         );
       }
     }
-    final int xhttpCount = kept
-        .where((ProxyNode n) => n.optionString('transportType') == 'xhttp')
-        .length;
+    final int xhttpCount = kept.where((ProxyNode n) => n.isXhttpNode).length;
     final List<String> warnings = <String>[
       ...parsed.notices,
       ...parsed.errors,
@@ -956,8 +957,8 @@ class AppController extends ChangeNotifier {
       if (scope == ImportScopeNames.nodesAndTemplate && !parsed.hasRoutingInfo)
         '该订阅未检测到路由模板，已按仅节点导入',
       if (xhttpCount > 0)
-        '$xhttpCount 个节点使用 xhttp 传输：参数已完整保留，'
-            '当前内核传输层可能不支持，连接失败时请换节点',
+        '$xhttpCount 个节点使用 xhttp 传输：sing-box 内核不支持，'
+            '已排除出出口池（参数完整保留，可导出到其他客户端）',
     ];
     return (
       nodes: kept,
@@ -1034,7 +1035,9 @@ class AppController extends ChangeNotifier {
     final RoutingProfile incoming =
         _remapProfileNodeIds(stagedProfile, idRemap);
     if (subscriptionId == null || scope == ImportScopeNames.nodesAndPools) {
-      _state.activeProfile = incoming;
+      _state.activeProfile = _state.activeProfile == null
+          ? incoming
+          : incoming.copyWith(dns: _state.activeProfile!.dns);
       return const <String>[];
     }
     final String templateId = 'sub-template-$subscriptionId';
@@ -1042,7 +1045,13 @@ class AppController extends ChangeNotifier {
     final RoutingProfile? base = _state.importedProfileBases[subscriptionId] ??
         existing?.baseProfile ??
         existing?.profile;
-    RoutingProfile merged = incoming;
+    // First complete-strategy import has no merge baseline; the
+    // incoming profile carries default DNS (provider DNS is not
+    // mapped), so keep the user's current DNS settings instead
+    // of silently resetting them.
+    RoutingProfile merged = _state.activeProfile == null
+        ? incoming
+        : incoming.copyWith(dns: _state.activeProfile!.dns);
     List<String> notes = const <String>[];
     if (base != null) {
       final RoutingProfile? current = _state.activeProfile?.id == templateId
@@ -1206,7 +1215,13 @@ class AppController extends ChangeNotifier {
               attempt == ImportFormatChoice.custom ? customTemplate?.id : null,
           clearCustomTemplateId: attempt != ImportFormatChoice.custom,
         );
-        if (parsed.nodes.isNotEmpty || parsed.hasRoutingInfo) {
+        // All-xhttp payload: nodes parse but none can run in
+        // sing-box. Panels often serve ws/grpc variants under a
+        // different UA, so treat it as unusable and try the next
+        // request format before settling for excluded nodes.
+        final bool hasUsableNode =
+            parsed.nodes.any((ProxyNode n) => n.isUsableExit);
+        if (hasUsableNode || (parsed.hasRoutingInfo && parsed.nodes.isEmpty)) {
           return (
             stamped,
             isFallback
@@ -1218,7 +1233,9 @@ class AppController extends ChangeNotifier {
                 : parsed,
           );
         }
-        lastUnusable = (stamped, parsed);
+        // Keep the first unusable payload (the requested format)
+        // if every fallback is also unusable / all-xhttp.
+        lastUnusable ??= (stamped, parsed);
       } on SubscriptionFetchException catch (e) {
         lastError = e;
         if (!e.retryableWithOtherUserAgent) rethrow;
@@ -2122,7 +2139,8 @@ class AppController extends ChangeNotifier {
     _state.subscriptionTemplates
         .removeWhere((t) => t.subscriptionId == subscriptionId);
     if (_state.activeProfile?.id == 'sub-template-$subscriptionId') {
-      _state.activeProfile = defaultProfile();
+      _state.activeProfile =
+          defaultProfile().copyWith(dns: _state.activeProfile!.dns);
     }
     final Set<String> survivingIds = <String>{
       for (final ProxyNode n in allNodes) n.id,

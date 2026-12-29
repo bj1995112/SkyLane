@@ -257,6 +257,12 @@ void main() {
     expect(find.text('立即测速全部节点'), findsOneWidget);
     expect(find.text('节点测速'), findsNothing);
     expect(find.textContaining('English 为 Beta'), findsOneWidget);
+    // Grouping converged to three cards; singleton groups gone.
+    expect(find.text('诊断与测速'), findsOneWidget);
+    expect(find.text('连接与系统'), findsOneWidget);
+    expect(find.text('偏好与备份'), findsOneWidget);
+    expect(find.text('账号与云'), findsNothing);
+    expect(find.text('解析与系统'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

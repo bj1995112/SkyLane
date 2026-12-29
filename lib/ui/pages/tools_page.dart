@@ -102,7 +102,7 @@ class _ToolsPageState extends State<ToolsPage> {
       KernelState.error => '异常',
       KernelState.stopped => _engine.kernelAvailable ? '已停止' : '未集成',
     };
-    final String? version = _engine.kernelVersion;
+    final String? version = _engine.kernelVersionLabel;
     return version == null ? '内核$state' : '内核$state · $version';
   }
 
@@ -137,7 +137,7 @@ class _ToolsPageState extends State<ToolsPage> {
         const PageHeader(
           number: '05',
           title: '工具',
-          subtitle: '检测、解析、系统状态与偏好设置',
+          subtitle: '检测、诊断、系统与偏好',
         ),
         const SizedBox(height: AppSpacing.md),
         RepaintBoundary(
@@ -146,7 +146,7 @@ class _ToolsPageState extends State<ToolsPage> {
             controller: _controller,
           ),
         ),
-        const SkyGroupTitle('诊断'),
+        const SkyGroupTitle('诊断与测速'),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
@@ -187,48 +187,7 @@ class _ToolsPageState extends State<ToolsPage> {
             ),
           ],
         ),
-        // Grouping follows the observed layout: account/cloud and
-        // automation are their own cards, DNS/system share one,
-        // settings/language/appearance close the page.
-        const SkyGroupTitle('账号与云'),
-        SkyGroupCard(
-          children: <Widget>[
-            SkyRow(
-              icon: Icons.cloud_outlined,
-              color: AppColors.catBlue,
-              title: '账号与云备份',
-              subtitle: _settings.webdavUrl.isEmpty
-                  ? '本地优先 · WebDAV 备份可选'
-                  : _settings.webdavLastSyncAt.isEmpty
-                      ? 'WebDAV 已配置 · 尚未备份'
-                      : 'WebDAV · 上次同步 ${_shortSyncTime(_settings.webdavLastSyncAt)}',
-              onTap: () => showSkyDrawer(
-                context,
-                title: '账号与云备份',
-                subtitle: 'SkyLane 本地优先，不需要注册账号',
-                child: _AccountDrawer(controller: _controller),
-              ),
-            ),
-          ],
-        ),
-        const SkyGroupTitle('自动化'),
-        SkyGroupCard(
-          children: <Widget>[
-            SkyRow(
-              icon: Icons.auto_mode_outlined,
-              color: AppColors.catViolet,
-              title: '自动化',
-              subtitle: _settings.automationRules.isEmpty
-                  ? 'Wi-Fi / 时间 / 充电自动切换'
-                  : '${_settings.automationRules.length} 条规则'
-                      '（启用 $enabledRules）',
-              onTap: () => _pushPage(
-                _AutomationPage(controller: _controller, engine: _engine),
-              ),
-            ),
-          ],
-        ),
-        const SkyGroupTitle('解析与系统'),
+        const SkyGroupTitle('连接与系统'),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
@@ -248,6 +207,18 @@ class _ToolsPageState extends State<ToolsPage> {
               ),
             ),
             SkyRow(
+              icon: Icons.auto_mode_outlined,
+              color: AppColors.catViolet,
+              title: '自动化',
+              subtitle: _settings.automationRules.isEmpty
+                  ? 'Wi-Fi / 时间 / 充电自动切换'
+                  : '${_settings.automationRules.length} 条规则'
+                      '（启用 $enabledRules）',
+              onTap: () => _pushPage(
+                _AutomationPage(controller: _controller, engine: _engine),
+              ),
+            ),
+            SkyRow(
               icon: Icons.memory_outlined,
               color: AppColors.catPink,
               title: '系统状态',
@@ -264,7 +235,7 @@ class _ToolsPageState extends State<ToolsPage> {
             ),
           ],
         ),
-        const SkyGroupTitle('偏好'),
+        const SkyGroupTitle('偏好与备份'),
         SkyGroupCard(
           children: <Widget>[
             SkyRow(
@@ -317,6 +288,22 @@ class _ToolsPageState extends State<ToolsPage> {
                 subtitle: '选一个颜色，整套配色自动生成',
                 onTap: () => _showCustomSeedSheet(context),
               ),
+            SkyRow(
+              icon: Icons.cloud_outlined,
+              color: AppColors.catBlue,
+              title: '账号与云备份',
+              subtitle: _settings.webdavUrl.isEmpty
+                  ? '本地优先 · WebDAV 备份可选'
+                  : _settings.webdavLastSyncAt.isEmpty
+                      ? 'WebDAV 已配置 · 尚未备份'
+                      : 'WebDAV · 上次同步 ${_shortSyncTime(_settings.webdavLastSyncAt)}',
+              onTap: () => showSkyDrawer(
+                context,
+                title: '账号与云备份',
+                subtitle: 'SkyLane 本地优先，不需要注册账号',
+                child: _AccountDrawer(controller: _controller),
+              ),
+            ),
           ],
         ),
       ],
@@ -1204,7 +1191,8 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
   }
 
   Future<void> _run() async {
-    final List<ProxyNode> nodes = widget.engine.nodes;
+    final List<ProxyNode> nodes =
+        widget.engine.nodes.where((ProxyNode n) => n.isUsableExit).toList();
     if (nodes.isEmpty || _running) return;
     setState(() {
       _running = true;
@@ -1216,8 +1204,9 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
     if (widget.engine.connected) {
       // Through-proxy urltest: the kernel sweeps every pool group
       // and the engine persists the delays as urltest latencies.
-      // Nodes outside every pool are absent from the result: they
-      // keep their stored value instead of a fake 未连通.
+      // Nodes outside every auto (urltest) pool — incl. manual /
+      // chain selector pools — are absent from the result: they
+      // keep their stored value instead of a fake 超时.
       final Map<String, int?> delays = await widget.engine.urlTestAll();
       if (!mounted) return;
       setState(() {
@@ -1264,15 +1253,16 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
 
   @override
   Widget build(BuildContext context) {
-    final List<ProxyNode> nodes = List<ProxyNode>.of(widget.engine.nodes)
-      ..sort((ProxyNode a, ProxyNode b) {
-        final int? la = _effectiveMs(a);
-        final int? lb = _effectiveMs(b);
-        if (la != null && lb != null) return la.compareTo(lb);
-        if (la != null) return -1;
-        if (lb != null) return 1;
-        return a.name.compareTo(b.name);
-      });
+    final List<ProxyNode> nodes =
+        widget.engine.nodes.where((ProxyNode n) => n.isUsableExit).toList()
+          ..sort((ProxyNode a, ProxyNode b) {
+            final int? la = _effectiveMs(a);
+            final int? lb = _effectiveMs(b);
+            if (la != null && lb != null) return la.compareTo(lb);
+            if (la != null) return -1;
+            if (lb != null) return 1;
+            return a.name.compareTo(b.name);
+          });
     if (nodes.isEmpty) {
       return SkyGroupCard(
         children: <Widget>[
@@ -1998,7 +1988,7 @@ class _SystemDrawerState extends State<_SystemDrawer> {
       ..writeln('App：${AppConfig.versionLabel}（${AppConfig.packageName}）')
       ..writeln(
         '内核：$_kernelStateLabel · '
-        '${_engine.kernelVersion ?? '未集成'}',
+        '${_engine.kernelVersionLabel ?? '未集成'}',
       )
       ..writeln('方案：${profile.name}（${profile.id}）')
       ..writeln(
@@ -2160,9 +2150,9 @@ class _SystemDrawerState extends State<_SystemDrawer> {
               icon: Icons.memory_outlined,
               color: AppColors.catViolet,
               title: 'sing-box 内核',
-              subtitle: _engine.kernelVersion == null
+              subtitle: _engine.kernelVersionLabel == null
                   ? '当前构建未集成内核（libbox）'
-                  : '版本 ${_engine.kernelVersion}'
+                  : '版本 ${_engine.kernelVersionLabel}'
                       '${_engine.connected ? ' · 已运行 ${formatDuration(insights.connectedSeconds)}' : ''}',
               trailing: Text(
                 _kernelStateLabel,

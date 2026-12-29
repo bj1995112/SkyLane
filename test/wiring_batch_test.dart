@@ -155,31 +155,41 @@ void main() {
       expect(upTransport['headers'], <String, dynamic>{'X-Up': '1'});
     });
 
-    test('xhttp and unknown transports warn, never fake a transport', () {
-      for (final Map<String, dynamic> options in <Map<String, dynamic>>[
-        const <String, dynamic>{
-          'tls': true,
-          'transportType': 'xhttp',
-          'xhttpPath': '/x',
-          'xhttpMode': 'stream-up',
-        },
-        const <String, dynamic>{
-          'tls': true,
-          'transportType': 'kcp',
-          'transportRaw': <String, dynamic>{'type': 'kcp'},
-        },
-      ]) {
-        final CompileResult result = compileConfigWithWarnings(
-          _profile(),
-          <ProxyNode>[_node('n1', options: options)],
-        );
-        expect(_outbound(result, 'n1').containsKey('transport'), isFalse);
-        expect(
-          result.warnings.map((CompileIssue w) => w.code),
-          contains(
-              anyOf('node_xhttp_unsupported', 'node_transport_unsupported')),
-        );
-      }
+    test('xhttp excluded, unknown transport warns, never fake a transport', () {
+      // xhttp: no outbound at all (excluded from pools), warned.
+      final CompileResult xhttp = compileConfigWithWarnings(
+        _profile(),
+        <ProxyNode>[
+          _node('n1', options: const <String, dynamic>{
+            'tls': true,
+            'transportType': 'xhttp',
+            'xhttpPath': '/x',
+            'xhttpMode': 'stream-up',
+          }),
+        ],
+      );
+      final List<dynamic> outbounds =
+          xhttp.config['outbounds'] as List<dynamic>;
+      expect(
+        outbounds.where((dynamic o) => (o as Map)['tag'] == 'n1'),
+        isEmpty,
+      );
+      expect(xhttp.warnings.map((CompileIssue w) => w.code),
+          contains('node_xhttp_unsupported'));
+      // Unknown transport: outbound kept, no fake transport, warned.
+      final CompileResult kcp = compileConfigWithWarnings(
+        _profile(),
+        <ProxyNode>[
+          _node('n1', options: const <String, dynamic>{
+            'tls': true,
+            'transportType': 'kcp',
+            'transportRaw': <String, dynamic>{'type': 'kcp'},
+          }),
+        ],
+      );
+      expect(_outbound(kcp, 'n1').containsKey('transport'), isFalse);
+      expect(kcp.warnings.map((CompileIssue w) => w.code),
+          contains('node_transport_unsupported'));
     });
 
     test('cert pin: hex is whole-cert, base64 is public-key, junk warns', () {
