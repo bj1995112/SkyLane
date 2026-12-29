@@ -13,6 +13,9 @@ name: Build APK
 #   缺任何一个直接失败，绝不发 debug 签名正式版。
 # - main push / 手动触发：有 Secrets 用自有签名；完全未配置时
 #   回退 debug 并明确标明；配置了一半直接失败。
+# - 证书指纹钉死：release-signed 包的签名证书 SHA-256 必须与
+#   tool/release-cert.sha256 钉死值一致（tool/check_signing_pin.py
+#   硬断言）；钉死值未填时 release-signed 直接失败，不发未钉签名。
 #
 # 版本号单一事实源是 pubspec.yaml 的 version: X.Y.Z+N，
 # tool/version_check.py 校验 AppConfig 与 tag 都与它一致。
@@ -159,6 +162,7 @@ jobs:
       version_name: ${{ steps.version.outputs.version_name }}
       version_code: ${{ steps.version.outputs.version_code }}
       signing_mode: ${{ steps.signing.outputs.mode }}
+      cert_fingerprint: ${{ steps.verify.outputs.cert_fingerprint }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -442,6 +446,21 @@ jobs:
           keytool -list -keystore "${KEYSTORE_PATH}" \
             -storepass "${ANDROID_KEYSTORE_PASSWORD}" \
             -alias "${ANDROID_KEY_ALIAS}" > /dev/null
+          # 提取签名证书 SHA-256 指纹（公开值，非密钥）：与仓库钉死值
+          # tool/release-cert.sha256 及 APK 实际签名者在校验步硬比对，
+          # Secret 被换成别的 keystore 时在此链路上直接失败。
+          CERT_FP="$(keytool -list -v -keystore "${KEYSTORE_PATH}" \
+            -storepass "${ANDROID_KEYSTORE_PASSWORD}" \
+            -alias "${ANDROID_KEY_ALIAS}" \
+            | grep -m1 -E '^[[:space:]]*SHA256:' \
+            | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d ':[:space:]' \
+            | tr '[:upper:]' '[:lower:]')"
+          if ! printf '%s' "${CERT_FP}" | grep -qE '^[0-9a-f]{64}$'; then
+            echo "::error::无法从 keystore 提取签名证书 SHA-256 指纹，拒绝继续。"
+            exit 1
+          fi
+          echo "cert_fingerprint=${CERT_FP}" >> "$GITHUB_OUTPUT"
+          echo "签名证书 SHA-256 指纹：${CERT_FP}" >> "$GITHUB_STEP_SUMMARY"
           {
             printf 'storePassword=%s\n' "${ANDROID_KEYSTORE_PASSWORD}"
             printf 'keyPassword=%s\n' "${ANDROID_KEY_PASSWORD}"
@@ -461,6 +480,7 @@ jobs:
           MODE="${{ steps.signing-debug.outputs.mode || steps.signing-release.outputs.mode }}"
           test -n "${MODE}"
           echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+          echo "cert_fingerprint=${{ steps.signing-release.outputs.cert_fingerprint }}" >> "$GITHUB_OUTPUT"
           echo "签名模式：${MODE}"
 
       - name: Build release APK (arm64)
@@ -483,6 +503,7 @@ jobs:
         shell: bash
         env:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+          KEYSTORE_CERT_FINGERPRINT: ${{ steps.signing.outputs.cert_fingerprint }}
         run: |
           set -euo pipefail
           APK=build/app/outputs/flutter-apk/app-release.apk
@@ -499,6 +520,14 @@ jobs:
             echo "::error::签名模式为 release-signed，但 APK 证书是 Android Debug，拒绝出包。"
             exit 1
           fi
+          # 证书指纹钉死硬断言：release-signed 时 APK 签名者指纹、
+          # keystore 指纹必须都等于 tool/release-cert.sha256 钉死值；
+          # 钉死值未填（UNSET）同样失败。debug-signed 只警告跳过。
+          # 脚本把钉死指纹写进本步 outputs 供 release 说明引用。
+          python3 tool/check_signing_pin.py \
+            --signing-mode "${SIGNING_MODE}" \
+            --apksigner-output build/apksigner.txt \
+            --keystore-fingerprint "${KEYSTORE_CERT_FINGERPRINT:-}"
           BADGING="$("${BUILD_TOOLS}/aapt" dump badging "${APK}")"
           echo "${BADGING}" | head -n 5
           grep -q "package: name='com.skylane.app'" <<<"${BADGING}"
@@ -674,12 +703,19 @@ jobs:
           VERSION_CODE: ${{ needs.build.outputs.version_code }}
           SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
           EXPECTED_SHA: ${{ needs.build.outputs.apk_sha256 }}
+          CERT_FINGERPRINT: ${{ needs.build.outputs.cert_fingerprint }}
         run: |
           set -euo pipefail
           # 双保险：tag 发布只允许自有签名（build 侧 required 策略
           # 已保证，这里再断言一次，防工作流改动绕过）。
           if [ "${SIGNING_MODE}" != "release-signed" ]; then
             echo "::error::tag 发布签名模式为 ${SIGNING_MODE}，拒绝发布。"
+            exit 1
+          fi
+          # build 侧证书指纹钉死断言的产物必须带过来；缺失说明
+          # 断言被绕过/未跑，拒绝发布。
+          if ! printf '%s' "${CERT_FINGERPRINT}" | grep -qE '^[0-9a-f]{64}$'; then
+            echo "::error::缺少已钉死的签名证书指纹，拒绝发布。"
             exit 1
           fi
           # tag 与 versionName 必须一致（应用内更新按 tag 与
@@ -717,7 +753,7 @@ jobs:
 
           - 内核：sing-box ${SING_BOX_VERSION}（libbox 自构建）
           - 架构：arm64-v8a
-          - 签名：项目自有发布签名
+          - 签名：项目自有发布签名（证书 SHA-256 指纹 \`${CERT_FINGERPRINT}\`）
           - APK SHA-256：\`${SHA}\`
 
           <!-- 维护者：请在此补本版中文更新摘要；英文提交列表如需附上，放在中文段之后。 -->
@@ -732,6 +768,7 @@ jobs:
           grep -q "^${SHA}  ${APK_NAME}$" "dist/${APK_NAME}.sha256"
           grep -q "versionCode ${VERSION_CODE}" dist/release-notes.md
           grep -q "${SHA}" dist/release-notes.md
+          grep -q "${CERT_FINGERPRINT}" dist/release-notes.md
           test -s "dist/${APK_NAME}"
           PRERELEASE=()
           case "${TAG}" in
