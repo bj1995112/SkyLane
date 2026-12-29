@@ -1,17 +1,30 @@
 name: Kernel upstream check
+
+# sing-box 内核自动跟随上游（策略见 tool/singbox_upstream.py）：
+# - 同线小版本（同 major.minor 的 patch/预发布/正式版）：先以目标
+#   版本试构建整包，成功才 bump 锁定版并触发正式构建出包；
+#   试构建失败只开 Issue 通知，锁定版不动、不发坏包。
+# - 新线大版本（如 1.16）：只开 Issue 通知，人工适配 libbox API
+#   后再手动 bump（1.15 曾大改绑定，自动跟会直接构建失败）。
+# 每日 03:30（Asia/Shanghai）检查，也可手动触发。
+
 on:
   schedule:
-    - cron: "30 19 * * *"
+    - cron: "30 19 * * *" # 19:30 UTC = 次日 03:30 CST
   workflow_dispatch:
+
 permissions:
-  contents: write
-  issues: write
-  actions: write
+  contents: write # bump 锁定版提交
+  issues: write # 大版本/试构建失败通知
+  actions: write # bump 后触发正式构建
+
 concurrency:
   group: kernel-upstream
   cancel-in-progress: false
+
 jobs:
   check:
+    name: Check sing-box releases
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -20,78 +33,148 @@ jobs:
       current: ${{ steps.classify.outputs.current }}
       reason: ${{ steps.classify.outputs.reason }}
     steps:
-      - uses: actions/checkout@v4
-      - id: classify
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # 内核 bump 前单测：版本分类逻辑先过，过了才判定/试构建；
+      # 试构建本身还会跑 build-apk.yml 的 test 硬门禁。
+      - name: Kernel tool unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tool
+          python3 -m unittest test_singbox_upstream -v
+
+      - name: Classify upstream releases
+        id: classify
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          CURRENT="$(grep -oE "inputs\.sing_box_version \|\| 'v[^']+'" .github/workflows/build-apk.yml | grep -oE "v[0-9][^']*" | head -n1)"
+          # 锁定版是 build-apk.yml 里 inputs 回退的默认值，单一事实源。
+          CURRENT="$(grep -oE "inputs\.sing_box_version \|\| 'v[^']+'" \
+            .github/workflows/build-apk.yml | grep -oE "v[0-9][^']*" | head -n1)"
           test -n "${CURRENT}"
+          echo "锁定版：${CURRENT}"
           gh api "repos/SagerNet/sing-box/releases?per_page=30" > releases.json
-          python3 tool/singbox_upstream.py --current "${CURRENT}" --releases-file releases.json > verdict.json
+          python3 tool/singbox_upstream.py --current "${CURRENT}" \
+            --releases-file releases.json > verdict.json
           cat verdict.json
-          echo "current=${CURRENT}" >> "${GITHUB_OUTPUT}"
-          echo "action=$(python3 -c 'import json;print(json.load(open("verdict.json"))["action"])')" >> "${GITHUB_OUTPUT}"
-          echo "target=$(python3 -c 'import json;print(json.load(open("verdict.json"))["target"] or "")')" >> "${GITHUB_OUTPUT}"
-          echo "reason=$(python3 -c 'import json;print(json.load(open("verdict.json"))["reason"])')" >> "${GITHUB_OUTPUT}"
+          {
+            echo "current=${CURRENT}"
+            echo "action=$(python3 -c 'import json;print(json.load(open("verdict.json"))["action"])')"
+            echo "target=$(python3 -c 'import json;print(json.load(open("verdict.json"))["target"] or "")')"
+            echo "reason=$(python3 -c 'import json;print(json.load(open("verdict.json"))["reason"])')"
+          } >> "${GITHUB_OUTPUT}"
+          {
+            echo "内核锁定版：**${CURRENT}**"
+            echo "上游判定：$(cat verdict.json)"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
   trial-build:
+    name: Trial build with target kernel
     needs: check
     if: needs.check.outputs.action == 'minor'
     uses: ./.github/workflows/build-apk.yml
     with:
       sing_box_version: ${{ needs.check.outputs.target }}
-    secrets: inherit
+      # 试构建不接触签名密钥，也不继承 Secrets。
+      signing_mode: "never"
+
   bump:
+    name: Bump locked kernel and build release
     needs: [check, trial-build]
     if: needs.check.outputs.action == 'minor'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout main
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: main
-      - shell: bash
+
+      - name: Bump SING_BOX_VERSION and push
+        shell: bash
         env:
           CURRENT: ${{ needs.check.outputs.current }}
           TARGET: ${{ needs.check.outputs.target }}
         run: |
           set -euo pipefail
-          perl -i -pe "s/(inputs\.sing_box_version \|\| ')v[^']+/\${1}${TARGET}/" .github/workflows/build-apk.yml
-          grep -q "inputs.sing_box_version || '${TARGET}'" .github/workflows/build-apk.yml
+          perl -i -pe \
+            "s/(inputs\.sing_box_version \|\| ')v[^']+/\${1}${TARGET}/" \
+            .github/workflows/build-apk.yml
+          grep -q "inputs.sing_box_version || '${TARGET}'" \
+            .github/workflows/build-apk.yml
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
           git add .github/workflows/build-apk.yml
-          git commit -m "chore(kernel): bump sing-box ${CURRENT} -> ${TARGET} (trial build passed)"
+          git commit -m \
+            "chore(kernel): bump sing-box ${CURRENT} -> ${TARGET} (trial build passed)"
           git push origin main
-      - shell: bash
+          echo "已 bump 到 ${TARGET}（试构建已通过）。" >> "${GITHUB_STEP_SUMMARY}"
+
+      # GITHUB_TOKEN 的 push 不触发 push 工作流，显式派发正式构建出包。
+      - name: Dispatch release build
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run build-apk.yml --ref main
+
   notify-major:
+    name: Notify new kernel line (manual adaptation)
     needs: check
     if: needs.check.outputs.action == 'major'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - shell: bash
+      - name: Open or update notification issue
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ needs.check.outputs.current }}
           TARGET: ${{ needs.check.outputs.target }}
           REASON: ${{ needs.check.outputs.reason }}
         run: |
-          TITLE="[kernel] sing-box ${TARGET} new line, manual adaptation"
-          EXISTING="$(gh issue list --state open --search "in:title ${TARGET}" --json number,title --jq "[.[] | select(.title == \"${TITLE}\")][0].number // empty")"
-          if [ -z "${EXISTING}" ]; then gh issue create --title "${TITLE}" --body "${REASON}"; fi
+          set -euo pipefail
+          TITLE="[kernel] sing-box ${TARGET} 新线发布，需手动适配"
+          EXISTING="$(gh issue list --state open --search "in:title ${TARGET}" \
+            --json number,title \
+            --jq "[.[] | select(.title == \"${TITLE}\")][0].number // empty")"
+          BODY="当前锁定 ${CURRENT}。${REASON}。请人工核对 libbox API 与 config 弃用项，适配后手动 bump .github/workflows/build-apk.yml 的锁定版。本通知由 kernel-upstream 每日检查自动创建，同一目标版本不重复开。"
+          if [ -n "${EXISTING}" ]; then
+            echo "已有通知 Issue #${EXISTING}，不重复开。"
+          else
+            gh issue create --title "${TITLE}" --body "${BODY}"
+          fi
+
   notify-trial-failure:
+    name: Notify trial build failure
     needs: [check, trial-build]
-    if: always() && needs.check.outputs.action == 'minor' && needs.trial-build.result == 'failure'
+    if: >-
+      always() && needs.check.outputs.action == 'minor' &&
+      needs.trial-build.result == 'failure'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - shell: bash
+      - name: Open or update notification issue
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ needs.check.outputs.current }}
           TARGET: ${{ needs.check.outputs.target }}
         run: |
-          TITLE="[kernel] sing-box ${TARGET} trial build failed"
-          EXISTING="$(gh issue list --state open --search "in:title ${TARGET}" --json number,title --jq "[.[] | select(.title == \"${TITLE}\")][0].number // empty")"
-          if [ -z "${EXISTING}" ]; then gh issue create --title "${TITLE}" --body "Locked version unchanged. Log: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"; fi
+          set -euo pipefail
+          TITLE="[kernel] sing-box ${TARGET} 试构建失败，未自动 bump"
+          EXISTING="$(gh issue list --state open --search "in:title ${TARGET}" \
+            --json number,title \
+            --jq "[.[] | select(.title == \"${TITLE}\")][0].number // empty")"
+          BODY="锁定版保持 ${CURRENT}，未发坏包。试构建日志：${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} 。修复后下次每日检查会自动重试，或手动触发 Kernel upstream check。本通知同一目标版本不重复开。"
+          if [ -n "${EXISTING}" ]; then
+            echo "已有通知 Issue #${EXISTING}，不重复开。"
+          else
+            gh issue create --title "${TITLE}" --body "${BODY}"
+          fi

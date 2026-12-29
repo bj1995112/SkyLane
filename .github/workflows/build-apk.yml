@@ -1,67 +1,183 @@
 name: Build APK
 
-# 构建 arm64 release APK 并上传为 artifact。
-# 签名：配置了 ANDROID_KEYSTORE_* Secrets 时使用项目自有签名；
-# 未配置时回退 debug 签名，并在日志、Step Summary 与 artifact 名中标明。
+# 构建 arm64 release APK 并上传为 artifact；推送 vX.Y.Z tag 时
+# 额外发布 GitHub Release（应用内检查更新读 releases/latest）。
+#
+# 门禁：build 依赖 test job（analyze 硬门禁 + 单元测试），
+# test 不过不出包。
+#
+# 签名策略（fail-closed）：
+# - pull_request 与 kernel 试构建（workflow_call）：绝不解签名
+#   密钥，debug 签名，Secrets 不进入该步骤环境。
+# - tag 发布：必须配置齐全 ANDROID_KEYSTORE_* 四个 Secrets，
+#   缺任何一个直接失败，绝不发 debug 签名正式版。
+# - main push / 手动触发：有 Secrets 用自有签名；完全未配置时
+#   回退 debug 并明确标明；配置了一半直接失败。
+#
+# 版本号单一事实源是 pubspec.yaml 的 version: X.Y.Z+N，
+# tool/version_check.py 校验 AppConfig 与 tag 都与它一致。
+#
+# 所有第三方 action 按完整 commit SHA 钉版（注释为对应版本），
+# 由 .github/dependabot.yml 定期提更新 PR，不要改回浮动 tag。
 
 on:
   push:
     branches: [main]
+    tags: ["v*.*.*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
     inputs:
       sing_box_version:
-        description: Trial version empty uses locked
+        description: "试构建的 sing-box 版本（留空用锁定版；kernel-upstream 自动跟随时传入）"
         required: false
         type: string
+  # kernel-upstream 每日检查：同线小版本先以目标版本试构建，
+  # 成功才 bump 锁定版，失败只开 Issue 通知、不发坏包。
+  # 试构建 signing_mode=never，不接触签名密钥。
   workflow_call:
     inputs:
       sing_box_version:
-        description: Trial version empty uses locked
         required: false
         type: string
+      signing_mode:
+        description: "never（默认，不解密钥）或 auto"
+        required: false
+        type: string
+        default: "never"
 
 permissions:
   contents: read
 
 concurrency:
   group: build-apk-${{ github.ref }}
-  cancel-in-progress: true
+  # tag 发布不取消正在跑的构建，避免发一半被新推送打断。
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
-  # 仅当仓库缺少 Gradle wrapper 时，用它生成 wrapper。
-  # 需与 android/ 中 AGP/Kotlin 版本匹配；升级 AGP 时同步调整此值。
-  GRADLE_WRAPPER_VERSION: "8.14"
+  # 工具链钉版：升级时改这里并在本地/真机验证后再推。
+  # Flutter 与本地开发机、docs/kernel-integration.md 记录一致。
+  FLUTTER_VERSION: "3.50.4"
+  # sing-box go.mod 要求的 Go 版本（见 tool/fetch_libbox.sh）；
+  # 内核 bump 时按新版 go.mod 同步此值。
+  GO_VERSION: "1.26.11"
+  # 仓库内 Gradle wrapper 的版本（android/gradle/wrapper/
+  # gradle-wrapper.properties）。CI 不再生成 wrapper，只校验
+  # 两处一致；升级 Gradle 时同步改 wrapper 与此值。
+  GRADLE_VERSION: "9.5.0"
   # sing-box 内核锁定版本（libbox 自构建，见 docs/kernel-integration.md）。
   # 升级内核只改这一处；缓存 key 含此值，自动失效重建。
+  # inputs.sing_box_version 仅试构建时覆盖（kernel-upstream），
+  # 普通 push/PR 为空、走锁定版。
+  # 注意：kernel-upstream.yml 用正则解析/改写下一行格式，勿改写法。
   SING_BOX_VERSION: ${{ inputs.sing_box_version || 'v1.15.0-beta.6' }}
   # 上游 ffi 配置所指 NDK 版本，显式锁定防 runner 预置值漂移。
   ANDROID_NDK_VERSION: "28.0.13004108"
 
 jobs:
-  build:
-    name: Build arm64 release APK
+  test:
+    name: Analyze and test (hard gate)
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Flutter ${{ env.FLUTTER_VERSION }}
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Cache pub packages
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.pub-cache
+          key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-pub-
+
+      - name: Flutter pub get (enforce lockfile)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f pubspec.lock ]; then
+            flutter pub get --enforce-lockfile
+          else
+            echo "::warning::pubspec.lock 不在仓库中，无法强制锁定依赖版本；请提交 pubspec.lock。"
+            flutter pub get
+          fi
+
+      - name: Version single-source check
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            python3 tool/version_check.py --tag "${{ github.ref_name }}"
+          else
+            python3 tool/version_check.py
+          fi
+
+      # 硬门禁：error/warning 失败即挡住出包；info（如 SDK 迁移期
+      # 的 deprecated_member_use）只报告不挡，见 analysis_options.yaml。
+      - name: Flutter analyze (hard gate)
+        run: flutter analyze --no-fatal-infos
+
+      - name: Tool unit tests (python)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tool
+          python3 -m unittest test_singbox_upstream test_ci_tools -v
+
+      # 截图/golden 测试硬编码了本地字体与 Flutter 路径，只作本地
+      # 视觉检查，CI 排除；其余测试全跑，失败挡住出包。
+      # 待 Dart 路给它们加 @Tags(['golden']) 后可改为按 tag 排除。
+      - name: Flutter test (hard gate, sans local goldens)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t TESTS < <(ls test/*_test.dart \
+            | grep -vE '(screenshot|app_picker)_test\.dart$')
+          echo "Running ${#TESTS[@]} test files:"
+          printf '  %s\n' "${TESTS[@]}"
+          flutter test "${TESTS[@]}"
+
+  build:
+    name: Build arm64 release APK
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      artifact_name: ${{ steps.meta.outputs.artifact_name }}
+      apk_sha256: ${{ steps.verify.outputs.apk_sha256 }}
+      version_name: ${{ steps.version.outputs.version_name }}
+      version_code: ${{ steps.version.outputs.version_code }}
+      signing_mode: ${{ steps.signing.outputs.mode }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@3a4f6e1af504cf6a31855fa899c6aa5355ba6c12 # v4.7.0
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Flutter (stable)
-        uses: subosito/flutter-action@v2
+      - name: Set up Flutter ${{ env.FLUTTER_VERSION }}
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Cache pub packages
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.pub-cache
           key: ${{ runner.os }}-pub-${{ hashFiles('pubspec.lock') }}
@@ -69,7 +185,7 @@ jobs:
             ${{ runner.os }}-pub-
 
       - name: Cache Gradle
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/.gradle/caches
@@ -78,71 +194,51 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-gradle-
 
-      - name: Check Gradle wrapper
-        id: wrapper
-        shell: bash
-        run: |
-          if [ -f android/gradlew ] && [ -f android/gradle/wrapper/gradle-wrapper.jar ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-            echo "Gradle wrapper 已存在，跳过生成。"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::仓库缺少 Gradle wrapper，将在下一步生成。"
-          fi
-
-      # 本地工程由多路并发手写 android/，可能没有二进制 wrapper jar。
-      # 方案：android/ 已存在时只用 setup-gradle 生成 wrapper，不触碰任何源码；
-      # android/ 完全缺失时才用 flutter create 补齐平台脚手架。
-      # 不用 flutter create 覆盖已有 android/，避免冲掉手写的 VpnService/构建配置。
-      - name: Set up Gradle (only to generate wrapper)
-        if: steps.wrapper.outputs.present != 'true'
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: ${{ env.GRADLE_WRAPPER_VERSION }}
-
-      - name: Generate Gradle wrapper / Android scaffolding if missing
-        if: steps.wrapper.outputs.present != 'true'
+      # wrapper 已随仓库提交，CI 不生成、不改写；缺失或版本与
+      # GRADLE_VERSION 不一致直接失败，避免 CI 与本地各用一套。
+      - name: Verify Gradle wrapper
         shell: bash
         run: |
           set -euo pipefail
-          if [ -d android ]; then
-            echo "android/ 已存在，仅生成 Gradle wrapper（版本 ${GRADLE_WRAPPER_VERSION}）。"
-            (cd android && gradle wrapper --gradle-version "${GRADLE_WRAPPER_VERSION}" --distribution-type bin)
-          else
-            echo "::warning::android/ 缺失，用 flutter create 补齐脚手架（包名 com.bj1995112.skylane）。"
-            flutter create --platforms=android --project-name skylane --org com.bj1995112 .
+          test -x android/gradlew
+          test -f android/gradle/wrapper/gradle-wrapper.jar
+          if ! grep -q "gradle-${GRADLE_VERSION}-" \
+              android/gradle/wrapper/gradle-wrapper.properties; then
+            echo "::error::Gradle wrapper 版本与 CI 的 GRADLE_VERSION=${GRADLE_VERSION} 不一致："
+            cat android/gradle/wrapper/gradle-wrapper.properties
+            exit 1
           fi
-          chmod +x android/gradlew
-          ls -l android/gradlew android/gradle/wrapper/
+          echo "Gradle wrapper ${GRADLE_VERSION} 已确认。"
 
       # ---- sing-box libbox 内核（自构建，只 arm64）----
       # 官方不分发 AAR：tool/fetch_libbox.sh 克隆锁定 tag，
-      # make lib_install 装 SagerNet gomobile 后单 ABI 构建。
-      # AAR 按 内核版本+NDK 版本缓存，命中跳过整段构建；
-      # 构建失败让整包失败，不静默出无内核包（本地无 AAR 仍可编译，
-      # 见 android/app/build.gradle.kts 的条件 sourceSets）。
+      # 用 sing-ffi 单 ABI 构建。AAR 按 内核版本+NDK+Go 版本+
+      # 构建脚本哈希 缓存，命中跳过整段构建；构建失败让整包
+      # 失败，不静默出无内核包（本地无 AAR 仍可编译，见
+      # android/app/build.gradle.kts 的条件 sourceSets）。
+      # 不设 restore-keys：绝不恢复其它版本/脚本的 AAR 冒充。
       - name: Cache libbox AAR
         id: libbox-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: android/app/libs/libbox.aar
-          key: ${{ runner.os }}-libbox-${{ env.SING_BOX_VERSION }}-arm64-ndk${{ env.ANDROID_NDK_VERSION }}
+          key: ${{ runner.os }}-libbox-${{ env.SING_BOX_VERSION }}-arm64-ndk${{ env.ANDROID_NDK_VERSION }}-go${{ env.GO_VERSION }}-${{ hashFiles('tool/fetch_libbox.sh') }}
 
-      - name: Set up Go (for libbox)
+      - name: Set up Go ${{ env.GO_VERSION }} (for libbox)
         if: steps.libbox-cache.outputs.cache-hit != 'true'
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version: stable
+          go-version: ${{ env.GO_VERSION }}
           cache: false
 
       - name: Cache Go modules/build (for libbox)
         if: steps.libbox-cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
             ~/go/pkg/mod
             ~/.cache/go-build
-          key: ${{ runner.os }}-libbox-go-${{ env.SING_BOX_VERSION }}
+          key: ${{ runner.os }}-libbox-go-${{ env.SING_BOX_VERSION }}-go${{ env.GO_VERSION }}
           restore-keys: |
             ${{ runner.os }}-libbox-go-
 
@@ -182,36 +278,107 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Flutter pub get
-        run: flutter pub get
+      - name: Flutter pub get (enforce lockfile)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f pubspec.lock ]; then
+            flutter pub get --enforce-lockfile
+          else
+            echo "::warning::pubspec.lock 不在仓库中，无法强制锁定依赖版本；请提交 pubspec.lock。"
+            flutter pub get
+          fi
 
-      # 内置规则集：构建时下载预置分类 .srs 打进 assets，首次连接
-      # 不再下载。仓库不提交 .srs 二进制（已 gitignore），每次构建
-      # 拉上游最新版；下载失败让整包失败，不静默出无内置规则集的包
-      # （App 对无 assets 构建会降级为下载路径，但 CI 包必须内置）。
+      - name: Version single-source check
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            python3 tool/version_check.py --tag "${{ github.ref_name }}"
+          else
+            python3 tool/version_check.py
+          fi
+
+      # 内置规则集：默认只打包默认源（SagerNet）+ 第二来源
+      # （DustinWin），见 tool/bundle_rulesets.dart。锁文件
+      # tool/rulesets.lock.json 存在时逐个校验 SHA-256 并启用
+      # 缓存（key 含锁文件与目标定义源码）；无锁文件时每次
+      # 下载并警告，生成的 manifest 在 symbols artifact 里，
+      # 可直接提交为首份锁文件。
+      - name: Check ruleset lock file
+        id: ruleset-lock
+        shell: bash
+        run: |
+          if [ -f tool/rulesets.lock.json ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::tool/rulesets.lock.json 不存在，内置规则集未钉 SHA；请生成并提交锁文件（见 docs/BUILDING.md）。"
+          fi
+
+      - name: Cache bundled rule-sets
+        id: rulesets-cache
+        if: steps.ruleset-lock.outputs.exists == 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: assets/rulesets
+          key: ${{ runner.os }}-rulesets-${{ hashFiles('tool/rulesets.lock.json', 'tool/bundle_rulesets.dart', 'lib/core/bundled_rulesets.dart', 'lib/core/ruleset_sources.dart', 'lib/core/custom_ruleset.dart', 'lib/core/presets.dart') }}
+
       - name: Bundle rule-sets into assets
         shell: bash
         run: |
           set -euo pipefail
-          dart run tool/bundle_rulesets.dart
+          if [ "${{ steps.rulesets-cache.outputs.cache-hit }}" = "true" ]; then
+            dart run tool/bundle_rulesets.dart --verify-only
+          else
+            dart run tool/bundle_rulesets.dart
+          fi
           ls -lh assets/rulesets/
           {
-            echo "内置规则集：$(ls assets/rulesets/*.srs | wc -l) 个，$(du -sh assets/rulesets | awk '{print $1}')"
+            echo "内置规则集：$(ls assets/rulesets/*.srs | wc -l) 个文件，$(du -sh assets/rulesets | awk '{print $1}')"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # 多路并发集成初期，lint 问题不应阻塞出包验证，故暂不设为硬门槛。
-      # 代码稳定后应去掉 continue-on-error，让 analyze 成为合并门槛。
-      - name: Flutter analyze (non-blocking for now)
-        continue-on-error: true
-        run: flutter analyze
+      # ---- 签名：先定策略，再按策略走互斥的两步 ----
+      # PR / 试构建走 debug 步，该步环境里根本没有 Secrets；
+      # tag 发布走 required 步，Secrets 缺项直接失败。
+      - name: Decide signing policy
+        id: signing-policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.signing_mode }}" = "never" ] \
+              || [ "${{ github.event_name }}" = "pull_request" ]; then
+            POLICY=never
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            POLICY=required
+          else
+            POLICY=auto
+          fi
+          echo "policy=${POLICY}" >> "$GITHUB_OUTPUT"
+          echo "签名策略：${POLICY}（event=${{ github.event_name }}, ref_type=${{ github.ref_type }}）"
+
+      - name: Signing - debug only (PR / trial, no secrets)
+        id: signing-debug
+        if: steps.signing-policy.outputs.policy == 'never'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f android/key.properties
+          echo "mode=debug-signed" >> "$GITHUB_OUTPUT"
+          echo "::warning::本次为 PR/试构建，使用 debug 签名，不接触发布签名密钥；此包不可用于正式发布。"
+          echo "签名方式：**debug 签名（PR/试构建，不解密钥）**" >> "$GITHUB_STEP_SUMMARY"
 
       # 签名约定：android/key.properties（Flutter 官方字段名），
-      # 由 android/app 的 build.gradle(.kts) 读取；文件不存在时应回退 debug 签名。
-      # storeFile 写绝对路径，避免相对路径基准（android/ 还是 android/app/）的歧义。
-      - name: Configure release signing (or fall back to debug)
-        id: signing
+      # 由 android/app/build.gradle.kts 读取，字段不全时 Gradle
+      # 侧也 fail-closed。storeFile 写绝对路径，避免相对路径
+      # 基准（android/ 还是 android/app/）的歧义。
+      - name: Signing - release keystore (tag required / main auto)
+        id: signing-release
+        if: steps.signing-policy.outputs.policy != 'never'
         shell: bash
         env:
+          POLICY: ${{ steps.signing-policy.outputs.policy }}
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -219,53 +386,229 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p android
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            # 已配置 keystore 就必须四项齐全，缺项直接失败，避免静默降级为 debug 签名。
-            for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-              if [ -z "${!name:-}" ]; then
-                echo "::error::Secret ${name} 未设置，但 ANDROID_KEYSTORE_BASE64 已设置；请补齐全部四个签名 Secrets。"
-                exit 1
-              fi
-            done
-            KEYSTORE_PATH="${GITHUB_WORKSPACE}/android/skylane-release.keystore"
-            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
-            chmod 600 "${KEYSTORE_PATH}"
-            # 提前验证 keystore 可打开且别名存在，密码错误在此暴露而不是构建末尾。
-            keytool -list -keystore "${KEYSTORE_PATH}" \
-              -storepass "${ANDROID_KEYSTORE_PASSWORD}" \
-              -alias "${ANDROID_KEY_ALIAS}" > /dev/null
-            {
-              printf 'storePassword=%s\n' "${ANDROID_KEYSTORE_PASSWORD}"
-              printf 'keyPassword=%s\n' "${ANDROID_KEY_PASSWORD}"
-              printf 'keyAlias=%s\n' "${ANDROID_KEY_ALIAS}"
-              printf 'storeFile=%s\n' "${KEYSTORE_PATH}"
-            } > android/key.properties
-            chmod 600 android/key.properties
-            echo "mode=release-signed" >> "$GITHUB_OUTPUT"
-            echo "已配置项目自有发布签名（别名 ${ANDROID_KEY_ALIAS}）。"
-            echo "签名方式：**项目自有发布签名**" >> "$GITHUB_STEP_SUMMARY"
-          else
-            # 确保没有残留 key.properties，让 Gradle 回退 debug 签名。
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            if [ "${POLICY}" = "required" ]; then
+              echo "::error::tag 发布必须配置 ANDROID_KEYSTORE_BASE64 等四个签名 Secrets，拒绝发布 debug 签名正式版。"
+              exit 1
+            fi
             rm -f android/key.properties
             echo "mode=debug-signed" >> "$GITHUB_OUTPUT"
             echo "::warning::未配置 ANDROID_KEYSTORE_BASE64 等 Secrets，本次 APK 使用 debug 签名，不可用于正式发布或覆盖安装正式版。"
             echo "签名方式：**debug 签名（未配置发布签名 Secrets）**" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          # 已配置 keystore 就必须四项齐全，缺项直接失败，避免静默降级。
+          for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Secret ${name} 未设置，但 ANDROID_KEYSTORE_BASE64 已设置；请补齐全部四个签名 Secrets。"
+              exit 1
+            fi
+          done
+          KEYSTORE_PATH="${GITHUB_WORKSPACE}/android/skylane-release.keystore"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KEYSTORE_PATH}"
+          chmod 600 "${KEYSTORE_PATH}"
+          # 提前验证 keystore 可打开且别名存在，密码错误在此暴露而不是构建末尾。
+          keytool -list -keystore "${KEYSTORE_PATH}" \
+            -storepass "${ANDROID_KEYSTORE_PASSWORD}" \
+            -alias "${ANDROID_KEY_ALIAS}" > /dev/null
+          {
+            printf 'storePassword=%s\n' "${ANDROID_KEYSTORE_PASSWORD}"
+            printf 'keyPassword=%s\n' "${ANDROID_KEY_PASSWORD}"
+            printf 'keyAlias=%s\n' "${ANDROID_KEY_ALIAS}"
+            printf 'storeFile=%s\n' "${KEYSTORE_PATH}"
+          } > android/key.properties
+          chmod 600 android/key.properties
+          echo "mode=release-signed" >> "$GITHUB_OUTPUT"
+          echo "已配置项目自有发布签名（别名 ${ANDROID_KEY_ALIAS}）。"
+          echo "签名方式：**项目自有发布签名**" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Build release APK (arm64)
-        run: flutter build apk --release --target-platform android-arm64 --split-debug-info=build/debug-info
-
-      - name: Show APK info
+      - name: Resolve signing mode
+        id: signing
         shell: bash
         run: |
           set -euo pipefail
-          ls -lh build/app/outputs/flutter-apk/app-release.apk
-          echo "APK：app-release.apk（arm64，${{ steps.signing.outputs.mode }}）" >> "$GITHUB_STEP_SUMMARY"
+          MODE="${{ steps.signing-debug.outputs.mode || steps.signing-release.outputs.mode }}"
+          test -n "${MODE}"
+          echo "mode=${MODE}" >> "$GITHUB_OUTPUT"
+          echo "签名模式：${MODE}"
+
+      - name: Build release APK (arm64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter build apk --release \
+            --target-platform android-arm64 \
+            --build-name "${{ steps.version.outputs.version_name }}" \
+            --build-number "${{ steps.version.outputs.version_code }}" \
+            --split-debug-info=build/debug-info
+
+      # 产物校验：签名可验证、包名/版本与 pubspec 一致、只有
+      # arm64 原生库、allowBackup=false 真的进了包。任一不符
+      # 整包失败，不把问题留到真机安装时才发现。
+      - name: Verify APK (apksigner / aapt)
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=build/app/outputs/flutter-apk/app-release.apk
+          test -f "${APK}"
+          BUILD_TOOLS="$(ls -d "${ANDROID_HOME}"/build-tools/* | sort -V | tail -n1)"
+          echo "build-tools: ${BUILD_TOOLS}"
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "${APK}" \
+            | tee build/apksigner.txt
+          BADGING="$("${BUILD_TOOLS}/aapt" dump badging "${APK}")"
+          echo "${BADGING}" | head -n 5
+          grep -q "package: name='com.skylane.app'" <<<"${BADGING}"
+          grep -q "versionCode='${{ steps.version.outputs.version_code }}'" <<<"${BADGING}"
+          grep -q "versionName='${{ steps.version.outputs.version_name }}'" <<<"${BADGING}"
+          grep -q "native-code: 'arm64-v8a'" <<<"${BADGING}"
+          if grep -qE "native-code:.*(x86|armeabi)" <<<"${BADGING}"; then
+            echo "::error::APK 含非 arm64 原生库，与只出 arm64 的约定不符。"
+            exit 1
+          fi
+          # 二进制 Manifest 中 allowBackup=false 显示为 (type 0x12)0x0。
+          MANIFEST_DUMP="$("${BUILD_TOOLS}/aapt" dump xmltree "${APK}" AndroidManifest.xml)"
+          if ! grep -i "allowBackup" <<<"${MANIFEST_DUMP}" | grep -q "0x0"; then
+            echo "::error::APK 中 allowBackup 不是 false，敏感数据可能被云备份带走："
+            grep -i "allowBackup" <<<"${MANIFEST_DUMP}" || echo "(属性缺失)"
+            exit 1
+          fi
+          echo "权限面（aapt dump permissions）："
+          "${BUILD_TOOLS}/aapt" dump permissions "${APK}" || true
+          SHA="$(sha256sum "${APK}" | awk '{print $1}')"
+          echo "apk_sha256=${SHA}" >> "$GITHUB_OUTPUT"
+          ls -lh "${APK}"
+          {
+            echo "APK：app-release.apk（arm64，${{ steps.signing.outputs.mode }}，v${{ steps.version.outputs.version_name }}+${{ steps.version.outputs.version_code }}）"
+            echo "APK SHA-256：\`${SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: APK composition report
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tool/apk_report.py \
+            build/app/outputs/flutter-apk/app-release.apk \
+            --out build/apk-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Artifact metadata
+        id: meta
+        shell: bash
+        run: |
+          echo "artifact_name=skylane-arm64-release-${{ steps.signing.outputs.mode }}-${{ github.sha }}" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: skylane-arm64-release-${{ steps.signing.outputs.mode }}-${{ github.sha }}
+          name: ${{ steps.meta.outputs.artifact_name }}
           path: build/app/outputs/flutter-apk/app-release.apk
           if-no-files-found: error
           retention-days: 30
+
+      # R8 mapping + Dart debug-info + 构成报告 + 规则集 manifest：
+      # 崩溃栈还原与体积审计用。保留 90 天；正式版发布后应把
+      # 对应 symbols 另行归档，不要只靠 artifact 过期删除。
+      - name: Upload symbols and reports
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: skylane-symbols-${{ github.sha }}
+          path: |
+            build/app/outputs/mapping/release/mapping.txt
+            build/debug-info/**
+            build/apk-report.md
+            build/apksigner.txt
+            assets/rulesets/manifest.json
+          if-no-files-found: warn
+          retention-days: 90
+
+  # tag 发布：单独 job 持有 contents:write，build job 始终只读。
+  # APK 命名含 arm64+release，应用内更新的资产挑选逻辑
+  # （lib/data/update_service.dart pickApkAsset）会优先选中它。
+  # 带 - 后缀的 tag（如 v0.1.0-beta.1）发 prerelease，
+  # releases/latest 不会把它推给应用内更新。
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download APK artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "${{ github.run_id }}" \
+            --repo "${{ github.repository }}" \
+            --name "${{ needs.build.outputs.artifact_name }}" \
+            --dir dist
+          ls -lh dist/
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION_NAME: ${{ needs.build.outputs.version_name }}
+          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+          SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
+          EXPECTED_SHA: ${{ needs.build.outputs.apk_sha256 }}
+        run: |
+          set -euo pipefail
+          # 双保险：tag 发布只允许自有签名（build 侧 required 策略
+          # 已保证，这里再断言一次，防工作流改动绕过）。
+          if [ "${SIGNING_MODE}" != "release-signed" ]; then
+            echo "::error::tag 发布签名模式为 ${SIGNING_MODE}，拒绝发布。"
+            exit 1
+          fi
+          APK_SRC="$(ls dist/*.apk | head -n1)"
+          APK_NAME="SkyLane-${TAG}-arm64-release.apk"
+          cp "${APK_SRC}" "dist/${APK_NAME}"
+          SHA="$(sha256sum "dist/${APK_NAME}" | awk '{print $1}')"
+          if [ "${SHA}" != "${EXPECTED_SHA}" ]; then
+            echo "::error::APK SHA-256 与 build job 不一致：${SHA} != ${EXPECTED_SHA}"
+            exit 1
+          fi
+          printf '%s  %s\n' "${SHA}" "${APK_NAME}" > "dist/${APK_NAME}.sha256"
+          # 发版说明中文在前；中文段只写中文摘要，不放英文提交
+          # 列表（老规矩）。自动生成只填事实项，更新摘要由维护者
+          # 发布后编辑补上。
+          cat > dist/release-notes.md <<EOF
+          ## 更新说明
+
+          SkyLane ${TAG}（versionName ${VERSION_NAME}，versionCode ${VERSION_CODE}）
+
+          - 内核：sing-box ${SING_BOX_VERSION}（libbox 自构建）
+          - 架构：arm64-v8a
+          - 签名：项目自有发布签名
+          - APK SHA-256：\`${SHA}\`
+
+          <!-- 维护者：请在此补本版中文更新摘要；英文提交列表如需附上，放在中文段之后。 -->
+
+          ## 下载
+
+          下载 \`${APK_NAME}\` 安装即可；应用内「检查更新」也会读到本发布。
+          EOF
+          PRERELEASE=()
+          case "${TAG}" in
+            *-*) PRERELEASE=(--prerelease) ;;
+          esac
+          if gh release view "${TAG}" --repo "${{ github.repository }}" > /dev/null 2>&1; then
+            echo "Release ${TAG} 已存在，覆盖上传资产。"
+            gh release upload "${TAG}" \
+              "dist/${APK_NAME}" "dist/${APK_NAME}.sha256" \
+              --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "${TAG}" \
+              "dist/${APK_NAME}" "dist/${APK_NAME}.sha256" \
+              --repo "${{ github.repository }}" \
+              --title "SkyLane ${TAG}" \
+              --notes-file dist/release-notes.md \
+              "${PRERELEASE[@]}"
+          fi
+          echo "已发布 Release ${TAG}（${APK_NAME}，SHA-256 ${SHA}）。" >> "$GITHUB_STEP_SUMMARY"
