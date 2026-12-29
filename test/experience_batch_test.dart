@@ -221,6 +221,7 @@ void main() {
       tester.semantics.tap(find.semantics.byLabel('连接'));
       await tester.pump();
       expect(toggles, 1);
+      await tester.pump(const Duration(seconds: 6));
       handle.dispose();
     });
 

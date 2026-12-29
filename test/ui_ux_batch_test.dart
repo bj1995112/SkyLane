@@ -171,6 +171,8 @@ void main() {
     await tester.tap(find.textContaining('点按去代理页添加'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(opened, isTrue);
+    // Flush network-card geo hedge/timeout timers.
+    await tester.pump(const Duration(seconds: 6));
   });
 
   testWidgets('settings opens as a full page, not a 72% drawer',

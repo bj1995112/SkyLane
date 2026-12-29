@@ -172,5 +172,6 @@ void main() {
     expect(find.text('场景切换'), findsNothing);
     await reveal(find.text('最快节点'), 300);
     expect(find.text('最快节点'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
   });
 }
