@@ -44,7 +44,7 @@ class BoxService(
 ) : CommandServerHandler {
 
     interface Host {
-        fun stageLog(message: String)
+        fun stageLog(message: String, level: String = "info")
         fun onServiceStop()
         fun onServiceReload()
         fun systemProxyStatus(): SystemProxyStatus
@@ -86,7 +86,7 @@ class BoxService(
                         commandServer?.wake()
                     }
                 } catch (e: Throwable) {
-                    host.stageLog("idle pause/wake failed: ${e.message}")
+                    host.stageLog("idle pause/wake failed: ${e.message}", "warn")
                 }
             }
         }
@@ -184,7 +184,7 @@ class BoxService(
             }
             idleReceiverRegistered = true
         } catch (e: Throwable) {
-            host.stageLog("idle receiver register failed: ${e.message}")
+            host.stageLog("idle receiver register failed: ${e.message}", "warn")
         }
     }
 

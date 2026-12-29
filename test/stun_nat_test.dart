@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/app/l10n.dart';
 import 'package:skylane/core/probe_auth.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/stun_nat.dart';
@@ -701,6 +702,148 @@ void main() {
     expect(find.textContaining('开放 / 无 NAT'), findsWidgets);
     expect(find.textContaining('判定依据'), findsOneWidget);
     expect(find.textContaining('203.0.113.5:50000'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('english 数据层：basis / routeNote / 校验错误全英文，判定不变', () async {
+    final RegExp cjk = RegExp(r'[\u4e00-\u9fff]');
+    final _FakeSession session =
+        _FakeSession((String host, int attempt) => ('203.0.113.8', 61000));
+    final StunNatRunner runner =
+        StunNatRunner(transport: _FakeTransport((_) => session));
+    final StunProbeResult result = await runner.run(const StunRequest(
+      exit: StunExit.pool('proxy', 'Proxy'),
+      proxyPort: 7890,
+      english: true,
+      perServerTimeout: Duration(milliseconds: 120),
+    ));
+    expect(result.verdict, NatVerdict.coneLike);
+    expect(result.basis.join('\n'), contains('cone-like'));
+    expect(result.basis.join('\n'), isNot(matches(cjk)));
+    expect(result.routeNote, contains('pinned to the "Proxy" exit'));
+    expect(result.routeNote, isNot(matches(cjk)));
+
+    // 全部无响应 + 中文观测错误 + 备用服务器名：英文下也映射干净。
+    final NatClassification blocked = classifyNat(
+      observations: <StunObservation>[
+        const StunObservation(
+          server: StunServer('stun1.l.google.com', 19302, 'Google STUN（备用）'),
+          error: '超时无响应',
+        ),
+      ],
+      viaKernel: false,
+      english: true,
+    );
+    expect(blocked.verdict, NatVerdict.udpBlocked);
+    expect(blocked.basis.join('\n'), contains('Google STUN (backup)'));
+    expect(blocked.basis.join('\n'), contains('timed out, no response'));
+    expect(blocked.basis.join('\n'), isNot(matches(cjk)));
+
+    await expectLater(
+      runner.run(const StunRequest(
+        exit: StunExit.pool('proxy', 'Proxy'),
+        proxyPort: 0,
+        english: true,
+      )),
+      throwsA(isA<StunException>()
+          .having((StunException e) => e.message, 'message',
+              contains('Not connected'))
+          .having(
+              (StunException e) => e.message, 'message', isNot(matches(cjk)))),
+    );
+  });
+
+  testWidgets('panel in English: guide, exit, button and results fully English',
+      (WidgetTester tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    addTearDown(() {
+      engine.dispose();
+      controller.dispose();
+    });
+    final StunNatRunner runner = StunNatRunner(
+      transport: _FakeTransport(
+        (_) => _FakeSession(
+          (String host, int attempt) => ('203.0.113.5', 50000),
+          localAddressesValue: const <String>['203.0.113.5'],
+        ),
+      ),
+    );
+    tester.view.physicalSize = const Size(390, 2600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: SkyL10n(
+          language: 'en',
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: StunNatPanel(
+                engine: engine,
+                controller: controller,
+                runner: runner,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+
+    // 常驻摘要 / 出口选择 / 按钮 / 未检测提示 / 判定声明。
+    expect(find.textContaining('Checks whether UDP works'), findsOneWidget);
+    expect(find.text('Exit to measure'), findsOneWidget);
+    expect(find.text('Direct (this device)'), findsOneWidget);
+    expect(find.textContaining('Local UDP sent directly'), findsOneWidget);
+    expect(find.text('Start check'), findsOneWidget);
+    expect(find.textContaining('Not tested yet'), findsOneWidget);
+    expect(find.textContaining('Verdicts are tendencies'), findsOneWidget);
+
+    // 展开用途说明三点。
+    await tester.tap(find.text('What is this for?'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('1. What it does'), findsOneWidget);
+    expect(find.text('2. When to use it'), findsOneWidget);
+    expect(find.text('3. How to read results'), findsOneWidget);
+    expect(find.textContaining('Sends UDP probes to public STUN servers'),
+        findsOneWidget);
+    expect(find.textContaining('direct failing points to your local network'),
+        findsOneWidget);
+    expect(find.text('Hide guide'), findsOneWidget);
+
+    // 开始检测（未连接 → 本机直连）：结果 / 依据 / 路线说明全英文。
+    await tester.ensureVisible(find.text('Start check'));
+    await tester.tap(find.text('Start check'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('Open / no NAT'), findsWidgets);
+    expect(find.text('Basis'), findsOneWidget);
+    expect(find.text('Mapped endpoint'), findsOneWidget);
+    expect(find.textContaining('203.0.113.5:50000'), findsWidgets);
+    expect(
+        find.textContaining('matches a local interface address'), findsWidgets);
+    expect(find.textContaining('Direct measurement via a local UDP socket'),
+        findsOneWidget);
+    expect(find.textContaining('Local sending port 50000'), findsOneWidget);
+
+    // 关键中文残留不存在，且全部可见 Text 无汉字。
+    for (final String zh in <String>[
+      '开始检测',
+      '这是干什么的',
+      '判定依据',
+      '直连（本机）',
+      '尚未检测',
+      '测哪个出口',
+    ]) {
+      expect(find.textContaining(zh), findsNothing, reason: '残留中文：$zh');
+    }
+    final String allText = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((Text t) => t.data ?? '')
+        .join('\n');
+    expect(allText, isNot(matches(RegExp(r'[\u4e00-\u9fff]'))),
+        reason: '英文界面仍有中文 Text：\n$allText');
     expect(tester.takeException(), isNull);
   });
 }

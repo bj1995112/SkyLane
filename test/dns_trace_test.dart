@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/app/l10n.dart';
 import 'package:skylane/core/compiler.dart' show compileConfig;
 import 'package:skylane/core/models.dart';
 import 'package:skylane/core/ruleset_match.dart';
@@ -537,6 +538,99 @@ void main() {
         throwsA(isA<DnsTraceCancelled>()),
       );
     });
+
+    test('english: 五步标题/详情/状态全英文，外部中文详情被映射', () async {
+      final _FakeResolver fake =
+          _FakeResolver(<DnsMeasureKind, DnsMeasuredAnswer>{
+        DnsMeasureKind.system: const DnsMeasuredAnswer(
+          addresses: <String>['203.0.113.7'],
+          ms: 12,
+        ),
+        DnsMeasureKind.dohDirect: const DnsMeasuredAnswer(
+          addresses: <String>['203.0.113.7'],
+          cnames: <String>['cdn.example.cn'],
+          ms: 30,
+        ),
+      });
+      final DnsTraceResult result = await runDnsTrace(
+        domain: 'www.example.cn',
+        config: _config(<Map<String, dynamic>>[
+          <String, dynamic>{
+            'domain_suffix': <String>['example.cn'],
+            'action': 'route',
+            'server': 'dns-direct',
+          },
+        ]),
+        profile: _profile(),
+        nodes: _nodes(),
+        connected: true,
+        resolver: fake.call,
+        kernelSelectedNodeId: (ExitPool pool) => 'n1',
+        poolMembers: (ExitPool pool) => _nodes(),
+        english: true,
+      );
+      expect(
+        result.steps.map((DnsTraceStep s) => s.title).toList(),
+        <String>[
+          'DNS rules & server',
+          'Measured · system resolver',
+          'Measured · selected DoH server',
+          'FakeIP check',
+          'Policy & final exit',
+        ],
+      );
+      expect(result.steps[0].detail, contains('direct DoH'));
+      expect(result.steps[0].detail, contains('Matched DNS rule #1'));
+      expect(result.steps[0].detail, contains('suffix example.cn'));
+      expect(result.steps[0].trailing, 'Definite');
+      expect(result.steps[1].detail, contains('Path:'));
+      expect(
+          result.steps[2].detail, contains('queried dns.alidns.com directly'));
+      expect(result.steps[3].trailing, 'Real IP');
+      expect(result.steps[3].detail, contains('203.0.113.7: real address'));
+      expect(result.steps[4].detail, contains('Exit pool'));
+      expect(result.steps[4].detail, contains('Current node:'));
+      expect(result.steps[4].trailing, 'Definite');
+      expect(DnsTraceEvidence.measured.labelFor(true), 'Measured');
+      expect(DnsTraceEvidence.derived.labelFor(true), 'Derived');
+      expect(DnsTraceEvidence.unknown.labelFor(true), 'Unknown');
+      // 关键中文残留不存在（池名「默认池」/节点名「节点甲」是
+      // 用户数据，原样保留，不算界面文案残留）。
+      final String all = result.steps
+          .map((DnsTraceStep s) => '${s.title}\n${s.detail}\n${s.trailing}')
+          .join('\n')
+          .replaceAll('默认池', '')
+          .replaceAll('节点甲', '');
+      expect(RegExp(r'[\u4e00-\u9fff]').hasMatch(all), isFalse, reason: all);
+    });
+
+    test('english: 失败与未实测原因也是英文', () async {
+      final _FakeResolver fake =
+          _FakeResolver(<DnsMeasureKind, DnsMeasuredAnswer>{
+        DnsMeasureKind.system: const DnsMeasuredAnswer(error: '解析超时'),
+      });
+      final DnsTraceResult result = await runDnsTrace(
+        domain: 'example.com',
+        config: _config(const <Map<String, dynamic>>[]),
+        profile: _profile(),
+        nodes: _nodes(),
+        connected: false,
+        resolver: fake.call,
+        poolMembers: (ExitPool pool) => _nodes(),
+        english: true,
+      );
+      expect(result.steps[1].detail,
+          contains('Resolution failed: resolution timed out'));
+      expect(result.steps[1].detail, contains('not connected'));
+      expect(result.steps[2].detail, contains('not measured'));
+      expect(result.steps[3].detail, contains('No address was measured'));
+      final String all = result.steps
+          .map((DnsTraceStep s) => '${s.title}\n${s.detail}\n${s.trailing}')
+          .join('\n')
+          .replaceAll('默认池', '')
+          .replaceAll('节点甲', '');
+      expect(RegExp(r'[\u4e00-\u9fff]').hasMatch(all), isFalse, reason: all);
+    });
   });
 
   group('面板', () {
@@ -544,6 +638,7 @@ void main() {
       WidgetTester tester, {
       required DnsTraceResolver resolver,
       ValueChanged<String>? onOpenMatchSimulator,
+      String language = SkyLanguage.zhHans,
     }) async {
       final AppController controller = AppController();
       final EngineController engine = EngineController(app: controller);
@@ -555,20 +650,23 @@ void main() {
       tester.view.devicePixelRatio = 2.0; // 逻辑宽 320
       addTearDown(tester.view.reset);
       await tester.pumpWidget(
-        MaterialApp(
-          theme: AppTheme.light(),
-          home: Scaffold(
-            body: MediaQuery(
-              data: MediaQueryData(
-                size: const Size(320, 3000),
-                textScaler: const TextScaler.linear(2),
-              ),
-              child: SingleChildScrollView(
-                child: DnsTracePanel(
-                  engine: engine,
-                  controller: controller,
-                  resolver: resolver,
-                  onOpenMatchSimulator: onOpenMatchSimulator,
+        SkyL10n(
+          language: language,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: MediaQuery(
+                data: MediaQueryData(
+                  size: const Size(320, 3000),
+                  textScaler: const TextScaler.linear(2),
+                ),
+                child: SingleChildScrollView(
+                  child: DnsTracePanel(
+                    engine: engine,
+                    controller: controller,
+                    resolver: resolver,
+                    onOpenMatchSimulator: onOpenMatchSimulator,
+                  ),
                 ),
               ),
             ),
@@ -634,6 +732,112 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       // 迟到的结果被丢弃，不覆盖取消状态。
       expect(find.text('DNS 规则与服务器'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('English: 用途三点/按钮/五步/状态全英文，无关键中文残留',
+        (WidgetTester tester) async {
+      String? openedDomain;
+      await pumpPanel(
+        tester,
+        language: SkyLanguage.english,
+        resolver: (DnsMeasureRequest r) async => const DnsMeasuredAnswer(
+          addresses: <String>['203.0.113.7'],
+          ms: 5,
+        ),
+        onOpenMatchSimulator: (String d) => openedDomain = d,
+      );
+      expect(find.text(kDnsTracePurposeSummaryEn), findsOneWidget);
+      expect(find.text('Trace resolution chain'), findsOneWidget);
+      expect(find.textContaining('Enter a domain and tap'), findsOneWidget);
+      await tester.tap(find.text('When to use it & how to read it'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('What this does'), findsOneWidget);
+      expect(find.text('When to use it'), findsOneWidget);
+      expect(find.text('How to read the result'), findsOneWidget);
+      expect(find.text('Hide explanation'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.enterText(find.byType(TextField), 'example.com');
+      await tester.ensureVisible(find.text('Trace resolution chain'));
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.tap(find.text('Trace resolution chain'));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('DNS rules & server'), findsOneWidget);
+      expect(find.text('Measured · system resolver'), findsOneWidget);
+      expect(find.text('FakeIP check'), findsOneWidget);
+      expect(find.text('Policy & final exit'), findsOneWidget);
+      expect(find.text('Measured'), findsWidgets);
+      expect(find.text('Derived'), findsWidgets);
+      expect(
+        find.byWidgetPredicate((Widget w) =>
+            w is Text && (w.data == 'Definite' || w.data == 'Candidate')),
+        findsWidgets,
+      );
+      expect(tester.takeException(), isNull);
+
+      await tester.ensureVisible(find.text('Open in match simulator'));
+      await tester.tap(find.text('Open in match simulator'));
+      expect(openedDomain, 'example.com');
+
+      // 关键中文残留不存在：扫全部 Text，池/节点等用户数据名
+      // 若含中文不算界面文案，这里只断言已知界面词不出现。
+      final String allText = tester
+          .widgetList<Text>(find.byType(Text))
+          .map((Text t) => t.data ?? '')
+          .join('\n');
+      for (final String zh in <String>[
+        '这是干什么的',
+        '什么时候用它',
+        '结果怎么看',
+        '追踪解析链',
+        '追踪中',
+        '取消',
+        '实测',
+        '推导',
+        '未知',
+        '确定',
+        '候选',
+        'DNS 规则与服务器',
+        '策略与最终出口',
+        '在匹配模拟中打开',
+        '请输入完整域名',
+        '已取消',
+      ]) {
+        expect(allText.contains(zh), isFalse, reason: '残留中文「$zh」:\n$allText');
+      }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('English: 无效域名错误与取消状态为英文', (WidgetTester tester) async {
+      final Completer<DnsMeasuredAnswer> gate = Completer<DnsMeasuredAnswer>();
+      await pumpPanel(
+        tester,
+        language: SkyLanguage.english,
+        resolver: (DnsMeasureRequest r) => gate.future,
+      );
+      await tester.enterText(find.byType(TextField), 'not a domain');
+      await tester.tap(find.text('Trace resolution chain'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Enter a full domain, e.g. openai.com'), findsOneWidget);
+      expect(find.textContaining('请输入'), findsNothing);
+
+      await tester.enterText(find.byType(TextField), 'example.com');
+      await tester.tap(find.text('Trace resolution chain'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Tracing…'), findsOneWidget);
+      expect(find.textContaining('Deriving DNS rules'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      await tester.tap(find.text('Cancel'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('Cancelled'), findsOneWidget);
+      expect(find.textContaining('已取消'), findsNothing);
+      gate.complete(const DnsMeasuredAnswer(
+        addresses: <String>['203.0.113.7'],
+      ));
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.text('DNS rules & server'), findsNothing);
       expect(tester.takeException(), isNull);
     });
   });

@@ -41,20 +41,27 @@ import '../core/probe_auth.dart';
 import '../core/ruleset_match.dart';
 import 'net_diagnostics.dart' show lookupTimed;
 
+/// 文案二选一：数据层默认中文（[english] 为 false 时与旧
+/// 行为逐字一致），面板按界面语言传 english。
+String _pick(bool english, String zh, String en) => english ? en : zh;
+
 /// 证据等级：这一步的结论是怎么来的。
 enum DnsTraceEvidence {
   /// 真的发了查询 / 测了，拿到的是实际应答。
-  measured('实测'),
+  measured('实测', 'Measured'),
 
   /// 按当前配置与规则推算，内核实际执行可能受缓存、回包等
   /// 本地看不到的因素影响。
-  derived('推导'),
+  derived('推导', 'Derived'),
 
   /// 本地判不了 / 没测到，不给结论。
-  unknown('未知');
+  unknown('未知', 'Unknown');
 
-  const DnsTraceEvidence(this.label);
+  const DnsTraceEvidence(this.label, this.labelEn);
   final String label;
+  final String labelEn;
+
+  String labelFor(bool english) => english ? labelEn : label;
 }
 
 /// 解析链的一步（面板逐行渲染）。
@@ -173,26 +180,33 @@ class DnsServerInfo {
 
   /// 人话描述，如「远程 DoH dns.google/dns-query，经出口池
   /// 「默认」发出」。
-  String describe(RoutingProfile profile) {
+  String describe(RoutingProfile profile, {bool english = false}) {
     final String role = switch (tag) {
-      'dns-remote' => '远程 DoH',
-      'dns-direct' => '直连 DoH',
-      'dns-local' => '平台本地解析器',
-      'dns-fake' => 'FakeIP 合成地址',
-      _ => 'DNS 服务器 $tag',
+      'dns-remote' => _pick(english, '远程 DoH', 'remote DoH'),
+      'dns-direct' => _pick(english, '直连 DoH', 'direct DoH'),
+      'dns-local' => _pick(english, '平台本地解析器', 'platform local resolver'),
+      'dns-fake' => _pick(english, 'FakeIP 合成地址', 'FakeIP synthetic address'),
+      _ => _pick(english, 'DNS 服务器 $tag', 'DNS server $tag'),
     };
     final List<String> parts = <String>[role];
     if (isDoh) parts.add('$server${path ?? '/dns-query'}');
     if (type == 'fakeip') {
-      parts.add('网段 ${profile.dns.fakeIpInet4Range} / '
-          '${profile.dns.fakeIpInet6Range}');
+      parts.add(_pick(
+          english,
+          '网段 ${profile.dns.fakeIpInet4Range} / '
+              '${profile.dns.fakeIpInet6Range}',
+          'ranges ${profile.dns.fakeIpInet4Range} / '
+              '${profile.dns.fakeIpInet6Range}'));
     }
     if (detour != null && detour!.isNotEmpty) {
-      parts.add('经出口「$detour」发出');
+      parts.add(_pick(english, '经出口「$detour」发出', 'sent via exit "$detour"'));
     } else if (tag == 'dns-remote') {
-      parts.add(profile.finalDirect ? '当前直连场景，不经代理发出' : '无 detour');
+      parts.add(profile.finalDirect
+          ? _pick(
+              english, '当前直连场景，不经代理发出', 'direct scene; not sent via a proxy')
+          : _pick(english, '无 detour', 'no detour'));
     } else if (tag == 'dns-direct') {
-      parts.add('不经代理、直连发出');
+      parts.add(_pick(english, '不经代理、直连发出', 'sent directly, no proxy'));
     }
     return parts.join(' · ');
   }
@@ -365,6 +379,7 @@ Future<DnsDerivation> deriveDnsServer({
   required String queryType,
   List<String>? responseIps,
   DnsRulesetMatcher? rulesetMatcher,
+  bool english = false,
 }) async {
   final DnsRulesetMatcher match = rulesetMatcher ?? matchTargetInCachedRuleset;
   final Map<String, dynamic> dns =
@@ -398,6 +413,7 @@ Future<DnsDerivation> deriveDnsServer({
       responseIps: responseIps,
       refsByTag: refsByTag,
       match: match,
+      english: english,
     );
     steps.add(DnsRuleStep(
       index: i,
@@ -450,6 +466,7 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
   required List<String>? responseIps,
   required Map<String, RuleSetRef> refsByTag,
   required DnsRulesetMatcher match,
+  required bool english,
 }) async {
   // 不认识的条件字段：整条未知，不按「没有这个条件」误判。
   final List<String> foreign = <String>[
@@ -459,7 +476,8 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
   if (foreign.isNotEmpty) {
     return (
       RulesetVerdict.unknown,
-      '含本地无法判定的条件（${foreign.join('、')}）',
+      _pick(english, '含本地无法判定的条件（${foreign.join('、')}）',
+          'contains conditions that cannot be decided locally (${foreign.join(', ')})'),
     );
   }
 
@@ -471,7 +489,9 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
   if (queryTypes.isNotEmpty) {
     final bool hit = queryTypes.contains(queryType.toUpperCase());
     combined = combined.and(hit ? RulesetVerdict.hit : RulesetVerdict.miss);
-    if (hit) details.add('查询类型 $queryType');
+    if (hit) {
+      details.add(_pick(english, '查询类型 $queryType', 'query type $queryType'));
+    }
   }
 
   // 地址桶：域名类 / 规则集 / 回包 IP 类之间 OR（与内核
@@ -485,20 +505,26 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
   if (matchResponse && responseIps == null) {
     // 回包条件没有回包就判不了——哪怕域名条件能判，这条
     // 规则的语义也是「看回包」，不拿域名条件顶替。
-    absorb(RulesetVerdict.unknown, '取决于直连解析回包（fallback 探测），尚未实测回包');
+    absorb(
+        RulesetVerdict.unknown,
+        _pick(
+            english,
+            '取决于直连解析回包（fallback 探测），尚未实测回包',
+            'depends on the direct-resolution response (fallback probe); '
+                'response not measured yet'));
   } else {
     final List<String> domains = _strings(rule['domain']);
     if (domains.isNotEmpty) {
       final bool hit = domains.any((String d) => host == d.toLowerCase());
       absorb(hit ? RulesetVerdict.hit : RulesetVerdict.miss,
-          hit ? '域名精确命中' : null);
+          hit ? _pick(english, '域名精确命中', 'exact domain match') : null);
     }
     final List<String> suffixes = _strings(rule['domain_suffix']);
     if (suffixes.isNotEmpty) {
       final String? hit =
           suffixes.where((String s) => _suffixMatches(host, s)).firstOrNull;
       absorb(hit != null ? RulesetVerdict.hit : RulesetVerdict.miss,
-          hit != null ? '后缀 $hit' : null);
+          hit != null ? _pick(english, '后缀 $hit', 'suffix $hit') : null);
     }
     final List<String> keywords = _strings(rule['domain_keyword']);
     if (keywords.isNotEmpty) {
@@ -506,7 +532,7 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
           .where((String k) => host.contains(k.toLowerCase()))
           .firstOrNull;
       absorb(hit != null ? RulesetVerdict.hit : RulesetVerdict.miss,
-          hit != null ? '关键词 $hit' : null);
+          hit != null ? _pick(english, '关键词 $hit', 'keyword $hit') : null);
     }
     final List<String> regexes = _strings(rule['domain_regex']);
     if (regexes.isNotEmpty) {
@@ -526,9 +552,10 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
                 ? RulesetVerdict.unknown
                 : RulesetVerdict.miss,
         hit != null
-            ? '正则 $hit'
+            ? _pick(english, '正则 $hit', 'regex $hit')
             : undecidable
-                ? '域名正则本地无法编译'
+                ? _pick(english, '域名正则本地无法编译',
+                    'domain regex cannot be compiled locally')
                 : null,
       );
     }
@@ -537,7 +564,10 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
       for (final String tag in ruleSets) {
         final RuleSetRef? ref = refsByTag[tag];
         if (ref == null) {
-          absorb(RulesetVerdict.unknown, '规则集 $tag 不在当前配置的声明里');
+          absorb(
+              RulesetVerdict.unknown,
+              _pick(english, '规则集 $tag 不在当前配置的声明里',
+                  'rule set $tag is not declared in the current config'));
           continue;
         }
         if (matchResponse) {
@@ -548,17 +578,27 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
           ];
           if (perIp
               .every((DomainVerdict v) => v.verdict == RulesetVerdict.hit)) {
-            absorb(RulesetVerdict.hit, perIp.first.detail);
+            absorb(RulesetVerdict.hit,
+                _localizeDetail(perIp.first.detail, english));
           } else if (perIp
               .every((DomainVerdict v) => v.verdict == RulesetVerdict.miss)) {
             absorb(RulesetVerdict.miss, null);
           } else {
-            absorb(RulesetVerdict.unknown,
-                '直连回包 ${responseIps.join('、')} 对规则集 $tag 判定不一致或无法判定');
+            absorb(
+                RulesetVerdict.unknown,
+                _pick(
+                    english,
+                    '直连回包 ${responseIps.join('、')} 对规则集 $tag 判定不一致或无法判定',
+                    'direct response ${responseIps.join(', ')} gives '
+                        'inconsistent or undecidable verdicts for rule set $tag'));
           }
         } else {
           final DomainVerdict v = await match(ref, domain: host);
-          absorb(v.verdict, v.verdict == RulesetVerdict.miss ? null : v.detail);
+          absorb(
+              v.verdict,
+              v.verdict == RulesetVerdict.miss
+                  ? null
+                  : _localizeDetail(v.detail, english));
         }
       }
     }
@@ -566,17 +606,26 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
       final bool want = rule['ip_is_private'] as bool;
       final List<String>? ips = matchResponse ? responseIps : null;
       if (ips == null || ips.isEmpty) {
-        absorb(RulesetVerdict.unknown, '私有 IP 条件需解析回包，尚未实测');
+        absorb(
+            RulesetVerdict.unknown,
+            _pick(english, '私有 IP 条件需解析回包，尚未实测',
+                'private-IP condition needs the resolution response; not measured yet'));
       } else {
         final List<bool> perIp = <bool>[
           for (final String ip in ips) isPrivateIp(ip) == want,
         ];
         if (perIp.every((bool v) => v)) {
-          absorb(RulesetVerdict.hit, '回包为${want ? '私有' : '公网'}地址');
+          absorb(
+              RulesetVerdict.hit,
+              _pick(english, '回包为${want ? '私有' : '公网'}地址',
+                  'response is a ${want ? 'private' : 'public'} address'));
         } else if (perIp.every((bool v) => !v)) {
           absorb(RulesetVerdict.miss, null);
         } else {
-          absorb(RulesetVerdict.unknown, '回包私有 / 公网混合');
+          absorb(
+              RulesetVerdict.unknown,
+              _pick(english, '回包私有 / 公网混合',
+                  'response mixes private and public addresses'));
         }
       }
     }
@@ -584,17 +633,24 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
     if (cidrs.isNotEmpty) {
       final List<String>? ips = matchResponse ? responseIps : null;
       if (ips == null || ips.isEmpty) {
-        absorb(RulesetVerdict.unknown, 'IP 段条件需解析回包，尚未实测');
+        absorb(
+            RulesetVerdict.unknown,
+            _pick(english, 'IP 段条件需解析回包，尚未实测',
+                'IP-range condition needs the resolution response; not measured yet'));
       } else {
         final List<bool> perIp = <bool>[
           for (final String ip in ips) cidrs.any((String c) => ipInCidr(ip, c)),
         ];
         if (perIp.every((bool v) => v)) {
-          absorb(RulesetVerdict.hit, '回包命中 IP 段');
+          absorb(RulesetVerdict.hit,
+              _pick(english, '回包命中 IP 段', 'response matches an IP range'));
         } else if (perIp.every((bool v) => !v)) {
           absorb(RulesetVerdict.miss, null);
         } else {
-          absorb(RulesetVerdict.unknown, '回包部分命中 IP 段');
+          absorb(
+              RulesetVerdict.unknown,
+              _pick(english, '回包部分命中 IP 段',
+                  'response partly matches an IP range'));
         }
       }
     }
@@ -602,7 +658,209 @@ Future<(RulesetVerdict, String)> _evalDnsRule(
 
   if (address != null) combined = combined.and(address!);
   if (rule['invert'] == true) combined = combined.inverted;
-  return (combined, details.join('；'));
+  return (combined, details.join(english ? '; ' : '；'));
+}
+
+/// 把外部模块（match_simulator / ruleset_match / srs_ruleset /
+/// net_diagnostics）产出的中文详情映射成英文。那些模块不在本
+/// 面板范围内、且判定逻辑依赖其文案做分类（如 binaryRulesets
+/// 按详情关键词识别），所以只在展示前映射已知模板，不改源头。
+/// 动态值（规则集 tag、域名、IP、用户给池 / 节点起的名字）
+/// 原样保留——用户数据里的中文不会被翻译。
+String _localizeDetail(String text, bool english) {
+  if (!english || text.isEmpty) return text;
+  String out = text;
+  void sub(String pattern, String replacement) {
+    out = out.replaceAll(RegExp(pattern), replacement);
+  }
+
+  void subMapped(String pattern, String Function(Match m) build) {
+    out = out.replaceAllMapped(RegExp(pattern), build);
+  }
+
+  const Map<String, String> labels = <String, String>{
+    '域名': 'domain',
+    '后缀': 'suffix',
+    '关键词': 'keyword',
+    '进程路径正则': 'process-path regex',
+    '进程路径': 'process path',
+    '应用包名正则': 'package-name regex',
+    '源 IP 段': 'source IP range',
+    '源 GeoIP': 'source GeoIP',
+    '源端口范围': 'source port range',
+    '源端口': 'source port',
+    '源私有 IP': 'source private IP',
+    '入站': 'inbound',
+    '认证用户': 'auth user',
+    'Clash 模式': 'Clash mode',
+    'DNS 查询类型': 'DNS query type',
+    '网络类型': 'network type',
+    '计费网络': 'metered network',
+    '受限网络': 'constrained network',
+    '规则集源 IP 匹配': 'rule-set source-IP matching',
+  };
+  String label(String zh) => labels[zh] ?? zh;
+
+  // match_simulator 的 FakeIP 说明（outcome.notes）。
+  sub(
+      r'解析结果含 FakeIP ([^：]+)：这是内核合成地址，'
+          r'geoip/IP 段/私有 IP 规则不按它判定',
+      r'The result contains FakeIP $1: a core-synthesized address, so '
+          r'geoip/IP-range/private-IP rules are not judged against it');
+  sub(r'，只按真实地址 ([^。]+) 判定', r'; judged only against real address(es) $1');
+  sub(r'，相关规则只能给无法判定', r'; related rules stay undecidable');
+
+  // ruleset_match / srs_ruleset 详情。
+  sub(r'规则集 (\S+) 二进制缓存解析失败（(.*)），请在规则集页更新该规则集后重试',
+      r'rule set $1 binary cache failed to parse ($2); update it on the rule-set page and retry');
+  sub(r'规则集 (\S+) 含当前输入无法判定的条件（IP 段需解析后 IP）',
+      r'rule set $1 has conditions the current input cannot decide (IP ranges need a resolved IP)');
+  sub(r'规则集 (\S+) 含当前输入无法判定的条件',
+      r'rule set $1 has conditions the current input cannot decide');
+  sub(r'规则集 (\S+) 尚未下载缓存，无法本地判定',
+      r'rule set $1 cache not downloaded yet; cannot decide locally');
+  sub(r'规则集 (\S+) 缓存文件不可读，无法本地判定',
+      r'rule set $1 cache file unreadable; cannot decide locally');
+  sub(r'规则集 (\S+) 缓存为空，无法本地判定',
+      r'rule set $1 cache is empty; cannot decide locally');
+  sub(r'规则集 (\S+) 缓存内容无法识别，无法本地判定',
+      r'rule set $1 cache content unrecognized; cannot decide locally');
+  sub(r'规则集 (\S+) 缓存内容无法识别', r'rule set $1 cache content unrecognized');
+  sub(r'规则集 (\S+) 缓存解析失败，无法本地判定',
+      r'rule set $1 cache failed to parse; cannot decide locally');
+  sub(r'规则集 (\S+) 在方案中找不到引用', r'rule set $1 has no reference in the profile');
+  sub(r'规则集 (\S+) 未启用，不参与匹配',
+      r'rule set $1 is disabled and does not participate');
+  sub(r'命中规则集 (\S+)（', r'matched rule set $1 (');
+  sub(r'未命中规则集 (\S+) 的规则', r'did not match rule set $1');
+  sub(r'域名/后缀命中 ', 'domain/suffix match ');
+  sub(r'AdGuard 域名规则命中 ', 'AdGuard domain rule match ');
+  sub(r'IP 段命中 ', 'IP range match ');
+  sub(r'域名规则', 'domain rule');
+  sub(r'命中显式域名 ', 'explicit domain match ');
+  sub(r'命中显式后缀 ', 'explicit suffix match ');
+  sub(r'命中显式关键词 ', 'explicit keyword match ');
+  sub(r'命中显式正则 ', 'explicit regex match ');
+  sub(r'兜底分类，匹配全部流量', 'catch-all class, matches all traffic');
+  sub(r'无条件分类取反，匹配不到任何流量', 'unconditional class inverted, matches no traffic');
+  sub(r'含端口/IP/应用等非域名条件，单凭域名无法判定',
+      'has non-domain conditions (port/IP/app); a domain alone cannot decide it');
+  sub(r'（分类取反）', ' (class inverted)');
+
+  // match_simulator 规则详情。
+  sub(r'逻辑规则模式「(.*?)」模拟器无法判定',
+      r'logical rule mode "$1" cannot be decided by the simulator');
+  sub(r'逻辑与取反后命中（子条件未全部命中）',
+      'logical AND inverted to a match (not all sub-conditions matched)');
+  sub(r'逻辑或取反后命中（子条件无一命中）',
+      'logical OR inverted to a match (no sub-condition matched)');
+  sub(r'逻辑与子条件命中，取反后不命中',
+      'logical AND sub-conditions matched; inverted to no match');
+  sub(r'逻辑或子条件命中，取反后不命中',
+      'logical OR sub-conditions matched; inverted to no match');
+  sub(r'（规则取反后命中）', ' (matched after rule inversion)');
+  sub(r'无条件规则，匹配全部', 'unconditional rule, matches everything');
+  sub(r'无条件取反', 'unconditional, inverted');
+  subMapped(
+      r'(.+?) 条件需嗅探域名，裸 IP 输入无法判定',
+      (Match m) => '${label(m[1]!)} condition needs a sniffed domain; '
+          'a bare IP cannot decide it');
+  sub(r'域名正则需嗅探域名，裸 IP 输入无法判定',
+      'domain regex needs a sniffed domain; a bare IP cannot decide it');
+  sub(r'正则本地无法编译（内核 RE2 可能可判）',
+      'regex cannot be compiled locally (the core RE2 engine may decide it)');
+  sub(r'IP 段条件需解析后 IP，域名未解析成功无法判定',
+      'IP-range condition needs a resolved IP; the domain did not resolve');
+  sub(r'解析地址 (.+?) 部分命中 IP 段，实际拨哪个地址决定结果',
+      r'resolved address(es) $1 partly match an IP range; which address is dialed decides the result');
+  sub(r'私有 IP 条件需解析后 IP，域名未解析成功无法判定',
+      'private-IP condition needs a resolved IP; the domain did not resolve');
+  sub(r'解析地址 (.+?) 私有/公网混合，实际拨哪个地址决定结果',
+      r'resolved address(es) $1 mix private and public; which address is dialed decides the result');
+  sub(r'端口条件 (.+?)，未输入端口无法判定', r'port condition $1; no port given');
+  sub(r'端口范围条件，未输入端口无法判定', 'port-range condition; no port given');
+  sub(r'网络类型条件，未指定 tcp/udp 无法判定',
+      'network-type condition; tcp/udp not specified');
+  sub(r'嗅探协议条件，未指定协议无法判定（内核嗅探后可判）',
+      'sniffed-protocol condition; no protocol specified (the core can decide after sniffing)');
+  sub(r'应用条件，未输入包名无法判定', 'app condition; no package name given');
+  sub(r'进程条件，未输入进程名无法判定', 'process condition; no process name given');
+  subMapped(
+      r'(.+?) 条件模拟输入无法提供',
+      (Match m) =>
+          '${label(m[1]!)} condition cannot be supplied by the simulation input');
+  sub(r'未知条件字段 (\S+) 模拟器无法判定',
+      r'unknown condition field $1 cannot be decided by the simulator');
+  sub(r'条件不匹配', 'conditions do not match');
+
+  // 实测错误（net_diagnostics / 本文件旧文案 / 注入的 resolver）。
+  sub(r'SERVFAIL（服务器失败）', 'SERVFAIL (server failure)');
+  sub(r'NXDOMAIN（域名不存在）', 'NXDOMAIN (domain does not exist)');
+  sub(r'REFUSED（被拒绝）', 'REFUSED (rejected)');
+  sub(r'DoH 服务器地址为空，未查询', 'DoH server address is empty; not queried');
+  sub(r'服务器无 A/AAAA 应答', 'server returned no A/AAAA answer');
+  sub(r'([A]+) 查询超时', r'$1 query timed out');
+  sub(r'([A]+) 查询失败', r'$1 query failed');
+  sub(r'([A]+) 查询 HTTP', r'$1 query HTTP');
+  sub(r'解析超时', 'resolution timed out');
+  sub(r'无解析结果', 'no resolution result');
+  sub(r'无应答', 'no answer');
+  sub(r'应答太短', 'response too short');
+  sub(r'应答截断', 'response truncated');
+  sub(r'域名截断', 'domain name truncated');
+  sub(r'指针截断', 'pointer truncated');
+  sub(r'压缩指针成环', 'compression pointer loop');
+  sub(r'域名标签不合法', 'invalid domain label');
+  sub(r'记录截断', 'record truncated');
+  sub(r'^已取消$', 'cancelled');
+
+  // srs_ruleset 解析异常（嵌在「二进制缓存解析失败（…）」里）。
+  sub(r'不是有效的 \.srs 规则集（魔数不符）', 'not a valid .srs rule set (bad magic)');
+  sub(r'不支持的 \.srs 版本：(\S+)', r'unsupported .srs version: $1');
+  sub(r'不支持的 \.srs IP 集版本：(\S+)', r'unsupported .srs IP-set version: $1');
+  sub(r'\.srs 内容解压失败，缓存可能已损坏',
+      '.srs content failed to decompress; cache may be corrupt');
+  sub(r'\.srs 解压后体积异常', '.srs decompressed size is abnormal');
+  sub(r'\.srs 规则条数异常', '.srs rule count is abnormal');
+  sub(r'\.srs 内容截断', '.srs content truncated');
+  sub(r'\.srs 变长整数溢出', '.srs varint overflow');
+  sub(r'\.srs 字符串条数异常', '.srs string count is abnormal');
+  sub(r'\.srs 域名匹配器结构损坏', '.srs domain matcher structure is corrupt');
+  sub(r'\.srs IP 段条数异常', '.srs IP range count is abnormal');
+  sub(r'\.srs IP 地址长度异常', '.srs IP address length is abnormal');
+  sub(r'\.srs 前缀长度异常', '.srs prefix length is abnormal');
+  sub(r'\.srs 逻辑规则嵌套过深', '.srs logical rules nested too deeply');
+  sub(r'\.srs 逻辑规则模式异常：(\S+)', r'.srs logical rule mode is abnormal: $1');
+  sub(r'\.srs 逻辑规则条数异常', '.srs logical rule count is abnormal');
+  sub(r'\.srs 规则类型异常：(\S+)', r'.srs rule type is abnormal: $1');
+  sub(r'\.srs 规则条目类型异常：(\S+)', r'.srs rule item type is abnormal: $1');
+
+  // 命中详情的字段标签（放在长模板之后，避免先吃掉短词）。
+  sub(r'私有 IP=', 'private IP=');
+  sub(r'IP 段 ', 'IP range ');
+  sub(r'端口范围 ', 'port range ');
+  sub(r'端口 ', 'port ');
+  sub(r'域名 ', 'domain ');
+  sub(r'后缀 ', 'suffix ');
+  sub(r'关键词 ', 'keyword ');
+  sub(r'正则 ', 'regex ');
+  sub(r'网络 ', 'network ');
+  sub(r'协议 ', 'protocol ');
+  sub(r'应用包名 ', 'package name ');
+  sub(r'进程 ', 'process ');
+
+  // 中文标点转英文标点（动态值里的全角标点一并转换，可读性不受影响）。
+  out = out
+      .replaceAll('；', '; ')
+      .replaceAll('、', ', ')
+      .replaceAll('，', ', ')
+      .replaceAll('。', '.')
+      .replaceAll('：', ': ')
+      .replaceAll('（', ' (')
+      .replaceAll('）', ')')
+      .replaceAll('「', '"')
+      .replaceAll('」', '"');
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -632,11 +890,16 @@ List<int> buildDnsQuery(String domain, int qtype, int id) {
 /// 解析 DNS 应答报文。格式坏掉抛 [FormatException]，调用方
 /// 转成诚实的失败原因。
 ({int rcode, List<String> addresses, List<String> cnames}) parseDnsResponse(
-  List<int> bytes,
-) {
-  if (bytes.length < 12) throw const FormatException('应答太短');
+  List<int> bytes, {
+  bool english = false,
+}) {
+  if (bytes.length < 12) {
+    throw FormatException(_pick(english, '应答太短', 'response too short'));
+  }
   int u16(int at) {
-    if (at + 2 > bytes.length) throw const FormatException('应答截断');
+    if (at + 2 > bytes.length) {
+      throw FormatException(_pick(english, '应答截断', 'response truncated'));
+    }
     return (bytes[at] << 8) | bytes[at + 1];
   }
 
@@ -649,17 +912,25 @@ List<int> buildDnsQuery(String domain, int qtype, int id) {
     int pos = at;
     int jumps = 0;
     while (true) {
-      if (pos >= bytes.length) throw const FormatException('域名截断');
+      if (pos >= bytes.length) {
+        throw FormatException(_pick(english, '域名截断', 'domain name truncated'));
+      }
       final int len = bytes[pos];
       if (len == 0) break;
       if (len & 0xc0 == 0xc0) {
-        if (pos + 2 > bytes.length) throw const FormatException('指针截断');
+        if (pos + 2 > bytes.length) {
+          throw FormatException(_pick(english, '指针截断', 'pointer truncated'));
+        }
         pos = ((len & 0x3f) << 8) | bytes[pos + 1];
-        if (++jumps > 16) throw const FormatException('压缩指针成环');
+        if (++jumps > 16) {
+          throw FormatException(
+              _pick(english, '压缩指针成环', 'compression pointer loop'));
+        }
         continue;
       }
       if (len & 0xc0 != 0 || pos + 1 + len > bytes.length) {
-        throw const FormatException('域名标签不合法');
+        throw FormatException(
+            _pick(english, '域名标签不合法', 'invalid domain label'));
       }
       labels.add(utf8.decode(bytes.sublist(pos + 1, pos + 1 + len),
           allowMalformed: true));
@@ -671,7 +942,9 @@ List<int> buildDnsQuery(String domain, int qtype, int id) {
   int skipName(int at) {
     int pos = at;
     while (true) {
-      if (pos >= bytes.length) throw const FormatException('域名截断');
+      if (pos >= bytes.length) {
+        throw FormatException(_pick(english, '域名截断', 'domain name truncated'));
+      }
       final int len = bytes[pos];
       if (len == 0) return pos + 1;
       if (len & 0xc0 == 0xc0) return pos + 2;
@@ -691,7 +964,7 @@ List<int> buildDnsQuery(String domain, int qtype, int id) {
     final int rdlen = u16(pos + 8);
     final int rdata = pos + 10;
     if (rdata + rdlen > bytes.length) {
-      throw const FormatException('记录截断');
+      throw FormatException(_pick(english, '记录截断', 'record truncated'));
     }
     if (type == 1 && rdlen == 4) {
       addresses.add(bytes.sublist(rdata, rdata + 4).join('.'));
@@ -735,11 +1008,12 @@ String _formatIpv6(List<int> groups) {
   return '$head::$tail';
 }
 
-String _rcodeLabel(int rcode) => switch (rcode) {
+String _rcodeLabel(int rcode, bool english) => switch (rcode) {
       0 => 'NOERROR',
-      2 => 'SERVFAIL（服务器失败）',
-      3 => 'NXDOMAIN（域名不存在）',
-      5 => 'REFUSED（被拒绝）',
+      2 => _pick(english, 'SERVFAIL（服务器失败）', 'SERVFAIL (server failure)'),
+      3 =>
+        _pick(english, 'NXDOMAIN（域名不存在）', 'NXDOMAIN (domain does not exist)'),
+      5 => _pick(english, 'REFUSED（被拒绝）', 'REFUSED (rejected)'),
       _ => 'RCODE $rcode',
     };
 
@@ -757,19 +1031,25 @@ List<String> _sortedAddresses(Iterable<String> raw) {
 /// DoH 走 wireformat POST，dohViaMixed 时经混合入站并带指定
 /// 用户（凭证口径与其它内部客户端一致，见 local_proxy_client）。
 Future<DnsMeasuredAnswer> defaultDnsTraceResolver(
-  DnsMeasureRequest request,
-) async {
+  DnsMeasureRequest request, {
+  bool english = false,
+}) async {
   if (request.kind == DnsMeasureKind.system) {
     final lookup = await lookupTimed(request.domain);
     return DnsMeasuredAnswer(
       addresses: _sortedAddresses(lookup.addresses),
       ms: lookup.ms,
-      error: lookup.error,
+      // lookupTimed 的已知中文错误映射成英文；系统异常原文
+      // （_shortError）无法预知语言，原样保留。
+      error:
+          lookup.error == null ? null : _localizeDetail(lookup.error!, english),
     );
   }
   final String host = request.serverHost ?? '';
   if (host.isEmpty) {
-    return const DnsMeasuredAnswer(error: 'DoH 服务器地址为空，未查询');
+    return DnsMeasuredAnswer(
+        error: _pick(english, 'DoH 服务器地址为空，未查询',
+            'DoH server address is empty; not queried'));
   }
   final Stopwatch watch = Stopwatch()..start();
   final HttpClient client = HttpClient()
@@ -805,20 +1085,24 @@ Future<DnsMeasuredAnswer> defaultDnsTraceResolver(
             (List<int> a, List<int> b) =>
                 a..addAll(b)).timeout(const Duration(seconds: 8));
         if (resp.statusCode != 200) {
-          errors.add('$label 查询 HTTP ${resp.statusCode}');
+          errors.add(_pick(english, '$label 查询 HTTP ${resp.statusCode}',
+              '$label query HTTP ${resp.statusCode}'));
           continue;
         }
-        final parsed = parseDnsResponse(body);
+        final parsed = parseDnsResponse(body, english: english);
         if (parsed.rcode != 0) {
-          errors.add('$label 查询 ${_rcodeLabel(parsed.rcode)}');
+          errors.add(_pick(
+              english,
+              '$label 查询 ${_rcodeLabel(parsed.rcode, english)}',
+              '$label query ${_rcodeLabel(parsed.rcode, english)}'));
           continue;
         }
         addresses.addAll(parsed.addresses);
         cnames.addAll(parsed.cnames);
       } on TimeoutException {
-        errors.add('$label 查询超时');
+        errors.add(_pick(english, '$label 查询超时', '$label query timed out'));
       } catch (e) {
-        errors.add('$label 查询失败：$e');
+        errors.add(_pick(english, '$label 查询失败：$e', '$label query failed: $e'));
       }
     }
     watch.stop();
@@ -827,7 +1111,10 @@ Future<DnsMeasuredAnswer> defaultDnsTraceResolver(
       return DnsMeasuredAnswer(
         cnames: <String>{...cnames}.toList(),
         ms: watch.elapsedMilliseconds,
-        error: errors.isEmpty ? '服务器无 A/AAAA 应答' : errors.join('；'),
+        error: errors.isEmpty
+            ? _pick(
+                english, '服务器无 A/AAAA 应答', 'server returned no A/AAAA answer')
+            : errors.join(english ? '; ' : '；'),
       );
     }
     return DnsMeasuredAnswer(
@@ -835,7 +1122,7 @@ Future<DnsMeasuredAnswer> defaultDnsTraceResolver(
       cnames: <String>{...cnames}.toList(),
       ms: watch.elapsedMilliseconds,
       // 一半成功一半失败也要说清，不装全成功。
-      error: errors.isEmpty ? null : errors.join('；'),
+      error: errors.isEmpty ? null : errors.join(english ? '; ' : '；'),
     );
   } finally {
     client.close(force: true);
@@ -850,37 +1137,54 @@ String _derivationLine(
   DnsDerivation d,
   Map<String, DnsServerInfo> servers,
   RoutingProfile profile,
+  bool english,
 ) {
-  final StringBuffer b = StringBuffer('${d.queryType} 查询 → ');
+  final StringBuffer b = StringBuffer(
+      _pick(english, '${d.queryType} 查询 → ', '${d.queryType} query → '));
   if (d.rejected) {
-    b.write('拒绝（REFUSED）');
+    b.write(_pick(english, '拒绝（REFUSED）', 'rejected (REFUSED)'));
   } else {
     final DnsServerInfo? info = servers[d.serverTag];
     b.write(info == null
-        ? '服务器 ${d.serverTag}（不在编译配置的服务器表里）'
-        : '${d.serverTag}（${info.describe(profile)}）');
+        ? _pick(english, '服务器 ${d.serverTag}（不在编译配置的服务器表里）',
+            'server ${d.serverTag} (not in the compiled config server table)')
+        : _pick(english, '${d.serverTag}（${info.describe(profile)}）',
+            '${d.serverTag} (${info.describe(profile, english: true)})'));
   }
   final DnsRuleStep? hit = d.steps
       .where((DnsRuleStep s) =>
           s.verdict == RulesetVerdict.hit && s.action != 'evaluate')
       .firstOrNull;
   if (hit != null) {
-    b.write('\n命中第 ${hit.index + 1} 条 DNS 规则'
-        '${hit.detail.isEmpty ? '' : '（${hit.detail}）'}');
+    b.write(_pick(
+        english,
+        '\n命中第 ${hit.index + 1} 条 DNS 规则'
+            '${hit.detail.isEmpty ? '' : '（${hit.detail}）'}',
+        '\nMatched DNS rule #${hit.index + 1}'
+            '${hit.detail.isEmpty ? '' : ' (${hit.detail})'}'));
   } else {
-    b.write('\n无 DNS 规则命中，落到 dns.final');
+    b.write(_pick(english, '\n无 DNS 规则命中，落到 dns.final',
+        '\nNo DNS rule matched; falls through to dns.final'));
   }
   if (!d.certain) {
     final List<DnsRuleStep> unknown = d.steps
         .where((DnsRuleStep s) => s.verdict == RulesetVerdict.unknown)
         .toList();
-    b.write('\n更靠前的规则 '
-        '${unknown.map((DnsRuleStep s) => '#${s.index + 1}').join('、')} '
-        '本地无法判定（${unknown.map((DnsRuleStep s) => s.detail).where((String x) => x.isNotEmpty).join('；')}），'
-        '所以这是候选结论，不是确定结论');
+    b.write(_pick(
+        english,
+        '\n更靠前的规则 '
+            '${unknown.map((DnsRuleStep s) => '#${s.index + 1}').join('、')} '
+            '本地无法判定（${unknown.map((DnsRuleStep s) => s.detail).where((String x) => x.isNotEmpty).join('；')}），'
+            '所以这是候选结论，不是确定结论',
+        '\nEarlier rule(s) '
+            '${unknown.map((DnsRuleStep s) => '#${s.index + 1}').join(', ')} '
+            'cannot be decided locally '
+            '(${unknown.map((DnsRuleStep s) => s.detail).where((String x) => x.isNotEmpty).join('; ')}), '
+            'so this is a candidate, not a definite conclusion'));
   }
   if (d.usedResponseIps) {
-    b.write('\n其中 fallback 回包条件按实测直连回包判定');
+    b.write(_pick(english, '\n其中 fallback 回包条件按实测直连回包判定',
+        '\nFallback response conditions were judged against the measured direct response'));
   }
   return b.toString();
 }
@@ -901,8 +1205,10 @@ Future<DnsTraceResult> runDnsTrace({
   bool Function()? isCancelled,
   String? Function(ExitPool pool)? kernelSelectedNodeId,
   List<ProxyNode> Function(ExitPool pool)? poolMembers,
+  bool english = false,
 }) async {
-  final DnsTraceResolver resolve = resolver ?? defaultDnsTraceResolver;
+  final DnsTraceResolver resolve = resolver ??
+      (DnsMeasureRequest r) => defaultDnsTraceResolver(r, english: english);
   void checkCancel() {
     if (isCancelled?.call() ?? false) throw const DnsTraceCancelled();
   }
@@ -918,6 +1224,7 @@ Future<DnsTraceResult> runDnsTrace({
     domain: domain,
     queryType: 'A',
     rulesetMatcher: rulesetMatcher,
+    english: english,
   );
   checkCancel();
   DnsDerivation derivationAaaa = await deriveDnsServer(
@@ -926,6 +1233,7 @@ Future<DnsTraceResult> runDnsTrace({
     domain: domain,
     queryType: 'AAAA',
     rulesetMatcher: rulesetMatcher,
+    english: english,
   );
   checkCancel();
 
@@ -952,11 +1260,17 @@ Future<DnsTraceResult> runDnsTrace({
           queryType: 'A',
           responseIps: directProbe.addresses,
           rulesetMatcher: rulesetMatcher,
+          english: english,
         );
         checkCancel();
       } else {
-        directProbeNote = '直连回包实测失败'
-            '（${directProbe.error ?? '无应答'}），fallback 条件仍无法判定';
+        directProbeNote = _pick(
+            english,
+            '直连回包实测失败'
+                '（${directProbe.error ?? '无应答'}），fallback 条件仍无法判定',
+            'Measuring the direct response failed '
+                '(${_localizeDetail(directProbe.error ?? 'no answer', english)}); '
+                'fallback conditions still cannot be decided');
       }
     }
   }
@@ -964,17 +1278,25 @@ Future<DnsTraceResult> runDnsTrace({
   final bool sameServer = derivationA.rejected == derivationAaaa.rejected &&
       derivationA.serverTag == derivationAaaa.serverTag;
   steps.add(DnsTraceStep(
-    title: 'DNS 规则与服务器',
+    title: _pick(english, 'DNS 规则与服务器', 'DNS rules & server'),
     evidence: DnsTraceEvidence.derived,
     detail: <String>[
-      _derivationLine(derivationA, servers, profile),
-      if (!sameServer) _derivationLine(derivationAaaa, servers, profile),
-      if (sameServer) 'AAAA 查询选同一台服务器',
-      '按实际编译配置的 dns.rules 自上而下推导；内核执行时'
-          '还受 DNS 缓存影响，这里看不到缓存命中情况',
+      _derivationLine(derivationA, servers, profile, english),
+      if (!sameServer)
+        _derivationLine(derivationAaaa, servers, profile, english),
+      if (sameServer)
+        _pick(english, 'AAAA 查询选同一台服务器', 'AAAA query uses the same server'),
+      _pick(
+          english,
+          '按实际编译配置的 dns.rules 自上而下推导；内核执行时'
+              '还受 DNS 缓存影响，这里看不到缓存命中情况',
+          'Derived top-down from the compiled dns.rules; the core may '
+              'also hit its DNS cache, which is not visible here'),
       if (directProbeNote != null) directProbeNote,
     ].join('\n'),
-    trailing: (derivationA.certain && derivationAaaa.certain) ? '确定' : '候选',
+    trailing: (derivationA.certain && derivationAaaa.certain)
+        ? _pick(english, '确定', 'Definite')
+        : _pick(english, '候选', 'Candidate'),
     ok: derivationA.rejected ? false : null,
   ));
 
@@ -985,20 +1307,34 @@ Future<DnsTraceResult> runDnsTrace({
   ));
   checkCancel();
   steps.add(DnsTraceStep(
-    title: '实测解析 · 系统解析器',
+    title: _pick(english, '实测解析 · 系统解析器', 'Measured · system resolver'),
     evidence: DnsTraceEvidence.measured,
     detail: <String>[
       if (systemAnswer.addresses.isNotEmpty)
-        '$domain → ${systemAnswer.addresses.join('、')}'
+        '$domain → ${systemAnswer.addresses.join(english ? ', ' : '、')}'
       else
-        '解析失败：${systemAnswer.error ?? '无结果'}',
+        _pick(
+            english,
+            '解析失败：${systemAnswer.error ?? '无结果'}',
+            'Resolution failed: '
+                '${_localizeDetail(systemAnswer.error ?? 'no result', english)}'),
       if (systemAnswer.addresses.isNotEmpty && systemAnswer.error != null)
-        '部分失败：${systemAnswer.error}',
+        _pick(english, '部分失败：${systemAnswer.error}',
+            'Partial failure: ${_localizeDetail(systemAnswer.error!, english)}'),
       connected
-          ? '路径：本应用的系统解析请求经 TUN 被内核 DNS 接管，'
-              '这是应用实际会拿到的答案（可能是 FakeIP）'
-          : '路径：未连接，走设备系统 DNS 直连解析，'
-              '不代表连接后的解析结果',
+          ? _pick(
+              english,
+              '路径：本应用的系统解析请求经 TUN 被内核 DNS 接管，'
+                  '这是应用实际会拿到的答案（可能是 FakeIP）',
+              'Path: this app\'s system resolution goes through the TUN '
+                  'and is handled by the core DNS; this is the answer apps '
+                  'actually get (possibly a FakeIP)')
+          : _pick(
+              english,
+              '路径：未连接，走设备系统 DNS 直连解析，'
+                  '不代表连接后的解析结果',
+              'Path: not connected; resolved directly via the device '
+                  'system DNS, which does not reflect resolution once connected'),
     ].join('\n'),
     trailing: systemAnswer.ms != null ? '${systemAnswer.ms} ms' : '',
     ok: systemAnswer.addresses.isNotEmpty,
@@ -1009,23 +1345,42 @@ Future<DnsTraceResult> runDnsTrace({
   final DnsServerInfo? chosen =
       derivationA.rejected ? null : servers[derivationA.serverTag];
   if (derivationA.rejected) {
-    steps.add(const DnsTraceStep(
-      title: '实测解析 · 所选服务器',
+    steps.add(DnsTraceStep(
+      title: _pick(english, '实测解析 · 所选服务器', 'Measured · selected server'),
       evidence: DnsTraceEvidence.unknown,
-      detail: '推导结果是拒绝解析，没有服务器可直查；'
-          '系统解析器那一步若也失败，互相印证',
+      detail: _pick(
+          english,
+          '推导结果是拒绝解析，没有服务器可直查；'
+              '系统解析器那一步若也失败，互相印证',
+          'Derivation says resolution is rejected, so there is no server '
+              'to query directly; if the system-resolver step also failed, '
+              'they corroborate each other'),
     ));
   } else if (chosen == null || !chosen.isDoh) {
     steps.add(DnsTraceStep(
-      title: '实测解析 · 所选服务器',
+      title: _pick(english, '实测解析 · 所选服务器', 'Measured · selected server'),
       evidence: DnsTraceEvidence.unknown,
       detail: switch (chosen?.type) {
-        'fakeip' => '所选是 FakeIP 合成地址，没有真实服务器应答可查；'
-            '看上一步系统解析拿到的地址是否落在 FakeIP 网段即可印证',
-        'local' => '所选是平台本地解析器，应用层没有直查它的接口；'
-            '系统解析器那一步就是它的实际应答',
-        _ => '所选服务器不是 DoH（type=${chosen?.type ?? '未知'}），'
-            '本地没有直查它的方式，未实测',
+        'fakeip' => _pick(
+            english,
+            '所选是 FakeIP 合成地址，没有真实服务器应答可查；'
+                '看上一步系统解析拿到的地址是否落在 FakeIP 网段即可印证',
+            'The selected server is FakeIP synthetic addressing; there is '
+                'no real server answer to query. Check whether the address '
+                'from the system-resolver step falls in the FakeIP range'),
+        'local' => _pick(
+            english,
+            '所选是平台本地解析器，应用层没有直查它的接口；'
+                '系统解析器那一步就是它的实际应答',
+            'The selected server is the platform local resolver, which '
+                'apps cannot query directly; the system-resolver step is '
+                'its actual answer'),
+        _ => _pick(
+            english,
+            '所选服务器不是 DoH（type=${chosen?.type ?? '未知'}），'
+                '本地没有直查它的方式，未实测',
+            'The selected server is not DoH (type=${chosen?.type ?? 'unknown'}); '
+                'there is no local way to query it directly, so it was not measured'),
       },
     ));
   } else if (chosen.tag == 'dns-direct' && directProbe != null) {
@@ -1033,24 +1388,41 @@ Future<DnsTraceResult> runDnsTrace({
     steps.add(_dohStep(
       domain: domain,
       answer: dohAnswer,
-      pathNote: '路径：直连查询 ${chosen.server}（绕过内核规则，'
-          '只验证该服务器本身的应答；与 fallback 回包探测是同一次查询）',
+      english: english,
+      pathNote: _pick(
+          english,
+          '路径：直连查询 ${chosen.server}（绕过内核规则，'
+              '只验证该服务器本身的应答；与 fallback 回包探测是同一次查询）',
+          'Path: queried ${chosen.server} directly (bypassing core rules; '
+              'only verifies that server\'s own answer; same query as the '
+              'fallback response probe)'),
     ));
   } else if (chosen.tag == 'dns-remote' && !connected && !profile.finalDirect) {
     steps.add(DnsTraceStep(
-      title: '实测解析 · 所选服务器',
+      title: _pick(english, '实测解析 · 所选服务器', 'Measured · selected server'),
       evidence: DnsTraceEvidence.unknown,
-      detail: '所选是远程 DoH ${chosen.server}，连接后经出口池发出；'
-          '当前未连接，为避免把查询明文直连发出去冒充远程解析，未实测。'
-          '连接后再追踪可经混合入站实测',
+      detail: _pick(
+          english,
+          '所选是远程 DoH ${chosen.server}，连接后经出口池发出；'
+              '当前未连接，为避免把查询明文直连发出去冒充远程解析，未实测。'
+              '连接后再追踪可经混合入站实测',
+          'The selected server is remote DoH ${chosen.server}, sent via '
+              'the exit pool once connected. Currently disconnected, so it '
+              'was not measured rather than sending the query directly in '
+              'the clear and calling it remote resolution. Trace again '
+              'after connecting to measure it via the mixed inbound'),
     ));
   } else if (chosen.tag == 'dns-remote' &&
       !profile.finalDirect &&
       profile.mixedPort <= 0) {
-    steps.add(const DnsTraceStep(
-      title: '实测解析 · 所选服务器',
+    steps.add(DnsTraceStep(
+      title: _pick(english, '实测解析 · 所选服务器', 'Measured · selected server'),
       evidence: DnsTraceEvidence.unknown,
-      detail: '混合入站端口未开启，无法经出口池查询远程 DoH，未实测',
+      detail: _pick(
+          english,
+          '混合入站端口未开启，无法经出口池查询远程 DoH，未实测',
+          'The mixed inbound port is not open, so the remote DoH cannot '
+              'be queried via the exit pool; not measured'),
     ));
   } else {
     // 直连场景的远程 DoH 本来就不经代理发出（无 detour），
@@ -1075,16 +1447,34 @@ Future<DnsTraceResult> runDnsTrace({
     steps.add(_dohStep(
       domain: domain,
       answer: dohAnswer,
+      english: english,
       pathNote: viaMixed
-          ? '路径：经混合入站${finalPool != null ? '指定池「${finalPool.name}」用户' : '普通用户'}'
-              '查询 ${chosen.server}，出口与内核 DNS 的 detour 一致；'
-              '这是绕过内核 DNS 规则对该服务器的直查，不等于内核本次解析'
+          ? _pick(
+              english,
+              '路径：经混合入站${finalPool != null ? '指定池「${finalPool.name}」用户' : '普通用户'}'
+                  '查询 ${chosen.server}，出口与内核 DNS 的 detour 一致；'
+                  '这是绕过内核 DNS 规则对该服务器的直查，不等于内核本次解析',
+              'Path: queried ${chosen.server} via the mixed inbound as '
+                  '${finalPool != null ? 'the designated user for pool "${finalPool.name}"' : 'the regular user'}, '
+                  'so the exit matches the core DNS detour. This queries '
+                  'that server directly, bypassing core DNS rules; it is '
+                  'not the core\'s own resolution this time')
           : chosen.tag == 'dns-remote'
-              ? '路径：当前是直连场景，远程 DoH 本来就不经代理发出，'
-                  '直连查询 ${chosen.server} 就是它的真实路径'
-                  '（仍绕过内核 DNS 规则，只验证该服务器本身的应答）'
-              : '路径：直连查询 ${chosen.server}（绕过内核规则，'
-                  '只验证该服务器本身的应答）',
+              ? _pick(
+                  english,
+                  '路径：当前是直连场景，远程 DoH 本来就不经代理发出，'
+                      '直连查询 ${chosen.server} 就是它的真实路径'
+                      '（仍绕过内核 DNS 规则，只验证该服务器本身的应答）',
+                  'Path: this is a direct scene, so remote DoH is not sent '
+                      'via a proxy anyway; querying ${chosen.server} '
+                      'directly is its real path (still bypassing core DNS '
+                      'rules; only verifies that server\'s own answer)')
+              : _pick(
+                  english,
+                  '路径：直连查询 ${chosen.server}（绕过内核规则，'
+                      '只验证该服务器本身的应答）',
+                  'Path: queried ${chosen.server} directly (bypassing core '
+                      'rules; only verifies that server\'s own answer)'),
     ));
   }
 
@@ -1092,12 +1482,20 @@ Future<DnsTraceResult> runDnsTrace({
   // 它是上面推导的输入，不能藏起来。
   if (directProbe != null && chosen?.tag != 'dns-direct') {
     steps.add(_dohStep(
-      title: '实测解析 · 直连回包（fallback 探测）',
+      title: _pick(english, '实测解析 · 直连回包（fallback 探测）',
+          'Measured · direct response (fallback probe)'),
       domain: domain,
       answer: directProbe,
-      pathNote: '路径：直连查询 ${servers['dns-direct']?.server}；'
-          '内核对未分类域名会先这样探测一遍，回包是国内 / 私有地址'
-          '就走直连解析。上面的规则推导已按这份回包判定',
+      english: english,
+      pathNote: _pick(
+          english,
+          '路径：直连查询 ${servers['dns-direct']?.server}；'
+              '内核对未分类域名会先这样探测一遍，回包是国内 / 私有地址'
+              '就走直连解析。上面的规则推导已按这份回包判定',
+          'Path: queried ${servers['dns-direct']?.server} directly. The '
+              'core probes unclassified domains this way first; a domestic '
+              '/ private response means direct resolution. The rule '
+              'derivation above was judged against this response'),
     ));
   }
 
@@ -1107,30 +1505,44 @@ Future<DnsTraceResult> runDnsTrace({
     ...?dohAnswer?.addresses,
   ]);
   if (measuredIps.isEmpty) {
-    steps.add(const DnsTraceStep(
-      title: 'FakeIP 判定',
+    steps.add(DnsTraceStep(
+      title: _pick(english, 'FakeIP 判定', 'FakeIP check'),
       evidence: DnsTraceEvidence.unknown,
-      detail: '没有实测到任何地址，无法判定是不是 FakeIP',
+      detail: _pick(english, '没有实测到任何地址，无法判定是不是 FakeIP',
+          'No address was measured, so FakeIP cannot be determined'),
     ));
   } else {
     final List<String> lines = <String>[
       for (final String ip in measuredIps)
         switch (classifyFakeIp(ip, profile.dns)) {
-          FakeIpClass.fake => '$ip：FakeIP（落在当前配置网段 '
-              '${ip.contains(':') ? profile.dns.fakeIpInet6Range : profile.dns.fakeIpInet4Range}），'
-              '是内核合成地址，真实地址在连接时由内核按域名解析',
-          FakeIpClass.benchmarkRange => '$ip：在 198.18.0.0/15 基准段内，但不在当前配置的 '
-              'FakeIP 网段里，疑似其它代理的 FakeIP 或旧配置残留',
-          FakeIpClass.real => '$ip：真实地址',
+          FakeIpClass.fake => _pick(
+              english,
+              '$ip：FakeIP（落在当前配置网段 '
+                  '${ip.contains(':') ? profile.dns.fakeIpInet6Range : profile.dns.fakeIpInet4Range}），'
+                  '是内核合成地址，真实地址在连接时由内核按域名解析',
+              '$ip: FakeIP (in the configured range '
+                  '${ip.contains(':') ? profile.dns.fakeIpInet6Range : profile.dns.fakeIpInet4Range}); '
+                  'a core-synthesized address — the real address is resolved '
+                  'by the core from the domain at connect time'),
+          FakeIpClass.benchmarkRange => _pick(
+              english,
+              '$ip：在 198.18.0.0/15 基准段内，但不在当前配置的 '
+                  'FakeIP 网段里，疑似其它代理的 FakeIP 或旧配置残留',
+              '$ip: inside the 198.18.0.0/15 benchmark range but not in '
+                  'the configured FakeIP range; likely another proxy\'s '
+                  'FakeIP or a leftover from an old config'),
+          FakeIpClass.real => _pick(english, '$ip：真实地址', '$ip: real address'),
         },
     ];
     final bool anyFake = measuredIps.any(
         (String ip) => classifyFakeIp(ip, profile.dns) != FakeIpClass.real);
     steps.add(DnsTraceStep(
-      title: 'FakeIP 判定',
+      title: _pick(english, 'FakeIP 判定', 'FakeIP check'),
       evidence: DnsTraceEvidence.derived,
       detail: lines.join('\n'),
-      trailing: anyFake ? '含 FakeIP' : '真实 IP',
+      trailing: anyFake
+          ? _pick(english, '含 FakeIP', 'Contains FakeIP')
+          : _pick(english, '真实 IP', 'Real IP'),
     ));
   }
 
@@ -1161,6 +1573,7 @@ Future<DnsTraceResult> runDnsTrace({
     connected: connected,
     kernelSelectedNodeId: kernelSelectedNodeId,
     poolMembers: poolMembers,
+    english: english,
   ));
 
   return DnsTraceResult(
@@ -1175,22 +1588,31 @@ Future<DnsTraceResult> runDnsTrace({
 }
 
 DnsTraceStep _dohStep({
-  String title = '实测解析 · 所选 DoH 服务器',
+  String? title,
   required String domain,
   required DnsMeasuredAnswer answer,
   required String pathNote,
+  required bool english,
 }) {
   return DnsTraceStep(
-    title: title,
+    title: title ??
+        _pick(english, '实测解析 · 所选 DoH 服务器', 'Measured · selected DoH server'),
     evidence: DnsTraceEvidence.measured,
     detail: <String>[
       if (answer.addresses.isNotEmpty)
-        '$domain → ${answer.addresses.join('、')}'
+        '$domain → ${answer.addresses.join(english ? ', ' : '、')}'
       else
-        '查询失败：${answer.error ?? '无应答'}',
-      if (answer.cnames.isNotEmpty) 'CNAME：${answer.cnames.join('、')}',
+        _pick(
+            english,
+            '查询失败：${answer.error ?? '无应答'}',
+            'Query failed: '
+                '${_localizeDetail(answer.error ?? 'no answer', english)}'),
+      if (answer.cnames.isNotEmpty)
+        _pick(english, 'CNAME：${answer.cnames.join('、')}',
+            'CNAME: ${answer.cnames.join(', ')}'),
       if (answer.addresses.isNotEmpty && answer.error != null)
-        '部分失败：${answer.error}',
+        _pick(english, '部分失败：${answer.error}',
+            'Partial failure: ${_localizeDetail(answer.error!, english)}'),
       pathNote,
     ].join('\n'),
     trailing: answer.ms != null ? '${answer.ms} ms' : '',
@@ -1205,6 +1627,7 @@ DnsTraceStep _exitStep({
   required bool connected,
   required String? Function(ExitPool pool)? kernelSelectedNodeId,
   required List<ProxyNode> Function(ExitPool pool)? poolMembers,
+  required bool english,
 }) {
   final String outboundTag = outcome.outboundTag;
   final tags = compileTags(profile, nodes);
@@ -1225,31 +1648,49 @@ DnsTraceStep _exitStep({
   final List<String> lines = <String>[];
   final SimRuleStep? hit = outcome.hit;
   lines.add(hit == null
-      ? '无路由规则命中，落到兜底 route.final'
-      : '命中第 ${hit.index + 1} 条路由规则'
-          '${hit.detail.isEmpty ? '' : '（${hit.detail}）'}');
+      ? _pick(english, '无路由规则命中，落到兜底 route.final',
+          'No route rule matched; falls through to route.final')
+      : _pick(
+          english,
+          '命中第 ${hit.index + 1} 条路由规则'
+              '${hit.detail.isEmpty ? '' : '（${hit.detail}）'}',
+          'Matched route rule #${hit.index + 1}'
+              '${hit.detail.isEmpty ? '' : ' (${_localizeDetail(hit.detail, english)})'}'));
   if (!outcome.certain) {
-    lines.add('更靠前有本地无法判定的规则 '
-        '${outcome.unknownBefore.map((SimRuleStep s) => '#${s.index + 1}').join('、')}，'
-        '真实连接可能先命中它们，这是候选结果');
+    lines.add(_pick(
+        english,
+        '更靠前有本地无法判定的规则 '
+            '${outcome.unknownBefore.map((SimRuleStep s) => '#${s.index + 1}').join('、')}，'
+            '真实连接可能先命中它们，这是候选结果',
+        'Earlier rule(s) '
+            '${outcome.unknownBefore.map((SimRuleStep s) => '#${s.index + 1}').join(', ')} '
+            'cannot be decided locally; a real connection may match them '
+            'first, so this is a candidate result'));
   }
-  lines.addAll(outcome.notes);
+  lines.addAll(outcome.notes.map((String n) => _localizeDetail(n, english)));
 
   bool? ok;
   switch (outboundTag) {
     case 'direct':
-      lines.add('最终出口：直连（不经代理）');
+      lines.add(
+          _pick(english, '最终出口：直连（不经代理）', 'Final exit: direct (no proxy)'));
     case 'reject':
-      lines.add('最终出口：拦截（连接会被拒绝）');
+      lines.add(_pick(english, '最终出口：拦截（连接会被拒绝）',
+          'Final exit: blocked (the connection will be rejected)'));
       ok = false;
     case 'hijack-dns':
-      lines.add('最终出口：DNS 劫持（由内核 DNS 模块处理）');
+      lines.add(_pick(english, '最终出口：DNS 劫持（由内核 DNS 模块处理）',
+          'Final exit: DNS hijack (handled by the core DNS module)'));
     default:
       if (policy != null) {
-        lines.add('策略「${policy.name}」· 分类「${policy.flowClass.name}」');
+        lines.add(_pick(
+            english,
+            '策略「${policy.name}」· 分类「${policy.flowClass.name}」',
+            'Policy "${policy.name}" · class "${policy.flowClass.name}"'));
       }
       if (pool != null) {
-        lines.add('出口池「${pool.name}」');
+        lines.add(
+            _pick(english, '出口池「${pool.name}」', 'Exit pool "${pool.name}"'));
         final List<ProxyNode> members =
             poolMembers?.call(pool) ?? const <ProxyNode>[];
         ProxyNode? byId(String? id) {
@@ -1265,17 +1706,29 @@ DnsTraceStep _exitStep({
         final ProxyNode? manualNode =
             byId(policy?.selectedNodeId ?? pool.selectedNodeId);
         if (kernelNode != null) {
-          lines.add('当前节点：${kernelNode.name}（内核上报的组内选中）');
+          lines.add(_pick(english, '当前节点：${kernelNode.name}（内核上报的组内选中）',
+              'Current node: ${kernelNode.name} (group selection reported by the core)'));
         } else if (manualNode != null) {
-          lines.add('当前节点：${manualNode.name}（手动指定'
-              '${connected ? '，内核尚未上报确认' : '，未连接'}）');
+          lines.add(_pick(
+              english,
+              '当前节点：${manualNode.name}（手动指定'
+                  '${connected ? '，内核尚未上报确认' : '，未连接'}）',
+              'Current node: ${manualNode.name} (manually pinned'
+                  '${connected ? '; not yet confirmed by the core' : '; not connected'})'));
         } else if (members.isEmpty) {
-          lines.add('当前节点：出口池无可用成员，连接会失败');
+          lines.add(_pick(english, '当前节点：出口池无可用成员，连接会失败',
+              'Current node: the exit pool has no usable members; the connection will fail'));
           ok = false;
         } else {
           lines.add(connected
-              ? '当前节点：由内核在池内自动选择，本地未拿到上报，不猜具体节点'
-              : '当前节点：未连接，连接后由内核在池内选择');
+              ? _pick(
+                  english,
+                  '当前节点：由内核在池内自动选择，本地未拿到上报，不猜具体节点',
+                  'Current node: chosen automatically by the core within '
+                      'the pool; no report received locally, so no specific '
+                      'node is guessed')
+              : _pick(english, '当前节点：未连接，连接后由内核在池内选择',
+                  'Current node: not connected; the core will choose within the pool after connecting'));
         }
       } else {
         final String? nodeId = tags.tagToNodeId[outboundTag];
@@ -1284,17 +1737,26 @@ DnsTraceStep _exitStep({
           if (n.id == nodeId) node = n;
         }
         lines.add(node != null
-            ? '最终出口：策略直达节点 ${node.name}'
-            : '最终出口：$outboundTag（本地无法映射到池 / 节点）');
+            ? _pick(english, '最终出口：策略直达节点 ${node.name}',
+                'Final exit: policy goes straight to node ${node.name}')
+            : _pick(english, '最终出口：$outboundTag（本地无法映射到池 / 节点）',
+                'Final exit: $outboundTag (cannot be mapped to a pool / node locally)'));
       }
   }
-  lines.add('判定按 TCP 443 / TLS、实际编译的 route.rules 进行，'
-      '与匹配模拟同一口径；IP 类规则按上面的实测真实地址判定');
+  lines.add(_pick(
+      english,
+      '判定按 TCP 443 / TLS、实际编译的 route.rules 进行，'
+          '与匹配模拟同一口径；IP 类规则按上面的实测真实地址判定',
+      'Judged for TCP 443 / TLS against the compiled route.rules, the '
+          'same basis as the match simulator; IP rules use the measured '
+          'real addresses above'));
   return DnsTraceStep(
-    title: '策略与最终出口',
+    title: _pick(english, '策略与最终出口', 'Policy & final exit'),
     evidence: DnsTraceEvidence.derived,
     detail: lines.join('\n'),
-    trailing: outcome.certain ? '确定' : '候选',
+    trailing: outcome.certain
+        ? _pick(english, '确定', 'Definite')
+        : _pick(english, '候选', 'Candidate'),
     ok: ok,
   );
 }

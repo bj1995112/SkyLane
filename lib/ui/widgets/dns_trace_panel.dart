@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
+import '../../app/l10n.dart';
 import '../../core/match_simulator.dart' show parseSimTarget;
 import '../../data/app_controller.dart';
 import '../../data/dns_trace.dart';
@@ -27,6 +28,36 @@ import 'diagnostics_panel.dart' show ProbeDomainField;
 /// 忘记这功能是干什么的，首次进入就要能直接看到用途。
 const String kDnsTracePurposeSummary = '看一个域名是怎么解析的、最后走哪条路：查它用了哪台 DNS 服务器、'
     '拿到的 IP 是真的还是 FakeIP、最后从哪个出口出去。';
+
+const String kDnsTracePurposeSummaryEn =
+    'See how a domain resolves and where it ends up: which DNS server '
+    'it uses, whether the IP it gets is real or a FakeIP, and which '
+    'exit it finally leaves through.';
+
+const List<(String, String)> kDnsTracePurposePointsEn = <(String, String)>[
+  (
+    'What this does',
+    'Enter a domain and walk its resolution chain step by step: which '
+        'DNS rule it matches, which DNS server is used, what IP actually '
+        'comes back, whether it is a FakeIP or a real IP, which policy '
+        'it matches, and which exit pool and node it finally uses.',
+  ),
+  (
+    'When to use it',
+    'When a site will not load, traffic that should use a proxy goes '
+        'direct (or the reverse), a domestic site gets slow, or you '
+        'suspect DNS resolution is off — trace the problem domain here.',
+  ),
+  (
+    'How to read the result',
+    'Read top to bottom: first whether the DNS server choice is right, '
+        'then the returned IP and FakeIP / real IP, then the matched '
+        'rule, and finally the exit. Each step is labelled Measured / '
+        'Derived / Unknown: Measured means a real query was sent, '
+        'Derived means computed from the current config, and Unknown '
+        'means it cannot be decided locally and is not guessed.',
+  ),
+];
 
 const List<(String, String)> kDnsTracePurposePoints = <(String, String)>[
   (
@@ -82,7 +113,13 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
   bool _running = false;
   int _generation = 0;
   DnsTraceResult? _result;
-  String? _error;
+
+  /// 错误文案存中英两份，切换语言时不用重跑就能换语言显示。
+  ({String zh, String en})? _error;
+
+  /// 上次 build 时的界面语言；结果文案是数据层按语言生成的
+  /// 字符串，语言变了且已有结果时自动按新语言重跑一遍。
+  bool? _lastEnglish;
 
   @override
   void dispose() {
@@ -96,8 +133,25 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
     _generation++;
     setState(() {
       _running = false;
-      _error = '已取消（后台查询结果已丢弃）';
+      _error = (
+        zh: '已取消（后台查询结果已丢弃）',
+        en: 'Cancelled (background query results discarded)',
+      );
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final bool english = context.l10n.isEnglish;
+    final bool? last = _lastEnglish;
+    _lastEnglish = english;
+    if (last != null && last != english && _result != null && !_running) {
+      // 结果里的五步文案是旧语言的，按新语言重跑（会重新实测）。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_running) _run();
+      });
+    }
   }
 
   Future<void> _run() async {
@@ -105,7 +159,10 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
     final parsed = parseSimTarget(_domainController.text);
     if (parsed == null || parsed.domain == null) {
       setState(() {
-        _error = '请输入完整域名，例如 openai.com';
+        _error = (
+          zh: '请输入完整域名，例如 openai.com',
+          en: 'Enter a full domain, e.g. openai.com',
+        );
         _result = null;
       });
       return;
@@ -127,6 +184,7 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
         isCancelled: () => generation != _generation,
         kernelSelectedNodeId: widget.engine.kernelSelectedNodeId,
         poolMembers: widget.engine.poolMembers,
+        english: context.l10n.isEnglish,
       );
       if (!mounted || generation != _generation) return;
       setState(() {
@@ -139,7 +197,10 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
       if (!mounted || generation != _generation) return;
       setState(() {
         _running = false;
-        _error = '追踪失败：$e';
+        _error = (
+          zh: '追踪失败：$e',
+          en: 'Trace failed: ${e is DnsTraceCancelled ? 'cancelled' : e}',
+        );
         _result = null;
       });
     }
@@ -172,12 +233,16 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
           const SizedBox(height: AppSpacing.md),
           const LinearProgressIndicator(minHeight: 3),
           const SizedBox(height: AppSpacing.sm),
-          Text('正在推导 DNS 规则、实测解析并判定出口…', style: AppText.of(context).caption()),
+          Text(
+            context.pick('正在推导 DNS 规则、实测解析并判定出口…',
+                'Deriving DNS rules, measuring resolution and deciding the exit…'),
+            style: AppText.of(context).caption(),
+          ),
         ],
         if (_error != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
           Text(
-            _error!,
+            context.pick(_error!.zh, _error!.en),
             style:
                 TextStyle(color: palette.danger, fontSize: AppType.bodyCompact),
           ),
@@ -191,8 +256,13 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
               const SizedBox(width: AppSpacing.md),
               Expanded(
                 child: Text(
-                  '输入域名后点「追踪解析链」，逐歩看 DNS 服务器、'
-                  '返回 IP、FakeIP、命中规则与最终出口。',
+                  context.pick(
+                    '输入域名后点「追踪解析链」，逐歩看 DNS 服务器、'
+                        '返回 IP、FakeIP、命中规则与最终出口。',
+                    'Enter a domain and tap "Trace resolution chain" to walk '
+                        'the DNS server, returned IP, FakeIP, matched rule '
+                        'and final exit step by step.',
+                  ),
                   style: AppText.of(context).bodySmall(),
                 ),
               ),
@@ -215,7 +285,8 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
                 ),
                 onPressed: () => widget.onOpenMatchSimulator!(_result!.domain),
                 icon: const Icon(Icons.travel_explore_outlined, size: 18),
-                label: const Text('在匹配模拟中打开'),
+                label:
+                    Text(context.pick('在匹配模拟中打开', 'Open in match simulator')),
               ),
             ),
           ],
@@ -243,7 +314,8 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
               const SizedBox(width: AppSpacing.sm),
               Expanded(
                 child: Text(
-                  kDnsTracePurposeSummary,
+                  context.pick(
+                      kDnsTracePurposeSummary, kDnsTracePurposeSummaryEn),
                   style: AppText.of(context).bodySmall(),
                 ),
               ),
@@ -263,21 +335,28 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
                 _purposeExpanded ? Icons.expand_less : Icons.expand_more,
                 size: 18,
               ),
-              label: Text(_purposeExpanded ? '收起说明' : '什么时候用、结果怎么看'),
+              label: Text(_purposeExpanded
+                  ? context.pick('收起说明', 'Hide explanation')
+                  : context.pick(
+                      '什么时候用、结果怎么看', 'When to use it & how to read it')),
             ),
           ),
           if (_purposeExpanded)
-            for (final (String title, String body)
-                in kDnsTracePurposePoints) ...<Widget>[
+            for (int i = 0; i < kDnsTracePurposePoints.length; i++) ...<Widget>[
               Text(
-                title,
+                context.pick(kDnsTracePurposePoints[i].$1,
+                    kDnsTracePurposePointsEn[i].$1),
                 style: const TextStyle(
                   fontSize: AppType.bodyCompact,
                   fontWeight: FontWeight.w700,
                 ),
               ),
               const SizedBox(height: AppSpacing.xxs),
-              Text(body, style: AppText.of(context).bodySmall()),
+              Text(
+                context.pick(kDnsTracePurposePoints[i].$2,
+                    kDnsTracePurposePointsEn[i].$2),
+                style: AppText.of(context).bodySmall(),
+              ),
               const SizedBox(height: AppSpacing.sm),
             ],
         ],
@@ -288,7 +367,7 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
   Widget _domainField(BuildContext context) {
     return ProbeDomainField(
       controller: _domainController,
-      hintText: '域名，如 openai.com',
+      hintText: context.pick('域名，如 openai.com', 'Domain, e.g. openai.com'),
       // 与链路追踪同一份候选：自定义站点合并展示，一处维护。
       customs: mergedCustomProbeDomains(
         customProbeDomains: widget.controller.settings.customProbeDomains,
@@ -341,7 +420,9 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
           borderRadius: BorderRadius.circular(AppRadius.md),
         ),
       ),
-      child: Text(_running ? '追踪中…' : '追踪解析链'),
+      child: Text(_running
+          ? context.pick('追踪中…', 'Tracing…')
+          : context.pick('追踪解析链', 'Trace resolution chain')),
     );
     if (!_running) return run;
     return Wrap(
@@ -359,7 +440,7 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
               borderRadius: BorderRadius.circular(AppRadius.md),
             ),
           ),
-          child: const Text('取消'),
+          child: Text(context.pick('取消', 'Cancel')),
         ),
       ],
     );
@@ -380,7 +461,7 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
         borderRadius: BorderRadius.circular(AppRadius.pill),
       ),
       child: Text(
-        evidence.label,
+        evidence.labelFor(context.l10n.isEnglish),
         style: TextStyle(
           fontSize: AppType.labelLarge,
           fontWeight: FontWeight.w700,

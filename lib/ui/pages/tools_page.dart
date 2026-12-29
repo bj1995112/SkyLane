@@ -25,6 +25,7 @@ import '../widgets/dns_trace_panel.dart';
 import '../widgets/local_ping_panel.dart';
 import '../widgets/stun_nat_panel.dart';
 import 'network_page.dart';
+import 'speedtest_page.dart';
 // SkyPrimaryButton also exists in common_widgets; hide the
 // settings_page copy so this file has one unambiguous definition.
 import 'settings_page.dart';
@@ -193,6 +194,15 @@ class _ToolsPageState extends State<ToolsPage> {
                   controller: _controller,
                   onOpenProxy: widget.onOpenProxy,
                 ),
+              ),
+            ),
+            SkyRow(
+              icon: Icons.speed,
+              color: AppColors.catViolet,
+              title: '带宽测速',
+              subtitle: '真测下载 / 上传 Mbps；换节点前后对比快慢',
+              onTap: () => Navigator.of(context).push(
+                SpeedtestPage.route(engine: _engine, controller: _controller),
               ),
             ),
             SkyRow(

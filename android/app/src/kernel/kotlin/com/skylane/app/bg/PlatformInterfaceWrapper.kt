@@ -49,7 +49,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     val platformContext: Context
     val networkMonitor: DefaultNetworkMonitor
     val localResolver: LocalResolver
-    fun stageLog(message: String)
+    fun stageLog(message: String, level: String = "info")
 
     override fun localDNSTransport(): LocalDNSTransport = localResolver
 
@@ -63,12 +63,12 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     }
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
-        stageLog("startDefaultInterfaceMonitor thread=${Thread.currentThread().name}")
+        stageLog("startDefaultInterfaceMonitor thread=${Thread.currentThread().name}", "debug")
         networkMonitor.setListener(listener)
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
-        stageLog("closeDefaultInterfaceMonitor")
+        stageLog("closeDefaultInterfaceMonitor", "debug")
         // Keep the underlying monitor running (official keeps it
         // for LocalResolver); only detach the core listener.
         networkMonitor.clearListener(listener)
@@ -131,7 +131,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     }
 
     override fun getInterfaces(): List<LibboxNetworkInterface> {
-        stageLog("getInterfaces thread=${Thread.currentThread().name}")
+        stageLog("getInterfaces thread=${Thread.currentThread().name}", "debug")
         val connectivity = platformContext.getSystemService(ConnectivityManager::class.java)
         val javaInterfaces = JavaNetworkInterface.getNetworkInterfaces()?.toList() ?: emptyList()
         val result = mutableListOf<LibboxNetworkInterface>()
@@ -220,9 +220,9 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                 } catch (_: Exception) {
                 }
             }
-            stageLog("getInterfaces fallback raw count=${result.size}")
+            stageLog("getInterfaces fallback raw count=${result.size}", "debug")
         }
-        stageLog("getInterfaces count=${result.size}")
+        stageLog("getInterfaces count=${result.size}", "debug")
         return result
     }
 
@@ -261,7 +261,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
                     }
                 }
             } catch (e: Exception) {
-                stageLog("readWIFIState transportInfo failed: ${e.message}")
+                stageLog("readWIFIState transportInfo failed: ${e.message}", "debug")
             }
         }
         val wifi = platformContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -282,7 +282,7 @@ interface PlatformInterfaceWrapper : PlatformInterface {
     override fun startNeighborMonitor(listener: NeighborUpdateListenerRef?) {
         // No-op instead of error: throwing here can fail router
         // Initialize if a neighbor rule is ever present.
-        stageLog("startNeighborMonitor: not supported, ignoring")
+        stageLog("startNeighborMonitor: not supported, ignoring", "debug")
     }
 
     override fun closeNeighborMonitor(listener: NeighborUpdateListenerRef?) {

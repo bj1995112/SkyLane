@@ -32,7 +32,7 @@ import java.net.NetworkInterface as JavaNetworkInterface
  */
 class DefaultNetworkMonitor(
     private val context: Context,
-    private val log: (String) -> Unit,
+    private val log: (String, String) -> Unit,
     private val setUnderlyingNetworks: (Array<Network>?) -> Unit,
 ) {
     @Volatile
@@ -51,7 +51,7 @@ class DefaultNetworkMonitor(
         } else {
             active
         }
-        log("defaultNetwork=${defaultNetwork}")
+        log("defaultNetwork=${defaultNetwork}", "debug")
         return defaultNetwork
     }
 
@@ -67,7 +67,7 @@ class DefaultNetworkMonitor(
             try {
                 interfaceListener?.updateDefaultInterface(name, index, false, false)
             } catch (e: Throwable) {
-                log("updateDefaultInterface failed: ${e.message}")
+                log("updateDefaultInterface failed: ${e.message}", "warn")
             }
         }
     }
@@ -93,7 +93,7 @@ class DefaultNetworkMonitor(
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                log("networkCallback onAvailable $network")
+                log("networkCallback onAvailable $network", "info")
                 defaultNetwork = network
                 reportDefaultInterface(network, "onAvailable")
             }
@@ -101,18 +101,18 @@ class DefaultNetworkMonitor(
                 network: Network,
                 capabilities: NetworkCapabilities,
             ) {
-                log("networkCallback onCapabilitiesChanged $network")
+                log("networkCallback onCapabilitiesChanged $network", "debug")
                 reportDefaultInterface(network, "onCapabilitiesChanged")
             }
             override fun onLinkPropertiesChanged(
                 network: Network,
                 linkProperties: android.net.LinkProperties,
             ) {
-                log("networkCallback onLinkPropertiesChanged $network")
+                log("networkCallback onLinkPropertiesChanged $network", "debug")
                 reportDefaultInterface(network, "onLinkPropertiesChanged")
             }
             override fun onLost(network: Network) {
-                log("networkCallback onLost $network")
+                log("networkCallback onLost $network", "info")
                 if (defaultNetwork == network) defaultNetwork = null
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     setUnderlyingNetworks(null)
@@ -122,7 +122,7 @@ class DefaultNetworkMonitor(
                 val listener = interfaceListener
                 if (listener != null && reportedNetwork == network) {
                     reportedNetwork = null
-                    log("updateDefaultInterface <none> index=-1 source=onLost")
+                    log("updateDefaultInterface <none> index=-1 source=onLost", "debug")
                     notifyListener("", -1)
                 }
                 reportFallbackInterface("onLost")
@@ -141,13 +141,13 @@ class DefaultNetworkMonitor(
                     connectivity.registerBestMatchingNetworkCallback(
                         request, callback, Handler(thread.looper),
                     )
-                    log("networkMonitor registered bestMatching")
+                    log("networkMonitor registered bestMatching", "info")
                 }
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
                     val thread = HandlerThread("skylane-network").apply { start() }
                     callbackThread = thread
                     connectivity.requestNetwork(request, callback, Handler(thread.looper))
-                    log("networkMonitor registered requestNetwork")
+                    log("networkMonitor registered requestNetwork", "info")
                 }
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
                     val thread = HandlerThread("skylane-network").apply { start() }
@@ -155,21 +155,21 @@ class DefaultNetworkMonitor(
                     connectivity.registerDefaultNetworkCallback(
                         callback, Handler(thread.looper),
                     )
-                    log("networkMonitor registered default+handler")
+                    log("networkMonitor registered default+handler", "info")
                 }
                 else -> {
                     connectivity.registerDefaultNetworkCallback(callback)
-                    log("networkMonitor registered default")
+                    log("networkMonitor registered default", "info")
                 }
             }
         } catch (e: Throwable) {
             // Missing CHANGE_NETWORK_STATE etc.: fall back to the
             // default callback so the core still gets updates.
-            log("networkMonitor register failed: ${e.message}; fallback default")
+            log("networkMonitor register failed: ${e.message}; fallback default", "warn")
             try {
                 connectivity.registerDefaultNetworkCallback(callback)
             } catch (e2: Throwable) {
-                log("networkMonitor fallback failed: ${e2.message}")
+                log("networkMonitor fallback failed: ${e2.message}", "warn")
             }
         }
     }
@@ -188,18 +188,18 @@ class DefaultNetworkMonitor(
         callbackThread?.quitSafely()
         callbackThread = null
         reportedNetwork = null
-        log("networkMonitor stopped")
+        log("networkMonitor stopped", "info")
     }
 
     fun setListener(listener: InterfaceUpdateListenerRef?) {
-        log("startDefaultInterfaceMonitor thread=${Thread.currentThread().name}")
+        log("startDefaultInterfaceMonitor thread=${Thread.currentThread().name}", "debug")
         interfaceListener = listener
         start()
         // Immediate first report (official setListener does this):
         // the core blocks start until a default interface arrives.
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val active = defaultNetwork ?: connectivity.activeNetwork
-        log("startDefaultInterfaceMonitor activeNetwork=$active")
+        log("startDefaultInterfaceMonitor activeNetwork=$active", "debug")
         if (active != null) {
             reportDefaultInterface(active, "initial-active")
         } else {
@@ -208,7 +208,7 @@ class DefaultNetworkMonitor(
     }
 
     fun clearListener(listener: InterfaceUpdateListenerRef?) {
-        log("closeDefaultInterfaceMonitor")
+        log("closeDefaultInterfaceMonitor", "debug")
         // Keep the underlying monitor running (official keeps it
         // for LocalResolver); only detach the core listener.
         synchronized(listenerLock) {
@@ -220,13 +220,13 @@ class DefaultNetworkMonitor(
 
     private fun reportDefaultInterface(network: Network, source: String) {
         val listener = interfaceListener ?: run {
-            log("reportDefaultInterface($source,$network) skip: no listener")
+            log("reportDefaultInterface($source,$network) skip: no listener", "debug")
             return
         }
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val capabilities = connectivity.getNetworkCapabilities(network)
         if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
-            log("reportDefaultInterface($source,$network) skip: VPN transport, fallback")
+            log("reportDefaultInterface($source,$network) skip: VPN transport, fallback", "debug")
             reportFallbackInterface("$source-vpn")
             return
         }
@@ -239,7 +239,7 @@ class DefaultNetworkMonitor(
             try { Thread.sleep(100) } catch (_: InterruptedException) { break }
         }
         if (name == null) {
-            log("reportDefaultInterface($source,$network) skip: no interfaceName after retries, fallback")
+            log("reportDefaultInterface($source,$network) skip: no interfaceName after retries, fallback", "debug")
             reportFallbackInterface("$source-no-ifname")
             return
         }
@@ -253,7 +253,7 @@ class DefaultNetworkMonitor(
         }
         defaultNetwork = network
         reportedNetwork = network
-        log("updateDefaultInterface $name index=$index source=$source")
+        log("updateDefaultInterface $name index=$index source=$source", "debug")
                     notifyListener(name, index)
     }
 
@@ -265,7 +265,7 @@ class DefaultNetworkMonitor(
      */
     private fun reportFallbackInterface(reason: String) {
         val listener = interfaceListener ?: run {
-            log("reportFallbackInterface($reason) skip: no listener")
+            log("reportFallbackInterface($reason) skip: no listener", "debug")
             return
         }
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -281,6 +281,7 @@ class DefaultNetworkMonitor(
         log(
             "reportFallbackInterface($reason) candidates=" +
                 candidates.joinToString { "${it.second}@${it.first}" },
+            "debug",
         )
         val best = candidates.firstOrNull()
         if (best != null) {
@@ -297,7 +298,7 @@ class DefaultNetworkMonitor(
             }
             defaultNetwork = network
             reportedNetwork = network
-            log("updateDefaultInterface $name index=$index source=fallback-$reason")
+            log("updateDefaultInterface $name index=$index source=fallback-$reason", "debug")
                     notifyListener(name, index)
             return
         }
@@ -330,10 +331,11 @@ class DefaultNetworkMonitor(
             log(
                 "updateDefaultInterface ${raw.name} index=${raw.index} " +
                     "source=raw-fallback-$reason",
+                "debug",
             )
                     notifyListener(raw.name, raw.index)
         } else {
-            log("reportFallbackInterface($reason): no usable interface found")
+            log("reportFallbackInterface($reason): no usable interface found", "warn")
         }
     }
 

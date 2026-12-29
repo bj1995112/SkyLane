@@ -72,6 +72,13 @@ enum _RoutingView { policy, rule }
 
 class _InsightsPageState extends State<InsightsPage> {
   EngineController get engine => widget.engine;
+
+  /// Connected but the kernel has not reported a traffic/status
+  /// frame for this session yet: zeros on this page are
+  /// "unknown" (stats subscription not delivering), not "no
+  /// traffic", and the copy must say so.
+  bool get _awaitingTrafficReport =>
+      engine.connected && !engine.insights.trafficReported;
   _Range _range = _Range.today;
   _Detail _detail = _Detail.destinations;
   DecisionKind? _selectedDecision;
@@ -277,6 +284,7 @@ class _InsightsPageState extends State<InsightsPage> {
     }
     return '${engine.outboundHits.length}|$bytes|$conns|$hash|'
         '${identityHashCode(engine.profile)}|${engine.connected}|'
+        '$_awaitingTrafficReport|'
         '$_selectedDecision|$_rulesCap|$_zeroPoliciesExpanded|'
         '$_routingView|$_routingExpanded';
   }
@@ -302,7 +310,7 @@ class _InsightsPageState extends State<InsightsPage> {
         '${engine.sessionDestinations.length}|$destBytes|'
         '${engine.sessionAppTraffic.length}|$appBytes|'
         '${engine.recentClosedConnections.length}|$hash|'
-        '${engine.connected}|$_detail|$_connQuery|'
+        '${engine.connected}|$_awaitingTrafficReport|$_detail|$_connQuery|'
         '$_destCap|$_appCap|$_connCap|$_closedCap|'
         '$_connDecisionFilter|$_connProtocolFilter|$_connSort|$_connStatus';
   }
@@ -319,6 +327,7 @@ class _InsightsPageState extends State<InsightsPage> {
       hitHash = Object.hash(hitHash, h.outbound, h.totalBytes);
     }
     return '${engine.connected}|${snap.connectedSeconds ~/ 10}|'
+        '${snap.trafficReported}|'
         '${engine.activeConnections}|'
         '${snap.sessionDownlinkBytes + snap.sessionUplinkBytes}|'
         '$hitBytes|$hitConns|$hitHash|'
@@ -436,9 +445,13 @@ class _InsightsPageState extends State<InsightsPage> {
           DecisionKind.unknown => AppColors.neutral,
         };
     final String headline = engine.connected
-        ? context.pick(
-            '已连接 ${formatDuration(snap.connectedSeconds)} · 本次 ${_bytes(sessionTotal)} · 活跃 ${engine.activeConnections} 条',
-            'Connected ${formatDuration(snap.connectedSeconds)} · ${_bytes(sessionTotal)} this session · ${engine.activeConnections} live')
+        ? _awaitingTrafficReport
+            ? context.pick(
+                '已连接 ${formatDuration(snap.connectedSeconds)} · 等待内核上报流量 · 活跃 ${engine.activeConnections} 条',
+                'Connected ${formatDuration(snap.connectedSeconds)} · waiting for core traffic report · ${engine.activeConnections} live')
+            : context.pick(
+                '已连接 ${formatDuration(snap.connectedSeconds)} · 本次 ${_bytes(sessionTotal)} · 活跃 ${engine.activeConnections} 条',
+                'Connected ${formatDuration(snap.connectedSeconds)} · ${_bytes(sessionTotal)} this session · ${engine.activeConnections} live')
         : context.pick('未连接 · 本次 ${_bytes(sessionTotal)}',
             'Disconnected · ${_bytes(sessionTotal)} this session');
     return SectionCard(
@@ -502,8 +515,11 @@ class _InsightsPageState extends State<InsightsPage> {
           const SizedBox(height: AppSpacing.xs),
           if (totalWeight == 0)
             Text(
-              context.pick('暂无去向数据 · 产生流量后显示代理 / 直连占比',
-                  'No route data yet · proxy/direct share appears with traffic'),
+              _awaitingTrafficReport
+                  ? context.pick('统计订阅未接通 · 等待内核上报，暂不能判断去向（不代表没有流量）',
+                      'Stats subscription not connected · waiting for core report; route share unknown (not zero traffic)')
+                  : context.pick('暂无去向数据 · 产生流量后显示代理 / 直连占比',
+                      'No route data yet · proxy/direct share appears with traffic'),
               style: AppText.of(context).caption(),
             )
           else
@@ -683,7 +699,9 @@ class _InsightsPageState extends State<InsightsPage> {
           DecisionKind.unknown => context.tr('未知出口'),
         };
     final String summary = totalWeight == 0
-        ? context.pick('暂无命中数据', 'No hit data yet')
+        ? _awaitingTrafficReport
+            ? context.pick('等待内核上报', 'Waiting for core report')
+            : context.pick('暂无命中数据', 'No hit data yet')
         : slices
             .map((DecisionSliceData x) =>
                 '${labelOf(x.kind)} ${((byBytes ? x.bytes : x.connections) / totalWeight * 100).toStringAsFixed(0)}%')
@@ -777,12 +795,17 @@ class _InsightsPageState extends State<InsightsPage> {
       return _emptyRow(
         context,
         icon: Icons.alt_route_outlined,
-        title: context.pick('暂无命中数据', 'No hit data yet'),
-        detail: engine.connected
-            ? context.pick('内核运行中，等待连接事件上报；产生流量后这里会按真实命中画占比。',
-                'Core running; shares appear from real hits once traffic flows.')
-            : context.pick('连接并产生流量后，这里会按出口命中画占比；不会用策略条数冒充。',
-                'Connect and generate traffic; shares come from real exit hits, never policy counts.'),
+        title: _awaitingTrafficReport
+            ? context.pick('等待内核上报', 'Waiting for core report')
+            : context.pick('暂无命中数据', 'No hit data yet'),
+        detail: _awaitingTrafficReport
+            ? context.pick('统计订阅未接通：内核还没上报本次会话数据，暂不能判断去向，不代表没有流量。',
+                'Stats subscription not connected: no session data reported yet, so route share is unknown — not zero traffic.')
+            : engine.connected
+                ? context.pick('内核运行中，等待连接事件上报；产生流量后这里会按真实命中画占比。',
+                    'Core running; shares appear from real hits once traffic flows.')
+                : context.pick('连接并产生流量后，这里会按出口命中画占比；不会用策略条数冒充。',
+                    'Connect and generate traffic; shares come from real exit hits, never policy counts.'),
       );
     }
     return Column(
@@ -1714,14 +1737,19 @@ class _InsightsPageState extends State<InsightsPage> {
       return _emptyRow(
         context,
         icon: Icons.public_outlined,
-        title: engine.connected
-            ? context.pick('暂无活动连接', 'No live connections')
-            : context.pick('暂无目的地数据', 'No destination data'),
-        detail: engine.connected
-            ? context.pick('产生连接后，这里会按本次会话累计流量排序，连接关闭后仍保留。',
-                'Ranked by this-session cumulative traffic; closed connections still count.')
-            : context.pick('连接后，这里会按本次会话累计流量排序；会话结束即清空，不保留历史。',
-                'Ranked by session traffic after connecting; cleared when the session ends.'),
+        title: _awaitingTrafficReport
+            ? context.pick('等待内核上报', 'Waiting for core report')
+            : engine.connected
+                ? context.pick('暂无活动连接', 'No live connections')
+                : context.pick('暂无目的地数据', 'No destination data'),
+        detail: _awaitingTrafficReport
+            ? context.pick('统计订阅未接通：暂不能判断目的地，不代表没有流量。',
+                'Stats subscription not connected: destinations unknown, not zero traffic.')
+            : engine.connected
+                ? context.pick('产生连接后，这里会按本次会话累计流量排序，连接关闭后仍保留。',
+                    'Ranked by this-session cumulative traffic; closed connections still count.')
+                : context.pick('连接后，这里会按本次会话累计流量排序；会话结束即清空，不保留历史。',
+                    'Ranked by session traffic after connecting; cleared when the session ends.'),
       );
     }
     return Column(
@@ -1894,14 +1922,19 @@ class _InsightsPageState extends State<InsightsPage> {
       return _emptyRow(
         context,
         icon: Icons.apps_outlined,
-        title: engine.connected
-            ? context.pick('暂无来源应用数据', 'No source-app data yet')
-            : context.pick('暂无按应用数据', 'No per-app data'),
-        detail: context.pick(
-          '产生连接后，这里按来源应用累计本次会话流量；SkyLane 内部流量、局域网设备与未识别来源单独成行，不会冒充某个应用。',
-          'Session traffic grouped by source app; SkyLane-internal, '
-              'LAN-device and unidentified traffic get their own rows.',
-        ),
+        title: _awaitingTrafficReport
+            ? context.pick('等待内核上报', 'Waiting for core report')
+            : engine.connected
+                ? context.pick('暂无来源应用数据', 'No source-app data yet')
+                : context.pick('暂无按应用数据', 'No per-app data'),
+        detail: _awaitingTrafficReport
+            ? context.pick('统计订阅未接通：暂不能判断来源应用，不代表没有流量。',
+                'Stats subscription not connected: source apps unknown, not zero traffic.')
+            : context.pick(
+                '产生连接后，这里按来源应用累计本次会话流量；SkyLane 内部流量、局域网设备与未识别来源单独成行，不会冒充某个应用。',
+                'Session traffic grouped by source app; SkyLane-internal, '
+                    'LAN-device and unidentified traffic get their own rows.',
+              ),
       );
     }
     return Column(
@@ -2450,11 +2483,16 @@ class _InsightsPageState extends State<InsightsPage> {
             _emptyRow(
               context,
               icon: Icons.cable_outlined,
-              title: engine.connected
-                  ? context.pick('暂无活动连接', 'No live connections')
-                  : context.pick('暂无连接明细', 'No connection details'),
-              detail: context.pick('产生连接后逐条显示；刚关闭的在筛选「已关闭」里回看。',
-                  'Live rows appear here; just-closed ones are under the Closed filter.'),
+              title: _awaitingTrafficReport
+                  ? context.pick('等待内核上报', 'Waiting for core report')
+                  : engine.connected
+                      ? context.pick('暂无活动连接', 'No live connections')
+                      : context.pick('暂无连接明细', 'No connection details'),
+              detail: _awaitingTrafficReport
+                  ? context.pick('统计订阅未接通：暂不能判断连接明细，不代表没有流量。',
+                      'Stats subscription not connected: connection details unknown, not zero traffic.')
+                  : context.pick('产生连接后逐条显示；刚关闭的在筛选「已关闭」里回看。',
+                      'Live rows appear here; just-closed ones are under the Closed filter.'),
             )
           else if (ordered.isEmpty)
             Padding(
@@ -3442,11 +3480,16 @@ class _EngineCard extends StatefulWidget {
 }
 
 class _EngineCardState extends State<_EngineCard> {
-  late String _signature = widget.signature();
+  late String _signature;
 
   @override
   void initState() {
     super.initState();
+    // Capture eagerly: a lazy `late` initializer would first run
+    // inside _onEngineChanged, snapshot the already-changed
+    // signature, and swallow that first change (e.g. the first
+    // traffic frame flipping 等待内核上报 to the true-zero copy).
+    _signature = widget.signature();
     widget.engine.addListener(_onEngineChanged);
   }
 

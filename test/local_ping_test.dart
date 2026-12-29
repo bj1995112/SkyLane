@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/app/l10n.dart';
 import 'package:skylane/core/probe_auth.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/local_ping.dart';
@@ -918,6 +919,164 @@ From 192.168.1.1 icmp_seq=4 Destination Host Unreachable
       expect(find.text('丢包率'), findsOneWidget);
       expect(find.textContaining('成功 2 / 已测 3 次'), findsOneWidget);
       expect(find.textContaining('本机直连实测'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    // 英文界面：用途三点 / 按钮 / 状态 / 结果 / 数据层中文消息
+    // 映射后全部英文，且渲染文本无中文残留。
+    testWidgets('英文界面全英文：用途、结果、警告与样本错误', (WidgetTester tester) async {
+      final AppController controller = AppController();
+      final EngineController engine = EngineController(app: controller);
+      addTearDown(() {
+        engine.dispose();
+        controller.dispose();
+      });
+      final LocalPingRunner runner = LocalPingRunner(
+        transport: _FakeTransport((LocalPingRequest request,
+            LocalPingCancelToken token,
+            void Function(LocalPingSample)? onSample) async {
+          final List<LocalPingSample> samples = <LocalPingSample>[
+            const LocalPingSample(
+                index: 1, rttMs: 0.5, detail: 'time<1 ms（按 0.5 ms 计） · ttl=64'),
+            const LocalPingSample(index: 2, error: '无响应（2.0 秒超时）'),
+            const LocalPingSample(index: 3, error: '连接被拒绝'),
+          ];
+          for (final LocalPingSample sample in samples) {
+            onSample?.call(sample);
+          }
+          return LocalPingResult(
+            startedAt: DateTime(2026, 12, 30),
+            finishedAt: DateTime(2026, 12, 30),
+            target: request.target,
+            protocol: request.protocol,
+            exitLabel: request.exit.label,
+            exitKind: request.exit.kind,
+            plannedCount: request.count,
+            samples: samples,
+            // 数据层快照是中文，面板须按当前语言重算口径。
+            basisNote: localPingBasisNote(request),
+            warnings: const <String>[
+              'UDP 443 端口发的是通用载荷，多数服务不回包：无响应不等于丢包，建议改测 53（DNS）',
+              'UDP 无响应也可能是目标不回包、被防火墙丢弃或出口不支持 UDP 转发，'
+                  '丢包率按「无响应占比」理解，不要当成链路真实丢包',
+            ],
+          );
+        }),
+      );
+      tester.view.physicalSize = const Size(780, 5200);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        SkyL10n(
+          language: SkyLanguage.english,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: LocalPingPanel(
+                  engine: engine,
+                  controller: controller,
+                  runner: runner,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('LocalPing latency check'), findsOneWidget);
+      expect(find.text(kLocalPingPurposeSummaryEn), findsOneWidget);
+      expect(find.text('Protocol'), findsOneWidget);
+      expect(find.text('Target'), findsOneWidget);
+      expect(find.text('Exit'), findsOneWidget);
+      expect(find.text('Attempts'), findsOneWidget);
+      expect(find.text('Timeout each'), findsOneWidget);
+      expect(find.text('10 times'), findsOneWidget);
+      expect(find.text('2s'), findsOneWidget);
+      expect(find.text('Start check'), findsOneWidget);
+      expect(find.textContaining('Direct (not connected'), findsOneWidget);
+      expect(find.textContaining('does not represent any exit pool'),
+          findsOneWidget);
+      expect(find.textContaining('TCP measures connect time'), findsOneWidget);
+      await tester.tap(find.byTooltip('Show what this does'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('What it does'), findsOneWidget);
+      expect(find.textContaining('When to use it'), findsOneWidget);
+      expect(find.textContaining('How to read the result'), findsOneWidget);
+      expect(find.textContaining('Low latency with high loss'), findsOneWidget);
+
+      await tester.tap(find.text('Start check'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.text('Average'), findsOneWidget);
+      expect(find.text('Min'), findsOneWidget);
+      expect(find.text('Max'), findsOneWidget);
+      expect(find.text('Jitter'), findsOneWidget);
+      expect(find.text('Packet loss'), findsOneWidget);
+      expect(find.textContaining('1 succeeded / 3 attempted'), findsOneWidget);
+      expect(find.textContaining('Measured directly on this device'),
+          findsOneWidget);
+      expect(find.textContaining('No response (2.0s timeout)'), findsOneWidget);
+      expect(find.textContaining('Connection refused'), findsOneWidget);
+      expect(find.textContaining('counted as 0.5 ms'), findsOneWidget);
+      expect(find.textContaining('generic payload'), findsOneWidget);
+      expect(find.textContaining('no-response share'), findsOneWidget);
+      // 关键中文残留不存在：全部渲染文本无汉字。
+      final String rendered = tester
+          .widgetList<Text>(find.byType(Text))
+          .map((Text t) => t.data ?? t.textSpan?.toPlainText() ?? '')
+          .join('\n');
+      expect(RegExp(r'[\u4e00-\u9fff]').hasMatch(rendered), isFalse,
+          reason: rendered);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('英文界面错误与不可用出口全英文', (WidgetTester tester) async {
+      final AppController controller = AppController();
+      final EngineController engine = EngineController(app: controller);
+      addTearDown(() {
+        engine.dispose();
+        controller.dispose();
+      });
+      tester.view.physicalSize = const Size(780, 4400);
+      tester.view.devicePixelRatio = 2.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        SkyL10n(
+          language: SkyLanguage.english,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: LocalPingPanel(engine: engine, controller: controller),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      // 出口下拉里禁用项带英文 (unavailable)。
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.textContaining('(unavailable)'), findsWidgets);
+      // 点已选的可用项关闭下拉。
+      await tester.tap(find.textContaining('Direct (not connected').last);
+      await tester.pump(const Duration(milliseconds: 300));
+      // 非法目标：数据层中文解析错误映射成英文。
+      await tester.enterText(find.byType(TextField).first, 'not a host');
+      await tester.tap(find.text('Start check'));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        find.textContaining('Invalid target: enter a domain or IP'),
+        findsOneWidget,
+      );
+      final String rendered = tester
+          .widgetList<Text>(find.byType(Text))
+          .map((Text t) => t.data ?? t.textSpan?.toPlainText() ?? '')
+          .join('\n');
+      expect(RegExp(r'[\u4e00-\u9fff]').hasMatch(rendered), isFalse,
+          reason: rendered);
       expect(tester.takeException(), isNull);
     });
   });

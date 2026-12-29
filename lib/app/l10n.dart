@@ -236,6 +236,18 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '泄漏检测': 'Leak Check',
   '网络诊断': 'Diagnostics',
   '解锁检测': 'Unlock Check',
+  '带宽测速': 'Bandwidth test',
+  '真测下载 / 上传 Mbps；换节点前后对比快慢':
+      'Real download / upload Mbps; compare before and after switching nodes',
+  'STUN / NAT 检测': 'STUN / NAT check',
+  '看出口 UDP 通不通、NAT 严不严格；游戏慢、语音断时测':
+      'Check exit UDP and NAT strictness; for slow games or broken voice',
+  'DNS 追踪': 'DNS trace',
+  '看域名怎么解析、最后走哪条路；网站打不开时查':
+      'See how a domain resolves and where it exits; for sites that will not load',
+  'LocalPing 延迟检测': 'LocalPing latency check',
+  '测到任意目标的延迟、抖动和丢包，含 UDP':
+      'Latency, jitter and loss to any target, including UDP',
   '追踪': 'Trace',
   '检测中…': 'Checking…',
   '正常': 'OK',

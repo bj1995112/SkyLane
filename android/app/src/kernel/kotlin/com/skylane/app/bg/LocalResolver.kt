@@ -33,12 +33,77 @@ import kotlin.coroutines.resume
  */
 class LocalResolver(
     private val networkProvider: () -> Network?,
-    private val log: (String) -> Unit,
+    private val log: (String, String) -> Unit,
 ) : LocalDNSTransport {
     override fun raw(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
+    // Source-side sampling for the per-query lines: local DNS
+    // runs for every outbound/DNS lookup, so one stage line per
+    // query floods the UI log and the stage file. Log the first
+    // query of each kind, then a debug summary every 100
+    // suppressed queries or 60 s (checked on the next query),
+    // carrying the suppressed count. Lookup lines never carry
+    // the queried domain.
+    private val sampleLock = Any()
+    private var exchangeTotal = 0L
+    private var exchangeSuppressed = 0
+    private var exchangeLastLogMs = 0L
+    private var lookupTotal = 0L
+    private var lookupSuppressed = 0
+    private var lookupLastLogMs = 0L
+
+    private fun sampledExchangeLog(bytes: Int) {
+        val line: String?
+        synchronized(sampleLock) {
+            exchangeTotal++
+            val now = System.currentTimeMillis()
+            line = when {
+                exchangeTotal == 1L -> {
+                    exchangeLastLogMs = now
+                    "localDNS exchange first bytes=$bytes " +
+                        "(further queries sampled)"
+                }
+                ++exchangeSuppressed >= 100 ||
+                    now - exchangeLastLogMs >= 60_000L -> {
+                    val suppressed = exchangeSuppressed
+                    exchangeSuppressed = 0
+                    exchangeLastLogMs = now
+                    "localDNS exchange summary total=$exchangeTotal " +
+                        "suppressed=$suppressed bytes=$bytes"
+                }
+                else -> null
+            }
+        }
+        if (line != null) log(line, "debug")
+    }
+
+    private fun sampledLookupLog(network: String) {
+        val line: String?
+        synchronized(sampleLock) {
+            lookupTotal++
+            val now = System.currentTimeMillis()
+            line = when {
+                lookupTotal == 1L -> {
+                    lookupLastLogMs = now
+                    "localDNS lookup first network=$network " +
+                        "(further queries sampled)"
+                }
+                ++lookupSuppressed >= 100 ||
+                    now - lookupLastLogMs >= 60_000L -> {
+                    val suppressed = lookupSuppressed
+                    lookupSuppressed = 0
+                    lookupLastLogMs = now
+                    "localDNS lookup summary total=$lookupTotal " +
+                        "suppressed=$suppressed network=$network"
+                }
+                else -> null
+            }
+        }
+        if (line != null) log(line, "debug")
+    }
+
     override suspend fun exchange(message: ByteArray): LocalDNSExchangeResult {
-        log("localDNS exchange bytes=${message.size}")
+        sampledExchangeLog(message.size)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return LocalDNSExchangeResult(message = ByteArray(0), rcode = 2, errno = 0)
         }
@@ -87,7 +152,7 @@ class LocalResolver(
     }
 
     override suspend fun lookup(network: String, domain: String): LocalDNSLookupResult {
-        log("localDNS lookup $network $domain")
+        sampledLookupLog(network)
         val net = networkProvider() ?: return LocalDNSLookupResult(addresses = emptyList(), rcode = 2, errno = 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             return suspendCancellableCoroutine { continuation ->
@@ -172,7 +237,7 @@ class LocalResolver(
                         )
                     }
                 } catch (e: Exception) {
-                    log("localDNS lookup failed: ${e.message}")
+                    log("localDNS lookup failed: ${e.message}", "warn")
                     if (continuation.isActive) {
                         continuation.resume(
                             LocalDNSLookupResult(

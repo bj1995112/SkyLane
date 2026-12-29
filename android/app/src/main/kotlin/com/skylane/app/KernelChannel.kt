@@ -172,11 +172,12 @@ object KernelActions {
  * 在 MainActivity.configureFlutterEngine 中调用 [register]。
  */
 object KernelChannel {
-    // Live switches run off the main thread (the libbox call is a
-    // blocking RPC) and strictly in request order, so rapid
-    // manual switches cannot land out of order.
-    private val selectExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "skylane-select").apply { isDaemon = true }
+    // Live switches and urltest triggers run off the main
+    // thread (the libbox calls are blocking RPCs) and strictly
+    // in request order, so rapid manual switches cannot land
+    // out of order and a slow urlTest cannot stall the UI.
+    private val rpcExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "skylane-rpc").apply { isDaemon = true }
     }
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
@@ -374,14 +375,18 @@ object KernelChannel {
                     "urlTestGroup" -> {
                         val tag = call.argument<String>("groupTag")
                         val handler = KernelActions.urlTestGroup
-                        result.success(
-                            tag != null && handler != null &&
-                                try {
+                        if (tag == null || handler == null) {
+                            result.success(false)
+                        } else {
+                            rpcExecutor.execute {
+                                val ok = try {
                                     handler(tag)
                                 } catch (e: Exception) {
                                     false
-                                },
-                        )
+                                }
+                                mainHandler.post { result.success(ok) }
+                            }
+                        }
                     }
                     "selectOutbound" -> {
                         val groupTag = call.argument<String>("groupTag")
@@ -392,7 +397,7 @@ object KernelChannel {
                         ) {
                             result.success(false)
                         } else {
-                            selectExecutor.execute {
+                            rpcExecutor.execute {
                                 val ok = try {
                                     handler(groupTag, outboundTag)
                                 } catch (e: Exception) {

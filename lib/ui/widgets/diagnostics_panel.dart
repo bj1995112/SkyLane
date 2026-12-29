@@ -148,7 +148,7 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
             )),
         trailing: deletable
             ? IconButton(
-                tooltip: '删除候选',
+                tooltip: context.pick('删除候选', 'Delete candidate'),
                 constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                 icon: const Icon(Icons.close, size: 18),
                 onPressed: () {
@@ -170,7 +170,8 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
         visualDensity: VisualDensity.compact,
         minTileHeight: 44,
         leading: Icon(Icons.add, size: 18, color: palette.primarySolid),
-        title: Text('存为候选：$normalized',
+        title: Text(
+            context.pick('存为候选：$normalized', 'Save as candidate: $normalized'),
             style: TextStyle(
                 fontSize: AppType.bodyCompact,
                 fontWeight: FontWeight.w600,
@@ -184,7 +185,7 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
     final List<String> history =
         widget.history.where(matches).take(10).toList();
     if (history.isNotEmpty) {
-      panel.add(header('历史',
+      panel.add(header(context.pick('历史', 'History'),
           trailing: widget.onClearHistory == null
               ? null
               : TextButton(
@@ -196,7 +197,7 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
                     widget.onClearHistory!();
                     setState(() {});
                   },
-                  child: const Text('清空历史'),
+                  child: Text(context.pick('清空历史', 'Clear history')),
                 )));
       panel.addAll(history.map((String d) => row(d, Icons.history)));
     }
@@ -204,19 +205,23 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
         in kProbeDomainPresets.entries) {
       final List<String> domains = entry.value.where(matches).toList();
       if (domains.isEmpty) continue;
-      panel.add(header(entry.key));
+      panel.add(header(switch (entry.key) {
+        '国内' => context.pick('国内', 'Domestic'),
+        '国外' => context.pick('国外', 'International'),
+        _ => entry.key
+      }));
       panel.addAll(domains.map((String d) => row(d, Icons.public_outlined)));
     }
     final List<String> customs = customDomains.where(matches).toList();
     if (customs.isNotEmpty) {
-      panel.add(header('自定义'));
+      panel.add(header(context.pick('自定义', 'Custom')));
       panel.addAll(customs
           .map((String d) => row(d, Icons.star_outline, deletable: true)));
     }
     if (panel.isEmpty) {
       panel.add(Padding(
         padding: const EdgeInsets.all(AppSpacing.md),
-        child: Text('没有匹配的候选网址',
+        child: Text(context.pick('没有匹配的候选网址', 'No matching candidate domains'),
             style: AppText.of(context).caption(palette.textSecondary)),
       ));
     }
@@ -293,7 +298,7 @@ class _ProbeDomainFieldState extends State<ProbeDomainField> {
               right: AppSpacing.xs,
               top: buttonTop,
               child: IconButton(
-                tooltip: '候选网址',
+                tooltip: context.pick('候选网址', 'Candidate domains'),
                 constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
                 padding: EdgeInsets.zero,
                 icon: Icon(_open ? Icons.arrow_drop_up : Icons.arrow_drop_down),

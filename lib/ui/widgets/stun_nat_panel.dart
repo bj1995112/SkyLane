@@ -118,21 +118,33 @@ class _StunNatPanelState extends State<StunNatPanel> {
     if (mounted && !_running) setState(() {});
   }
 
-  List<_ExitChoice> _exitChoices() {
+  List<_ExitChoice> _exitChoices(BuildContext context) {
     final profile = _engine.profile;
     final bool connected = _engine.connected;
     final int mixedPort = profile.mixedPort;
     final List<ExitPool> pools = profile.pools;
-    const _ExitChoice directChoice = _ExitChoice(
-      StunExit.direct('直连（本机）'),
-      note: '本机 UDP 直发，不经内核，测本地网络的 NAT',
+    final _ExitChoice directChoice = _ExitChoice(
+      StunExit.direct(context.pick('直连（本机）', 'Direct (this device)')),
+      note: context.pick(
+        '本机 UDP 直发，不经内核，测本地网络的 NAT',
+        'Local UDP sent directly, bypassing the core; measures the '
+            'local network NAT',
+      ),
     );
     if (_lanSharesMixed) {
-      const String reason = '局域网共享占用混合端口，探针用户未下发，不可选池';
+      final String reason = context.pick(
+        '局域网共享占用混合端口，探针用户未下发，不可选池',
+        'LAN sharing occupies the mixed port and the probe user is not '
+            'provisioned, so pools cannot be selected',
+      );
       return <_ExitChoice>[
-        const _ExitChoice(
-          StunExit.actualRoute('实际路线'),
-          note: '局域网共享占用混合端口，只能测当前分流的实际路线',
+        _ExitChoice(
+          StunExit.actualRoute(context.pick('实际路线', 'Actual route')),
+          note: context.pick(
+            '局域网共享占用混合端口，只能测当前分流的实际路线',
+            'LAN sharing occupies the mixed port; only the actual '
+                'routed path can be measured',
+          ),
         ),
         directChoice,
         for (final ExitPool pool in pools)
@@ -145,9 +157,13 @@ class _StunNatPanelState extends State<StunNatPanel> {
         directChoice,
         for (final ExitPool pool in pools)
           _ExitChoice(StunExit.pool(pool.id, pool.name),
-              enabled: false, note: '未连接，无法按出口池检测'),
-        const _ExitChoice(StunExit.actualRoute('实际路线'),
-            enabled: false, note: '未连接，没有实际路线可测'),
+              enabled: false,
+              note: context.pick('未连接，无法按出口池检测',
+                  'Not connected; cannot measure by exit pool')),
+        _ExitChoice(StunExit.actualRoute(context.pick('实际路线', 'Actual route')),
+            enabled: false,
+            note: context.pick(
+                '未连接，没有实际路线可测', 'Not connected; no actual route to measure')),
       ];
     }
     if (mixedPort <= 0) {
@@ -155,9 +171,13 @@ class _StunNatPanelState extends State<StunNatPanel> {
         directChoice,
         for (final ExitPool pool in pools)
           _ExitChoice(StunExit.pool(pool.id, pool.name),
-              enabled: false, note: '混合端口关闭，无法按出口池检测'),
-        const _ExitChoice(StunExit.actualRoute('实际路线'),
-            enabled: false, note: '混合端口关闭，无法测实际路线'),
+              enabled: false,
+              note: context.pick('混合端口关闭，无法按出口池检测',
+                  'Mixed port is off; cannot measure by exit pool')),
+        _ExitChoice(StunExit.actualRoute(context.pick('实际路线', 'Actual route')),
+            enabled: false,
+            note: context.pick('混合端口关闭，无法测实际路线',
+                'Mixed port is off; cannot measure the actual route')),
       ];
     }
     final ExitPool? finalPool = profile.finalDirect
@@ -166,19 +186,53 @@ class _StunNatPanelState extends State<StunNatPanel> {
             (pools.isEmpty ? null : pools.first));
     return <_ExitChoice>[
       if (profile.finalDirect)
-        const _ExitChoice(StunExit.direct('默认出口 · 直连（本机）'),
-            note: '默认出口为直连；此项测本机直连 NAT')
+        _ExitChoice(
+            StunExit.direct(context.pick(
+                '默认出口 · 直连（本机）', 'Default exit · Direct (this device)')),
+            note: context.pick(
+              '默认出口为直连；此项测本机直连 NAT',
+              'The default exit is direct; this measures the local '
+                  'direct NAT',
+            ))
       else if (finalPool != null)
-        _ExitChoice(StunExit.pool(finalPool.id, '默认出口 · ${finalPool.name}')),
+        _ExitChoice(StunExit.pool(finalPool.id,
+            '${context.pick('默认出口', 'Default exit')} · ${finalPool.name}')),
       for (final ExitPool pool in pools)
         if (pool.id != finalPool?.id)
           _ExitChoice(StunExit.pool(pool.id, pool.name)),
       if (!profile.finalDirect) directChoice,
-      const _ExitChoice(
-        StunExit.actualRoute('实际路线（按分流规则）'),
-        note: '不指定池，按当前分流规则命中哪条路线测哪条',
+      _ExitChoice(
+        StunExit.actualRoute(
+            context.pick('实际路线（按分流规则）', 'Actual route (by routing rules)')),
+        note: context.pick(
+          '不指定池，按当前分流规则命中哪条路线测哪条',
+          'No pool pinned; measures whichever route current routing '
+              'rules hit',
+        ),
       ),
     ];
+  }
+
+  /// 出口展示名按当前界面语言渲染：选择项每帧重建已是当前
+  /// 语言，但已出结果里存的是检测时的标签，切换语言后靠
+  /// 这里映射跟随。池名是用户数据，原样保留。
+  String _exitDisplayLabel(BuildContext context, StunExit exit) {
+    final String label = exit.label;
+    final bool isDefault =
+        label.contains('默认出口') || label.contains('Default exit');
+    return switch (exit.kind) {
+      StunExitKind.direct => isDefault
+          ? context.pick('默认出口 · 直连（本机）', 'Default exit · Direct (this device)')
+          : context.pick('直连（本机）', 'Direct (this device)'),
+      StunExitKind.actualRoute =>
+        (label.contains('按分流规则') || label.contains('by routing rules'))
+            ? context.pick('实际路线（按分流规则）', 'Actual route (by routing rules)')
+            : context.pick('实际路线', 'Actual route'),
+      StunExitKind.pool => isDefault
+          ? '${context.pick('默认出口', 'Default exit')} · '
+              '${label.split('·').last.trim()}'
+          : label,
+    };
   }
 
   _ExitChoice _selectedChoice(List<_ExitChoice> choices) {
@@ -196,7 +250,10 @@ class _StunNatPanelState extends State<StunNatPanel> {
         orElse: () => choices.first);
   }
 
-  Future<void> _start(_ExitChoice choice) async {
+  Future<void> _start(BuildContext context, _ExitChoice choice) async {
+    // 语言在开始时定格：进度 / 错误 / 结果文案整轮同语言，
+    // 不在 await 后再读 context。
+    final bool english = context.l10n.isEnglish;
     final bool connected = _engine.connected;
     final int mixedPort = connected ? _engine.profile.mixedPort : 0;
     final bool probeAvailable = connected && mixedPort > 0 && !_lanSharesMixed;
@@ -215,7 +272,7 @@ class _StunNatPanelState extends State<StunNatPanel> {
       final List<StunExit> legs = <StunExit>[
         choice.exit,
         if (_compareDirect && choice.exit.kind != StunExitKind.direct)
-          const StunExit.direct('直连（本机）'),
+          StunExit.direct(english ? 'Direct (this device)' : '直连（本机）'),
       ];
       for (final StunExit leg in legs) {
         token.throwIfCancelled();
@@ -224,14 +281,21 @@ class _StunNatPanelState extends State<StunNatPanel> {
             exit: leg,
             proxyPort: mixedPort,
             probeAvailable: probeAvailable,
-            probeUnavailableReason:
-                _lanSharesMixed ? '局域网共享占用混合端口时不可选池检测，只能测实际路线' : null,
+            probeUnavailableReason: _lanSharesMixed
+                ? (english
+                    ? 'Pool measurement is unavailable while LAN sharing '
+                        'occupies the mixed port; only the actual route '
+                        'can be measured'
+                    : '局域网共享占用混合端口时不可选池检测，只能测实际路线')
+                : null,
+            english: english,
           ),
           cancelToken: token,
           onProgress: (StunProgress p) {
             if (mounted) {
-              setState(() =>
-                  _progressLabel = '正在测「${p.exitLabel}」· ${p.serverLabel}…');
+              setState(() => _progressLabel = english
+                  ? 'Measuring "${p.exitLabel}" · ${p.serverLabel}…'
+                  : '正在测「${p.exitLabel}」· ${p.serverLabel}…');
             }
           },
         );
@@ -240,10 +304,15 @@ class _StunNatPanelState extends State<StunNatPanel> {
       }
     } on StunException catch (e) {
       if (mounted) {
-        setState(() => _error = e.isCancelled ? '已取消' : e.message);
+        setState(() => _error =
+            e.isCancelled ? (english ? 'Cancelled' : '已取消') : e.message);
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '检测失败（${e.runtimeType}）');
+      if (mounted) {
+        setState(() => _error = english
+            ? 'Check failed (${e.runtimeType})'
+            : '检测失败（${e.runtimeType}）');
+      }
     } finally {
       if (mounted) {
         setState(() {
@@ -257,7 +326,7 @@ class _StunNatPanelState extends State<StunNatPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final List<_ExitChoice> choices = _exitChoices();
+    final List<_ExitChoice> choices = _exitChoices(context);
     final _ExitChoice selected = _selectedChoice(choices);
     final Widget body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -271,17 +340,21 @@ class _StunNatPanelState extends State<StunNatPanel> {
         ],
         const SizedBox(height: AppSpacing.md),
         SkyPrimaryButton(
-          label: _running ? '取消检测' : '开始检测',
+          label: _running
+              ? context.pick('取消检测', 'Cancel check')
+              : context.pick('开始检测', 'Start check'),
           icon: _running ? Icons.stop : Icons.radar_outlined,
           expand: true,
-          onPressed:
-              _running ? () => _cancelToken?.cancel() : () => _start(selected),
+          onPressed: _running
+              ? () => _cancelToken?.cancel()
+              : () => _start(context, selected),
         ),
         if (_running) ...<Widget>[
           const SizedBox(height: AppSpacing.md),
           const LinearProgressIndicator(minHeight: 3),
           const SizedBox(height: AppSpacing.sm),
-          Text(_progressLabel ?? '正在准备…', style: AppText.of(context).caption()),
+          Text(_progressLabel ?? context.pick('正在准备…', 'Preparing…'),
+              style: AppText.of(context).caption()),
         ],
         if (_error != null) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
@@ -497,7 +570,7 @@ class _StunNatPanelState extends State<StunNatPanel> {
                   const SizedBox(width: AppSpacing.sm),
                   Expanded(
                     child: Text(
-                      selected.exit.label,
+                      _exitDisplayLabel(context, selected.exit),
                       style: AppText.of(context).body().copyWith(
                             fontWeight: FontWeight.w700,
                             color: enabled
@@ -584,7 +657,7 @@ class _StunNatPanelState extends State<StunNatPanel> {
                           ? sheetContext.palette.primarySolid
                           : sheetContext.palette.textMuted,
                     ),
-                    title: Text(choice.exit.label),
+                    title: Text(_exitDisplayLabel(sheetContext, choice.exit)),
                     subtitle: choice.note == null ? null : Text(choice.note!),
                     onTap: choice.enabled
                         ? () => Navigator.of(sheetContext).pop(choice)
@@ -696,7 +769,7 @@ class _StunNatPanelState extends State<StunNatPanel> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: <Widget>[
               Text(
-                result.exit.label,
+                _exitDisplayLabel(context, result.exit),
                 style: TextStyle(
                   fontSize: AppType.body,
                   fontWeight: FontWeight.w700,
@@ -763,18 +836,36 @@ class _StunNatPanelState extends State<StunNatPanel> {
   String _compareSummary(BuildContext context) {
     final StunProbeResult primary = _results.first;
     final StunProbeResult direct = _results.last;
-    final String text;
     if (!direct.udpWorks && !primary.udpWorks) {
-      text = '对比：直连与所选出口 UDP 都不通，先查本地网络 / 运营商是否拦截 UDP。';
-    } else if (direct.udpWorks && !primary.udpWorks) {
-      text = '对比：本机直连 UDP 正常、所选出口不通，问题多半在节点不支持 UDP 或出口侧拦截，'
-          '可换一个支持 UDP 的节点再测（本工具不会自动换）。';
-    } else if (!direct.udpWorks && primary.udpWorks) {
-      text = '对比：本机直连 UDP 不通、所选出口正常，本地网络对 UDP 较严，'
-          '走节点反而能绕开。';
-    } else {
-      text = '对比：直连与所选出口 UDP 都通，结合各自 NAT 类型看哪条更宽松。';
+      return context.pick(
+        '对比：直连与所选出口 UDP 都不通，先查本地网络 / 运营商是否拦截 UDP。',
+        'Comparison: UDP fails both direct and via the selected exit; '
+            'first check whether the local network / ISP blocks UDP.',
+      );
     }
-    return context.pick(text, text);
+    if (direct.udpWorks && !primary.udpWorks) {
+      return context.pick(
+        '对比：本机直连 UDP 正常、所选出口不通，问题多半在节点不支持 UDP 或出口侧拦截，'
+            '可换一个支持 UDP 的节点再测（本工具不会自动换）。',
+        'Comparison: direct UDP is fine but the selected exit fails; '
+            'the node most likely lacks UDP support or blocks it on the '
+            'exit side. Try a UDP-capable node (this tool will not '
+            'switch for you).',
+      );
+    }
+    if (!direct.udpWorks && primary.udpWorks) {
+      return context.pick(
+        '对比：本机直连 UDP 不通、所选出口正常，本地网络对 UDP 较严，'
+            '走节点反而能绕开。',
+        'Comparison: direct UDP fails but the selected exit works; the '
+            'local network is strict about UDP and the node route '
+            'bypasses it.',
+      );
+    }
+    return context.pick(
+      '对比：直连与所选出口 UDP 都通，结合各自 NAT 类型看哪条更宽松。',
+      'Comparison: UDP works both direct and via the selected exit; '
+          'use each NAT type to see which path is more lenient.',
+    );
   }
 }

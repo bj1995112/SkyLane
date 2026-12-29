@@ -484,29 +484,65 @@ void validateLocalPingRequest(LocalPingRequest request) {
 }
 
 /// UDP 载荷口径：53 是 DNS 查询、123 是 NTP 请求（都会回包），
-/// 其它端口是通用载荷（多数服务不回包）。
-String localPingUdpPayloadNote(int port) => switch (port) {
-      53 => '发真实 DNS 查询等回包',
-      123 => '发真实 NTP 请求等回包',
-      _ => '发通用载荷等回包（多数服务不会回包，建议改测 53 的 DNS）',
+/// 其它端口是通用载荷（多数服务不回包）。[english] 为真时返回
+/// 英文文案（面板英文界面用），默认中文口径不变。
+String localPingUdpPayloadNote(int port, {bool english = false}) =>
+    switch (port) {
+      53 => english
+          ? 'sends a real DNS query and waits for a reply'
+          : '发真实 DNS 查询等回包',
+      123 => english
+          ? 'sends a real NTP request and waits for a reply'
+          : '发真实 NTP 请求等回包',
+      _ => english
+          ? 'sends a generic payload and waits for a reply (most '
+              'services do not reply; try DNS on port 53 instead)'
+          : '发通用载荷等回包（多数服务不会回包，建议改测 53 的 DNS）',
     };
 
-/// 这次测的路线与口径说明，面板在结果区常驻展示。
-String localPingBasisNote(LocalPingRequest request) {
+/// 这次测的路线与口径说明，面板在结果区常驻展示。[english]
+/// 为真时返回英文文案，默认中文口径不变；出口池名是用户数据，
+/// 原样保留。
+String localPingBasisNote(LocalPingRequest request, {bool english = false}) {
   final LocalPingExit exit = request.exit;
   if (request.protocol == LocalPingProtocol.icmp) {
-    return '系统 ping 直连实测（本应用排除 TUN 时为真实直连）；'
-        '不经出口池、不经分流规则';
+    return english
+        ? 'Measured directly with the system ping (a true direct '
+            'route when this app is excluded from TUN); does not go '
+            'through an exit pool or the routing rules'
+        : '系统 ping 直连实测（本应用排除 TUN 时为真实直连）；'
+            '不经出口池、不经分流规则';
   }
   final String how = switch (request.protocol) {
-    LocalPingProtocol.tcp => 'TCP 建连耗时',
-    LocalPingProtocol.udp =>
-      'UDP 往返耗时（${localPingUdpPayloadNote(request.target.port)}）',
+    LocalPingProtocol.tcp => english ? 'TCP connect time' : 'TCP 建连耗时',
+    LocalPingProtocol.udp => english
+        ? 'UDP round-trip time '
+            '(${localPingUdpPayloadNote(request.target.port, english: true)})'
+        : 'UDP 往返耗时（${localPingUdpPayloadNote(request.target.port)}）',
     LocalPingProtocol.icmp => '',
   };
   if (!request.viaProxy) {
-    return '本机直连实测：$how（域名本机解析不计入；'
-        '未连接 / 混合端口关闭，不代表任何出口池）';
+    return english
+        ? 'Measured directly on this device: $how (local DNS '
+            'resolution not counted; not connected / mixed port off, '
+            'so this does not represent any exit pool)'
+        : '本机直连实测：$how（域名本机解析不计入；'
+            '未连接 / 混合端口关闭，不代表任何出口池）';
+  }
+  if (english) {
+    return switch (exit.kind) {
+      LocalPingExitKind.pool =>
+        'Measured through the mixed inbound via the selected exit '
+            'pool "${exit.label}": $how (includes exit-side dialing '
+            'and DNS resolution, excludes local SOCKS authentication)',
+      LocalPingExitKind.direct =>
+        'Measured via the core direct exit: $how (includes '
+            'exit-side dialing and DNS resolution)',
+      LocalPingExitKind.actualRoute =>
+        'Measured on the actual route: the regular local user goes '
+            'through the mixed inbound following the current routing '
+            'rules: $how',
+    };
   }
   return switch (exit.kind) {
     LocalPingExitKind.pool => '经混合入站指定出口池「${exit.label}」实测：$how'
@@ -517,17 +553,35 @@ String localPingBasisNote(LocalPingRequest request) {
 }
 
 /// 开测前给面板的协议口径提醒（大白话，防误读结果）。
-String localPingProtocolNote(LocalPingProtocol protocol, int port) =>
+/// [english] 为真时返回英文文案，默认中文口径不变。
+String localPingProtocolNote(LocalPingProtocol protocol, int port,
+        {bool english = false}) =>
     switch (protocol) {
-      LocalPingProtocol.tcp => 'TCP 测的是建连耗时：能连上才有数字，'
-          '被拒绝 / 超时都会逐次标明。',
+      LocalPingProtocol.tcp => english
+          ? 'TCP measures connect time: you only get a number when '
+              'the connection succeeds; refusals and timeouts are '
+              'marked per attempt.'
+          : 'TCP 测的是建连耗时：能连上才有数字，'
+              '被拒绝 / 超时都会逐次标明。',
       LocalPingProtocol.udp => port == 53 || port == 123
-          ? 'UDP 无响应不等于 100% 丢包：也可能是目标不回包、'
-              '被防火墙丢弃或出口不支持 UDP 转发。'
-          : '这个端口发的是通用载荷，多数服务不会回包，'
-              '无响应不等于丢包；想测 UDP 延迟建议用 53（DNS）。',
-      LocalPingProtocol.icmp => 'ICMP 用系统 ping 直连测，'
-          '不能选出口池；设备不允许 ping 时会明示并建议改用 TCP / UDP。',
+          ? (english
+              ? 'No UDP reply does not mean 100% packet loss: the '
+                  'target may not reply, a firewall may drop it, or '
+                  'the exit may not support UDP forwarding.'
+              : 'UDP 无响应不等于 100% 丢包：也可能是目标不回包、'
+                  '被防火墙丢弃或出口不支持 UDP 转发。')
+          : (english
+              ? 'This port sends a generic payload and most services '
+                  'will not reply, so no response does not mean packet '
+                  'loss; to measure UDP latency, use port 53 (DNS).'
+              : '这个端口发的是通用载荷，多数服务不会回包，'
+                  '无响应不等于丢包；想测 UDP 延迟建议用 53（DNS）。'),
+      LocalPingProtocol.icmp => english
+          ? 'ICMP uses the system ping on a direct route and cannot '
+              'use an exit pool; if the device does not allow ping, '
+              'that is reported and TCP / UDP is suggested instead.'
+          : 'ICMP 用系统 ping 直连测，'
+              '不能选出口池；设备不允许 ping 时会明示并建议改用 TCP / UDP。',
     };
 
 // ---------------------------------------------------------------------------

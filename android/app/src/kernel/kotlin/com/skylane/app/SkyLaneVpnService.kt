@@ -44,6 +44,7 @@ import io.nekohasekai.libbox.setup
 import java.io.File
 import java.net.InetAddress
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -172,9 +173,37 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     @Volatile private var systemProxyAvailable = false
     @Volatile private var systemProxyEnabled = true
     @Volatile private var logClient: CommandClient? = null
+    // Wanted = a running session should hold a subscription.
+    // It stays false while starting/reloading: subscribing
+    // before startOrReloadService returns kills the
+    // status/connections/groups streams (the daemon instance
+    // is not STARTED yet), which left insights at zero after
+    // every reconnect. The full subscription is only created
+    // after the state flips to running.
     @Volatile private var logClientWanted = false
+    // Ready means the first writeStatus frame of the current
+    // generation arrived. setDefaultLogLevel alone must not
+    // set it: the log stream can live while the other streams
+    // are dead, and urlTest/selectOutbound gate on this flag.
     @Volatile private var logClientReady = false
+    // Session generation: bumped before every start/reload and
+    // on disconnect. Handlers capture it; late callbacks from
+    // an older session are ignored.
     private val logClientGeneration = AtomicInteger(0)
+    // Client-instance id within a session: a retry replaces the
+    // client under the same generation, and the replaced
+    // client's late disconnected callback must not tear down
+    // its healthy successor.
+    private val logClientInstanceId = AtomicInteger(0)
+    // Guards generation/instance transitions, ready + first-
+    // frame flags, attempt counter and the pending retry.
+    // Never held while acquiring connectionStoreLock.
+    private val logClientLock = Any()
+    private var logClientAttempt = 0
+    private var logClientRetryFuture: ScheduledFuture<*>? = null
+    private var firstStatusSeen = false
+    private var firstGroupsSeen = false
+    private var firstConnectionsSeen = false
     @Volatile private var tunFd: ParcelFileDescriptor? = null
 
     @Volatile
@@ -239,7 +268,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                     stageLog("always-on restart: resuming saved config")
                     startWithConfig(saved)
                 } else {
-                    stageLog("null intent with no saved config; stopping")
+                    stageLog("null intent with no saved config; stopping", "warn")
                     stopSelf()
                 }
             }
@@ -375,7 +404,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     // network-callback threads.
     private val stageLogLock = Any()
 
-    override fun stageLog(message: String) {
+    override fun stageLog(message: String, level: String) {
         // Exception text embedded in stage lines can carry node
         // server domains (dial errors etc.); stage logs are
         // lifecycle diagnostics that get persisted and shared for
@@ -383,8 +412,19 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         // the UI log or disk. IPs and plain file names (core.log)
         // are kept.
         val safe = stripDomains(message)
-        Log.i(TAG, safe)
-        KernelEvents.emitLog("warn", "[stage] $safe")
+        val effectiveLevel =
+            if (level in setOf("debug", "info", "warn", "error")) {
+                level
+            } else {
+                "info"
+            }
+        when (effectiveLevel) {
+            "debug" -> Log.d(TAG, safe)
+            "warn" -> Log.w(TAG, safe)
+            "error" -> Log.e(TAG, safe)
+            else -> Log.i(TAG, safe)
+        }
+        KernelEvents.emitLog(effectiveLevel, "[stage] $safe")
         try {
             synchronized(stageLogLock) {
                 val file = File(filesDir, "kernel-stage.log")
@@ -402,7 +442,9 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                         }
                     }
                 }
-                file.appendText("${System.currentTimeMillis()} $safe\n")
+                file.appendText(
+                    "${System.currentTimeMillis()} $effectiveLevel $safe\n",
+                )
             }
         } catch (_: Exception) {
         }
@@ -427,31 +469,40 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         isReload: Boolean = false,
         generation: Int,
     ) {
-        val watchdogFired = AtomicBoolean(false)
+        val watchdogTimedOut = AtomicBoolean(false)
         // Watchdog: if startOrReloadService never returns, surface
         // an error and interrupt the Go start via closeService()
-        // instead of hanging in 启动中 forever.
-        val watchdog = Executors.newSingleThreadScheduledExecutor()
-        watchdog.schedule({
-            // Log unconditionally: a stop/start cycle may have
-            // moved state on, which previously made the watchdog
-            // silently skip interrupting a hung start.
-            stageLog(
-                "watchdog fired gen=$generation currentGen=${startGeneration.get()} " +
-                    "inFlight=$startInFlight state=$state",
-            )
-            emitCoreLogTail("watchdog")
-            if (startInFlight && generation == startGeneration.get() && state != "running") {
-                stageLog("watchdog: startOrReloadService >25s, interrupting")
-                watchdogFired.set(true)
+        // instead of hanging in 启动中 forever. The futures are
+        // cancelled in the finally below: shutdown() alone does
+        // not cancel already-scheduled tasks, so a healthy start
+        // used to get a bogus timeout line (and a core.log tail
+        // dump) 25 s after it was already running.
+        val watchdog = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "skylane-watchdog").apply { isDaemon = true }
+        }
+        val timeoutFuture = watchdog.schedule({
+            // Only a genuine timeout of this very start logs or
+            // interrupts: already running, superseded by a newer
+            // start, or stopped by the user all stay silent.
+            if (startInFlight &&
+                generation == startGeneration.get() &&
+                state != "running"
+            ) {
+                stageLog(
+                    "内核启动超过 25 秒还没好，正在中断这次启动 " +
+                        "gen=$generation state=$state",
+                    "warn",
+                )
+                emitCoreLogTail("watchdog", "warn")
+                watchdogTimedOut.set(true)
                 Thread({
                     try { boxService.closeService() } catch (_: Throwable) {}
                 }, "skylane-watchdog-stop").start()
             }
         }, 25, TimeUnit.SECONDS)
-        watchdog.schedule({
+        val diagnosticFuture = watchdog.schedule({
             if (generation == startGeneration.get() && state == "starting") {
-                emitCoreLogTail("starting-8s")
+                emitCoreLogTail("starting-8s", "info")
             }
         }, 8, TimeUnit.SECONDS)
         var failure: Throwable? = null
@@ -463,10 +514,16 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             // listener, so a default network is already known (and
             // LocalResolver can use it) when the core asks.
             networkMonitor.start()
-            connectLogClient()
+            // Tear the previous session's subscription down and
+            // reset ready/first-frame state BEFORE the reload,
+            // but do not subscribe yet: the new subscription is
+            // created after startOrReloadService returns and
+            // the state is running (see connectLogClient call
+            // below), otherwise the daemon kills the streams.
+            prepareLogClientSession()
             stageLog("commandServer ready, startOrReloadService")
             boxService.startOrReload(withCoreLogOutput(configJson))
-            if (watchdogFired.get()) {
+            if (watchdogTimedOut.get()) {
                 // closeService() interrupted a hung start; a late
                 // return is not a running kernel.
                 throw IllegalStateException("内核启动超时（25s），已中断")
@@ -502,6 +559,11 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                 isReload ->
                     KernelEvents.emitLog("info", "[reload] 配置已应用")
             }
+            // Daemon is STARTED now: create the full
+            // status/connections/groups/log subscription. A
+            // 5 s no-first-frame watchdog inside connectLogClient
+            // retries with backoff if the streams stay silent.
+            connectLogClient()
             // Stable for 60s: crash-restart budget resets, so an
             // isolated crash hours later still self-heals.
             healExecutor.schedule({
@@ -515,10 +577,17 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             // must still reach the UI instead of leaving it in
             // "启动中" with no message.
             failure = e
-            stageLog("startCore failed: ${e.javaClass.simpleName}: ${e.message}")
-            emitCoreLogTail("start-failed")
+            // Warn, not error: the state error / rollback marker
+            // already counts this failure once in the UI.
+            stageLog(
+                "startCore failed: ${e.javaClass.simpleName}: ${e.message}",
+                "warn",
+            )
+            emitCoreLogTail("start-failed", "warn")
             Log.e(TAG, "start core failed", e)
         } finally {
+            timeoutFuture.cancel(false)
+            diagnosticFuture.cancel(false)
             watchdog.shutdown()
         }
         // Release the claim and take the queued config atomically:
@@ -580,7 +649,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
     ) {
         val good = BootState.savedConfig(this)
         if (!isRollback && good != null && good != configJson) {
-            stageLog("start failed; rolling back to last-known-good config")
+            stageLog("start failed; rolling back to last-known-good config", "warn")
             profileName = BootState.knownGoodProfileName(this)
             setState("starting", "新配置启动失败，正在回滚到上次可用配置…")
             startWithConfig(good, isRollback = true)
@@ -608,7 +677,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         if (userStopRequested.get()) return
         val delayMs = BootState.consumeRestartAttempt(this)
         if (delayMs == null) {
-            stageLog("auto-restart budget exhausted; giving up: $reason")
+            stageLog("auto-restart budget exhausted; giving up: $reason", "warn")
             setState("error", "$reason；自动重启次数已用完，请手动重连")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -789,7 +858,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         // Official client ignores the result; throwing here turns
         // a transient protect failure into a fatal dial error.
         if (!protect(fd)) {
-            stageLog("autoDetectInterfaceControl protect($fd) returned false")
+            stageLog("autoDetectInterfaceControl protect($fd) returned false", "warn")
         }
     }
 
@@ -871,7 +940,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                             ),
                         )
                     } catch (e: Exception) {
-                        stageLog("excludeRoute4 failed: ${e.message}")
+                        stageLog("excludeRoute4 failed: ${e.message}", "warn")
                     }
                 }
                 for (prefix in options.inet6RouteExcludeAddress) {
@@ -883,7 +952,7 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                             ),
                         )
                     } catch (e: Exception) {
-                        stageLog("excludeRoute6 failed: ${e.message}")
+                        stageLog("excludeRoute6 failed: ${e.message}", "warn")
                     }
                 }
             }
@@ -1017,20 +1086,30 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             root.put("log", log)
             root.toString()
         } catch (e: Throwable) {
-            stageLog("withCoreLogOutput failed: ${e.message}")
+            stageLog("withCoreLogOutput failed: ${e.message}", "warn")
             configJson
         }
     }
 
-    private fun emitCoreLogTail(reason: String) {
+    /**
+     * Dump the core.log tail into the UI log. [level] grades
+     * the title line by cause: routine diagnostics (still
+     * starting) are info, genuine failures (start failed,
+     * watchdog timeout) are warn. The tail lines themselves
+     * keep their info forwarding either way.
+     */
+    private fun emitCoreLogTail(reason: String, level: String = "info") {
         try {
             val coreLog = File(filesDir, "core.log")
             if (!coreLog.exists()) {
-                stageLog("core.log missing ($reason)")
+                stageLog("core.log missing ($reason)", level)
                 return
             }
             val lines = coreLog.readLines()
-            stageLog("core.log tail ($reason) totalLines=${lines.size}")
+            stageLog(
+                "core.log tail ($reason) totalLines=${lines.size}",
+                level,
+            )
             lines
                 .filter { line ->
                     coreLogVerbose ||
@@ -1042,21 +1121,30 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                     KernelEvents.emitLog("info", "[core-file] $line")
                 }
         } catch (e: Throwable) {
-            stageLog("emitCoreLogTail failed: ${e.message}")
+            stageLog("emitCoreLogTail failed: ${e.message}", "warn")
         }
     }
 
-    // ---- CommandClient 日志订阅 ----
+    // ---- CommandClient 订阅（日志/状态/连接/分组） ----
     // Core logs do NOT arrive via PlatformInterface (writeLog was
     // removed in libbox 1.14) nor writeDebugMessage (debug only):
-    // the official client subscribes CommandLog through a
-    // CommandClient. Without this the UI log shows only our stage
-    // lines and the core's own startup progress/errors are invisible
-    // exactly when startOrReloadService hangs.
+    // the official client subscribes through a CommandClient
+    // after the service started. We do the same: subscribing
+    // before startOrReloadService returns (daemon not STARTED)
+    // kills the status/connections/groups streams while the log
+    // stream may survive, which zeroed insights after reconnect
+    // and made urlTest fail with "invalid argument". Startup
+    // progress before running is covered by the core.log tail.
     private data class ConnSnapshot(
         val uplinkTotal: Long,
         val downlinkTotal: Long,
         val closed: Boolean,
+        // Attribution metadata, diffed so a type=1 update is
+        // forwarded when it changes even without traffic.
+        val domain: String,
+        val outbound: String,
+        val chain: List<String>,
+        val rule: String,
     )
 
     private val connectionStoreLock = Any()
@@ -1081,31 +1169,80 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         return label
     }
 
-    private val logClientHandler = object : CommandClientHandler {
+    /** Drop the connection store/snapshot so a new session (or
+     *  a reconnect after disconnect) never diffs against the
+     *  previous session's connections. */
+    private fun resetConnectionStore() {
+        synchronized(connectionStoreLock) {
+            connectionStore = null
+            connectionSnapshot.clear()
+        }
+    }
+
+    private fun isCurrentLogClient(generation: Int, instanceId: Int): Boolean =
+        generation == logClientGeneration.get() &&
+            instanceId == logClientInstanceId.get()
+
+    /**
+     * One handler per (session generation, client instance).
+     * Callbacks from a torn-down session or a replaced client
+     * are ignored, so a late disconnected/writeStatus can
+     * neither kill nor mark ready its successor.
+     */
+    private fun newLogClientHandler(
+        generation: Int,
+        instanceId: Int,
+    ): CommandClientHandler = object : CommandClientHandler {
         override fun connected() {
-            stageLog("logClient connected")
+            if (!isCurrentLogClient(generation, instanceId)) return
+            stageLog("logClient connected gen=$generation")
         }
 
         override fun disconnected(message: String) {
-            stageLog("logClient disconnected: $message")
-            logClientReady = false
-            // Expected while box is still initializing: instance is
-            // nil until newInstance returns, GetDefaultLogLevel
-            // fails with ErrInvalid and libbox kills the stream.
-            // Retry until it succeeds (official client only connects
-            // after service started; we retry to also catch Start).
-            scheduleLogClientRetry()
+            if (!isCurrentLogClient(generation, instanceId)) return
+            val wasReady: Boolean
+            val attempt: Int
+            synchronized(logClientLock) {
+                if (!isCurrentLogClient(generation, instanceId)) return
+                wasReady = logClientReady
+                logClientReady = false
+                attempt = logClientAttempt
+            }
+            resetConnectionStore()
+            val retryWanted = logClientWanted && state == "running"
+            stageLog(
+                "logClient disconnected gen=$generation " +
+                    "wasReady=$wasReady: $message",
+                if (retryWanted) "warn" else "debug",
+            )
+            // Only a wanted, running session retries; a
+            // disconnect during stop/reload is expected and the
+            // next session subscribes after it reaches running.
+            if (retryWanted) {
+                scheduleLogClientRetry(
+                    generation,
+                    logClientRetryDelayMs(attempt),
+                    replacePending = true,
+                )
+            }
         }
 
         override fun setDefaultLogLevel(level: Int) {
-            logClientReady = true
-            stageLog("logClient ready level=$level")
+            if (!isCurrentLogClient(generation, instanceId)) return
+            // Deliberately NOT ready: the log stream coming up
+            // says nothing about status/connections/groups.
+            // Ready is set by the first writeStatus frame.
+            stageLog(
+                "logClient log level=$level gen=$generation",
+                "debug",
+            )
         }
 
         override fun clearLogs() {
         }
 
         override fun writeLogs(messageList: List<LogEntry>) {
+            if (!isCurrentLogClient(generation, instanceId)) return
             for (entry in messageList) {
                 // sing-box levels: panic0 fatal1 error2 warn3
                 // info4 debug5 trace6. Debug/trace used to be
@@ -1124,6 +1261,25 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         }
 
         override fun writeStatus(message: StatusMessage) {
+            if (!isCurrentLogClient(generation, instanceId)) return
+            var firstFrame = false
+            synchronized(logClientLock) {
+                if (!isCurrentLogClient(generation, instanceId)) return
+                firstFrame = !firstStatusSeen
+                firstStatusSeen = true
+                logClientReady = true
+                // Healthy: a pending no-first-frame retry must
+                // never disconnect this client.
+                logClientRetryFuture?.cancel(false)
+                logClientRetryFuture = null
+            }
+            if (firstFrame) {
+                stageLog(
+                    "logClient 首帧 status gen=$generation " +
+                        "connectionsIn=${message.connectionsIn} " +
+                        "connectionsOut=${message.connectionsOut}",
+                )
+            }
             KernelState.uplinkBytes = message.uplinkTotal
             KernelState.downlinkBytes = message.downlinkTotal
             KernelState.uplinkBps = message.uplink
@@ -1147,6 +1303,20 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         }
 
         override fun writeGroups(message: List<OutboundGroup>) {
+            if (!isCurrentLogClient(generation, instanceId)) return
+            var firstFrame = false
+            synchronized(logClientLock) {
+                if (!isCurrentLogClient(generation, instanceId)) return
+                firstFrame = !firstGroupsSeen
+                firstGroupsSeen = true
+            }
+            if (firstFrame) {
+                stageLog(
+                    "logClient 首帧 groups gen=$generation " +
+                        "groups=${message.size} " +
+                        "items=${message.sumOf { it.items.size }}",
+                )
+            }
             // Through-proxy urltest delays per node, forwarded to
             // Dart which maps tags back to node ids and persists
             // them as urltest latencies.
@@ -1183,20 +1353,44 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
             // a libbox Connections store and diff snapshots to
             // synthesize the new/update/closed events Dart aggregates.
             if (events == null) return
+            if (!isCurrentLogClient(generation, instanceId)) return
             synchronized(connectionStoreLock) {
+                if (!isCurrentLogClient(generation, instanceId)) return
                 val store = connectionStore
                     ?: checkNotNull(newConnections()).also { connectionStore = it }
                 try {
                     store.applyEvents(events)
                 } catch (e: Throwable) {
-                    stageLog("applyEvents failed: ${e.message}")
+                    stageLog("applyEvents failed: ${e.message}", "warn")
                     return
                 }
                 val page = try {
+                    // Query(state, order, search, limit), verified
+                    // against sing-box v1.15.0-beta.6
+                    // experimental/libbox/command_connections.go:
+                    // state 0 = all, order 0 = by date, and limit
+                    // only truncates when > 0, so 0 = unlimited.
+                    // (DNS outbounds are filtered by Query itself.)
                     store.query(0, 0, "", 0)
                 } catch (e: Throwable) {
-                    stageLog("connections query failed: ${e.message}")
+                    stageLog(
+                        "connections query failed: ${e.message}",
+                        "warn",
+                    )
                     return
+                }
+                var firstFrame = false
+                synchronized(logClientLock) {
+                    if (isCurrentLogClient(generation, instanceId)) {
+                        firstFrame = !firstConnectionsSeen
+                        firstConnectionsSeen = true
+                    }
+                }
+                if (firstFrame) {
+                    stageLog(
+                        "logClient 首帧 connections gen=$generation " +
+                            "items=${page.items.size}",
+                    )
                 }
                 val out = mutableListOf<Map<String, Any?>>()
                 val seen = mutableSetOf<String>()
@@ -1213,7 +1407,19 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                         (conn.uplinkTotal - (prev?.uplinkTotal ?: 0L)).coerceAtLeast(0L)
                     val downlinkDelta =
                         (conn.downlinkTotal - (prev?.downlinkTotal ?: 0L)).coerceAtLeast(0L)
-                    if (type != 1 || uplinkDelta > 0 || downlinkDelta > 0) {
+                    // Metadata can change under a live id (a NEW or
+                    // CLOSED batch replaces the stored connection):
+                    // forward type=1 updates on domain/outbound/
+                    // chain/rule changes too, not only on traffic
+                    // deltas, or insights keep the stale attribution.
+                    val metadataChanged = prev != null &&
+                        (prev.domain != conn.domain ||
+                            prev.outbound != conn.outbound ||
+                            prev.chain != conn.chain ||
+                            prev.rule != conn.rule)
+                    if (type != 1 || uplinkDelta > 0 ||
+                        downlinkDelta > 0 || metadataChanged
+                    ) {
                         fun event(eventType: Int, up: Long, down: Long) =
                             mapOf<String, Any?>(
                                 "type" to eventType,
@@ -1297,8 +1503,15 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                             out.add(event(2, 0L, 0L))
                         }
                     }
-                    connectionSnapshot[conn.id] =
-                        ConnSnapshot(conn.uplinkTotal, conn.downlinkTotal, closed)
+                    connectionSnapshot[conn.id] = ConnSnapshot(
+                        uplinkTotal = conn.uplinkTotal,
+                        downlinkTotal = conn.downlinkTotal,
+                        closed = closed,
+                        domain = conn.domain,
+                        outbound = conn.outbound,
+                        chain = conn.chain,
+                        rule = conn.rule,
+                    )
                 }
                 // Closed connections age out of the store after 5min;
                 // drop snapshot entries no longer present.
@@ -1310,31 +1523,153 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         }
     }
 
+    /**
+     * Tear down any previous subscription before a start/reload
+     * (and on stop): disconnect the old client, reset ready and
+     * first-frame marks, bump the generation so late callbacks
+     * are ignored, and clear the connection store. Does not
+     * subscribe: that only happens after running.
+     */
+    private fun teardownLogClientSession() {
+        val oldClient: CommandClient?
+        synchronized(logClientLock) {
+            logClientWanted = false
+            logClientReady = false
+            firstStatusSeen = false
+            firstGroupsSeen = false
+            firstConnectionsSeen = false
+            logClientAttempt = 0
+            logClientRetryFuture?.cancel(false)
+            logClientRetryFuture = null
+            logClientGeneration.incrementAndGet()
+            logClientInstanceId.incrementAndGet()
+            oldClient = logClient
+            logClient = null
+        }
+        KernelActions.urlTestGroup = null
+        KernelActions.selectOutbound = null
+        resetConnectionStore()
+        try {
+            oldClient?.disconnect()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun prepareLogClientSession() = teardownLogClientSession()
+
+    private fun disconnectLogClient() = teardownLogClientSession()
+
+    /**
+     * Create the full subscription. Called only after
+     * startOrReloadService returned and the state is running,
+     * so the daemon instance is STARTED and the streams live.
+     */
     private fun connectLogClient() {
-        logClientWanted = true
-        val generation = logClientGeneration.incrementAndGet()
+        val generation: Int
+        synchronized(logClientLock) {
+            logClientWanted = true
+            logClientAttempt = 0
+            generation = logClientGeneration.get()
+        }
         connectLogClientAttempt(generation, 0)
     }
 
-    private fun scheduleLogClientRetry() {
-        if (!logClientWanted || logClientReady) return
-        if (state != "starting" && state != "running") return
-        val generation = logClientGeneration.get()
-        Thread({
-            try { Thread.sleep(2000) } catch (_: InterruptedException) { return@Thread }
-            if (logClientWanted && !logClientReady &&
-                generation == logClientGeneration.get() &&
-                (state == "starting" || state == "running")
-            ) {
-                connectLogClientAttempt(generation, 1)
-            }
-        }, "skylane-log-retry").start()
+    /** Backoff between subscription retries, capped at 30 s. */
+    private fun logClientRetryDelayMs(attempt: Int): Long = when (attempt) {
+        0 -> 2_000L
+        1 -> 4_000L
+        2 -> 8_000L
+        3 -> 16_000L
+        else -> 30_000L
     }
 
+    /**
+     * Schedule one retry (deduplicated; [replacePending] lets a
+     * disconnect pull an already-scheduled watchdog retry
+     * earlier). No-ops unless the session is wanted, running,
+     * current and not yet ready, so a healthy client is never
+     * torn down by a stale schedule.
+     */
+    private fun scheduleLogClientRetry(
+        generation: Int,
+        delayMs: Long,
+        replacePending: Boolean = false,
+    ) {
+        synchronized(logClientLock) {
+            if (!logClientWanted || logClientReady ||
+                generation != logClientGeneration.get() ||
+                state != "running"
+            ) {
+                return
+            }
+            val pending = logClientRetryFuture
+            if (pending != null && !pending.isDone) {
+                if (!replacePending) return
+                pending.cancel(false)
+            }
+            logClientRetryFuture = healExecutor.schedule({
+                synchronized(logClientLock) {
+                    logClientRetryFuture = null
+                }
+                retryLogClient(generation)
+            }, delayMs, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun retryLogClient(generation: Int) {
+        val attempt: Int
+        synchronized(logClientLock) {
+            if (!logClientWanted || logClientReady ||
+                generation != logClientGeneration.get() ||
+                state != "running"
+            ) {
+                return
+            }
+            attempt = ++logClientAttempt
+        }
+        stageLog(
+            "logClient 还没收到内核数据，正在重新订阅 " +
+                "attempt=$attempt gen=$generation",
+            if (attempt <= 2) "info" else "debug",
+        )
+        connectLogClientAttempt(generation, attempt)
+    }
+
+    /**
+     * RPC gate for urlTest/selectOutbound: before running, before
+     * the first status frame, or from a superseded session the
+     * daemon answers "invalid argument", which used to surface
+     * as a fake failure. Skip the RPC and report false instead.
+     */
+    private fun logClientRpcReady(
+        generation: Int,
+        client: CommandClient,
+    ): Boolean =
+        state == "running" && logClientReady &&
+            generation == logClientGeneration.get() &&
+            logClient === client
+
     private fun connectLogClientAttempt(generation: Int, attempt: Int) {
-        if (!logClientWanted || generation != logClientGeneration.get()) return
+        val instanceId: Int
+        val oldClient: CommandClient?
+        synchronized(logClientLock) {
+            if (!logClientWanted || logClientReady ||
+                generation != logClientGeneration.get() ||
+                state != "running"
+            ) {
+                return
+            }
+            instanceId = logClientInstanceId.incrementAndGet()
+            oldClient = logClient
+            logClient = null
+        }
+        // The ready check above ran under the lock, so this only
+        // ever disconnects a dead/not-yet-ready client.
         try {
-            try { logClient?.disconnect() } catch (_: Throwable) {}
+            oldClient?.disconnect()
+        } catch (_: Throwable) {
+        }
+        val client = try {
             val options = CommandClientOptions(
                 commands = listOf(
                     CommandLog,
@@ -1347,63 +1682,125 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                 // 1s: Uplink/Downlink are bytes-per-interval (== B/s).
                 statusInterval = 1_000_000_000L,
             )
-            val client = checkNotNull(newCommandClient(logClientHandler, options))
+            checkNotNull(
+                newCommandClient(
+                    newLogClientHandler(generation, instanceId),
+                    options,
+                ),
+            )
+        } catch (e: Throwable) {
+            stageLog(
+                "logClient create failed gen=$generation " +
+                    "attempt=$attempt: ${e.message}",
+                if (attempt == 0) "warn" else "debug",
+            )
+            scheduleLogClientRetry(
+                generation,
+                logClientRetryDelayMs(attempt),
+            )
+            return
+        }
+        synchronized(logClientLock) {
+            if (!logClientWanted ||
+                generation != logClientGeneration.get()
+            ) {
+                // Superseded while creating; do not install.
+                try {
+                    client.disconnect()
+                } catch (_: Throwable) {
+                }
+                return
+            }
             logClient = client
-            // Manual urltest sweep trigger for the Dart speed test.
-            KernelActions.urlTestGroup = { groupTag ->
+        }
+        // Manual urltest sweep trigger for the Dart speed test.
+        KernelActions.urlTestGroup = { groupTag ->
+            if (!logClientRpcReady(generation, client)) {
+                stageLog(
+                    "urlTest 跳过：内核还没就绪 state=$state " +
+                        "ready=$logClientReady gen=$generation " +
+                        "currentGen=${logClientGeneration.get()}",
+                    "debug",
+                )
+                false
+            } else {
                 try {
                     client.urlTest(groupTag)
                     true
                 } catch (e: Throwable) {
-                    stageLog("urlTest($groupTag) failed: ${e.message}")
+                    stageLog(
+                        "urlTest failed state=$state " +
+                            "ready=$logClientReady gen=$generation: " +
+                            "${e.message}",
+                        "warn",
+                    )
                     false
                 }
             }
-            // Live manual switch without a config reload. Binding
-            // verified against sing-box v1.15.0-beta.6 libbox:
-            // Go CommandClient.SelectOutbound(groupTag,
-            // outboundTag) error -> sing-ffi Kotlin
-            // selectOutbound(groupTag, outboundTag), same naming
-            // rule as URLTest -> urlTest above. Only selector
-            // groups accept it; anything else throws and the Dart
-            // side falls back to a hot reload.
-            KernelActions.selectOutbound = { groupTag, outboundTag ->
+        }
+        // Live manual switch without a config reload. Binding
+        // verified against sing-box v1.15.0-beta.6 libbox:
+        // Go CommandClient.SelectOutbound(groupTag,
+        // outboundTag) error -> sing-ffi Kotlin
+        // selectOutbound(groupTag, outboundTag), same naming
+        // rule as URLTest -> urlTest above. Only selector
+        // groups accept it; anything else throws and the Dart
+        // side falls back to a hot reload.
+        KernelActions.selectOutbound = { groupTag, outboundTag ->
+            if (!logClientRpcReady(generation, client)) {
+                stageLog(
+                    "selectOutbound 跳过：内核还没就绪 state=$state " +
+                        "ready=$logClientReady gen=$generation " +
+                        "currentGen=${logClientGeneration.get()}",
+                    "debug",
+                )
+                false
+            } else {
                 try {
                     client.selectOutbound(groupTag, outboundTag)
                     true
                 } catch (e: Throwable) {
                     stageLog(
-                        "selectOutbound($groupTag, $outboundTag) " +
-                            "failed: ${e.message}",
+                        "selectOutbound failed state=$state " +
+                            "ready=$logClientReady gen=$generation: " +
+                            "${e.message}",
+                        "warn",
                     )
                     false
                 }
             }
-            Thread({
-                try {
-                    client.connect()
-                    if (attempt == 0) stageLog("logClient connect returned")
-                } catch (e: Throwable) {
-                    stageLog("logClient connect failed: ${e.message}")
-                    scheduleLogClientRetry()
-                }
-            }, "skylane-log-client").start()
-        } catch (e: Throwable) {
-            stageLog("logClient create failed: ${e.message}")
-            scheduleLogClientRetry()
         }
-    }
-
-    private fun disconnectLogClient() {
-        KernelActions.urlTestGroup = null
-        KernelActions.selectOutbound = null
-        logClientWanted = false
-        logClientReady = false
-        logClientGeneration.incrementAndGet()
-        try {
-            logClient?.disconnect()
-        } catch (_: Throwable) {}
-        logClient = null
+        Thread({
+            try {
+                client.connect()
+                if (attempt == 0 &&
+                    isCurrentLogClient(generation, instanceId)
+                ) {
+                    stageLog("logClient connect returned gen=$generation")
+                }
+            } catch (e: Throwable) {
+                if (isCurrentLogClient(generation, instanceId) &&
+                    !logClientReady
+                ) {
+                    stageLog(
+                        "logClient connect failed gen=$generation " +
+                            "attempt=$attempt: ${e.message}",
+                        if (attempt == 0) "warn" else "debug",
+                    )
+                    scheduleLogClientRetry(
+                        generation,
+                        logClientRetryDelayMs(attempt),
+                    )
+                }
+            }
+        }, "skylane-log-client").start()
+        // No-first-frame watchdog: connect() returning normally
+        // is not proof the streams live. If no writeStatus frame
+        // arrives within 5 s (then backoff), resubscribe.
+        scheduleLogClientRetry(
+            generation,
+            logClientRetryDelayMs(attempt).coerceAtLeast(5_000L),
+        )
     }
 
     // ---- BoxService.Host (core callbacks, official structure) ----
@@ -1451,6 +1848,6 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
 
     override fun onDebugMessage(message: String) {
         Log.d(TAG, message)
-        KernelEvents.emitLog("info", "[core] $message")
+        KernelEvents.emitLog("debug", "[core] $message")
     }
 }

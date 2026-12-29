@@ -64,6 +64,41 @@ import 'dart:typed_data';
 
 import '../core/probe_auth.dart';
 
+/// 数据层展示文案的中英选择：面板按界面语言经
+/// [StunRequest.english] / classifyNat 的 english 传入，
+/// 默认中文保持既有口径（判定与测试不变）。
+String _pick(bool english, String zh, String en) => english ? en : zh;
+
+/// 服务器展示名本地化：默认表里的「（备用）」后缀在英文
+/// 界面下换成 (backup)；调用方自带的其他名称原样保留
+/// （用户数据，不翻译）。
+String _serverLabel(StunServer server, bool english) =>
+    english ? server.label.replaceAll('（备用）', ' (backup)') : server.label;
+
+/// 观测错误本地化：本层生成的已知错误在英文下映射；
+/// 通道 / 服务器返回的动态原文（OS 错误、error reason
+/// 等）原样保留，无法预先翻译。
+String _observationError(String error, bool english) {
+  if (!english) return error;
+  switch (error) {
+    case '超时无响应':
+      return 'timed out, no response';
+    case '超时':
+      return 'timed out';
+    case '响应报文不合法':
+      return 'invalid response packet';
+    case '响应缺少映射地址':
+      return 'response missing mapped address';
+  }
+  if (error.startsWith('服务器返回错误 ')) {
+    return error
+        .replaceFirst('服务器返回错误 ', 'server returned error ')
+        .replaceAll('（', ' (')
+        .replaceAll('）', ')');
+  }
+  return error;
+}
+
 /// 一台公开 STUN 服务器。来源见库注释；只用 binding
 /// request，不带任何账号 / 令牌。
 class StunServer {
@@ -135,6 +170,7 @@ class StunRequest {
     required this.proxyPort,
     this.probeAvailable = true,
     this.probeUnavailableReason,
+    this.english = false,
     this.servers = kDefaultStunServers,
     this.perServerTimeout = const Duration(milliseconds: 2500),
   });
@@ -149,6 +185,10 @@ class StunRequest {
   /// false，与测速同一口径）。
   final bool probeAvailable;
   final String? probeUnavailableReason;
+
+  /// true 时判定依据 / 路线说明 / 错误信息用英文（面板按
+  /// 界面语言传）；默认中文。出口展示名由调用方按语言组装。
+  final bool english;
   final List<StunServer> servers;
 
   /// 单台服务器总等待（含重传）。三台全超时约 7.5 秒封顶。
@@ -579,31 +619,59 @@ NatClassification classifyNat({
   required bool viaKernel,
   int? localPort,
   List<String> localAddresses = const <String>[],
+  bool english = false,
 }) {
   final List<StunObservation> ok =
       observations.where((StunObservation o) => o.ok).toList();
   final List<String> basis = <String>[];
 
   if (ok.isEmpty) {
-    basis.add('${observations.length} 台 STUN 服务器均无响应（每台已重传），UDP 在这条出口上不通或被拦截');
+    basis.add(_pick(
+        english,
+        '${observations.length} 台 STUN 服务器均无响应（每台已重传），UDP 在这条出口上不通或被拦截',
+        'None of the ${observations.length} STUN servers responded '
+            '(each was retried); UDP does not work on this exit or is blocked'));
     basis.add(viaKernel
-        ? '可能原因：节点不支持 UDP、内核 / 节点拦截 UDP，或出口侧防火墙丢弃；单凭本次结果分不清是哪一种'
-        : '可能原因：本地防火墙、路由器或运营商拦截 UDP，或服务器不可达；单凭本次结果分不清是哪一种');
+        ? _pick(
+            english,
+            '可能原因：节点不支持 UDP、内核 / 节点拦截 UDP，或出口侧防火墙丢弃；单凭本次结果分不清是哪一种',
+            'Possible causes: the node lacks UDP support, the core / node '
+                'blocks UDP, or an exit-side firewall drops it; this result '
+                'alone cannot tell which')
+        : _pick(
+            english,
+            '可能原因：本地防火墙、路由器或运营商拦截 UDP，或服务器不可达；单凭本次结果分不清是哪一种',
+            'Possible causes: a local firewall, router or ISP blocks UDP, '
+                'or the servers are unreachable; this result alone cannot '
+                'tell which'));
     for (final StunObservation o in observations) {
-      if (o.error != null) basis.add('${o.server.label}：${o.error}');
+      if (o.error != null) {
+        basis.add('${_serverLabel(o.server, english)}'
+            '${english ? ': ' : '：'}${_observationError(o.error!, english)}');
+      }
     }
     return NatClassification(NatVerdict.udpBlocked, basis);
   }
 
   for (final StunObservation o in ok) {
-    basis.add('${o.server.label}（${o.server.endpoint}）看到的映射 '
-        '${o.mappedEndpoint}'
-        '${o.rttMs == null ? '' : '，往返 ${o.rttMs!.toStringAsFixed(0)} ms'}');
+    basis.add(_pick(
+        english,
+        '${o.server.label}（${o.server.endpoint}）看到的映射 '
+            '${o.mappedEndpoint}'
+            '${o.rttMs == null ? '' : '，往返 ${o.rttMs!.toStringAsFixed(0)} ms'}',
+        '${_serverLabel(o.server, true)} (${o.server.endpoint}) saw '
+            'mapping ${o.mappedEndpoint}'
+            '${o.rttMs == null ? '' : ', round trip ${o.rttMs!.toStringAsFixed(0)} ms'}'));
   }
   final List<StunObservation> failed =
       observations.where((StunObservation o) => !o.ok).toList();
   for (final StunObservation o in failed) {
-    basis.add('${o.server.label} 无可用响应（${o.error ?? '超时'}），未计入判定');
+    basis.add(_pick(
+        english,
+        '${o.server.label} 无可用响应（${o.error ?? '超时'}），未计入判定',
+        '${_serverLabel(o.server, true)} gave no usable response '
+            '(${_observationError(o.error ?? '超时', true)}); excluded '
+            'from the verdict'));
   }
 
   // 开放 / 无 NAT：仅直连且映射地址就是本机网卡地址。
@@ -614,21 +682,36 @@ NatClassification classifyNat({
           parsed.address,
     };
     if (ok.every((StunObservation o) => locals.contains(o.mappedAddress))) {
-      basis.add('映射地址与本机网卡地址一致，地址没有被 NAT 改写（开放 / 无 NAT）');
+      basis.add(_pick(
+          english,
+          '映射地址与本机网卡地址一致，地址没有被 NAT 改写（开放 / 无 NAT）',
+          'The mapped address matches a local interface address; the '
+              'address was not rewritten by NAT (open / no NAT)'));
       if (localPort != null &&
           ok.every((StunObservation o) => o.mappedPort == localPort)) {
-        basis.add('映射端口与本机发送端口一致（端口也未改写）');
+        basis.add(_pick(english, '映射端口与本机发送端口一致（端口也未改写）',
+            'The mapped port matches the local sending port (port not rewritten either)'));
       } else if (localPort != null) {
-        basis.add('映射端口与本机发送端口不同，端口被改写过，'
-            '但地址未改写，对入站可达性的影响通常较小');
+        basis.add(_pick(
+            english,
+            '映射端口与本机发送端口不同，端口被改写过，'
+                '但地址未改写，对入站可达性的影响通常较小',
+            'The mapped port differs from the local sending port (port '
+                'rewritten), but the address was not, which usually has '
+                'little effect on inbound reachability'));
       }
       return NatClassification(NatVerdict.openNoNat, basis);
     }
   }
 
   if (ok.length < 2) {
-    basis.add('只有一台服务器有响应：能确认 UDP 通、映射如上，'
-        '但没有第二个目的地可比，NAT 类型无法判定');
+    basis.add(_pick(
+        english,
+        '只有一台服务器有响应：能确认 UDP 通、映射如上，'
+            '但没有第二个目的地可比，NAT 类型无法判定',
+        'Only one server responded: UDP works and the mapping is as '
+            'above, but with no second destination to compare, the NAT '
+            'type cannot be determined'));
     return NatClassification(NatVerdict.udpOkUnknown, basis);
   }
 
@@ -639,29 +722,61 @@ NatClassification classifyNat({
       .every((StunObservation o) => o.mappedAddress == ok.first.mappedAddress);
 
   if (sameEndpoint) {
-    basis.add('不同目的地看到的映射 IP:端口完全一致（端点无关映射），属锥形类倾向');
-    basis.add('全锥 / 受限锥 / 端口受限锥的区别在过滤行为，'
-        '现代 STUN 服务器普遍不支持该项测试，本工具不强行区分');
+    basis.add(_pick(
+        english,
+        '不同目的地看到的映射 IP:端口完全一致（端点无关映射），属锥形类倾向',
+        'Different destinations saw exactly the same mapped IP:port '
+            '(endpoint-independent mapping): cone-like'));
+    basis.add(_pick(
+        english,
+        '全锥 / 受限锥 / 端口受限锥的区别在过滤行为，'
+            '现代 STUN 服务器普遍不支持该项测试，本工具不强行区分',
+        'Full / restricted / port-restricted cone differ in filtering '
+            'behaviour, which modern STUN servers generally cannot test; '
+            'this tool does not force a distinction'));
     if (viaKernel) {
-      basis.add('走内核 / 节点时映射仍完全一致，说明该出口的 UDP 映射稳定');
+      basis.add(_pick(
+          english,
+          '走内核 / 节点时映射仍完全一致，说明该出口的 UDP 映射稳定',
+          'The mapping stayed identical via the core / node, so this '
+              "exit's UDP mapping is stable"));
     }
     return NatClassification(NatVerdict.coneLike, basis);
   }
 
   if (sameAddress) {
-    basis.add('映射 IP 一致但端口随目的地变化（端点相关映射），属对称类倾向');
+    basis.add(_pick(
+        english,
+        '映射 IP 一致但端口随目的地变化（端点相关映射），属对称类倾向',
+        'The mapped IP is the same but the port changes per destination '
+            '(endpoint-dependent mapping): symmetric-like'));
     if (viaKernel) {
-      basis.add('注意：内核 / 节点可能为每个目的地新建 UDP 会话，'
-          '端口变化也可能来自会话分配，不必然是 NAT 对称');
+      basis.add(_pick(
+          english,
+          '注意：内核 / 节点可能为每个目的地新建 UDP 会话，'
+              '端口变化也可能来自会话分配，不必然是 NAT 对称',
+          'Note: the core / node may open a new UDP session per '
+              'destination, so the port change may come from session '
+              'allocation rather than symmetric NAT'));
     }
     return NatClassification(NatVerdict.symmetricLike, basis);
   }
 
-  basis.add('映射 IP 也随目的地变化，属对称 / 多出口倾向'
-      '（也可能是运营商 CGNAT 地址池或节点多出口轮换）');
+  basis.add(_pick(
+      english,
+      '映射 IP 也随目的地变化，属对称 / 多出口倾向'
+          '（也可能是运营商 CGNAT 地址池或节点多出口轮换）',
+      'The mapped IP also changes per destination: symmetric / '
+          'multi-exit tendency (could also be an ISP CGNAT pool or '
+          'rotating node exits)'));
   if (viaKernel) {
-    basis.add('走池时出口 IP 不稳定还会影响需要固定出口的服务，'
-        '但本工具只诊断、不自动改选节点');
+    basis.add(_pick(
+        english,
+        '走池时出口 IP 不稳定还会影响需要固定出口的服务，'
+            '但本工具只诊断、不自动改选节点',
+        'An unstable exit IP can also break services that need a fixed '
+            'exit, but this tool only diagnoses and never changes node '
+            'selection automatically'));
   }
   return NatClassification(NatVerdict.symmetricLike, basis);
 }
@@ -805,9 +920,15 @@ class StunNatRunner {
         finishedAt: DateTime.now(),
         verdict: NatVerdict.inconclusive,
         basis: <String>[
-          'UDP 通道未能建立：${e.message}',
-          '这只能说明这条出口的 UDP 通道不可用（节点不支持 UDP、'
-              '关联被拒或认证失败等），不能据此判定 NAT 类型',
+          _pick(request.english, 'UDP 通道未能建立：${e.message}',
+              'UDP channel could not be established: ${e.message}'),
+          _pick(
+              request.english,
+              '这只能说明这条出口的 UDP 通道不可用（节点不支持 UDP、'
+                  '关联被拒或认证失败等），不能据此判定 NAT 类型',
+              'This only shows the UDP channel on this exit is unavailable '
+                  '(node lacks UDP support, association refused, auth '
+                  'failed, etc.); it says nothing about the NAT type'),
         ],
         observations: const <StunObservation>[],
         routeNote: routeNote,
@@ -827,7 +948,7 @@ class StunNatRunner {
         final StunServer server = request.servers[i];
         onProgress?.call(StunProgress(
           exitLabel: request.exit.label,
-          serverLabel: server.label,
+          serverLabel: _serverLabel(server, request.english),
           serverIndex: i,
           serverCount: request.servers.length,
         ));
@@ -836,6 +957,7 @@ class StunNatRunner {
           server,
           request.perServerTimeout,
           token,
+          request.english,
         ));
       }
     } finally {
@@ -848,6 +970,7 @@ class StunNatRunner {
       viaKernel: request.exit.viaKernel,
       localPort: sessionLocalPort,
       localAddresses: sessionLocalAddresses,
+      english: request.english,
     );
     return StunProbeResult(
       exit: request.exit,
@@ -859,7 +982,8 @@ class StunNatRunner {
       routeNote: routeNote,
       localEndpoint: request.exit.viaKernel || sessionLocalPort == null
           ? null
-          : '本机发送端口 $sessionLocalPort',
+          : _pick(request.english, '本机发送端口 $sessionLocalPort',
+              'Local sending port $sessionLocalPort'),
     );
   }
 
@@ -870,6 +994,7 @@ class StunNatRunner {
     StunServer server,
     Duration timeout,
     StunCancelToken token,
+    bool english,
   ) async {
     final Uint8List txn = newStunTransactionId();
     final Uint8List payload = buildStunBindingRequest(txn);
@@ -915,7 +1040,7 @@ class StunNatRunner {
       }
       token.throwIfCancelled();
       if (datagram == null) {
-        lastError = '超时无响应';
+        lastError = _pick(english, '超时无响应', 'timed out, no response');
         continue;
       }
       final StunBindingResponse? response = parseStunBindingResponse(
@@ -923,7 +1048,7 @@ class StunNatRunner {
         expectedTransactionId: txn,
       );
       if (response == null) {
-        lastError = '响应报文不合法';
+        lastError = _pick(english, '响应报文不合法', 'invalid response packet');
         continue;
       }
       if (response.isError) {
@@ -931,12 +1056,17 @@ class StunNatRunner {
           server: server,
           sourceEndpoint: datagram.sourceEndpoint,
           attempts: attempts,
-          error: '服务器返回错误 ${response.errorCode}'
-              '${response.errorReason == null || response.errorReason!.isEmpty ? '' : '（${response.errorReason}）'}',
+          error: _pick(
+              english,
+              '服务器返回错误 ${response.errorCode}'
+                  '${response.errorReason == null || response.errorReason!.isEmpty ? '' : '（${response.errorReason}）'}',
+              'server returned error ${response.errorCode}'
+                  '${response.errorReason == null || response.errorReason!.isEmpty ? '' : ' (${response.errorReason})'}'),
         );
       }
       if (!response.hasMapping) {
-        lastError = '响应缺少映射地址';
+        lastError =
+            _pick(english, '响应缺少映射地址', 'response missing mapped address');
         continue;
       }
       return StunObservation(
@@ -951,7 +1081,7 @@ class StunNatRunner {
     return StunObservation(
       server: server,
       attempts: attempts,
-      error: lastError ?? '超时无响应',
+      error: lastError ?? _pick(english, '超时无响应', 'timed out, no response'),
     );
   }
 
@@ -959,34 +1089,66 @@ class StunNatRunner {
     switch (request.exit.kind) {
       case StunExitKind.pool:
         if (request.proxyPort <= 0) {
-          throw const StunException(
-              StunErrorKind.unavailable, '未连接或混合端口关闭，无法按出口池检测（连上后再测，或测本机直连）');
+          throw StunException(
+              StunErrorKind.unavailable,
+              _pick(
+                  request.english,
+                  '未连接或混合端口关闭，无法按出口池检测（连上后再测，或测本机直连）',
+                  'Not connected or the mixed port is off; cannot measure '
+                      'by exit pool (connect first, or measure direct)'));
         }
         if (!request.probeAvailable) {
           throw StunException(
             StunErrorKind.unavailable,
-            request.probeUnavailableReason ?? '当前配置下不可选池检测（探针用户未下发），只能测实际路线',
+            request.probeUnavailableReason ??
+                _pick(
+                    request.english,
+                    '当前配置下不可选池检测（探针用户未下发），只能测实际路线',
+                    'Pool measurement is unavailable in the current setup '
+                        '(probe user not provisioned); only the actual '
+                        'route can be measured'),
           );
         }
       case StunExitKind.actualRoute:
         if (request.proxyPort <= 0) {
-          throw const StunException(
-              StunErrorKind.unavailable, '未连接或混合端口关闭，没有实际路线可测（此时本机直连即基线）');
+          throw StunException(
+              StunErrorKind.unavailable,
+              _pick(
+                  request.english,
+                  '未连接或混合端口关闭，没有实际路线可测（此时本机直连即基线）',
+                  'Not connected or the mixed port is off; there is no '
+                      'actual route to measure (direct is the baseline '
+                      'right now)'));
         }
       case StunExitKind.direct:
         break; // 本机 socket 恒可测。
     }
     if (request.servers.isEmpty) {
-      throw const StunException(StunErrorKind.protocol, '没有可用的 STUN 服务器');
+      throw StunException(
+          StunErrorKind.protocol,
+          _pick(
+              request.english, '没有可用的 STUN 服务器', 'No STUN servers available'));
     }
   }
 
   String _routeNote(StunRequest request) => switch (request.exit.kind) {
-        StunExitKind.pool =>
-          '经本地混合入站 SOCKS5 UDP、以探针用户锁定「${request.exit.label}」出口实测',
-        StunExitKind.actualRoute => '经本地混合入站 SOCKS5 UDP、按当前分流规则的实际路线实测（不代表某个池）',
-        StunExitKind.direct =>
-          '本机 UDP socket 直连实测（本应用流量排除出 TUN，不经内核），反映本地网络 NAT',
+        StunExitKind.pool => _pick(
+            request.english,
+            '经本地混合入站 SOCKS5 UDP、以探针用户锁定「${request.exit.label}」出口实测',
+            'Measured via local mixed-inbound SOCKS5 UDP with the probe '
+                'user pinned to the "${request.exit.label}" exit'),
+        StunExitKind.actualRoute => _pick(
+            request.english,
+            '经本地混合入站 SOCKS5 UDP、按当前分流规则的实际路线实测（不代表某个池）',
+            'Measured via local mixed-inbound SOCKS5 UDP on the actual '
+                'route from current routing rules (does not represent a '
+                'specific pool)'),
+        StunExitKind.direct => _pick(
+            request.english,
+            '本机 UDP socket 直连实测（本应用流量排除出 TUN，不经内核），反映本地网络 NAT',
+            'Direct measurement via a local UDP socket (this app is '
+                'excluded from the TUN and bypasses the core); reflects '
+                'the local network NAT'),
       };
 }
 
@@ -1004,7 +1166,7 @@ class RealStunTransport implements StunTransport {
   Future<StunSession> open(
       StunRequest request, StunCancelToken cancelToken) async {
     if (request.exit.kind == StunExitKind.direct) {
-      return _DirectStunSession.open(cancelToken);
+      return _DirectStunSession.open(cancelToken, english: request.english);
     }
     return _SocksUdpStunSession.open(request, cancelToken);
   }
@@ -1039,7 +1201,7 @@ Future<List<String>> _localInterfaceAddresses() async {
 /// 基于 [RawDatagramSocket] 的会话基类：单 socket 复用、
 /// 杂包过滤、取消关 socket。
 abstract class _UdpSocketSession implements StunSession {
-  _UdpSocketSession(this._socket, this._localAddresses)
+  _UdpSocketSession(this._socket, this._localAddresses, {this.english = false})
       : _localPort = _socket.port {
     // 单 socket 只挂一个常驻监听，exchange 之间靠 _pending
     // 分发：同一本地端点复用是映射比较的前提，反复
@@ -1064,6 +1226,9 @@ abstract class _UdpSocketSession implements StunSession {
 
   final RawDatagramSocket _socket;
   final List<String> _localAddresses;
+
+  /// 通道错误文案语言（随请求传入，默认中文）。
+  final bool english;
 
   /// 绑定时缓存：socket 关闭后读 port 会抛 SocketException，
   /// 而 runner 在关会话后还要用它写结果。
@@ -1124,8 +1289,10 @@ abstract class _UdpSocketSession implements StunSession {
       _socket.send(wrapped.wire, wrapped.address, wrapped.port);
     } on SocketException catch (e) {
       _finishPending(null);
-      throw StunSessionException(
-          'UDP 发送失败（${e.osError?.message ?? e.message}）');
+      throw StunSessionException(_pick(
+          english,
+          'UDP 发送失败（${e.osError?.message ?? e.message}）',
+          'UDP send failed (${e.osError?.message ?? e.message})'));
     }
     return completer.future;
   }
@@ -1149,14 +1316,18 @@ class _PendingExchange {
 }
 
 class _DirectStunSession extends _UdpSocketSession {
-  _DirectStunSession(super.socket, super.localAddresses);
+  _DirectStunSession(super.socket, super.localAddresses, {super.english});
 
-  static Future<_DirectStunSession> open(StunCancelToken cancelToken) async {
+  static Future<_DirectStunSession> open(StunCancelToken cancelToken,
+      {bool english = false}) async {
     final RawDatagramSocket socket;
     try {
       socket = await _bindUdpSocket();
     } catch (e) {
-      throw StunSessionException('本机 UDP socket 绑定失败（${e.runtimeType}）');
+      throw StunSessionException(_pick(
+          english,
+          '本机 UDP socket 绑定失败（${e.runtimeType}）',
+          'Failed to bind a local UDP socket (${e.runtimeType})'));
     }
     cancelToken.onCancel(() {
       try {
@@ -1164,7 +1335,7 @@ class _DirectStunSession extends _UdpSocketSession {
       } catch (_) {}
     });
     final List<String> addresses = await _localInterfaceAddresses();
-    return _DirectStunSession(socket, addresses);
+    return _DirectStunSession(socket, addresses, english: english);
   }
 
   @override
@@ -1181,10 +1352,12 @@ class _DirectStunSession extends _UdpSocketSession {
     try {
       resolved = await InternetAddress.lookup(host);
     } catch (_) {
-      throw StunSessionException('STUN 服务器域名解析失败：$host');
+      throw StunSessionException(_pick(english, 'STUN 服务器域名解析失败：$host',
+          'Failed to resolve STUN server host: $host'));
     }
     if (resolved.isEmpty) {
-      throw StunSessionException('STUN 服务器域名解析无结果：$host');
+      throw StunSessionException(_pick(english, 'STUN 服务器域名解析无结果：$host',
+          'STUN server host resolved to nothing: $host'));
     }
     final InternetAddress chosen = resolved.firstWhere(
       (InternetAddress a) => a.type == InternetAddressType.IPv4,
@@ -1209,8 +1382,9 @@ class _SocksUdpStunSession extends _UdpSocketSession {
     RawDatagramSocket socket,
     this._control,
     this._relayAddress,
-    this._relayPort,
-  ) : super(socket, const <String>[]);
+    this._relayPort, {
+    bool english = false,
+  }) : super(socket, const <String>[], english: english);
 
   final Socket _control;
   final InternetAddress _relayAddress;
@@ -1220,12 +1394,14 @@ class _SocksUdpStunSession extends _UdpSocketSession {
     StunRequest request,
     StunCancelToken cancelToken,
   ) async {
+    final bool en = request.english;
     final InternalProxyCredential? credential = resolveInternalProxyCredential(
       port: request.proxyPort,
       username: request.exit.probeUsername,
     );
     if (credential == null) {
-      throw const StunSessionException('混合端口不可用，无法建立 SOCKS5 UDP 通道');
+      throw StunSessionException(_pick(en, '混合端口不可用，无法建立 SOCKS5 UDP 通道',
+          'Mixed port unavailable; cannot open a SOCKS5 UDP channel'));
     }
     final Socket control;
     try {
@@ -1235,28 +1411,38 @@ class _SocksUdpStunSession extends _UdpSocketSession {
         timeout: const Duration(seconds: 5),
       );
     } catch (_) {
-      throw const StunSessionException('连接本地混合入站失败（内核未运行或端口不对）');
+      throw StunSessionException(_pick(
+          en,
+          '连接本地混合入站失败（内核未运行或端口不对）',
+          'Failed to connect to the local mixed inbound (core not '
+              'running or wrong port)'));
     }
     cancelToken.onCancel(() => control.destroy());
     try {
-      final _SocksReader reader = _SocksReader(control);
+      final _SocksReader reader = _SocksReader(control, english: en);
       // 问候：只报用户名/密码认证（混合入站恒要求认证）。
       control.add(const <int>[0x05, 0x01, 0x02]);
       await control.flush();
       final Uint8List greeting = await reader.read(2);
       if (greeting[0] != 0x05 || greeting[1] != 0x02) {
-        throw const StunSessionException('混合入站未接受 SOCKS5 用户名/密码认证');
+        throw StunSessionException(_pick(en, '混合入站未接受 SOCKS5 用户名/密码认证',
+            'Mixed inbound did not accept SOCKS5 username/password auth'));
       }
       final List<int> user = credential.username.codeUnits;
       final List<int> pass = credential.password.codeUnits;
       if (user.length > 255 || pass.length > 255) {
-        throw const StunSessionException('探针凭据过长，无法走 SOCKS5 认证');
+        throw StunSessionException(_pick(en, '探针凭据过长，无法走 SOCKS5 认证',
+            'Probe credential too long for SOCKS5 auth'));
       }
       control.add(<int>[0x01, user.length, ...user, pass.length, ...pass]);
       await control.flush();
       final Uint8List auth = await reader.read(2);
       if (auth[1] != 0x00) {
-        throw const StunSessionException('SOCKS5 认证被拒（探针用户未下发或凭据已轮换，请重连后再测）');
+        throw StunSessionException(_pick(
+            en,
+            'SOCKS5 认证被拒（探针用户未下发或凭据已轮换，请重连后再测）',
+            'SOCKS5 auth refused (probe user not provisioned or '
+                'credential rotated; reconnect and retry)'));
       }
       // UDP ASSOCIATE：客户端 UDP 地址报 0.0.0.0:0，
       // 由内核回中继端点。
@@ -1275,11 +1461,15 @@ class _SocksUdpStunSession extends _UdpSocketSession {
       await control.flush();
       final Uint8List head = await reader.read(4);
       if (head[0] != 0x05) {
-        throw const StunSessionException('SOCKS5 UDP 关联响应不合法');
+        throw StunSessionException(_pick(en, 'SOCKS5 UDP 关联响应不合法',
+            'Invalid SOCKS5 UDP association response'));
       }
       if (head[1] != 0x00) {
-        throw StunSessionException(
-            'SOCKS5 UDP 关联被拒（回复码 ${head[1]}；该出口可能不支持 UDP）');
+        throw StunSessionException(_pick(
+            en,
+            'SOCKS5 UDP 关联被拒（回复码 ${head[1]}；该出口可能不支持 UDP）',
+            'SOCKS5 UDP association refused (reply code ${head[1]}; '
+                'this exit may not support UDP)'));
       }
       final int atyp = head[3];
       final InternetAddress relayAddress;
@@ -1296,12 +1486,14 @@ class _SocksUdpStunSession extends _UdpSocketSession {
         relayAddress =
             InternetAddress.tryParse(host) ?? InternetAddress.loopbackIPv4;
       } else {
-        throw const StunSessionException('SOCKS5 UDP 中继地址类型不合法');
+        throw StunSessionException(_pick(en, 'SOCKS5 UDP 中继地址类型不合法',
+            'Invalid SOCKS5 UDP relay address type'));
       }
       final Uint8List portBytes = await reader.read(2);
       final int relayPort = (portBytes[0] << 8) | portBytes[1];
       if (relayPort <= 0) {
-        throw const StunSessionException('SOCKS5 UDP 中继端口不合法');
+        throw StunSessionException(
+            _pick(en, 'SOCKS5 UDP 中继端口不合法', 'Invalid SOCKS5 UDP relay port'));
       }
       final InternetAddress effectiveRelay =
           relayAddress.address == '0.0.0.0' || relayAddress.address == '::'
@@ -1311,7 +1503,10 @@ class _SocksUdpStunSession extends _UdpSocketSession {
       try {
         udp = await _bindUdpSocket();
       } catch (e) {
-        throw StunSessionException('本机 UDP socket 绑定失败（${e.runtimeType}）');
+        throw StunSessionException(_pick(
+            en,
+            '本机 UDP socket 绑定失败（${e.runtimeType}）',
+            'Failed to bind a local UDP socket (${e.runtimeType})'));
       }
       cancelToken.onCancel(() {
         try {
@@ -1321,11 +1516,15 @@ class _SocksUdpStunSession extends _UdpSocketSession {
       // 握手完成：暂停读取（控制连接只用来保持关联存活，
       // 关闭它即终止 UDP 关联）。
       reader.pause();
-      return _SocksUdpStunSession(udp, control, effectiveRelay, relayPort);
+      return _SocksUdpStunSession(udp, control, effectiveRelay, relayPort,
+          english: en);
     } catch (e) {
       control.destroy();
       if (e is StunSessionException) rethrow;
-      throw StunSessionException('SOCKS5 UDP 通道建立失败（${e.runtimeType}）');
+      throw StunSessionException(_pick(
+          en,
+          'SOCKS5 UDP 通道建立失败（${e.runtimeType}）',
+          'Failed to open the SOCKS5 UDP channel (${e.runtimeType})'));
     }
   }
 
@@ -1345,7 +1544,8 @@ class _SocksUdpStunSession extends _UdpSocketSession {
     } else {
       final List<int> name = host.codeUnits;
       if (name.length > 255) {
-        throw const StunSessionException('STUN 服务器域名过长');
+        throw StunSessionException(
+            _pick(english, 'STUN 服务器域名过长', 'STUN server host name too long'));
       }
       header
         ..add(0x03)
@@ -1412,14 +1612,15 @@ class _SocksUdpStunSession extends _UdpSocketSession {
 
 /// SOCKS 握手阶段的定长读取（带超时，防内核无响应挂死）。
 class _SocksReader {
-  _SocksReader(Socket socket) {
+  _SocksReader(Socket socket, {this.english = false}) {
     _sub = socket.listen(
       (Uint8List chunk) {
         _buffer.addAll(chunk);
         _pump();
       },
       onError: (Object e) => _fail(e),
-      onDone: () => _fail(const StunSessionException('混合入站关闭了连接')),
+      onDone: () => _fail(StunSessionException(
+          _pick(english, '混合入站关闭了连接', 'Mixed inbound closed the connection'))),
     );
   }
 
@@ -1428,6 +1629,9 @@ class _SocksReader {
       <({int count, Completer<Uint8List> completer})>[];
   late final StreamSubscription<Uint8List> _sub;
   Object? _error;
+
+  /// 握手错误文案语言（随请求传入，默认中文）。
+  final bool english;
 
   void _pump() {
     while (_waiters.isNotEmpty && _buffer.length >= _waiters.first.count) {
@@ -1460,7 +1664,8 @@ class _SocksReader {
     _pump();
     return completer.future.timeout(
       const Duration(seconds: 5),
-      onTimeout: () => throw const StunSessionException('混合入站 SOCKS5 握手超时'),
+      onTimeout: () => throw StunSessionException(_pick(english,
+          '混合入站 SOCKS5 握手超时', 'Mixed inbound SOCKS5 handshake timed out')),
     );
   }
 }
