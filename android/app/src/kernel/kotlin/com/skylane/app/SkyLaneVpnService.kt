@@ -1257,19 +1257,22 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                                 // PackageNames() StringIterator
                                 // accessor becomes a List<String>
                                 // property, like conn.chain; Go
-                                // ProcessID/UserID become
-                                // processId/userId, as in
-                                // ConnectionOwner). CI compiles this
-                                // against the real AAR; a renamed
-                                // binding fails there, not silently.
+                                // ProcessID/UserID keep the capital
+                                // ID in Kotlin: processID/userID,
+                                // verified against official
+                                // sing-box-for-android Connection.kt
+                                // (unlike ConnectionOwner.UserId ->
+                                // userId). ProcessInfo is a value
+                                // struct, not nullable; presence is
+                                // conn.hasProcessInfo.
                                 "source" to conn.source,
                                 "inbound" to conn.inbound,
                                 "inboundType" to conn.inboundType,
                                 "user" to conn.user,
-                                "processInfo" to conn.processInfo?.let { info ->
+                                "processInfo" to if (!conn.hasProcessInfo) null else conn.processInfo.let { info ->
                                     mapOf<String, Any?>(
-                                        "processId" to info.processId,
-                                        "userId" to info.userId,
+                                        "processId" to info.processID,
+                                        "userId" to info.userID,
                                         "userName" to info.userName,
                                         "processPath" to info.processPath,
                                         "packageNames" to info.packageNames,
