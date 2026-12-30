@@ -151,6 +151,9 @@ void main() {
     // 与其它 widget 测试一致；真目录落盘会让 fake-async 挂死。
     final AppController controller = AppController();
     controller.replaceState(sampleState());
+    // Restore never adopts secrets from a backup; the password
+    // lives on this device only.
+    controller.settings.webdavPassword = 'super-secret';
     final EngineController engine =
         EngineController(app: controller, store: MemoryEngineStateStore());
     addTearDown(engine.dispose);

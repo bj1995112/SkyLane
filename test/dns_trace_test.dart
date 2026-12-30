@@ -351,7 +351,7 @@ void main() {
         result.steps.map((DnsTraceStep s) => s.title).toList(),
         <String>[
           'DNS 规则与服务器',
-          '实测解析 · 系统解析器',
+          '实测解析 · 系统解析器（本机直连）',
           '实测解析 · 所选 DoH 服务器',
           'FakeIP 判定',
           '策略与最终出口',
@@ -360,7 +360,8 @@ void main() {
       expect(result.steps[0].evidence, DnsTraceEvidence.derived);
       expect(result.steps[0].detail, contains('dns-direct'));
       expect(result.steps[1].evidence, DnsTraceEvidence.measured);
-      expect(result.steps[1].detail, contains('经 TUN'));
+      expect(result.steps[1].detail, contains('永不进 TUN'));
+      expect(result.steps[1].detail, contains('直连基线'));
       expect(result.steps[2].detail, contains('直连查询 dns.alidns.com'));
       expect(result.steps[3].trailing, '真实 IP');
       expect(result.steps[4].detail, contains('出口池「默认池」'));
@@ -573,7 +574,7 @@ void main() {
         result.steps.map((DnsTraceStep s) => s.title).toList(),
         <String>[
           'DNS rules & server',
-          'Measured · system resolver',
+          'Measured · system resolver (direct from this device)',
           'Measured · selected DoH server',
           'FakeIP check',
           'Policy & final exit',
@@ -765,7 +766,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 200));
       await tester.pump(const Duration(milliseconds: 200));
       expect(find.text('DNS rules & server'), findsOneWidget);
-      expect(find.text('Measured · system resolver'), findsOneWidget);
+      expect(find.text('Measured · system resolver (direct from this device)'),
+          findsOneWidget);
       expect(find.text('FakeIP check'), findsOneWidget);
       expect(find.text('Policy & final exit'), findsOneWidget);
       expect(find.text('Measured'), findsWidgets);

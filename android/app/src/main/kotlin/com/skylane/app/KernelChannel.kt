@@ -333,6 +333,38 @@ object KernelChannel {
                             }
                         }
                     }
+                    "updateNotificationLabels" -> {
+                        // Only a running/starting service has a
+                        // notification to refresh; never start the
+                        // service just to rename labels.
+                        if (KernelState.state == "running" ||
+                            KernelState.state == "starting"
+                        ) {
+                            val intent = Intent(
+                                activity,
+                                SkyLaneVpnService::class.java,
+                            ).setAction(SkyLaneVpnService.ACTION_UPDATE_LABELS)
+                                .putExtra(
+                                    SkyLaneVpnService.EXTRA_PROFILE_NAME,
+                                    call.argument<String>("profileName"),
+                                )
+                                .putExtra(
+                                    SkyLaneVpnService.EXTRA_EXIT_NAME,
+                                    call.argument<String>("exitName"),
+                                )
+                                .putExtra(
+                                    SkyLaneVpnService.EXTRA_MODE_LABEL,
+                                    call.argument<String>("modeLabel"),
+                                )
+                            try {
+                                activity.startService(intent)
+                            } catch (_: Exception) {
+                                // Background-start restriction: the
+                                // next start/reload carries labels.
+                            }
+                        }
+                        result.success(null)
+                    }
                     "stop" -> {
                         // 显式停止后开机不再自动恢复。
                         BootState.markStopped(activity)

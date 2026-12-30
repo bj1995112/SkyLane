@@ -62,6 +62,11 @@ Map<String, dynamic> _map(Object? v) {
 // Proxy nodes & subscriptions
 // ---------------------------------------------------------------------------
 
+final RegExp _uuidPattern = RegExp(
+  r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-'
+  r'[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+);
+
 /// Protocols SkyLane can import and compile to sing-box outbounds.
 enum ProxyProtocol {
   shadowsocks,
@@ -214,6 +219,86 @@ class ProxyNode {
       (!isInfoNode || forceUsable) &&
       !isXhttpNode &&
       !isTailscaleEndpoint;
+
+  /// [isUsableExit] plus the parameter completeness the compiler's
+  /// pre-start validation requires (server/port, credentials in a
+  /// form the kernel accepts, ShadowTLS handshake host, a transport
+  /// sing-box can dial). A node failing this may still sit in a pool
+  /// (the compiler isolates broken non-pinned members), but it must
+  /// never be offered where picking it makes the whole config fail
+  /// validation — chain hops / node upstreams keep broken fronts as
+  /// hard errors instead of isolating them.
+  bool get isCompilableExit {
+    if (!isUsableExit) return false;
+    if (server.trim().isEmpty || port < 1 || port > 65535) return false;
+    bool blank(String? v) => v == null || v.trim().isEmpty;
+    final bool credentialsOk = switch (protocol) {
+      ProxyProtocol.shadowsocks => !blank(method) && !blank(password),
+      ProxyProtocol.vmess ||
+      ProxyProtocol.vless =>
+        _uuidPattern.hasMatch((uuid ?? '').trim()),
+      ProxyProtocol.trojan ||
+      ProxyProtocol.hysteria2 ||
+      ProxyProtocol.anytls =>
+        !blank(password),
+      ProxyProtocol.tuic =>
+        _uuidPattern.hasMatch((uuid ?? '').trim()) && !blank(password),
+      ProxyProtocol.wireguard => !blank(optionString('privateKey')) &&
+          !blank(optionString('peerPublicKey')) &&
+          _wireguardAddressesOk,
+      _ => true,
+    };
+    if (!credentialsOk) return false;
+    final bool hasShadowTls = options.containsKey('shadowTlsPassword') ||
+        options.containsKey('shadowTlsVersion') ||
+        options.containsKey('shadowTlsHost');
+    if (hasShadowTls && blank(optionString('shadowTlsHost'))) return false;
+    // Transports / encryption the compiler can only warn about and
+    // then dial wrong (bare TCP / no encryption): not a real front.
+    final String transport =
+        (optionString('transportType') ?? '').trim().toLowerCase();
+    if (!const <String>{
+      '',
+      'tcp',
+      'raw',
+      'none',
+      'ws',
+      'websocket',
+      'grpc',
+      'http',
+      'h2',
+      'httpupgrade',
+      'quic',
+    }.contains(transport)) {
+      return false;
+    }
+    final String? vlessEncryption = optionString('vlessEncryption');
+    if (protocol == ProxyProtocol.vless &&
+        vlessEncryption != null &&
+        vlessEncryption.trim().toLowerCase() != 'none') {
+      return false;
+    }
+    return true;
+  }
+
+  bool get _wireguardAddressesOk {
+    final Object? local = options['localAddress'];
+    if (local is! List) return true;
+    for (final Object? addr in local) {
+      final String value = '$addr'.trim();
+      final int slash = value.lastIndexOf('/');
+      final String host = slash < 0 ? value : value.substring(0, slash);
+      final int? prefix =
+          slash < 0 ? null : int.tryParse(value.substring(slash + 1));
+      final bool v6 = host.contains(':');
+      if (host.isEmpty ||
+          (slash >= 0 &&
+              (prefix == null || prefix < 0 || prefix > (v6 ? 128 : 32)))) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   String? optionString(String key) => _strOrNull(options[key]);
   bool optionBool(String key, [bool fallback = false]) =>
@@ -1039,10 +1124,9 @@ class ExitPool {
     this.selectorType = SelectorType.auto,
     this.selectedNodeId,
     this.sourceSubscriptionId,
-    this.urltestUrl,
-    this.urltestIntervalSeconds,
-    this.urltestToleranceMs,
-  })  : nodeIds = nodeIds ?? <String>[],
+    String? urltestUrl,
+  })  : urltestUrl = _normalizedUrltestUrl(urltestUrl),
+        nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[],
         excludedNodeIds = excludedNodeIds ?? <String>[],
         chainNodeIds = chainNodeIds ?? <String>[],
@@ -1058,8 +1142,9 @@ class ExitPool {
   /// Ordered hop node ids for a proxy chain （代理链）: hop 1 is
   /// dialed directly, hop i+1 is dialed through hop i, and traffic
   /// exits from the last hop. Empty (the default) = ordinary pool.
-  /// The compiler skips unknown / WireGuard / duplicate hops and
-  /// falls back to ordinary pool behaviour when no hop is usable.
+  /// Any unknown / WireGuard / duplicate hop breaks the whole
+  /// chain in the compiler (fallback / reject); it never skips
+  /// the hop or degrades to ordinary pool behaviour.
   final List<String> chainNodeIds;
 
   /// Whether this pool is configured as a proxy chain.
@@ -1104,17 +1189,6 @@ class ExitPool {
   bool get hasDynamicMembership =>
       includeAll || regionFilter.isNotEmpty || hasDynamicConditions;
 
-  /// Per-pool urltest probe URL; null/empty = compiler default.
-  final String? urltestUrl;
-
-  /// Per-pool urltest interval in seconds (clamped 10..86400 by
-  /// the compiler); null = follow the selector-mode default.
-  final int? urltestIntervalSeconds;
-
-  /// Per-pool urltest switch tolerance in ms (clamped 0..1000);
-  /// null = follow the selector-mode default.
-  final int? urltestToleranceMs;
-
   /// Node ids removed from membership even when [nodeIds],
   /// [regionFilter] or [includeAll] would include them.
   final List<String> excludedNodeIds;
@@ -1146,6 +1220,40 @@ class ExitPool {
   /// duplicates every time.
   final String? sourceSubscriptionId;
 
+  /// This pool's own urltest probe URL （本池测速网址）. Null or
+  /// empty (normalised to null) follows the global
+  /// `AppSettings.probeUrl`; a non-empty value wins over the
+  /// global one for every urltest group compiled from this pool
+  /// (the pool outbound itself and policy/chain clones of it).
+  /// Interval / tolerance have no per-pool override: those stay
+  /// global per selector mode. A malformed value is kept as
+  /// stored (so the editor can show and fix it) but the compiler
+  /// falls back to the global URL and validation warns.
+  final String? urltestUrl;
+
+  static String? _normalizedUrltestUrl(String? raw) {
+    final String trimmed = (raw ?? '').trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
+  /// Whether [raw] is a usable probe URL: http(s) with a host.
+  static bool isValidProbeUrl(String? raw) {
+    final Uri? uri = Uri.tryParse((raw ?? '').trim());
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
+  /// Effective probe URL for this pool given the [globalProbeUrl]
+  /// setting: the pool's own valid URL first, then a valid
+  /// global, else [fallback] (the compiler's default URL).
+  String effectiveUrltestUrl(String globalProbeUrl, {String fallback = ''}) {
+    if (isValidProbeUrl(urltestUrl)) return urltestUrl!.trim();
+    final String global = globalProbeUrl.trim();
+    if (isValidProbeUrl(global)) return global;
+    return fallback;
+  }
+
   ExitPool copyWith({
     String? name,
     List<String>? nodeIds,
@@ -1168,10 +1276,6 @@ class ExitPool {
     bool clearSourceSubscriptionId = false,
     String? urltestUrl,
     bool clearUrltestUrl = false,
-    int? urltestIntervalSeconds,
-    bool clearUrltestIntervalSeconds = false,
-    int? urltestToleranceMs,
-    bool clearUrltestToleranceMs = false,
   }) {
     return ExitPool(
       id: id,
@@ -1198,13 +1302,9 @@ class ExitPool {
       sourceSubscriptionId: clearSourceSubscriptionId
           ? null
           : (sourceSubscriptionId ?? this.sourceSubscriptionId),
+      // clearUrltestUrl （清空跟随全局） wins over a passed value;
+      // an empty/blank passed value also normalises to null.
       urltestUrl: clearUrltestUrl ? null : (urltestUrl ?? this.urltestUrl),
-      urltestIntervalSeconds: clearUrltestIntervalSeconds
-          ? null
-          : (urltestIntervalSeconds ?? this.urltestIntervalSeconds),
-      urltestToleranceMs: clearUrltestToleranceMs
-          ? null
-          : (urltestToleranceMs ?? this.urltestToleranceMs),
     );
   }
 
@@ -1233,12 +1333,9 @@ class ExitPool {
           'nameExcludeKeywords': nameExcludeKeywords,
         if (excludeMultiplierAbove != null)
           'excludeMultiplierAbove': excludeMultiplierAbove,
-        if (urltestUrl != null && urltestUrl!.trim().isNotEmpty)
-          'urltestUrl': urltestUrl!.trim(),
-        if (urltestIntervalSeconds != null)
-          'urltestIntervalSeconds': urltestIntervalSeconds,
-        if (urltestToleranceMs != null)
-          'urltestToleranceMs': urltestToleranceMs,
+        // Omitted when following the global probe URL, so pools
+        // without an own URL serialise exactly as before.
+        if (urltestUrl != null) 'urltestUrl': urltestUrl,
       };
 
   factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
@@ -1261,13 +1358,11 @@ class ExitPool {
         excludeMultiplierAbove: json['excludeMultiplierAbove'] is num
             ? (json['excludeMultiplierAbove'] as num).toDouble()
             : double.tryParse(_str(json['excludeMultiplierAbove'])),
+        // Per-pool probe URL is restored: empty/missing follows
+        // the global AppSettings.probeUrl. Legacy per-pool
+        // urltestIntervalSeconds / urltestToleranceMs keys stay
+        // ignored: interval / tolerance are global per mode.
         urltestUrl: _strOrNull(json['urltestUrl']),
-        urltestIntervalSeconds: json['urltestIntervalSeconds'] == null
-            ? null
-            : _int(json['urltestIntervalSeconds']),
-        urltestToleranceMs: json['urltestToleranceMs'] == null
-            ? null
-            : _int(json['urltestToleranceMs']),
       );
 }
 
@@ -1332,25 +1427,31 @@ bool poolDynamicMatches(ExitPool pool, ProxyNode node) {
 }
 
 /// How a pool picks its current node. sing-box natively offers `selector`
-/// (manual) and `urltest` (lowest latency); failover and load balancing
-/// are approximated with urltest by the compiler (see compiler.dart).
+/// (manual) and `urltest` (lowest latency). Every non-manual mode
+/// compiles to urltest and differs only in probe interval /
+/// switch tolerance: smart has no kernel-side scoring, failover
+/// is not ordered first-healthy, and loadBalance does not spread
+/// connections (see compiler.dart).
 enum SelectorType {
   /// urltest: lowest measured latency wins.
   auto,
 
-  /// urltest probed more often with a wider tolerance: reacts
-  /// faster to a degrading node without flapping between
-  /// near-equal exits （智能）.
+  /// urltest with the smart interval / tolerance settings
+  /// （智能）: still lowest-latency selection in the kernel; the
+  /// app-side smart score is a display prediction only.
   smart,
 
   /// selector: user-picked node ([FlowPolicy.selectedNodeId]).
   manual,
 
-  /// urltest with a short interval and zero tolerance: stick to the first
-  /// healthy node, move only when it dies / slows drastically.
+  /// urltest with the failover interval and zero tolerance:
+  /// lowest latency wins at each check; not ordered failover
+  /// and it does not stick to the first healthy member.
   failover,
 
-  /// No native sing-box load balancer; compiled to urltest for now.
+  /// urltest with the load-balance interval / tolerance; no
+  /// native sing-box load balancer, so connections are not
+  /// spread across members.
   loadBalance;
 
   static SelectorType fromWire(String? raw) {
@@ -1360,6 +1461,140 @@ enum SelectorType {
     return SelectorType.auto;
   }
 }
+
+/// One hop of a chain （链式代理的一跳）: how this stage of the
+/// dial path is fronted. The same four choices repeat per hop,
+/// for a rule's chain and for a node's upstream chain alike.
+///
+/// Dial order is list order: 本机 → 跳1 → 跳2 → … → 出口 → 目标.
+/// Each concrete hop (node / pool) dials through the previous
+/// hop; the first concrete hop dials as itself (its own front,
+/// if any, applies). An [inherit] hop inserts the following
+/// stage's own front (dialer-proxy) as a hop; a [none] hop adds
+/// nothing. With no hops at all the chain is off: a rule then
+/// follows exit nodes' own fronts, a node follows its own.
+enum ChainFrontMode {
+  /// This hop adds no front; dialing passes through it. A chain
+  /// of only none hops clones exit members detour-free, so their
+  /// own fronts do not apply.
+  none,
+
+  /// This hop is the following stage's own front (the exit
+  /// node's / next hop node's dialer-proxy front). No own front
+  /// means this hop adds nothing.
+  inherit,
+
+  /// One chosen node is this hop.
+  node,
+
+  /// A whole exit pool is this hop, picking by its own selector
+  /// mode （自动 / 智能 / 手动 / …).
+  pool,
+}
+
+/// One configured chain hop. Exactly one of [poolId] / [nodeId]
+/// is set, matching [mode]; none/inherit hops carry neither.
+class ChainHop {
+  const ChainHop.none()
+      : mode = ChainFrontMode.none,
+        poolId = null,
+        nodeId = null;
+  const ChainHop.inherit()
+      : mode = ChainFrontMode.inherit,
+        poolId = null,
+        nodeId = null;
+  const ChainHop.node(String id)
+      : mode = ChainFrontMode.node,
+        poolId = null,
+        nodeId = id;
+  const ChainHop.pool(String id)
+      : mode = ChainFrontMode.pool,
+        poolId = id,
+        nodeId = null;
+
+  final ChainFrontMode mode;
+  final String? poolId;
+  final String? nodeId;
+
+  bool get isConcrete =>
+      mode == ChainFrontMode.node || mode == ChainFrontMode.pool;
+
+  /// Stable encoding for snapshots / hashes / equality keys.
+  String get encode => '${mode.name}:${poolId ?? ''}:${nodeId ?? ''}';
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'mode': mode.name,
+        if (poolId != null) 'poolId': poolId,
+        if (nodeId != null) 'nodeId': nodeId,
+      };
+
+  /// Parses one hop; null when the mode is unknown or a
+  /// node/pool hop carries no id (a damaged entry is dropped,
+  /// never guessed at).
+  static ChainHop? fromJson(Map<String, dynamic> json) {
+    final String? poolId = _strOrNull(json['poolId']);
+    final String? nodeId = _strOrNull(json['nodeId']);
+    return switch (_strOrNull(json['mode'])) {
+      'none' => const ChainHop.none(),
+      'inherit' => const ChainHop.inherit(),
+      'node' => nodeId == null ? null : ChainHop.node(nodeId),
+      'pool' => poolId == null ? null : ChainHop.pool(poolId),
+      _ => null,
+    };
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is ChainHop &&
+      other.mode == mode &&
+      other.poolId == poolId &&
+      other.nodeId == nodeId;
+
+  @override
+  int get hashCode => Object.hash(mode, poolId, nodeId);
+
+  @override
+  String toString() => 'ChainHop($encode)';
+}
+
+/// Parses a stored hop list, dropping damaged entries.
+List<ChainHop> chainHopsFromJson(Object? raw) => <ChainHop>[
+      if (raw is List)
+        for (final Object? entry in raw)
+          if (entry is Map)
+            if (ChainHop.fromJson(
+              entry.map((k, v) => MapEntry(k.toString(), v)),
+            )
+                case final ChainHop hop)
+              hop,
+    ];
+
+/// Parses the node-id -> hops map (node upstream chains).
+Map<String, List<ChainHop>> nodeChainHopsFromJson(Object? raw) =>
+    <String, List<ChainHop>>{
+      if (raw is Map)
+        for (final MapEntry<dynamic, dynamic> e in raw.entries)
+          if (chainHopsFromJson(e.value) case final List<ChainHop> hops
+              when hops.isNotEmpty)
+            e.key.toString(): hops,
+    };
+
+/// Legacy single-front wiring as a one-hop chain: the old
+/// `chainPoolId` / `chainNodeId` / `chainFrontNone` keys (and a
+/// node's old single detour) migrate to exactly one hop.
+List<ChainHop> legacyChainHops({
+  String? chainPoolId,
+  String? chainNodeId,
+  bool chainFrontNone = false,
+}) =>
+    <ChainHop>[
+      if (chainNodeId != null)
+        ChainHop.node(chainNodeId)
+      else if (chainPoolId != null)
+        ChainHop.pool(chainPoolId)
+      else if (chainFrontNone)
+        const ChainHop.none(),
+    ];
 
 /// Layer 3 — binds a [FlowClass] + [FlowAction] to an [ExitPool] and a
 /// selector strategy. Policies are evaluated top-down; first match wins.
@@ -1374,11 +1609,21 @@ class FlowPolicy {
     this.selectedNodeId,
     this.enabled = true,
     this.priority = 0,
-    this.chainPoolId,
+    List<ChainHop>? chainHops,
+    String? chainPoolId,
+    String? chainNodeId,
+    bool chainFrontNone = false,
     this.logHits = true,
     this.fallbackPoolId,
     this.fallbackDirect = false,
-  });
+  }) : chainHops = List<ChainHop>.unmodifiable(
+          chainHops ??
+              legacyChainHops(
+                chainPoolId: chainPoolId,
+                chainNodeId: chainNodeId,
+                chainFrontNone: chainFrontNone,
+              ),
+        );
 
   final String id;
   final String name;
@@ -1399,16 +1644,54 @@ class FlowPolicy {
 
   final bool enabled;
 
-  /// Optional second-hop exit pool (chain proxy): traffic first
-  /// dials through this pool, then exits via [poolId] members.
-  final String? chainPoolId;
+  /// Chain hops in dial order （本机 → 跳1 → … → 出口）; empty =
+  /// chain off, exit nodes' own fronts apply as before. Legacy
+  /// single-front keys migrate to one hop (see [legacyChainHops])
+  /// and a one-hop chain still mirrors them back on save, so
+  /// older builds keep reading single-hop rules.
+  final List<ChainHop> chainHops;
+
+  bool get chainEnabled => chainHops.isNotEmpty;
+
+  /// True when every hop is none: exit members compile
+  /// detour-free under `<policy>出口` instead of `<policy>二跳`.
+  bool get chainAllNone =>
+      chainHops.isNotEmpty &&
+      chainHops.every((ChainHop h) => h.mode == ChainFrontMode.none);
+
+  /// Legacy single-hop views (null/false unless the chain is
+  /// exactly that one hop). Multi-hop chains report null here;
+  /// use [chainHops] / [hopPoolIds] for reference checks.
+  String? get chainPoolId =>
+      chainHops.length == 1 && chainHops.single.mode == ChainFrontMode.pool
+          ? chainHops.single.poolId
+          : null;
+  String? get chainNodeId =>
+      chainHops.length == 1 && chainHops.single.mode == ChainFrontMode.node
+          ? chainHops.single.nodeId
+          : null;
+  bool get chainFrontNone =>
+      chainHops.length == 1 && chainHops.single.mode == ChainFrontMode.none;
+
+  /// Every pool / node referenced by a hop, in hop order.
+  List<String> get hopPoolIds => <String>[
+        for (final ChainHop hop in chainHops)
+          if (hop.poolId != null) hop.poolId!,
+      ];
+  List<String> get hopNodeIds => <String>[
+        for (final ChainHop hop in chainHops)
+          if (hop.nodeId != null) hop.nodeId!,
+      ];
 
   /// Whether hits of this policy are recorded in hit analysis.
   final bool logHits;
 
-  /// Per-policy fallback exit, used when this policy's pool has no
-  /// usable members. Null + [fallbackDirect] false = follow the
-  /// global final. Distinct per policy (not the global value).
+  /// Per-policy fallback exit, used when this policy's pool /
+  /// chain has no usable exit. Null + [fallbackDirect] false =
+  /// follow the global final （跟随全局兜底）: final-direct routes
+  /// direct, a usable final pool routes there, an unusable
+  /// final rejects. A specified [fallbackPoolId] that is
+  /// missing / unusable rejects instead of becoming global.
   final String? fallbackPoolId;
   final bool fallbackDirect;
 
@@ -1422,13 +1705,46 @@ class FlowPolicy {
     bool clearSelectedNodeId = false,
     bool? enabled,
     int? priority,
+    List<ChainHop>? chainHops,
     String? chainPoolId,
     bool clearChainPoolId = false,
+    String? chainNodeId,
+    bool clearChainNodeId = false,
+    bool? chainFrontNone,
     bool? logHits,
     String? fallbackPoolId,
     bool clearFallback = false,
     bool? fallbackDirect,
   }) {
+    // Legacy single-front params replace the whole chain with
+    // one hop; clear flags drop hops of that mode. An explicit
+    // [chainHops] wins over both.
+    List<ChainHop> hops = chainHops ?? this.chainHops;
+    if (chainHops == null) {
+      if (chainNodeId != null) {
+        hops = <ChainHop>[ChainHop.node(chainNodeId)];
+      } else if (chainPoolId != null) {
+        hops = <ChainHop>[ChainHop.pool(chainPoolId)];
+      } else if (chainFrontNone == true) {
+        hops = const <ChainHop>[ChainHop.none()];
+      } else {
+        if (clearChainPoolId) {
+          hops = hops
+              .where((ChainHop h) => h.mode != ChainFrontMode.pool)
+              .toList();
+        }
+        if (clearChainNodeId) {
+          hops = hops
+              .where((ChainHop h) => h.mode != ChainFrontMode.node)
+              .toList();
+        }
+        if (chainFrontNone == false) {
+          hops = hops
+              .where((ChainHop h) => h.mode != ChainFrontMode.none)
+              .toList();
+        }
+      }
+    }
     return FlowPolicy(
       id: id,
       name: name ?? this.name,
@@ -1440,7 +1756,7 @@ class FlowPolicy {
           clearSelectedNodeId ? null : (selectedNodeId ?? this.selectedNodeId),
       enabled: enabled ?? this.enabled,
       priority: priority ?? this.priority,
-      chainPoolId: clearChainPoolId ? null : (chainPoolId ?? this.chainPoolId),
+      chainHops: hops,
       logHits: logHits ?? this.logHits,
       fallbackPoolId:
           clearFallback ? null : (fallbackPoolId ?? this.fallbackPoolId),
@@ -1459,7 +1775,12 @@ class FlowPolicy {
         'selectorType': selectorType.name,
         if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
         'enabled': enabled,
+        if (chainHops.isNotEmpty)
+          'chainHops': chainHops.map((ChainHop h) => h.toJson()).toList(),
+        // Legacy mirror for one-hop chains (older builds).
         if (chainPoolId != null) 'chainPoolId': chainPoolId,
+        if (chainNodeId != null) 'chainNodeId': chainNodeId,
+        if (chainFrontNone) 'chainFrontNone': true,
         if (!logHits) 'logHits': false,
         if (fallbackPoolId != null) 'fallbackPoolId': fallbackPoolId,
         if (fallbackDirect) 'fallbackDirect': true,
@@ -1474,7 +1795,12 @@ class FlowPolicy {
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
         enabled: _bool(json['enabled'], true),
+        chainHops: json['chainHops'] is List
+            ? chainHopsFromJson(json['chainHops'])
+            : null,
         chainPoolId: _strOrNull(json['chainPoolId']),
+        chainNodeId: _strOrNull(json['chainNodeId']),
+        chainFrontNone: _bool(json['chainFrontNone']),
         logHits: json['logHits'] != false,
         fallbackPoolId: _strOrNull(json['fallbackPoolId']),
         fallbackDirect: _bool(json['fallbackDirect']),
@@ -2083,27 +2409,50 @@ String? _legacyCustomRulesetTemplate(
 /// by an intermediate scene. Only user wiring is stashed: a
 /// non-built-in [poolId], plus any chain / fallback exit.
 class PolicyPoolBinding {
-  const PolicyPoolBinding({
+  PolicyPoolBinding({
     this.poolId,
-    this.chainPoolId,
+    List<ChainHop>? chainHops,
+    String? chainPoolId,
+    String? chainNodeId,
+    bool chainFrontNone = false,
     this.fallbackPoolId,
     this.fallbackDirect = false,
-  });
+  }) : chainHops = List<ChainHop>.unmodifiable(
+          chainHops ??
+              legacyChainHops(
+                chainPoolId: chainPoolId,
+                chainNodeId: chainNodeId,
+                chainFrontNone: chainFrontNone,
+              ),
+        );
 
   final String? poolId;
-  final String? chainPoolId;
+
+  /// The policy's chain hops, stashed whole so a scene
+  /// round-trip does not forget a multi-hop front.
+  final List<ChainHop> chainHops;
   final String? fallbackPoolId;
   final bool fallbackDirect;
 
   bool get isEmpty =>
       poolId == null &&
-      chainPoolId == null &&
+      chainHops.isEmpty &&
       fallbackPoolId == null &&
       !fallbackDirect;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         if (poolId != null) 'poolId': poolId,
-        if (chainPoolId != null) 'chainPoolId': chainPoolId,
+        if (chainHops.isNotEmpty)
+          'chainHops': chainHops.map((ChainHop h) => h.toJson()).toList(),
+        if (chainHops.length == 1 &&
+            chainHops.single.mode == ChainFrontMode.pool)
+          'chainPoolId': chainHops.single.poolId,
+        if (chainHops.length == 1 &&
+            chainHops.single.mode == ChainFrontMode.node)
+          'chainNodeId': chainHops.single.nodeId,
+        if (chainHops.length == 1 &&
+            chainHops.single.mode == ChainFrontMode.none)
+          'chainFrontNone': true,
         if (fallbackPoolId != null) 'fallbackPoolId': fallbackPoolId,
         if (fallbackDirect) 'fallbackDirect': true,
       };
@@ -2111,7 +2460,12 @@ class PolicyPoolBinding {
   factory PolicyPoolBinding.fromJson(Map<String, dynamic> json) =>
       PolicyPoolBinding(
         poolId: _strOrNull(json['poolId']),
+        chainHops: json['chainHops'] is List
+            ? chainHopsFromJson(json['chainHops'])
+            : null,
         chainPoolId: _strOrNull(json['chainPoolId']),
+        chainNodeId: _strOrNull(json['chainNodeId']),
+        chainFrontNone: _bool(json['chainFrontNone']),
         fallbackPoolId: _strOrNull(json['fallbackPoolId']),
         fallbackDirect: _bool(json['fallbackDirect']),
       );
@@ -2209,10 +2563,12 @@ class RoutingProfile {
   /// When true, unmatched traffic goes direct regardless of [finalPoolId].
   final bool finalDirect;
 
-  /// Reject QUIC (UDP/443, sniffed `quic`) after private/ads/CN
-  /// policies have claimed their traffic, forcing browsers onto TCP
-  /// so domain routing stays accurate. Domestic QUIC that matched
-  /// CN-direct earlier is unaffected. Off in the game scene.
+  /// Reject QUIC (UDP/443, sniffed `quic`) after the
+  /// ads/private/CN policies and before the remaining
+  /// categories, forcing browsers onto TCP so domain routing
+  /// stays accurate. Only QUIC actually claimed by those
+  /// earlier policies is exempt — domestic/game QUIC the CN
+  /// sets miss is rejected too.
   final bool blockQuic;
 
   final bool tunEnabled;
@@ -2585,7 +2941,8 @@ bool _samePolicyTarget(FlowPolicy a, FlowPolicy b) =>
     a.poolId == b.poolId &&
     a.selectorType == b.selectorType &&
     a.selectedNodeId == b.selectedNodeId &&
-    a.chainPoolId == b.chainPoolId &&
+    a.chainHops.map((ChainHop h) => h.encode).join(',') ==
+        b.chainHops.map((ChainHop h) => h.encode).join(',') &&
     a.logHits == b.logHits &&
     a.fallbackPoolId == b.fallbackPoolId &&
     a.fallbackDirect == b.fallbackDirect &&
@@ -2720,7 +3077,7 @@ List<FlowPolicy> healOversizedPolicies(List<FlowPolicy> policies) {
         policy.poolId,
         policy.selectorType.name,
         policy.selectedNodeId,
-        policy.chainPoolId,
+        policy.chainHops.map((ChainHop h) => h.encode).join(','),
         policy.logHits,
         policy.fallbackPoolId,
         policy.fallbackDirect,

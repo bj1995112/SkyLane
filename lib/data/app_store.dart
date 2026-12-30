@@ -150,15 +150,78 @@ class AutomationHistoryEntry {
 
 /// User settings that survive restarts.
 ///
-/// Persisted current-exit probe timing, validated: `onOpen` /
-/// `off` pass through, a custom interval in seconds is clamped
-/// to 10..86400, anything else falls back to the recommended
-/// `onOpen` (never silently to a timer the user did not pick).
-String _exitProbeTimingFromJson(Object? raw) {
-  if (raw == 'onOpen' || raw == 'off') return raw.toString();
-  final int? seconds = int.tryParse(raw?.toString() ?? '');
-  if (seconds == null) return 'onOpen';
-  return '${seconds.clamp(10, 86400)}';
+/// Default urltest probe URL (204 No Content, tiny response).
+const String kDefaultProbeUrl = 'https://www.gstatic.com/generate_204';
+
+int _clampedNum(Object? raw, int fallback, int lo, int hi) =>
+    ((raw as num?)?.toInt() ?? fallback).clamp(lo, hi).toInt();
+
+/// connectProbeEnabled migration: an explicit new bool wins;
+/// otherwise the legacy `exitProbeTiming` maps `off` -> false and
+/// `onOpen` / a numeric interval -> true. Anything else (absent,
+/// garbage) keeps the default true — never silently disables the
+/// connect probe the user did not turn off.
+bool _connectProbeEnabledFromJson(Map<String, dynamic> json) {
+  final Object? current = json['connectProbeEnabled'];
+  if (current is bool) return current;
+  final Object? legacy = json['exitProbeTiming'];
+  if (legacy == 'off') return false;
+  if (legacy == 'onOpen') return true;
+  // `onOpen`, a numeric interval, absent and garbage all keep
+  // the probe on; only an explicit legacy `off` disables it.
+  return true;
+}
+
+/// smartUrltestIntervalSeconds migration: explicit new value
+/// clamps 60..3600; absent, derive from the legacy auto interval
+/// (`urltestIntervalMinutes` * 30 — the old smart cadence was
+/// half the auto interval), clamped to the same range.
+int _smartUrltestIntervalFromJson(Map<String, dynamic> json) {
+  if (json['smartUrltestIntervalSeconds'] is num) {
+    return _clampedNum(json['smartUrltestIntervalSeconds'], 450, 60, 3600);
+  }
+  final int minutes = _clampedNum(json['urltestIntervalMinutes'], 15, 1, 60);
+  return (minutes * 30).clamp(60, 3600).toInt();
+}
+
+/// smartUrltestToleranceMs migration: explicit new value clamps
+/// 0..1000; absent, the old smart floor applies —
+/// max(100, legacy `urltestToleranceMs`).
+int _smartUrltestToleranceFromJson(Map<String, dynamic> json) {
+  if (json['smartUrltestToleranceMs'] is num) {
+    return _clampedNum(json['smartUrltestToleranceMs'], 100, 0, 1000);
+  }
+  final int legacy = _clampedNum(json['urltestToleranceMs'], 50, 0, 1000);
+  return legacy < 100 ? 100 : legacy;
+}
+
+/// loadBalanceCheckIntervalSeconds migration: explicit new value
+/// clamps 10..3600; absent, load-balance used the failover check
+/// interval, so inherit it (default 120).
+int _loadBalanceIntervalFromJson(Map<String, dynamic> json) {
+  if (json['loadBalanceCheckIntervalSeconds'] is num) {
+    return _clampedNum(json['loadBalanceCheckIntervalSeconds'], 120, 10, 3600);
+  }
+  return _clampedNum(json['failoverCheckIntervalSeconds'], 120, 10, 3600);
+}
+
+/// loadBalanceToleranceMs migration: explicit new value clamps
+/// 0..1000; absent, load-balance used the legacy urltest
+/// tolerance (default 50).
+int _loadBalanceToleranceFromJson(Map<String, dynamic> json) {
+  if (json['loadBalanceToleranceMs'] is num) {
+    return _clampedNum(json['loadBalanceToleranceMs'], 50, 0, 1000);
+  }
+  return _clampedNum(json['urltestToleranceMs'], 50, 0, 1000);
+}
+
+/// probeUrl: a stored non-empty string is kept trimmed; anything
+/// else falls back to [kDefaultProbeUrl]. URL validity itself is
+/// enforced again by the compiler, which falls back to the
+/// default for a malformed value.
+String _probeUrlFromJson(Object? raw) {
+  final String value = raw?.toString().trim() ?? '';
+  return value.isEmpty ? kDefaultProbeUrl : value;
 }
 
 /// Parse persisted 链路追踪 app history: entries without a package
@@ -363,16 +426,19 @@ class AppSettings {
     this.webrtcLeakProtection = false,
     this.sniffEnabled = true,
     this.verboseCoreLogs = false,
-    this.unifiedDelayEnabled = false,
     this.tlsSkipVerify = false,
     this.tlsFingerprint = '',
     this.autoCheckUpdate = true,
     this.rulesetAutoUpdate = true,
     this.rulesetAutoUpdateIntervalHours = 168,
     this.rulesetDownloadViaProxy = true,
-    this.exitProbeTiming = 'onOpen',
-    this.allNodesProbeIntervalMinutes = 0,
+    this.connectProbeEnabled = true,
     this.failoverCheckIntervalSeconds = 120,
+    this.smartUrltestIntervalSeconds = 450,
+    this.smartUrltestToleranceMs = 100,
+    this.loadBalanceCheckIntervalSeconds = 120,
+    this.loadBalanceToleranceMs = 50,
+    this.probeUrl = kDefaultProbeUrl,
     this.trafficRefreshSeconds = 2,
     this.backgroundTrafficStatsSeconds = 60,
     this.homeAnimation = 'always',
@@ -558,11 +624,6 @@ class AppSettings {
   /// core lines out of the UI log, whatever the profile stored.
   bool verboseCoreLogs;
 
-  /// Unified delay: speed tests run two urltest rounds through
-  /// the proxy and report the second (warm) round for every node,
-  /// so numbers share one basis instead of mixing cold/warm.
-  bool unifiedDelayEnabled;
-
   /// Global TLS skip-verify default; node-explicit `insecure`
   /// (true or false) wins over it.
   bool tlsSkipVerify;
@@ -640,22 +701,38 @@ class AppSettings {
 
   // -- 参数设置 (power / kernel tuning, JSON-optional) ---------------
 
-  /// Current-exit probe timing: `onOpen` (after connect and
-  /// returning to the app, due-check only — recommended), `off`
-  /// (no automatic exit probe; manual / kernel periodic /
-  /// health remedy still probe), or a custom periodic interval
-  /// in seconds as a string (10..86400).
-  String exitProbeTiming;
+  /// Probe the current exit once after connecting (and when
+  /// returning to the app). Default on. Migrated from the legacy
+  /// `exitProbeTiming`: `onOpen` / a numeric interval -> true,
+  /// `off` -> false; [toJson] still writes that legacy key
+  /// (`onOpen` / `off`) alongside the new one for rollback.
+  bool connectProbeEnabled;
 
-  /// All-nodes probe interval in minutes (custom 1..1440);
-  /// 0 = manual only, timer off (recommended). Connected sweeps
-  /// run through-proxy urltest, disconnected sweeps run direct
-  /// TCP probes.
-  int allNodesProbeIntervalMinutes;
-
-  /// Failover / load-balance urltest check interval in seconds
-  /// (compiled into those groups). Recommended 120.
+  /// Failover urltest check interval in seconds (compiled into
+  /// failover groups; tolerance stays 0). Recommended 120.
   int failoverCheckIntervalSeconds;
+
+  /// Smart （智能） urltest interval in seconds (clamped 60..3600
+  /// on load / compile). Default 450 — half the default auto
+  /// interval, matching the old derived smart cadence.
+  int smartUrltestIntervalSeconds;
+
+  /// Smart switch tolerance in ms (0..1000). Default 100, so
+  /// probing more often does not flap between near-equal exits.
+  int smartUrltestToleranceMs;
+
+  /// Load-balance urltest check interval in seconds (clamped
+  /// 10..3600 on load / compile). Default 120.
+  int loadBalanceCheckIntervalSeconds;
+
+  /// Load-balance switch tolerance in ms (0..1000). Default 50.
+  int loadBalanceToleranceMs;
+
+  /// Global urltest probe URL for every auto/smart/failover/
+  /// load-balance group. Default [kDefaultProbeUrl]; the
+  /// compiler validates it and falls back to the default when
+  /// malformed (not http(s) with a host).
+  String probeUrl;
 
   /// Foreground traffic UI refresh throttle in seconds (custom 1..60).
   /// Totals always accumulate; only history sampling + listener
@@ -676,8 +753,9 @@ class AppSettings {
   /// switch back to `stopAfter` is then respected.
   bool homeAnimationDefaultMigrated;
 
-  /// Auto/smart urltest re-probe interval in minutes (custom
-  /// 1..60, compiled into those groups). Recommended 15.
+  /// Auto urltest re-probe interval in minutes (custom 1..60,
+  /// compiled into auto groups; smart has its own seconds field
+  /// above). Recommended 15.
   int urltestIntervalMinutes;
 
   /// Auto urltest switch tolerance in ms (custom 0..1000, 0 = sensitive).
@@ -797,16 +875,22 @@ class AppSettings {
         'webrtcLeakProtection': webrtcLeakProtection,
         'sniffEnabled': sniffEnabled,
         'verboseCoreLogs': verboseCoreLogs,
-        'unifiedDelayEnabled': unifiedDelayEnabled,
         'tlsSkipVerify': tlsSkipVerify,
         'tlsFingerprint': tlsFingerprint,
         'autoCheckUpdate': autoCheckUpdate,
         'rulesetAutoUpdate': rulesetAutoUpdate,
         'rulesetAutoUpdateIntervalHours': rulesetAutoUpdateIntervalHours,
         'rulesetDownloadViaProxy': rulesetDownloadViaProxy,
-        'exitProbeTiming': exitProbeTiming,
-        'allNodesProbeIntervalMinutes': allNodesProbeIntervalMinutes,
+        'connectProbeEnabled': connectProbeEnabled,
+        // Legacy mirror for rollback to builds that only know
+        // exitProbeTiming; fromJson prefers the new bool.
+        'exitProbeTiming': connectProbeEnabled ? 'onOpen' : 'off',
         'failoverCheckIntervalSeconds': failoverCheckIntervalSeconds,
+        'smartUrltestIntervalSeconds': smartUrltestIntervalSeconds,
+        'smartUrltestToleranceMs': smartUrltestToleranceMs,
+        'loadBalanceCheckIntervalSeconds': loadBalanceCheckIntervalSeconds,
+        'loadBalanceToleranceMs': loadBalanceToleranceMs,
+        'probeUrl': probeUrl,
         'trafficRefreshSeconds': trafficRefreshSeconds,
         'backgroundTrafficStatsSeconds': backgroundTrafficStatsSeconds,
         'homeAnimation': homeAnimation,
@@ -911,7 +995,6 @@ class AppSettings {
         webrtcLeakProtection: json['webrtcLeakProtection'] == true,
         sniffEnabled: json['sniffEnabled'] != false,
         verboseCoreLogs: json['verboseCoreLogs'] == true,
-        unifiedDelayEnabled: json['unifiedDelayEnabled'] == true,
         tlsSkipVerify: json['tlsSkipVerify'] == true,
         tlsFingerprint: json['tlsFingerprint']?.toString() ?? '',
         autoCheckUpdate: json['autoCheckUpdate'] != false,
@@ -919,15 +1002,16 @@ class AppSettings {
         rulesetAutoUpdateIntervalHours:
             (json['rulesetAutoUpdateIntervalHours'] as num?)?.toInt() ?? 168,
         rulesetDownloadViaProxy: json['rulesetDownloadViaProxy'] != false,
-        exitProbeTiming: _exitProbeTimingFromJson(json['exitProbeTiming']),
-        allNodesProbeIntervalMinutes:
-            ((json['allNodesProbeIntervalMinutes'] as num?)?.toInt() ?? 0)
-                .clamp(0, 1440)
-                .toInt(),
+        connectProbeEnabled: _connectProbeEnabledFromJson(json),
         failoverCheckIntervalSeconds:
             ((json['failoverCheckIntervalSeconds'] as num?)?.toInt() ?? 120)
                 .clamp(10, 3600)
                 .toInt(),
+        smartUrltestIntervalSeconds: _smartUrltestIntervalFromJson(json),
+        smartUrltestToleranceMs: _smartUrltestToleranceFromJson(json),
+        loadBalanceCheckIntervalSeconds: _loadBalanceIntervalFromJson(json),
+        loadBalanceToleranceMs: _loadBalanceToleranceFromJson(json),
+        probeUrl: _probeUrlFromJson(json['probeUrl']),
         trafficRefreshSeconds:
             ((json['trafficRefreshSeconds'] as num?)?.toInt() ?? 2)
                 .clamp(1, 60)
@@ -1521,6 +1605,7 @@ class SubscriptionRollback {
     Map<String, List<String>>? poolFavoriteNodeIds,
     Map<String, String>? groupSelections,
     Map<String, String>? nodeDetours,
+    Map<String, List<ChainHop>>? nodeChainHops,
     Map<String, NodeLatency>? nodeLatencies,
     Map<String, NodeOverride>? nodeOverrides,
     this.selectedNodeId,
@@ -1528,6 +1613,7 @@ class SubscriptionRollback {
         poolFavoriteNodeIds = poolFavoriteNodeIds ?? <String, List<String>>{},
         groupSelections = groupSelections ?? <String, String>{},
         nodeDetours = nodeDetours ?? <String, String>{},
+        nodeChainHops = nodeChainHops ?? <String, List<ChainHop>>{},
         nodeLatencies = nodeLatencies ?? <String, NodeLatency>{},
         nodeOverrides = nodeOverrides ?? <String, NodeOverride>{};
 
@@ -1541,6 +1627,7 @@ class SubscriptionRollback {
   final Map<String, List<String>> poolFavoriteNodeIds;
   final Map<String, String> groupSelections;
   final Map<String, String> nodeDetours;
+  final Map<String, List<ChainHop>> nodeChainHops;
   final Map<String, NodeLatency> nodeLatencies;
   final Map<String, NodeOverride> nodeOverrides;
   final String? selectedNodeId;
@@ -1556,6 +1643,11 @@ class SubscriptionRollback {
         'poolFavoriteNodeIds': poolFavoriteNodeIds,
         'groupSelections': groupSelections,
         'nodeDetours': nodeDetours,
+        if (nodeChainHops.isNotEmpty)
+          'nodeChainHops': nodeChainHops.map(
+            (k, v) => MapEntry<String, dynamic>(
+                k, v.map((ChainHop h) => h.toJson()).toList()),
+          ),
         'nodeLatencies': nodeLatencies
             .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
         'nodeOverrides': nodeOverrides
@@ -1598,6 +1690,7 @@ class SubscriptionRollback {
       ),
       groupSelections: asStringMap(json['groupSelections']),
       nodeDetours: asStringMap(json['nodeDetours']),
+      nodeChainHops: nodeChainHopsFromJson(json['nodeChainHops']),
       nodeLatencies: asMap(json['nodeLatencies']).map(
         (k, v) =>
             MapEntry<String, NodeLatency>(k, NodeLatency.fromJson(asMap(v))),
@@ -1651,6 +1744,7 @@ class StoredState {
     List<String>? favoriteNodeIds,
     Map<String, NodeLatency>? nodeLatencies,
     Map<String, String>? nodeDetours,
+    Map<String, List<ChainHop>>? nodeChainHops,
     List<SubscriptionTemplate>? subscriptionTemplates,
     List<RoutingProfile>? userScenarios,
     List<CustomImportTemplate>? customImportTemplates,
@@ -1684,6 +1778,7 @@ class StoredState {
         favoriteNodeIds = favoriteNodeIds ?? <String>[],
         nodeLatencies = nodeLatencies ?? <String, NodeLatency>{},
         nodeDetours = nodeDetours ?? <String, String>{},
+        nodeChainHops = nodeChainHops ?? <String, List<ChainHop>>{},
         subscriptionTemplates =
             subscriptionTemplates ?? <SubscriptionTemplate>[],
         userScenarios = userScenarios ?? <RoutingProfile>[],
@@ -1726,9 +1821,16 @@ class StoredState {
   /// Node id -> last TCP probe result (persisted across restarts).
   final Map<String, NodeLatency> nodeLatencies;
 
-  /// Chain proxy: node id -> front (detour) node id. Compiled into
-  /// the node's outbound `detour` by the config compiler.
+  /// Chain proxy: node id -> front (detour) node id. The node's
+  /// own/legacy single front (dialer-proxy resolved at import,
+  /// or set before multi-hop chains existed).
   final Map<String, String> nodeDetours;
+
+  /// Node id -> upstream chain hops: the multi-hop override of
+  /// [nodeDetours]. Present (non-empty) wins at compile time;
+  /// [nodeDetours] then only feeds inherit hops. A one-node-hop
+  /// chain mirrors into [nodeDetours] for older builds.
+  final Map<String, List<ChainHop>> nodeChainHops;
 
   /// Routing profile produced by the last import-mode application
   /// (preset for nodes-only, mapped policies otherwise).
@@ -1842,6 +1944,11 @@ class StoredState {
         'nodeLatencies': nodeLatencies
             .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
         'nodeDetours': nodeDetours,
+        if (nodeChainHops.isNotEmpty)
+          'nodeChainHops': nodeChainHops.map(
+            (k, v) => MapEntry<String, dynamic>(
+                k, v.map((ChainHop h) => h.toJson()).toList()),
+          ),
         if (activeProfile != null) 'activeProfile': activeProfile!.toJson(),
         'subscriptionTemplates':
             subscriptionTemplates.map((t) => t.toJson()).toList(),
@@ -1905,6 +2012,7 @@ class StoredState {
         ),
       ),
       nodeDetours: asStringMap(json['nodeDetours']),
+      nodeChainHops: nodeChainHopsFromJson(json['nodeChainHops']),
       subscriptionTemplates: asMapList(json['subscriptionTemplates'])
           .map(SubscriptionTemplate.fromJson)
           .where((t) => t.id.isNotEmpty)
@@ -2090,6 +2198,17 @@ List<String> _damagedStoredStateSections(
         ],
       );
 
+  bool chainHopsOk(Object? v) =>
+      v == null ||
+      (v is List &&
+          v.every((Object? e) =>
+              e is Map &&
+              fieldsOk(e,
+                  strings: const <String>['mode', 'poolId', 'nodeId'])));
+
+  bool nodeChainHopsOk(Object? v) =>
+      v == null || (v is Map && v.values.every(chainHopsOk));
+
   bool policyOk(Map<dynamic, dynamic> p) {
     if (!fieldsOk(
       p,
@@ -2100,10 +2219,16 @@ List<String> _damagedStoredStateSections(
         'selectorType',
         'selectedNodeId',
         'chainPoolId',
+        'chainNodeId',
         'fallbackPoolId',
       ],
       nums: const <String>['priority'],
-      bools: const <String>['enabled', 'logHits', 'fallbackDirect'],
+      bools: const <String>[
+        'enabled',
+        'logHits',
+        'fallbackDirect',
+        'chainFrontNone',
+      ],
       maps: const <String>['action'],
     )) {
       return false;
@@ -2137,6 +2262,7 @@ List<String> _damagedStoredStateSections(
     )) {
       return false;
     }
+    if (!chainHopsOk(p['chainHops'])) return false;
     final Object? action = p['action'];
     return action == null ||
         (action is Map &&
@@ -2241,15 +2367,21 @@ List<String> _damagedStoredStateSections(
     if (bindings != null &&
         !(isMapOfMaps(bindings) &&
             (bindings as Map).values.every(
-                  (Object? e) => fieldsOk(
-                    e as Map,
-                    strings: const <String>[
-                      'poolId',
-                      'chainPoolId',
-                      'fallbackPoolId',
-                    ],
-                    bools: const <String>['fallbackDirect'],
-                  ),
+                  (Object? e) =>
+                      chainHopsOk((e! as Map)['chainHops']) &&
+                      fieldsOk(
+                        e as Map,
+                        strings: const <String>[
+                          'poolId',
+                          'chainPoolId',
+                          'chainNodeId',
+                          'fallbackPoolId',
+                        ],
+                        bools: const <String>[
+                          'fallbackDirect',
+                          'chainFrontNone'
+                        ],
+                      ),
                 ))) {
       return false;
     }
@@ -2334,6 +2466,7 @@ List<String> _damagedStoredStateSections(
           'ipv6Mode',
           'tlsFingerprint',
           'exitProbeTiming',
+          'probeUrl',
           'dnsEcsSubnet',
           'multiplexProtocol',
           'networkStrategy',
@@ -2358,6 +2491,10 @@ List<String> _damagedStoredStateSections(
           'rulesetAutoUpdateIntervalHours',
           'allNodesProbeIntervalMinutes',
           'failoverCheckIntervalSeconds',
+          'smartUrltestIntervalSeconds',
+          'smartUrltestToleranceMs',
+          'loadBalanceCheckIntervalSeconds',
+          'loadBalanceToleranceMs',
           'trafficRefreshSeconds',
           'backgroundTrafficStatsSeconds',
           'urltestIntervalMinutes',
@@ -2384,6 +2521,7 @@ List<String> _damagedStoredStateSections(
           'sniffEnabled',
           'verboseCoreLogs',
           'unifiedDelayEnabled',
+          'connectProbeEnabled',
           'tlsSkipVerify',
           'autoCheckUpdate',
           'rulesetAutoUpdate',
@@ -2501,6 +2639,7 @@ List<String> _damagedStoredStateSections(
           'poolFavoriteNodeIds',
           'groupSelections',
           'nodeDetours',
+          'nodeChainHops',
           'nodeLatencies',
           'nodeOverrides',
         ],
@@ -2520,6 +2659,7 @@ List<String> _damagedStoredStateSections(
                   .every(isListOfStrings))) &&
       (r['groupSelections'] == null || isStringMap(r['groupSelections'])) &&
       (r['nodeDetours'] == null || isStringMap(r['nodeDetours'])) &&
+      nodeChainHopsOk(r['nodeChainHops']) &&
       (r['nodeLatencies'] == null ||
           (isMapOfMaps(r['nodeLatencies']) &&
               (r['nodeLatencies'] as Map)
@@ -2559,6 +2699,7 @@ List<String> _damagedStoredStateSections(
   );
   section('nodeLatencies', (Object? v) => mapEntriesOk(v, latencyOk));
   section('nodeDetours', isStringMap);
+  section('nodeChainHops', nodeChainHopsOk);
   section('activeProfile', profileOk, nullable: true);
   section('subscriptionTemplates', (Object? v) => listEntriesOk(v, templateOk));
   section('userScenarios',
@@ -2818,6 +2959,7 @@ class AppStore {
     'nodeLatencies': '测速记录',
     'groupSelections': '分组选择',
     'nodeDetours': '链式代理',
+    'nodeChainHops': '链式多跳',
     'poolFavoriteNodeIds': '池内收藏',
     'favoriteNodeIds': '收藏节点',
     'customImportTemplates': '自定义导入模板',
@@ -2863,6 +3005,7 @@ class AppStore {
       'nodeLatencies',
       'groupSelections',
       'nodeDetours',
+      'nodeChainHops',
       'poolFavoriteNodeIds',
       'favoriteNodeIds',
       'customImportTemplates',

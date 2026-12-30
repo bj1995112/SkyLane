@@ -91,9 +91,10 @@ void main() {
     // banner names the current designation (effective first
     // member HK 01) with the shared ◎ 定位已选 button.
     expect(find.textContaining('选择节点（AI池 · 2 个）'), findsOneWidget);
-    expect(find.text('全局手动故障切换'), findsOneWidget);
-    expect(find.textContaining('全局开关：改动立即生效'), findsOneWidget);
-    expect(find.textContaining('不用等保存本规则'), findsOneWidget);
+    // Rule editor shows only the global state sentence; the
+    // switch itself lives in settings / pool panel.
+    expect(find.textContaining('全局手动故障切换：'), findsOneWidget);
+    expect(find.textContaining('在设置和出口池面板改'), findsOneWidget);
     expect(find.text('当前指定'), findsOneWidget);
     expect(find.text('定位已选'), findsOneWidget);
     expect(find.text('HK 01'), findsNWidgets(2)); // banner + row
@@ -185,11 +186,10 @@ void main() {
     await tester.scrollUntilVisible(jpCard, 200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));
-    // Expand the 日本 pool via its chevron, then open the editor.
-    final Finder chevron = find.byIcon(Icons.keyboard_arrow_down).last;
-    await tester.ensureVisible(chevron);
+    // Expand the 日本 pool by tapping its card, then open the editor.
+    await tester.ensureVisible(jpCard);
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(chevron);
+    await tester.tap(jpCard);
     await tester.pump(const Duration(milliseconds: 400));
     final Finder edit = find.text('编辑出口池').last;
     await tester.scrollUntilVisible(edit, 200,

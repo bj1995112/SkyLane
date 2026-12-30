@@ -69,13 +69,15 @@ RoutingProfile _profile({
 
 void main() {
   group('empty exit pool fails closed', () {
-    test('policy to empty pool rejects, warning is structured', () {
+    test('policy to empty pool follows global final, warning structured', () {
       final CompileResult result =
           compileConfigWithWarnings(_profile(), <ProxyNode>[_node('n1')]);
       final Map<String, dynamic> rule =
           _rules(result.config).firstWhere((r) => r['domain_suffix'] != null);
-      expect(rule['action'], 'reject');
-      expect(rule.containsKey('outbound'), isFalse);
+      // 跟随全局兜底 is real: the usable global final pool
+      // carries it (never silent direct).
+      expect(rule['action'], 'route');
+      expect(rule['outbound'], 'GoodPool');
       expect(
         result.warnings.map((w) => w.code),
         containsAll(<String>['empty_exit_pool', 'policy_pool_empty']),

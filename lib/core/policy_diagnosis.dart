@@ -85,8 +85,10 @@ class PolicyDiagnosis {
   /// matchers are dropped at compile time.
   final List<String> unavailableRuleSets;
 
-  /// Scene QUIC guard on: UDP/443 is rejected before the proxy
-  /// categories, so QUIC traffic never counts for this policy.
+  /// Scene QUIC guard on: the system rule sits after the
+  /// ads/private/CN policies and before the remaining
+  /// categories, so QUIC not claimed earlier is rejected
+  /// before it can count for a later policy.
   final bool blockQuic;
 
   int get totalBytes => uplinkBytes + downlinkBytes;
@@ -130,7 +132,8 @@ class PolicyDiagnosis {
       if (blockQuic &&
           (kind == PolicyDiagnosisKind.zero ||
               kind == PolicyDiagnosisKind.sharedZero))
-        '本场景开启 QUIC 拦截：UDP/443 在分类策略前被拒绝，'
+        '本场景开启 QUIC 拦截：系统规则在广告/私有/国内直连之后、'
+            '其余分类之前拒绝未被先命中的 UDP/443；若本策略排在其后，'
             'QUIC 流量不计入本策略（应用回退 TCP 后才命中）',
     ];
     return notes.isEmpty ? base : '$base；${notes.join('；')}';

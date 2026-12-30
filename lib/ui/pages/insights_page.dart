@@ -855,6 +855,8 @@ class _InsightsPageState extends State<InsightsPage> {
                 d.host.toLowerCase().contains(query) ||
                 d.outbounds
                     .any((String o) => o.toLowerCase().contains(query)) ||
+                d.routeOutbounds
+                    .any((String o) => o.toLowerCase().contains(query)) ||
                 d.sourceApps.any((ConnectionOrigin o) =>
                     _originMatches(o, query) ||
                     _originTitle(context, o).toLowerCase().contains(query)))
@@ -2105,7 +2107,12 @@ class _InsightsPageState extends State<InsightsPage> {
             .take(5)
             .toList();
         String pick(String zh, String en) => sheetContext.pick(zh, en);
-        final String policies = current.outbounds
+        // Matched policy comes from route heads, exit from final
+        // outbounds — the two lists were once merged, presenting
+        // the node as a policy and the pool as an exit.
+        final String policies = (current.routeOutbounds.isNotEmpty
+                ? current.routeOutbounds
+                : current.outbounds)
             .map((String head) => _policyNamesForHead(sheetContext, head))
             .toSet()
             .join(pick('、', ', '));

@@ -70,6 +70,8 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
         private const val TAG = "SkyLaneVpnService"
         const val ACTION_START = "com.skylane.app.action.START"
         const val ACTION_STOP = "com.skylane.app.action.STOP"
+        const val ACTION_UPDATE_LABELS =
+            "com.skylane.app.action.UPDATE_LABELS"
         const val EXTRA_CONFIG_TOKEN = "configToken"
         const val EXTRA_PROFILE_NAME = "profileName"
         const val EXTRA_EXIT_NAME = "exitName"
@@ -271,6 +273,22 @@ class SkyLaneVpnService : VpnService(), PlatformInterfaceWrapper, BoxService.Hos
                     stageLog("null intent with no saved config; stopping", "warn")
                     stopSelf()
                 }
+            }
+            ACTION_UPDATE_LABELS -> {
+                // Exit re-picked while running (auto urltest /
+                // manual live switch): rename the notification
+                // and QS labels in place, no config reload.
+                profileName =
+                    intent.getStringExtra(EXTRA_PROFILE_NAME) ?: profileName
+                exitName = intent.getStringExtra(EXTRA_EXIT_NAME) ?: exitName
+                modeLabel =
+                    intent.getStringExtra(EXTRA_MODE_LABEL) ?: modeLabel
+                KernelState.profileName = profileName
+                KernelState.exitName = exitName
+                KernelState.modeLabel = modeLabel
+                BootState.updateLabels(this, profileName, exitName, modeLabel)
+                lastNotificationMs = 0L
+                updateNotification()
             }
             ACTION_STOP -> requestStop(suppressHeal = true)
         }

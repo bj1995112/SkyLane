@@ -8,8 +8,9 @@
 ///     （ruleset_match）。缓存缺失 / 条件本地判不了就是
 ///     「未知」，结果降级为候选，不猜。
 ///  2. 实测解析结果 —— **实测**，两条路径分开标注：
-///     系统解析器（应用实际拿到的答案；已连接时经 TUN 被
-///     内核 DNS 接管，可能就是 FakeIP）与所选 DoH 服务器的
+///     系统解析器（本应用流量永不进 TUN，所以这是本机直连
+///     基线，不是连接后其它应用经内核 DNS 拿到的答案，
+///     也不会是本内核的 FakeIP）与所选 DoH 服务器的
 ///     直接查询（wireformat，绕过内核规则，只验证该服务器
 ///     本身的应答；远程 DoH 经混合入站的指定池用户发出）。
 ///     FakeIP / 本地解析器 / 拒绝没有可直查的 DoH，如实标注
@@ -1300,14 +1301,18 @@ Future<DnsTraceResult> runDnsTrace({
     ok: derivationA.rejected ? false : null,
   ));
 
-  // ②a 实测：系统解析器（应用实际拿到的答案）。
+  // ②a 实测：系统解析器。本应用被排除出 TUN（include 模式
+  // 不在 allowed 列表、exclude/off 模式 addDisallowedApplication
+  // 自身），连接与否这都是本机直连基线，绝不能标成经 TUN /
+  // 内核 DNS 的答案。
   final DnsMeasuredAnswer systemAnswer = await resolve(DnsMeasureRequest(
     kind: DnsMeasureKind.system,
     domain: domain,
   ));
   checkCancel();
   steps.add(DnsTraceStep(
-    title: _pick(english, '实测解析 · 系统解析器', 'Measured · system resolver'),
+    title: _pick(english, '实测解析 · 系统解析器（本机直连）',
+        'Measured · system resolver (direct from this device)'),
     evidence: DnsTraceEvidence.measured,
     detail: <String>[
       if (systemAnswer.addresses.isNotEmpty)
@@ -1321,20 +1326,18 @@ Future<DnsTraceResult> runDnsTrace({
       if (systemAnswer.addresses.isNotEmpty && systemAnswer.error != null)
         _pick(english, '部分失败：${systemAnswer.error}',
             'Partial failure: ${_localizeDetail(systemAnswer.error!, english)}'),
-      connected
-          ? _pick(
-              english,
-              '路径：本应用的系统解析请求经 TUN 被内核 DNS 接管，'
-                  '这是应用实际会拿到的答案（可能是 FakeIP）',
-              'Path: this app\'s system resolution goes through the TUN '
-                  'and is handled by the core DNS; this is the answer apps '
-                  'actually get (possibly a FakeIP)')
-          : _pick(
-              english,
-              '路径：未连接，走设备系统 DNS 直连解析，'
-                  '不代表连接后的解析结果',
-              'Path: not connected; resolved directly via the device '
-                  'system DNS, which does not reflect resolution once connected'),
+      _pick(
+          english,
+          '路径：本应用流量永不进 TUN，系统解析走设备系统 DNS '
+              '直连${connected ? '（即使当前已连接也一样）' : '（当前未连接）'}；'
+              '这是直连基线，不代表连接后其它应用经内核 DNS 拿到的答案，'
+              '也不会是本内核合成的 FakeIP',
+          'Path: this app\'s traffic never enters the TUN, so system '
+              'resolution goes directly via the device system DNS'
+              '${connected ? ' (even while connected)' : ' (not connected)'}. This is a '
+              'direct baseline: it is not the answer other apps get '
+              'from the core DNS once connected, and it is never a '
+              'FakeIP synthesized by this core'),
     ].join('\n'),
     trailing: systemAnswer.ms != null ? '${systemAnswer.ms} ms' : '',
     ok: systemAnswer.addresses.isNotEmpty,
@@ -1350,11 +1353,12 @@ Future<DnsTraceResult> runDnsTrace({
       evidence: DnsTraceEvidence.unknown,
       detail: _pick(
           english,
-          '推导结果是拒绝解析，没有服务器可直查；'
-              '系统解析器那一步若也失败，互相印证',
+          '推导结果是拒绝解析，没有服务器可直查；上一步系统解析是'
+              '本机直连基线，它成功或失败都不印证内核的拒绝结论',
           'Derivation says resolution is rejected, so there is no server '
-              'to query directly; if the system-resolver step also failed, '
-              'they corroborate each other'),
+              'to query directly. The system-resolver step above is a '
+              'direct baseline; its success or failure neither confirms '
+              'nor refutes the core rejection'),
     ));
   } else if (chosen == null || !chosen.isDoh) {
     steps.add(DnsTraceStep(
@@ -1364,17 +1368,22 @@ Future<DnsTraceResult> runDnsTrace({
         'fakeip' => _pick(
             english,
             '所选是 FakeIP 合成地址，没有真实服务器应答可查；'
-                '看上一步系统解析拿到的地址是否落在 FakeIP 网段即可印证',
+                '上一步系统解析是本机直连基线、不会拿到本内核的 FakeIP，'
+                '所以它只能作真实地址对照，不能印证 FakeIP 是否生效',
             'The selected server is FakeIP synthetic addressing; there is '
-                'no real server answer to query. Check whether the address '
-                'from the system-resolver step falls in the FakeIP range'),
+                'no real server answer to query. The system-resolver step '
+                'above is a direct baseline and never receives this '
+                "core's FakeIP, so it only serves as a real-address "
+                'reference and cannot confirm FakeIP is in effect'),
         'local' => _pick(
             english,
             '所选是平台本地解析器，应用层没有直查它的接口；'
-                '系统解析器那一步就是它的实际应答',
+                '上一步本机直连的系统解析与它同走设备系统 DNS，'
+                '可作对照，但不是内核那次查询的实际应答',
             'The selected server is the platform local resolver, which '
-                'apps cannot query directly; the system-resolver step is '
-                'its actual answer'),
+                'apps cannot query directly. The direct system-resolver '
+                'step above uses the same device system DNS and serves '
+                "as a reference, but it is not the core's own answer"),
         _ => _pick(
             english,
             '所选服务器不是 DoH（type=${chosen?.type ?? '未知'}），'

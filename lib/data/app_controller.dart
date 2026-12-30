@@ -114,6 +114,7 @@ class DeletedSubscriptionSnapshot {
     required this.poolFavoriteNodeIds,
     required this.groupSelections,
     required this.nodeDetours,
+    required this.nodeChainHops,
     required this.nodeLatencies,
     required this.selectedNodeId,
     required this.subscriptionOrder,
@@ -131,6 +132,7 @@ class DeletedSubscriptionSnapshot {
   final Map<String, List<String>> poolFavoriteNodeIds;
   final Map<String, String> groupSelections;
   final Map<String, String> nodeDetours;
+  final Map<String, List<ChainHop>> nodeChainHops;
   final Map<String, NodeLatency> nodeLatencies;
   final String? selectedNodeId;
   final List<String> subscriptionOrder;
@@ -220,6 +222,38 @@ class AppController extends ChangeNotifier {
   void deleteSubscriptionTemplate(String templateId) {
     _state.subscriptionTemplates.removeWhere((t) => t.id == templateId);
     _persist();
+  }
+
+  /// After the import probe-URL diff prompt overwrote pools in
+  /// the active profile with the global probe URL, mirror that
+  /// choice into the subscription template records: re-applying
+  /// a template must not silently bring the provider URL back.
+  /// The merge base (`baseProfile` / imported bases) is left
+  /// untouched on purpose — it stays the provider payload, so
+  /// the next update's three-way merge reads the overwrite as a
+  /// user edit and keeps it. Returns pools rewritten.
+  int syncProbeUrlOverwriteToTemplates(Set<String> poolIds) {
+    if (poolIds.isEmpty) return 0;
+    final String raw = settings.probeUrl.trim();
+    final String global =
+        ExitPool.isValidProbeUrl(raw) ? raw : kDefaultProbeUrl;
+    int rewritten = 0;
+    for (final SubscriptionTemplate template in _state.subscriptionTemplates) {
+      bool changed = false;
+      final List<ExitPool> pools = template.profile.pools.map((ExitPool p) {
+        if (poolIds.contains(p.id) && p.urltestUrl != global) {
+          changed = true;
+          rewritten++;
+          return p.copyWith(urltestUrl: global);
+        }
+        return p;
+      }).toList();
+      if (changed) {
+        template.profile = template.profile.copyWith(pools: pools);
+      }
+    }
+    if (rewritten > 0) _persist();
+    return rewritten;
   }
 
   /// User-saved rule templates （规则模板）, newest first.
@@ -691,12 +725,29 @@ class AppController extends ChangeNotifier {
     );
     final AppSettings local = _state.settings;
     final AppSettings incoming = restored.settings;
-    if (incoming.webdavPassword.isEmpty && local.webdavPassword.isNotEmpty) {
-      incoming
-        ..webdavUrl = local.webdavUrl
-        ..webdavUsername = local.webdavUsername
-        ..webdavPassword = local.webdavPassword;
-    }
+    // Local secrets always win on restore. Exports blank them,
+    // so taking the incoming blanks would wipe this device's
+    // Clash secret / LAN credential; a hand-crafted or
+    // bare-state backup carrying its own values must not
+    // replace local secrets either. Non-secret identifiers
+    // (WebDAV URL/username, LAN username) are adopted from the
+    // backup only when this device has none set yet — a fresh
+    // device still gets its sync target back, but a backup can
+    // never silently retarget a configured device. (Rollback
+    // snapshots go through here too: the current device
+    // secrets stay, which is the safe side.)
+    incoming
+      ..webdavUrl =
+          local.webdavUrl.isNotEmpty ? local.webdavUrl : incoming.webdavUrl
+      ..webdavUsername = local.webdavUsername.isNotEmpty
+          ? local.webdavUsername
+          : incoming.webdavUsername
+      ..webdavPassword = local.webdavPassword
+      ..clashApiSecret = local.clashApiSecret
+      ..lanUsername = local.lanUsername.isNotEmpty
+          ? local.lanUsername
+          : incoming.lanUsername
+      ..lanPassword = local.lanPassword;
     // A backup file is external input even when it came from
     // this user's other device: its rule-set cache paths do not
     // exist here and must not reach the kernel.
@@ -930,11 +981,44 @@ class AppController extends ChangeNotifier {
   NodeLatency? latencyOf(String nodeId) => _state.nodeLatencies[nodeId];
 
   /// Chain proxy front node for [nodeId]; null clears it.
+  /// Setting a single front supersedes any multi-hop chain
+  /// override for the node.
   void setNodeDetour(String nodeId, String? detourNodeId) {
+    _state.nodeChainHops.remove(nodeId);
     if (detourNodeId == null || detourNodeId.isEmpty) {
       _state.nodeDetours.remove(nodeId);
     } else {
       _state.nodeDetours[nodeId] = detourNodeId;
+    }
+    _persist();
+  }
+
+  /// Upstream chain hops for [nodeId]: the stored multi-hop
+  /// override, else the legacy single detour as one hop, else
+  /// empty (chain off / direct).
+  List<ChainHop> nodeChainHopsOf(String nodeId) {
+    final List<ChainHop>? hops = _state.nodeChainHops[nodeId];
+    if (hops != null && hops.isNotEmpty) return List<ChainHop>.of(hops);
+    return legacyChainHops(chainNodeId: _state.nodeDetours[nodeId]);
+  }
+
+  /// Saves [nodeId]'s upstream chain. Empty [hops] = chain off:
+  /// no upstream at all (the legacy detour goes too). A single
+  /// node hop mirrors into nodeDetours for older builds; a
+  /// chain containing an inherit hop keeps the legacy detour as
+  /// the node's own front that inherit resolves to; any other
+  /// chain replaces the legacy detour outright.
+  void setNodeChainHops(String nodeId, List<ChainHop> hops) {
+    if (hops.isEmpty) {
+      _state.nodeChainHops.remove(nodeId);
+      _state.nodeDetours.remove(nodeId);
+    } else {
+      _state.nodeChainHops[nodeId] = List<ChainHop>.of(hops);
+      if (hops.length == 1 && hops.single.mode == ChainFrontMode.node) {
+        _state.nodeDetours[nodeId] = hops.single.nodeId!;
+      } else if (!hops.any((ChainHop h) => h.mode == ChainFrontMode.inherit)) {
+        _state.nodeDetours.remove(nodeId);
+      }
     }
     _persist();
   }
@@ -1838,6 +1922,11 @@ class AppController extends ChangeNotifier {
     _state.nodeDetours
       ..clear()
       ..addAll(snap.nodeDetours);
+    _state.nodeChainHops
+      ..clear()
+      ..addAll(snap.nodeChainHops.map(
+        (k, v) => MapEntry<String, List<ChainHop>>(k, List<ChainHop>.of(v)),
+      ));
     _state.nodeLatencies
       ..clear()
       ..addAll(snap.nodeLatencies);
@@ -1876,6 +1965,9 @@ class AppController extends ChangeNotifier {
       ),
       groupSelections: Map<String, String>.of(_state.groupSelections),
       nodeDetours: Map<String, String>.of(_state.nodeDetours),
+      nodeChainHops: _state.nodeChainHops.map(
+        (k, v) => MapEntry<String, List<ChainHop>>(k, List<ChainHop>.of(v)),
+      ),
       nodeLatencies: _state.nodeLatencies.map(
         (k, v) =>
             MapEntry<String, NodeLatency>(k, NodeLatency.fromJson(v.toJson())),
@@ -2234,6 +2326,12 @@ class AppController extends ChangeNotifier {
                 ? null
                 : mapId(policy.selectedNodeId!),
             clearSelectedNodeId: policy.selectedNodeId == null,
+            chainHops: <ChainHop>[
+              for (final ChainHop hop in policy.chainHops)
+                hop.mode == ChainFrontMode.node
+                    ? ChainHop.node(mapId(hop.nodeId!))
+                    : hop,
+            ],
           ),
       ],
     );
@@ -2279,7 +2377,17 @@ class AppController extends ChangeNotifier {
         final bool selectedGone = policy.selectedNodeId != null &&
             removedIds.contains(policy.selectedNodeId);
         if (selectedGone) cleaned++;
-        policies.add(policy.copyWith(clearSelectedNodeId: selectedGone));
+        final List<ChainHop> hops = <ChainHop>[
+          for (final ChainHop hop in policy.chainHops)
+            if (hop.mode != ChainFrontMode.node ||
+                !removedIds.contains(hop.nodeId))
+              hop,
+        ];
+        cleaned += policy.chainHops.length - hops.length;
+        policies.add(policy.copyWith(
+          clearSelectedNodeId: selectedGone,
+          chainHops: hops,
+        ));
       }
       return profile.copyWith(
         pools: <ExitPool>[
@@ -2321,6 +2429,27 @@ class AppController extends ChangeNotifier {
           removedIds.contains(id) || removedIds.contains(front),
     );
     cleaned += detoursBefore - _state.nodeDetours.length;
+    // Upstream chains: drop hops pointing at removed nodes and
+    // chains owned by removed nodes.
+    for (final String owner in _state.nodeChainHops.keys.toList()) {
+      if (removedIds.contains(owner)) {
+        cleaned += _state.nodeChainHops.remove(owner)!.length;
+        continue;
+      }
+      final List<ChainHop> hops = _state.nodeChainHops[owner]!;
+      final List<ChainHop> kept = <ChainHop>[
+        for (final ChainHop hop in hops)
+          if (hop.mode != ChainFrontMode.node ||
+              !removedIds.contains(hop.nodeId))
+            hop,
+      ];
+      cleaned += hops.length - kept.length;
+      if (kept.isEmpty) {
+        _state.nodeChainHops.remove(owner);
+      } else {
+        _state.nodeChainHops[owner] = kept;
+      }
+    }
     final int latenciesBefore = _state.nodeLatencies.length;
     _state.nodeLatencies.removeWhere(
       (String id, _) => removedIds.contains(id),
@@ -2368,6 +2497,9 @@ class AppController extends ChangeNotifier {
       },
       groupSelections: Map<String, String>.of(_state.groupSelections),
       nodeDetours: Map<String, String>.of(_state.nodeDetours),
+      nodeChainHops: _state.nodeChainHops.map(
+        (k, v) => MapEntry<String, List<ChainHop>>(k, List<ChainHop>.of(v)),
+      ),
       nodeLatencies: Map<String, NodeLatency>.of(_state.nodeLatencies),
       selectedNodeId: settings.selectedNodeId,
       subscriptionOrder: List<String>.of(_state.subscriptionOrder),
@@ -2433,6 +2565,9 @@ class AppController extends ChangeNotifier {
     });
     snap.nodeDetours.forEach((String k, String v) {
       _state.nodeDetours.putIfAbsent(k, () => v);
+    });
+    snap.nodeChainHops.forEach((String k, List<ChainHop> v) {
+      _state.nodeChainHops.putIfAbsent(k, () => List<ChainHop>.of(v));
     });
     snap.nodeLatencies.forEach((String k, NodeLatency v) {
       _state.nodeLatencies.putIfAbsent(k, () => v);

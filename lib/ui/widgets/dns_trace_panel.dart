@@ -27,12 +27,12 @@ import 'diagnostics_panel.dart' show ProbeDomainField;
 /// 面板顶部常驻用途说明（一行摘要 + 可展开三点）。用户怕
 /// 忘记这功能是干什么的，首次进入就要能直接看到用途。
 const String kDnsTracePurposeSummary = '看一个域名是怎么解析的、最后走哪条路：查它用了哪台 DNS 服务器、'
-    '拿到的 IP 是真的还是 FakeIP、最后从哪个出口出去。';
+    '拿到的 IP 是真的还是 FakeIP、最后从哪个出口出去。系统解析那一步是本机直连基线（本应用不进 TUN），不是内核 DNS 的答案。';
 
 const String kDnsTracePurposeSummaryEn =
     'See how a domain resolves and where it ends up: which DNS server '
     'it uses, whether the IP it gets is real or a FakeIP, and which '
-    'exit it finally leaves through.';
+    'exit it finally leaves through. The system-resolver step is a direct baseline from this device (the app never enters the TUN), not the core DNS answer.';
 
 const List<(String, String)> kDnsTracePurposePointsEn = <(String, String)>[
   (

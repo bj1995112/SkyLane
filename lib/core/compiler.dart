@@ -14,6 +14,10 @@ import 'probe_auth.dart';
 import 'ruleset_sources.dart'
     show isPathInsideDirectory, isSafeRulesetTag, mirrorUrlFor;
 
+/// Default urltest probe URL (204 No Content, tiny response),
+/// used when [CompileOptions.probeUrl] is malformed.
+const String kDefaultProbeUrl = 'https://www.gstatic.com/generate_204';
+
 /// Well-known outbound tags emitted by the compiler.
 const String kDirectTag = 'direct';
 const String kTunInTag = 'tun-in';
@@ -101,6 +105,11 @@ class CompileOptions {
     this.urltestIntervalMinutes = 15,
     this.urltestToleranceMs = 50,
     this.failoverCheckIntervalSeconds = 120,
+    this.smartUrltestIntervalSeconds = 450,
+    this.smartUrltestToleranceMs = 100,
+    this.loadBalanceCheckIntervalSeconds = 120,
+    this.loadBalanceToleranceMs = 50,
+    this.probeUrl = kDefaultProbeUrl,
     this.dnsEcsSubnet = '',
     this.dnsCacheCapacity = 0,
     this.dnsDisableCache = false,
@@ -227,15 +236,47 @@ class CompileOptions {
   final bool verboseCoreLogs;
 
   /// Auto urltest interval (minutes, clamped 1..60) and switch
-  /// tolerance (ms). Smart groups derive from these (half the
-  /// interval, tolerance at least 100ms — see [_smartUrltestInterval]
-  /// / [_smartUrltestTolerance]) so 智能 genuinely differs from 自动
-  /// instead of only relabelling it. Failover/load-balance groups
-  /// use [failoverCheckIntervalSeconds] instead (frequent checks
-  /// keep traffic off a dead node); failover tolerance stays 0.
+  /// tolerance (ms, clamped 0..1000).
   final int urltestIntervalMinutes;
   final int urltestToleranceMs;
+
+  /// Failover urltest check interval in seconds (clamped
+  /// 10..3600); failover tolerance stays 0 so a dead node is
+  /// left immediately.
   final int failoverCheckIntervalSeconds;
+
+  /// Smart （智能） urltest interval in seconds (clamped 60..3600)
+  /// and switch tolerance in ms (clamped 0..1000). Explicit
+  /// fields (defaults 450s / 100ms reproduce the old derived
+  /// smart cadence) so 智能 genuinely differs from 自动 instead
+  /// of only relabelling it.
+  final int smartUrltestIntervalSeconds;
+  final int smartUrltestToleranceMs;
+
+  /// Load-balance urltest check interval in seconds (clamped
+  /// 10..3600) and switch tolerance in ms (clamped 0..1000).
+  final int loadBalanceCheckIntervalSeconds;
+  final int loadBalanceToleranceMs;
+
+  /// Global urltest probe URL for every auto/smart/failover/
+  /// load-balance group whose pool carries no own
+  /// [ExitPool.urltestUrl] (a pool's own valid URL wins; empty
+  /// follows this global). Validated by [effectiveProbeUrl]: a
+  /// malformed value (not http(s) with a host) falls back to
+  /// [kDefaultProbeUrl] instead of compiling a config the
+  /// kernel would reject / probe nowhere.
+  final String probeUrl;
+
+  /// [probeUrl] trimmed when it is a valid http(s) URL with a
+  /// host, otherwise [kDefaultProbeUrl].
+  String get effectiveProbeUrl =>
+      ExitPool.isValidProbeUrl(probeUrl) ? probeUrl.trim() : kDefaultProbeUrl;
+
+  /// Effective probe URL for [pool]: the pool's own valid
+  /// [ExitPool.urltestUrl] first, then [effectiveProbeUrl]
+  /// (global, itself falling back to [kDefaultProbeUrl]).
+  String effectiveProbeUrlForPool(ExitPool pool) =>
+      pool.effectiveUrltestUrl(probeUrl, fallback: kDefaultProbeUrl);
 
   /// EDNS Client Subnet (dns.client_subnet, since 1.9); empty off.
   final String dnsEcsSubnet;
@@ -342,25 +383,23 @@ class CompileOptions {
   String get _urltestInterval => '${urltestIntervalMinutes.clamp(1, 60)}m';
   int get _urltestTolerance => urltestToleranceMs.clamp(0, 1000).toInt();
 
-  /// Smart （智能） urltest interval: half the auto interval, floored
-  /// at 1 minute so a 1–2 minute auto setting cannot spin the kernel
-  /// into sub-minute probing. Odd minutes keep their half minute
-  /// (15m auto -> 7m30s smart) instead of rounding the cadence away.
+  /// Smart urltest interval formatted for sing-box (`7m30s`
+  /// for the 450s default), clamped 60..3600s.
   String get _smartUrltestInterval {
-    final int halfSeconds = urltestIntervalMinutes.clamp(1, 60) * 30;
-    final int seconds = halfSeconds < 60 ? 60 : halfSeconds;
+    final int seconds = smartUrltestIntervalSeconds.clamp(60, 3600).toInt();
     final int minutes = seconds ~/ 60;
     final int rest = seconds % 60;
     return rest == 0 ? '${minutes}m' : '${minutes}m${rest}s';
   }
 
-  /// Smart switch tolerance: at least 100ms, so probing twice as
-  /// often does not flap between near-equal exits. A user tolerance
-  /// above 100 (deliberately extra-stable) is kept, never lowered.
   int get _smartUrltestTolerance =>
-      _urltestTolerance < 100 ? 100 : _urltestTolerance;
+      smartUrltestToleranceMs.clamp(0, 1000).toInt();
   String get _failoverInterval =>
       '${failoverCheckIntervalSeconds.clamp(10, 3600)}s';
+  String get _loadBalanceInterval =>
+      '${loadBalanceCheckIntervalSeconds.clamp(10, 3600)}s';
+  int get _loadBalanceTolerance =>
+      loadBalanceToleranceMs.clamp(0, 1000).toInt();
 
   /// Effective sing-box log level for [profileLevel].
   String effectiveLogLevel(String profileLevel) {
@@ -433,8 +472,12 @@ String policyOutboundTagLabel(RoutingProfile profile, FlowPolicy policy) {
     case FlowActionType.dns:
       return '';
     case FlowActionType.route:
-      if (policy.chainPoolId != null && policy.chainPoolId != policy.poolId) {
-        return '${policy.name}二跳';
+      // A chain clones members under `<policy>二跳`; an all-none
+      // chain clones them detour-free under `<policy>出口` (see
+      // _policyChainTag). Chain off keeps the plain pool /
+      // selector-clone head below.
+      if (policy.chainEnabled) {
+        return policy.chainAllNone ? '${policy.name}出口' : '${policy.name}二跳';
       }
       final ExitPool? pool = profile.poolById(policy.poolId);
       if (pool == null) return '';
@@ -553,6 +596,127 @@ List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
   return members;
 }
 
+/// Node ids whose configured front （节点上游链 / legacy detour)
+/// cannot compile as configured: a hop is missing, WireGuard,
+/// duplicated, cyclic, or a hop pool cannot front. Such a node
+/// must never dial without its front (that silently bypasses
+/// the chain the user configured), so selection isolates it;
+/// pools then fall back / reject through the normal empty-pool
+/// path instead of leaking around the front.
+Set<String> _brokenFrontNodeIds(
+  RoutingProfile profile,
+  List<ProxyNode> usable,
+  Map<String, String> detourByNodeId,
+  Map<String, List<ChainHop>> chainHopsByNodeId,
+) {
+  final Map<String, ProxyNode> byId = <String, ProxyNode>{};
+  for (final ProxyNode n in usable) {
+    byId.putIfAbsent(n.id, () => n);
+  }
+  final Map<String, ExitPool> poolById = <String, ExitPool>{
+    for (final ExitPool pool in profile.pools) pool.id: pool,
+  };
+  final Map<String, bool> memo = <String, bool>{};
+  late final bool Function(String, Set<String>) nodeFrontValid;
+
+  bool poolCanFront(ExitPool pool, Set<String> visiting) {
+    if (!pool.isChain &&
+        pool.selectorType == SelectorType.manual &&
+        pool.selectedNodeId == kRejectMemberId) {
+      return false;
+    }
+    if (pool.isChain) {
+      // Chain clones ignore hop nodes' own fronts by design;
+      // every configured hop must exist, be non-WireGuard and
+      // be unique, or the chain is broken as a whole.
+      final Set<String> seen = <String>{};
+      return pool.chainNodeIds.every((String id) {
+        final ProxyNode? hop = byId[id];
+        return seen.add(id) &&
+            hop != null &&
+            hop.protocol != ProxyProtocol.wireguard;
+      });
+    }
+    if (pool.includeDirect) return true;
+    return _poolMemberNodes(pool, usable).any((ProxyNode n) =>
+        n.protocol != ProxyProtocol.wireguard &&
+        nodeFrontValid(n.id, visiting));
+  }
+
+  bool legacyFrontValid(String nodeId, Set<String> visiting) {
+    final String? frontId = detourByNodeId[nodeId];
+    if (frontId == null) return true;
+    final ProxyNode? front = byId[frontId];
+    return front != null &&
+        front.protocol != ProxyProtocol.wireguard &&
+        !visiting.contains(frontId) &&
+        nodeFrontValid(frontId, visiting);
+  }
+
+  nodeFrontValid = (String nodeId, Set<String> visiting) {
+    if (visiting.contains(nodeId)) return false;
+    final bool? cached = memo[nodeId];
+    if (cached != null && visiting.isEmpty) return cached;
+    final Set<String> next = <String>{...visiting, nodeId};
+    final List<ChainHop> hops = chainHopsByNodeId[nodeId] ?? const <ChainHop>[];
+    bool valid;
+    if (hops.isEmpty) {
+      valid = legacyFrontValid(nodeId, next);
+    } else {
+      valid = true;
+      int inheritLayers = 0;
+      bool firstConcrete = true;
+      final Set<String> usedNodes = <String>{};
+      final Set<String> usedPools = <String>{};
+      for (final ChainHop hop in hops) {
+        switch (hop.mode) {
+          case ChainFrontMode.none:
+            break;
+          case ChainFrontMode.inherit:
+            inheritLayers++;
+          case ChainFrontMode.node:
+            final ProxyNode? front = byId[hop.nodeId];
+            if (front == null ||
+                front.protocol == ProxyProtocol.wireguard ||
+                hop.nodeId == nodeId ||
+                !usedNodes.add(hop.nodeId!)) {
+              valid = false;
+            } else if ((firstConcrete || inheritLayers > 0) &&
+                !nodeFrontValid(front.id, next)) {
+              // First hop dials as itself (own front included);
+              // an inherit layer inserts the hop's own front.
+              // Later concrete hops clone over the previous
+              // stage and do not use their own front.
+              valid = false;
+            }
+            inheritLayers = 0;
+            firstConcrete = false;
+          case ChainFrontMode.pool:
+            final ExitPool? pool = poolById[hop.poolId];
+            if (pool == null || !usedPools.add(hop.poolId!)) {
+              valid = false;
+            } else if (!poolCanFront(pool, next)) {
+              valid = false;
+            }
+            inheritLayers = 0;
+            firstConcrete = false;
+        }
+        if (!valid) break;
+      }
+      if (valid && inheritLayers > 0) {
+        valid = legacyFrontValid(nodeId, next);
+      }
+    }
+    if (visiting.isEmpty) memo[nodeId] = valid;
+    return valid;
+  };
+
+  return <String>{
+    for (final ProxyNode n in usable)
+      if (!nodeFrontValid(n.id, const <String>{})) n.id,
+  };
+}
+
 /// Which usable nodes actually compile into outbounds.
 ///
 /// Pruning: a node no pool/chain/detour references never reaches
@@ -574,11 +738,14 @@ List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
   List<ProxyNode> kept,
   List<ProxyNode> isolated,
   List<ProxyNode> prunedInvalid,
+  List<ProxyNode> brokenFront,
 }) _selectCompiledNodes(
   RoutingProfile profile,
   List<ProxyNode> usable,
-  Map<String, String> detourByNodeId,
-) {
+  Map<String, String> detourByNodeId, [
+  Map<String, List<ChainHop>> chainHopsByNodeId =
+      const <String, List<ChainHop>>{},
+]) {
   final Map<ExitPool, List<ProxyNode>> membersOf = <ExitPool, List<ProxyNode>>{
     for (final ExitPool pool in profile.pools)
       pool: _poolMemberNodes(pool, usable),
@@ -602,20 +769,43 @@ List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
       }
     }
   }
+  // Node hops of policy chains: the hop node must compile even
+  // when no pool contains it, and a credential-broken hop is
+  // kept (like a chain hop) so validation names it instead of
+  // silently isolating the rule's chosen front away.
+  final Set<ProxyNode> policyFronts = <ProxyNode>{};
+  for (final FlowPolicy policy in profile.policies) {
+    for (final String frontId in policy.hopNodeIds) {
+      final ProxyNode? front = firstById[frontId];
+      if (front != null && front.protocol != ProxyProtocol.wireguard) {
+        policyFronts.add(front);
+        referenced.add(front);
+      }
+    }
+  }
   // Detour fronts of referenced nodes (transitively): the front
-  // outbound must exist or the detour dangles.
+  // outbound must exist or the detour dangles. A node's own
+  // upstream chain hops are fronts too, so they join the same
+  // transitive walk (a hop node's own chain/front follows).
   final Set<ProxyNode> detourFronts = <ProxyNode>{};
   final List<ProxyNode> queue = referenced.toList();
   while (queue.isNotEmpty) {
     final ProxyNode node = queue.removeLast();
-    final String? frontId = detourByNodeId[node.id];
-    if (frontId == null || frontId == node.id) continue;
-    final ProxyNode? front = firstById[frontId];
-    if (front == null || front.protocol == ProxyProtocol.wireguard) {
-      continue;
-    }
-    if (detourFronts.add(front) && referenced.add(front)) {
-      queue.add(front);
+    final List<String> frontIds = <String>[
+      if (detourByNodeId[node.id] != null) detourByNodeId[node.id]!,
+      for (final ChainHop hop
+          in chainHopsByNodeId[node.id] ?? const <ChainHop>[])
+        if (hop.nodeId != null) hop.nodeId!,
+    ];
+    for (final String frontId in frontIds) {
+      if (frontId == node.id) continue;
+      final ProxyNode? front = firstById[frontId];
+      if (front == null || front.protocol == ProxyProtocol.wireguard) {
+        continue;
+      }
+      if (detourFronts.add(front) && referenced.add(front)) {
+        queue.add(front);
+      }
     }
   }
   // Manual pins: pool-level and policy-level selections.
@@ -630,12 +820,16 @@ List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
         policy.selectedNodeId!,
   };
   bool invalid(ProxyNode node) => _nodeCredentialProblems(node).isNotEmpty;
+  final Set<String> brokenFrontIds =
+      _brokenFrontNodeIds(profile, usable, detourByNodeId, chainHopsByNodeId);
   final Set<ProxyNode> isolated = <ProxyNode>{
     for (final ProxyNode node in referenced)
-      if (invalid(node) &&
-          !chainHops.contains(node) &&
-          !detourFronts.contains(node) &&
-          !pinnedIds.contains(node.id))
+      if (brokenFrontIds.contains(node.id) ||
+          (invalid(node) &&
+              !chainHops.contains(node) &&
+              !policyFronts.contains(node) &&
+              !detourFronts.contains(node) &&
+              !pinnedIds.contains(node.id)))
         node,
   };
   // A pool left with no exit at all by isolation keeps its
@@ -643,16 +837,25 @@ List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
   for (final ExitPool pool in profile.pools) {
     final List<ProxyNode> members = membersOf[pool]!;
     if (members.isEmpty) continue;
-    final bool hasChain = pool.chainNodeIds.any((String id) {
-      final ProxyNode? hop = firstById[id];
-      return hop != null && hop.protocol != ProxyProtocol.wireguard;
-    });
-    final bool rejectPinned = pool.includeReject &&
+    final Set<String> chainSeen = <String>{};
+    final bool hasChain = pool.isChain &&
+        pool.chainNodeIds.every((String id) {
+          final ProxyNode? hop = firstById[id];
+          return chainSeen.add(id) &&
+              hop != null &&
+              hop.protocol != ProxyProtocol.wireguard &&
+              !brokenFrontIds.contains(id);
+        });
+    final bool rejectPinned = !pool.isChain &&
         pool.selectorType == SelectorType.manual &&
         pool.selectedNodeId == kRejectMemberId;
     if (hasChain || pool.includeDirect || rejectPinned) continue;
     if (members.every(isolated.contains)) {
-      isolated.removeAll(members);
+      // Broken-front members stay isolated (dialing them would
+      // bypass their configured front); credential-broken ones
+      // are kept so validation can name them.
+      isolated.removeAll(
+          members.where((ProxyNode n) => !brokenFrontIds.contains(n.id)));
     }
   }
   final List<ProxyNode> kept = <ProxyNode>[
@@ -669,6 +872,10 @@ List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
       for (final ProxyNode node in usable)
         if (!referenced.contains(node) && invalid(node)) node,
     ],
+    brokenFront: <ProxyNode>[
+      for (final ProxyNode node in usable)
+        if (referenced.contains(node) && brokenFrontIds.contains(node.id)) node,
+    ],
   );
 }
 
@@ -684,6 +891,8 @@ List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
   RoutingProfile profile,
   List<ProxyNode> nodes, {
   Map<String, String> detourByNodeId = const <String, String>{},
+  Map<String, List<ChainHop>> chainHopsByNodeId =
+      const <String, List<ChainHop>>{},
 }) {
   final used = <String>{kDirectTag};
   String claim(String wanted, String fallback) {
@@ -710,6 +919,7 @@ List<ProxyNode> _poolMemberNodes(ExitPool pool, List<ProxyNode> usable) {
     profile,
     nodes.where((ProxyNode n) => n.isUsableExit).toList(),
     detourByNodeId,
+    chainHopsByNodeId,
   ).kept;
   for (final node in kept) {
     // No de-duplication: a repeated node id (same node listed by
@@ -746,12 +956,10 @@ Set<String> urltestPoolIds(RoutingProfile profile, List<ProxyNode> nodes) {
   final Set<String> out = <String>{};
   for (final ExitPool pool in profile.pools) {
     if (pool.selectorType == SelectorType.manual) continue;
-    // Chain pools compile to a selector on the last hop.
-    final bool hasChainHops = pool.chainNodeIds.any((String id) {
-      final ProxyNode? n = byId[id];
-      return n != null && n.protocol != ProxyProtocol.wireguard;
-    });
-    if (hasChainHops) continue;
+    // Chain pools compile to a selector on the last hop; a
+    // broken chain compiles to an empty selector, never to a
+    // urltest over its mirrored members.
+    if (pool.isChain) continue;
     if (_poolMemberIds(pool, usable, byId).isNotEmpty) out.add(pool.id);
   }
   return out;
@@ -837,18 +1045,25 @@ String effectiveDnsStrategy(String strategy, String ipv6Mode) =>
       ? null
       : profile.poolById(profile.finalPoolId) ??
           (profile.pools.isNotEmpty ? profile.pools.first : null);
-  bool poolUsable(ExitPool pool) =>
-      _poolMemberIds(pool, usable, byId).isNotEmpty ||
-      pool.includeDirect ||
-      pool.chainNodeIds.any((String id) {
+  bool poolUsable(ExitPool pool) {
+    if (pool.isChain) {
+      final Set<String> seen = <String>{};
+      return pool.chainNodeIds.every((String id) {
         final ProxyNode? n = byId[id];
-        return n != null && n.protocol != ProxyProtocol.wireguard;
-      }) ||
-      (pool.includeReject &&
-          pool.selectorType == SelectorType.manual &&
-          pool.selectedNodeId == kRejectMemberId);
+        return seen.add(id) &&
+            n != null &&
+            n.protocol != ProxyProtocol.wireguard;
+      });
+    }
+    return _poolMemberIds(pool, usable, byId).isNotEmpty ||
+        pool.includeDirect ||
+        (!pool.isChain &&
+            pool.selectorType == SelectorType.manual &&
+            pool.selectedNodeId == kRejectMemberId);
+  }
+
   final bool finalRejects = finalPool != null &&
-      finalPool.includeReject &&
+      !finalPool.isChain &&
       finalPool.selectorType == SelectorType.manual &&
       finalPool.selectedNodeId == kRejectMemberId;
   final bool finalUsable = profile.finalDirect ||
@@ -895,12 +1110,15 @@ Map<String, dynamic> compileConfig(
   RoutingProfile profile,
   List<ProxyNode> nodes, {
   Map<String, String> detourByNodeId = const <String, String>{},
+  Map<String, List<ChainHop>> chainHopsByNodeId =
+      const <String, List<ChainHop>>{},
   CompileOptions options = const CompileOptions(),
 }) {
   return compileConfigWithWarnings(
     profile,
     nodes,
     detourByNodeId: detourByNodeId,
+    chainHopsByNodeId: chainHopsByNodeId,
     options: options,
   ).config;
 }
@@ -913,9 +1131,12 @@ CompileResult compileConfigWithWarnings(
   RoutingProfile profile,
   List<ProxyNode> nodes, {
   Map<String, String> detourByNodeId = const <String, String>{},
+  Map<String, List<ChainHop>> chainHopsByNodeId =
+      const <String, List<ChainHop>>{},
   CompileOptions options = const CompileOptions(),
 }) {
-  final compiler = _Compiler(profile, nodes, detourByNodeId, options);
+  final compiler =
+      _Compiler(profile, nodes, detourByNodeId, chainHopsByNodeId, options);
   final config = compiler.compile();
   return CompileResult(config: config, warnings: compiler.warnings);
 }
@@ -992,6 +1213,8 @@ List<CompileIssue> validateCompileInputs(
   RoutingProfile profile,
   List<ProxyNode> nodes, {
   Map<String, String> detourByNodeId = const <String, String>{},
+  Map<String, List<ChainHop>> chainHopsByNodeId =
+      const <String, List<ChainHop>>{},
   CompileOptions options = const CompileOptions(),
 }) {
   final List<CompileIssue> issues = <CompileIssue>[];
@@ -1016,7 +1239,8 @@ List<CompileIssue> validateCompileInputs(
   // block the start. Broken unreferenced nodes are pruned and
   // broken non-pinned members isolated, both as warnings — one
   // bad node in a subscription must not take the tunnel down.
-  final selection = _selectCompiledNodes(profile, usable, detourByNodeId);
+  final selection =
+      _selectCompiledNodes(profile, usable, detourByNodeId, chainHopsByNodeId);
   final List<ProxyNode> kept = selection.kept;
   final Set<String> usableIds = kept.map((ProxyNode n) => n.id).toSet();
   final Map<String, ProxyNode> byId = <String, ProxyNode>{
@@ -1053,16 +1277,27 @@ List<CompileIssue> validateCompileInputs(
       warn('node_method_missing', '节点「$label」未指定加密方式，将使用 aes-256-gcm', node.id);
     }
   }
-  if (selection.isolated.isNotEmpty) {
-    final String names = selection.isolated
+  final List<ProxyNode> credentialIsolated = selection.isolated
+      .where((ProxyNode n) => !selection.brokenFront.contains(n))
+      .toList();
+  if (credentialIsolated.isNotEmpty) {
+    final String names = credentialIsolated
         .take(3)
         .map((ProxyNode n) => n.name.trim().isEmpty ? n.id : n.name)
         .join('、');
     warn(
       'node_isolated_invalid',
-      '${selection.isolated.length} 个参数不完整的节点已隔离出出口池'
-          '（$names${selection.isolated.length > 3 ? ' 等' : ''}），'
+      '${credentialIsolated.length} 个参数不完整的节点已隔离出出口池'
+          '（$names${credentialIsolated.length > 3 ? ' 等' : ''}），'
           '其余节点正常启动；补齐参数后自动恢复',
+    );
+  }
+  for (final ProxyNode node in selection.brokenFront) {
+    warn(
+      'node_front_broken',
+      '节点「${node.name}」的前置链路失效（跳不存在、为空、重复、成环或为 WireGuard），'
+          '已隔离该节点，不会绕过前置直接拨号；修复前置后自动恢复',
+      node.id,
     );
   }
   if (selection.prunedInvalid.isNotEmpty) {
@@ -1078,8 +1313,8 @@ List<CompileIssue> validateCompileInputs(
     if (!usableIds.contains(entry.key)) continue;
     final ProxyNode? front = byId[entry.value];
     if (front == null || front.protocol == ProxyProtocol.wireguard) {
-      warn(
-          'detour_front_missing', '节点的前置节点不存在或为 WireGuard，前置链路将被忽略', entry.key);
+      warn('detour_front_missing', '节点的前置节点不存在或为 WireGuard，该节点将被隔离（不会绕过前置直连）',
+          entry.key);
       continue;
     }
     final Set<String> seen = <String>{entry.key};
@@ -1093,17 +1328,21 @@ List<CompileIssue> validateCompileInputs(
       cursor = detourByNodeId[cursor];
     }
     if (cycle) {
-      warn('detour_cycle', '前置链路存在环路，该链路将被忽略', entry.key);
+      warn('detour_cycle', '前置链路存在环路，相关节点将被隔离（不会绕过前置直连）', entry.key);
     }
   }
 
   // -- pools ------------------------------------------------------------------
   bool poolHasExit(ExitPool pool) {
-    final bool chainUsable = pool.chainNodeIds.any((String id) {
-      final ProxyNode? hop = byId[id];
-      return hop != null && hop.protocol != ProxyProtocol.wireguard;
-    });
-    if (chainUsable) return true;
+    if (pool.isChain) {
+      final Set<String> seen = <String>{};
+      return pool.chainNodeIds.every((String id) {
+        final ProxyNode? hop = byId[id];
+        return seen.add(id) &&
+            hop != null &&
+            hop.protocol != ProxyProtocol.wireguard;
+      });
+    }
     final Set<String> excluded = pool.excludedNodeIds.toSet();
     bool member(ProxyNode n) => !excluded.contains(n.id);
     if (pool.nodeIds
@@ -1115,15 +1354,28 @@ List<CompileIssue> validateCompileInputs(
       return true;
     }
     if (pool.includeDirect) return true;
-    return pool.includeReject &&
+    return !pool.isChain &&
         pool.selectorType == SelectorType.manual &&
         pool.selectedNodeId == kRejectMemberId;
   }
 
+  if (options.probeUrl.trim() != options.effectiveProbeUrl) {
+    warn('probe_url_invalid', '全局测速网址不合法，将使用默认测速地址');
+  }
   final Set<String> poolIds = <String>{};
   for (final ExitPool pool in profile.pools) {
     if (!poolIds.add(pool.id)) {
       error('pool_id_duplicate', '出口池 id 重复：${pool.id}', pool.id);
+    }
+    // A pool's own probe URL wins over the global one, but a
+    // malformed own URL must not compile into a group probing
+    // nowhere: it falls back to the global URL, said out loud.
+    if (pool.urltestUrl != null && !ExitPool.isValidProbeUrl(pool.urltestUrl)) {
+      warn(
+        'pool_probe_url_invalid',
+        '出口池「${pool.name}」的测速网址不合法，将改用全局测速网址',
+        pool.id,
+      );
     }
     for (final String id in pool.chainNodeIds) {
       // Look in all usable nodes, not just kept: a WireGuard hop
@@ -1132,25 +1384,20 @@ List<CompileIssue> validateCompileInputs(
       final ProxyNode? hop =
           usable.where((ProxyNode n) => n.id == id).firstOrNull;
       if (hop == null) {
-        warn('chain_hop_missing', '代理链「${pool.name}」的跳板节点不存在，将跳过', pool.id);
+        warn('chain_hop_missing',
+            '代理链「${pool.name}」的跳板节点不存在，整条链不可用（不会跳过该跳或退化为普通池）', pool.id);
       } else if (hop.protocol == ProxyProtocol.wireguard) {
-        warn('chain_hop_wireguard', '代理链「${pool.name}」的跳板为 WireGuard，无法串联，将跳过',
-            pool.id);
+        warn('chain_hop_wireguard',
+            '代理链「${pool.name}」的跳板为 WireGuard，无法串联，整条链不可用（不会跳过该跳）', pool.id);
       }
     }
-    if (!poolHasExit(pool)) {
-      warn('empty_exit_pool', '出口池「${pool.name}」没有可用节点，命中它的流量将被拒绝（不会直连）',
+    if (pool.chainNodeIds.toSet().length != pool.chainNodeIds.length) {
+      warn('chain_hop_duplicate', '代理链「${pool.name}」有重复跳板，整条链不可用（不会自动去重退化）',
           pool.id);
     }
-    final String? probeUrl = pool.urltestUrl?.trim();
-    if (probeUrl != null && probeUrl.isNotEmpty) {
-      final Uri? uri = Uri.tryParse(probeUrl);
-      if (uri == null ||
-          (uri.scheme != 'http' && uri.scheme != 'https') ||
-          uri.host.isEmpty) {
-        warn('pool_urltest_url_invalid',
-            '出口池「${pool.name}」的测速 URL 不合法，将使用默认测速地址', pool.id);
-      }
+    if (!poolHasExit(pool)) {
+      warn('empty_exit_pool',
+          '出口池「${pool.name}」没有可用节点，命中它的流量将按兜底走；兜底也不可用时将被拒绝（不会直连）', pool.id);
     }
   }
   if (!profile.finalDirect) {
@@ -1175,7 +1422,18 @@ List<CompileIssue> validateCompileInputs(
     if (!declaredTags.add(ref.tag)) {
       error('ruleset_tag_duplicate', '规则集 tag 重复：${ref.tag}', ref.tag);
     }
-    if (ref.enabled) declaredLogical.add(ref.logicalTag);
+    // Only refs the compiler will actually declare count as
+    // usable for a policy: an enabled local-only set with no
+    // path, or a path outside the cache directory, is dropped
+    // at compile time exactly like a disabled set.
+    final String? refPath = ref.path;
+    final bool pathUsable = refPath != null &&
+        refPath.isNotEmpty &&
+        (options.rulesetCacheDirectory.isEmpty ||
+            isPathInsideDirectory(refPath, options.rulesetCacheDirectory));
+    if (ref.enabled && (ref.isRemote || pathUsable)) {
+      declaredLogical.add(ref.logicalTag);
+    }
     if (!isSafeRulesetTag(ref.tag)) {
       warn('ruleset_tag_sanitized', '规则集 tag「${ref.tag}」含不安全字符，落盘时将被净化',
           ref.tag);
@@ -1215,26 +1473,120 @@ List<CompileIssue> validateCompileInputs(
             policy.id);
       }
     }
-    for (final String tag in c.ruleSetTags) {
-      if (!declaredLogical.contains(tag)) {
-        warn('policy_ruleset_missing', '策略「${policy.name}」引用的规则集 $tag 未启用或不存在',
-            policy.id);
-      }
+    final List<String> missingRuleSets = <String>[
+      for (final String tag in c.ruleSetTags)
+        if (!declaredLogical.contains(tag)) tag,
+    ];
+    if (missingRuleSets.isNotEmpty) {
+      // Closing a rule-set is not always a narrowing: spell out
+      // what dropping the matcher does under this class logic.
+      final bool allMissing =
+          missingRuleSets.length >= c.ruleSetTags.toSet().length;
+      final bool broadens = c.conditionCount > 1 &&
+          (c.invert || (c.logic == FlowLogic.and && allMissing));
+      final String consequence = allMissing && c.conditionCount <= 1
+          ? '该策略唯一条件已失效，本次不会命中（不会变成全匹配）'
+          : broadens
+              ? (c.invert
+                  ? '取反分类少了这一条件后匹配范围会扩大，请核对'
+                  : '「全部命中」少了规则集这一条件后，只凭其余条件即可命中，'
+                      '匹配范围会扩大，请核对')
+              : '该规则集条件本次不参与匹配，其余条件照常';
+      warn(
+        broadens ? 'policy_ruleset_missing_logic' : 'policy_ruleset_missing',
+        '策略「${policy.name}」引用的规则集 ${missingRuleSets.join('、')} '
+        '未启用或无可用本地副本；$consequence',
+        policy.id,
+      );
     }
     if (policy.action.type == FlowActionType.route) {
       if (policy.poolId == null || profile.poolById(policy.poolId) == null) {
-        warn('policy_pool_missing', '策略「${policy.name}」的出口池不存在，命中流量将被拒绝（不会直连）',
-            policy.id);
+        warn('policy_pool_missing',
+            '策略「${policy.name}」的出口池不存在，命中流量将按兜底走；兜底也不可用时将被拒绝（不会直连）', policy.id);
       }
-      if (policy.chainPoolId != null &&
-          profile.poolById(policy.chainPoolId) == null) {
-        warn('policy_chain_pool_missing', '策略「${policy.name}」的前置池不存在，命中流量将被拒绝',
-            policy.id);
+      // Every chain hop must resolve: a missing / WireGuard /
+      // duplicated hop or a hop pool equal to the exit pool
+      // rejects the policy's traffic (fail closed, see compiler).
+      final Set<String> hopPools = <String>{};
+      final Set<String> hopNodes = <String>{};
+      for (int i = 0; i < policy.chainHops.length; i++) {
+        final ChainHop hop = policy.chainHops[i];
+        if (hop.mode == ChainFrontMode.pool) {
+          if (profile.poolById(hop.poolId) == null) {
+            warn(
+                'policy_chain_pool_missing',
+                '策略「${policy.name}」第 ${i + 1} 跳的前置池不存在，命中流量将按兜底走；兜底也不可用时将被拒绝',
+                policy.id);
+          } else if (hop.poolId == policy.poolId) {
+            warn(
+                'policy_chain_pool_same',
+                '策略「${policy.name}」第 ${i + 1} 跳的前置池与出口池相同，命中流量将按兜底走；兜底也不可用时将被拒绝',
+                policy.id);
+          } else if (!hopPools.add(hop.poolId!)) {
+            warn(
+                'policy_chain_hop_duplicate',
+                '策略「${policy.name}」第 ${i + 1} 跳的前置池与前面重复成环，命中流量将按兜底走；兜底也不可用时将被拒绝',
+                policy.id);
+          }
+        } else if (hop.mode == ChainFrontMode.node) {
+          final ProxyNode? front =
+              usable.where((ProxyNode n) => n.id == hop.nodeId).firstOrNull;
+          if (front == null || front.protocol == ProxyProtocol.wireguard) {
+            warn(
+                'policy_chain_node_missing',
+                front == null
+                    ? '策略「${policy.name}」第 ${i + 1} 跳的前置节点不存在，命中流量将按兜底走；兜底也不可用时将被拒绝'
+                    : '策略「${policy.name}」第 ${i + 1} 跳的前置节点为 WireGuard，无法当前置，命中流量将按兜底走；兜底也不可用时将被拒绝',
+                policy.id);
+          } else if (!hopNodes.add(hop.nodeId!)) {
+            warn(
+                'policy_chain_hop_duplicate',
+                '策略「${policy.name}」第 ${i + 1} 跳的前置节点与前面重复成环，命中流量将按兜底走；兜底也不可用时将被拒绝',
+                policy.id);
+          }
+        }
       }
       if (policy.fallbackPoolId != null &&
           profile.poolById(policy.fallbackPoolId) == null) {
-        warn('policy_fallback_pool_missing', '策略「${policy.name}」的兜底池不存在',
+        warn(
+            'policy_fallback_pool_missing',
+            '策略「${policy.name}」指定的兜底池不存在，出口不可用时命中流量将被拒绝（不会改走全局兜底或直连）',
             policy.id);
+      }
+    }
+  }
+  // -- node upstream chains --------------------------------------------------
+  for (final MapEntry<String, List<ChainHop>> entry
+      in chainHopsByNodeId.entries) {
+    final Set<String> hopPools = <String>{};
+    final Set<String> hopNodes = <String>{};
+    for (int i = 0; i < entry.value.length; i++) {
+      final ChainHop hop = entry.value[i];
+      if (hop.mode == ChainFrontMode.pool) {
+        if (profile.poolById(hop.poolId) == null) {
+          warn('node_chain_pool_missing',
+              '节点上游链第 ${i + 1} 跳的前置池不存在，该节点将被隔离（不会绕过前置直连）', entry.key);
+        } else if (!hopPools.add(hop.poolId!)) {
+          warn('node_chain_hop_duplicate',
+              '节点上游链第 ${i + 1} 跳的前置池与前面重复成环，该节点将被隔离（不会绕过前置直连）', entry.key);
+        }
+      } else if (hop.mode == ChainFrontMode.node) {
+        final ProxyNode? front =
+            usable.where((ProxyNode n) => n.id == hop.nodeId).firstOrNull;
+        if (hop.nodeId == entry.key) {
+          warn('node_chain_hop_self',
+              '节点上游链第 ${i + 1} 跳不能是节点自己，该节点将被隔离（不会绕过前置直连）', entry.key);
+        } else if (front == null || front.protocol == ProxyProtocol.wireguard) {
+          warn(
+              'node_chain_node_missing',
+              front == null
+                  ? '节点上游链第 ${i + 1} 跳的前置节点不存在，该节点将被隔离（不会绕过前置直连）'
+                  : '节点上游链第 ${i + 1} 跳的前置节点为 WireGuard，无法当前置，该节点将被隔离（不会绕过前置直连）',
+              entry.key);
+        } else if (!hopNodes.add(hop.nodeId!)) {
+          warn('node_chain_hop_duplicate',
+              '节点上游链第 ${i + 1} 跳的前置节点与前面重复成环，该节点将被隔离（不会绕过前置直连）', entry.key);
+        }
       }
     }
   }
@@ -1265,11 +1617,13 @@ class _Compiler {
     this.profile,
     List<ProxyNode> nodes,
     this.detourByNodeId,
+    this.chainHopsByNodeId,
     this.options,
   )   : _selection = _selectCompiledNodes(
           profile,
           _usableNodes(nodes),
           detourByNodeId,
+          chainHopsByNodeId,
         ),
         _xhttpExcluded =
             nodes.where((ProxyNode n) => n.isXhttpNode && !n.isInfoNode).length,
@@ -1284,13 +1638,21 @@ class _Compiler {
     List<ProxyNode> kept,
     List<ProxyNode> isolated,
     List<ProxyNode> prunedInvalid,
+    List<ProxyNode> brokenFront,
   }) _selection;
 
   /// Global settings (stack/MTU/TLS/LAN/per-app/...).
   final CompileOptions options;
 
   /// Chain proxy: node id -> front node id (outbound `detour`).
+  /// The node's own/legacy single front; an inherit hop resolves
+  /// to it, and it is the whole front when no chain override is
+  /// stored for the node.
   final Map<String, String> detourByNodeId;
+
+  /// Node id -> upstream chain hops (multi-hop override of the
+  /// single detour above; empty/absent = follow [detourByNodeId]).
+  final Map<String, List<ChainHop>> chainHopsByNodeId;
 
   final RoutingProfile profile;
   List<ProxyNode> get nodes => _selection.kept;
@@ -1386,6 +1748,9 @@ class _Compiler {
       ...nodes
           .where((n) => n.protocol != ProxyProtocol.wireguard)
           .map(_nodeOutbound),
+      // Chain stage clones/groups built while emitting policy
+      // and node outbounds above.
+      ..._extraChainOutbounds,
       ..._shadowTlsOutbounds(),
       ..._extraShadowTlsOutbounds,
       <String, dynamic>{
@@ -1475,16 +1840,27 @@ class _Compiler {
       _warn('node_tailscale_unsupported',
           '$_tailscaleExcluded 个 Tailscale 端点当前内核构建未包含该组件，暂不支持，已排除出出口池（不会按 WireGuard 启动）');
     }
-    if (_selection.isolated.isNotEmpty) {
-      final String names = _selection.isolated
+    final List<ProxyNode> credentialIsolated = _selection.isolated
+        .where((ProxyNode n) => !_selection.brokenFront.contains(n))
+        .toList();
+    if (credentialIsolated.isNotEmpty) {
+      final String names = credentialIsolated
           .take(3)
           .map((ProxyNode n) => n.name.trim().isEmpty ? n.id : n.name)
           .join('、');
       _warn(
         'node_isolated_invalid',
-        '${_selection.isolated.length} 个参数不完整的节点已隔离出出口池'
-            '（$names${_selection.isolated.length > 3 ? ' 等' : ''}），'
+        '${credentialIsolated.length} 个参数不完整的节点已隔离出出口池'
+            '（$names${credentialIsolated.length > 3 ? ' 等' : ''}），'
             '其余节点正常启动；补齐参数后自动恢复',
+      );
+    }
+    for (final ProxyNode node in _selection.brokenFront) {
+      _warn(
+        'node_front_broken',
+        '节点「${node.name}」的前置链路失效（跳不存在、为空、重复、成环或为 WireGuard），'
+            '已隔离该节点，不会绕过前置直接拨号；修复前置后自动恢复',
+        node.id,
       );
     }
     if (_selection.prunedInvalid.isNotEmpty) {
@@ -1496,8 +1872,8 @@ class _Compiler {
     }
     for (final ExitPool pool in profile.pools) {
       if (!_poolUsable(pool)) {
-        _warn('empty_exit_pool', '出口池「${pool.name}」没有可用节点，命中它的流量将被拒绝（不会直连）',
-            pool.id);
+        _warn('empty_exit_pool',
+            '出口池「${pool.name}」没有可用节点，命中它的流量将按兜底走；兜底也不可用时将被拒绝（不会直连）', pool.id);
       }
     }
     if (!profile.finalDirect && !_finalUsable) {
@@ -1579,26 +1955,41 @@ class _Compiler {
   /// Member outbound tags of [pool], including the DIRECT member
   /// when the pool offers one (Clash select groups). REJECT has
   /// no outbound; it is honoured in [_applyAction] instead.
-  List<String> _memberTags(ExitPool pool) => <String>[
-        for (final ProxyNode n in _poolMembers(pool)) _nodeTags[n]!,
-        if (pool.includeDirect) kDirectTag,
-      ];
+  /// Chain pools have no selectable members: their mirrored
+  /// [ExitPool.nodeIds] are hops, and grouping them as ordinary
+  /// members would bypass the chain.
+  List<String> _memberTags(ExitPool pool) => pool.isChain
+      ? const <String>[]
+      : <String>[
+          for (final ProxyNode n in _poolMembers(pool)) _nodeTags[n]!,
+          if (pool.includeDirect) kDirectTag,
+        ];
 
   /// A pool can carry traffic (or deliberately reject it) when it
-  /// has members, a DIRECT member, usable chain hops, or is
+  /// has members, a DIRECT member, a fully usable chain, or is
   /// pinned to its REJECT member. An unpinned REJECT member alone
-  /// is not an exit: the pool is empty and fails closed.
-  bool _poolUsable(ExitPool pool) =>
-      _poolMembers(pool).isNotEmpty ||
-      pool.includeDirect ||
-      _chainHops(pool).isNotEmpty ||
-      _poolRejects(pool);
+  /// is not an exit: the pool is empty and fails closed. A chain
+  /// with any invalid hop is unusable as a whole — it never
+  /// degrades to its remaining hops or mirrored members.
+  bool _poolUsable(ExitPool pool) {
+    if (pool.isChain) return _chainHops(pool).isNotEmpty;
+    // A manual DIRECT pin whose DIRECT member was removed must
+    // not degrade to the first proxy member.
+    if (pool.selectorType == SelectorType.manual &&
+        pool.selectedNodeId == kDirectMemberId &&
+        !pool.includeDirect) {
+      return false;
+    }
+    return _poolMembers(pool).isNotEmpty ||
+        pool.includeDirect ||
+        _poolRejects(pool);
+  }
 
   /// True when [pool] is a manual group currently pinned to its
   /// REJECT member: policies routing to it reject instead.
   bool _poolRejects(ExitPool? pool) =>
       pool != null &&
-      pool.includeReject &&
+      !pool.isChain &&
       pool.selectorType == SelectorType.manual &&
       pool.selectedNodeId == kRejectMemberId;
 
@@ -1664,28 +2055,27 @@ class _Compiler {
         case SelectorType.smart:
         case SelectorType.failover:
         case SelectorType.loadBalance:
-          // Mode defaults (smart: half interval, tolerance >=100ms;
-          // failover/load-balance: frequent probing, failover
-          // tolerance 0 — sing-box has no ordered-failover or
-          // load-balancing outbound, urltest is the approximation)
-          // live in _urltestParams, with per-pool overrides on top.
+          // Per-mode tuning (auto/smart/failover/load-balance
+          // interval + tolerance; probe URL = pool's own, else
+          // global) lives in _urltestParams. sing-box has no
+          // ordered-failover or load-balancing outbound; urltest
+          // is the approximation.
           return _poolUrltest(tag, memberTags, pool, selector);
       }
     }).toList();
   }
 
-  /// Default urltest probe URL (204 No Content, tiny response).
-  static const String defaultUrltestUrl =
-      'https://www.gstatic.com/generate_204';
-
   /// Effective urltest parameters for [pool] under [selector]:
-  /// the selector-mode defaults, overridden per-field by the
-  /// pool's own urltest settings （每池 urltest 参数） when set.
-  /// An invalid pool URL falls back to the default (validation
-  /// warns); interval/tolerance clamp to sane bounds.
+  /// each mode reads its own global interval/tolerance from
+  /// [CompileOptions] (auto / smart / failover with tolerance 0
+  /// / load-balance — no per-pool interval/tolerance override),
+  /// while the probe URL is the pool's own valid
+  /// [ExitPool.urltestUrl] when set, else the global
+  /// [CompileOptions.effectiveProbeUrl] (invalid values fall
+  /// back, ultimately to [kDefaultProbeUrl]).
   ({String url, String interval, int tolerance}) _urltestParams(
-    ExitPool pool,
     SelectorType selector,
+    ExitPool pool,
   ) {
     final (String interval, int tolerance) = switch (selector) {
       SelectorType.smart => (
@@ -1694,25 +2084,15 @@ class _Compiler {
         ),
       SelectorType.failover => (options._failoverInterval, 0),
       SelectorType.loadBalance => (
-          options._failoverInterval,
-          options._urltestTolerance
+          options._loadBalanceInterval,
+          options._loadBalanceTolerance
         ),
       _ => (options._urltestInterval, options._urltestTolerance),
     };
-    final String? rawUrl = pool.urltestUrl?.trim();
-    final Uri? uri = rawUrl == null ? null : Uri.tryParse(rawUrl);
-    final bool urlOk = uri != null &&
-        (uri.scheme == 'http' || uri.scheme == 'https') &&
-        uri.host.isNotEmpty;
-    final int? seconds = pool.urltestIntervalSeconds;
     return (
-      url: urlOk ? rawUrl! : defaultUrltestUrl,
-      interval: seconds == null
-          ? interval
-          : _formatUrltestInterval(seconds.clamp(60, 86400).toInt()),
-      tolerance: pool.urltestToleranceMs == null
-          ? tolerance
-          : pool.urltestToleranceMs!.clamp(0, 1000).toInt(),
+      url: options.effectiveProbeUrlForPool(pool),
+      interval: interval,
+      tolerance: tolerance,
     );
   }
 
@@ -1743,7 +2123,7 @@ class _Compiler {
     List<String> memberTags, {
     required String interval,
     required int tolerance,
-    String url = defaultUrltestUrl,
+    String url = kDefaultProbeUrl,
   }) {
     return <String, dynamic>{
       'type': 'urltest',
@@ -1752,16 +2132,18 @@ class _Compiler {
       'url': url,
       'interval': interval,
       'tolerance': tolerance,
-      // sing-box requires interval <= idle_timeout: a 60m global
-      // interval or a long per-pool override must not compile
-      // into a config the kernel rejects.
+      // sing-box requires interval <= idle_timeout: a 60m auto
+      // interval must not compile into a config the kernel
+      // rejects.
       'idle_timeout': _idleTimeoutFor(interval),
       'interrupt_exist_connections': options.interruptExistConnections,
     };
   }
 
-  /// Urltest outbound for [pool] under [selector] with the
-  /// pool's per-pool parameters applied.
+  /// Urltest outbound for [pool] under [selector]: the mode's
+  /// global interval/tolerance, and the pool's own probe URL
+  /// when set (else the global one). Policy and chain clones
+  /// route through here too, so they inherit the pool's URL.
   Map<String, dynamic> _poolUrltest(
     String tag,
     List<String> memberTags,
@@ -1769,7 +2151,7 @@ class _Compiler {
     SelectorType selector,
   ) {
     final ({String url, String interval, int tolerance}) params =
-        _urltestParams(pool, selector);
+        _urltestParams(selector, pool);
     return _urltest(tag, memberTags,
         interval: params.interval,
         tolerance: params.tolerance,
@@ -1778,14 +2160,15 @@ class _Compiler {
 
   // -- proxy chains -----------------------------------------------------------
 
-  /// Usable hops of a chain pool, in order: duplicates removed
-  /// (first occurrence wins), unknown ids and WireGuard nodes
-  /// skipped (WireGuard is an endpoint and cannot take a detour
-  /// chain). Empty for ordinary pools and for chains whose hops
-  /// are all unusable, which then fall back to ordinary pool
-  /// behaviour. Membership filters ([ExitPool.excludedNodeIds]
-  /// etc.) do not apply: the hop list is explicit, and by
-  /// convention [ExitPool.nodeIds] mirrors it.
+  /// Hops of a chain pool, in order, only when every configured
+  /// hop is usable: a duplicate, unknown id, isolated node or
+  /// WireGuard hop (an endpoint cannot take a detour chain)
+  /// breaks the whole chain and this returns empty, so the pool
+  /// fails closed through the fallback path instead of silently
+  /// skipping the hop or degrading to an ordinary pool.
+  /// Membership filters ([ExitPool.excludedNodeIds] etc.) do not
+  /// apply: the hop list is explicit, and by convention
+  /// [ExitPool.nodeIds] mirrors it.
   List<ProxyNode> _chainHops(ExitPool pool) {
     return _chainHopsCache.putIfAbsent(pool.id, () {
       final Map<String, ProxyNode> byId = <String, ProxyNode>{
@@ -1794,17 +2177,22 @@ class _Compiler {
       final Set<String> seen = <String>{};
       final List<ProxyNode> hops = <ProxyNode>[];
       for (final String id in pool.chainNodeIds) {
-        if (!seen.add(id)) continue;
         final ProxyNode? node = byId[id];
-        if (node == null || node.protocol == ProxyProtocol.wireguard) {
+        if (!seen.add(id) ||
+            node == null ||
+            node.protocol == ProxyProtocol.wireguard) {
           _warn(
-            node == null ? 'chain_hop_missing' : 'chain_hop_wireguard',
-            node == null
-                ? '代理链「${pool.name}」的跳板节点不存在，已跳过'
-                : '代理链「${pool.name}」的跳板为 WireGuard，无法串联，已跳过',
+            !seen.contains(id) ||
+                    pool.chainNodeIds.where((e) => e == id).length > 1
+                ? 'chain_hop_duplicate'
+                : node == null
+                    ? 'chain_hop_missing'
+                    : 'chain_hop_wireguard',
+            '代理链「${pool.name}」有重复、不存在或为 WireGuard 的跳板，'
+            '整条链不可用（不会跳过该跳或退化为普通池）',
             pool.id,
           );
-          continue;
+          return const <ProxyNode>[];
         }
         hops.add(node);
       }
@@ -1847,34 +2235,290 @@ class _Compiler {
     return outbounds;
   }
 
-  /// Per-policy second hop: clones of the policy pool members
-  /// detouring through the chain pool, grouped by a selector
-  /// tagged `<policy>二跳`. Empty when no policy chains.
+  /// Chain stages （链式多跳）: hops compile to cloned stage
+  /// outbounds in dial order 本机 → 跳1 → 跳2 → … → 出口. Each
+  /// concrete hop dials through the previous stage; the first
+  /// concrete hop dials as itself (node/pool own outbound, own
+  /// fronts included — legacy one-hop behaviour). Later hops
+  /// clone with detour = previous stage, so their own fronts do
+  /// not stack; an inherit hop before a stage inserts that
+  /// stage members' own fronts as an extra layer, a none hop
+  /// adds nothing. Exit members clone under `<policy>二跳` (or
+  /// `<policy>出口` for an all-none chain, detour-free).
   final Map<String, String> _policyChainTags = <String, String>{};
 
+  /// Stage clones/groups built by [_buildChainStages] while
+  /// emitting policy/node outbounds; spread into the config
+  /// after node outbounds (see compile()).
+  final List<Map<String, dynamic>> _extraChainOutbounds =
+      <Map<String, dynamic>>[];
+
+  /// Members a chain exit clones: a chain pool's hops when the
+  /// exit pool is itself a proxy chain (the chain then dials
+  /// the first hop, later hops keep detouring through the
+  /// previous clone), else the pool members. WireGuard members
+  /// cannot take a detour, so concrete/inherit hops drop them;
+  /// an all-none chain keeps them (no front to suppress) and
+  /// references their endpoint tag directly.
+  List<ProxyNode> _frontMembers(FlowPolicy policy, ExitPool pool) {
+    final List<ProxyNode> hops = _chainHops(pool);
+    if (hops.isNotEmpty) return hops;
+    if (pool.isChain) return const <ProxyNode>[];
+    final List<ProxyNode> members = _poolMembers(pool);
+    if (policy.chainAllNone) return members;
+    return members.where((n) => n.protocol != ProxyProtocol.wireguard).toList();
+  }
+
+  /// A pool can be a hop when it has a real dial path: a
+  /// non-WireGuard member, usable chain hops, or a DIRECT member
+  /// (detouring through it is a deliberate no-op front). Empty,
+  /// REJECT-pinned and WireGuard-only pools cannot.
+  bool _poolCanFront(ExitPool chain) =>
+      _poolUsable(chain) &&
+      !_poolRejects(chain) &&
+      (_chainHops(chain).isNotEmpty ||
+          chain.includeDirect ||
+          _poolMembers(chain)
+              .any((n) => n.protocol != ProxyProtocol.wireguard));
+
+  ProxyNode? _keptNodeById(String? id) =>
+      nodes.where((ProxyNode n) => n.id == id).firstOrNull;
+
+  /// Detour tag for [member] dialing through [prevTag] with
+  /// [inheritLayers] inherit hops pending before it: each layer
+  /// inserts the member's own front path (its stored upstream
+  /// chain, else its legacy single detour) built on [prevTag].
+  /// No own front = the layer adds nothing. [visited] breaks
+  /// own-front cycles (A's chain through B, B's through A):
+  /// the cyclic layer is dropped with a warning instead of
+  /// emitting a detour loop the kernel would reject.
+  String? _detourFor(
+    ProxyNode member,
+    String? prevTag,
+    int inheritLayers,
+    Set<String> visited, {
+    bool useChainOverride = true,
+  }) {
+    if (inheritLayers <= 0) return prevTag;
+    final List<ChainHop> ownHops =
+        useChainOverride && (chainHopsByNodeId[member.id]?.isNotEmpty ?? false)
+            ? chainHopsByNodeId[member.id]!
+            : legacyChainHops(chainNodeId: detourByNodeId[member.id]);
+    if (ownHops.isEmpty) return prevTag;
+    if (visited.contains(member.id)) {
+      _warn('chain_front_cycle', '节点「${member.name}」的前置链路存在环路，该节点已隔离（不会绕过前置直连）',
+          member.id);
+      return prevTag;
+    }
+    final ({String? tag, int inheritLayers})? result = _buildChainStages(
+      ownHops,
+      tagPrefix: '${member.name}自带',
+      baseTag: prevTag,
+      initialInheritLayers: inheritLayers - 1,
+      visited: <String>{...visited, member.id},
+      strict: false,
+    );
+    if (result == null) return prevTag;
+    if (result.inheritLayers > 0) {
+      // The own chain itself ends in inherit hops: resolve them
+      // against the member's legacy front, visited-guarded.
+      return _detourFor(
+        member,
+        result.tag,
+        result.inheritLayers,
+        <String>{...visited, member.id},
+        useChainOverride: false,
+      );
+    }
+    return result.tag;
+  }
+
+  /// Builds the concrete stages of [hops] on top of [baseTag]
+  /// (null = dial direct), returning the last stage tag plus
+  /// inherit layers still pending for the following stage.
+  /// [strict] (policy chains) fails the whole chain on an
+  /// invalid hop so the rule rejects; non-strict (node upstream
+  /// chains) skips the invalid hop with a warning, matching the
+  /// legacy detour degradation. Duplicate node/pool hops and
+  /// hops already in [visited] are cycle attempts.
+  ({String? tag, int inheritLayers})? _buildChainStages(
+    List<ChainHop> hops, {
+    required String tagPrefix,
+    required String? baseTag,
+    int initialInheritLayers = 0,
+    Set<String> visited = const <String>{},
+    String? exitPoolId,
+    required bool strict,
+  }) {
+    String? prevTag = baseTag;
+    int inheritLayers = initialInheritLayers;
+    bool firstConcrete = baseTag == null;
+    final Set<String> usedNodes = <String>{};
+    final Set<String> usedPools = <String>{};
+    for (int i = 0; i < hops.length; i++) {
+      final ChainHop hop = hops[i];
+      switch (hop.mode) {
+        case ChainFrontMode.none:
+          continue;
+        case ChainFrontMode.inherit:
+          inheritLayers++;
+        case ChainFrontMode.node:
+          final ProxyNode? front = _keptNodeById(hop.nodeId);
+          final bool invalid = front == null ||
+              front.protocol == ProxyProtocol.wireguard ||
+              visited.contains(hop.nodeId) ||
+              !usedNodes.add(hop.nodeId!);
+          if (invalid) {
+            if (strict) return null;
+            _warn(
+                'chain_hop_invalid',
+                '链式第 ${i + 1} 跳的前置节点不存在、为 WireGuard 或成环，该节点已隔离（不会跳过该跳直连）',
+                hop.nodeId);
+            continue;
+          }
+          if (firstConcrete && inheritLayers == 0) {
+            // Dial as itself: own outbound, own front included.
+            prevTag = _nodeTags[front];
+          } else {
+            final String cloneTag = _claimTag(
+                '$tagPrefix跳${i + 1}·${front.name}', '$tagPrefix跳${i + 1}');
+            _extraChainOutbounds.add(_buildNodeOutbound(
+              front,
+              cloneTag,
+              frontTag: _detourFor(front, prevTag, inheritLayers, visited),
+            ));
+            prevTag = cloneTag;
+          }
+          inheritLayers = 0;
+          firstConcrete = false;
+        case ChainFrontMode.pool:
+          final ExitPool? chain = profile.poolById(hop.poolId);
+          final bool invalid = chain == null ||
+              hop.poolId == exitPoolId ||
+              !_poolCanFront(chain) ||
+              !usedPools.add(hop.poolId!);
+          if (invalid) {
+            if (strict) return null;
+            _warn(
+                'chain_hop_invalid',
+                '链式第 ${i + 1} 跳的前置池不存在、为空、与出口相同或成环，该节点已隔离（不会跳过该跳直连）',
+                hop.poolId);
+            continue;
+          }
+          if (firstConcrete && inheritLayers == 0) {
+            prevTag = _poolTags[chain.id];
+          } else {
+            final String groupTag = _claimTag(
+                '$tagPrefix跳${i + 1}·${chain.name}', '$tagPrefix跳${i + 1}');
+            final List<ProxyNode> chainHops = _chainHops(chain);
+            final bool chainPool = chainHops.isNotEmpty;
+            final List<ProxyNode> members = chainPool
+                ? chainHops
+                : _poolMembers(chain)
+                    .where((n) => n.protocol != ProxyProtocol.wireguard)
+                    .toList();
+            final List<String> cloneTags = <String>[];
+            for (int m = 0; m < members.length; m++) {
+              final ProxyNode member = members[m];
+              final String cloneTag =
+                  _claimTag('$groupTag·${member.name}', '$groupTag·${m + 1}');
+              cloneTags.add(cloneTag);
+              _extraChainOutbounds.add(_buildNodeOutbound(
+                member,
+                cloneTag,
+                // Chain pool: only its first hop dials through
+                // the previous stage; later hops keep the chain.
+                frontTag: chainPool && m > 0
+                    ? cloneTags[m - 1]
+                    : _detourFor(member, prevTag, inheritLayers, visited),
+              ));
+            }
+            final List<String> groupTags = <String>[
+              ...cloneTags,
+              if (!chainPool && chain.includeDirect) kDirectTag,
+            ];
+            if (chainPool) {
+              _extraChainOutbounds.add(<String, dynamic>{
+                'type': 'selector',
+                'tag': groupTag,
+                'outbounds': <String>[cloneTags.last],
+                'default': cloneTags.last,
+                'interrupt_exist_connections':
+                    options.interruptExistConnections,
+              });
+            } else if (chain.selectorType == SelectorType.manual) {
+              final int selectedIndex =
+                  members.indexWhere((n) => n.id == chain.selectedNodeId);
+              _extraChainOutbounds.add(<String, dynamic>{
+                'type': 'selector',
+                'tag': groupTag,
+                'outbounds': groupTags,
+                'default': chain.selectedNodeId == kDirectMemberId &&
+                        groupTags.contains(kDirectTag)
+                    ? kDirectTag
+                    : selectedIndex >= 0
+                        ? cloneTags[selectedIndex]
+                        : groupTags.first,
+                'interrupt_exist_connections':
+                    options.interruptExistConnections,
+              });
+            } else {
+              // The hop pool keeps its own selector mode
+              // （自动/智能/故障转移/负载均衡 urltest over clones
+              // dialing through the previous stage).
+              _extraChainOutbounds.add(
+                  _poolUrltest(groupTag, groupTags, chain, chain.selectorType));
+            }
+            prevTag = groupTag;
+          }
+          inheritLayers = 0;
+          firstConcrete = false;
+      }
+    }
+    return (tag: prevTag, inheritLayers: inheritLayers);
+  }
+
+  /// Whether a policy chain can compile: every concrete hop
+  /// resolves, no duplicates/collisions, and the exit has
+  /// members to clone. Invalid chains reject (fail closed).
+  bool _policyChainValid(FlowPolicy policy, ExitPool pool) {
+    final Set<String> usedNodes = <String>{};
+    final Set<String> usedPools = <String>{};
+    for (final ChainHop hop in policy.chainHops) {
+      switch (hop.mode) {
+        case ChainFrontMode.none:
+        case ChainFrontMode.inherit:
+          break;
+        case ChainFrontMode.node:
+          final ProxyNode? front = _keptNodeById(hop.nodeId);
+          if (front == null ||
+              front.protocol == ProxyProtocol.wireguard ||
+              !usedNodes.add(hop.nodeId!)) {
+            return false;
+          }
+        case ChainFrontMode.pool:
+          final ExitPool? chain = profile.poolById(hop.poolId);
+          if (chain == null ||
+              hop.poolId == pool.id ||
+              !_poolCanFront(chain) ||
+              !usedPools.add(hop.poolId!)) {
+            return false;
+          }
+      }
+    }
+    return _frontMembers(policy, pool).isNotEmpty ||
+        (policy.chainAllNone && pool.includeDirect);
+  }
+
   String? _policyChainTag(FlowPolicy policy) {
-    if (policy.action.type != FlowActionType.route ||
-        policy.chainPoolId == null ||
-        policy.chainPoolId == policy.poolId) {
+    if (policy.action.type != FlowActionType.route || !policy.chainEnabled) {
       return null;
     }
     final ExitPool? pool = profile.poolById(policy.poolId);
-    final ExitPool? chain = profile.poolById(policy.chainPoolId);
-    // An empty / REJECT-pinned chain pool cannot front anything:
-    // _applyAction rejects instead of detouring through the
-    // placeholder (which would silently go direct).
-    if (pool == null ||
-        chain == null ||
-        !_poolUsable(chain) ||
-        _poolRejects(chain)) {
-      return null;
-    }
-    final List<ProxyNode> members = _poolMembers(pool)
-        .where((n) => n.protocol != ProxyProtocol.wireguard)
-        .toList();
-    if (members.isEmpty) return null;
-    return _policyChainTags.putIfAbsent(
-        policy.id, () => _claimTag('${policy.name}二跳', '${policy.id}二跳'));
+    if (pool == null || !_policyChainValid(policy, pool)) return null;
+    final String suffix = policy.chainAllNone ? '出口' : '二跳';
+    return _policyChainTags.putIfAbsent(policy.id,
+        () => _claimTag('${policy.name}$suffix', '${policy.id}$suffix'));
   }
 
   /// Per-policy selector isolation: when a policy's selector mode
@@ -1884,15 +2528,19 @@ class _Compiler {
   final Map<String, String> _policySelectorTags = <String, String>{};
 
   String? _policySelectorTag(FlowPolicy policy) {
-    if (policy.action.type != FlowActionType.route ||
-        policy.chainPoolId != null) {
+    if (policy.action.type != FlowActionType.route || policy.chainEnabled) {
       return null;
     }
     final ExitPool? pool = profile.poolById(policy.poolId);
-    // Selector clones group member tags; a chain-only pool has
-    // none to clone, and an empty pool must reject, not clone a
-    // direct placeholder group.
-    if (pool == null || _memberTags(pool).isEmpty) return null;
+    // Selector clones group member tags; a chain pool's hops
+    // must never be regrouped as selectable members (that would
+    // bypass the chain), and an empty pool must reject, not
+    // clone a direct placeholder group. A policy selector
+    // differing from a chain pool's is inert: the chain's last
+    // hop is the exit.
+    if (pool == null || pool.isChain || _memberTags(pool).isEmpty) {
+      return null;
+    }
     final bool sameMode = policy.selectorType == pool.selectorType &&
         (policy.selectorType != SelectorType.manual ||
             policy.selectedNodeId == null ||
@@ -1944,34 +2592,79 @@ class _Compiler {
       final String? tag = _policyChainTag(policy);
       if (tag == null) continue;
       final ExitPool pool = profile.poolById(policy.poolId)!;
-      final String chainTag = _poolTags[policy.chainPoolId]!;
-      final List<ProxyNode> members = _poolMembers(pool)
-          .where((n) => n.protocol != ProxyProtocol.wireguard)
-          .toList();
+      final ({String? tag, int inheritLayers}) stages = _buildChainStages(
+        policy.chainHops,
+        tagPrefix: policy.name,
+        baseTag: null,
+        exitPoolId: pool.id,
+        strict: true,
+      )!;
+      final bool chainExit = _chainHops(pool).isNotEmpty;
+      final List<ProxyNode> members = _frontMembers(policy, pool);
       final List<String> cloneTags = <String>[];
       for (int i = 0; i < members.length; i++) {
+        final ProxyNode member = members[i];
+        if (member.protocol == ProxyProtocol.wireguard) {
+          // All-none chain only (see _frontMembers): no clone,
+          // the endpoint tag itself joins the group.
+          cloneTags.add(_nodeTags[member]!);
+          continue;
+        }
         final String cloneTag =
-            _claimTag('$tag·${members[i].name}', '$tag·${i + 1}');
+            _claimTag('$tag·${member.name}', '$tag·${i + 1}');
         cloneTags.add(cloneTag);
         outbounds.add(_buildNodeOutbound(
-          members[i],
+          member,
           cloneTag,
-          frontTag: chainTag,
+          // Chain exit: only the first hop dials through the
+          // chain stages; later hops detour through the previous
+          // clone, preserving the chain instead of flattening it.
+          frontTag: chainExit && i > 0
+              ? cloneTags[i - 1]
+              : _detourFor(
+                  member, stages.tag, stages.inheritLayers, const <String>{}),
         ));
       }
-      // Honour a manual pick on the policy: default to that
-      // member's clone instead of always the first.
-      final int selectedIndex = policy.selectorType == SelectorType.manual
-          ? members.indexWhere((n) => n.id == policy.selectedNodeId)
-          : -1;
-      outbounds.add(<String, dynamic>{
-        'type': 'selector',
-        'tag': tag,
-        'outbounds': cloneTags,
-        'default':
-            selectedIndex >= 0 ? cloneTags[selectedIndex] : cloneTags.first,
-        'interrupt_exist_connections': options.interruptExistConnections,
-      });
+      final List<String> groupTags = <String>[
+        ...cloneTags,
+        if (policy.chainAllNone && pool.includeDirect) kDirectTag,
+      ];
+      final bool softHopsOnly = policy.chainHops.every((ChainHop h) =>
+          h.mode == ChainFrontMode.none || h.mode == ChainFrontMode.inherit);
+      if (chainExit) {
+        // Like the chain pool itself: pinned to the last hop.
+        outbounds.add(<String, dynamic>{
+          'type': 'selector',
+          'tag': tag,
+          'outbounds': <String>[cloneTags.last],
+          'default': cloneTags.last,
+          'interrupt_exist_connections': options.interruptExistConnections,
+        });
+      } else if (softHopsOnly && policy.selectorType != SelectorType.manual) {
+        // None/inherit-only chains must not degrade an auto
+        // policy to first-member manual: clones keep the
+        // policy's urltest behaviour. (Concrete hops keep the
+        // historical selector group.)
+        outbounds.add(_poolUrltest(tag, groupTags, pool, policy.selectorType));
+      } else {
+        // Honour a manual pick on the policy: default to that
+        // member's clone instead of always the first.
+        final int selectedIndex = policy.selectorType == SelectorType.manual
+            ? members.indexWhere((n) => n.id == policy.selectedNodeId)
+            : -1;
+        outbounds.add(<String, dynamic>{
+          'type': 'selector',
+          'tag': tag,
+          'outbounds': groupTags,
+          'default': policy.selectedNodeId == kDirectMemberId &&
+                  groupTags.contains(kDirectTag)
+              ? kDirectTag
+              : selectedIndex >= 0
+                  ? cloneTags[selectedIndex]
+                  : groupTags.first,
+          'interrupt_exist_connections': options.interruptExistConnections,
+        });
+      }
     }
     return outbounds;
   }
@@ -1979,10 +2672,48 @@ class _Compiler {
   // -- node outbounds ---------------------------------------------------------
 
   Map<String, dynamic> _nodeOutbound(ProxyNode node) {
+    final List<ChainHop> hops =
+        chainHopsByNodeId[node.id] ?? const <ChainHop>[];
+    String? frontTag;
+    if (hops.isEmpty) {
+      frontTag = _detourTagFor(node);
+    } else {
+      // Multi-hop upstream override: stages dial in order, the
+      // node itself is the exit. Trailing inherit hops resolve
+      // against the node's legacy single front.
+      // Strict: a broken upstream hop isolates the node in
+      // selection, so a null here is only a defensive fallback;
+      // never dial the node without its configured front.
+      final ({String? tag, int inheritLayers})? built = _buildChainStages(
+        hops,
+        tagPrefix: '${node.name}上游',
+        baseTag: null,
+        visited: <String>{node.id},
+        strict: true,
+      );
+      if (built == null) {
+        _warn('node_front_broken', '节点「${node.name}」的前置链路失效，已隔离该节点（不会绕过前置直连）',
+            node.id);
+        // Self-detour: unreachable when selection isolated the
+        // node as designed; if a future path reaches here the
+        // kernel refuses the config instead of dialing direct
+        // around the configured front.
+        return _buildNodeOutbound(node, _nodeTags[node]!,
+            frontTag: _nodeTags[node]);
+      }
+      final ({String? tag, int inheritLayers}) stages = built;
+      frontTag = _detourFor(
+        node,
+        stages.tag,
+        stages.inheritLayers,
+        <String>{node.id},
+        useChainOverride: false,
+      );
+    }
     return _buildNodeOutbound(
       node,
       _nodeTags[node]!,
-      frontTag: _detourTagFor(node),
+      frontTag: frontTag,
     );
   }
 
@@ -2298,7 +3029,8 @@ class _Compiler {
     String? cursor = frontId;
     while (cursor != null) {
       if (!seen.add(cursor)) {
-        _warn('detour_cycle', '节点「${node.name}」的前置链路存在环路，已忽略', node.id);
+        _warn('detour_cycle', '节点「${node.name}」的前置链路存在环路，该节点已隔离（不会绕过前置直连）',
+            node.id);
         return null;
       }
       cursor = detourByNodeId[cursor];
@@ -2306,8 +3038,8 @@ class _Compiler {
     final ProxyNode? front =
         nodes.where((ProxyNode n) => n.id == frontId).firstOrNull;
     if (front == null || front.protocol == ProxyProtocol.wireguard) {
-      _warn('detour_front_missing', '节点「${node.name}」的前置节点不存在或为 WireGuard，已忽略',
-          node.id);
+      _warn('detour_front_missing',
+          '节点「${node.name}」的前置节点不存在或为 WireGuard，该节点已隔离（不会绕过前置直连）', node.id);
       return null;
     }
     return _nodeTags[front];
@@ -3221,8 +3953,10 @@ class _Compiler {
     if (pool == null || !_poolUsable(pool) || _poolRejects(pool)) {
       return null;
     }
+    // A chosen node/pool front that cannot compile fails closed;
+    // explicit-none/inherit never block routing on their own.
     final bool chainRequested =
-        policy.chainPoolId != null && policy.chainPoolId != policy.poolId;
+        policy.chainHops.any((ChainHop h) => h.isConcrete);
     final String? chainTag = _policyChainTag(policy);
     if (chainRequested && chainTag == null) return null;
     return chainTag ?? _policySelectorTag(policy) ?? _poolTags[pool.id];
@@ -3504,11 +4238,18 @@ class _Compiler {
       // A class whose only matchers were disabled rule-sets would
       // compile to a match-all rule; drop it instead. A genuinely
       // matcher-less class is the intended catch-all and stays.
+      // `invert` alone is not a matcher: an inverted class whose
+      // only condition was a disabled set must drop too, not emit
+      // an empty inverted rule with kernel-dependent semantics.
       final FlowClass c = policy.flowClass;
       final bool hadMatchers = c.conditionCount > 0;
       final bool hasMatchers = policyRules.any(
         (Map<String, dynamic> rule) => rule.keys.any(
-          (String k) => k != 'action' && k != 'outbound' && k != 'method',
+          (String k) =>
+              k != 'action' &&
+              k != 'outbound' &&
+              k != 'method' &&
+              k != 'invert',
         ),
       );
       if (hadMatchers && !hasMatchers) continue;
@@ -3641,17 +4382,51 @@ class _Compiler {
     ];
   }
 
-  /// Explicit per-policy fallback exit tag, or null when the
-  /// policy configured none / it is itself unusable. There is
-  /// deliberately no implicit fallback to the global final or to
-  /// direct: an empty pool without an explicit fallback rejects.
-  String? _explicitFallbackTagOf(FlowPolicy policy) {
-    if (policy.fallbackDirect) return kDirectTag;
-    final ExitPool? fb = profile.poolById(policy.fallbackPoolId);
-    if (fb != null && _poolUsable(fb) && !_poolRejects(fb)) {
-      return _poolTags[fb.id]!;
+  /// Fallback exit for [policy] when its pool / chain cannot
+  /// carry traffic, as (tag, description); tag null = reject.
+  ///
+  /// - Explicit direct / explicit pool: that exit, and only
+  ///   that exit. A specified pool that is missing, empty or
+  ///   REJECT-pinned rejects — it never silently becomes the
+  ///   global final or direct.
+  /// - Nothing specified （跟随全局兜底， the rule editor's
+  ///   default): the global final itself — final-direct routes
+  ///   direct, a usable final pool routes there, and an
+  ///   empty / REJECT-pinned final rejects.
+  ({String? tag, String? poolId, String description}) _fallbackOf(
+      FlowPolicy policy) {
+    if (policy.fallbackDirect) {
+      return (tag: kDirectTag, poolId: null, description: '其指定兜底直连');
     }
-    return null;
+    if (policy.fallbackPoolId != null) {
+      final ExitPool? fb = profile.poolById(policy.fallbackPoolId);
+      if (fb != null && _poolUsable(fb) && !_poolRejects(fb)) {
+        return (
+          tag: _poolTags[fb.id]!,
+          poolId: fb.id,
+          description: '其指定兜底池「${fb.name}」'
+        );
+      }
+      return (
+        tag: null,
+        poolId: null,
+        description: '其指定兜底池不存在或不可用（不会改走全局兜底或直连）'
+      );
+    }
+    if (profile.finalDirect) {
+      return (tag: kDirectTag, poolId: null, description: '跟随全局兜底直连');
+    }
+    final ExitPool? finalPool = _finalPool;
+    if (finalPool != null &&
+        _poolUsable(finalPool) &&
+        !_poolRejects(finalPool)) {
+      return (
+        tag: _poolTags[finalPool.id]!,
+        poolId: finalPool.id,
+        description: '跟随全局兜底池「${finalPool.name}」'
+      );
+    }
+    return (tag: null, poolId: null, description: '跟随全局兜底，但全局兜底也不可用');
   }
 
   void _applyAction(Map<String, dynamic> rule, FlowPolicy policy) {
@@ -3665,29 +4440,54 @@ class _Compiler {
           rule['method'] = 'default';
           break;
         }
-        final bool poolUsable = pool != null && _poolUsable(pool);
+        // A rule-level DIRECT pin on a pool that offers no
+        // DIRECT member must not degrade to the first proxy.
+        final bool directPinBroken =
+            policy.selectorType == SelectorType.manual &&
+                policy.selectedNodeId == kDirectMemberId &&
+                !(pool?.includeDirect ?? false);
+        final bool poolUsable =
+            pool != null && _poolUsable(pool) && !directPinBroken;
         final String? chainTag = _policyChainTag(policy);
+        // A chosen node/pool front that cannot compile fails closed;
+        // explicit-none/inherit never block routing on their own.
         final bool chainRequested =
-            policy.chainPoolId != null && policy.chainPoolId != policy.poolId;
+            policy.chainHops.any((ChainHop h) => h.isConcrete);
         if (poolUsable && (!chainRequested || chainTag != null)) {
           rule['action'] = 'route';
           rule['outbound'] =
               chainTag ?? _policySelectorTag(policy) ?? _poolTags[pool.id]!;
           break;
         }
-        // Fail closed: pool missing/empty, or its chain front is
-        // missing/empty. Only an explicitly configured fallback
-        // (direct or another usable pool) may carry the traffic;
-        // otherwise reject — never silently direct, never
-        // silently the global final.
-        final String? fallback = _explicitFallbackTagOf(policy);
+        // Pool missing/empty, or its chain front is broken:
+        // traffic takes the policy's fallback exactly as
+        // configured （指定池 / 指定直连 / 跟随全局兜底）; when
+        // that fallback itself cannot carry traffic it rejects
+        // — never silently direct, never a different exit.
+        final ({
+          String? tag,
+          String? poolId,
+          String description
+        }) fallbackResult = _fallbackOf(policy);
+        final bool frontBroken = chainRequested && poolUsable;
+        // A fallback landing on the very same pool would dial
+        // it bare — around the broken front (or past a broken
+        // DIRECT pin) — so that combination rejects instead.
+        final bool samePoolBypass = (frontBroken || directPinBroken) &&
+            fallbackResult.poolId != null &&
+            fallbackResult.poolId == pool?.id;
+        final String? fallback = samePoolBypass ? null : fallbackResult.tag;
         _warn(
-          chainRequested && poolUsable
-              ? 'policy_chain_pool_empty'
-              : 'policy_pool_empty',
-          fallback == null
-              ? '策略「${policy.name}」的出口池没有可用节点，命中流量将被拒绝（不会直连）'
-              : '策略「${policy.name}」的出口池没有可用节点，已按其显式兜底出口走',
+          frontBroken ? 'policy_chain_hop_invalid' : 'policy_pool_empty',
+          frontBroken
+              ? (fallback == null
+                  ? '策略「${policy.name}」的链式跳里有不存在、为空、重复或与出口冲突的选择，'
+                      '${samePoolBypass ? '兜底与出口是同一个池，走它会绕过失效前置' : fallbackResult.description}，命中流量将被拒绝（不会直连）'
+                  : '策略「${policy.name}」的链式跳不可用，已按${fallbackResult.description}走')
+              : (fallback == null
+                  ? '策略「${policy.name}」的出口池没有可用节点，'
+                      '${fallbackResult.description}，命中流量将被拒绝（不会直连）'
+                  : '策略「${policy.name}」的出口池没有可用节点，已按${fallbackResult.description}走'),
           policy.id,
         );
         if (fallback == null) {

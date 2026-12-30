@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
+import '../../core/chain_hops.dart';
 import '../../core/models.dart' as core;
 import '../../core/parsers.dart';
 import '../../data/app_controller.dart';
@@ -17,12 +18,14 @@ import '../../data/qr_scanner.dart';
 import '../../platform/kernel_channel.dart';
 import '../../data/subscription_service.dart';
 import '../mock_data.dart';
+import '../widgets/chain_hops_editor.dart';
 import '../widgets/common_widgets.dart';
-import '../widgets/exit_node_tile.dart';
 import '../widgets/locate_current.dart';
 import '../widgets/node_picker.dart';
+import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
+import '../widgets/probe_url_diff_dialog.dart';
 import '../widgets/qr_share.dart';
 import '../widgets/status_dot.dart';
 import 'qr_scan_page.dart';
@@ -186,6 +189,30 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// the data layer and compiled into outbound detours.
   Map<String, String> get _detourByNodeId =>
       widget.controller.state.nodeDetours;
+
+  /// Upstream chain summary for [nodeId] （经 X 中转 / 链式N跳：
+  /// A→B 中转）, or null when the node dials direct. Reads the
+  /// multi-hop override first, legacy single detour second.
+  String? _upstreamSummary(String nodeId) {
+    final List<core.ChainHop> hops = widget.controller.nodeChainHopsOf(nodeId);
+    if (!hops.any((core.ChainHop h) => h.isConcrete)) return null;
+    String label(core.ChainHop h) => chainHopLabel(
+          h,
+          nodeNameOf: (String? id) =>
+              id == null ? null : _coreNodeById(id)?.name,
+          poolNameOf: (String? id) => widget.engine?.profile.poolById(id)?.name,
+        );
+    if (hops.length == 1) return '经 ${label(hops.single)} 中转';
+    return '链式${hops.length}跳：${hops.map(label).join('→')} 中转';
+  }
+
+  /// Row label for a node's own front （经 X 中转 rendering adds
+  /// the 经/中转 around this).
+  String? _upstreamNameOf(String nodeId) {
+    final String? summary = _upstreamSummary(nodeId);
+    if (summary == null) return null;
+    return summary.replaceFirst('经 ', '').replaceFirst(RegExp(r' 中转$'), '');
+  }
 
   bool get _lanShareEnabled => widget.controller.settings.lanShareEnabled;
   String get _lanPort => '${widget.controller.settings.lanPort}';
@@ -359,9 +386,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               purpose: '策略出口池',
               mode: poolModeLabelOf(pool.selectorType),
               candidateIds: candidateIds,
-              selectedExitId: candidateIds.contains(stored)
-                  ? stored!
-                  : (candidateIds.isEmpty ? '' : candidateIds.first),
+              // No first-member fallback: when the resolver says
+              // direct / reject / none (or the stored pin is no
+              // longer a candidate) there is no current node, and
+              // inventing candidateIds.first showed a phantom 当前
+              // on the card and a phantom selected row in the panel.
+              selectedExitId: candidateIds.contains(stored) ? stored! : '',
               ruleCount:
                   profile.policies.where((pol) => pol.poolId == pool.id).length,
               description: pool.regionFilter.isEmpty
@@ -403,7 +433,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             selectedExitId: e.value.any(
                     (n) => n.id == c.state.groupSelections['region-${e.key}'])
                 ? c.state.groupSelections['region-${e.key}']!
-                : e.value.first.id,
+                : '',
             ruleCount: 0,
             description: '${e.value.length} 个节点',
             regionCode: e.key,
@@ -780,6 +810,49 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     });
   }
 
+  /// Pool ids already pending a probe-URL diff decision before
+  /// an import starts, so the post-import prompt only lists
+  /// diffs this import produced (the engine detects new pool
+  /// ids carrying an own URL differing from the global one).
+  Set<String> _pendingProbeDiffIds() => <String>{
+        for (final diff in widget.engine?.pendingPoolProbeUrlDiffs ?? const [])
+          diff.poolId,
+      };
+
+  /// After a subscription import/update: list the pools it
+  /// produced whose own probe URL differs from the global one
+  /// and let the user overwrite （写全局） or skip （保留池网址）
+  /// each one. Detection is the engine's new-pool-ID pending
+  /// list — not re-detected here.
+  Future<void> _resolveImportProbeUrlDiffs(
+    Set<String> pendingBefore,
+  ) async {
+    final engine = widget.engine;
+    if (engine == null || !mounted) return;
+    final diffs = engine.pendingPoolProbeUrlDiffs
+        .where((diff) => !pendingBefore.contains(diff.poolId))
+        .toList();
+    if (diffs.isEmpty) return;
+    final Set<String> overwritten = await showProbeUrlDiffDialog(
+      context,
+      diffs: diffs,
+      onResolve: engine.resolvePoolProbeUrlDiff,
+    );
+    if (overwritten.isNotEmpty) {
+      // Re-applying the subscription template must not bring
+      // the provider URL back over the user's choice.
+      widget.controller.syncProbeUrlOverwriteToTemplates(overwritten);
+    }
+    if (!mounted) return;
+    if (overwritten.isNotEmpty) {
+      showSkySnackBar(
+        context,
+        '已把全局测速网址写进 ${overwritten.length} 个池，'
+        '其余 ${diffs.length - overwritten.length} 个保留池自己的网址',
+      );
+    }
+  }
+
   /// Real import: http(s) URL -> fetch + parse + scope prompt +
   /// commit; anything else -> parse as protocol addresses / payload.
   /// Returns false when cancelled/failed so the sheet stays open
@@ -800,6 +873,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     core.CustomImportTemplate? customTemplate,
   }) async {
     final String trimmed = raw.trim();
+    final Set<String> pendingProbeDiffsBefore = _pendingProbeDiffIds();
     try {
       if (looksLikeSubscriptionUrl(trimmed)) {
         final (FetchedSubscription fetched, ParseResult parsed) =
@@ -856,6 +930,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           '${report.skippedCount > 0 ? ' · 跳过 ${report.skippedCount} 个不支持/损坏条目' : ''}'
           '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy, forcedNodesOnly: forceNodesOnly)}',
         );
+        await _resolveImportProbeUrlDiffs(pendingProbeDiffsBefore);
+        if (!mounted) return true;
         _showWarnings(report.warnings);
         return true;
       }
@@ -904,6 +980,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ' · 全部保留（不去重）'
         '${_scopeToastSuffix(scope, containsStrategy: report.containsStrategy, forcedNodesOnly: forceNodesOnly)}',
       );
+      await _resolveImportProbeUrlDiffs(pendingProbeDiffsBefore);
+      if (!mounted) return true;
       _showWarnings(report.warnings);
       return true;
     } catch (e) {
@@ -927,6 +1005,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       return;
     }
     setState(() => _updatingIds.add(source.id));
+    final Set<String> pendingProbeDiffsBefore = _pendingProbeDiffIds();
     try {
       // Updates never re-ask: the choice remembered at import time
       // (or changed later via the card menu's 更新方式） applies
@@ -956,6 +1035,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         actionLabel: '回滚更新',
         onAction: () => _rollbackUpdate(source),
       );
+      await _resolveImportProbeUrlDiffs(pendingProbeDiffsBefore);
+      if (!mounted) return;
       _showWarnings(report.warnings);
     } catch (e) {
       if (mounted) showSkySnackBar(context, e.toString());
@@ -1038,12 +1119,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     required String scopeLabel,
     bool forceTcp = false,
     String? poolId,
+    bool coverAll = false,
   }) async {
     if (_speedTesting) return;
+    // De-duplicated by id: the same node listed by two sources
+    // is one measurement, and counting it twice made the
+    // summary denominator (and 未测 count) larger than the
+    // result map could ever fill.
+    final Set<String> seenIds = <String>{};
     final List<core.ProxyNode> coreNodes = <core.ProxyNode>[
       for (final ExitNode n
           in targets.where((ExitNode n) => n.isSelectableExit))
-        if (_coreNodeById(n.id) != null) _coreNodeById(n.id)!,
+        if (seenIds.add(n.id) && _coreNodeById(n.id) != null)
+          _coreNodeById(n.id)!,
     ];
     if (coreNodes.isEmpty) {
       showSkySnackBar(context, '暂无可测速的节点，先添加订阅吧');
@@ -1054,6 +1142,36 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       _speedDone = 0;
       _speedTotal = coreNodes.length;
     });
+    // Manual / chain pool 本组： explicit manual sweep (borrowed
+    // urltest coverage + direct TCP remainder) instead of a
+    // kernel sweep of a selector group that never probes.
+    final EngineController? engine = widget.engine;
+    if (!forceTcp &&
+        poolId != null &&
+        engine != null &&
+        engine.profile.poolById(poolId) != null &&
+        !engine.isUrltestPool(poolId)) {
+      final PoolProbeSummary summary = await engine.manualProbePool(poolId);
+      if (!mounted) return;
+      setState(() {
+        _speedTesting = false;
+        _speedDone = coreNodes.length;
+      });
+      String? fastestName;
+      for (final core.ProxyNode n in coreNodes) {
+        if (n.id == summary.fastestNodeId) fastestName = n.name;
+      }
+      showSkySnackBar(
+        context,
+        poolProbeSummaryMessage(
+          summary,
+          poolName: scopeLabel.isEmpty ? '本组' : scopeLabel,
+          fastestName: fastestName,
+          english: context.l10n.isEnglish,
+        ),
+      );
+      return;
+    }
     // Connected: through-proxy urltest delays from the kernel
     // (also covers UDP protocols TCP probing cannot measure).
     // Scope is exact: 本组 sweeps only that pool; a subscription /
@@ -1067,7 +1185,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       final Map<String, int?> delays = poolId != null
           ? await widget.engine!.urlTestPools(<String>{poolId})
           : await widget.engine!.urlTestForNodes(
-              coreNodes.map((core.ProxyNode n) => n.id).toSet());
+              coreNodes.map((core.ProxyNode n) => n.id).toSet(),
+              coverAll: coverAll);
       // Absent from delays = not in any auto (urltest) pool —
       // manual/chain pools are selectors the kernel never
       // probes: leave unrecorded, never fake a timeout.
@@ -1123,7 +1242,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       showSkySnackBar(
         context,
         '$scopeLabel测速完成：可测的 ${results.length - unsupported} 个均未连通'
-        '${unsupported > 0 ? '（$unsupported 个 UDP 协议未连接时测不了，连接后经代理测）' : ''}',
+        '${unsupported > 0 ? '（$unsupported 个 UDP 协议未连接时测不了，连接后经代理测）' : ''}'
+        '${unmeasured > 0 ? '，$unmeasured 个不在自动池未测' : ''}',
       );
     } else {
       showSkySnackBar(
@@ -1138,7 +1258,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     }
   }
 
-  Future<void> _speedTestAll() => _speedTestNodes(_usableNodes, scopeLabel: '');
+  Future<void> _speedTestAll() =>
+      _speedTestNodes(_usableNodes, scopeLabel: '', coverAll: true);
 
   Future<void> _speedTestNode(ExitNode node) =>
       _speedTestNodes(<ExitNode>[node], scopeLabel: '');
@@ -1469,23 +1590,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         widget.controller.updateSubscriptionUrl(source.id, url.trim());
         showSkySnackBar(context, '订阅地址已更新');
       case 'autoUpdate':
-        final String? picked = await showModalBottomSheet<String>(
+        final int? picked = await showModalBottomSheet<int>(
           context: context,
           isScrollControlled: true,
           builder: (BuildContext sheetContext) {
-            return _AutoUpdateSheet(selected: source.autoUpdateLabel);
+            return _AutoUpdateSheet(
+                intervalHours: source.autoUpdateIntervalHours);
           },
         );
         if (picked == null || !mounted) return;
-        widget.controller.setUpdateIntervalHours(
-            source.id,
-            switch (picked) {
-              '每小时' => 1,
-              '每 6 小时' => 6,
-              '每天' => 24,
-              _ => 0,
-            });
-        showSkySnackBar(context, picked == '关闭' ? '已关闭自动更新' : '自动更新：$picked');
+        widget.controller.setUpdateIntervalHours(source.id, picked);
+        showSkySnackBar(
+            context,
+            picked <= 0
+                ? '已关闭自动更新'
+                : '自动更新：${autoUpdateIntervalLabel(picked)}');
       case 'scope':
         // Explicit choice sheet instead of a blind toggle: cancel
         // leaves the remembered scope untouched, and a template
@@ -1596,16 +1715,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   // ------------------------------------------------------------------
   // Node actions (long-press / more menu, chain proxy)
   // ------------------------------------------------------------------
-
-  bool _wouldCycle(String nodeId, String detourId) {
-    String? cursor = detourId;
-    final Set<String> seen = <String>{};
-    while (cursor != null && seen.add(cursor)) {
-      if (cursor == nodeId) return true;
-      cursor = _detourByNodeId[cursor];
-    }
-    return false;
-  }
 
   /// Local overlay editor （节点本地覆盖层）: alias / region /
   /// force-usable / hidden, stored beside the subscription so
@@ -1721,19 +1830,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       context: context,
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
-        final String? detourId = _detourByNodeId[node.id];
+        final String? upstream = _upstreamSummary(node.id);
         return _SheetScaffold(
           title: node.name,
           subtitle: '${node.regionName} · ${node.protocol} · '
               '${node.sourceName}'
-              '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
+              '${upstream == null ? '' : ' · $upstream'}',
           cancelLabel: '关闭',
           children: <Widget>[
             if (!node.isUnsupported) ...<Widget>[
               _menuTile(
                 sheetContext,
                 Icons.alt_route_outlined,
-                detourId == null ? '设置上游（链式）' : '更换上游',
+                upstream == null ? '设置上游（链式）' : '更换上游',
                 'detour',
               ),
               _menuTile(sheetContext, Icons.bolt_outlined, '测速此节点', 'speed'),
@@ -1804,17 +1913,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         }
         final List<core.ProxyNode> snapshot =
             List<core.ProxyNode>.of(widget.controller.manualNodes);
-        final String? detour = _detourByNodeId[node.id];
+        final List<core.ChainHop> upstreamHops =
+            widget.controller.nodeChainHopsOf(node.id);
         widget.controller.removeManualNode(node.id);
-        widget.controller.setNodeDetour(node.id, null);
+        widget.controller.setNodeChainHops(node.id, const <core.ChainHop>[]);
         widget.engine?.notifyExternalConfigChange();
         _showActionSnackBar(
           '已删除 ${node.name}',
           actionLabel: '撤销',
           onAction: () {
             widget.controller.restoreManualNodes(snapshot);
-            if (detour != null) {
-              widget.controller.setNodeDetour(node.id, detour);
+            if (upstreamHops.isNotEmpty) {
+              widget.controller.setNodeChainHops(node.id, upstreamHops);
             }
             widget.engine?.notifyExternalConfigChange();
           },
@@ -1839,81 +1949,182 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Chain proxy picker: choose a front (detour) node, or direct.
-  /// Candidates that would form a cycle are disabled.
+  /// Node upstream editor: the same shared multi-hop
+  /// ChainHopsEditor as the rule editor (one switch, four
+  /// choices per hop, delete/reorder), saving through
+  /// setNodeChainHops so the compiler dials hop1 → hop2 → …
+  /// → this node. Legacy single detours open as one hop.
   Future<void> _pickDetour(ExitNode node) async {
-    final List<ExitNode> candidates =
-        _usableNodes.where((ExitNode n) => n.id != node.id).toList();
-    final String? picked = await showModalBottomSheet<String>(
+    final EngineController? engine = widget.engine;
+    final List<core.ExitPool> pools =
+        engine?.profile.pools ?? const <core.ExitPool>[];
+    List<core.ProxyNode> membersOf(core.ExitPool pool) =>
+        engine?.poolMembers(pool) ?? const <core.ProxyNode>[];
+    // Candidates must come from the same node set the compiler
+    // receives (enabled sources, overlays applied, hidden nodes
+    // out): allNodes also carries disabled-subscription / hidden
+    // nodes, and picking one saved an upstream the compiled
+    // config could not resolve. Stored-hop labels still resolve
+    // against allNodes so a stale hop can be named in the notice.
+    final List<core.ProxyNode> allNodes = widget.controller.visibleNodes;
+    core.ProxyNode? nodeById(String? id) {
+      if (id == null) return null;
+      for (final core.ProxyNode n in widget.controller.allNodes) {
+        if (n.id == id) return n;
+      }
+      return null;
+    }
+
+    final List<core.ChainHop> stored =
+        widget.controller.nodeChainHopsOf(node.id);
+    final ({List<core.ChainHop> hops, String? notice}) sanitizedResult =
+        sanitizeChainHops(
+      stored,
+      pools: pools,
+      exitPoolId: null,
+      membersOf: membersOf,
+      nodeById: nodeById,
+      nodeCandidates: chainNodeCandidates(allNodes, excludeNodeId: node.id),
+      excludeNodeId: node.id,
+    );
+    bool chainOn = stored.isNotEmpty;
+    List<core.ChainHop> hops = sanitizedResult.hops;
+    String? error;
+    final String? ownFront = _detourByNodeId[node.id] == null
+        ? null
+        : nodeById(_detourByNodeId[node.id])?.name;
+    final bool? saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
-        return _SheetScaffold(
-          title: '设置上游',
-          subtitle: '流量先经前置节点再到「${node.name}」；'
-              '成环的组合不可选，失效时自动降级为直连。',
-          children: <Widget>[
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(
-                Icons.arrow_forward_outlined,
-                size: 18,
-                color: context.palette.textSecondary,
-              ),
-              title: Text('直连（不经前置）', style: AppText.of(context).body()),
-              trailing: _detourByNodeId[node.id] == null
-                  ? Icon(
-                      Icons.check,
-                      size: 18,
-                      color: context.palette.primarySolid,
-                    )
-                  : null,
-              onTap: () => Navigator.of(sheetContext).pop(''),
-            ),
-            for (final ExitNode candidate in candidates)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                enabled: !_wouldCycle(node.id, candidate.id),
-                leading: RegionBadge(code: candidate.regionCode, size: 32),
-                title: Text(candidate.name, style: AppText.of(context).body()),
-                subtitle: Text(
-                  _wouldCycle(node.id, candidate.id)
-                      ? '会形成环路，不可选'
-                      : '${candidate.regionName} · ${candidate.protocol}',
-                  style: AppText.of(context)
-                      .bodySmall()
-                      .copyWith(fontSize: AppType.bodyCompact),
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter setSheetState) {
+            return _SheetScaffold(
+              title: '设置上游',
+              subtitle: '流量先经各跳再到「${node.name}」；'
+                  '同一节点/池不能重复成环，失效的跳保存前会拦下说明。',
+              children: <Widget>[
+                ChainHopsEditor(
+                  enabled: chainOn,
+                  onEnabledChanged: (bool v) =>
+                      setSheetState(() => chainOn = v),
+                  hops: hops,
+                  onHopsChanged: (List<core.ChainHop> v) =>
+                      setSheetState(() => hops = v),
+                  pools: pools,
+                  membersOf: membersOf,
+                  nodes: allNodes,
+                  exitLabel: node.name,
+                  excludeNodeId: node.id,
+                  selfFrontNames: <String>[
+                    if (ownFront != null) ownFront,
+                  ],
+                  offSubtitle: ownFront == null
+                      ? '关：直连拨号到「${node.name}」，不经任何前置。'
+                      : '关：直连拨号到「${node.name}」，'
+                          '它自带前置（$ownFront）也一并去掉。',
+                  onCreatePool: engine == null
+                      ? null
+                      : (BuildContext ctx) async {
+                          final Set<String> taken = <String>{
+                            for (final core.ExitPool pool in pools) pool.name,
+                          };
+                          String initialName = '前置池';
+                          int suffix = 2;
+                          while (taken.contains(initialName)) {
+                            initialName = '前置池${suffix++}';
+                          }
+                          final PoolEditorResult? result =
+                              await showPoolEditorSheet(
+                            ctx,
+                            nodes: <PoolEditorNode>[
+                              for (final ExitNode n in _usableNodes)
+                                PoolEditorNode(
+                                  id: n.id,
+                                  name: n.name,
+                                  regionCode: n.regionCode,
+                                  protocolLabel: n.protocol,
+                                  sourceName: n.sourceName,
+                                  latencyLabel: n.latencyLabel,
+                                  sourceId:
+                                      _coreNodeById(n.id)?.subscriptionId ??
+                                          core.kManualSourceId,
+                                  protocolWire:
+                                      _coreNodeById(n.id)?.protocol.wireName ??
+                                          '',
+                                ),
+                            ],
+                            initialName: initialName,
+                            otherPoolNames: taken.toList(),
+                            allowDelete: false,
+                            globalProbeUrl: engine.globalProbeUrl,
+                            probeUrlTester: engine.probeUrlReachable,
+                          );
+                          if (result == null || result.pool == null) {
+                            return null;
+                          }
+                          engine.upsertPool(result.pool!);
+                          return result.pool;
+                        },
+                  controller: widget.controller,
+                  sourceNameOf: (core.ProxyNode n) =>
+                      n.subscriptionId == null ? '手动添加' : '订阅节点',
+                  latencyOf: (String id) => widget.controller.latencyOf(id),
+                  detourNameOf: _upstreamNameOf,
+                  initialNotice: sanitizedResult.notice,
                 ),
-                trailing: _detourByNodeId[node.id] == candidate.id
-                    ? Icon(
-                        Icons.check,
-                        size: 18,
-                        color: context.palette.primarySolid,
-                      )
-                    : Text(
-                        candidate.latencyLabel,
-                        style: AppText.of(context).mono(
-                          size: 12,
-                          color:
-                              context.palette.latencyColor(candidate.latencyMs),
-                        ),
-                      ),
-                onTap: () => Navigator.of(sheetContext).pop(candidate.id),
-              ),
-          ],
+                if (error != null) ...<Widget>[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    error!,
+                    style: AppText.of(context)
+                        .caption()
+                        .copyWith(color: context.palette.danger),
+                  ),
+                ],
+                const SizedBox(height: AppSpacing.md),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
+                    onPressed: () {
+                      if (chainOn) {
+                        final String? chainError = chainHopsError(
+                          hops,
+                          pools: pools,
+                          exitPoolId: null,
+                          membersOf: membersOf,
+                          nodeById: nodeById,
+                          nodeCandidates: chainNodeCandidates(allNodes,
+                              excludeNodeId: node.id),
+                          excludeNodeId: node.id,
+                        );
+                        if (chainError != null) {
+                          setSheetState(() => error = chainError);
+                          return;
+                        }
+                      }
+                      Navigator.of(context).pop(true);
+                    },
+                    child: const Text('保存'),
+                  ),
+                ),
+              ],
+            );
+          },
         );
       },
     );
-    if (picked == null || !mounted) return;
-    widget.controller.setNodeDetour(node.id, picked.isEmpty ? null : picked);
+    if (saved != true || !mounted) return;
+    widget.controller
+        .setNodeChainHops(node.id, chainOn ? hops : const <core.ChainHop>[]);
     widget.engine?.notifyExternalConfigChange();
     setState(() {});
+    final String? summary = _upstreamSummary(node.id);
     showSkySnackBar(
       context,
-      picked.isEmpty
+      summary == null
           ? '${node.name} 已改为直连（已保存，连接时生效）'
-          : '${node.name} 将经 ${_nodeById(picked).name} 中转'
-              '（已保存，连接时生效）',
+          : '${node.name} 将$summary（已保存，连接时生效）',
     );
   }
 
@@ -2161,6 +2372,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
         return _SearchSheet(
+          currentNodeId: _primaryCurrentNodeId,
           sources: _sources,
           groups: _groups,
           nodes: _usableNodes,
@@ -2854,6 +3066,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                             _sourceNodes(source),
                             scopeLabel: '「${source.name}」',
                             forceTcp: !source.enabled,
+                            coverAll: true,
                           ),
                   icon: const Icon(Icons.bolt_outlined, size: 16),
                   label: const Text('测速'),
@@ -2991,21 +3204,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return expand ? Expanded(child: capsule) : capsule;
   }
 
-  static String _modeBadgeOf(String mode) => switch (mode) {
-        '手动选择' => 'Manual',
-        '故障转移' => 'Failover',
-        '负载均衡' => 'Balance',
-        _ => 'Auto',
-      };
-
-  static Color _modeColorOf(BuildContext context, String mode) =>
-      switch (mode) {
-        '手动选择' => AppColors.neutral,
-        '故障转移' => context.palette.warning,
-        '负载均衡' => AppColors.accentViolet,
-        _ => AppColors.accentBlue,
-      };
-
   Widget _countCapsule(int count) {
     return Container(
       padding: const EdgeInsets.symmetric(
@@ -3111,9 +3309,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 highlighted: _highlightId == nodes[i].id,
                 child: NodePickerRow(
                   node: nodes[i],
-                  detourName: _detourByNodeId[nodes[i].id] == null
-                      ? null
-                      : _nodeById(_detourByNodeId[nodes[i].id]!).name,
+                  detourName: _upstreamNameOf(nodes[i].id),
                   onNodeMenu: () => _nodeMenu(nodes[i]),
                   selected: nodes[i].id == _primaryCurrentNodeId,
                   onTap: () => _selectNode(nodes[i]),
@@ -3147,6 +3343,27 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
+  String _poolTimingLine(ExitGroup group) {
+    if (group.isChain) return '按跳顺序拨号 · 不定期测速';
+    final core.ExitPool? pool = widget.engine?.profile.poolById(group.id);
+    if (pool == null || widget.engine == null) {
+      return group.mode == '手动选择' ? '手动固定' : '';
+    }
+    if (pool.selectorType == core.SelectorType.manual) {
+      return widget.controller.settings.manualFailoverEnabled
+          ? '手动固定 · 故障才换'
+          : '手动固定 · 故障不换';
+    }
+    final timing = widget.engine!.poolProbeTiming(pool);
+    String clock(DateTime at) =>
+        '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+    if (timing.lastProbeAt == null) {
+      return widget.engine!.connected ? '等待首次测速' : '连接后首次测速';
+    }
+    return '${clock(timing.lastProbeAt!)} 已测'
+        '${timing.nextProbeAt == null ? '' : timing.nextProbeAt!.isAfter(DateTime.now()) ? ' · 下次 ${clock(timing.nextProbeAt!)}' : ' · 测速已到期'}';
+  }
+
   Widget _groupCard(ExitGroup group) {
     final bool expanded = _expandedGroups.contains(group.id);
     // One count caliber everywhere on this card: the expanded
@@ -3164,121 +3381,47 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         hasCurrent ? _nodeById(group.selectedExitId) : null;
     final List<String> chainNames = <String>[
       for (final String id in group.chainIds)
-        if (_nodes.any((ExitNode n) => n.id == id)) _nodeById(id).name,
+        _nodes.any((ExitNode n) => n.id == id) ? _nodeById(id).name : '失效跳',
     ];
+    final bool chainBroken = chainNames.contains('失效跳');
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          InkWell(
+          PoolCardHeader(
+            name: group.name,
+            modeLabel: group.isChain
+                ? '代理链'
+                : poolModeShortLabel(poolSelectorOfMode(group.mode)),
+            modeColor: group.isChain
+                ? AppColors.accentViolet
+                : poolModeColor(context, poolSelectorOfMode(group.mode)),
+            regionCode: selected?.regionCode ?? '',
+            currentLabel: group.isChain
+                ? (chainBroken
+                    ? '代理链不可用（有失效跳）'
+                    : chainNames.isEmpty
+                        ? '暂无跳'
+                        : chainNames.join(' → '))
+                : '当前 ${selected?.name ?? switch (_currentByPoolId[group.id]?.basis) {
+                      CurrentExitBasis.direct => '直连',
+                      CurrentExitBasis.reject => '拦截',
+                      _ => '无',
+                    }}',
+            metaLine: '${memberIds.length}节点 · 健康 '
+                '${group.candidateIds.map(_nodeById).where((ExitNode n) => n.latencyMs > 0 && n.score >= 70).length}'
+                '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}',
+            timingLine: _poolTimingLine(group),
+            extraBadge: group.policiesEnabled == false ? '已停用' : null,
+            latencyText: selected?.latencyLabel ?? '无',
+            latencyColor: selected == null || selected.latencyMs <= 0
+                ? context.palette.textMuted
+                : context.palette.latencyColor(selected.latencyMs),
+            expanded: expanded,
             onTap: () => setState(
               () => expanded
                   ? _expandedGroups.remove(group.id)
                   : _expandedGroups.add(group.id),
-            ),
-            // Two-line header: name alone on the first line (up to
-            // two lines, emoji names included), badges / count /
-            // latency wrapping on the line below; only the region
-            // badge and the expand arrow sit beside the column.
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                RegionBadge(
-                  code: group.regionCode.isEmpty
-                      ? (selected?.regionCode ?? '')
-                      : group.regionCode,
-                  size: AppSpacing.iconTile,
-                ),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        group.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppText.of(
-                          context,
-                        ).sectionTitle().copyWith(
-                              fontSize: AppType.subtitle,
-                              fontWeight: FontWeight.w700,
-                            ),
-                      ),
-                      const SizedBox(height: AppSpacing.s6),
-                      Wrap(
-                        spacing: AppSpacing.s6,
-                        runSpacing: AppSpacing.s6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[
-                          TagChip(
-                            label: group.isChain
-                                ? 'Chain'
-                                : _modeBadgeOf(group.mode),
-                            color: group.isChain
-                                ? AppColors.accentViolet
-                                : _modeColorOf(context, group.mode),
-                          ),
-                          _countCapsule(memberIds.length),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.s9,
-                                vertical: AppSpacing.xs),
-                            decoration: BoxDecoration(
-                              color: context.palette.surfaceMuted,
-                              borderRadius:
-                                  BorderRadius.circular(AppRadius.pill),
-                            ),
-                            child: Text(
-                              selected?.latencyLabel ?? '无',
-                              style: AppText.of(context).mono(
-                                size: 11.5,
-                                color:
-                                    selected == null || selected.latencyMs <= 0
-                                        ? context.palette.textMuted
-                                        : context.palette
-                                            .latencyColor(selected.latencyMs),
-                                weight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          if (group.excludedIds.isNotEmpty)
-                            TagChip(
-                              label: '已排除 ${group.excludedIds.length}',
-                              color: context.palette.warning,
-                            ),
-                          if (group.policiesEnabled == false)
-                            const TagChip(
-                              label: '已停用',
-                              color: AppColors.neutral,
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.s6),
-                      // Mode / current node / chain hops wrap in
-                      // full: capping at two lines cut the
-                      // current node name off the collapsed card.
-                      Text(
-                        group.isChain
-                            ? '代理链 · ${chainNames.isEmpty ? '无' : chainNames.join(' → ')}'
-                            : '${group.mode} · 当前 ${selected?.name ?? switch (_currentByPoolId[group.id]?.basis) {
-                                  CurrentExitBasis.direct => '直连',
-                                  CurrentExitBasis.reject => '拦截',
-                                  _ => '无',
-                                }}',
-                        style: AppText.of(
-                          context,
-                        ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Icon(
-                  expanded ? Icons.expand_less : Icons.expand_more,
-                  color: context.palette.textMuted,
-                ),
-              ],
             ),
           ),
           if (expanded) ...<Widget>[
@@ -3311,10 +3454,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 }
               },
               onNodeMenu: _nodeMenu,
-              detourNameOf: (ExitNode node) {
-                final String? detourId = _detourByNodeId[node.id];
-                return detourId == null ? null : _nodeById(detourId).name;
-              },
+              detourNameOf: (ExitNode node) => _upstreamNameOf(node.id),
             ),
           ],
         ],
@@ -3362,6 +3502,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         for (final core.ExitPool pool in widget.engine!.profile.pools)
           if (pool.id != oldPool?.id) pool.name,
       ],
+      globalProbeUrl: widget.engine!.globalProbeUrl,
+      probeUrlTester: widget.engine!.probeUrlReachable,
     );
     if (result == null || !mounted) return;
     if (result.deleteRequested) {
@@ -3386,57 +3528,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     showSkySnackBar(context, '出口池「${pool.name}」已保存（$members 个成员）');
   }
 
-  Widget _pickRow(ExitNode node, bool picked, VoidCallback onTap) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: Material(
-        color: picked
-            ? AppColors.accentViolet.withValues(alpha: 0.10)
-            : context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s14, vertical: AppSpacing.s10),
-            child: Row(
-              children: <Widget>[
-                RegionBadge(code: node.regionCode, size: AppSpacing.iconTile),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        node.name,
-                        style: AppText.of(
-                          context,
-                        ).body().copyWith(fontWeight: FontWeight.w600),
-                      ),
-                      Text(
-                        '${node.protocol} · ${node.regionName}',
-                        style: AppText.of(
-                          context,
-                        ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
-                      ),
-                    ],
-                  ),
-                ),
-                if (picked)
-                  const Icon(
-                    Icons.check_circle,
-                    size: 20,
-                    color: AppColors.accentBlue,
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   /// Create / edit a proxy chain: ordered hops, tap to append,
   /// compiled as detour-linked cloned outbounds.
   Future<void> _openChainEditor({ExitGroup? existing}) async {
@@ -3454,6 +3545,29 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       builder: (BuildContext sheetContext) {
         return StatefulBuilder(
           builder: (BuildContext context, StateSetter sheetSetState) {
+            // Stored hops are shown as-is: a missing / WireGuard
+            // / duplicate hop is named and blocks saving, never
+            // silently dropped or skipped (the compiler breaks
+            // the whole chain on any invalid hop).
+            final Set<String> seenHops = <String>{};
+            final List<int> invalidHops = <int>[
+              for (int i = 0; i < hops.length; i++)
+                if (!seenHops.add(hops[i]) ||
+                    _coreNodeById(hops[i]) == null ||
+                    !_coreNodeById(hops[i])!.isUsableExit ||
+                    _coreNodeById(hops[i])!.protocol ==
+                        core.ProxyProtocol.wireguard)
+                  i,
+            ];
+            String hopName(String id) {
+              final core.ProxyNode? node = _coreNodeById(id);
+              if (node == null) return '失效跳（节点已不存在）';
+              if (node.protocol == core.ProxyProtocol.wireguard) {
+                return '${node.name}（WireGuard，不能串联）';
+              }
+              return node.name;
+            }
+
             return _SheetScaffold(
               title: existing == null ? '新建代理链' : '编辑代理链',
               subtitle: '流量按顺序经每一跳转发，最后一跳为出口。',
@@ -3492,8 +3606,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         const SizedBox(width: AppSpacing.sm),
                         Expanded(
                           child: Text(
-                            _nodeById(hops[i]).name,
-                            style: AppText.of(context).body(),
+                            hopName(hops[i]),
+                            style: AppText.of(context).body(
+                                invalidHops.contains(i)
+                                    ? context.palette.danger
+                                    : null),
                           ),
                         ),
                         IconButton(
@@ -3528,20 +3645,41 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     ),
                   ),
                 const SizedBox(height: AppSpacing.md),
-                Text('点选添加一跳', style: AppText.of(context).caption()),
+                Text('点选添加一跳（再点一次移除，顺序即跳序）',
+                    style: AppText.of(context).caption()),
                 const SizedBox(height: AppSpacing.sm),
-                for (final ExitNode node in _usableNodes)
-                  _pickRow(node, hops.contains(node.id), () {
+                // Same proxy-pool picker template as every other
+                // node entrance, in ordered multi-pick mode:
+                // search / sort / favorites / latency capsule /
+                // 第 N 跳 chips. WireGuard nodes stay excluded.
+                NodePickerList(
+                  nodes: <ExitNode>[
+                    for (final ExitNode node in _usableNodes)
+                      if (_coreNodeById(node.id)?.protocol !=
+                          core.ProxyProtocol.wireguard)
+                        node,
+                  ],
+                  selectedId: null,
+                  selectedOrder: List<String>.of(hops),
+                  onToggleSelected: (String nodeId) {
                     sheetSetState(
-                      () => hops.contains(node.id)
-                          ? hops.remove(node.id)
-                          : hops.add(node.id),
+                      () => hops.contains(nodeId)
+                          ? hops.remove(nodeId)
+                          : hops.add(nodeId),
                     );
-                  }),
+                  },
+                  controller: widget.controller,
+                  currentTitle: '已选跳序',
+                  locateLabel: '定位首跳',
+                  bannerSubtitle: hops.isEmpty
+                      ? '尚未选跳，在下方点选节点依次添加'
+                      : hops.map(hopName).join(' → '),
+                  maxHeight: 380,
+                ),
                 const SizedBox(height: AppSpacing.md),
                 _GradientButton(
                   label: '保存代理链',
-                  onTap: hops.length < 2
+                  onTap: hops.length < 2 || invalidHops.isNotEmpty
                       ? null
                       : () => Navigator.of(sheetContext).pop(true),
                 ),
@@ -3551,6 +3689,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     child: Text(
                       '至少需要两跳。',
                       style: AppText.of(context).caption(),
+                    ),
+                  ),
+                if (invalidHops.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.sm),
+                    child: Text(
+                      '第 ${invalidHops.map((int i) => i + 1).join('、')} 跳失效'
+                      '（不存在、重复或 WireGuard）：整条链不会跳过失效跳，'
+                      '请移除或换跳后再保存；取消则保持原样。',
+                      style:
+                          AppText.of(context).caption(context.palette.danger),
                     ),
                   ),
               ],
@@ -3579,6 +3728,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             : widget.engine!.profile
                 .poolById(existing.id)
                 ?.sourceSubscriptionId,
+        // Keep the chain pool's own probe URL across a hop edit.
+        urltestUrl: existing == null
+            ? null
+            : widget.engine!.profile.poolById(existing.id)?.urltestUrl,
       ),
     );
     showSkySnackBar(context, '代理链「$name」已保存（${hops.length} 跳）');
@@ -3634,6 +3787,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           // Same as the chain editor: regenerating must not drop
           // the owning subscription of an imported pool.
           sourceSubscriptionId: old?.sourceSubscriptionId,
+          urltestUrl: old?.urltestUrl,
         ),
       );
     });
@@ -3750,9 +3904,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             highlighted: _highlightId == nodes[i].id,
             child: NodePickerRow(
               node: nodes[i],
-              detourName: _detourByNodeId[nodes[i].id] == null
-                  ? null
-                  : _nodeById(_detourByNodeId[nodes[i].id]!).name,
+              detourName: _upstreamNameOf(nodes[i].id),
               onNodeMenu: () => _nodeMenu(nodes[i]),
               selected: nodes[i].id == _primaryCurrentNodeId,
               otherPoolNames: _otherPoolNamesOf(nodes[i].id),
@@ -5418,29 +5570,57 @@ class _TextEditSheetState extends State<_TextEditSheet> {
   }
 }
 
-/// Auto-update cadence picker.
-class _AutoUpdateSheet extends StatefulWidget {
-  const _AutoUpdateSheet({required this.selected});
+/// Label for an auto-update interval in hours (<= 0 = 关闭）.
+String autoUpdateIntervalLabel(int hours) => switch (hours) {
+      <= 0 => '关闭',
+      1 => '每小时',
+      24 => '每天',
+      168 => '每周',
+      _ => '每 $hours 小时',
+    };
 
-  final String selected;
+/// Auto-update cadence picker. Works in hours end to end: the
+/// current interval is always one of the options (even a
+/// non-preset provider/import value like 12 or 72), so opening
+/// the sheet and saving without touching anything preserves it
+/// instead of silently turning auto-update off.
+class _AutoUpdateSheet extends StatefulWidget {
+  const _AutoUpdateSheet({required this.intervalHours});
+
+  final int intervalHours;
 
   @override
   State<_AutoUpdateSheet> createState() => _AutoUpdateSheetState();
 }
 
 class _AutoUpdateSheetState extends State<_AutoUpdateSheet> {
-  late String _selected = widget.selected;
+  late int _selected = widget.intervalHours < 0 ? 0 : widget.intervalHours;
 
   @override
   Widget build(BuildContext context) {
+    final List<int> options = <int>{
+      0,
+      1,
+      6,
+      12,
+      24,
+      168,
+      if (widget.intervalHours > 0) widget.intervalHours,
+    }.toList()
+      ..sort();
     return _SheetScaffold(
       title: '自动更新',
       subtitle: '按间隔自动拉取订阅，沿用上次的导入方式，不再弹窗询问。',
       children: <Widget>[
         ChoiceChips(
-          options: const <String>['关闭', '每小时', '每 6 小时', '每天'],
-          selected: _selected,
-          onSelected: (String value) => setState(() => _selected = value),
+          options: <String>[
+            for (final int hours in options) autoUpdateIntervalLabel(hours),
+          ],
+          selected: autoUpdateIntervalLabel(_selected),
+          onSelected: (String value) => setState(() => _selected =
+              options.firstWhere(
+                  (int hours) => autoUpdateIntervalLabel(hours) == value,
+                  orElse: () => _selected)),
         ),
         const SizedBox(height: AppSpacing.lg),
         _GradientButton(
@@ -5458,8 +5638,10 @@ class _SearchSheet extends StatefulWidget {
     required this.sources,
     required this.groups,
     required this.nodes,
+    this.currentNodeId,
   });
 
+  final String? currentNodeId;
   final List<SubscriptionSource> sources;
   final List<ExitGroup> groups;
   final List<ExitNode> nodes;
@@ -5588,32 +5770,23 @@ class _SearchSheetState extends State<_SearchSheet> {
                             ],
                             if (nodes.isNotEmpty) ...<Widget>[
                               _sectionLabel(context, '节点'),
+                              // Same rich node row template as the
+                              // proxy pool; tap locates the node.
                               for (final ExitNode n in nodes)
-                                ListTile(
-                                  contentPadding: EdgeInsets.zero,
-                                  leading: RegionBadge(
-                                    code: n.regionCode,
-                                    size: 32,
-                                  ),
-                                  title: Text(n.name),
-                                  subtitle: Text(
-                                    '${n.regionName} · ${n.protocol} · '
-                                    '${n.sourceName}',
-                                  ),
-                                  trailing: Text(
-                                    n.latencyLabel,
-                                    style: AppText.of(context).mono(
-                                      size: 12,
-                                      color: context.palette.latencyColor(
-                                        n.latencyMs,
-                                      ),
+                                Padding(
+                                  padding: const EdgeInsets.only(
+                                      bottom: AppSpacing.sm),
+                                  child: NodePickerRow(
+                                    node: n,
+                                    selected: n.id == widget.currentNodeId,
+                                    extraDetail:
+                                        '${n.regionName} · ${n.sourceName}',
+                                    onTap: () => Navigator.of(context).pop(
+                                      <String, String>{
+                                        'type': 'node',
+                                        'id': n.id,
+                                      },
                                     ),
-                                  ),
-                                  onTap: () => Navigator.of(context).pop(
-                                    <String, String>{
-                                      'type': 'node',
-                                      'id': n.id,
-                                    },
                                   ),
                                 ),
                             ],

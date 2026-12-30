@@ -129,7 +129,7 @@ void main() {
     expect(tester.getSize(all).height, greaterThanOrEqualTo(44));
     // Folded group header stays compact while keeping a >=44 target.
     final Finder header = find.ancestor(
-      of: find.text('测速与省电'),
+      of: find.text('测速规则'),
       matching: find.byType(InkWell),
     );
     expect(header, findsWidgets);

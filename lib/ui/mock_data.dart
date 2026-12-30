@@ -207,6 +207,7 @@ class SubscriptionSource {
     this.enabled = true,
     this.expiresLabel = '',
     this.autoUpdateLabel = '每 6 小时',
+    this.autoUpdateIntervalHours = 6,
   });
 
   final String id;
@@ -236,6 +237,14 @@ class SubscriptionSource {
   /// Auto-update cadence label shown in the source menu.
   final String autoUpdateLabel;
 
+  /// Auto-update interval in hours (<= 0 = off). The picker works
+  /// in hours, never by parsing [autoUpdateLabel]: intervals the
+  /// import sheet / provider can set （每 12 小时 / 每周 / 任意
+  /// provider 值） have no fixed label in the picker, and mapping
+  /// an unrecognised label to off silently disabled auto-update
+  /// when the user opened the sheet and saved without changes.
+  final int autoUpdateIntervalHours;
+
   SubscriptionSource copyWith({
     String? name,
     String? host,
@@ -247,6 +256,7 @@ class SubscriptionSource {
     bool? enabled,
     String? expiresLabel,
     String? autoUpdateLabel,
+    int? autoUpdateIntervalHours,
   }) {
     return SubscriptionSource(
       id: id,
@@ -262,6 +272,8 @@ class SubscriptionSource {
       enabled: enabled ?? this.enabled,
       expiresLabel: expiresLabel ?? this.expiresLabel,
       autoUpdateLabel: autoUpdateLabel ?? this.autoUpdateLabel,
+      autoUpdateIntervalHours:
+          autoUpdateIntervalHours ?? this.autoUpdateIntervalHours,
     );
   }
 

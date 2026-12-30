@@ -18,6 +18,8 @@ class SkyLaneVpnService : VpnService() {
         private const val TAG = "SkyLaneVpnService"
         const val ACTION_START = "com.skylane.app.action.START"
         const val ACTION_STOP = "com.skylane.app.action.STOP"
+        const val ACTION_UPDATE_LABELS =
+            "com.skylane.app.action.UPDATE_LABELS"
         const val EXTRA_CONFIG_TOKEN = "configToken"
         const val EXTRA_PROFILE_NAME = "profileName"
         const val EXTRA_EXIT_NAME = "exitName"

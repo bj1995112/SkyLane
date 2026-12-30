@@ -155,10 +155,8 @@ bool isCustomizedBuiltinPool(ExitPool pool) {
       pool.includeReject != fresh.includeReject ||
       pool.selectorType != fresh.selectorType ||
       pool.selectedNodeId != fresh.selectedNodeId ||
-      pool.hasDynamicConditions ||
-      pool.urltestUrl != null ||
-      pool.urltestIntervalSeconds != null ||
-      pool.urltestToleranceMs != null;
+      pool.urltestUrl != fresh.urltestUrl ||
+      pool.hasDynamicConditions;
 }
 
 /// A copy of [source]'s membership and selector under a new
@@ -193,9 +191,9 @@ ExitPool inheritPoolMembership(
       includeReject: source.includeReject,
       selectorType: source.selectorType,
       selectedNodeId: source.selectedNodeId,
+      // The inherited pool probes the same URL the shared pool
+      // did; dropping it would silently switch it to the global.
       urltestUrl: source.urltestUrl,
-      urltestIntervalSeconds: source.urltestIntervalSeconds,
-      urltestToleranceMs: source.urltestToleranceMs,
     );
 
 /// Which purpose pool each preset policy binds. Policies absent
@@ -946,7 +944,19 @@ RoutingProfile? selectablePresetById(String id) {
 /// in the scene preview sheet before applying: which policies turn
 /// on/off, the catch-all exit, DNS, QUIC and enabled rule-sets.
 /// Empty when the two wirings are equivalent for routing.
-List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
+///
+/// With [actualTarget] the caller passes the profile as it will
+/// actually land after applying (user assets merged, DNS kept,
+/// stashes applied — see EngineController.previewPresetProfile),
+/// so no survival assumptions are made: every policy/pool/set
+/// addition, removal and same-id wiring change is reported.
+/// Without it [target] is a raw template and the merge-survival
+/// rules are approximated instead.
+List<String> profileDiffLines(
+  RoutingProfile current,
+  RoutingProfile target, {
+  bool actualTarget = false,
+}) {
   final List<String> lines = <String>[];
   final Map<String, FlowPolicy> curById = <String, FlowPolicy>{
     for (final FlowPolicy p in current.policies) p.id: p,
@@ -954,16 +964,40 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
   final Map<String, FlowPolicy> tgtById = <String, FlowPolicy>{
     for (final FlowPolicy p in target.policies) p.id: p,
   };
+  String policyWiring(FlowPolicy policy) {
+    final Map<String, dynamic> json = Map<String, dynamic>.of(policy.toJson())
+      ..remove('name')
+      ..remove('enabled')
+      ..remove('logHits');
+    if (!actualTarget) {
+      // Raw-template mode: pool bindings / manual picks merge
+      // across a scene switch, so only condition/action wiring
+      // is a change the preview may promise.
+      json
+        ..remove('poolId')
+        ..remove('selectorType')
+        ..remove('selectedNodeId');
+    }
+    return jsonEncode(json);
+  }
+
   for (final FlowPolicy p in target.policies) {
     final FlowPolicy? cur = curById[p.id];
     if (cur == null) {
-      if (p.enabled) lines.add('新增策略「${p.name}」（启用）');
-    } else if (cur.enabled != p.enabled) {
-      lines.add('${p.enabled ? '启用' : '关闭'}策略「${p.name}」');
+      if (p.enabled || actualTarget) {
+        lines.add('新增策略「${p.name}」（${p.enabled ? '启用' : '停用'}）');
+      }
+    } else {
+      if (cur.enabled != p.enabled) {
+        lines.add('${p.enabled ? '启用' : '关闭'}策略「${p.name}」');
+      }
+      if (policyWiring(cur) != policyWiring(p)) {
+        lines.add('策略「${p.name}」条件/出口变化');
+      }
     }
   }
   for (final FlowPolicy p in current.policies) {
-    if (!tgtById.containsKey(p.id) && p.enabled) {
+    if (!tgtById.containsKey(p.id) && (p.enabled || actualTarget)) {
       lines.add('移除策略「${p.name}」');
     }
   }
@@ -989,31 +1023,51 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
   final Set<String> tgtPoolIds = target.pools.map((ExitPool p) => p.id).toSet();
   final List<String> addedPools = <String>[
     for (final ExitPool p in target.pools)
-      if (isBuiltinPoolId(p.id) && !curPoolIds.contains(p.id)) p.name,
+      if ((actualTarget || isBuiltinPoolId(p.id)) && !curPoolIds.contains(p.id))
+        p.name,
   ];
   if (addedPools.isNotEmpty) {
-    lines.add('新增出口池：${addedPools.join('、')}（默认含全部节点）');
+    lines.add(actualTarget
+        ? '新增出口池：${addedPools.join('、')}'
+        : '新增出口池：${addedPools.join('、')}（默认含全部节点）');
+  }
+  if (actualTarget) {
+    final Map<String, ExitPool> curPoolById = <String, ExitPool>{
+      for (final ExitPool pool in current.pools) pool.id: pool,
+    };
+    for (final ExitPool pool in target.pools) {
+      final ExitPool? cur = curPoolById[pool.id];
+      if (cur != null &&
+          jsonEncode(cur.toJson()) != jsonEncode(pool.toJson())) {
+        lines.add('出口池「${pool.name}」成员/模式变化');
+      }
+    }
   }
   final Set<String> keptPoolIds = <String>{
     for (final FlowPolicy policy in current.policies)
       if (policy.enabled && policy.id.startsWith('pol-'))
-        ...<String?>[policy.poolId, policy.chainPoolId, policy.fallbackPoolId]
+        ...<String?>[policy.poolId, ...policy.hopPoolIds, policy.fallbackPoolId]
             .whereType<String>(),
     for (final FlowPolicy policy in current.policies)
       if (tgtById[policy.id]?.enabled == true)
-        ...<String?>[policy.chainPoolId, policy.fallbackPoolId]
+        ...<String?>[...policy.hopPoolIds, policy.fallbackPoolId]
             .whereType<String>(),
   };
-  final List<String> removedPools = <String>[
+  final List<ExitPool> removedPoolObjs = <ExitPool>[
     for (final ExitPool pool in current.pools)
-      if (isBuiltinPoolId(pool.id) &&
-          !tgtPoolIds.contains(pool.id) &&
-          !keptPoolIds.contains(pool.id))
-        pool.name,
+      if (!tgtPoolIds.contains(pool.id) &&
+          (actualTarget ||
+              (isBuiltinPoolId(pool.id) && !keptPoolIds.contains(pool.id))))
+        pool,
   ];
-  if (removedPools.isNotEmpty) {
-    lines.add('移除出口池：${removedPools.join('、')}'
-        '（该场景不预置，自定义设置会保留、切回时恢复）');
+  if (removedPoolObjs.isNotEmpty) {
+    final String names =
+        removedPoolObjs.map((ExitPool pool) => pool.name).join('、');
+    final bool stashed = removedPoolObjs.any(
+        (ExitPool pool) => target.preservedBuiltinPools.containsKey(pool.id));
+    lines.add(stashed || !actualTarget
+        ? '移除出口池：$names（该场景不预置，自定义设置会保留、切回时恢复）'
+        : '移除出口池：$names');
   }
   String poolName(RoutingProfile profile, String? poolId) =>
       profile.poolById(poolId)?.name ?? poolId ?? '无';
@@ -1021,10 +1075,12 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
     for (final FlowPolicy p in target.policies)
       if (curById[p.id] != null &&
           curById[p.id]!.poolId != p.poolId &&
-          // A binding to a user pool survives the switch, so it is
-          // not a change the preview should promise.
-          !(curById[p.id]!.poolId != null &&
-              !isBuiltinPoolId(curById[p.id]!.poolId!)))
+          // Raw-template mode: a binding to a user pool survives
+          // the switch, so it is not a change to promise. An
+          // actual landed target already reflects survival.
+          (actualTarget ||
+              !(curById[p.id]!.poolId != null &&
+                  !isBuiltinPoolId(curById[p.id]!.poolId!))))
         '「${p.name}」${poolName(current, curById[p.id]!.poolId)}'
             ' → ${poolName(target, p.poolId)}',
   ];
@@ -1036,15 +1092,18 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
         ' → ${target.finalDirect ? '直连' : '代理'}');
   } else if (!current.finalDirect &&
       current.finalPoolId != target.finalPoolId &&
-      // A user-pool final exit is preserved across the switch.
-      (current.finalPoolId == null || isBuiltinPoolId(current.finalPoolId!))) {
+      // Raw-template mode: a user-pool final exit is preserved.
+      (actualTarget ||
+          current.finalPoolId == null ||
+          isBuiltinPoolId(current.finalPoolId!))) {
     lines.add('兜底出口池：${poolName(current, current.finalPoolId)}'
         ' → ${poolName(target, target.finalPoolId)}');
   }
   // Built-in scene switches preserve the user's DNS settings
-  // (see EngineController._applySceneProfile), so template DNS
-  // differences are not changes the preview should promise.
-  if (!target.id.startsWith('preset-')) {
+  // (see EngineController._applySceneProfile), so raw-template
+  // DNS differences are not changes the preview should promise.
+  // An actual landed target already carries the kept DNS.
+  if (actualTarget || !target.id.startsWith('preset-')) {
     if (current.dns.fakeIpEnabled != target.dns.fakeIpEnabled) {
       lines.add('FakeIP：${current.dns.fakeIpEnabled ? '开' : '关'}'
           ' → ${target.dns.fakeIpEnabled ? '开' : '关'}');
@@ -1062,6 +1121,22 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
     lines.add('QUIC 拦截：${current.blockQuic ? '开' : '关'}'
         ' → ${target.blockQuic ? '开' : '关'}');
   }
+  if (current.tunEnabled != target.tunEnabled) {
+    lines.add('TUN 模式：${current.tunEnabled ? '开' : '关'}'
+        ' → ${target.tunEnabled ? '开' : '关'}');
+  }
+  if (current.mixedPort != target.mixedPort) {
+    lines.add('混合端口：${current.mixedPort} → ${target.mixedPort}');
+  }
+  if (current.clashApiEnabled != target.clashApiEnabled ||
+      current.clashApiPort != target.clashApiPort) {
+    lines.add('Clash API：${current.clashApiEnabled ? '开' : '关'}'
+        '（${current.clashApiPort}）→ ${target.clashApiEnabled ? '开' : '关'}'
+        '（${target.clashApiPort}）');
+  }
+  if (current.logLevel != target.logLevel) {
+    lines.add('日志级别：${current.logLevel} → ${target.logLevel}');
+  }
   Set<String> enabledSets(RoutingProfile p) => <String>{
         for (final RuleSetRef r in p.ruleSets)
           if (r.enabled) r.logicalTag,
@@ -1072,6 +1147,18 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
   final List<String> removed = curSets.difference(tgtSets).toList()..sort();
   if (added.isNotEmpty) lines.add('启用规则集：${added.join('、')}');
   if (removed.isNotEmpty) lines.add('停用规则集：${removed.join('、')}');
+  if (actualTarget) {
+    final Set<String> curAll =
+        current.ruleSets.map((RuleSetRef r) => r.logicalTag).toSet();
+    final Set<String> tgtAll =
+        target.ruleSets.map((RuleSetRef r) => r.logicalTag).toSet();
+    final List<String> addedSets = tgtAll.difference(curAll).toList()..sort();
+    final List<String> removedSets = curAll.difference(tgtAll).toList()..sort();
+    if (addedSets.isNotEmpty) lines.add('新增规则集：${addedSets.join('、')}');
+    if (removedSets.isNotEmpty) {
+      lines.add('移除规则集：${removedSets.join('、')}');
+    }
+  }
   return lines;
 }
 
@@ -1180,7 +1267,7 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
   final Set<String> liveReferenced = <String>{
     for (final FlowPolicy policy in profile.policies)
       if (policy.enabled)
-        ...<String?>[policy.poolId, policy.chainPoolId, policy.fallbackPoolId]
+        ...<String?>[policy.poolId, ...policy.hopPoolIds, policy.fallbackPoolId]
             .whereType<String>(),
     if (!profile.finalDirect && profile.finalPoolId != null)
       profile.finalPoolId!,

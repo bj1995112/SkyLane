@@ -7,6 +7,7 @@ import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
 import '../../core/custom_ruleset.dart';
+import '../../core/chain_hops.dart';
 import '../../core/compiler.dart' show compileTags, policyOutboundTagLabel;
 import '../../core/match_simulator.dart';
 import '../../core/models.dart';
@@ -17,7 +18,7 @@ import '../../core/ruleset_recommendation.dart';
 import '../../core/ruleset_sources.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart'
-    show AppSettings, SubscriptionTemplate, TraceAppHistoryEntry;
+    show SubscriptionTemplate, TraceAppHistoryEntry;
 import '../../data/net_diagnostics.dart'
     show
         CustomUnlockTarget,
@@ -34,10 +35,12 @@ import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/condition_editor.dart';
 import '../widgets/diagnostics_panel.dart' show ProbeDomainField;
-import '../widgets/manual_failover_switch.dart';
+import '../widgets/chain_hops_editor.dart';
 import '../widgets/node_picker.dart';
+import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
+import '../widgets/probe_url_diff_dialog.dart';
 import '../widgets/status_dot.dart';
 import 'settings_page.dart' show skyIosSwitch, skyOutlineInputDecoration;
 
@@ -350,14 +353,6 @@ class _StrategyPageState extends State<StrategyPage> {
     );
     if (mounted) setState(() => _poolSpeedTesting = false);
   }
-
-  static String _selectorLabel(SelectorType type) => switch (type) {
-        SelectorType.auto => '自动',
-        SelectorType.smart => '智能',
-        SelectorType.manual => '手动',
-        SelectorType.failover => '故障转移',
-        SelectorType.loadBalance => '负载均衡',
-      };
 
   static String _actionLabel(FlowActionType type) => switch (type) {
         FlowActionType.route => '代理',
@@ -2133,6 +2128,10 @@ class _StrategyPageState extends State<StrategyPage> {
       FlowActionType.block || FlowActionType.reject => '拒绝连接',
       FlowActionType.dns => 'DNS',
     };
+    // Front wiring at a glance: 经「X」中转 for a one-hop front,
+    // 链式N跳：A→B for multi-hop; none/inherit-only stays silent
+    // here (the editor's path diagram shows the real state).
+    final String frontLabel = _chainSummaryLabel(policy.chainHops);
     final Color behaviourColor = switch (policy.action.type) {
       FlowActionType.route => AppColors.catIndigo,
       FlowActionType.direct => AppColors.catGreen,
@@ -2225,7 +2224,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           const SizedBox(height: AppSpacing.s3),
                           Text(
                             '${policy.flowClass.name} → $exitLabel'
-                            '${policy.chainPoolId != null ? ' · 链式二跳' : ''}'
+                            '$frontLabel'
                             ' · ${_classDetail(policy.flowClass)}',
                             style: AppText.of(context)
                                 .bodySmall(context.palette.textSecondary)
@@ -2472,8 +2471,9 @@ class _StrategyPageState extends State<StrategyPage> {
                           .copyWith(fontWeight: FontWeight.w600),
                     ),
                     Text(
-                      '境外 QUIC（UDP/443）拒绝后走 TCP，分流更准；'
-                      '国内与游戏流量不受影响。',
+                      '系统规则在广告/私有/国内直连策略之后、其余分类之前，'
+                      '拒绝未被前面策略命中的 QUIC（UDP/443）促其回退 TCP；'
+                      '未被国内集命中的国内/游戏 QUIC 也会被拒绝。',
                       style: AppText.of(context)
                           .bodySmall(context.palette.textSecondary),
                     ),
@@ -2509,6 +2509,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   '自定义 · ${scene.policies.where((FlowPolicy p) => p.enabled).length} 条启用策略 · '
                   '兜底${scene.finalDirect ? '直连' : '代理'}',
               onApply: () => _engine.applyUserScenario(scene),
+              previewProfile: _engine.previewUserScenario(scene),
               onRename: () => _renameUserScene(scene),
               onEdit: () => _editUserScene(scene),
               onDelete: () async {
@@ -2653,11 +2654,10 @@ class _StrategyPageState extends State<StrategyPage> {
                         borderRadius: BorderRadius.circular(AppRadius.iconTile),
                         child: InkWell(
                           onTap: () {
-                            if (selected) {
-                              showSkySnackBar(
-                                  context, '模板「${preset.name}」已在使用中');
-                              return;
-                            }
+                            // Even when selected, open the preview:
+                            // the live wiring may have drifted from
+                            // the template, and the preview shows
+                            // the actual diff / re-apply action.
                             _previewTemplate(preset);
                           },
                           borderRadius:
@@ -2893,6 +2893,8 @@ class _StrategyPageState extends State<StrategyPage> {
       subtitleOverride: '订阅模板 · ${deleted ? '来源订阅已删除' : '来源订阅'} · '
           '${template.profile.policies.length} 策略$when',
       onApply: () => _engine.applySubscriptionTemplate(template),
+      // Subscription templates import exactly as saved.
+      previewProfile: template.profile.clone(),
       onDelete: () async {
         if (!await _confirmDelete(
           title: context.pick('删除订阅模板', 'Delete template'),
@@ -2918,6 +2920,7 @@ class _StrategyPageState extends State<StrategyPage> {
     RoutingProfile preset, {
     String? subtitleOverride,
     VoidCallback? onApply,
+    RoutingProfile? previewProfile,
     VoidCallback? onRename,
     VoidCallback? onEdit,
     VoidCallback? onCopyEdit,
@@ -2988,13 +2991,14 @@ class _StrategyPageState extends State<StrategyPage> {
                     : primary.withValues(alpha: 0.10),
                 borderRadius: BorderRadius.circular(AppRadius.button),
                 child: InkWell(
-                  onTap: () {
-                    if (selected) {
-                      showSkySnackBar(context, '模板「${preset.name}」已在使用中');
-                      return;
-                    }
-                    _previewTemplate(preset, onApply: onApply);
-                  },
+                  // Always preview first: even the in-use template
+                  // may differ from the current wiring after edits,
+                  // and the preview shows that diff / re-apply.
+                  onTap: () => _previewTemplate(
+                    preset,
+                    onApply: onApply,
+                    previewProfile: previewProfile,
+                  ),
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
@@ -3026,7 +3030,11 @@ class _StrategyPageState extends State<StrategyPage> {
                 color: context.palette.surface,
                 borderRadius: BorderRadius.circular(AppRadius.button),
                 child: InkWell(
-                  onTap: () => _previewTemplate(preset),
+                  onTap: () => _previewTemplate(
+                    preset,
+                    onApply: onApply,
+                    previewProfile: previewProfile,
+                  ),
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
@@ -3193,11 +3201,23 @@ class _StrategyPageState extends State<StrategyPage> {
   /// templates) so the updated overview is immediately visible —
   /// previously only the preview popped and the stale templates
   /// sheet stayed on top, looking like nothing happened.
-  void _previewTemplate(RoutingProfile preset, {VoidCallback? onApply}) {
-    final List<String> diff = profileDiffLines(_profile, preset);
+  void _previewTemplate(
+    RoutingProfile preset, {
+    VoidCallback? onApply,
+    RoutingProfile? previewProfile,
+  }) {
+    // Diff/counts/detail describe the profile as it will
+    // actually land (user assets merged, DNS kept), not the raw
+    // template — the raw diff promised removals/changes the
+    // merge never makes and hid same-id wiring resets.
+    final RoutingProfile landed =
+        previewProfile ?? _engine.previewPresetProfile(preset.id) ?? preset;
+    final List<String> diff =
+        profileDiffLines(_profile, landed, actualTarget: true);
     final bool selected = preset.id == _engine.activePresetId;
+    final bool inUseAsIs = selected && diff.isEmpty;
     final int enabledCount =
-        preset.policies.where((FlowPolicy p) => p.enabled).length;
+        landed.policies.where((FlowPolicy p) => p.enabled).length;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -3282,15 +3302,15 @@ class _StrategyPageState extends State<StrategyPage> {
                         children: <Widget>[
                           TagChip(
                               label:
-                                  '策略 $enabledCount/${preset.policies.length} 条启用'),
+                                  '策略 $enabledCount/${landed.policies.length} 条启用'),
                           TagChip(
                               label:
-                                  '规则集 ${preset.ruleSets.map((r) => r.logicalTag).toSet().length} 套'),
-                          TagChip(label: '出口池 ${preset.pools.length} 个'),
+                                  '规则集 ${landed.ruleSets.map((r) => r.logicalTag).toSet().length} 套'),
+                          TagChip(label: '出口池 ${landed.pools.length} 个'),
                           TagChip(
-                              label: '兜底${preset.finalDirect ? '直连' : '代理'}'),
+                              label: '兜底${landed.finalDirect ? '直连' : '代理'}'),
                           TagChip(
-                              label: 'QUIC 拦截${preset.blockQuic ? '开' : '关'}'),
+                              label: 'QUIC 拦截${landed.blockQuic ? '开' : '关'}'),
                         ],
                       ),
                       const SizedBox(height: AppSpacing.s18),
@@ -3301,7 +3321,7 @@ class _StrategyPageState extends State<StrategyPage> {
                             .copyWith(fontWeight: FontWeight.w700),
                       ),
                       const SizedBox(height: AppSpacing.sm),
-                      for (final FlowPolicy policy in preset.policies)
+                      for (final FlowPolicy policy in landed.policies)
                         Padding(
                           padding:
                               const EdgeInsets.only(bottom: AppSpacing.s10),
@@ -3329,7 +3349,7 @@ class _StrategyPageState extends State<StrategyPage> {
                             ],
                           ),
                         ),
-                      if (!selected && diff.isNotEmpty)
+                      if (diff.isNotEmpty)
                         ExpansionTile(
                           tilePadding: EdgeInsets.zero,
                           childrenPadding:
@@ -3364,9 +3384,9 @@ class _StrategyPageState extends State<StrategyPage> {
                               ),
                           ],
                         ),
-                      if (!selected && diff.isEmpty)
+                      if (diff.isEmpty)
                         Text(
-                          '分流逻辑与当前一致，仅名称不同。',
+                          selected ? '当前分流与该模板应用后的结果一致。' : '应用后的分流与当前一致，仅名称不同。',
                           style: AppText.of(context)
                               .bodySmall(context.palette.textSecondary),
                         ),
@@ -3392,9 +3412,13 @@ class _StrategyPageState extends State<StrategyPage> {
                       const SizedBox(width: AppSpacing.md),
                       Expanded(
                         child: _primaryButton(
-                          selected ? '已在使用中' : '应用「${preset.name}」',
+                          inUseAsIs
+                              ? '已在使用中'
+                              : selected
+                                  ? '重新应用「${preset.name}」（恢复模板）'
+                                  : '应用「${preset.name}」',
                           () async {
-                            if (selected) {
+                            if (inUseAsIs) {
                               Navigator.of(sheetContext).pop();
                               return;
                             }
@@ -3874,6 +3898,13 @@ class _StrategyPageState extends State<StrategyPage> {
       final TemplateImport parsed = parseTemplateExport(text);
       if (!await _confirmDiscardUnsaved()) return;
       if (!mounted) return;
+      // Snapshot pending probe-URL diffs so the prompt below
+      // only lists pools this template import produced (the
+      // engine detects new pool ids with an own URL differing
+      // from the global one; not re-detected here).
+      final Set<String> pendingProbeDiffsBefore = <String>{
+        for (final diff in _engine.pendingPoolProbeUrlDiffs) diff.poolId,
+      };
       final int importedNodes =
           parsed.nodes.isEmpty ? 0 : _engine.importTemplateNodes(parsed.nodes);
       _engine.importProfile(parsed.profile);
@@ -3883,6 +3914,25 @@ class _StrategyPageState extends State<StrategyPage> {
         '${importedNodes > 0 ? '，含 $importedNodes 个节点' : ''}'
         '${_engine.connected ? '，正在热重载（结果见页首状态）' : '，连接后生效'}',
       );
+      // 导入的池自带测速网址与全局不同：逐个覆盖（写全局）/
+      // 跳过（保留池网址），不静默覆盖。
+      final diffs = _engine.pendingPoolProbeUrlDiffs
+          .where((diff) => !pendingProbeDiffsBefore.contains(diff.poolId))
+          .toList();
+      if (diffs.isNotEmpty && mounted) {
+        final Set<String> overwritten = await showProbeUrlDiffDialog(
+          context,
+          diffs: diffs,
+          onResolve: _engine.resolvePoolProbeUrlDiff,
+        );
+        if (overwritten.isNotEmpty && mounted) {
+          showSkySnackBar(
+            context,
+            '已把全局测速网址写进 ${overwritten.length} 个池，'
+            '其余 ${diffs.length - overwritten.length} 个保留池自己的网址',
+          );
+        }
+      }
     } on FormatException catch (e) {
       showSkySnackBar(context, '导入失败：${e.message}');
     } catch (e) {
@@ -3956,52 +4006,59 @@ class _StrategyPageState extends State<StrategyPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              TagChip(label: pool.regionCode, mono: true),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      pool.name,
-                      style: AppText.of(context)
-                          .body()
-                          .copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    Text(
-                      '${members.length} 个节点'
-                      '${excludedIds.isEmpty ? '' : ' · 已排除 ${excludedIds.length}'}'
-                      ' · 选择器 ${_selectorLabel(selector)}'
-                      ' · $currentLabel',
-                      style: AppText.of(context).caption(),
-                    ),
-                    Text(
-                      refCount == 0 ? '未被引用' : '被 $refCount 条策略引用',
-                      style: AppText.of(context).caption(),
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: pool.expanded ? '收起成员' : '展开成员',
-                onPressed: () => setState(() {
-                  if (pool.expanded) {
-                    _expandedPools.remove(pool.id);
-                  } else {
-                    _expandedPools.add(pool.id);
-                  }
-                }),
-                icon: Icon(
-                  pool.expanded
-                      ? Icons.keyboard_arrow_up
-                      : Icons.keyboard_arrow_down,
-                  size: 20,
-                ),
-                color: context.palette.textSecondary,
-              ),
-            ],
+          PoolCardHeader(
+            name: pool.name,
+            modeLabel: (model?.isChain ?? false)
+                ? '代理链'
+                : poolModeShortLabel(selector),
+            modeColor: (model?.isChain ?? false)
+                ? AppColors.accentViolet
+                : poolModeColor(context, selector),
+            regionCode: current?.node?.region ?? '',
+            currentLabel: currentLabel,
+            metaLine: '${members.length}节点'
+                '${excludedIds.isEmpty ? '' : ' · 已排除 ${excludedIds.length}'}'
+                ' · ${refCount == 0 ? '未被引用' : '被 $refCount 条策略引用'}',
+            timingLine: model == null || model.isChain
+                ? '按跳顺序拨号 · 不定期测速'
+                : selector == SelectorType.manual
+                    ? '手动固定'
+                    : () {
+                        final timing = _engine.poolProbeTiming(model);
+                        String clock(DateTime at) =>
+                            '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+                        if (timing.lastProbeAt == null) {
+                          return _engine.connected ? '等待首次测速' : '连接后首次测速';
+                        }
+                        return '${clock(timing.lastProbeAt!)} 已测'
+                            '${timing.nextProbeAt == null ? '' : timing.nextProbeAt!.isAfter(DateTime.now()) ? ' · 下次 ${clock(timing.nextProbeAt!)}' : ' · 测速已到期'}';
+                      }(),
+            latencyText: () {
+              final int? ms = current?.node == null
+                  ? null
+                  : widget.controller?.latencyOf(current!.node!.id)?.latencyMs;
+              return current?.node == null
+                  ? '无'
+                  : (ms != null && ms > 0)
+                      ? '$ms ms'
+                      : '未测速';
+            }(),
+            latencyColor: () {
+              final int? ms = current?.node == null
+                  ? null
+                  : widget.controller?.latencyOf(current!.node!.id)?.latencyMs;
+              return (ms != null && ms > 0)
+                  ? context.palette.latencyColor(ms)
+                  : context.palette.textMuted;
+            }(),
+            expanded: pool.expanded,
+            onTap: () => setState(() {
+              if (pool.expanded) {
+                _expandedPools.remove(pool.id);
+              } else {
+                _expandedPools.add(pool.id);
+              }
+            }),
           ),
           if (pool.expanded && model != null) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
@@ -4265,7 +4322,8 @@ class _StrategyPageState extends State<StrategyPage> {
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.s6),
           child: Text(
             '缺失的本地缓存会在连接前自动下载；点行尾刷新可立即检查更新。'
-            '关闭某个规则集后，引用它的分类将不再按它匹配。'
+            '关闭某个规则集后，引用它的分类将不再按它匹配：唯一条件时会整条停用；'
+            '「全部命中」或取反分类少了这一条件后可能扩大匹配，关闭前请核对。'
             '更新失败或超过 7 天未更新的集会在行内标出。',
             style: AppText.of(context).caption(),
           ),
@@ -6861,11 +6919,131 @@ class _StrategyPageState extends State<StrategyPage> {
     showSkySnackBar(context, '批量行为已保存');
   }
 
+  // -- 前置代理 (chain front) helpers --------------------------------------
+  //
+  // One truth shared by the rule editor's path diagram, candidate
+  // disabling and save validation, mirroring the compiler: a
+  // node's own front is its nodeDetours entry (dialer-proxy
+  // resolved at import, or set by hand on the proxy page); a pool
+  // can front only with a real dial path (non-WireGuard member,
+  // usable chain hops, or a DIRECT member).
+
+  Map<String, String> get _nodeDetours =>
+      widget.controller?.state.nodeDetours ?? const <String, String>{};
+
+  Map<String, List<ChainHop>> get _nodeChainHops =>
+      widget.controller?.state.nodeChainHops ??
+      const <String, List<ChainHop>>{};
+
+  /// Short chain summary for list rows: '' when no concrete hop,
+  /// 经「X」中转 / 经「X」池中转 for one hop, 链式N跳：A→B beyond.
+  String _chainSummaryLabel(List<ChainHop> hops) {
+    final List<ChainHop> concrete =
+        hops.where((ChainHop h) => h.isConcrete).toList();
+    if (concrete.isEmpty) return '';
+    String label(ChainHop h) => chainHopLabel(
+          h,
+          nodeNameOf: (String? id) => _nodeById(id)?.name,
+          poolNameOf: (String? id) => _profile.poolById(id)?.name,
+        );
+    if (hops.length == 1) {
+      final ChainHop hop = hops.single;
+      return hop.mode == ChainFrontMode.pool
+          ? ' · 经「${_profile.poolById(hop.poolId)?.name ?? '失效池'}」池中转'
+          : ' · 经「${_nodeById(hop.nodeId)?.name ?? '失效节点'}」中转';
+    }
+    return ' · 链式${hops.length}跳：${hops.map(label).join('→')}';
+  }
+
+  ProxyNode? _nodeById(String? id) {
+    if (id == null) return null;
+    for (final ProxyNode node in _engine.nodes) {
+      if (node.id == id) return node;
+    }
+    return null;
+  }
+
+  /// Name of [node]'s own front node, or null when it dials
+  /// direct (no entry, dangling entry, or a WireGuard front the
+  /// compiler would ignore).
+  String? _selfFrontName(ProxyNode node) {
+    final List<ChainHop>? chain = _nodeChainHops[node.id];
+    if (chain != null && chain.isNotEmpty) {
+      final String summary = _chainSummaryLabel(chain);
+      return summary.isEmpty
+          ? null
+          : summary.replaceFirst(' · ', '').replaceFirst('经', '');
+    }
+    final String? frontId = _nodeDetours[node.id];
+    if (frontId == null || frontId == node.id) return null;
+    final ProxyNode? front = _nodeById(frontId);
+    if (front == null ||
+        !front.isUsableExit ||
+        front.protocol == ProxyProtocol.wireguard) {
+      return null;
+    }
+    return front.name;
+  }
+
+  /// Distinct own-front names across [members], in member order.
+  List<String> _selfFrontNames(List<ProxyNode> members) {
+    final List<String> names = <String>[];
+    for (final ProxyNode member in members) {
+      final String? name = _selfFrontName(member);
+      if (name != null && !names.contains(name)) names.add(name);
+    }
+    return names;
+  }
+
+  /// Creates a pool through the same unified editor the proxy
+  /// page uses (pool_editor_sheet), stacked over the rule editor
+  /// so the rule draft survives; returns the saved pool so the
+  /// caller can select it as the front right away.
+  Future<ExitPool?> _createPoolForFront(BuildContext sheetContext) async {
+    final Set<String> taken = <String>{
+      for (final ExitPool pool in _profile.pools) pool.name,
+    };
+    String initialName = '前置池';
+    int suffix = 2;
+    while (taken.contains(initialName)) {
+      initialName = '前置池${suffix++}';
+    }
+    final PoolEditorResult? result = await showPoolEditorSheet(
+      sheetContext,
+      nodes: <PoolEditorNode>[
+        for (final ProxyNode n in _engine.nodes)
+          if (n.isUsableExit)
+            PoolEditorNode(
+              id: n.id,
+              name: n.name,
+              regionCode: (n.region == null || n.region!.isEmpty)
+                  ? '--'
+                  : n.region!.toUpperCase(),
+              protocolLabel: protocolLabelOf(n.protocol),
+              sourceName: widget.sourceNameOf?.call(n) ??
+                  (n.subscriptionId == null ? '手动添加' : '订阅节点'),
+              sourceId: n.subscriptionId ?? kManualSourceId,
+              protocolWire: n.protocol.wireName,
+            ),
+      ],
+      initialName: initialName,
+      otherPoolNames: taken.toList(),
+      allowDelete: false,
+      globalProbeUrl: _engine.globalProbeUrl,
+      probeUrlTester: _engine.probeUrlReachable,
+    );
+    if (result == null || result.pool == null || !mounted) return null;
+    final ExitPool saved = result.pool!;
+    _engine.upsertPool(saved);
+    return saved;
+  }
+
   Widget _dropdownField<T>({
     required String label,
     required T value,
     required List<(T, String)> options,
     required ValueChanged<T> onChanged,
+    Set<T> disabledValues = const <Never>{},
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -6882,9 +7060,15 @@ class _StrategyPageState extends State<StrategyPage> {
             for (final (T, String) option in options)
               DropdownMenuItem<T>(
                 value: option.$1,
+                enabled: !disabledValues.contains(option.$1),
                 child: Text(
                   option.$2,
-                  style: const TextStyle(fontSize: AppType.body),
+                  style: TextStyle(
+                    fontSize: AppType.body,
+                    color: disabledValues.contains(option.$1)
+                        ? context.palette.textMuted
+                        : null,
+                  ),
                 ),
               ),
           ],
@@ -7005,14 +7189,31 @@ class _StrategyPageState extends State<StrategyPage> {
         ? policy.selectedNodeId
         : _profile.poolById(poolId)?.selectedNodeId ?? policy?.selectedNodeId;
     bool enabled = policy?.enabled ?? true;
-    bool chainOn = policy?.chainPoolId != null;
-    String chainPoolId = policy?.chainPoolId ?? '';
+    // 链式多跳：one switch + hop list (shared ChainHopsEditor).
+    // Stored hops win; chain off shows the real state in the
+    // path diagram （自带前置 or 无）. Stale hops (pool deleted,
+    // node gone, collision with the exit pool, duplicates) are
+    // cleaned on open with a notice instead of saving a
+    // dangling id that only fails closed at compile time.
+    bool chainOn = policy?.chainEnabled ?? false;
+    final ({List<ChainHop> hops, String? notice}) sanitized = sanitizeChainHops(
+      policy?.chainHops ?? const <ChainHop>[],
+      pools: _profile.pools,
+      exitPoolId: poolId,
+      membersOf: _engine.poolMembers,
+      nodeById: _nodeById,
+      nodeCandidates: chainNodeCandidates(_engine.nodes),
+    );
+    List<ChainHop> chainHops = sanitized.hops;
+    String? frontNotice = sanitized.notice;
+    int frontNoticeVersion = 0;
     bool logHits = policy?.logHits ?? true;
+    // A specified fallback pool that was deleted stays
+    // specified (and rejects at compile time,明示) instead of
+    // silently becoming 跟随全局 on the next save.
     String fallback = policy?.fallbackDirect == true
         ? 'direct'
-        : (_profile.poolById(policy?.fallbackPoolId) != null
-            ? policy!.fallbackPoolId!
-            : 'global');
+        : (policy?.fallbackPoolId ?? 'global');
     // 手动指定节点 on = this rule pins its own node. A manual
     // policy mirroring its manual pool is following the pool
     // (switch off), not pinning separately.
@@ -7036,7 +7237,7 @@ class _StrategyPageState extends State<StrategyPage> {
           nodeId,
           enabled,
           chainOn,
-          chainPoolId,
+          chainHops.map((ChainHop h) => h.encode).join(','),
           logHits,
           fallback,
           manualNode,
@@ -7072,10 +7273,15 @@ class _StrategyPageState extends State<StrategyPage> {
               final ExitPool? pool = _profile.poolById(poolId);
               final List<ProxyNode> members =
                   pool == null ? <ProxyNode>[] : _engine.poolMembers(pool);
-              final String? effectiveNodeId =
-                  members.any((ProxyNode n) => n.id == nodeId)
-                      ? nodeId
-                      : (members.isEmpty ? null : members.first.id);
+              final String? effectiveNodeId = (nodeId == kDirectMemberId &&
+                          (pool?.includeDirect ?? false)) ||
+                      nodeId == kRejectMemberId ||
+                      members.any((ProxyNode n) => n.id == nodeId)
+                  ? nodeId
+                  : (members.isEmpty ? null : members.first.id);
+              // 前置区真实现状：出口成员自带前置的名字（去重），
+              // 路径图与覆盖说明都以它为准。
+              final List<String> selfFronts = _selfFrontNames(members);
               return Padding(
                 padding: EdgeInsets.only(
                   bottom: MediaQuery.of(context).viewInsets.bottom,
@@ -7306,6 +7512,28 @@ class _StrategyPageState extends State<StrategyPage> {
                                 selector = _profile.poolById(v)?.selectorType ??
                                     SelectorType.auto;
                               }
+                              // A hop pool colliding with the new
+                              // exit pool (or otherwise unusable
+                              // for it) stays as-is with a notice
+                              // (never auto-reselected/degraded);
+                              // save validation blocks until fixed.
+                              final ({
+                                List<ChainHop> hops,
+                                String? notice
+                              }) fixedResult = sanitizeChainHops(
+                                chainHops,
+                                pools: _profile.pools,
+                                exitPoolId: v,
+                                membersOf: _engine.poolMembers,
+                                nodeById: _nodeById,
+                                nodeCandidates:
+                                    chainNodeCandidates(_engine.nodes),
+                              );
+                              chainHops = fixedResult.hops;
+                              if (fixedResult.notice != null) {
+                                frontNotice = fixedResult.notice;
+                                frontNoticeVersion++;
+                              }
                             }),
                           ),
                           Align(
@@ -7336,11 +7564,11 @@ class _StrategyPageState extends State<StrategyPage> {
                                   ? context.pick(
                                       '只管本规则：固定下面选的节点。'
                                           '保存本规则后生效；故障时是否换，'
-                                          '看下方全局开关。',
+                                          '看下方全局状态。',
                                       'This rule only: pins the node '
                                           'picked below. Applies when this '
                                           'rule is saved; whether a fault '
-                                          'switches it is the global switch '
+                                          'switches it is the global state '
                                           'below.',
                                     )
                                   : context.pick(
@@ -7362,33 +7590,52 @@ class _StrategyPageState extends State<StrategyPage> {
                               }),
                             ),
                             if (manualNode)
-                              ManualFailoverSwitchRow(
-                                subtitle: context.pick(
-                                  '全局开关：改动立即生效，影响所有手动池'
-                                      '和手动指定规则，不用等保存本规则。',
-                                  'Global switch: applies immediately '
-                                      'to every manual pool and pinned '
-                                      'rule; no need to save this rule.',
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                    vertical: AppSpacing.xs),
+                                child: Text(
+                                  '全局手动故障切换：'
+                                  '${(widget.controller?.settings.manualFailoverEnabled ?? _engine.manualFailoverEnabled) ? '开' : '关'}'
+                                  '（在设置和出口池面板改）',
+                                  style: AppText.of(context).caption(),
                                 ),
-                                value: widget.controller?.settings
-                                        .manualFailoverEnabled ??
-                                    _engine.manualFailoverEnabled,
-                                onChanged: (bool v) => setSheetState(() {
-                                  if (widget.controller != null) {
-                                    widget.controller!.updateSettings(
-                                      (AppSettings settings) =>
-                                          settings.manualFailoverEnabled = v,
-                                    );
-                                  } else {
-                                    _engine.setManualFailoverEnabled(v);
-                                  }
-                                }),
-                                event: policy == null
-                                    ? null
-                                    : _engine.latestManualFailoverForPolicy(
-                                        policy.id),
                               ),
                             if (manualNode) ...<Widget>[
+                              if (pool?.isChain ?? false)
+                                Text(
+                                  '出口是代理链：最后一跳为出口，指定单个节点/直连不会生效；'
+                                  '改跳请到「代理」页编辑代理链。指定拦截 REJECT 仍会真生效。',
+                                  style: AppText.of(context).bodySmall(),
+                                ),
+                              if ((pool?.includeDirect ?? false) &&
+                                      !(pool?.isChain ?? false) ||
+                                  (pool?.includeReject ?? false)) ...<Widget>[
+                                Text('指定出口',
+                                    style: AppText.of(context).caption()),
+                                const SizedBox(height: AppSpacing.xs),
+                                if ((pool?.includeDirect ?? false) &&
+                                    !(pool?.isChain ?? false))
+                                  SpecialNodePickerRow(
+                                    rowKey: const ValueKey<String>(
+                                        'rule-editor-direct'),
+                                    label: '直连 DIRECT',
+                                    detail: '本规则手动固定直连，不经代理',
+                                    picked: nodeId == kDirectMemberId,
+                                    onTap: () => setSheetState(
+                                        () => nodeId = kDirectMemberId),
+                                  ),
+                                if (pool?.includeReject ?? false)
+                                  SpecialNodePickerRow(
+                                    rowKey: const ValueKey<String>(
+                                        'rule-editor-reject'),
+                                    label: '拦截 REJECT',
+                                    detail: '本规则手动固定拦截，命中流量直接拒绝',
+                                    picked: nodeId == kRejectMemberId,
+                                    onTap: () => setSheetState(
+                                        () => nodeId = kRejectMemberId),
+                                  ),
+                                const SizedBox(height: AppSpacing.sm),
+                              ],
                               Text(
                                 pool == null
                                     ? '选择节点'
@@ -7396,7 +7643,12 @@ class _StrategyPageState extends State<StrategyPage> {
                                 style: AppText.of(context).caption(),
                               ),
                               const SizedBox(height: AppSpacing.xs),
-                              if (members.isEmpty)
+                              if (pool?.isChain ?? false)
+                                Text(
+                                  '代理链的跳不在这里选；上方指定拦截或关闭手动指定。',
+                                  style: AppText.of(context).bodySmall(),
+                                )
+                              else if (members.isEmpty)
                                 Text(
                                   '出口池里还没有节点。先到「代理」页导入订阅，'
                                   '再回来选手动节点；未选时走池内第一个可用出口。',
@@ -7426,6 +7678,42 @@ class _StrategyPageState extends State<StrategyPage> {
                                   controller: widget.controller,
                                   poolId: pool?.id,
                                   poolName: pool?.name ?? '',
+                                  // Rule-designated = manual: never
+                                  // auto-probes, explicit button only.
+                                  onProbePool: pool == null
+                                      ? null
+                                      : () async {
+                                          final PoolProbeSummary summary =
+                                              await _engine
+                                                  .manualProbePool(pool.id);
+                                          String? fastestName;
+                                          for (final ProxyNode n in members) {
+                                            if (n.id == summary.fastestNodeId) {
+                                              fastestName = n.name;
+                                            }
+                                          }
+                                          return poolProbeSummaryMessage(
+                                            summary,
+                                            poolName: pool.name,
+                                            fastestName: fastestName,
+                                            english: context.l10n.isEnglish,
+                                          );
+                                        },
+                                  probePoolNote: context.pick(
+                                    '手动指定不自动测速；点「测速本池」手动测一轮，不会切换已选节点。',
+                                    'Manual designation is not auto-tested; '
+                                        'tap Test this pool to measure once — '
+                                        'the picked node will not switch.',
+                                  ),
+                                  // Rows name their own front
+                                  // （经 X 中转） so the front choice
+                                  // below is made with eyes open.
+                                  detourNameOf: (ExitNode n) {
+                                    final ProxyNode? node = _nodeById(n.id);
+                                    return node == null
+                                        ? null
+                                        : _selfFrontName(node);
+                                  },
                                   onSelected: (String id) =>
                                       setSheetState(() => nodeId = id),
                                 ),
@@ -7439,28 +7727,43 @@ class _StrategyPageState extends State<StrategyPage> {
                                       '内核无真负载均衡，不分摊连接。',
                               style: AppText.of(context).caption(),
                             ),
-                          const SizedBox(height: AppSpacing.sm),
-                          _switchRow(
-                            title: '链式代理（二跳）',
-                            subtitle: '先经第二跳出口池拨号，再从本策略出口池出站',
-                            value: chainOn,
-                            onChanged: (bool v) =>
+                          const SizedBox(height: AppSpacing.md),
+                          // 链式多跳 shared editor (same component
+                          // as the node upstream sheet): switch,
+                          // path diagram, hop cards with the
+                          // four choices each.
+                          ChainHopsEditor(
+                            key: ValueKey<String>(
+                                'rule-chain-editor-$frontNoticeVersion'),
+                            enabled: chainOn,
+                            onEnabledChanged: (bool v) =>
                                 setSheetState(() => chainOn = v),
+                            hops: chainHops,
+                            onHopsChanged: (List<ChainHop> hops) =>
+                                setSheetState(() => chainHops = hops),
+                            pools: _profile.pools,
+                            membersOf: _engine.poolMembers,
+                            nodes: _engine.nodes,
+                            exitLabel: pool?.name ?? '未选出口池',
+                            exitPoolId: poolId,
+                            selfFrontNames: selfFronts,
+                            offSubtitle: selfFronts.isEmpty
+                                ? '关：不加链式前置，出口节点也没有自带前置，'
+                                    '本机直接拨号。'
+                                : '关：不加链式前置，出口节点自带前置'
+                                    '（${selfFronts.join('、')}）照常生效；'
+                                    '想压掉它就打开开关，加一跳选「不用」。',
+                            onCreatePool: _createPoolForFront,
+                            controller: widget.controller,
+                            sourceNameOf: widget.sourceNameOf,
+                            latencyOf: (String id) =>
+                                widget.controller?.latencyOf(id),
+                            detourNameOf: (String id) {
+                              final ProxyNode? node = _nodeById(id);
+                              return node == null ? null : _selfFrontName(node);
+                            },
+                            initialNotice: frontNotice,
                           ),
-                          if (chainOn) ...<Widget>[
-                            _dropdownField<String>(
-                              label: '第二跳出口池',
-                              value: chainPoolId,
-                              options: <(String, String)>[
-                                ('', '（请选择）'),
-                                for (final ExitPool p in _profile.pools)
-                                  if (p.id != poolId) (p.id, p.name),
-                              ],
-                              onChanged: (String v) =>
-                                  setSheetState(() => chainPoolId = v),
-                            ),
-                            const SizedBox(height: AppSpacing.sm),
-                          ],
                         ],
                         const SizedBox(height: AppSpacing.sm),
                         _dropdownField<String>(
@@ -7469,11 +7772,30 @@ class _StrategyPageState extends State<StrategyPage> {
                           options: <(String, String)>[
                             ('global', '跟随全局兜底'),
                             ('direct', '直连'),
+                            if (fallback != 'global' &&
+                                fallback != 'direct' &&
+                                _profile.poolById(fallback) == null)
+                              (fallback, '指定兜底池（已失效）'),
                             for (final ExitPool p in _profile.pools)
                               (p.id, '出口池 · ${p.name}'),
                           ],
                           onChanged: (String v) =>
                               setSheetState(() => fallback = v),
+                        ),
+                        const SizedBox(height: AppSpacing.xs),
+                        Text(
+                          fallback == 'global'
+                              ? '跟随全局兜底：本条出口不可用时走全局兜底出口'
+                                  '（全局直连则直连，全局兜底池可用则走该池，'
+                                  '全局也不可用则拒绝，不会直连）。'
+                              : fallback == 'direct'
+                                  ? '指定直连：本条出口不可用时直连。'
+                                  : _profile.poolById(fallback) == null
+                                      ? '指定兜底池已失效：本条出口不可用时将拒绝，'
+                                          '不会改走全局兜底或直连；请重新选择兜底。'
+                                      : '指定兜底池：本条出口不可用时走该池；'
+                                          '该池也不可用时将拒绝，不会改走全局兜底或直连。',
+                          style: AppText.of(context).caption(),
                         ),
                         const SizedBox(height: AppSpacing.sm),
                         _switchRow(
@@ -7556,12 +7878,24 @@ class _StrategyPageState extends State<StrategyPage> {
                                 setSheetState(() => error = '代理类行为需选择出口池');
                                 return;
                               }
-                              if (chainOn &&
-                                  (chainPoolId.isEmpty ||
-                                      chainPoolId == poolId)) {
-                                setSheetState(
-                                    () => error = '链式代理需选择与出口池不同的第二跳出口池');
-                                return;
+                              final bool routeBehaviour =
+                                  behaviour == 'proxy' ||
+                                      behaviour == 'failover' ||
+                                      behaviour == 'loadBalance';
+                              if (routeBehaviour && chainOn) {
+                                final String? chainError = chainHopsError(
+                                  chainHops,
+                                  pools: _profile.pools,
+                                  exitPoolId: poolId,
+                                  membersOf: _engine.poolMembers,
+                                  nodeById: _nodeById,
+                                  nodeCandidates:
+                                      chainNodeCandidates(_engine.nodes),
+                                );
+                                if (chainError != null) {
+                                  setSheetState(() => error = chainError);
+                                  return;
+                                }
                               }
                               Navigator.of(context).pop('save');
                             }),
@@ -7634,9 +7968,19 @@ class _StrategyPageState extends State<StrategyPage> {
       selector = pool.selectorType;
       nodeId = pool.selectedNodeId;
     }
-    final String? pickedNodeId = members.any((ProxyNode n) => n.id == nodeId)
-        ? nodeId
-        : (members.isEmpty ? null : members.first.id);
+    if (pool != null && pool.isChain && nodeId != kRejectMemberId) {
+      // A node/direct pin on a chain pool is inert (last hop is
+      // the exit); do not store a fake specification. REJECT
+      // is the one pin that truly applies to a chain exit.
+      selector = pool.selectorType;
+      nodeId = pool.selectedNodeId;
+    }
+    final String? pickedNodeId =
+        (nodeId == kDirectMemberId && (pool?.includeDirect ?? false)) ||
+                nodeId == kRejectMemberId ||
+                members.any((ProxyNode n) => n.id == nodeId)
+            ? nodeId
+            : (members.isEmpty ? null : members.first.id);
     final FlowPolicy saved = FlowPolicy(
       id: policy?.id ?? 'pol-${DateTime.now().millisecondsSinceEpoch}',
       name: name,
@@ -7647,8 +7991,11 @@ class _StrategyPageState extends State<StrategyPage> {
       selectedNodeId: pickedNodeId,
       enabled: enabled,
       priority: policy?.priority ?? 0,
-      chainPoolId:
-          chainOn && action.type == FlowActionType.route ? chainPoolId : null,
+      // Chain hops only apply to route rules; other behaviours
+      // store no chain, as before.
+      chainHops: action.type == FlowActionType.route && chainOn
+          ? chainHops
+          : const <ChainHop>[],
       logHits: logHits,
       fallbackPoolId:
           fallback == 'global' || fallback == 'direct' ? null : fallback,
@@ -7706,6 +8053,8 @@ class _StrategyPageState extends State<StrategyPage> {
         for (final ExitPool p in _profile.pools)
           if (p.id != model?.id) p.name,
       ],
+      globalProbeUrl: _engine.globalProbeUrl,
+      probeUrlTester: _engine.probeUrlReachable,
     );
     if (result == null || !mounted) return;
     if (result.deleteRequested) {
@@ -8987,8 +9336,10 @@ class _StrategyPageState extends State<StrategyPage> {
                                   title:
                                       context.pick('删除规则集', 'Delete rule set'),
                                   body: context.pick(
-                                    '「${ruleSet.name}」将被删除并解除分类绑定，删除后可撤销。',
-                                    '"${ruleSet.name}" will be deleted and unbound from classes. You can undo right after.',
+                                    '「${ruleSet.name}」将被删除并解除分类绑定；'
+                                        '只靠它匹配的策略会一并删除，'
+                                        '不会变成全匹配。删除后可撤销。',
+                                    '"${ruleSet.name}" will be deleted and unbound from classes; policies matching only via it are removed too, never left as catch-alls. You can undo right after.',
                                   ),
                                 )) {
                                   return;

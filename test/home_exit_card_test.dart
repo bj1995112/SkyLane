@@ -165,17 +165,17 @@ void main() {
     expect(find.text('换节点'), findsNothing);
     expect(find.text('全部路线'), findsNothing);
 
-    // Settings are the one source: change them, switch mode,
-    // and the smart note follows (half interval, tolerance
-    // floored at 100ms).
+    // Smart has its own interval/tolerance settings (defaults
+    // 450s / 100ms); changing the auto interval does not move it.
     controller.settings.urltestIntervalMinutes = 20;
     controller.settings.urltestToleranceMs = 80;
     await tester.tap(find.text('智能'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.smart);
-    expect(find.textContaining('智能：每 10 分钟'), findsOneWidget);
+    expect(find.textContaining('智能：每 7 分 30 秒 测速选延迟最低'), findsOneWidget);
+    expect(find.textContaining('内核不做评分'), findsOneWidget);
     expect(find.textContaining('100ms'), findsOneWidget);
-    expect(find.textContaining('预计 · 评分最高'), findsOneWidget);
+    expect(find.textContaining('预计 · 界面评分最高（内核按延迟选）'), findsOneWidget);
 
     // Manual pins the displayed node; no inline list.
     await tester.tap(find.text('手动'));
@@ -183,7 +183,7 @@ void main() {
     expect(pool().selectorType, SelectorType.manual);
     expect(pool().selectedNodeId, '2');
     expect(find.textContaining('手动：固定所选节点，不定期测速'), findsOneWidget);
-    expect(find.textContaining('确认故障后切同池最快可用节点'), findsWidgets);
+    expect(find.textContaining('确认故障后在同池候选中验证并切到可用较快节点'), findsWidgets);
     expect(find.byKey(const ValueKey<String>('manual-failover-switch')),
         findsOneWidget);
     expect(find.text('香港 01'), findsNothing);
@@ -436,7 +436,7 @@ void main() {
         findsOneWidget);
     expect(
         inRow('exit-route-pool-pool-stream', find.text('自动')), findsOneWidget);
-    expect(inRow('exit-route-pool-pool-stream', find.text('日本 01')),
+    expect(inRow('exit-route-pool-pool-stream', find.textContaining('日本 01')),
         findsOneWidget);
     expect(inRow('exit-route-pool-pool-stream', find.text('60 ms')),
         findsOneWidget);

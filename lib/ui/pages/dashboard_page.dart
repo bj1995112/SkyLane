@@ -24,6 +24,7 @@ import '../widgets/log_center.dart';
 import '../widgets/manual_failover_switch.dart';
 import '../widgets/network_card.dart';
 import '../widgets/node_picker.dart';
+import '../widgets/pool_card.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 import '../widgets/traffic_sparkline.dart';
@@ -177,6 +178,13 @@ class _DashboardPageState extends State<DashboardPage>
   /// cleared and every page reads the same values.
   final Map<String, ProbeResult> _probeOverlay = <String, ProbeResult>{};
   bool _probing = false;
+
+  /// Coverage of the last 测速全部 run in this sheet (covered /
+  /// total usable nodes). While connected, nodes outside every
+  /// auto pool are not swept and keep their stored value; the
+  /// sheet names the uncovered remainder instead of letting old
+  /// numbers read as this run's results.
+  (int, int)? _probeCoverage;
 
   /// Cache for [_latencyMs]: building it walks every node, and
   /// it used to be a plain getter called repeatedly inside sort
@@ -715,9 +723,18 @@ class _DashboardPageState extends State<DashboardPage>
       connected,
       _probing,
       _idleRoutesExpanded,
-      settings.urltestIntervalMinutes,
-      settings.urltestToleranceMs,
-      settings.failoverCheckIntervalSeconds,
+      // Probe tuning the exit card's mode note reads back.
+      Object.hash(
+        settings.urltestIntervalMinutes,
+        settings.urltestToleranceMs,
+        settings.failoverCheckIntervalSeconds,
+        settings.smartUrltestIntervalSeconds,
+        settings.smartUrltestToleranceMs,
+        settings.loadBalanceCheckIntervalSeconds,
+        settings.loadBalanceToleranceMs,
+        settings.probeUrl,
+        settings.connectProbeEnabled,
+      ),
       widget.selectedExit?.id,
       identityHashCode(widget.onExitSelected),
       identityHashCode(widget.exits),
@@ -757,8 +774,6 @@ class _DashboardPageState extends State<DashboardPage>
           pool.includeAll,
           pool.includeDirect,
           pool.includeReject,
-          pool.urltestIntervalSeconds,
-          pool.urltestToleranceMs,
         ),
       )),
       Object.hashAll(widget.exits.map(
@@ -846,7 +861,7 @@ class _DashboardPageState extends State<DashboardPage>
         for (final FlowPolicy policy in engine.profile.policies)
           if (policy.enabled)
             '${policy.id}:${policy.action.type.name}:'
-                '${policy.poolId ?? ''}:${policy.chainPoolId ?? ''}',
+                '${policy.poolId ?? ''}:${policy.chainHops.map((h) => h.encode).join(',')}',
       ].join('|'),
     );
   }
@@ -894,15 +909,12 @@ class _DashboardPageState extends State<DashboardPage>
           expectsDirect: expectsDirect,
         );
     if (pool.isChain) {
-      // Traffic exits from the last usable hop.
-      final Map<String, ProxyNode> byId = <String, ProxyNode>{
-        for (final ProxyNode node in engine.nodes) node.id: node,
-      };
-      for (final String id in pool.chainNodeIds.reversed) {
-        final ProxyNode? hop = byId[id];
-        if (hop != null) return option(hop.name, '代理链末跳');
-      }
-      return option('暂无可用跳板', '');
+      // Traffic exits from the last hop only when the whole
+      // chain is usable; a broken chain has no exit.
+      final CurrentExit current = engine.currentExitOf(pool);
+      return current.node == null
+          ? option('代理链不可用（有失效跳）', '')
+          : option(current.node!.name, '代理链末跳');
     }
     if (pool.selectorType == SelectorType.manual &&
         pool.selectedNodeId == kDirectMemberId &&
@@ -910,8 +922,7 @@ class _DashboardPageState extends State<DashboardPage>
       return option('直连', '手动固定', expectsDirect: true);
     }
     if (pool.selectorType == SelectorType.manual &&
-        pool.selectedNodeId == kRejectMemberId &&
-        pool.includeReject) {
+        pool.selectedNodeId == kRejectMemberId) {
       return option('拦截（REJECT）', '手动固定');
     }
     if (engine.kernelSelectedTag(pool) == 'direct') {
@@ -1952,8 +1963,9 @@ class _DashboardPageState extends State<DashboardPage>
   ) {
     final CurrentExit current = engine.currentExitOf(pool);
     final String basis = switch (current.basis) {
-      CurrentExitBasis.predicted =>
-        pool.selectorType == SelectorType.smart ? '预计 · 评分最高' : '预计 · 延迟最低',
+      CurrentExitBasis.predicted => pool.selectorType == SelectorType.smart
+          ? '预计 · 界面评分最高（内核按延迟选）'
+          : '预计 · 延迟最低',
       CurrentExitBasis.none => members.isEmpty ? '暂无成员' : '由内核自动选择',
       _ => current.basisLabel,
     };
@@ -2035,15 +2047,6 @@ class _DashboardPageState extends State<DashboardPage>
           ? '兜底池'
           : '出口池';
 
-  static String _formatInterval(Duration interval) {
-    if (interval.inSeconds < 60) return '${interval.inSeconds} 秒';
-    final double minutes = interval.inSeconds / 60;
-    final String value = minutes == minutes.roundToDouble()
-        ? '${minutes.round()}'
-        : minutes.toStringAsFixed(1);
-    return '$value 分钟';
-  }
-
   static String _formatClock(DateTime at) {
     String two(int v) => v.toString().padLeft(2, '0');
     final DateTime now = DateTime.now();
@@ -2056,19 +2059,13 @@ class _DashboardPageState extends State<DashboardPage>
 
   String _modeNote(BuildContext context, ExitPool pool) {
     final timing = engine.poolProbeTiming(pool);
-    final String interval = _formatInterval(timing.interval);
-    return switch (pool.selectorType) {
-      SelectorType.auto =>
-        '自动：每 $interval 测速选最快，延迟差超过 ${timing.toleranceMs}ms 或故障时切换。',
-      SelectorType.smart =>
-        '智能：每 $interval 按延迟、失败率和抖动评分，延迟差超过 ${timing.toleranceMs}ms 才切换。',
-      SelectorType.manual => manualModeNote(
-          context,
-          failoverEnabled: widget.controller.settings.manualFailoverEnabled,
-        ),
-      SelectorType.failover => '故障转移：每 $interval 检查，当前节点不可用时切换。',
-      SelectorType.loadBalance => '负载均衡：每 $interval 测速，在可用节点间分担流量。',
-    };
+    return poolModeNote(
+      context,
+      type: pool.selectorType,
+      interval: timing.interval,
+      toleranceMs: timing.toleranceMs,
+      manualFailoverEnabled: widget.controller.settings.manualFailoverEnabled,
+    );
   }
 
   /// 自动 / 智能 / 手动 segmented control governing the primary
@@ -2076,6 +2073,26 @@ class _DashboardPageState extends State<DashboardPage>
   /// interval / tolerance back from settings (the one source),
   /// so changing 测速与省电 updates this card with no second copy.
   Widget _exitModeSegment(BuildContext context, ExitPool pool) {
+    if (pool.isChain) {
+      // Chain pools have no selector mode: the last hop is the
+      // exit. Showing 自动/智能/手动 here would be a fake edit.
+      return Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: AppSpacing.sm,
+        ),
+        decoration: BoxDecoration(
+          color: context.palette.surfaceMuted,
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        ),
+        child: Text(
+          '代理链：按跳顺序拨号，最后一跳为出口，没有自动/智能/手动模式；'
+          '改跳请到「代理 → 分组 → 编辑代理链」。失效跳会让整条链不可用。',
+          style: AppText.of(context).bodySmall(),
+        ),
+      );
+    }
     const List<(SelectorType, String)> options = <(SelectorType, String)>[
       (SelectorType.auto, '自动'),
       (SelectorType.smart, '智能'),
@@ -2177,9 +2194,23 @@ class _DashboardPageState extends State<DashboardPage>
     ExitPool pool,
     SelectorType type,
   ) {
-    if (pool.selectorType == type) return;
+    if (pool.isChain || pool.selectorType == type) return;
     final List<ProxyNode> members = engine.poolMembers(pool);
     if (type == SelectorType.manual) {
+      final CurrentExit current = engine.currentExitOf(pool);
+      if ((current.isDirect && pool.includeDirect) ||
+          (current.isReject && pool.includeReject)) {
+        final String memberId =
+            current.isDirect ? kDirectMemberId : kRejectMemberId;
+        engine.setPoolSelector(pool.id,
+            selectorType: SelectorType.manual, selectedNodeId: memberId);
+        showSkySnackBar(
+          context,
+          '已切换为手动 · 固定${current.isDirect ? '直连 DIRECT' : '拦截 REJECT'}'
+          '${connected ? '，配置热重载中' : '，下次连接生效'}',
+        );
+        return;
+      }
       final ProxyNode? node = _currentExitOf(pool, members).node ??
           (members.isEmpty ? null : members.first);
       if (node == null) {
@@ -2251,20 +2282,27 @@ class _DashboardPageState extends State<DashboardPage>
     final Color latencyColor = latencyMs == null
         ? context.palette.textMuted
         : context.palette.latencyColor(latencyMs);
-    final String title =
-        node?.name ?? (members.isEmpty ? '该出口池暂无成员' : '由内核自动选择');
+    final String title = node?.name ??
+        (pool.isChain
+            ? '代理链不可用（有失效跳）'
+            : members.isEmpty
+                ? '该出口池暂无成员'
+                : '由内核自动选择');
     final String detail = node == null
-        ? (members.isEmpty
-            ? '到「代理」页编辑「${pool.name}」的成员后，这里会显示当前出口。'
-            : '还没有测速结果，连接后内核会选出当前节点。')
+        ? (pool.isChain
+            ? '整条链不会跳过失效跳或退化为普通池；到「代理」页编辑代理链修复。'
+            : members.isEmpty
+                ? '到「代理」页编辑「${pool.name}」的成员后，这里会显示当前出口。'
+                : '还没有测速结果，连接后内核会选出当前节点。')
         : '${regionNameOf(node.region)} · '
             '${protocolLabelOf(node.protocol)} · $basis';
     return Semantics(
-      button: members.isNotEmpty,
-      label: members.isEmpty ? title : '$title，点按换节点',
+      button: members.isNotEmpty && !pool.isChain,
+      label: members.isEmpty || pool.isChain ? title : '$title，点按换节点',
       child: InkWell(
-        onTap:
-            members.isEmpty ? null : () => _showPoolMemberPicker(context, pool),
+        onTap: members.isEmpty || pool.isChain
+            ? null
+            : () => _showPoolMemberPicker(context, pool),
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         child: ConstrainedBox(
           constraints: const BoxConstraints(minHeight: 56),
@@ -2309,7 +2347,7 @@ class _DashboardPageState extends State<DashboardPage>
                         weight: FontWeight.w700,
                       ),
                     ),
-                    if (members.isNotEmpty)
+                    if (members.isNotEmpty && !pool.isChain)
                       Icon(
                         Icons.chevron_right,
                         size: 18,
@@ -2456,11 +2494,15 @@ class _DashboardPageState extends State<DashboardPage>
     return (text: '$ms ms', color: context.palette.latencyColor(ms));
   }
 
-  /// One tinted, rounded route mini-card: title + mode badge on
-  /// the first line, the (possibly long) node name wrapping to
-  /// at most two lines under it, probe/basis detail as a
-  /// caption, and the latency pinned to the right so long node
-  /// names can never push it off-card.
+  /// One white-base, colourful-accent route mini-card: title +
+  /// mode badge on the first line, the (possibly long) node name
+  /// wrapping to at most two lines under it, and the latency
+  /// pinned to the right so long node names can never push it
+  /// off-card. The probe/basis caption （含下次测速小字） sits on
+  /// its own full-width line under the row — never squeezed by
+  /// the latency column or ellipsised behind it — on the plain
+  /// surface (white in light themes) with the accent only on the
+  /// icon tile, badge and border.
   Widget _routeTile(
     BuildContext context, {
     required Key key,
@@ -2473,115 +2515,131 @@ class _DashboardPageState extends State<DashboardPage>
     required Color latencyColor,
     VoidCallback? onTap,
     bool badgeAccent = false,
-    int detailMaxLines = 1,
+    int detailMaxLines = 2,
+    Color? accentColor,
   }) {
-    final Color badgeColor =
-        badgeAccent ? context.palette.accentCyan : context.palette.primarySolid;
+    final Color badgeColor = accentColor ??
+        (badgeAccent
+            ? context.palette.accentCyan
+            : context.palette.primarySolid);
     final Widget card = Container(
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.md,
         vertical: AppSpacing.s10,
       ),
       decoration: BoxDecoration(
-        color: context.palette.surfaceMuted,
+        // White base (theme surface), colour lives in the accent
+        // icon tile / badge / border only.
+        color: context.palette.surface,
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         border: Border.all(
-          color: context.palette.border.withValues(alpha: 0.45),
+          color: badgeColor.withValues(alpha: 0.38),
         ),
       ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Container(
-            width: AppSpacing.iconTile,
-            height: AppSpacing.iconTile,
-            decoration: BoxDecoration(
-              color: badgeColor.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(AppRadius.iconTile),
-            ),
-            child: Icon(icon, size: 18, color: badgeColor),
-          ),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Container(
+                width: AppSpacing.iconTile,
+                height: AppSpacing.iconTile,
+                decoration: BoxDecoration(
+                  color: badgeColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(AppRadius.iconTile),
+                ),
+                child: Icon(icon, size: 18, color: badgeColor),
+              ),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Flexible(
-                      child: Text(
-                        title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppText.of(context)
-                            .body(context.palette.textPrimary)
-                            .copyWith(
-                              fontWeight: FontWeight.w700,
-                              fontSize: AppType.bodyCompact,
-                              height: 1.3,
-                            ),
-                      ),
+                    Row(
+                      children: <Widget>[
+                        Flexible(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.of(context)
+                                .body(context.palette.textPrimary)
+                                .copyWith(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: AppType.bodyCompact,
+                                  height: 1.3,
+                                ),
+                          ),
+                        ),
+                        const SizedBox(width: AppSpacing.s6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: AppSpacing.s6,
+                            vertical: AppSpacing.xxs,
+                          ),
+                          decoration: BoxDecoration(
+                            color: badgeColor.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                          ),
+                          child: Text(
+                            badge,
+                            maxLines: 1,
+                            style: AppText.of(context)
+                                .caption(badgeColor)
+                                .copyWith(
+                                  fontSize: AppType.label,
+                                  fontWeight: FontWeight.w700,
+                                  height: 1.25,
+                                ),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: AppSpacing.s6),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.s6,
-                        vertical: AppSpacing.xxs,
-                      ),
-                      decoration: BoxDecoration(
-                        color: badgeColor.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                      ),
-                      child: Text(
-                        badge,
-                        maxLines: 1,
-                        style: AppText.of(context).caption(badgeColor).copyWith(
-                              fontSize: AppType.label,
-                              fontWeight: FontWeight.w700,
-                              height: 1.25,
-                            ),
-                      ),
+                    const SizedBox(height: AppSpacing.xxs),
+                    Text(
+                      nodeLabel,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.of(context)
+                          .bodySmall(context.palette.textPrimary)
+                          .copyWith(height: 1.35),
                     ),
                   ],
                 ),
-                const SizedBox(height: AppSpacing.xxs),
-                Text(
-                  nodeLabel,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.textPrimary)
-                      .copyWith(height: 1.35),
-                ),
-                Text(
-                  detail,
-                  maxLines: detailMaxLines,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.of(context).caption(),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              Text(
-                latencyText,
-                maxLines: 1,
-                style: AppText.of(context).mono(
-                  size: AppType.bodyCompact,
-                  color: latencyColor,
-                  weight: FontWeight.w700,
-                ),
               ),
-              if (onTap != null)
-                Icon(
-                  Icons.chevron_right,
-                  size: 18,
-                  color: context.palette.textMuted,
-                ),
+              const SizedBox(width: AppSpacing.sm),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: <Widget>[
+                  Text(
+                    latencyText,
+                    maxLines: 1,
+                    style: AppText.of(context).mono(
+                      size: AppType.bodyCompact,
+                      color: latencyColor,
+                      weight: FontWeight.w700,
+                    ),
+                  ),
+                  if (onTap != null)
+                    Icon(
+                      Icons.chevron_right,
+                      size: 18,
+                      color: context.palette.textMuted,
+                    ),
+                ],
+              ),
             ],
+          ),
+          // Full-width caption line: basis + 已测速 / 下次测速
+          // small text is never covered or truncated by the
+          // latency / chevron column above.
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            detail,
+            maxLines: detailMaxLines,
+            overflow: TextOverflow.ellipsis,
+            style: AppText.of(context).caption(),
           ),
         ],
       ),
@@ -2619,6 +2677,7 @@ class _DashboardPageState extends State<DashboardPage>
       detail: engine.profile.finalDirect ? '未命中规则的流量走直连' : '命中直连规则的流量走本机网络',
       latencyText: '—',
       latencyColor: context.palette.textMuted,
+      accentColor: context.palette.success,
     );
   }
 
@@ -2637,32 +2696,66 @@ class _DashboardPageState extends State<DashboardPage>
     };
     final ({String text, Color color}) latency = _latencyOf(context, node);
     final timing = engine.poolProbeTiming(pool);
-    final String probeText = pool.selectorType == SelectorType.manual
-        ? '不定期测速'
-        : timing.lastProbeAt == null
-            ? (connected ? '等待首次测速' : '连接后首次测速')
-            : '${_formatClock(timing.lastProbeAt!)} 已测速';
+    // Manual (and chain) pools never show 下次测速： they do not
+    // probe on a cycle. Auto/smart/failover/load-balance show
+    // last + next on the card's full-width caption line.
+    final String probeText = pool.isChain
+        ? ''
+        : pool.selectorType == SelectorType.manual
+            ? '不定期测速'
+            : timing.lastProbeAt == null
+                ? (connected ? '等待首次测速' : '连接后首次测速')
+                : '${_formatClock(timing.lastProbeAt!)} 已测速'
+                    '${timing.nextProbeAt == null ? '' : timing.nextProbeAt!.isAfter(DateTime.now()) ? ' · 下次测速 ${_formatClock(timing.nextProbeAt!)}' : ' · 测速已到期'}';
     final ManualFailoverEvent? failoverEvent =
         pool.selectorType == SelectorType.manual
             ? engine.latestManualFailoverForPool(pool.id)
             : null;
-    final String detail = members.isEmpty
-        ? '到「代理」页编辑这个出口池的成员'
-        : '${current.basisLabel} · $probeText'
-            '${failoverEvent == null ? '' : '\n${failoverEvent.describe(english: context.l10n.isEnglish)}'}';
-    return _routeTile(
-      context,
-      key: ValueKey<String>('exit-route-pool-${pool.id}'),
-      icon: pool.isChain ? Icons.link_outlined : Icons.route_outlined,
-      title: pool.name,
-      badge: pool.isChain ? '代理链' : _selectorLabel(pool.selectorType),
-      nodeLabel: nodeLabel,
-      detail: detail,
-      detailMaxLines: failoverEvent == null ? 1 : 3,
-      latencyText: latency.text,
-      latencyColor: latency.color,
-      onTap:
-          members.isEmpty ? null : () => _showPoolMemberPicker(context, pool),
+    final String detail = pool.isChain
+        ? (node == null
+            ? '代理链有失效跳，整条链不可用；到「代理」页编辑代理链'
+            : '代理链末跳为出口 · 改跳到「代理」页编辑代理链')
+        : members.isEmpty
+            ? '到「代理」页编辑这个出口池的成员'
+            : '${current.basisLabel} · $probeText'
+                '${failoverEvent == null ? '' : '\n${failoverEvent.describe(english: context.l10n.isEnglish)}'}';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Container(
+        key: ValueKey<String>('exit-route-pool-${pool.id}'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.md,
+          vertical: AppSpacing.s10,
+        ),
+        decoration: BoxDecoration(
+          color: context.palette.surface,
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
+          border: Border.all(
+            color: (pool.isChain
+                    ? AppColors.accentViolet
+                    : poolModeColor(context, pool.selectorType))
+                .withValues(alpha: 0.38),
+          ),
+        ),
+        child: PoolCardHeader(
+          compact: true,
+          name: pool.name,
+          modeLabel:
+              pool.isChain ? '代理链' : poolModeShortLabel(pool.selectorType),
+          modeColor: pool.isChain
+              ? AppColors.accentViolet
+              : poolModeColor(context, pool.selectorType),
+          regionCode: node?.region ?? '',
+          currentLabel: nodeLabel,
+          metaLine: '${members.length}节点',
+          timingLine: detail,
+          latencyText: latency.text,
+          latencyColor: latency.color,
+          onTap: members.isEmpty || pool.isChain
+              ? null
+              : () => _showPoolMemberPicker(context, pool),
+        ),
+      ),
     );
   }
 
@@ -2711,10 +2804,58 @@ class _DashboardPageState extends State<DashboardPage>
       badgeAccent: true,
       nodeLabel: nodeLabel,
       detail: detail,
-      detailMaxLines: failoverEvent == null ? 1 : 3,
+      detailMaxLines: failoverEvent == null ? 2 : 3,
       latencyText: latency.text,
       latencyColor: latency.color,
       onTap: pool == null ? null : () => _showRuleNodePicker(context, policy),
+    );
+  }
+
+  /// Explicit 测速本池 for manual / rule-designated selectors:
+  /// one manual sweep, result line for the picker's snackbar.
+  /// Never switches the pin (manual口径 unchanged).
+  Future<String?> Function() _probePoolAction(
+    BuildContext context,
+    ExitPool pool,
+    List<ProxyNode> members,
+  ) {
+    final bool english = context.l10n.isEnglish;
+    return () async {
+      final PoolProbeSummary summary = await engine.manualProbePool(pool.id);
+      String? fastestName;
+      for (final ProxyNode member in members) {
+        if (member.id == summary.fastestNodeId) fastestName = member.name;
+      }
+      return poolProbeSummaryMessage(
+        summary,
+        poolName: pool.name,
+        fastestName: fastestName,
+        english: english,
+      );
+    };
+  }
+
+  String _manualProbeNote(BuildContext context) => context.pick(
+        '手动固定不自动测速；点「测速本池」手动测一轮，不会切换当前节点。',
+        'Manual pins are not auto-tested; tap Test this pool to '
+            'measure once — the current node will not switch.',
+      );
+
+  /// DIRECT / REJECT specification row inside a picker sheet:
+  /// the shared [SpecialNodePickerRow] template.
+  Widget _specialPickerRow({
+    required String key,
+    required String label,
+    required String detail,
+    required bool picked,
+    required VoidCallback onTap,
+  }) {
+    return SpecialNodePickerRow(
+      rowKey: ValueKey<String>(key),
+      label: label,
+      detail: detail,
+      picked: picked,
+      onTap: onTap,
     );
   }
 
@@ -2735,13 +2876,68 @@ class _DashboardPageState extends State<DashboardPage>
       subtitle: '规则指定节点：点按节点改为该规则的固定出口，'
           '不影响「${pool.name}」池本身的选择',
       children: <Widget>[
+        if (pool.isChain)
+          const _SheetEmpty(
+            icon: Icons.link_outlined,
+            title: '出口是代理链',
+            detail: '链的最后一跳为出口，规则指定单个节点/直连不会生效；'
+                '改跳请到「代理」页编辑代理链。下面指定拦截 REJECT 仍会真生效。',
+          ),
+        if (pool.includeDirect && !pool.isChain)
+          _specialPickerRow(
+            key: 'rule-picker-direct',
+            label: '直连 DIRECT',
+            detail: '本规则手动固定直连，不经代理',
+            picked: policy.selectedNodeId == kDirectMemberId,
+            onTap: () {
+              engine.applyProfile(
+                engine.profile.copyWith(
+                  policies: <FlowPolicy>[
+                    for (final FlowPolicy p in engine.profile.policies)
+                      p.id == policy.id
+                          ? p.copyWith(
+                              selectorType: SelectorType.manual,
+                              selectedNodeId: kDirectMemberId,
+                            )
+                          : p,
+                  ],
+                ),
+              );
+              Navigator.of(context).pop();
+              showSkySnackBar(context, '规则「${policy.name}」已指定直连 DIRECT');
+            },
+          ),
+        if (pool.includeReject)
+          _specialPickerRow(
+            key: 'rule-picker-reject',
+            label: '拦截 REJECT',
+            detail: '本规则手动固定拦截，命中流量直接拒绝',
+            picked: policy.selectedNodeId == kRejectMemberId,
+            onTap: () {
+              engine.applyProfile(
+                engine.profile.copyWith(
+                  policies: <FlowPolicy>[
+                    for (final FlowPolicy p in engine.profile.policies)
+                      p.id == policy.id
+                          ? p.copyWith(
+                              selectorType: SelectorType.manual,
+                              selectedNodeId: kRejectMemberId,
+                            )
+                          : p,
+                  ],
+                ),
+              );
+              Navigator.of(context).pop();
+              showSkySnackBar(context, '规则「${policy.name}」已指定拦截 REJECT');
+            },
+          ),
         if (members.isEmpty)
           const _SheetEmpty(
             icon: Icons.hub_outlined,
             title: '该池暂无成员',
             detail: '到「代理」页编辑这个出口池的成员后，再回来选择指定节点。',
           )
-        else
+        else if (!pool.isChain)
           NodePickerList(
             nodes: <ExitNode>[
               for (final ProxyNode member in members)
@@ -2758,6 +2954,8 @@ class _DashboardPageState extends State<DashboardPage>
             poolId: pool.id,
             poolName: pool.name,
             maxHeight: 420,
+            onProbePool: _probePoolAction(context, pool, members),
+            probePoolNote: _manualProbeNote(context),
             onSelected: (String nodeId) {
               ProxyNode? picked;
               for (final ProxyNode member in members) {
@@ -2792,8 +2990,15 @@ class _DashboardPageState extends State<DashboardPage>
   /// route-row tap). Picking pins the pool manually; the sheet
   /// says so plainly on non-manual pools.
   void _showPoolMemberPicker(BuildContext context, ExitPool pool) {
+    if (pool.isChain) {
+      showSkySnackBar(context, '代理链没有可选出口，最后一跳为出口；改跳请到「代理」页编辑代理链');
+      return;
+    }
     final List<ProxyNode> members = engine.poolMembers(pool);
     final bool manual = pool.selectorType == SelectorType.manual;
+    // Auto pool with 未测速 members:补测 this pool while the
+    // selector is open (debounced; manual pools never auto).
+    if (!manual) engine.maybeProbePoolOnPickerOpen(pool.id);
     final ProxyNode? current = engine.currentExitOf(pool).node;
     final Map<String, ExitNode> exitById = <String, ExitNode>{
       for (final ExitNode exit in widget.exits) exit.id: exit,
@@ -2805,6 +3010,34 @@ class _DashboardPageState extends State<DashboardPage>
           ? '点按节点固定为当前出口'
           : '当前为${_selectorLabel(pool.selectorType)}模式，点按节点将切换为手动并固定',
       children: <Widget>[
+        if (pool.includeDirect)
+          _specialPickerRow(
+            key: 'pool-picker-direct',
+            label: '直连 DIRECT',
+            detail: '手动固定直连，不经代理',
+            picked: manual && pool.selectedNodeId == kDirectMemberId,
+            onTap: () {
+              engine.setPoolSelector(pool.id,
+                  selectorType: SelectorType.manual,
+                  selectedNodeId: kDirectMemberId);
+              Navigator.of(context).pop();
+              showSkySnackBar(context, '「${pool.name}」已指定直连 DIRECT');
+            },
+          ),
+        if (pool.includeReject)
+          _specialPickerRow(
+            key: 'pool-picker-reject',
+            label: '拦截 REJECT',
+            detail: '手动固定拦截，命中流量直接拒绝',
+            picked: manual && pool.selectedNodeId == kRejectMemberId,
+            onTap: () {
+              engine.setPoolSelector(pool.id,
+                  selectorType: SelectorType.manual,
+                  selectedNodeId: kRejectMemberId);
+              Navigator.of(context).pop();
+              showSkySnackBar(context, '「${pool.name}」已指定拦截 REJECT');
+            },
+          ),
         if (members.isEmpty)
           const _SheetEmpty(
             icon: Icons.hub_outlined,
@@ -2828,6 +3061,9 @@ class _DashboardPageState extends State<DashboardPage>
             poolId: pool.id,
             poolName: pool.name,
             maxHeight: 420,
+            onProbePool:
+                manual ? _probePoolAction(context, pool, members) : null,
+            probePoolNote: manual ? _manualProbeNote(context) : null,
             onSelected: (String nodeId) {
               for (final ProxyNode member in members) {
                 if (member.id != nodeId) continue;
@@ -3038,15 +3274,27 @@ class _DashboardPageState extends State<DashboardPage>
                 });
               });
             }
-            final List<ExitNode> sorted = List<ExitNode>.of(widget.exits)
-              ..sort((ExitNode a, ExitNode b) {
-                final int? am = _latencyMs[a.id];
-                final int? bm = _latencyMs[b.id];
-                if (am == null && bm == null) return 0;
-                if (am == null) return 1;
-                if (bm == null) return -1;
-                return am.compareTo(bm);
-              });
+            // Same proxy-pool picker template as every other
+            // node entrance: search / sort / favorites / banner /
+            // rich rows. Latency wording is rebuilt from the
+            // live probe overlay so a sweep landing while the
+            // sheet is open shows in place （测速中… / failure /
+            // value), exactly as the old list did.
+            final List<ExitNode> pickerNodes = <ExitNode>[
+              for (final ExitNode exit in widget.exits)
+                if (!exit.isInfo)
+                  exit.copyWith(
+                    latencyMs: _latencyMs[exit.id] ?? 0,
+                    latencyLabel: !_latencyMs.containsKey(exit.id)
+                        ? (_probing ? '测速中…' : '未测速')
+                        : _latencyMs[exit.id] == null
+                            ? (_latencyFailureLabel(exit.id) ?? '未连通')
+                            : '${_latencyMs[exit.id]} ms',
+                  ),
+            ];
+            final ExitPool? primary = _primaryPool;
+            final String? currentId =
+                primary == null ? null : engine.currentExitOf(primary).node?.id;
             return SafeArea(
               child: ConstrainedBox(
                 constraints: BoxConstraints(
@@ -3097,38 +3345,31 @@ class _DashboardPageState extends State<DashboardPage>
                             : '直连 TCP 握手延迟（与代理页测速同源），点按节点设为当前出口。',
                         style: AppText.of(context).bodySmall(),
                       ),
-                      const SizedBox(height: AppSpacing.md),
-                      SizedBox(
-                        height: sorted.length <= 6 ? sorted.length * 64.0 : 384,
-                        child: ListView.builder(
-                          itemCount: sorted.length,
-                          itemBuilder: (BuildContext context, int index) {
-                            final ExitNode exit = sorted[index];
-                            return RepaintBoundary(
-                              child: ListTile(
-                                minTileHeight: AppSpacing.rowHeight,
-                                contentPadding: EdgeInsets.zero,
-                                leading: RegionBadge(
-                                    code: exit.regionCode, size: 38),
-                                title: Text(
-                                  exit.name,
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: Text(
-                                  '${exit.protocol} · ${exit.regionName}',
-                                ),
-                                trailing: _probeTrailing(context, exit.id),
-                                onTap: () {
-                                  widget.onExitSelected(exit);
-                                  Navigator.of(context).pop();
-                                  showSkySnackBar(
-                                      context, '当前出口已切换为 ${exit.name}');
-                                },
-                              ),
-                            );
-                          },
+                      if (_probeCoverage != null)
+                        Text(
+                          '本轮覆盖 ${_probeCoverage!.$1}/${_probeCoverage!.$2}'
+                          '${_probeCoverage!.$1 < _probeCoverage!.$2 ? '，${_probeCoverage!.$2 - _probeCoverage!.$1} 个不在自动池未测（显示上次结果）' : ''}',
+                          style: AppText.of(context).caption(),
                         ),
+                      const SizedBox(height: AppSpacing.md),
+                      NodePickerList(
+                        nodes: pickerNodes,
+                        selectedId: currentId,
+                        controller: widget.controller,
+                        poolId: primary?.id,
+                        poolName: primary?.name ?? '',
+                        currentTitle: context.pick('当前出口', 'Current exit'),
+                        locateLabel: context.pick('定位当前', 'Locate current'),
+                        maxHeight: 420,
+                        onSelected: (String nodeId) {
+                          for (final ExitNode exit in widget.exits) {
+                            if (exit.id != nodeId) continue;
+                            widget.onExitSelected(exit);
+                            Navigator.of(context).pop();
+                            showSkySnackBar(context, '当前出口已切换为 ${exit.name}');
+                            return;
+                          }
+                        },
                       ),
                     ],
                   ),
@@ -3141,39 +3382,18 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  Widget _probeTrailing(BuildContext context, String nodeId) {
-    if (!_latencyMs.containsKey(nodeId)) {
-      if (!_probing) {
-        return Text('未测速', style: AppText.of(context).bodySmall());
-      }
-      return const SizedBox(
-        width: 16,
-        height: 16,
-        child: CircularProgressIndicator(strokeWidth: 2),
-      );
-    }
-    final int? ms = _latencyMs[nodeId];
-    if (ms == null) {
-      return Text(_latencyFailureLabel(nodeId) ?? '未连通',
-          style: AppText.of(context).bodySmall(context.palette.danger));
-    }
-    return Text(
-      '$ms ms',
-      style: AppText.of(context).mono(
-        size: 14,
-        color: context.palette.latencyColor(ms),
-        weight: FontWeight.w700,
-      ),
-    );
-  }
-
   Future<void> _runProbes(VoidCallback onProgress) async {
     if (_probing) return;
     _probing = true;
     if (mounted) setState(() {});
     // Info pseudo-nodes are not exits and are never probed.
-    final List<ProxyNode> nodes =
-        engine.nodes.where((ProxyNode n) => n.isUsableExit).toList();
+    // De-duplicated by id so coverage counts measurements, not
+    // listings of the same node by two sources.
+    final Set<String> seenIds = <String>{};
+    final List<ProxyNode> nodes = <ProxyNode>[
+      for (final ProxyNode n in engine.nodes)
+        if (n.isUsableExit && seenIds.add(n.id)) n,
+    ];
     try {
       if (connected) {
         // Same source as the proxy page while connected: kernel
@@ -3188,6 +3408,10 @@ class _DashboardPageState extends State<DashboardPage>
                   ? const ProbeResult(error: '经代理测速超时')
                   : ProbeResult(latencyMs: delays[n.id]),
         });
+        _probeCoverage = (
+          nodes.where((ProxyNode n) => delays.containsKey(n.id)).length,
+          nodes.length,
+        );
         onProgress();
       } else {
         // Bounded-concurrency TCP probes, overlaying each result
@@ -3215,6 +3439,7 @@ class _DashboardPageState extends State<DashboardPage>
           Map<String, ProbeResult>.of(_probeOverlay),
           source: 'tcp',
         );
+        _probeCoverage = (_probeOverlay.length, nodes.length);
         onProgress();
       }
     } finally {

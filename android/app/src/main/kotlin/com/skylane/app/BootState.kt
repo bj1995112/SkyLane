@@ -92,6 +92,22 @@ object BootState {
     fun modeLabel(context: Context): String? =
         prefs(context).getString(KEY_MODE_LABEL, null)
 
+    /** Persist fresh 出口/模式 labels (exit re-picked while
+     *  running) so QS-tile / boot restarts name the same exit
+     *  the notification last showed. Null keeps the old value. */
+    fun updateLabels(
+        context: Context,
+        profileName: String?,
+        exitName: String?,
+        modeLabel: String?,
+    ) {
+        prefs(context).edit()
+            .putString(KEY_PROFILE_NAME, profileName ?: profileName(context))
+            .putString(KEY_EXIT_NAME, exitName ?: exitName(context))
+            .putString(KEY_MODE_LABEL, modeLabel ?: modeLabel(context))
+            .commit()
+    }
+
     /**
      * Write [text] to filesDir/[name] atomically: unique temp file
      * (concurrent writers must not share one), fsync, rename.

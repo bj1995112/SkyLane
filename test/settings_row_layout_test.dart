@@ -1,6 +1,6 @@
 /// Row-layout regression: wide trailing controls must not squeeze
 /// explanations into ellipsis or shrink values with FittedBox.
-/// Covers the urltest interval expandable row, SkyRow
+/// Covers the 自动 mode expandable row, SkyRow
 /// subtitle wrapping, SkyDropdownRow long labels, SkyPrimaryButton
 /// long labels and SectionCard trailing squeeze. All data is fake.
 library;
@@ -33,7 +33,7 @@ bool _exceeded(WidgetTester tester, String text) {
 }
 
 void main() {
-  testWidgets('urltest 间隔行：折叠一行，展开说明全宽不截断且可自定义输入', (WidgetTester tester) async {
+  testWidgets('自动模式行：折叠一行，展开说明全宽不截断且可自定义输入', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(320, 8000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -50,39 +50,36 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.tap(find.text('测速与省电'));
+    await tester.tap(find.text('测速规则'));
     await tester.pump();
     expect(tester.takeException(), isNull);
     // 折叠列表：标题与当前值一行，说明与自定义输入不占地方。
-    expect(find.text('urltest 测试间隔'), findsOneWidget);
-    expect(find.text('15 分钟'), findsWidgets);
+    expect(find.text('自动'), findsOneWidget);
+    expect(find.text('15 分钟 · 50ms'), findsOneWidget);
 
-    await tester
-        .tap(find.byKey(const ValueKey<String>('power-row-urltest 测试间隔')));
+    await tester.tap(find.byKey(const ValueKey<String>('probe-row-自动')));
     await tester.pump();
     expect(tester.takeException(), isNull);
 
-    const String subtitle = '自动池测速周期，智能取一半';
+    const String subtitle = '自动池按间隔测速，快过容差才换节点';
     expect(find.text(subtitle), findsOneWidget);
     expect(_exceeded(tester, subtitle), isFalse, reason: '展开说明全宽折行，尾部不得被截断');
-    // 值为主标签 + 档位/推荐徽标；自定义是次级末行，点开
-    // 才出编辑器，单位是 chips 不再单占一行。
+    // 值为主标签、无徽标；自定义是次级末行，点开才出编辑器，
+    // 单位是 chips 不再单占一行。
     final Finder panel =
-        find.byKey(const ValueKey<String>('power-panel-urltest 测试间隔'));
+        find.byKey(const ValueKey<String>('probe-panel-自动测试间隔'));
     expect(find.descendant(of: panel, matching: find.text('15 分钟')),
         findsOneWidget);
-    expect(
-        find.descendant(of: panel, matching: find.text('均衡')), findsOneWidget);
-    expect(
-        find.descendant(of: panel, matching: find.text('推荐')), findsOneWidget);
-    expect(find.text('自定义…'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('power-custom-urltest 测试间隔')),
+    expect(find.text('均衡'), findsNothing);
+    expect(find.text('推荐'), findsNothing);
+    expect(find.text('自定义…'), findsWidgets);
+    expect(find.byKey(const ValueKey<String>('probe-custom-自动测试间隔')),
         findsNothing);
-    await tester.tap(
-        find.byKey(const ValueKey<String>('power-custom-row-urltest 测试间隔')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('probe-custom-row-自动测试间隔')));
     await tester.pump();
     final Finder custom =
-        find.byKey(const ValueKey<String>('power-custom-urltest 测试间隔'));
+        find.byKey(const ValueKey<String>('probe-custom-自动测试间隔'));
     expect(find.descendant(of: custom, matching: find.byType(TextField)),
         findsOneWidget);
     expect(
@@ -90,7 +87,7 @@ void main() {
     expect(
         find.descendant(
             of: custom,
-            matching: find.byKey(const ValueKey<String>('power-unit-分钟'))),
+            matching: find.byKey(const ValueKey<String>('probe-unit-分钟'))),
         findsOneWidget);
     expect(tester.takeException(), isNull);
   });

@@ -75,6 +75,18 @@ void main() {
     }
   }
 
+  /// First status + groups frames of the session: the onOpen
+  /// probe waits for both before issuing its RPC.
+  void sendFirstFrames(EngineController engine) {
+    engine.debugIngestKernelEvent(const KernelTrafficEvent(TrafficStats(
+      uplinkBytes: 0,
+      downlinkBytes: 0,
+      uplinkBps: 0,
+      downlinkBps: 0,
+    )));
+    engine.debugIngestKernelEvent(const KernelGroupsEvent(<KernelGroup>[]));
+  }
+
   group('urlTest trigger refused (kernel not ready)', () {
     test(
         'false trigger: no ledger stamp, no timeout latency, '
@@ -92,16 +104,33 @@ void main() {
         app: app,
         store: MemoryEngineStateStore(),
         rulesetBudget: const Duration(milliseconds: 50),
+        exitProbeRetryDelays: const <Duration>[
+          Duration(milliseconds: 10),
+          Duration(milliseconds: 10),
+        ],
       );
       addTearDown(engine.dispose);
       await Future<void>.delayed(Duration.zero);
       expect(await engine.connect(), isTrue);
       engine.debugIngestKernelEvent(
           const KernelStateEvent(KernelState.running, null));
-      // Connect exit probe triggered and was refused.
-      await waitFor(() => urlTestCalls >= 1, 'connect exit probe');
+      // onOpen waits for the first status/groups frames: no RPC
+      // races the command-client subscription any more.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(urlTestCalls, 0, reason: 'probe waits for first frames');
+      sendFirstFrames(engine);
+      // Refused RPC retries with backoff (1 + 2 retries), then
+      // leaves the generation unmarked.
+      await waitFor(() => urlTestCalls >= 3, 'connect exit probe retries');
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(urlTestCalls, 1);
+      expect(urlTestCalls, 3);
+      // Unmarked generation: the next running event tries again
+      // instead of the onOpen chance being consumed.
+      engine.debugIngestKernelEvent(
+          const KernelStateEvent(KernelState.running, null));
+      await waitFor(() => urlTestCalls >= 6, 'unmarked generation retries');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(urlTestCalls, 6);
 
       // Manual sweep: every trigger refuses, so the round is
       // abandoned fast (not after the full timeout), returns
@@ -129,19 +158,49 @@ void main() {
 
       // Ledger was never stamped by the refused triggers: a
       // foreground return (due-check) probes again immediately
-      // instead of waiting out the pool interval. Once a trigger
-      // lands, the ledger stamps and the next return is quiet.
+      // instead of waiting out the pool interval. Acceptance
+      // alone still does not stamp — only the groups report
+      // with member coverage does — so a second return probes
+      // again until that report lands, then returns go quiet.
       urlTestImpl = (_) => true;
       final int before = urlTestCalls;
       engine.setAppForeground(false);
       engine.setAppForeground(true);
       await waitFor(() => urlTestCalls > before, 'due probe after refusal');
       await Future<void>.delayed(const Duration(milliseconds: 50));
+      final int accepted = urlTestCalls;
+      engine.setAppForeground(false);
+      engine.setAppForeground(true);
+      await waitFor(
+          () => urlTestCalls > accepted, 'no stamp before coverage report');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
+        KernelGroup(
+          tag: 'Proxy',
+          type: 'urltest',
+          selected: 'HK1',
+          items: <KernelGroupItem>[
+            KernelGroupItem(
+                tag: 'HK1',
+                type: 'vless',
+                urlTestDelayMs: 111,
+                urlTestTimeSec: nowSec),
+            KernelGroupItem(
+                tag: 'JP1',
+                type: 'vless',
+                urlTestDelayMs: 121,
+                urlTestTimeSec: nowSec),
+          ],
+        ),
+      ]));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       final int stamped = urlTestCalls;
       engine.setAppForeground(false);
       engine.setAppForeground(true);
       await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(urlTestCalls, stamped, reason: 'landed trigger stamps the ledger');
+      expect(urlTestCalls, stamped,
+          reason: 'coverage report stamps the ledger');
     });
 
     test('partial refusal: only triggered pool members are recorded', () async {
@@ -172,6 +231,7 @@ void main() {
       expect(await engine.connect(), isTrue);
       engine.debugIngestKernelEvent(
           const KernelStateEvent(KernelState.running, null));
+      sendFirstFrames(engine);
       await waitFor(() => urlTestCalls >= 1, 'connect exit probe');
 
       final Map<String, int?> result = await engine.urlTestPools(
@@ -204,6 +264,7 @@ void main() {
       expect(await engine.connect(), isTrue);
       engine.debugIngestKernelEvent(
           const KernelStateEvent(KernelState.running, null));
+      sendFirstFrames(engine);
       await waitFor(() => urlTestCalls >= 1, 'connect exit probe');
       // From now the RPC never answers.
       urlTestImpl = (_) => Completer<bool>().future;
@@ -379,6 +440,10 @@ void main() {
       expect(engine.insights.trafficReported, isFalse);
       expect(find.textContaining('等待内核上报流量'), findsOneWidget);
       expect(find.textContaining('本次 0 B'), findsNothing);
+      // Stop so the onOpen stream-wait timer is cancelled.
+      engine.debugIngestKernelEvent(
+          const KernelStateEvent(KernelState.stopped, null));
+      await tester.pump();
     });
 
     testWidgets('english waiting copy', (tester) async {
@@ -392,6 +457,9 @@ void main() {
       expect(find.textContaining('Stats subscription not connected'),
           findsWidgets);
       expect(find.textContaining('0 B this session'), findsNothing);
+      engine.debugIngestKernelEvent(
+          const KernelStateEvent(KernelState.stopped, null));
+      await tester.pump();
     });
   });
 }

@@ -508,22 +508,38 @@ void main() {
       final e = engine(app: app, clock: () => now);
       await Future<void>.delayed(Duration.zero);
       await connectRunning(e);
+      // onOpen waits for the first status/groups frames.
+      e.debugIngestKernelEvent(const KernelTrafficEvent(TrafficStats(
+        uplinkBytes: 0,
+        downlinkBytes: 0,
+        uplinkBps: 0,
+        downlinkBps: 0,
+      )));
+      e.debugIngestKernelEvent(const KernelGroupsEvent(<KernelGroup>[]));
       await waitFor(() => urlTestCalls >= 1, 'connect exit probe');
       expect(urlTestCalls, 1);
 
       // Kernel re-picks the exit: the group report alone must not
-      // trigger another sweep (that was the flap loop).
-      e.debugIngestKernelEvent(const KernelGroupsEvent(<KernelGroup>[
+      // trigger another sweep (that was the flap loop). The
+      // full-coverage report stamps the ledger at `now`.
+      final int nowSec = now.millisecondsSinceEpoch ~/ 1000;
+      e.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
         KernelGroup(
           tag: 'Proxy',
           type: 'urltest',
           selected: 'JP1',
           items: <KernelGroupItem>[
             KernelGroupItem(
+              tag: 'HK1',
+              type: 'vless',
+              urlTestDelayMs: 100,
+              urlTestTimeSec: nowSec,
+            ),
+            KernelGroupItem(
               tag: 'JP1',
               type: 'vless',
               urlTestDelayMs: 90,
-              urlTestTimeSec: 1767000000,
+              urlTestTimeSec: nowSec,
             ),
           ],
         ),

@@ -408,6 +408,12 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
 
   // -- unlock state ----------------------------------------------------------
   bool _unlockRunning = false;
+
+  /// Path the displayed unlock results were actually measured on
+  /// （经混合端口当前出口 / 本机直连）, captured at run time so a
+  /// later connect/disconnect or mixed-port change cannot
+  /// relabel old direct results as proxy-exit results.
+  String? _unlockBasis;
   final Map<String, FetchResult> _unlockResultByName = <String, FetchResult>{};
   final Set<String> _unlockRunningNames = <String>{};
   final TextEditingController _customNameController = TextEditingController();
@@ -1047,19 +1053,32 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         Text(
-          _engine.connected
+          _engine.connected && mixedPort > 0
               ? '经本地混合端口（当前出口）请求已开启的服务，只测 HTTP 可达性：'
                   '可达不等于内容解锁，地区判定以服务实际播放为准。'
-              : '当前未连接，将以本机直连出口检测已开启的服务；'
-                  '连接后可测代理出口的可达性。可达不等于内容解锁。',
+              : _engine.connected
+                  ? '混合端口已关闭，无法经当前出口检测；本次将以本机直连'
+                      '出口检测（本应用不进 TUN），结果不代表代理出口。'
+                      '在设置中开启混合端口后可测当前出口。可达不等于内容解锁。'
+                  : '当前未连接，将以本机直连出口检测已开启的服务；'
+                      '连接后可测代理出口的可达性。可达不等于内容解锁。',
           style: AppText.of(context).bodySmall(),
         ),
+        if (_unlockBasis != null &&
+            (_unlockRunning || _unlockResultByName.isNotEmpty)) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            '本次结果路径：$_unlockBasis',
+            style: AppText.of(context).caption(),
+          ),
+        ],
         const SizedBox(height: AppSpacing.md),
         SkyPrimaryButton(
           label: _unlockRunning ? '检测中…' : '开始检测（已开启 ${enabled.length} 项）',
           onPressed: _unlockRunning || enabled.isEmpty
               ? null
-              : () => _runUnlock(_engine.connected ? mixedPort : 0, enabled),
+              : () => _runUnlock(
+                  _engine.connected && mixedPort > 0 ? mixedPort : 0, enabled),
         ),
         if (_unlockRunning)
           _loadingBar(
@@ -1455,6 +1474,11 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     if (_unlockRunning || targets.isEmpty) return;
     setState(() {
       _unlockRunning = true;
+      _unlockBasis = proxyPort > 0
+          ? '经本地混合端口（当前出口）'
+          : _engine.connected
+              ? '本机直连（混合端口关闭，未测代理出口）'
+              : '本机直连（未连接）';
       _unlockResultByName.clear();
       _unlockRunningNames
         ..clear()

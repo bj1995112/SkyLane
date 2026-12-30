@@ -24,8 +24,10 @@ import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
 import '../../core/models.dart';
 import '../../data/node_view.dart' show regionNameOf;
+import '../../data/probe_url_check.dart' show checkProbeUrlReachable;
 import 'common_widgets.dart';
-import 'exit_node_tile.dart' show RegionBadge;
+import '../mock_data.dart' show ExitNode;
+import 'node_picker.dart' show NodePickerRow, SpecialNodePickerRow;
 
 /// One selectable node row in the pool editor. Callers adapt their
 /// own view models (proxy page `ExitNode`, strategy `ProxyNode`)
@@ -83,21 +85,37 @@ const List<(SelectorType, String, String)> poolSelectorModes =
     SelectorType.manual,
     '手动',
     '固定使用下方指定的节点，不定期测速、不因延迟切换；'
-        '确认故障后按全局「手动故障切换」开关切同池最快可用节点，仍为手动'
+        '全局「手动故障切换」开时，确认故障后在同池候选中验证并切到可用较快节点'
+        '（无可用则保持），仍为手动；关时固定不换'
   ),
   (SelectorType.auto, '自动', '定期测速，选延迟最低的节点'),
-  (SelectorType.smart, '智能', '更频繁测速，延迟接近时不频繁切换'),
+  (SelectorType.smart, '智能', '按智能间隔测速选延迟最低，容差内不频繁切换（内核不做评分，评分只用于界面预计）'),
   // sing-box has no ordered-failover or load-balancing outbound:
   // both compile to urltest (frequent probing). Say so plainly
   // instead of promising first-healthy ordering / connection
   // spreading the kernel does not do.
-  (SelectorType.failover, '故障转移', '频繁测速选当前最优，失效时快速切换（urltest 近似，非按顺序转移）'),
-  (SelectorType.loadBalance, '负载均衡', '频繁测速选当前最优（urltest 近似，内核无真负载均衡，不分摊连接）'),
+  (
+    SelectorType.failover,
+    '故障转移',
+    '按故障转移间隔测速选延迟最低、容差 0（urltest 近似，非按顺序转移、不粘住第一个）'
+  ),
+  (
+    SelectorType.loadBalance,
+    '负载均衡',
+    '按负载均衡间隔测速选延迟最低（urltest 近似，内核无真负载均衡，不分摊连接）'
+  ),
 ];
 
 String poolSelectorLabel(SelectorType type) => poolSelectorModes
     .firstWhere((m) => m.$1 == type, orElse: () => poolSelectorModes[1])
     .$2;
+
+/// Real-request probe-URL check run before saving a pool with
+/// its own URL: ok, or an error reason. Callers pass the
+/// engine's checker (injectable in tests); the sheet default
+/// performs a real GET via [checkProbeUrlReachable].
+typedef PoolProbeUrlTester = Future<({bool ok, String? error})> Function(
+    String url);
 
 /// Opens the unified pool editor.
 ///
@@ -106,6 +124,9 @@ String poolSelectorLabel(SelectorType type) => poolSelectorModes
 /// creation that is not backed by a stored pool yet (e.g. turning
 /// a region group on the proxy page into a real pool).
 /// [otherPoolNames] drives the duplicate-name hint.
+/// [globalProbeUrl] is the current global probe URL shown as
+/// the follow-global hint (empty pool URL = follow it).
+/// [probeUrlTester] overrides the save-time reachability check.
 Future<PoolEditorResult?> showPoolEditorSheet(
   BuildContext context, {
   required List<PoolEditorNode> nodes,
@@ -115,6 +136,8 @@ Future<PoolEditorResult?> showPoolEditorSheet(
   SelectorType initialSelector = SelectorType.auto,
   List<String> otherPoolNames = const <String>[],
   bool allowDelete = true,
+  String globalProbeUrl = '',
+  PoolProbeUrlTester? probeUrlTester,
 }) {
   return showModalBottomSheet<PoolEditorResult>(
     context: context,
@@ -127,6 +150,8 @@ Future<PoolEditorResult?> showPoolEditorSheet(
       initialSelector: initialSelector,
       otherPoolNames: otherPoolNames,
       allowDelete: allowDelete,
+      globalProbeUrl: globalProbeUrl,
+      probeUrlTester: probeUrlTester,
     ),
   );
 }
@@ -142,6 +167,8 @@ class _PoolEditorSheet extends StatefulWidget {
     required this.initialSelector,
     required this.otherPoolNames,
     required this.allowDelete,
+    required this.globalProbeUrl,
+    required this.probeUrlTester,
   });
 
   final List<PoolEditorNode> nodes;
@@ -151,6 +178,8 @@ class _PoolEditorSheet extends StatefulWidget {
   final SelectorType initialSelector;
   final List<String> otherPoolNames;
   final bool allowDelete;
+  final String globalProbeUrl;
+  final PoolProbeUrlTester? probeUrlTester;
 
   @override
   State<_PoolEditorSheet> createState() => _PoolEditorSheetState();
@@ -170,8 +199,6 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
   late final TextEditingController _nameExcludeController;
   late final TextEditingController _multiplierController;
   late final TextEditingController _urltestUrlController;
-  late final TextEditingController _urltestIntervalController;
-  late final TextEditingController _urltestToleranceController;
   late final Set<String> _picked;
   late final Set<String> _excluded;
   String? _manualNodeId;
@@ -180,6 +207,11 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
   _GroupMode _groupMode = _GroupMode.region;
   bool _hideSelected = false;
   String? _error;
+
+  /// True while the save-time probe-URL check is in flight:
+  /// save/cancel/delete are disabled so the sheet cannot be
+  /// popped twice or dismissed mid-check.
+  bool _checkingProbeUrl = false;
 
   bool get _isChain => widget.existing?.isChain ?? false;
   bool get _isNew => widget.existing == null;
@@ -208,12 +240,6 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           : _trimNumber(old!.excludeMultiplierAbove!),
     );
     _urltestUrlController = TextEditingController(text: old?.urltestUrl ?? '');
-    _urltestIntervalController = TextEditingController(
-      text: old?.urltestIntervalSeconds?.toString() ?? '',
-    );
-    _urltestToleranceController = TextEditingController(
-      text: old?.urltestToleranceMs?.toString() ?? '',
-    );
     // Keep ids that are not in the current node list (node
     // temporarily gone after a subscription update, or the caller
     // passed a subset): filtering them out here silently dropped
@@ -239,8 +265,6 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     _nameExcludeController.dispose();
     _multiplierController.dispose();
     _urltestUrlController.dispose();
-    _urltestIntervalController.dispose();
-    _urltestToleranceController.dispose();
     super.dispose();
   }
 
@@ -408,7 +432,19 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
 
   String? _validate() {
     if (_nameController.text.trim().isEmpty) return '先给出口池起个名字';
+    // Own probe URL: empty follows the global one; a filled
+    // value must at least be a well-formed http(s) URL before
+    // the save-time reachability check runs.
+    final String probeUrl = _urltestUrlController.text.trim();
+    if (probeUrl.isNotEmpty && !ExitPool.isValidProbeUrl(probeUrl)) {
+      return '本池测速网址格式不对：填 http(s) 开头的完整网址，或清空跟随全局';
+    }
     if (_isChain) return null;
+    if (_selector == SelectorType.manual &&
+        ((_manualNodeId == kDirectMemberId && !_includeDirect) ||
+            (_manualNodeId == kRejectMemberId && !_includeReject))) {
+      return '已指定直连/拦截但对应成员未纳入：先点亮直连 DIRECT / 拦截 REJECT，或改选节点';
+    }
     if (!_hasMembershipDefinition) {
       return '至少勾选一个节点，或选择全部 / 地区动态纳入';
     }
@@ -425,33 +461,41 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
             double.parse(multiplier) <= 0)) {
       return '排除倍率填一个正数，如 2 表示排除 2 倍以上节点';
     }
-    final String probeUrl = _urltestUrlController.text.trim();
-    if (probeUrl.isNotEmpty) {
-      final Uri? uri = Uri.tryParse(probeUrl);
-      if (uri == null ||
-          (uri.scheme != 'http' && uri.scheme != 'https') ||
-          uri.host.isEmpty) {
-        return '测速 URL 需是 http(s):// 开头的完整地址';
-      }
-    }
-    final String interval = _urltestIntervalController.text.trim();
-    if (interval.isNotEmpty &&
-        (int.tryParse(interval) == null || int.parse(interval) < 60)) {
-      return '测速间隔至少 60 秒';
-    }
-    final String tolerance = _urltestToleranceController.text.trim();
-    if (tolerance.isNotEmpty &&
-        (int.tryParse(tolerance) == null || int.parse(tolerance) < 0)) {
-      return '测速容差填非负毫秒数';
-    }
     return null;
   }
 
-  void _save() {
+  Future<void> _save() async {
+    if (_checkingProbeUrl) return;
     final String? error = _validate();
     if (error != null) {
       setState(() => _error = error);
       return;
+    }
+    // 保存前测通: a filled own probe URL must answer a real
+    // request before anything is saved; failure keeps the
+    // sheet open and says so plainly. Empty = follow global,
+    // never checked.
+    final String probeUrl = _urltestUrlController.text.trim();
+    if (probeUrl.isNotEmpty) {
+      setState(() {
+        _checkingProbeUrl = true;
+        _error = null;
+      });
+      final PoolProbeUrlTester tester =
+          widget.probeUrlTester ?? checkProbeUrlReachable;
+      ({bool ok, String? error}) result;
+      try {
+        result = await tester(probeUrl);
+      } catch (e) {
+        result = (ok: false, error: '$e');
+      }
+      if (!mounted) return;
+      setState(() => _checkingProbeUrl = false);
+      if (!result.ok) {
+        setState(() => _error = '本池测速网址测不通，未保存：${result.error ?? '无法连接'}。'
+            '改对网址，或清空跟随全局后再保存。');
+        return;
+      }
     }
     final ExitPool? old = widget.existing;
     final List<PoolEditorNode> members = widget.nodes.where(_isMember).toList();
@@ -504,17 +548,10 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           selectorType: _isChain ? old!.selectorType : _selector,
           selectedNodeId: selected,
           sourceSubscriptionId: old?.sourceSubscriptionId,
-          urltestUrl: _isChain
-              ? old!.urltestUrl
-              : (_urltestUrlController.text.trim().isEmpty
-                  ? null
-                  : _urltestUrlController.text.trim()),
-          urltestIntervalSeconds: _isChain
-              ? old!.urltestIntervalSeconds
-              : int.tryParse(_urltestIntervalController.text.trim()),
-          urltestToleranceMs: _isChain
-              ? old!.urltestToleranceMs
-              : int.tryParse(_urltestToleranceController.text.trim()),
+          // Empty normalises to null = follow the global probe
+          // URL; chain pools edit it here too (their clones
+          // probe it), membership stays with the chain editor.
+          urltestUrl: probeUrl,
         ),
       ),
     );
@@ -625,10 +662,12 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                             ),
                           ],
                           const SizedBox(height: AppSpacing.md),
+                          _probeUrlField(),
+                          const SizedBox(height: AppSpacing.md),
                           if (_isChain) ...<Widget>[
                             Text(
                               '这是代理链池：跳的顺序在「代理 → 分组 → 编辑代理链」里维护，'
-                              '这里只改名称，不动成员。',
+                              '这里只改名称和测速网址，不动成员。',
                               style: AppText.of(context).bodySmall(),
                             ),
                             const SizedBox(height: AppSpacing.md),
@@ -725,6 +764,26 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                                 ),
                               ],
                             ),
+                            if (_includeDirect || _includeReject) ...<Widget>[
+                              const SizedBox(height: AppSpacing.sm),
+                              Text('指定出口（点选即切手动并保存指定）',
+                                  style: AppText.of(context).caption()),
+                              const SizedBox(height: AppSpacing.xs),
+                              if (_includeDirect)
+                                _specialMemberRow(
+                                  key: 'pool-editor-direct',
+                                  label: '直连 DIRECT',
+                                  detail: '手动固定直连，不经代理',
+                                  memberId: kDirectMemberId,
+                                ),
+                              if (_includeReject)
+                                _specialMemberRow(
+                                  key: 'pool-editor-reject',
+                                  label: '拦截 REJECT',
+                                  detail: '手动固定拦截，命中流量直接拒绝',
+                                  memberId: kRejectMemberId,
+                                ),
+                            ],
                             const SizedBox(height: AppSpacing.md),
                             Text('动态条件（可选，与地区同时满足）',
                                 style: AppText.of(context).caption()),
@@ -801,55 +860,6 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                                 ),
                               ),
                             ]),
-                            if (_selector != SelectorType.manual) ...<Widget>[
-                              const SizedBox(height: AppSpacing.md),
-                              Text('本池测速（urltest，留空跟随全局）',
-                                  style: AppText.of(context).caption()),
-                              const SizedBox(height: AppSpacing.sm),
-                              TextField(
-                                key: const ValueKey<String>(
-                                    'pool-editor-urltest-url'),
-                                controller: _urltestUrlController,
-                                onChanged: (_) => setState(() => _error = null),
-                                decoration: skyInputDecoration(
-                                  context,
-                                  label: '测速 URL',
-                                  hint: 'https://www.gstatic.com/generate_204',
-                                  icon: Icons.speed_outlined,
-                                ),
-                              ),
-                              const SizedBox(height: AppSpacing.sm),
-                              _fieldRow(<Widget>[
-                                TextField(
-                                  key: const ValueKey<String>(
-                                      'pool-editor-urltest-interval'),
-                                  controller: _urltestIntervalController,
-                                  keyboardType: TextInputType.number,
-                                  onChanged: (_) =>
-                                      setState(() => _error = null),
-                                  decoration: skyInputDecoration(
-                                    context,
-                                    label: '间隔（秒，至少 60）',
-                                    hint: '如 300',
-                                    icon: Icons.timer_outlined,
-                                  ),
-                                ),
-                                TextField(
-                                  key: const ValueKey<String>(
-                                      'pool-editor-urltest-tolerance'),
-                                  controller: _urltestToleranceController,
-                                  keyboardType: TextInputType.number,
-                                  onChanged: (_) =>
-                                      setState(() => _error = null),
-                                  decoration: skyInputDecoration(
-                                    context,
-                                    label: '容差（毫秒）',
-                                    hint: '如 50',
-                                    icon: Icons.tune_outlined,
-                                  ),
-                                ),
-                              ]),
-                            ],
                             const SizedBox(height: AppSpacing.sm),
                             Text(
                               '保存后池内 $_memberCount 个节点'
@@ -989,7 +999,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                     children: <Widget>[
                       if (!_isNew && widget.allowDelete)
                         TextButton(
-                          onPressed: _confirmDelete,
+                          onPressed: _checkingProbeUrl ? null : _confirmDelete,
                           style: TextButton.styleFrom(
                             foregroundColor: context.palette.danger,
                           ),
@@ -997,11 +1007,16 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                         ),
                       const Spacer(),
                       TextButton(
-                        onPressed: () => Navigator.of(context).pop(),
+                        onPressed: _checkingProbeUrl
+                            ? null
+                            : () => Navigator.of(context).pop(),
                         child: const Text('取消'),
                       ),
                       const SizedBox(width: AppSpacing.sm),
-                      SkyPrimaryButton(label: '保存', onPressed: _save),
+                      SkyPrimaryButton(
+                        label: _checkingProbeUrl ? '测通中…' : '保存',
+                        onPressed: _checkingProbeUrl ? null : _save,
+                      ),
                     ],
                   ),
                 ],
@@ -1010,6 +1025,84 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           ],
         ),
       ),
+    );
+  }
+
+  /// DIRECT / REJECT as specifiable manual exits: tapping
+  /// switches the pool to manual and pins the sentinel, which
+  /// _save persists as selectedNodeId (compiler routes direct /
+  /// rejects). Without this row the sentinels could only arrive
+  /// via import and could never be specified here.
+  Widget _specialMemberRow({
+    required String key,
+    required String label,
+    required String detail,
+    required String memberId,
+  }) {
+    final bool picked =
+        _selector == SelectorType.manual && _manualNodeId == memberId;
+    return SpecialNodePickerRow(
+      rowKey: ValueKey<String>(key),
+      label: label,
+      detail: detail,
+      picked: picked,
+      onTap: () => setState(() {
+        _selector = SelectorType.manual;
+        _manualNodeId = memberId;
+        _error = null;
+      }),
+    );
+  }
+
+  /// 本池测速网址 input: empty follows the global probe URL
+  /// (shown in the hint), a filled value wins for this pool
+  /// only and must pass the save-time real-request check.
+  /// 清空跟随全局 empties the field back to following global.
+  Widget _probeUrlField() {
+    final String global = widget.globalProbeUrl.trim();
+    final bool hasOwn = _urltestUrlController.text.trim().isNotEmpty;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        TextField(
+          key: const ValueKey<String>('pool-editor-urltest-url'),
+          controller: _urltestUrlController,
+          keyboardType: TextInputType.url,
+          autocorrect: false,
+          enabled: !_checkingProbeUrl,
+          onChanged: (_) => setState(() => _error = null),
+          decoration: skyInputDecoration(
+            context,
+            label: '本池测速网址（可选）',
+            hint: global.isEmpty ? '留空跟随全局测速网址' : '留空跟随全局：$global',
+            icon: Icons.speed_outlined,
+          ),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                hasOwn
+                    ? '只测这个池时请求这个网址，优先于全局；保存前会真实请求一次，测不通不保存。'
+                    : '留空跟随全局测速网址；填了只管这个池，保存前会真实请求一次测通。',
+                style: AppText.of(context).caption(),
+              ),
+            ),
+            if (hasOwn)
+              TextButton(
+                key: const ValueKey<String>('pool-editor-urltest-clear'),
+                onPressed: _checkingProbeUrl
+                    ? null
+                    : () => setState(() {
+                          _urltestUrlController.clear();
+                          _error = null;
+                        }),
+                child: const Text('清空跟随全局'),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1153,68 +1246,54 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     final bool member = _isMember(node);
     final bool manualPick =
         _selector == SelectorType.manual && member && _manualNodeId == node.id;
+    final int? latencyMs =
+        int.tryParse(node.latencyLabel.replaceAll(RegExp(r'[^0-9]'), ''));
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: Material(
-        color: member
-            ? AppColors.accentViolet.withValues(alpha: 0.10)
-            : context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: InkWell(
-          key: ValueKey<String>('pool-node-${node.id}'),
-          onTap: () => _setMember(node, !member),
-          borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s10, vertical: AppSpacing.sm),
-            child: Row(
-              children: <Widget>[
-                Checkbox(
-                  value: member,
-                  visualDensity: VisualDensity.compact,
-                  onChanged: (bool? v) => _setMember(node, v ?? false),
-                ),
-                RegionBadge(code: node.regionCode, size: AppSpacing.iconTile),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        node.name,
-                        style: AppText.of(context)
-                            .body()
-                            .copyWith(fontWeight: FontWeight.w600),
-                      ),
-                      Text(
-                        '${node.protocolLabel} · ${node.regionName}'
-                        ' · ${node.sourceName}'
-                        '${node.latencyLabel.isEmpty ? '' : ' · ${node.latencyLabel}'}',
-                        style: AppText.of(context)
-                            .bodySmall()
-                            .copyWith(fontSize: AppType.bodyCompact),
-                      ),
-                    ],
-                  ),
-                ),
-                if (_selector == SelectorType.manual && member)
-                  IconButton(
-                    tooltip: manualPick ? '当前手动节点' : '设为手动节点',
-                    icon: Icon(
-                      manualPick
-                          ? Icons.radio_button_checked
-                          : Icons.radio_button_unchecked,
-                      size: 20,
-                      color: manualPick
-                          ? AppColors.accentBlue
-                          : context.palette.textMuted,
-                    ),
-                    onPressed: () => setState(() => _manualNodeId = node.id),
-                  ),
-              ],
-            ),
-          ),
+      child: NodePickerRow(
+        key: ValueKey<String>('pool-node-${node.id}'),
+        node: ExitNode(
+          id: node.id,
+          name: node.name,
+          regionCode: node.regionCode,
+          regionName: node.regionName,
+          city: '',
+          protocol: node.protocolLabel,
+          latencyMs: latencyMs ?? 0,
+          jitterMs: 0,
+          lossPercent: 0,
+          score: 0,
+          loadPercent: 0,
+          uptimePercent: 0,
+          downloadMbps: 0,
+          uploadMbps: 0,
+          exitIp: '',
+          sourceName: node.sourceName,
+          latencyLabel: node.latencyLabel,
         ),
+        selected: member,
+        extraDetail: '${node.regionName} · ${node.sourceName}',
+        leadingControl: Checkbox(
+          value: member,
+          visualDensity: VisualDensity.compact,
+          onChanged: (bool? v) => _setMember(node, v ?? false),
+        ),
+        trailingControl: _selector == SelectorType.manual && member
+            ? IconButton(
+                tooltip: manualPick ? '当前手动节点' : '设为手动节点',
+                icon: Icon(
+                  manualPick
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  size: 20,
+                  color: manualPick
+                      ? AppColors.accentBlue
+                      : context.palette.textMuted,
+                ),
+                onPressed: () => setState(() => _manualNodeId = node.id),
+              )
+            : null,
+        onTap: () => _setMember(node, !member),
       ),
     );
   }

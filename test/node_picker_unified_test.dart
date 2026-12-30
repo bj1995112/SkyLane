@@ -1,0 +1,238 @@
+// Unified node-picking template + home other-route cards:
+// - NodePickerList ordered multi-pick （代理链跳序） reuses the
+//   same search / banner / rich rows as single-choice.
+// - SpecialNodePickerRow is the one DIRECT / REJECT row.
+// - 首页其他路线 white-base colourful mini-cards show 下次测速
+//   for auto pools on a full-width caption line, and manual
+//   pools never show 下次测速.
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/home_cards.dart';
+import 'package:skylane/data/node_view.dart';
+import 'package:skylane/ui/mock_data.dart';
+import 'package:skylane/ui/pages/dashboard_page.dart';
+import 'package:skylane/ui/widgets/node_picker.dart';
+
+ExitNode _exit(String id, String name, String region, int ms) => ExitNode(
+      id: id,
+      name: name,
+      regionCode: region,
+      regionName: region == 'JP' ? '日本' : '中国香港',
+      city: '',
+      protocol: 'VLESS',
+      latencyMs: ms,
+      jitterMs: 0,
+      lossPercent: 0,
+      score: 80,
+      loadPercent: 0,
+      uptimePercent: 0,
+      downloadMbps: 0,
+      uploadMbps: 0,
+      exitIp: '',
+      sourceName: '测试订阅',
+      latencyLabel: ms <= 0 ? '未测速' : '$ms ms',
+    );
+
+ProxyNode _node(String id, String name, String region) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.vless,
+      server: '$id.example.com',
+      port: 443,
+      uuid: '00000000-0000-0000-0000-00000000000$id',
+      region: region,
+    );
+
+void main() {
+  testWidgets('NodePickerList multi-pick: order chips + toggle callback',
+      (WidgetTester tester) async {
+    final List<String> order = <String>['jp1'];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (BuildContext context, StateSetter setState) {
+              return NodePickerList(
+                nodes: <ExitNode>[
+                  _exit('hk1', '香港 01', 'HK', 90),
+                  _exit('jp1', '日本 01', 'JP', 60),
+                  _exit('jp2', '日本 02', 'JP', 0),
+                ],
+                selectedId: null,
+                selectedOrder: List<String>.of(order),
+                currentTitle: '已选跳序',
+                locateLabel: '定位首跳',
+                bannerSubtitle: order.isEmpty ? '尚未选跳' : order.join(' → '),
+                onToggleSelected: (String id) => setState(() {
+                  order.contains(id) ? order.remove(id) : order.add(id);
+                }),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('已选跳序'), findsOneWidget);
+    expect(find.text('第 1 跳'), findsOneWidget);
+    // Search is part of the template in multi mode too.
+    expect(find.byType(TextField), findsOneWidget);
+
+    await tester.tap(find.text('香港 01').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(order, <String>['jp1', 'hk1']);
+    expect(find.text('第 2 跳'), findsOneWidget);
+
+    await tester.tap(find.text('日本 01').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(order, <String>['hk1']);
+    expect(find.text('第 1 跳'), findsOneWidget);
+    expect(find.text('第 2 跳'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SpecialNodePickerRow: picked state + tap',
+      (WidgetTester tester) async {
+    bool tapped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SpecialNodePickerRow(
+            rowKey: const ValueKey<String>('special-direct'),
+            label: '直连 DIRECT',
+            detail: '手动固定直连，不经代理',
+            picked: true,
+            onTap: () => tapped = true,
+          ),
+        ),
+      ),
+    );
+    expect(find.text('直连 DIRECT'), findsOneWidget);
+    expect(find.text('已指定'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey<String>('special-direct')));
+    expect(tapped, isTrue);
+  });
+
+  testWidgets('home other routes: auto shows 下次测速 full-width, manual never',
+      (WidgetTester tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    addTearDown(() {
+      engine.dispose();
+      controller.dispose();
+    });
+    final List<ProxyNode> nodes = <ProxyNode>[
+      _node('1', '香港 01', 'HK'),
+      _node('2', '日本 01', 'JP'),
+    ];
+    controller.recordLatencyOutcomes(
+      <String, ({int? ms, String? error})>{
+        '1': (ms: 90, error: null),
+        '2': (ms: 60, error: null),
+      },
+      source: 'urltest',
+    );
+    controller.setHomeCards(<String>[HomeCards.exit]);
+    FlowPolicy policy(String id, String poolId) => FlowPolicy(
+          id: id,
+          name: id,
+          flowClass: FlowClass(id: 'class-$id', name: id),
+          poolId: poolId,
+        );
+    engine.applyProfile(
+      engine.profile.copyWith(
+        finalPoolId: 'pool-proxy',
+        finalDirect: false,
+        pools: <ExitPool>[
+          ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+          ExitPool(id: 'pool-auto', name: '自动池', includeAll: true),
+          ExitPool(
+            id: 'pool-manual',
+            name: '手动池',
+            includeAll: true,
+            selectorType: SelectorType.manual,
+            selectedNodeId: '1',
+          ),
+        ],
+        policies: <FlowPolicy>[
+          policy('rule-auto', 'pool-auto'),
+          policy('rule-manual', 'pool-manual'),
+        ],
+      ),
+    );
+    engine.setNodes(nodes);
+
+    tester.view.physicalSize = const Size(780, 3600);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: DashboardPage(
+            engine: engine,
+            controller: controller,
+            exits: <ExitNode>[
+              for (final ProxyNode node in nodes)
+                exitNodeOf(
+                  node,
+                  sourceName: '测试订阅',
+                  latency: controller.latencyOf(node.id),
+                ),
+            ],
+            selectedExit: exitNodeOf(
+              nodes[1],
+              sourceName: '测试订阅',
+              latency: controller.latencyOf(nodes[1].id),
+            ),
+            onToggleConnection: () async {},
+            onExitSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+
+    Finder inRow(String key, Finder matching) => find.descendant(
+          of: find.byKey(ValueKey<String>(key)),
+          matching: matching,
+        );
+
+    // Auto other-route card: 已测速 + 下次测速 on the caption.
+    final Finder autoDetail =
+        inRow('exit-route-pool-pool-auto', find.textContaining('下次测速'));
+    expect(autoDetail, findsOneWidget);
+    expect(
+      inRow('exit-route-pool-pool-auto', find.textContaining('已测速')),
+      findsOneWidget,
+    );
+    // Caption sits below the latency, full card width (not
+    // squeezed beside / covered by the latency column).
+    final Finder autoLatency =
+        inRow('exit-route-pool-pool-auto', find.text('60 ms'));
+    expect(autoLatency, findsOneWidget);
+    expect(
+      tester.getTopLeft(autoDetail).dy,
+      greaterThan(tester.getTopLeft(autoLatency).dy),
+    );
+    expect(tester.widget<Text>(autoDetail).maxLines, 2);
+
+    // Manual other-route card: no 下次测速 anywhere in the card.
+    expect(
+      inRow('exit-route-pool-pool-manual', find.textContaining('下次测速')),
+      findsNothing,
+    );
+    expect(
+      inRow('exit-route-pool-pool-manual', find.textContaining('手动固定')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+}

@@ -11,9 +11,11 @@ import '../../app/automation_engine.dart';
 import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
 import '../../core/models.dart';
+import '../../core/probe_auth.dart' show localProxyPassword, probePassword;
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
 import '../../data/backup_crypto.dart';
+import '../../data/diagnostic_redaction.dart';
 import '../../data/local_backup.dart';
 import '../../data/node_probe.dart';
 import '../../data/webdav_sync.dart';
@@ -1451,8 +1453,20 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
   final Map<String, ProbeResult> _results = <String, ProbeResult>{};
   bool _running = false;
   bool _cancelled = false;
+  bool _hasRun = false;
   int _done = 0;
   int _total = 0;
+
+  /// Usable nodes de-duplicated by id (the same node listed by
+  /// two sources is one measurement; counting it twice made
+  /// coverage read as permanently incomplete).
+  List<ProxyNode> get _nodes {
+    final Set<String> seen = <String>{};
+    return <ProxyNode>[
+      for (final ProxyNode n in widget.engine.nodes)
+        if (n.isUsableExit && seen.add(n.id)) n,
+    ];
+  }
 
   @override
   void dispose() {
@@ -1461,11 +1475,11 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
   }
 
   Future<void> _run() async {
-    final List<ProxyNode> nodes =
-        widget.engine.nodes.where((ProxyNode n) => n.isUsableExit).toList();
+    final List<ProxyNode> nodes = _nodes;
     if (nodes.isEmpty || _running) return;
     setState(() {
       _running = true;
+      _hasRun = true;
       _cancelled = false;
       _done = 0;
       _total = nodes.length;
@@ -1523,16 +1537,15 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
 
   @override
   Widget build(BuildContext context) {
-    final List<ProxyNode> nodes =
-        widget.engine.nodes.where((ProxyNode n) => n.isUsableExit).toList()
-          ..sort((ProxyNode a, ProxyNode b) {
-            final int? la = _effectiveMs(a);
-            final int? lb = _effectiveMs(b);
-            if (la != null && lb != null) return la.compareTo(lb);
-            if (la != null) return -1;
-            if (lb != null) return 1;
-            return a.name.compareTo(b.name);
-          });
+    final List<ProxyNode> nodes = _nodes
+      ..sort((ProxyNode a, ProxyNode b) {
+        final int? la = _effectiveMs(a);
+        final int? lb = _effectiveMs(b);
+        if (la != null && lb != null) return la.compareTo(lb);
+        if (la != null) return -1;
+        if (lb != null) return 1;
+        return a.name.compareTo(b.name);
+      });
     if (nodes.isEmpty) {
       return SkyGroupCard(
         children: <Widget>[
@@ -1573,9 +1586,12 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
         ],
       );
     }
-    // Summary over the effective state (this run merged over the
-    // shared store); UDP-unsupported counted separately, never
-    // as 未连通.
+    // Before the first run the summary describes the shared
+    // store; once a run starts it describes THIS run only.
+    // Merging the store into a finished run counted stale values
+    // for nodes the sweep never covered (manual/chain-pool-only
+    // nodes while connected) as if they had just been measured.
+    // UDP-unsupported counted separately, never as 未连通.
     int ok = 0;
     int timeout = 0;
     int unreachable = 0;
@@ -1593,6 +1609,10 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
         } else {
           unreachable++;
         }
+        continue;
+      }
+      if (_hasRun) {
+        untested++;
         continue;
       }
       final NodeLatency? stored = widget.controller.latencyOf(node.id);
@@ -1615,7 +1635,8 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
       if (timeout > 0) '${LatencyLabels.timeout} $timeout',
       if (unreachable > 0) '${LatencyLabels.unreachable} $unreachable',
       if (udp > 0) '${LatencyLabels.udpUnsupported} $udp',
-      if (untested > 0) '${LatencyLabels.untested} $untested',
+      if (untested > 0)
+        _hasRun ? '未覆盖 $untested' : '${LatencyLabels.untested} $untested',
     ].join(' · ');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1626,9 +1647,9 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
               child: Text(
                 _running
                     ? '测速中 $_done/$_total…'
-                    : _results.isEmpty
+                    : !_hasRun
                         ? '共 ${nodes.length} 个节点 · $summary'
-                        : '已完成 $_done/$_total · $summary',
+                        : '本轮覆盖 $_done/$_total · $summary',
                 style: AppText.of(context).bodySmall(),
               ),
             ),
@@ -1647,7 +1668,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
               )
             else
               SkyPrimaryButton(
-                label: context.tr(_results.isEmpty ? '开始测速' : '重新测速'),
+                label: context.tr(_hasRun ? '重新测速' : '开始测速'),
                 icon: Icons.play_arrow,
                 height: 44,
                 onPressed: _run,
@@ -1933,7 +1954,9 @@ class _AccountDrawerState extends State<_AccountDrawer> {
             '$sourceDesc包含 ${backupSummary(restored)}。\n\n'
             '与本机现状的差异：\n$diff\n\n'
             '恢复会覆盖本机现有的订阅、节点、策略与设置'
-            '（WebDAV 地址与密码保留本机的）。'
+            '（WebDAV 密码、Clash API 密钥与局域网密码始终保留本机的、'
+            '不会从备份采用；WebDAV 地址/账号与局域网账号本机已设时保留本机，'
+            '本机未设时才采用备份里的）。'
             '恢复前会自动快照本机现状，恢复后可在本页回滚。',
           ),
         ),
@@ -2014,7 +2037,8 @@ class _AccountDrawerState extends State<_AccountDrawer> {
         title: const Text('导出本地备份？'),
         content: Text(
           '备份包含 $summary，以及策略、自动化规则与设置。\n\n'
-          '文件里有订阅链接与节点凭据（WebDAV 密码不会写进去），'
+          '文件里有订阅链接与节点凭据（WebDAV 密码、Clash API 密钥、'
+          '局域网密码不会写进去），'
           '请存到可信位置，不要随手转发。'
           '${_encrypting ? '\n\n已填写备份口令：文件将口令加密，忘记口令无法恢复。' : ''}',
         ),
@@ -2572,7 +2596,12 @@ class _SystemDrawerState extends State<_SystemDrawer> {
   }
 
   /// Diagnostics text without secrets: no subscription URLs, node
-  /// servers/passwords, or LAN credentials are included.
+  /// servers/passwords, or LAN credentials are included. The
+  /// header fields are chosen to carry none, and the whole text
+  /// (recent log and last error included — log lines can echo
+  /// exactly those values) passes through [redactDiagnosticText]
+  /// with every credential this install knows as an exact-match
+  /// secret before it is exported or copied.
   String _diagnosticsText() {
     final profile = _engine.profile;
     final settings = widget.controller.settings;
@@ -2630,11 +2659,31 @@ class _SystemDrawerState extends State<_SystemDrawer> {
     }
     buffer
       ..writeln()
-      ..writeln('--- 最近日志 ---')
+      ..writeln('--- 最近日志（已脱敏） ---')
       ..writeln(
         _engine.logs.isEmpty ? '（无）' : _engine.exportLogs(),
       );
-    return buffer.toString();
+    return redactDiagnosticText(
+      buffer.toString(),
+      knownSecrets: <String?>[
+        for (final sub in widget.controller.subscriptions) sub.url,
+        for (final node in widget.controller.allNodes) ...<String?>[
+          node.server,
+          node.password,
+          node.uuid,
+          ...sensitiveOptionValues(node.options),
+        ],
+        settings.lanPassword,
+        settings.webdavUrl,
+        settings.webdavPassword,
+        settings.clashApiSecret,
+        localProxyPassword,
+        probePassword,
+        for (final ref in profile.ruleSets) ref.url,
+        for (final source in profile.customRulesetSources) source.urlTemplate,
+        profile.customRulesetTemplate,
+      ],
+    );
   }
 
   Future<void> _restartCore() async {

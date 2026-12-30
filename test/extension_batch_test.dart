@@ -1,4 +1,4 @@
-/// Extension batch: dynamic pool conditions, per-pool urltest
+/// Extension batch: dynamic pool conditions, global urltest
 /// parameters, node local overlay, subscription update diff +
 /// rollback, passphrase-encrypted backup + pre-restore snapshot.
 library;
@@ -137,7 +137,9 @@ void main() {
       expect(out['outbounds'], <String>['日本 01', '香港 01']);
     });
 
-    test('conditions + urltest params survive JSON round-trip', () {
+    test(
+        'conditions survive JSON round-trip, pool url restored, '
+        'legacy interval/tolerance keys ignored', () {
       final ExitPool pool = ExitPool(
         id: 'p',
         name: 'x',
@@ -146,9 +148,6 @@ void main() {
         nameKeywords: <String>['香港'],
         nameExcludeKeywords: <String>['IPLC'],
         excludeMultiplierAbove: 1.5,
-        urltestUrl: 'https://example.com/generate_204',
-        urltestIntervalSeconds: 300,
-        urltestToleranceMs: 80,
       );
       final ExitPool back = ExitPool.fromJson(
           jsonDecode(jsonEncode(pool.toJson())) as Map<String, dynamic>);
@@ -157,83 +156,115 @@ void main() {
       expect(back.nameKeywords, pool.nameKeywords);
       expect(back.nameExcludeKeywords, pool.nameExcludeKeywords);
       expect(back.excludeMultiplierAbove, 1.5);
-      expect(back.urltestUrl, pool.urltestUrl);
-      expect(back.urltestIntervalSeconds, 300);
-      expect(back.urltestToleranceMs, 80);
+      // Per-pool probe URL is back (empty = follow global, not
+      // serialised); per-pool interval/tolerance stay gone:
+      // old JSON carrying those keys loads with them ignored.
+      expect(pool.urltestUrl, isNull);
+      expect(pool.toJson().containsKey('urltestUrl'), isFalse);
+      expect(pool.toJson().containsKey('urltestIntervalSeconds'), isFalse);
+      expect(pool.toJson().containsKey('urltestToleranceMs'), isFalse);
+      final ExitPool legacy = ExitPool.fromJson(<String, dynamic>{
+        ...pool.toJson(),
+        'urltestUrl': 'https://example.com/generate_204',
+        'urltestIntervalSeconds': 300,
+        'urltestToleranceMs': 80,
+      });
+      expect(legacy.id, pool.id);
+      expect(legacy.excludeMultiplierAbove, 1.5);
+      expect(legacy.urltestUrl, 'https://example.com/generate_204');
+      expect(legacy.toJson()['urltestUrl'], 'https://example.com/generate_204');
+      expect(legacy.toJson().containsKey('urltestIntervalSeconds'), isFalse);
+      expect(legacy.toJson().containsKey('urltestToleranceMs'), isFalse);
       // copyWith clear flags really clear.
       expect(
           pool
               .copyWith(clearExcludeMultiplierAbove: true)
               .excludeMultiplierAbove,
           isNull);
-      expect(pool.copyWith(clearUrltestUrl: true).urltestUrl, isNull);
     });
   });
 
-  group('per-pool urltest parameters', () {
+  group('global urltest parameters by mode', () {
     final List<ProxyNode> nodes = <ProxyNode>[node('a', '香港 01', region: 'HK')];
 
-    test('pool overrides url/interval/tolerance', () {
-      final ExitPool pool = ExitPool(
-        id: 'p',
-        name: '池',
-        includeAll: true,
-        urltestUrl: 'https://example.com/probe',
-        urltestIntervalSeconds: 450,
-        urltestToleranceMs: 120,
+    ExitPool poolOf(SelectorType mode) => ExitPool(
+          id: 'p',
+          name: '池',
+          includeAll: true,
+          selectorType: mode,
+        );
+
+    test('smart / load-balance use their own interval + tolerance', () {
+      const CompileOptions options = CompileOptions(
+        smartUrltestIntervalSeconds: 450,
+        smartUrltestToleranceMs: 120,
+        loadBalanceCheckIntervalSeconds: 90,
+        loadBalanceToleranceMs: 20,
+        probeUrl: 'https://example.com/probe',
       );
-      final Map<String, dynamic> out =
-          outboundOf(compileConfig(profileWith(pool), nodes), '池');
-      expect(out['type'], 'urltest');
-      expect(out['url'], 'https://example.com/probe');
-      expect(out['interval'], '7m30s');
-      expect(out['tolerance'], 120);
+      final Map<String, dynamic> smart = outboundOf(
+          compileConfig(profileWith(poolOf(SelectorType.smart)), nodes,
+              options: options),
+          '池');
+      expect(smart['type'], 'urltest');
+      expect(smart['url'], 'https://example.com/probe');
+      expect(smart['interval'], '7m30s');
+      expect(smart['tolerance'], 120);
+
+      final Map<String, dynamic> balanced = outboundOf(
+          compileConfig(profileWith(poolOf(SelectorType.loadBalance)), nodes,
+              options: options),
+          '池');
+      expect(balanced['url'], 'https://example.com/probe');
+      expect(balanced['interval'], '90s');
+      expect(balanced['tolerance'], 20);
     });
 
-    test('invalid url falls back, values clamp, defaults unchanged', () {
-      final ExitPool bad = ExitPool(
-        id: 'p',
-        name: '池',
-        includeAll: true,
-        urltestUrl: 'not a url',
-        urltestIntervalSeconds: 5,
-        urltestToleranceMs: 99999,
-      );
-      final Map<String, dynamic> out =
-          outboundOf(compileConfig(profileWith(bad), nodes), '池');
+    test('invalid probeUrl falls back, values clamp, defaults unchanged', () {
+      final Map<String, dynamic> out = outboundOf(
+          compileConfig(profileWith(poolOf(SelectorType.smart)), nodes,
+              options: const CompileOptions(
+                probeUrl: 'not a url',
+                smartUrltestIntervalSeconds: 5,
+                smartUrltestToleranceMs: 99999,
+              )),
+          '池');
       expect(out['url'], 'https://www.gstatic.com/generate_204');
-      expect(out['interval'], '1m'); // per-pool floor 60s
+      expect(out['interval'], '1m'); // smart floor 60s
       expect(out['tolerance'], 1000);
-      final List<CompileIssue> issues =
-          validateCompileInputs(profileWith(bad), nodes);
-      expect(issues.any((i) => i.code == 'pool_urltest_url_invalid'), isTrue);
+      final List<CompileIssue> issues = validateCompileInputs(
+          profileWith(poolOf(SelectorType.smart)), nodes,
+          options: const CompileOptions(probeUrl: 'not a url'));
+      expect(issues.any((i) => i.code == 'probe_url_invalid'), isTrue);
 
-      final ExitPool plain = ExitPool(id: 'p', name: '池', includeAll: true);
-      final Map<String, dynamic> plainOut =
-          outboundOf(compileConfig(profileWith(plain), nodes), '池');
+      final Map<String, dynamic> plainOut = outboundOf(
+          compileConfig(profileWith(poolOf(SelectorType.auto)), nodes), '池');
       expect(plainOut['interval'], '15m');
       expect(plainOut['tolerance'], 50);
+      expect(plainOut['url'], 'https://www.gstatic.com/generate_204');
     });
 
-    test('policy clone inherits pool urltest parameters', () {
+    test('policy clone uses the mode tuning', () {
       final ExitPool pool = ExitPool(
         id: 'p',
         name: '池',
         includeAll: true,
         selectorType: SelectorType.manual,
         selectedNodeId: 'a',
-        urltestIntervalSeconds: 60,
-        urltestToleranceMs: 0,
       );
       final FlowPolicy policy = FlowPolicy(
         id: 'pol',
         name: '策略',
         flowClass: FlowClass(id: 'fc', name: '全部'),
         poolId: 'p',
-        selectorType: SelectorType.auto,
+        selectorType: SelectorType.smart,
       );
       final Map<String, dynamic> config = compileConfig(
-          profileWith(pool, policies: <FlowPolicy>[policy]), nodes);
+          profileWith(pool, policies: <FlowPolicy>[policy]), nodes,
+          options: const CompileOptions(
+            smartUrltestIntervalSeconds: 60,
+            smartUrltestToleranceMs: 0,
+          ));
       final Map<String, dynamic> clone = outboundOf(config, '策略出口');
       expect(clone['type'], 'urltest');
       expect(clone['interval'], '1m');

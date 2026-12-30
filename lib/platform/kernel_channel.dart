@@ -288,6 +288,25 @@ class KernelChannel {
   static Future<bool> stop() async =>
       await _methods.invokeMethod<bool>('stop') ?? false;
 
+  /// Refresh the foreground-notification / QS-tile 出口·模式
+  /// labels without a config reload (auto pool re-picked, manual
+  /// live switch). Best-effort: old native builds ignore it.
+  static Future<void> updateNotificationLabels({
+    String? profileName,
+    String? exitName,
+    String? modeLabel,
+  }) async {
+    try {
+      await _methods.invokeMethod<void>('updateNotificationLabels', {
+        'profileName': profileName,
+        'exitName': exitName,
+        'modeLabel': modeLabel,
+      });
+    } catch (_) {
+      // Non-Android / old build: labels refresh on next start.
+    }
+  }
+
   /// Trigger an immediate urltest sweep of one outbound group
   /// (pool tag). Results arrive via [KernelGroupsEvent]. Returns
   /// false when the kernel is not running / group unknown.

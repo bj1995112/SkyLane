@@ -15,7 +15,6 @@ import '../../core/probe_auth.dart'
     show generateRandomPassword, kLocalProxyUsername, localProxyPassword;
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
-import '../../data/probe_preset.dart';
 import '../../data/update_service.dart';
 import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
@@ -414,74 +413,68 @@ typedef _SettingsIndexEntry = ({
 });
 
 const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
-  // 测速与省电
+  // 测速规则
   (
-    group: '测速与省电',
-    zh: '测速预设',
-    en: 'Speed test preset',
-    keywords: 'probe preset 省电 均衡 灵敏 power saver balanced'
+    group: '测速规则',
+    zh: '连接后自动测速',
+    en: 'Probe after connecting',
+    keywords: 'connect probe 自动测速 连接后 auto smart'
   ),
   (
-    group: '测速与省电',
-    zh: '手动故障切换',
-    en: 'Manual fault switching',
-    keywords: 'manual failover fault switch 手动 故障 固定节点'
+    group: '测速规则',
+    zh: '自动',
+    en: 'Auto mode probe rules',
+    keywords: 'auto urltest 测试间隔 切换容差 自动选优 interval tolerance'
   ),
   (
-    group: '测速与省电',
-    zh: '当前出口定时测速',
-    en: 'Current exit probe',
-    keywords: 'exit latency 定时'
+    group: '测速规则',
+    zh: '智能',
+    en: 'Smart mode probe rules',
+    keywords: 'smart urltest 测试间隔 切换容差 interval tolerance'
   ),
   (
-    group: '测速与省电',
-    zh: '全部节点定时测速',
-    en: 'All nodes probe',
-    keywords: 'all nodes latency'
+    group: '测速规则',
+    zh: '手动',
+    en: 'Manual mode probe rules',
+    keywords: 'manual failover 手动故障切换 固定节点 fault switch'
   ),
   (
-    group: '测速与省电',
-    zh: '故障切换检查',
-    en: 'Failover check',
-    keywords: 'failover load balance 故障转移'
+    group: '测速规则',
+    zh: '故障转移',
+    en: 'Failover probe rules',
+    keywords: 'failover 检查间隔 故障切换 check interval'
   ),
   (
-    group: '测速与省电',
-    zh: 'urltest 测试间隔',
-    en: 'urltest interval',
-    keywords: 'urltest interval 自动选优'
+    group: '测速规则',
+    zh: '负载均衡',
+    en: 'Load balance probe rules',
+    keywords: 'load balance 检查间隔 切换容差 check interval tolerance'
   ),
   (
-    group: '测速与省电',
-    zh: 'urltest 切换容差',
-    en: 'urltest tolerance',
-    keywords: 'urltest tolerance 容差'
+    group: '测速规则',
+    zh: '全局测速网址',
+    en: 'Global probe URL',
+    keywords: 'probe url generate_204 测速网址 urltest url 一键应用 定时应用 清空跟随全局 每池'
   ),
+  // 显示与省电
   (
-    group: '测速与省电',
-    zh: 'Unified delay',
-    en: 'Unified delay',
-    keywords: 'unified delay 统一延迟'
-  ),
-  (
-    group: '测速与省电',
+    group: '显示与省电',
     zh: '流量刷新',
     en: 'Traffic refresh',
     keywords: 'traffic refresh 网速刷新'
   ),
   (
-    group: '测速与省电',
+    group: '显示与省电',
     zh: '后台流量统计',
     en: 'Background traffic stats',
-    keywords: 'background sampling 后台采样'
+    keywords: 'background sampling 后台采样 省电'
   ),
   (
-    group: '测速与省电',
+    group: '显示与省电',
     zh: '首页动画',
     en: 'Home animation',
-    keywords: 'animation pulse 光环动画'
+    keywords: 'animation pulse 光环动画 省电'
   ),
-  (group: '测速与省电', zh: '内核日志', en: 'Core logs', keywords: 'verbose log 详细日志'),
   // 连接
   (
     group: '连接',
@@ -1300,7 +1293,227 @@ class SettingsPage extends StatelessWidget {
   }
 }
 
-/// 自定义数值输入（测速与省电展开行内，次级入口点开才出现）：
+/// 全局测速网址候选预设：收进输入框右侧下拉，点选只填入
+/// 输入框，保存前仍要测通才真正保存。
+const List<String> kProbeUrlPresets = <String>[
+  'https://www.gstatic.com/generate_204',
+  'https://www.google.com/generate_204',
+  'https://connectivitycheck.gstatic.com/generate_204',
+  'https://www.msftconnecttest.com/connecttest.txt',
+  'https://captive.apple.com/hotspot-detect.html',
+  'http://www.gstatic.com/generate_204',
+];
+
+/// 全局测速网址编辑器（测速规则 · 通用）：候选预设收进输入框
+/// 下拉，也可自定义输入；保存前先真实请求测通，测不通明示
+/// 原因且不保存。「恢复默认」写回 [kDefaultProbeUrl]。
+class _ProbeUrlInput extends StatefulWidget {
+  const _ProbeUrlInput({
+    super.key,
+    required this.initialUrl,
+    required this.onSave,
+    required this.onRestoreDefault,
+    required this.tester,
+  });
+
+  final String initialUrl;
+  final ValueChanged<String> onSave;
+  final VoidCallback onRestoreDefault;
+
+  /// Real-request reachability check (engine-provided).
+  final Future<({bool ok, String? error})> Function(String url) tester;
+
+  @override
+  State<_ProbeUrlInput> createState() => _ProbeUrlInputState();
+}
+
+class _ProbeUrlInputState extends State<_ProbeUrlInput> {
+  late final TextEditingController _controller;
+  String? _error;
+  String? _status;
+  bool _testing = false;
+  String _lastInitialUrl = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initialUrl);
+    _lastInitialUrl = widget.initialUrl;
+  }
+
+  @override
+  void didUpdateWidget(_ProbeUrlInput oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 恢复推荐 / 恢复默认在展开状态下改了当前值时跟随刷新；
+    // 用户自己保存触发的同值更新不重填。
+    if (widget.initialUrl != _lastInitialUrl) {
+      _controller.text = widget.initialUrl;
+      _lastInitialUrl = widget.initialUrl;
+      _error = null;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    final String url = _controller.text.trim();
+    final Uri? uri = Uri.tryParse(url);
+    final bool valid = uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+    if (!valid) {
+      setState(() {
+        _error = context.pick(
+            '请输入 http(s) 开头的完整网址，未保存', 'Enter a full http(s) URL; not saved');
+        _status = null;
+      });
+      return;
+    }
+    setState(() {
+      _testing = true;
+      _error = null;
+      _status = context.pick('正在测通…', 'Testing…');
+    });
+    final ({bool ok, String? error}) result = await widget.tester(url);
+    if (!mounted) return;
+    if (!result.ok) {
+      setState(() {
+        _testing = false;
+        _status = null;
+        _error = context.pick(
+          '测不通（${result.error ?? '无法连接'}），未保存',
+          'Unreachable (${result.error ?? 'cannot connect'}); not saved',
+        );
+      });
+      return;
+    }
+    setState(() {
+      _testing = false;
+      _error = null;
+      _status = context.pick('已测通并保存', 'Reachable; saved');
+    });
+    _lastInitialUrl = url;
+    widget.onSave(url);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bool isDefault = widget.initialUrl == kDefaultProbeUrl;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.md,
+        AppSpacing.sm,
+        AppSpacing.md,
+        AppSpacing.md,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          TextField(
+            key: const ValueKey<String>('probe-url-field'),
+            controller: _controller,
+            keyboardType: TextInputType.url,
+            autocorrect: false,
+            decoration: InputDecoration(
+              isDense: true,
+              hintText: kDefaultProbeUrl,
+              errorText: _error,
+              border: const OutlineInputBorder(),
+              suffixIcon: PopupMenuButton<String>(
+                key: const ValueKey<String>('probe-url-presets'),
+                tooltip: context.pick('候选网址', 'Preset URLs'),
+                icon: const Icon(Icons.arrow_drop_down),
+                onSelected: (String url) {
+                  _controller.text = url;
+                  setState(() {
+                    _error = null;
+                    _status = null;
+                  });
+                },
+                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
+                  for (final String url in kProbeUrlPresets)
+                    PopupMenuItem<String>(
+                      value: url,
+                      child: Row(
+                        children: <Widget>[
+                          SizedBox(
+                            width: 24,
+                            child: _controller.text.trim() == url
+                                ? const Icon(Icons.check, size: 18)
+                                : null,
+                          ),
+                          Expanded(child: Text(url)),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            onSubmitted: (_) => _save(),
+          ),
+          if (_status != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              _status!,
+              style: AppText.of(context).bodySmall().copyWith(
+                    color: context.palette.textMuted,
+                  ),
+            ),
+          ],
+          const SizedBox(height: AppSpacing.sm),
+          Row(
+            children: <Widget>[
+              FilledButton(
+                key: const ValueKey<String>('probe-url-save'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                ),
+                onPressed: _testing ? null : _save,
+                child: Text(_testing
+                    ? context.pick('测通中…', 'Testing…')
+                    : context.pick('测通并保存', 'Test & save')),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              TextButton(
+                key: const ValueKey<String>('probe-url-restore-default'),
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                ),
+                onPressed: isDefault || _testing
+                    ? null
+                    : () {
+                        _controller.text = kDefaultProbeUrl;
+                        _lastInitialUrl = kDefaultProbeUrl;
+                        setState(() {
+                          _error = null;
+                          _status = null;
+                        });
+                        widget.onRestoreDefault();
+                      },
+                child: Text(context.pick('恢复默认', 'Restore default')),
+              ),
+              if (isDefault)
+                Expanded(
+                  child: Text(
+                    context.pick('当前为默认网址', 'Using the default URL'),
+                    style: AppText.of(context).bodySmall().copyWith(
+                          color: context.palette.textMuted,
+                        ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 自定义数值输入（测速规则展开行内，次级入口点开才出现）：
 /// 一行数字输入框 + 保存，下方单位 chips（单单位如容差 ms
 /// 只用输入框后缀，不再占一行）。数值以 [initialBase] 的基准
 /// 单位存储（秒 / 分钟 / ms），单位只是输入换算，保存时乘回
@@ -1458,7 +1671,7 @@ class _CustomValueInputState extends State<_CustomValueInput> {
   Widget _unitChip(int i) {
     final bool selected = i == _unitIndex;
     return Material(
-      key: ValueKey<String>('power-unit-${widget.units[i].$1}'),
+      key: ValueKey<String>('probe-unit-${widget.units[i].$1}'),
       color: selected ? context.palette.primarySolid : context.palette.surface,
       shape: StadiumBorder(
         side: BorderSide(
@@ -1551,9 +1764,10 @@ class _SettingsContentState extends State<_SettingsContent>
   String? _highlightTitle;
   Timer? _highlightTimer;
 
-  /// 测速与省电手风琴：同时只展开一行（标题），默认全折叠
-  /// 只占一行；点新行自动收旧行，搜索定位时展开目标行。
-  String? _expandedPowerRow;
+  /// 测速规则 / 显示与省电手风琴：同时只展开一行（标题），
+  /// 默认全折叠只占一行；点新行自动收旧行，搜索定位时展开
+  /// 目标行。
+  String? _expandedProbeRow;
 
   /// 已手动点开「自定义…」编辑器的行。当前值本身是自定义时
   /// 编辑器自动展开，不依赖此字段。
@@ -1567,8 +1781,8 @@ class _SettingsContentState extends State<_SettingsContent>
     setState(() {
       _collapsedGroups.remove(entry.group);
       _highlightTitle = entry.zh;
-      if (entry.group == '测速与省电') {
-        _expandedPowerRow = entry.zh;
+      if (entry.group == '测速规则' || entry.group == '显示与省电') {
+        _expandedProbeRow = entry.zh;
         _customEditorRow = null;
       }
     });
@@ -1599,7 +1813,8 @@ class _SettingsContentState extends State<_SettingsContent>
   /// folded (headers + 恢复推荐 stay visible, tap to expand);
   /// searching force-expands matches.
   final Set<String> _collapsedGroups = <String>{
-    '测速与省电',
+    '测速规则',
+    '显示与省电',
     '连接',
     '分应用与 Wi-Fi',
     'TUN',
@@ -1800,8 +2015,21 @@ class _SettingsContentState extends State<_SettingsContent>
     }
   }
 
+  // 推荐注册规则（新增设置功能必须遵守）：任何新增的设置项/
+  // 设置组，都必须同时接入「一键全部推荐」与本组「恢复推荐」
+  // 及差异预览，三处缺一不可：
+  //   1. 新组名登记进 [_allRecommendedGroups]（一键全部推荐
+  //      与组头恢复推荐都以此为准）；
+  //   2. [_recommendedDiff] 为该组/该项写明当前值 → 推荐值，
+  //      差异预览与组头「偏离推荐」标记只认这里；
+  //   3. [_applyRecommended] 真正写入推荐值，且撤销快照必须
+  //      完整覆盖它改动的每一个字段（应用前逐项保存、撤销时
+  //      逐项恢复），一键全部推荐的批量撤销靠各组快照拼回。
+  // 只加设置行不接推荐，视为未完成：用户点恢复推荐时该项
+  // 不会动、差异预览也不会报，等于推荐口径与设置脱节。
   static const List<String> _allRecommendedGroups = <String>[
-    '测速与省电',
+    '测速规则',
+    '显示与省电',
     '连接',
     '分应用与 Wi-Fi',
     'TUN',
@@ -1833,35 +2061,34 @@ class _SettingsContentState extends State<_SettingsContent>
           recommended: '$recommended',
         );
     switch (group) {
-      case '测速与省电':
-        final ProbePresetValues b = probePresetValues[ProbePreset.balanced]!;
+      case '测速规则':
         return <({String label, String current, String recommended})>[
-          item('当前出口定时测速', _exitProbeLabel(s.exitProbeTiming),
-              _exitProbeLabel(b.exitProbeTiming)),
+          item('连接后自动测速', _onOff(s.connectProbeEnabled), _onOff(true)),
+          item('自动测试间隔', _minutesLabel(s.urltestIntervalMinutes),
+              _minutesLabel(15)),
+          item('自动切换容差（ms）', s.urltestToleranceMs, 50),
+          item('智能测试间隔', _secondsLabel(s.smartUrltestIntervalSeconds),
+              _secondsLabel(450)),
+          item('智能切换容差（ms）', s.smartUrltestToleranceMs, 100),
+          item('手动故障切换', _onOff(s.manualFailoverEnabled), _onOff(true)),
+          item('故障转移检查间隔', _secondsLabel(s.failoverCheckIntervalSeconds),
+              _secondsLabel(120)),
+          item('负载均衡检查间隔', _secondsLabel(s.loadBalanceCheckIntervalSeconds),
+              _secondsLabel(120)),
+          item('负载均衡切换容差（ms）', s.loadBalanceToleranceMs, 50),
+          item('全局测速网址', s.probeUrl, kDefaultProbeUrl),
+        ];
+      case '显示与省电':
+        return <({String label, String current, String recommended})>[
           item(
-              '全部节点定时测速',
-              s.allNodesProbeIntervalMinutes == 0
-                  ? '手动（关闭定时）'
-                  : _minutesLabel(s.allNodesProbeIntervalMinutes),
-              '手动（关闭定时）'),
-          item('故障切换检查', _secondsLabel(s.failoverCheckIntervalSeconds),
-              _secondsLabel(b.failoverCheckIntervalSeconds)),
-          item('流量刷新', _secondsLabel(s.trafficRefreshSeconds),
-              _secondsLabel(b.trafficRefreshSeconds)),
+              '流量刷新', _secondsLabel(s.trafficRefreshSeconds), _secondsLabel(2)),
           item(
               '后台流量统计',
               s.backgroundTrafficStatsSeconds == 0
                   ? '停止（关闭）'
                   : _secondsLabel(s.backgroundTrafficStatsSeconds),
-              _secondsLabel(b.backgroundTrafficStatsSeconds)),
-          item('首页动画', s.homeAnimation, b.homeAnimation),
-          item('详细内核日志', _onOff(s.verboseCoreLogs), _onOff(b.verboseCoreLogs)),
-          item('Unified delay', _onOff(s.unifiedDelayEnabled),
-              _onOff(b.unifiedDelayEnabled)),
-          item('urltest 测试间隔', _minutesLabel(s.urltestIntervalMinutes),
-              _minutesLabel(b.urltestIntervalMinutes)),
-          item('urltest 切换容差（ms）', s.urltestToleranceMs, b.urltestToleranceMs),
-          if (s.verboseCoreLogs) item('方案日志级别', _profile.logLevel, 'warn'),
+              _secondsLabel(60)),
+          item('首页动画', s.homeAnimation == 'always' ? '一直播放' : '几秒后停止', '一直播放'),
         ];
       case '连接':
         return <({String label, String current, String recommended})>[
@@ -2042,40 +2269,64 @@ class _SettingsContentState extends State<_SettingsContent>
   /// group's prior values and offers undo in the snackbar.
   void _applyRecommended(String group) {
     switch (group) {
-      case '测速与省电':
+      case '测速规则':
         {
           final AppSettings s = _settings;
-          final String exitProbeTiming = s.exitProbeTiming;
-          final int allNodes = s.allNodesProbeIntervalMinutes;
+          final bool connectProbe = s.connectProbeEnabled;
+          final int urltestInterval = s.urltestIntervalMinutes;
+          final int urltestTolerance = s.urltestToleranceMs;
+          final int smartInterval = s.smartUrltestIntervalSeconds;
+          final int smartTolerance = s.smartUrltestToleranceMs;
+          final bool manualFailover = s.manualFailoverEnabled;
           final int failover = s.failoverCheckIntervalSeconds;
+          final int loadBalanceInterval = s.loadBalanceCheckIntervalSeconds;
+          final int loadBalanceTolerance = s.loadBalanceToleranceMs;
+          final String probeUrl = s.probeUrl;
+          _save((AppSettings v) {
+            v.connectProbeEnabled = true;
+            v.urltestIntervalMinutes = 15;
+            v.urltestToleranceMs = 50;
+            v.smartUrltestIntervalSeconds = 450;
+            v.smartUrltestToleranceMs = 100;
+            v.manualFailoverEnabled = true;
+            v.failoverCheckIntervalSeconds = 120;
+            v.loadBalanceCheckIntervalSeconds = 120;
+            v.loadBalanceToleranceMs = 50;
+            v.probeUrl = kDefaultProbeUrl;
+          });
+          _notifyRecommended(group, () {
+            _save((AppSettings v) {
+              v.connectProbeEnabled = connectProbe;
+              v.urltestIntervalMinutes = urltestInterval;
+              v.urltestToleranceMs = urltestTolerance;
+              v.smartUrltestIntervalSeconds = smartInterval;
+              v.smartUrltestToleranceMs = smartTolerance;
+              v.manualFailoverEnabled = manualFailover;
+              v.failoverCheckIntervalSeconds = failover;
+              v.loadBalanceCheckIntervalSeconds = loadBalanceInterval;
+              v.loadBalanceToleranceMs = loadBalanceTolerance;
+              v.probeUrl = probeUrl;
+            });
+            _showUndone();
+          });
+        }
+      case '显示与省电':
+        {
+          final AppSettings s = _settings;
           final int trafficRefresh = s.trafficRefreshSeconds;
           final int backgroundStats = s.backgroundTrafficStatsSeconds;
           final String homeAnimation = s.homeAnimation;
-          final bool verbose = s.verboseCoreLogs;
-          final bool unifiedDelay = s.unifiedDelayEnabled;
-          final int urltestInterval = s.urltestIntervalMinutes;
-          final int urltestTolerance = s.urltestToleranceMs;
-          final String logLevel = _profile.logLevel;
-          // 均衡 is the chip labelled 推荐.
-          _applyProbePreset(ProbePreset.balanced);
+          _save((AppSettings v) {
+            v.trafficRefreshSeconds = 2;
+            v.backgroundTrafficStatsSeconds = 60;
+            v.homeAnimation = 'always';
+          });
           _notifyRecommended(group, () {
             _save((AppSettings v) {
-              v.exitProbeTiming = exitProbeTiming;
-              v.allNodesProbeIntervalMinutes = allNodes;
-              v.failoverCheckIntervalSeconds = failover;
               v.trafficRefreshSeconds = trafficRefresh;
               v.backgroundTrafficStatsSeconds = backgroundStats;
               v.homeAnimation = homeAnimation;
-              v.verboseCoreLogs = verbose;
-              v.unifiedDelayEnabled = unifiedDelay;
-              v.urltestIntervalMinutes = urltestInterval;
-              v.urltestToleranceMs = urltestTolerance;
             });
-            // _applyProbePreset only rewrites the profile log
-            // level when verbose was on; restore it exactly then.
-            if (verbose && logLevel != 'warn') {
-              _applyProfile(_profile.copyWith(logLevel: logLevel));
-            }
             _showUndone();
           });
         }
@@ -2426,7 +2677,8 @@ class _SettingsContentState extends State<_SettingsContent>
     // 分应用, Clash, 证书 without building every group.
     final List<(String, String, Widget Function())> groups =
         <(String, String, Widget Function())>[
-      ('测速与省电', '测速 预设 urltest 容差 流量刷新 动画 日志 省电 故障切换', _powerGroup),
+      ('测速规则', '测速 urltest 间隔 容差 自动 智能 手动 故障转移 负载均衡 测速网址', _probeRulesGroup),
+      ('显示与省电', '流量刷新 后台统计 首页动画 动画 省电', _displayPowerGroup),
       ('连接', '开机自连 kill switch 严格路由 局域网 lan 端口 认证 密码', _connectionGroup),
       ('分应用与 Wi-Fi', '分应用 应用排除 绕过 仅所选 wifi ssid 定位', _perAppGroup),
       ('TUN', 'tun mtu stack 混合入站端口 端口', _tunGroup),
@@ -2620,11 +2872,17 @@ class _SettingsContentState extends State<_SettingsContent>
   /// the page background.
   static const Map<String, (IconData, Color, String, String)> _groupHeaderMeta =
       <String, (IconData, Color, String, String)>{
-    '测速与省电': (
+    '测速规则': (
       Icons.speed_outlined,
       AppColors.catBlue,
-      '测速调度 · 流量刷新 · 省电预设',
-      'Probe schedule · refresh · power preset',
+      '连接后测速 · 五种模式 · 测速网址',
+      'Connect probe · five modes · probe URL',
+    ),
+    '显示与省电': (
+      Icons.battery_saver_outlined,
+      AppColors.catBlue,
+      '流量刷新 · 后台统计 · 首页动画',
+      'Refresh · background stats · animation',
     ),
     '连接': (
       Icons.cable_outlined,
@@ -2835,17 +3093,859 @@ class _SettingsContentState extends State<_SettingsContent>
     );
   }
 
-  // -- 测速与省电 ----------------------------------------------------------
-  // 原参数设置省电 7 项 + 内核组 urltest 3 项（间隔 / 容差 /
-  // Unified delay）收敛一组：预设行 + 十个单项各一行，手风琴
-  // 同时只展开一行。展开区是内嵌面板里的统一选项列表：特殊
-  // 选项（打开时 / 手动 / 停止 / 详细）与三档预设值按值去重
-  // 合并，值为主标签、档位与「推荐」做徽标，恰一行打勾；
-  // 自定义降为最后一行次级入口，点开才出编辑器。改任一项
-  // 档位变「自定义」（取值表与派生逻辑见 data/probe_preset.dart）。
-  // 每项都真消费（引擎定时测速 / 内核 urltest / 流量节流 /
-  // 首页动画 / 内核日志级别）；可关的项（当前出口 / 全部节点
-  // 定时 / 后台统计）有明确关闭行，内核周期项不做假关闭。
+  // -- 测速规则 ------------------------------------------------------------
+  // 顶部连接后自动测开关 + 五种模式（自动/智能/手动/故障转移/
+  // 负载均衡）各一行展开设定 + 通用区全局测速网址。没有预设、
+  // 没有徽标、没有全部池定时：周期只由各模式自己的内核
+  // urltest 间隔决定，手动永不定时测。显示/省电项在
+  // 「显示与省电」组，内核日志只在「日志与级别」组。
+
+  /// 展开一行后尽量把整行滚进视野（行顶对齐视口上部，
+  /// 面板再高也能先看到标题与当前选中项）。
+  void _scrollProbeRowIntoView(String title) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final BuildContext? rowContext = _rowKeys[title]?.currentContext;
+      if (rowContext == null) return;
+      Scrollable.ensureVisible(
+        rowContext,
+        alignment: 0.08,
+        duration: AppMotion.effective(context, AppMotion.medium),
+        curve: AppMotion.easeOut,
+      );
+    });
+  }
+
+  /// 测速规则 / 显示与省电列表行：默认只占一行（名称 +
+  /// 当前值），点开才展开一行说明 + 设定面板。手风琴：点新行
+  /// 收旧行，再点本行折叠；搜索定位时直接展开目标行。
+  /// [panel] 为 false 时展开内容自带面板（五种模式行内有
+  /// 两个子设定，各自一个面板）。
+  Widget _probeRow({
+    required String title,
+    required String valueLabel,
+    required String subtitle,
+    required List<Widget> children,
+    bool panel = true,
+  }) {
+    final bool expanded = _expandedProbeRow == title;
+    return _anchoredRow(
+      context,
+      title,
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          InkWell(
+            key: ValueKey<String>('probe-row-$title'),
+            onTap: () {
+              final bool opening = !expanded;
+              setState(() {
+                _expandedProbeRow = opening ? title : null;
+                _customEditorRow = null;
+              });
+              if (opening) _scrollProbeRowIntoView(title);
+            },
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 52),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(
+                      context.tr(title),
+                      style: AppText.of(context)
+                          .body()
+                          .copyWith(fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 190),
+                    child: Text(
+                      valueLabel,
+                      textAlign: TextAlign.end,
+                      style: AppText.of(context).bodySmall().copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: context.palette.textMuted,
+                          ),
+                    ),
+                  ),
+                  AnimatedRotation(
+                    turns: expanded ? 0.5 : 0,
+                    duration: AppMotion.effective(context, AppMotion.quick),
+                    child: Icon(
+                      Icons.expand_more,
+                      size: 20,
+                      color: context.palette.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSpacing.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Text(
+                    context.tr(subtitle),
+                    style: AppText.of(context).bodySmall().copyWith(
+                          fontSize: AppType.bodyCompact,
+                          height: 1.35,
+                          color: context.palette.textMuted,
+                        ),
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  if (panel) _optionsPanel(title, children) else ...children,
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _optionsPanel(String title, List<Widget> children) {
+    return Container(
+      key: ValueKey<String>('probe-panel-$title'),
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            for (int i = 0; i < children.length; i++) ...<Widget>[
+              if (i > 0)
+                Divider(
+                  height: 1,
+                  thickness: 1,
+                  color: context.palette.border,
+                ),
+              children[i],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 模式行内的一个子设定：小标题 + 选项面板。
+  Widget _modeSetting(String label, List<Widget> options) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            context.tr(label),
+            style: AppText.of(context).bodySmall().copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: context.palette.textSecondary,
+                ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          _optionsPanel(label, options),
+        ],
+      ),
+    );
+  }
+
+  /// 组内分区小标题（五种模式 / 通用）。
+  Widget _probeSectionLabel(String label) {
+    return Padding(
+      padding: const EdgeInsets.only(
+        top: AppSpacing.sm,
+        bottom: AppSpacing.xs,
+      ),
+      child: Text(
+        context.tr(label),
+        style: AppText.of(context).caption().copyWith(
+              fontWeight: FontWeight.w700,
+              color: context.palette.textMuted,
+            ),
+      ),
+    );
+  }
+
+  /// 展开面板里的一行选项：值为主标签，整行可点（≥44），
+  /// 选中整行淡主色底 + 加粗 + 勾。没有徽标。
+  Widget _probeOption({
+    required String optionKey,
+    required String label,
+    required bool selected,
+    bool showChevron = false,
+    bool chevronExpanded = false,
+    required VoidCallback? onTap,
+  }) {
+    return Material(
+      color: selected
+          ? context.palette.primarySolid.withValues(alpha: 0.12)
+          : AppColors.transparent,
+      child: InkWell(
+        key: ValueKey<String>(optionKey),
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md,
+              vertical: AppSpacing.sm,
+            ),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    label,
+                    style: AppText.of(context).body().copyWith(
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w500,
+                          color: onTap == null && !selected
+                              ? context.palette.textMuted
+                              : context.palette.textPrimary,
+                        ),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                SizedBox(
+                  width: 24,
+                  child: selected
+                      ? Icon(
+                          Icons.check,
+                          size: 20,
+                          color: context.palette.primarySolid,
+                        )
+                      : showChevron
+                          ? AnimatedRotation(
+                              turns: chevronExpanded ? 0.5 : 0,
+                              duration:
+                                  AppMotion.effective(context, AppMotion.quick),
+                              child: Icon(
+                                Icons.expand_more,
+                                size: 20,
+                                color: context.palette.textMuted,
+                              ),
+                            )
+                          : null,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 一个子设定的选项列表：常用值各一行，恰一行打勾；
+  /// [customEditor] 非空时末尾加次级「自定义…」行，当前值
+  /// 不在常用值里时它显示「自定义·<值>」并打勾、自动展开
+  /// 编辑器。特殊值（关闭/停止）用 [specials] 排在最前。
+  List<Widget> _valueOptions<T>({
+    required String title,
+    required List<T> values,
+    required T current,
+    required String Function(T value) format,
+    required ValueChanged<T> onPick,
+    List<({T value, String label})> specials = const <({
+      Never value,
+      String label
+    })>[],
+    Widget Function(ValueChanged<T> saveValue)? customEditor,
+  }) {
+    final List<({T value, String label})> entries = <({T value, String label})>[
+      ...specials,
+      for (final T value in values)
+        if (!specials.any((e) => e.value == value))
+          (value: value, label: format(value)),
+    ];
+    final bool isCustom =
+        customEditor != null && entries.every((e) => e.value != current);
+    final bool editorOpen = isCustom || _customEditorRow == title;
+    void saveCustom(T value) {
+      onPick(value);
+      if (entries.any((e) => e.value == value)) {
+        setState(() => _customEditorRow = null);
+      }
+    }
+
+    return <Widget>[
+      for (final entry in entries)
+        _probeOption(
+          optionKey: 'probe-option-$title-${entry.value}',
+          label: entry.label,
+          selected: current == entry.value,
+          onTap: () {
+            if (_customEditorRow == title) {
+              setState(() => _customEditorRow = null);
+            }
+            onPick(entry.value);
+          },
+        ),
+      if (customEditor != null)
+        _probeOption(
+          optionKey: 'probe-custom-row-$title',
+          label: isCustom
+              ? '${context.tr('自定义')}·${format(current)}'
+              : '${context.tr('自定义')}…',
+          selected: isCustom,
+          showChevron: !isCustom,
+          chevronExpanded: editorOpen,
+          onTap: isCustom
+              ? () {}
+              : () {
+                  final bool opening = _customEditorRow != title;
+                  setState(() => _customEditorRow = opening ? title : null);
+                },
+        ),
+      if (customEditor != null && editorOpen) customEditor(saveCustom),
+    ];
+  }
+
+  /// 秒数的人话标签：5 分钟 / 1 小时 / 7 分 30 秒。
+  String _secondsLabel(int seconds) {
+    if (seconds % 3600 == 0) {
+      return '${seconds ~/ 3600} ${context.pick('小时', 'h')}';
+    }
+    if (seconds % 60 == 0) {
+      return '${seconds ~/ 60} ${context.pick('分钟', 'min')}';
+    }
+    if (seconds > 60) {
+      return '${seconds ~/ 60} ${context.pick('分', 'm')} '
+          '${seconds % 60} ${context.pick('秒', 's')}';
+    }
+    return '$seconds ${context.pick('秒', 's')}';
+  }
+
+  String _minutesLabel(int minutes) => _secondsLabel(minutes * 60);
+
+  Widget _probeRulesGroup() {
+    final AppSettings st = _settings;
+    final List<Widget> items = <Widget>[
+      // 顶部开关：连接后只测自动/智能出口，手动不测，
+      // 故障转移/负载均衡按各自检查间隔由内核测。
+      _anchoredRow(
+        context,
+        '连接后自动测速',
+        SkySwitchRow(
+          icon: Icons.speed_outlined,
+          color: AppColors.catBlue,
+          title: '连接后自动测速',
+          subtitle: '连接后自动/智能池测一次选最快；手动池不测，'
+              '故障转移/负载均衡按各自检查间隔测',
+          value: st.connectProbeEnabled,
+          onChanged: (bool v) =>
+              _save((AppSettings s) => s.connectProbeEnabled = v),
+        ),
+      ),
+      _probeSectionLabel('五种模式'),
+      _probeRow(
+        title: '自动',
+        valueLabel:
+            '${_minutesLabel(st.urltestIntervalMinutes)} · ${st.urltestToleranceMs}ms',
+        subtitle: '自动池按间隔测速，快过容差才换节点',
+        panel: false,
+        children: <Widget>[
+          _modeSetting(
+            '自动测试间隔',
+            _valueOptions<int>(
+              title: '自动测试间隔',
+              values: const <int>[5, 15, 30, 60],
+              current: st.urltestIntervalMinutes,
+              format: _minutesLabel,
+              onPick: (int v) =>
+                  _save((AppSettings s) => s.urltestIntervalMinutes = v),
+              customEditor: (ValueChanged<int> save) => _CustomValueInput(
+                key: const ValueKey<String>('probe-custom-自动测试间隔'),
+                initialBase: st.urltestIntervalMinutes,
+                units: const <(String, int)>[('分钟', 1), ('小时', 60)],
+                minBase: 1,
+                maxBase: 60,
+                rangeHint: context.pick('1 – 60 分钟', '1 – 60 min'),
+                onSave: save,
+              ),
+            ),
+          ),
+          _modeSetting(
+            '自动切换容差',
+            _valueOptions<int>(
+              title: '自动切换容差',
+              values: const <int>[0, 50, 100, 200],
+              current: st.urltestToleranceMs,
+              format: (int v) => '${v}ms',
+              onPick: (int v) =>
+                  _save((AppSettings s) => s.urltestToleranceMs = v),
+              customEditor: (ValueChanged<int> save) => _CustomValueInput(
+                key: const ValueKey<String>('probe-custom-自动切换容差'),
+                initialBase: st.urltestToleranceMs,
+                units: const <(String, int)>[('ms', 1)],
+                minBase: 0,
+                maxBase: 1000,
+                rangeHint: '0 – 1000ms',
+                onSave: save,
+              ),
+            ),
+          ),
+        ],
+      ),
+      _probeRow(
+        title: '智能',
+        valueLabel:
+            '${_secondsLabel(st.smartUrltestIntervalSeconds)} · ${st.smartUrltestToleranceMs}ms',
+        subtitle: '按智能间隔测速选延迟最低，容差内不频繁切换；内核不做评分，评分只用于界面预计',
+        panel: false,
+        children: <Widget>[
+          _modeSetting(
+            '智能测试间隔',
+            _valueOptions<int>(
+              title: '智能测试间隔',
+              values: const <int>[60, 180, 450, 900],
+              current: st.smartUrltestIntervalSeconds,
+              format: _secondsLabel,
+              onPick: (int v) =>
+                  _save((AppSettings s) => s.smartUrltestIntervalSeconds = v),
+              customEditor: (ValueChanged<int> save) => _CustomValueInput(
+                key: const ValueKey<String>('probe-custom-智能测试间隔'),
+                initialBase: st.smartUrltestIntervalSeconds,
+                units: const <(String, int)>[
+                  ('秒', 1),
+                  ('分钟', 60),
+                  ('小时', 3600),
+                ],
+                minBase: 60,
+                maxBase: 3600,
+                rangeHint: context.pick('1 分钟 – 1 小时', '1 min – 1 h'),
+                onSave: save,
+              ),
+            ),
+          ),
+          _modeSetting(
+            '智能切换容差',
+            _valueOptions<int>(
+              title: '智能切换容差',
+              values: const <int>[50, 100, 200, 300],
+              current: st.smartUrltestToleranceMs,
+              format: (int v) => '${v}ms',
+              onPick: (int v) =>
+                  _save((AppSettings s) => s.smartUrltestToleranceMs = v),
+              customEditor: (ValueChanged<int> save) => _CustomValueInput(
+                key: const ValueKey<String>('probe-custom-智能切换容差'),
+                initialBase: st.smartUrltestToleranceMs,
+                units: const <(String, int)>[('ms', 1)],
+                minBase: 0,
+                maxBase: 1000,
+                rangeHint: '0 – 1000ms',
+                onSave: save,
+              ),
+            ),
+          ),
+        ],
+      ),
+      _probeRow(
+        title: '手动',
+        valueLabel: st.manualFailoverEnabled
+            ? context.pick('故障自动切换', 'Failover on fault')
+            : context.pick('固定不换', 'Pinned'),
+        subtitle: '手动池与手动指定规则不定时测速、不因延迟换节点；开启时确认故障才在同池候选中验证切换',
+        children: <Widget>[
+          // Same global switch as 首页出口卡 / 代理池面板 /
+          // 规则编辑： one settings field everywhere.
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+            child: ManualFailoverSwitchRow(
+              value: st.manualFailoverEnabled,
+              onChanged: (bool v) =>
+                  _save((AppSettings s) => s.manualFailoverEnabled = v),
+            ),
+          ),
+        ],
+      ),
+      _probeRow(
+        title: '故障转移',
+        valueLabel: _secondsLabel(st.failoverCheckIntervalSeconds),
+        subtitle: '按检查间隔以 urltest 选当前最优（容差 0），失效时快速切换，非按顺序转移',
+        panel: false,
+        children: <Widget>[
+          _modeSetting(
+            '故障转移检查间隔',
+            _valueOptions<int>(
+              title: '故障转移检查间隔',
+              values: const <int>[60, 120, 300, 600],
+              current: st.failoverCheckIntervalSeconds,
+              format: _secondsLabel,
+              onPick: (int v) =>
+                  _save((AppSettings s) => s.failoverCheckIntervalSeconds = v),
+              customEditor: (ValueChanged<int> save) => _CustomValueInput(
+                key: const ValueKey<String>('probe-custom-故障转移检查间隔'),
+                initialBase: st.failoverCheckIntervalSeconds,
+                units: const <(String, int)>[
+                  ('秒', 1),
+                  ('分钟', 60),
+                  ('小时', 3600),
+                ],
+                minBase: 60,
+                maxBase: 3600,
+                rangeHint: context.pick('1 分钟 – 1 小时', '1 min – 1 h'),
+                onSave: save,
+              ),
+            ),
+          ),
+        ],
+      ),
+      _probeRow(
+        title: '负载均衡',
+        valueLabel:
+            '${_secondsLabel(st.loadBalanceCheckIntervalSeconds)} · ${st.loadBalanceToleranceMs}ms',
+        subtitle: '按检查间隔以 urltest 选延迟最低，快过容差才换；内核无真负载均衡，不分摊连接',
+        panel: false,
+        children: <Widget>[
+          _modeSetting(
+            '负载均衡检查间隔',
+            _valueOptions<int>(
+              title: '负载均衡检查间隔',
+              values: const <int>[60, 120, 300, 600],
+              current: st.loadBalanceCheckIntervalSeconds,
+              format: _secondsLabel,
+              onPick: (int v) => _save(
+                  (AppSettings s) => s.loadBalanceCheckIntervalSeconds = v),
+              customEditor: (ValueChanged<int> save) => _CustomValueInput(
+                key: const ValueKey<String>('probe-custom-负载均衡检查间隔'),
+                initialBase: st.loadBalanceCheckIntervalSeconds,
+                units: const <(String, int)>[
+                  ('秒', 1),
+                  ('分钟', 60),
+                  ('小时', 3600),
+                ],
+                minBase: 60,
+                maxBase: 3600,
+                rangeHint: context.pick('1 分钟 – 1 小时', '1 min – 1 h'),
+                onSave: save,
+              ),
+            ),
+          ),
+          _modeSetting(
+            '负载均衡切换容差',
+            _valueOptions<int>(
+              title: '负载均衡切换容差',
+              values: const <int>[0, 50, 100, 200],
+              current: st.loadBalanceToleranceMs,
+              format: (int v) => '${v}ms',
+              onPick: (int v) =>
+                  _save((AppSettings s) => s.loadBalanceToleranceMs = v),
+              customEditor: (ValueChanged<int> save) => _CustomValueInput(
+                key: const ValueKey<String>('probe-custom-负载均衡切换容差'),
+                initialBase: st.loadBalanceToleranceMs,
+                units: const <(String, int)>[('ms', 1)],
+                minBase: 0,
+                maxBase: 1000,
+                rangeHint: '0 – 1000ms',
+                onSave: save,
+              ),
+            ),
+          ),
+        ],
+      ),
+      _probeSectionLabel('通用'),
+      _probeRow(
+        title: '全局测速网址',
+        valueLabel: st.probeUrl == kDefaultProbeUrl
+            ? context.pick('默认', 'Default')
+            : st.probeUrl,
+        subtitle: '池自带网址优先，空则跟随这个全局网址；'
+            '保存前会先测通，测不通不保存',
+        children: <Widget>[
+          _ProbeUrlInput(
+            key: const ValueKey<String>('probe-url-input'),
+            initialUrl: st.probeUrl,
+            tester: _engine.probeUrlReachable,
+            onSave: (String url) => _save((AppSettings s) => s.probeUrl = url),
+            onRestoreDefault: () =>
+                _save((AppSettings s) => s.probeUrl = kDefaultProbeUrl),
+          ),
+          _probeUrlPoolActions(),
+        ],
+      ),
+    ];
+    return SkyGroupCard(
+      children: <Widget>[
+        for (int i = 0; i < items.length; i++) ...<Widget>[
+          if (i > 0) Divider(height: 1, color: context.palette.border),
+          items[i],
+        ],
+      ],
+    );
+  }
+
+  /// 每池网址批量操作：一键应用全部池 / 清空跟随全局 /
+  /// 定时应用间隔与上次应用时间。计数来自引擎实时预览，
+  /// 确认弹窗报数后才执行。
+  Widget _probeUrlPoolActions() {
+    final preview = _engine.probeUrlApplyPreview;
+    final int ownCount = _engine.poolProbeUrlCount;
+    final DateTime? lastApplied = _engine.probeUrlLastAppliedAt;
+    String lastLabel() {
+      if (lastApplied == null) {
+        return context.pick('上次应用：从未', 'Last applied: never');
+      }
+      final DateTime t = lastApplied;
+      final String mm = t.minute.toString().padLeft(2, '0');
+      return context.pick(
+        '上次应用：${t.year}-${t.month}-${t.day} ${t.hour}:$mm',
+        'Last applied: ${t.year}-${t.month}-${t.day} ${t.hour}:$mm',
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        AppSpacing.md,
+        0,
+        AppSpacing.md,
+        AppSpacing.md,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            context.pick(
+              '每池可自带网址（空=跟随全局）。当前 $ownCount 池自带网址，'
+                  '${preview.alreadySame} 池已与全局相同，共 ${preview.total} 池。',
+              'Pools may carry their own URL (empty = follow global). '
+                  '$ownCount pools have their own, ${preview.alreadySame} '
+                  'already match global, ${preview.total} total.',
+            ),
+            style: AppText.of(context).bodySmall().copyWith(
+                  fontSize: AppType.bodyCompact,
+                  height: 1.35,
+                  color: context.palette.textMuted,
+                ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: <Widget>[
+              FilledButton.tonal(
+                key: const ValueKey<String>('probe-url-apply-all'),
+                style: FilledButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                ),
+                onPressed: _confirmApplyProbeUrlToAll,
+                child: Text(context.pick('一键应用全部池', 'Apply to all pools')),
+              ),
+              OutlinedButton(
+                key: const ValueKey<String>('probe-url-clear-all'),
+                style: OutlinedButton.styleFrom(
+                  minimumSize: const Size(0, 44),
+                ),
+                onPressed: ownCount == 0 ? null : _confirmClearPoolProbeUrls,
+                child: Text(context.pick('清空跟随全局', 'Clear, follow global')),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            context.pick('定时应用', 'Scheduled apply'),
+            style: AppText.of(context).bodySmall().copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: context.palette.textSecondary,
+                ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final (int days, String label) in <(int, String)>[
+                (0, context.pick('关', 'Off')),
+                (1, context.pick('每天', 'Daily')),
+                (7, context.pick('每周', 'Weekly')),
+                (30, context.pick('每月', 'Monthly')),
+              ])
+                ChoiceChip(
+                  key: ValueKey<String>('probe-url-schedule-$days'),
+                  label: Text(label),
+                  selected: _engine.probeUrlApplyIntervalDays == days,
+                  onSelected: (_) => _engine.setProbeUrlApplyIntervalDays(days),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            lastLabel(),
+            style: AppText.of(context).bodySmall().copyWith(
+                  color: context.palette.textMuted,
+                ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmApplyProbeUrlToAll() async {
+    final preview = _engine.probeUrlApplyPreview;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(context.pick('一键应用全部池？', 'Apply to all pools?')),
+        content: Text(context.pick(
+          '将把全局测速网址写入全部池：覆盖 ${preview.willCover} 池，'
+              '已相同 ${preview.alreadySame} 池。池自带网址会被覆盖。',
+          'Writes the global probe URL into every pool: '
+              '${preview.willCover} overwritten, '
+              '${preview.alreadySame} already the same.',
+        )),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(context.pick('取消', 'Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('probe-url-apply-confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(context.pick('应用', 'Apply')),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final result = _engine.applyGlobalProbeUrlToAllPools();
+    showSkySnackBar(
+      context,
+      context.pick(
+        '已应用：覆盖 ${result.covered} 池，已相同 ${result.alreadySame} 池',
+        'Applied: ${result.covered} overwritten, '
+            '${result.alreadySame} already the same',
+      ),
+    );
+  }
+
+  Future<void> _confirmClearPoolProbeUrls() async {
+    final int count = _engine.poolProbeUrlCount;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(context.pick('清空跟随全局？', 'Clear and follow global?')),
+        content: Text(context.pick(
+          '将清空 $count 池自带的测速网址，全部改为跟随全局网址。',
+          'Clears the own probe URL of $count pools; '
+              'all will follow the global URL.',
+        )),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(context.pick('取消', 'Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('probe-url-clear-confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(context.pick('清空', 'Clear')),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    final int cleared = _engine.clearPoolProbeUrls();
+    showSkySnackBar(
+      context,
+      context.pick(
+          '已清空 $cleared 池，全部跟随全局', 'Cleared $cleared pools; all follow global'),
+    );
+  }
+
+  // -- 显示与省电 ----------------------------------------------------------
+  // 流量刷新 / 后台统计 / 首页动画：只管显示与采样频率，
+  // 不触发测速。内核日志只在「日志与级别」组。
+
+  Widget _displayPowerGroup() {
+    final AppSettings st = _settings;
+    final List<Widget> items = <Widget>[
+      _probeRow(
+        title: '流量刷新',
+        valueLabel: _secondsLabel(st.trafficRefreshSeconds),
+        subtitle: '前台网速与连接列表的刷新间隔',
+        children: _valueOptions<int>(
+          title: '流量刷新',
+          values: const <int>[1, 2, 5, 10],
+          current: st.trafficRefreshSeconds,
+          format: _secondsLabel,
+          onPick: (int v) =>
+              _save((AppSettings s) => s.trafficRefreshSeconds = v),
+          customEditor: (ValueChanged<int> save) => _CustomValueInput(
+            key: const ValueKey<String>('probe-custom-流量刷新'),
+            initialBase: st.trafficRefreshSeconds,
+            units: const <(String, int)>[('秒', 1), ('分钟', 60)],
+            minBase: 1,
+            maxBase: 60,
+            rangeHint: context.pick('1 – 60 秒', '1 – 60 s'),
+            onSave: save,
+          ),
+        ),
+      ),
+      _probeRow(
+        title: '后台流量统计',
+        valueLabel: st.backgroundTrafficStatsSeconds == 0
+            ? context.pick('停止（关闭）', 'Stopped (off)')
+            : _secondsLabel(st.backgroundTrafficStatsSeconds),
+        subtitle: '后台采样间隔，停止后回前台追平',
+        children: _valueOptions<int>(
+          title: '后台流量统计',
+          values: const <int>[60, 300, 900],
+          current: st.backgroundTrafficStatsSeconds,
+          format: _secondsLabel,
+          onPick: (int v) =>
+              _save((AppSettings s) => s.backgroundTrafficStatsSeconds = v),
+          specials: <({int value, String label})>[
+            (
+              value: 0,
+              label: context.pick('停止（关闭）', 'Stopped (off)'),
+            ),
+          ],
+          customEditor: (ValueChanged<int> save) => _CustomValueInput(
+            key: const ValueKey<String>('probe-custom-后台流量统计'),
+            initialBase: st.backgroundTrafficStatsSeconds == 0
+                ? 60
+                : st.backgroundTrafficStatsSeconds,
+            units: const <(String, int)>[
+              ('秒', 1),
+              ('分钟', 60),
+              ('小时', 3600),
+            ],
+            minBase: 60,
+            maxBase: 3600,
+            rangeHint: context.pick('1 分钟 – 1 小时', '1 min – 1 h'),
+            onSave: save,
+          ),
+        ),
+      ),
+      _probeRow(
+        title: '首页动画',
+        valueLabel: st.homeAnimation == 'always'
+            ? context.tr('一直播放')
+            : context.pick('几秒后停止', 'Stop after a few seconds'),
+        subtitle: '连接后光环动画，停止更省电',
+        children: _valueOptions<String>(
+          title: '首页动画',
+          values: const <String>['always', 'stopAfter'],
+          current: st.homeAnimation,
+          format: (String v) => v == 'always'
+              ? context.tr('一直播放')
+              : context.pick('几秒后停止', 'Stop after a few seconds'),
+          onPick: (String v) => _save((AppSettings s) => s.homeAnimation = v),
+        ),
+      ),
+    ];
+    return SkyGroupCard(
+      children: <Widget>[
+        for (int i = 0; i < items.length; i++) ...<Widget>[
+          if (i > 0) Divider(height: 1, color: context.palette.border),
+          items[i],
+        ],
+      ],
+    );
+  }
 
   Widget _chipRow({
     required String title,
@@ -2891,816 +3991,6 @@ class _SettingsContentState extends State<_SettingsContent>
           ],
         ),
       ),
-    );
-  }
-
-  /// 一键套用测速预设：十个单项一起写（引擎监听后热重载 /
-  /// 重启测速定时器）。三档都关详细日志，若当前开着，与高级里
-  /// 手动切「仅警告」一致地同步方案日志级别。
-  void _applyProbePreset(ProbePreset preset) {
-    final bool wasVerbose = _settings.verboseCoreLogs;
-    _save((AppSettings s) => s.applyProbePreset(preset));
-    if (wasVerbose) {
-      _applyProfile(_profile.copyWith(logLevel: 'warn'));
-    }
-  }
-
-  /// 展开一行后尽量把整行滚进视野（行顶对齐视口上部，
-  /// 面板再高也能先看到标题与当前选中项）。
-  void _scrollPowerRowIntoView(String title) {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final BuildContext? rowContext = _rowKeys[title]?.currentContext;
-      if (rowContext == null) return;
-      Scrollable.ensureVisible(
-        rowContext,
-        alignment: 0.08,
-        duration: AppMotion.effective(context, AppMotion.medium),
-        curve: AppMotion.easeOut,
-      );
-    });
-  }
-
-  /// 测速与省电列表行：默认只占一行（名称 + 当前值），点开
-  /// 才展开一行说明 + 内嵌面板选项。手风琴：点新行收旧行，
-  /// 再点本行折叠；展开状态记在 [_expandedPowerRow]，
-  /// 搜索定位时直接展开目标行。
-  Widget _powerRow({
-    required String title,
-    required String valueLabel,
-    required String subtitle,
-    required List<Widget> children,
-  }) {
-    final bool expanded = _expandedPowerRow == title;
-    return _anchoredRow(
-      context,
-      title,
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          InkWell(
-            key: ValueKey<String>('power-row-$title'),
-            onTap: () {
-              final bool opening = !expanded;
-              setState(() {
-                _expandedPowerRow = opening ? title : null;
-                _customEditorRow = null;
-              });
-              if (opening) _scrollPowerRowIntoView(title);
-            },
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 52),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      context.tr(title),
-                      style: AppText.of(context)
-                          .body()
-                          .copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.sm),
-                  // 值贴右（上限内折行），不再被标题列挤到中间。
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 190),
-                    child: Text(
-                      valueLabel,
-                      textAlign: TextAlign.end,
-                      style: AppText.of(context).bodySmall().copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: context.palette.textMuted,
-                          ),
-                    ),
-                  ),
-                  AnimatedRotation(
-                    turns: expanded ? 0.5 : 0,
-                    duration: AppMotion.effective(context, AppMotion.quick),
-                    child: Icon(
-                      Icons.expand_more,
-                      size: 20,
-                      color: context.palette.textMuted,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (expanded)
-            Padding(
-              padding: const EdgeInsets.only(bottom: AppSpacing.md),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  Text(
-                    context.tr(subtitle),
-                    style: AppText.of(context).bodySmall().copyWith(
-                          fontSize: AppType.bodyCompact,
-                          height: 1.35,
-                          color: context.palette.textMuted,
-                        ),
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                  Container(
-                    key: ValueKey<String>('power-panel-$title'),
-                    decoration: BoxDecoration(
-                      color: context.palette.surfaceMuted,
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                      border: Border.all(color: context.palette.border),
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: <Widget>[
-                          for (int i = 0; i < children.length; i++) ...<Widget>[
-                            if (i > 0)
-                              Divider(
-                                height: 1,
-                                thickness: 1,
-                                color: context.palette.border,
-                              ),
-                            children[i],
-                          ],
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  /// 展开面板里的一行选项：值为主标签，档位 / 推荐等做
-  /// 徽标跟在值后；整行可点（≥44），选中整行淡主色底 +
-  /// 加粗 + 勾。十项与预设行共用同一形态。
-  Widget _powerOption({
-    required String optionKey,
-    required String label,
-    List<String> badges = const <String>[],
-    String? summary,
-    required bool selected,
-    bool showChevron = false,
-    bool chevronExpanded = false,
-    required VoidCallback? onTap,
-  }) {
-    return Material(
-      color: selected
-          ? context.palette.primarySolid.withValues(alpha: 0.12)
-          : AppColors.transparent,
-      child: InkWell(
-        key: ValueKey<String>(optionKey),
-        onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 44),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.md,
-              vertical: AppSpacing.sm,
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Wrap(
-                        spacing: AppSpacing.xs,
-                        runSpacing: AppSpacing.xs,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[
-                          Text(
-                            label,
-                            style: AppText.of(context).body().copyWith(
-                                  fontWeight: selected
-                                      ? FontWeight.w700
-                                      : FontWeight.w500,
-                                  color: onTap == null && !selected
-                                      ? context.palette.textMuted
-                                      : context.palette.textPrimary,
-                                ),
-                          ),
-                          for (final String badge in badges) _powerBadge(badge),
-                        ],
-                      ),
-                      if (summary != null) ...<Widget>[
-                        const SizedBox(height: AppSpacing.xxs),
-                        Text(
-                          summary,
-                          style: AppText.of(context).bodySmall().copyWith(
-                                fontSize: AppType.bodyCompact,
-                                height: 1.35,
-                                color: context.palette.textMuted,
-                              ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                SizedBox(
-                  width: 24,
-                  child: selected
-                      ? Icon(
-                          Icons.check,
-                          size: 20,
-                          color: context.palette.primarySolid,
-                        )
-                      : showChevron
-                          ? AnimatedRotation(
-                              turns: chevronExpanded ? 0.5 : 0,
-                              duration:
-                                  AppMotion.effective(context, AppMotion.quick),
-                              child: Icon(
-                                Icons.expand_more,
-                                size: 20,
-                                color: context.palette.textMuted,
-                              ),
-                            )
-                          : null,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 选项徽标：[省电] [均衡] [灵敏] [推荐] [三档] [排查]。
-  /// 推荐用主色强调，其余中性描边。
-  Widget _powerBadge(String label) {
-    final bool recommended = label == context.pick('推荐', 'Recommended');
-    return Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.s6,
-        vertical: AppSpacing.xxs,
-      ),
-      decoration: BoxDecoration(
-        color: recommended
-            ? context.palette.primarySolid.withValues(alpha: 0.16)
-            : context.palette.surfaceElevated,
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        border: Border.all(
-          color: recommended
-              ? context.palette.primarySolid.withValues(alpha: 0.35)
-              : context.palette.border,
-        ),
-      ),
-      child: Text(
-        label,
-        style: AppText.of(context).caption().copyWith(
-              fontSize: AppType.label,
-              height: 1.2,
-              fontWeight: FontWeight.w700,
-              color: recommended
-                  ? context.palette.primarySolid
-                  : context.palette.textSecondary,
-            ),
-      ),
-    );
-  }
-
-  String _presetName(ProbePreset preset) => switch (preset) {
-        ProbePreset.powerSaver => context.tr('省电'),
-        ProbePreset.balanced => context.tr('均衡'),
-        ProbePreset.sensitive => context.tr('灵敏'),
-        ProbePreset.custom => context.tr('自定义'),
-      };
-
-  /// 某一单项的统一选项列表：三档预设值与特殊选项（打开时 /
-  /// 关闭 / 手动 / 停止 / 详细）按值去重合并——同值只出一行，
-  /// 档位名与特殊标签都变成徽标补在值后，含均衡的加 [推荐]。
-  /// 点一行只改这一项（档位随即派生为自定义，除非改回与某档
-  /// 十项全等）。[customEditor] 非空时末尾加次级「自定义…」
-  /// 行：当前值不在统一选项里时它显示「自定义·<值>」并打勾、
-  /// 自动展开编辑器；否则点它才展开编辑器，保存成预设值后
-  /// 编辑器收起、勾回到对应选项行。恰一行打勾。
-  List<Widget> _powerItemOptions<T>({
-    required String title,
-    required T Function(ProbePresetValues values) pick,
-    required T current,
-    required String Function(T value) format,
-    required ValueChanged<T> onPick,
-    List<({T value, String label, List<String> badges, String? optionKey})>
-        specials = const [],
-    bool collapseAllPresets = false,
-    Widget Function(ValueChanged<T> saveValue)? customEditor,
-  }) {
-    final List<
-        ({
-          T value,
-          String label,
-          List<ProbePreset> presets,
-          List<String> badges,
-          String? optionKey
-        })> entries = <({
-      T value,
-      String label,
-      List<ProbePreset> presets,
-      List<String> badges,
-      String? optionKey
-    })>[];
-    for (final ProbePreset preset in const <ProbePreset>[
-      ProbePreset.powerSaver,
-      ProbePreset.balanced,
-      ProbePreset.sensitive,
-    ]) {
-      final T value = pick(probePresetValues[preset]!);
-      final int index = entries.indexWhere((e) => e.value == value);
-      if (index >= 0) {
-        entries[index].presets.add(preset);
-      } else {
-        entries.add((
-          value: value,
-          label: format(value),
-          presets: <ProbePreset>[preset],
-          badges: <String>[],
-          optionKey: null,
-        ));
-      }
-    }
-    for (final special in specials) {
-      final int index = entries.indexWhere((e) => e.value == special.value);
-      if (index >= 0) {
-        final entry = entries[index];
-        entries[index] = (
-          value: entry.value,
-          label: special.label,
-          presets: entry.presets,
-          badges: <String>[
-            ...entry.badges,
-            for (final String badge in special.badges)
-              if (!entry.badges.contains(badge)) badge,
-          ],
-          optionKey: special.optionKey ?? entry.optionKey,
-        );
-      } else {
-        entries.add((
-          value: special.value,
-          label: special.label,
-          presets: <ProbePreset>[],
-          badges: special.badges,
-          optionKey: special.optionKey,
-        ));
-      }
-    }
-    List<String> badgesFor(
-        ({
-          T value,
-          String label,
-          List<ProbePreset> presets,
-          List<String> badges,
-          String? optionKey
-        }) entry) {
-      final List<String> badges = <String>[
-        if (collapseAllPresets && entry.presets.length == 3)
-          context.pick('三档', 'All presets')
-        else
-          ...entry.presets.map(_presetName),
-        if (entry.presets.contains(ProbePreset.balanced))
-          context.pick('推荐', 'Recommended'),
-        ...entry.badges,
-      ];
-      return badges.toSet().toList();
-    }
-
-    final bool isCustom =
-        customEditor != null && entries.every((e) => e.value != current);
-    final bool editorOpen = isCustom || _customEditorRow == title;
-    void saveCustom(T value) {
-      onPick(value);
-      if (entries.any((e) => e.value == value)) {
-        setState(() => _customEditorRow = null);
-      }
-    }
-
-    return <Widget>[
-      for (final entry in entries)
-        _powerOption(
-          optionKey: entry.optionKey ?? 'power-preset-$title-${entry.value}',
-          label: entry.label,
-          badges: badgesFor(entry),
-          selected: current == entry.value,
-          onTap: () {
-            // 选了统一选项就收起手动点开的自定义编辑器。
-            if (_customEditorRow == title) {
-              setState(() => _customEditorRow = null);
-            }
-            onPick(entry.value);
-          },
-        ),
-      if (customEditor != null)
-        _powerOption(
-          optionKey: 'power-custom-row-$title',
-          label: isCustom
-              ? '${context.tr('自定义')}·${format(current)}'
-              : '${context.tr('自定义')}…',
-          selected: isCustom,
-          showChevron: !isCustom,
-          chevronExpanded: editorOpen,
-          onTap: isCustom
-              ? () {}
-              : () {
-                  final bool opening = _customEditorRow != title;
-                  setState(() => _customEditorRow = opening ? title : null);
-                  if (opening) _scrollPowerRowIntoView(title);
-                },
-        ),
-      if (customEditor != null && editorOpen) customEditor(saveCustom),
-    ];
-  }
-
-  /// 秒数的人话标签：30 秒 / 5 分钟 / 1 小时 / 1 分 30 秒。
-  String _secondsLabel(int seconds) {
-    if (seconds % 3600 == 0) {
-      return '${seconds ~/ 3600} ${context.pick('小时', 'h')}';
-    }
-    if (seconds % 60 == 0) {
-      return '${seconds ~/ 60} ${context.pick('分钟', 'min')}';
-    }
-    if (seconds > 60) {
-      return '${seconds ~/ 60} ${context.pick('分', 'm')} '
-          '${seconds % 60} ${context.pick('秒', 's')}';
-    }
-    return '$seconds ${context.pick('秒', 's')}';
-  }
-
-  String _minutesLabel(int minutes) => _secondsLabel(minutes * 60);
-
-  String _exitProbeLabel(String timing) => switch (timing) {
-        'onOpen' => context.tr('打开时'),
-        'off' => context.pick('关闭', 'Off'),
-        _ => _secondsLabel(int.tryParse(timing) ?? 0),
-      };
-
-  /// 测速预设行：折叠只显示当前档，展开选档一键套用十项；
-  /// 当前为自定义时多出一行打勾的「自定义」（点它无动作，
-  /// 点任一档覆盖）。与单项同形态：档名为主标签 + 徽标，
-  /// 一行短摘要在标签下。
-  Widget _probePresetRow(ProbePreset current) {
-    String summary(ProbePreset preset) => switch (preset) {
-          ProbePreset.powerSaver => context.pick(
-              '出口打开时 · 全部手动 · 后台停止', 'On open · manual all · background off'),
-          ProbePreset.balanced => context.pick('出口打开时 · 全部手动 · urltest 15 分钟',
-              'On open · manual all · urltest 15 min'),
-          ProbePreset.sensitive => context.pick(
-              '出口 30 秒 · 全部 15 分钟 · urltest 5 分钟',
-              'Exit 30 s · all 15 min · urltest 5 min'),
-          ProbePreset.custom => context.pick(
-              '单项已微调，点任一档覆盖', 'Fine-tuned; tap a preset to overwrite'),
-        };
-    return _powerRow(
-      title: '测速预设',
-      valueLabel: current == ProbePreset.balanced
-          ? '${_presetName(current)} · ${context.pick('推荐', 'Recommended')}'
-          : _presetName(current),
-      subtitle: '十项一起套用，下面也可逐项改',
-      children: <Widget>[
-        for (final ProbePreset preset in const <ProbePreset>[
-          ProbePreset.powerSaver,
-          ProbePreset.balanced,
-          ProbePreset.sensitive,
-        ])
-          _powerOption(
-            optionKey: 'probe-preset-${preset.name}',
-            label: _presetName(preset),
-            badges: <String>[
-              if (preset == ProbePreset.balanced)
-                context.pick('推荐', 'Recommended'),
-            ],
-            summary: summary(preset),
-            selected: current == preset,
-            onTap: () => _applyProbePreset(preset),
-          ),
-        if (current == ProbePreset.custom)
-          _powerOption(
-            optionKey: 'probe-preset-custom',
-            label: _presetName(ProbePreset.custom),
-            summary: summary(ProbePreset.custom),
-            selected: true,
-            onTap: null,
-          ),
-      ],
-    );
-  }
-
-  Widget _powerGroup() {
-    final AppSettings st = _settings;
-    final bool verboseLog = st.verboseCoreLogs;
-    final int? exitSeconds = int.tryParse(st.exitProbeTiming);
-    // 十个单项各一行手风琴：四套测速调度在前，省电项在后。
-    // 每项展开 = 一行短说明 + 统一去重选项面板（值 + 档位
-    // 徽标，恰一勾）+ 次级「自定义…」编辑器（数值项）。
-    final List<Widget> items = <Widget>[
-      _probePresetRow(st.probePreset),
-      // Same global switch as 首页出口卡 / 代理池面板 / 规则编辑：
-      // one settings field, flipping anywhere flips everywhere.
-      // Not part of the ten-item probe presets.
-      _anchoredRow(
-        context,
-        '手动故障切换',
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-          child: ManualFailoverSwitchRow(
-            value: st.manualFailoverEnabled,
-            onChanged: (bool v) =>
-                _save((AppSettings s) => s.manualFailoverEnabled = v),
-          ),
-        ),
-      ),
-      _powerRow(
-        title: '当前出口定时测速',
-        valueLabel: _exitProbeLabel(st.exitProbeTiming),
-        subtitle: '只管兜底出口池，刚测过不重复测',
-        children: _powerItemOptions<String>(
-          title: '当前出口定时测速',
-          pick: (ProbePresetValues v) => v.exitProbeTiming,
-          current: st.exitProbeTiming,
-          format: _exitProbeLabel,
-          onPick: (String v) => _save((AppSettings s) => s.exitProbeTiming = v),
-          specials: <({
-            String value,
-            String label,
-            List<String> badges,
-            String? optionKey
-          })>[
-            (
-              value: 'onOpen',
-              label: context.tr('打开时'),
-              badges: <String>[],
-              optionKey: 'power-option-当前出口定时测速-onOpen',
-            ),
-            (
-              value: 'off',
-              label: context.pick('关闭', 'Off'),
-              badges: <String>[],
-              optionKey: 'power-option-当前出口定时测速-off',
-            ),
-          ],
-          customEditor: (ValueChanged<String> save) => _CustomValueInput(
-            key: const ValueKey<String>('power-custom-当前出口定时测速'),
-            initialBase: exitSeconds ?? 300,
-            units: const <(String, int)>[
-              ('秒', 1),
-              ('分钟', 60),
-              ('小时', 3600),
-            ],
-            minBase: 10,
-            maxBase: 86400,
-            rangeHint: context.pick('10 秒 – 24 小时', '10 s – 24 h'),
-            onSave: (int seconds) => save('$seconds'),
-          ),
-        ),
-      ),
-      _powerRow(
-        title: '全部节点定时测速',
-        valueLabel: st.allNodesProbeIntervalMinutes == 0
-            ? context.pick('手动（关闭定时）', 'Manual (timer off)')
-            : _minutesLabel(st.allNodesProbeIntervalMinutes),
-        subtitle: '手动只在点测速时测，定时只补到期池',
-        children: _powerItemOptions<int>(
-          title: '全部节点定时测速',
-          pick: (ProbePresetValues v) => v.allNodesProbeIntervalMinutes,
-          current: st.allNodesProbeIntervalMinutes,
-          format: (int v) => v == 0
-              ? context.pick('手动（关闭定时）', 'Manual (timer off)')
-              : _minutesLabel(v),
-          onPick: (int v) =>
-              _save((AppSettings s) => s.allNodesProbeIntervalMinutes = v),
-          specials: <({
-            int value,
-            String label,
-            List<String> badges,
-            String? optionKey
-          })>[
-            (
-              value: 0,
-              label: context.pick('手动（关闭定时）', 'Manual (timer off)'),
-              badges: <String>[],
-              optionKey: 'power-option-全部节点定时测速-0',
-            ),
-          ],
-          customEditor: (ValueChanged<int> save) => _CustomValueInput(
-            key: const ValueKey<String>('power-custom-全部节点定时测速'),
-            initialBase: st.allNodesProbeIntervalMinutes == 0
-                ? 15
-                : st.allNodesProbeIntervalMinutes,
-            units: const <(String, int)>[('分钟', 1), ('小时', 60)],
-            minBase: 1,
-            maxBase: 1440,
-            rangeHint: context.pick('1 分钟 – 24 小时', '1 min – 24 h'),
-            onSave: save,
-          ),
-        ),
-      ),
-      _powerRow(
-        title: '故障切换检查',
-        valueLabel: _secondsLabel(st.failoverCheckIntervalSeconds),
-        subtitle: '故障转移 / 负载均衡池的检查周期',
-        children: _powerItemOptions<int>(
-          title: '故障切换检查',
-          pick: (ProbePresetValues v) => v.failoverCheckIntervalSeconds,
-          current: st.failoverCheckIntervalSeconds,
-          format: _secondsLabel,
-          onPick: (int v) =>
-              _save((AppSettings s) => s.failoverCheckIntervalSeconds = v),
-          customEditor: (ValueChanged<int> save) => _CustomValueInput(
-            key: const ValueKey<String>('power-custom-故障切换检查'),
-            initialBase: st.failoverCheckIntervalSeconds,
-            units: const <(String, int)>[
-              ('秒', 1),
-              ('分钟', 60),
-              ('小时', 3600),
-            ],
-            minBase: 10,
-            maxBase: 3600,
-            rangeHint: context.pick('10 秒 – 1 小时', '10 s – 1 h'),
-            onSave: save,
-          ),
-        ),
-      ),
-      _powerRow(
-        title: 'urltest 测试间隔',
-        valueLabel: _minutesLabel(st.urltestIntervalMinutes),
-        subtitle: '自动池测速周期，智能取一半',
-        children: _powerItemOptions<int>(
-          title: 'urltest 测试间隔',
-          pick: (ProbePresetValues v) => v.urltestIntervalMinutes,
-          current: st.urltestIntervalMinutes,
-          format: _minutesLabel,
-          onPick: (int v) =>
-              _save((AppSettings s) => s.urltestIntervalMinutes = v),
-          customEditor: (ValueChanged<int> save) => _CustomValueInput(
-            key: const ValueKey<String>('power-custom-urltest 测试间隔'),
-            initialBase: st.urltestIntervalMinutes,
-            units: const <(String, int)>[('分钟', 1), ('小时', 60)],
-            minBase: 1,
-            maxBase: 60,
-            rangeHint: context.pick('1 – 60 分钟', '1 – 60 min'),
-            onSave: save,
-          ),
-        ),
-      ),
-      _powerRow(
-        title: 'urltest 切换容差',
-        valueLabel: '${st.urltestToleranceMs}ms',
-        subtitle: '快过容差才切换；智能至少 100ms',
-        children: _powerItemOptions<int>(
-          title: 'urltest 切换容差',
-          pick: (ProbePresetValues v) => v.urltestToleranceMs,
-          current: st.urltestToleranceMs,
-          format: (int v) => '${v}ms',
-          onPick: (int v) => _save((AppSettings s) => s.urltestToleranceMs = v),
-          customEditor: (ValueChanged<int> save) => _CustomValueInput(
-            key: const ValueKey<String>('power-custom-urltest 切换容差'),
-            initialBase: st.urltestToleranceMs,
-            units: const <(String, int)>[('ms', 1)],
-            minBase: 0,
-            maxBase: 1000,
-            rangeHint: '0 – 1000ms',
-            onSave: save,
-          ),
-        ),
-      ),
-      _powerRow(
-        title: 'Unified delay',
-        valueLabel: _onOff(st.unifiedDelayEnabled),
-        subtitle: '手动与全部节点测速跑两轮取第二轮',
-        children: _powerItemOptions<bool>(
-          title: 'Unified delay',
-          pick: (ProbePresetValues v) => v.unifiedDelayEnabled,
-          current: st.unifiedDelayEnabled,
-          format: _onOff,
-          onPick: (bool v) =>
-              _save((AppSettings s) => s.unifiedDelayEnabled = v),
-        ),
-      ),
-      _powerRow(
-        title: '流量刷新',
-        valueLabel: _secondsLabel(st.trafficRefreshSeconds),
-        subtitle: '前台网速与连接列表的刷新间隔',
-        children: _powerItemOptions<int>(
-          title: '流量刷新',
-          pick: (ProbePresetValues v) => v.trafficRefreshSeconds,
-          current: st.trafficRefreshSeconds,
-          format: _secondsLabel,
-          onPick: (int v) =>
-              _save((AppSettings s) => s.trafficRefreshSeconds = v),
-          customEditor: (ValueChanged<int> save) => _CustomValueInput(
-            key: const ValueKey<String>('power-custom-流量刷新'),
-            initialBase: st.trafficRefreshSeconds,
-            units: const <(String, int)>[('秒', 1), ('分钟', 60)],
-            minBase: 1,
-            maxBase: 60,
-            rangeHint: context.pick('1 – 60 秒', '1 – 60 s'),
-            onSave: save,
-          ),
-        ),
-      ),
-      _powerRow(
-        title: '后台流量统计',
-        valueLabel: st.backgroundTrafficStatsSeconds == 0
-            ? context.pick('停止（关闭）', 'Stopped (off)')
-            : _secondsLabel(st.backgroundTrafficStatsSeconds),
-        subtitle: '后台采样间隔，停止后回前台追平',
-        children: _powerItemOptions<int>(
-          title: '后台流量统计',
-          pick: (ProbePresetValues v) => v.backgroundTrafficStatsSeconds,
-          current: st.backgroundTrafficStatsSeconds,
-          format: (int v) => v == 0
-              ? context.pick('停止（关闭）', 'Stopped (off)')
-              : _secondsLabel(v),
-          onPick: (int v) =>
-              _save((AppSettings s) => s.backgroundTrafficStatsSeconds = v),
-          specials: <({
-            int value,
-            String label,
-            List<String> badges,
-            String? optionKey
-          })>[
-            (
-              value: 0,
-              label: context.pick('停止（关闭）', 'Stopped (off)'),
-              badges: <String>[],
-              optionKey: 'power-option-后台流量统计-0',
-            ),
-          ],
-          customEditor: (ValueChanged<int> save) => _CustomValueInput(
-            key: const ValueKey<String>('power-custom-后台流量统计'),
-            initialBase: st.backgroundTrafficStatsSeconds == 0
-                ? 60
-                : st.backgroundTrafficStatsSeconds,
-            units: const <(String, int)>[
-              ('秒', 1),
-              ('分钟', 60),
-              ('小时', 3600),
-            ],
-            minBase: 10,
-            maxBase: 3600,
-            rangeHint: context.pick('10 秒 – 1 小时', '10 s – 1 h'),
-            onSave: save,
-          ),
-        ),
-      ),
-      _powerRow(
-        title: '首页动画',
-        valueLabel: st.homeAnimation == 'always'
-            ? context.tr('一直播放')
-            : context.pick('几秒后停止', 'Stop after a few seconds'),
-        subtitle: '连接后光环动画，停止更省电',
-        children: _powerItemOptions<String>(
-          title: '首页动画',
-          pick: (ProbePresetValues v) => v.homeAnimation,
-          current: st.homeAnimation,
-          format: (String v) => v == 'always'
-              ? context.tr('一直播放')
-              : context.pick('几秒后停止', 'Stop after a few seconds'),
-          onPick: (String v) => _save((AppSettings s) => s.homeAnimation = v),
-        ),
-      ),
-      _powerRow(
-        title: '内核日志',
-        valueLabel:
-            verboseLog ? context.pick('详细', 'Verbose') : context.tr('仅警告'),
-        subtitle: '详细只建议排查问题时打开',
-        children: _powerItemOptions<bool>(
-          title: '内核日志',
-          pick: (ProbePresetValues v) => v.verboseCoreLogs,
-          current: verboseLog,
-          format: (bool v) =>
-              v ? context.pick('详细', 'Verbose') : context.tr('仅警告'),
-          onPick: (bool v) {
-            _save((AppSettings s) => s.verboseCoreLogs = v);
-            _applyProfile(_profile.copyWith(logLevel: v ? 'debug' : 'warn'));
-          },
-          specials: <({
-            bool value,
-            String label,
-            List<String> badges,
-            String? optionKey
-          })>[
-            (
-              value: true,
-              label: context.pick('详细', 'Verbose'),
-              badges: <String>[context.pick('排查', 'Debug')],
-              optionKey: 'power-option-内核日志-verbose',
-            ),
-          ],
-          collapseAllPresets: true,
-        ),
-      ),
-    ];
-    return SkyGroupCard(
-      children: <Widget>[
-        for (int i = 0; i < items.length; i++) ...<Widget>[
-          if (i > 0) Divider(height: 1, color: context.palette.border),
-          items[i],
-        ],
-      ],
     );
   }
 
@@ -3803,8 +4093,8 @@ class _SettingsContentState extends State<_SettingsContent>
     final String mode = _settings.perAppMode;
     final int count = _settings.perAppPackages.length;
     final String modeLabel = switch (mode) {
-      'include' => count == 0 ? '仅所选应用进隧道（未选=全部）' : '仅 $count 个应用进隧道',
-      'exclude' => count == 0 ? '所选应用绕过隧道（未选=全部进）' : '$count 个应用绕过隧道',
+      'include' => count == 0 ? '仅所选应用进隧道（未选将拒绝启动）' : '仅 $count 个应用进隧道',
+      'exclude' => count == 0 ? '所选应用绕过隧道（未选=全部进隧道）' : '$count 个应用绕过隧道',
       _ => '全部进隧道 · 热重载',
     };
     final DeviceState? device = _deviceState;
@@ -3846,7 +4136,9 @@ class _SettingsContentState extends State<_SettingsContent>
                     ? (count == 0
                         ? '尚未选择 · 选中的应用不经过隧道（银行、支付等）'
                         : '已选 $count 个应用不经过隧道（银行、支付等）')
-                    : (count == 0 ? '尚未选择' : '已选 $count 个应用'),
+                    : (count == 0
+                        ? '尚未选择 · 未选时拒绝启动，不会变成全部应用进隧道'
+                        : '已选 $count 个应用'),
                 onTap: () async {
                   final List<String>? picked = await showAppPickerSheet(
                     context,
@@ -4093,7 +4385,7 @@ class _SettingsContentState extends State<_SettingsContent>
               icon: Icons.block_outlined,
               color: AppColors.catOrange,
               title: 'QUIC 拦截',
-              subtitle: '拒绝境外 QUIC（UDP/443）回退 TCP，域名规则更准；随场景保存',
+              subtitle: '系统规则拒绝未被广告/私有/国内直连先命中的 QUIC（UDP/443）回退 TCP；随场景保存',
               value: _profile.blockQuic,
               onChanged: tun
                   ? (bool v) => _applyProfile(_profile.copyWith(blockQuic: v))

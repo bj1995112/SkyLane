@@ -3620,8 +3620,8 @@ class _PolicyMapper {
           regionFilter: List<String>.of(old.regionFilter),
           excludedNodeIds: List<String>.of(old.excludedNodeIds),
           chainNodeIds: List<String>.of(pool.chainNodeIds),
-          // Local dynamic conditions / urltest tuning are user
-          // edits on this pool; an update must not wipe them.
+          // Local dynamic conditions are user edits on this
+          // pool; an update must not wipe them.
           sourceSubscriptionIds: List<String>.of(old.sourceSubscriptionIds),
           protocolFilter: List<String>.of(old.protocolFilter),
           nameKeywords: List<String>.of(old.nameKeywords),
@@ -3633,9 +3633,10 @@ class _PolicyMapper {
           selectorType: pool.selectorType,
           selectedNodeId: pool.selectedNodeId,
           sourceSubscriptionId: sourceSubscriptionId,
-          urltestUrl: old.urltestUrl,
-          urltestIntervalSeconds: old.urltestIntervalSeconds,
-          urltestToleranceMs: old.urltestToleranceMs,
+          // Provider's own probe URL follows the provider (like
+          // the selector); the import diff prompt offers
+          // overwriting it with the global URL.
+          urltestUrl: pool.urltestUrl,
         );
         usedNames.add(old.name);
         continue;
@@ -3675,6 +3676,7 @@ class _PolicyMapper {
           selectorType: pool.selectorType,
           selectedNodeId: pool.selectedNodeId,
           sourceSubscriptionId: sourceSubscriptionId,
+          urltestUrl: pool.urltestUrl,
         ),
       );
     }
@@ -3776,6 +3778,18 @@ class _PolicyMapper {
         _warn('策略组「$groupName」类型 $type 无对应选择器，已跳过该组');
         return null;
     }
+  }
+
+  /// A group's own probe URL as [ExitPool.urltestUrl]: Clash
+  /// proxy-groups and sing-box urltest outbounds both spell it
+  /// `url`. Empty/missing follows the global probe URL; a
+  /// malformed value is kept (compiler falls back + warns, the
+  /// import diff prompt can overwrite it with the global one).
+  /// Group `interval` / `tolerance` are deliberately not read:
+  /// interval/tolerance stay global per selector mode.
+  String? _groupProbeUrl(Map<String, dynamic> group) {
+    final String raw = (group['url'] ?? '').toString().trim();
+    return raw.isEmpty ? null : raw;
   }
 
   void _buildClashPools(List<Map<String, dynamic>> groups) {
@@ -3960,6 +3974,7 @@ class _PolicyMapper {
           selectorType: selector,
           selectedNodeId: selected,
           sourceSubscriptionId: sourceSubscriptionId,
+          urltestUrl: _groupProbeUrl(group),
         ),
       );
       _poolIdByName.putIfAbsent(name, () => poolId);
@@ -4080,6 +4095,7 @@ class _PolicyMapper {
           selectorType: selector,
           selectedNodeId: selected,
           sourceSubscriptionId: sourceSubscriptionId,
+          urltestUrl: _groupProbeUrl(group),
         ),
       );
       _poolIdByName.putIfAbsent(name, () => poolId);

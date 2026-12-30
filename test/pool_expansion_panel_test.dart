@@ -58,11 +58,12 @@ ProxyNode _node(String id, String name, String region) => ProxyNode(
 }
 
 void _expectSharedPanel() {
-  // Mode control: three segments + advanced chips + note.
+  // Mode control: five modes in one row + numeric note.
   expect(find.text('自动'), findsWidgets);
   expect(find.text('智能'), findsOneWidget);
   expect(find.text('手动'), findsOneWidget);
-  expect(find.text('高级：'), findsOneWidget);
+  expect(find.text('高级：'), findsNothing);
+  expect(find.textContaining('每 15 分钟'), findsOneWidget);
   expect(find.text('故障转移'), findsOneWidget);
   expect(find.text('负载均衡'), findsOneWidget);
   // Actions: edit + speed capsules, enable switch; delete and
@@ -114,18 +115,18 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.byIcon(Icons.keyboard_arrow_down).first);
+    await tester.tap(find.byIcon(Icons.expand_more).first);
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     _expectSharedPanel();
 
-    // Advanced mode writes through to the engine pool.
+    // Failover segment writes through to the engine pool.
     await tester.ensureVisible(find.text('故障转移'));
     await tester.tap(find.text('故障转移'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(setup.engine.profile.poolById('pool-main')!.selectorType,
         SelectorType.failover);
-    expect(find.textContaining('当前为故障转移模式'), findsOneWidget);
+    expect(find.textContaining('故障转移：每 2 分钟'), findsOneWidget);
 
     // Tapping a member pins it manually; restore returns to the
     // remembered advanced mode.
@@ -213,7 +214,7 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.byIcon(Icons.keyboard_arrow_down).first);
+    await tester.tap(find.byIcon(Icons.expand_more).first);
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     expect(find.text('显示更多（已显示 60 / 65）'), findsOneWidget);

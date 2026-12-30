@@ -126,7 +126,8 @@ class FetchResult {
 
 /// GET [url]; when [proxyPort] > 0 the request goes through the
 /// local mixed inbound so kernel routing picks the exit, otherwise
-/// no HTTP proxy is used (a running TUN may still capture it).
+/// no HTTP proxy is used and the request is a direct baseline
+/// (this app's traffic never enters the TUN, connected or not).
 /// The mixed inbound requires auth (probe_auth.dart); diagnostics
 /// present the unified internal credential for the running mode
 /// (ordinary local user, or LAN credential when LAN sharing

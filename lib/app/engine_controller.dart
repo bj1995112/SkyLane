@@ -49,7 +49,7 @@ import '../core/ruleset_recommendation.dart';
 import '../core/ruleset_sources.dart';
 import '../core/ruleset_updater.dart';
 import '../data/app_controller.dart';
-import '../data/app_store.dart';
+import '../data/app_store.dart' hide kDefaultProbeUrl;
 import '../data/daily_traffic.dart';
 import '../data/node_probe.dart';
 import '../platform/device_state.dart';
@@ -647,6 +647,7 @@ class SessionDestination {
     required this.lastActiveAt,
     required this.liveConnections,
     this.sourceApps = const <ConnectionOrigin>[],
+    this.routeOutbounds = const <String>[],
   });
 
   final String host;
@@ -656,7 +657,16 @@ class SessionDestination {
   final int connections;
   final int uplinkBytes;
   final int downlinkBytes;
+
+  /// Final exits used (node tags / direct), first-seen order.
+  /// Route heads live in [routeOutbounds] — mixing both here made
+  /// the row read 经 <pool>、<node> and the detail sheet present
+  /// the node as a matched policy and the pool as an exit.
   final List<String> outbounds;
+
+  /// Route heads used (pool / `<policy>出口` / direct): the
+  /// matched-policy side of this destination's traffic.
+  final List<String> routeOutbounds;
   final DateTime lastActiveAt;
 
   /// Of [connections], how many are still live right now.
@@ -720,6 +730,7 @@ class _SessionDestinationAcc {
   int uplinkBytes = 0;
   int downlinkBytes = 0;
   final List<String> outbounds = <String>[];
+  final List<String> routeOutbounds = <String>[];
   DateTime lastActiveAt;
 
   /// Source origins by [ConnectionOrigin.key] with a per-key
@@ -750,6 +761,17 @@ class _SessionAppAcc {
 class _AppAttribution {
   _AppAttribution(this.key);
   String key;
+  int uplinkBytes = 0;
+  int downlinkBytes = 0;
+}
+
+/// Per-connection destination attribution: which host bucket
+/// currently owns this connection's count + bytes, so a domain
+/// sniffed after connect moves both instead of leaving the
+/// bytes ranked under the raw IP host.
+class _DestAttribution {
+  _DestAttribution(this.host);
+  String host;
   int uplinkBytes = 0;
   int downlinkBytes = 0;
 }
@@ -830,6 +852,25 @@ class ReloadReceipt {
       state == ReloadReceiptState.accepted;
 }
 
+/// Injectable batch TCP probe (tests); defaults to [probeNodes].
+typedef NodeBatchProbe = Future<Map<String, ProbeResult>> Function(
+    List<ProxyNode> nodes);
+
+/// Outcome of one manual 测速本池 sweep ([EngineController.manualProbePool]):
+/// how many members were really measured (ok + failed), how many
+/// answered, how many TCP cannot measure (UDP protocols with no
+/// urltest coverage), and which path produced the numbers.
+typedef PoolProbeSummary = ({
+  int total,
+  int measured,
+  int ok,
+  int unsupported,
+  int? fastestMs,
+  String? fastestNodeId,
+  bool viaUrltest,
+  bool viaTcp,
+});
+
 /// Crash self-heal lifecycle. [exhausted] means the restart budget
 /// was spent inside its window: the engine stops retrying and
 /// surfaces a notification-grade error until the user reconnects
@@ -898,7 +939,7 @@ enum CurrentExitBasis {
   /// REJECT member pinned.
   reject,
 
-  /// Proxy chain: traffic leaves from the last usable hop.
+  /// Proxy chain: traffic leaves from the last hop (whole chain valid).
   chainLastHop,
 
   /// No current node (empty pool / nothing measured yet).
@@ -929,6 +970,24 @@ class CurrentExit {
         CurrentExitBasis.none => '暂无成员',
       };
 }
+
+/// Real-request reachability check for a candidate global probe
+/// URL: ok when an HTTP response (2xx/3xx) arrives in time.
+/// Injectable for tests; the default performs a real GET.
+typedef ProbeUrlTester = Future<({bool ok, String? error})> Function(
+    String url);
+
+/// One pending new-pool probe-URL difference: a pool that newly
+/// appeared in the profile carrying its own [poolUrl] differing
+/// from the global probe URL. Surfaced for the UI to resolve
+/// per pool (overwrite with global / keep) — never silently
+/// overwritten on import.
+typedef PoolProbeUrlDiff = ({
+  String poolId,
+  String poolName,
+  String poolUrl,
+  String globalUrl,
+});
 
 class EngineController extends ChangeNotifier {
   /// When [app] is provided (the normal wiring), nodes and the active
@@ -961,6 +1020,15 @@ class EngineController extends ChangeNotifier {
     ManualFailoverProbe? manualFailoverProbe,
     this.manualFailoverCooldown = const Duration(minutes: 5),
     this.manualFailoverAttemptDebounce = const Duration(seconds: 60),
+    this.exitProbeStreamWaitTimeout = const Duration(seconds: 10),
+    this.exitProbeRetryDelays = const <Duration>[
+      Duration(milliseconds: 600),
+      Duration(milliseconds: 1200),
+      Duration(milliseconds: 2400),
+    ],
+    this.pickerProbeDebounce = const Duration(seconds: 30),
+    NodeBatchProbe? nodeBatchProbe,
+    ProbeUrlTester? probeUrlTester,
   })  : _app = app,
         _store = store ?? MemoryEngineStateStore(),
         _clock = clock ?? DateTime.now,
@@ -968,9 +1036,14 @@ class EngineController extends ChangeNotifier {
         _configPreflight = configPreflight,
         _dataPlaneProbe = dataPlaneProbe,
         _manualFailoverProbe = manualFailoverProbe,
+        _nodeBatchProbe = nodeBatchProbe ?? probeNodes,
+        _probeUrlTester = probeUrlTester,
         _bundledAssetLoader = bundledAssetLoader ?? _rootBundleLoader {
     _profile = _healAppPolicies(migrateLegacyProfile(
         _app?.state.activeProfile?.clone() ?? defaultProfile()));
+    // Baseline for new-pool probe-URL diff detection: pools in
+    // the startup profile are known, never reported as new.
+    _knownPoolIds = _profile.pools.map((ExitPool p) => p.id).toSet();
     if (_app != null) {
       _nodes = List<ProxyNode>.of(_app.visibleNodes);
       _nodesFingerprint = _computeNodesFingerprint();
@@ -997,6 +1070,18 @@ class EngineController extends ChangeNotifier {
   /// many consecutive failures mark the data plane degraded.
   final Duration healthProbeInterval;
   final int healthFailureThreshold;
+
+  /// 打开时 exit probe: how long to wait for the first status +
+  /// groups frames of a connect session before attempting the
+  /// RPC anyway (a dead groups stream must not lose the probe
+  /// forever), and the backoff between RPC-refusal retries.
+  final Duration exitProbeStreamWaitTimeout;
+  final List<Duration> exitProbeRetryDelays;
+
+  /// Minimum gap between picker-open补测 sweeps of the same pool.
+  final Duration pickerProbeDebounce;
+  final NodeBatchProbe _nodeBatchProbe;
+  final ProbeUrlTester? _probeUrlTester;
 
   final ConfigPreflight? _configPreflight;
   final DataPlaneProbe? _dataPlaneProbe;
@@ -1078,6 +1163,11 @@ class EngineController extends ChangeNotifier {
       o.urltestIntervalMinutes,
       o.urltestToleranceMs,
       o.failoverCheckIntervalSeconds,
+      o.smartUrltestIntervalSeconds,
+      o.smartUrltestToleranceMs,
+      o.loadBalanceCheckIntervalSeconds,
+      o.loadBalanceToleranceMs,
+      o.probeUrl,
       o.dnsEcsSubnet,
       o.dnsCacheCapacity,
       o.dnsDisableCache,
@@ -1117,10 +1207,15 @@ class EngineController extends ChangeNotifier {
   /// detour change hot-reloads (or queues behind a start).
   int? _nodesFingerprint;
 
+  Map<String, String> get _nodeDetours =>
+      _app?.state.nodeDetours ?? const <String, String>{};
+  Map<String, List<ChainHop>> get _nodeChainHops =>
+      _app?.state.nodeChainHops ?? const <String, List<ChainHop>>{};
+
   int _computeNodesFingerprint() {
-    final Map<String, String> detours =
-        _app?.state.nodeDetours ?? const <String, String>{};
+    final Map<String, String> detours = _nodeDetours;
     final List<String> detourKeys = detours.keys.toList()..sort();
+    final List<String> chainKeys = _nodeChainHops.keys.toList()..sort();
     return Object.hashAll(<Object?>[
       for (final ProxyNode n in _nodes)
         Object.hashAll(<Object?>[
@@ -1138,6 +1233,9 @@ class EngineController extends ChangeNotifier {
           _stableOptionsHash(n.options),
         ]),
       for (final String k in detourKeys) Object.hash(k, detours[k]),
+      for (final String k in chainKeys)
+        Object.hash(
+            k, _nodeChainHops[k]!.map((ChainHop h) => h.encode).join(',')),
     ]);
   }
 
@@ -1197,6 +1295,11 @@ class EngineController extends ChangeNotifier {
       urltestIntervalMinutes: s.urltestIntervalMinutes,
       urltestToleranceMs: s.urltestToleranceMs,
       failoverCheckIntervalSeconds: s.failoverCheckIntervalSeconds,
+      smartUrltestIntervalSeconds: s.smartUrltestIntervalSeconds,
+      smartUrltestToleranceMs: s.smartUrltestToleranceMs,
+      loadBalanceCheckIntervalSeconds: s.loadBalanceCheckIntervalSeconds,
+      loadBalanceToleranceMs: s.loadBalanceToleranceMs,
+      probeUrl: s.probeUrl,
       dnsEcsSubnet: s.dnsEcsSubnet,
       dnsCacheCapacity: s.dnsCacheCapacity,
       dnsDisableCache: s.dnsDisableCache,
@@ -1265,10 +1368,15 @@ class EngineController extends ChangeNotifier {
   int? _lastDetoursHash;
 
   int _detoursHash() {
-    final Map<String, String> detours =
-        _app?.state.nodeDetours ?? const <String, String>{};
+    final Map<String, String> detours = _nodeDetours;
     final List<String> keys = detours.keys.toList()..sort();
-    return Object.hashAll(keys.map((String k) => Object.hash(k, detours[k])));
+    final List<String> chainKeys = _nodeChainHops.keys.toList()..sort();
+    return Object.hashAll(<Object?>[
+      for (final String k in keys) Object.hash(k, detours[k]),
+      for (final String k in chainKeys)
+        Object.hash(
+            k, _nodeChainHops[k]!.map((ChainHop h) => h.encode).join(',')),
+    ]);
   }
 
   void _syncFromApp() {
@@ -1301,7 +1409,6 @@ class EngineController extends ChangeNotifier {
       _nodesGeneration++;
     }
     _syncAutomationRules();
-    _restartProbeTimers();
     final int fingerprint = _computeSettingsFingerprint();
     if (fingerprint != _settingsFingerprint) {
       final bool first = _settingsFingerprint == null;
@@ -1327,6 +1434,7 @@ class EngineController extends ChangeNotifier {
       if (incoming != null) {
         _profile = _healAppPolicies(
             _mergePresetAdditions(migrateLegacyProfile(incoming.clone())));
+        _detectNewPoolProbeUrlDiffs();
         _reloadIfRunning();
       }
     }
@@ -1417,16 +1525,16 @@ class EngineController extends ChangeNotifier {
     Map<String, String> nodeTags,
     Map<String, String> tagToNodeId,
   }) _compiledTags() {
-    final Map<String, String> detours =
-        _app?.state.nodeDetours ?? const <String, String>{};
+    final Map<String, String> detours = _nodeDetours;
     final int key = Object.hash(
       identityHashCode(_profile),
       _nodesGeneration,
-      Object.hashAll(detours.entries.map((e) => Object.hash(e.key, e.value))),
+      _detoursHash(),
     );
     final cached = _compiledTagsCache;
     if (cached != null && _compiledTagsKey == key) return cached;
-    final tags = compileTags(_profile, _nodes, detourByNodeId: detours);
+    final tags = compileTags(_profile, _nodes,
+        detourByNodeId: detours, chainHopsByNodeId: _nodeChainHops);
     _compiledTagsCache = tags;
     _compiledTagsKey = key;
     return tags;
@@ -1494,6 +1602,10 @@ class EngineController extends ChangeNotifier {
   /// Exclude / restore one node in [poolId] without touching the
   /// pool's region or explicit membership definition.
   void setPoolNodeExcluded(String poolId, String nodeId, bool excluded) {
+    // Chain hops are explicit: exclusion does not apply to a
+    // chain pool (the compiler dials every hop), so this is a
+    // no-op there instead of a fake edit. Edit the chain itself.
+    if (_profile.poolById(poolId)?.isChain ?? false) return;
     _profile = _profile.copyWith(
       pools: _profile.pools.map((pool) {
         if (pool.id != poolId) return pool;
@@ -1594,16 +1706,25 @@ class EngineController extends ChangeNotifier {
   ) =>
       PolicyPoolBinding(
         poolId: poolIds.contains(binding.poolId) ? binding.poolId : null,
-        chainPoolId:
-            poolIds.contains(binding.chainPoolId) ? binding.chainPoolId : null,
+        // Pool hops pointing at deleted pools drop out of the
+        // chain; node/none/inherit hops are not pool references
+        // and survive sanitising untouched.
+        chainHops: <ChainHop>[
+          for (final ChainHop hop in binding.chainHops)
+            if (hop.mode != ChainFrontMode.pool || poolIds.contains(hop.poolId))
+              hop,
+        ],
         fallbackPoolId: poolIds.contains(binding.fallbackPoolId)
             ? binding.fallbackPoolId
             : null,
         fallbackDirect: binding.fallbackDirect,
       );
 
-  /// Applies a scene/preset wiring, keeping a snapshot for
-  /// rollback. Cached rule-set copies survive either way (same
+  /// Computes the profile a scene/preset switch would land,
+  /// without applying it — the template preview diffs against
+  /// this, so what it promises is what applying does (user
+  /// assets merged, DNS kept, stashes applied). Cached rule-set
+  /// copies survive either way (same
   /// tag + URL, so identical bytes), as does the rule-set source
   /// library — a user setting, not scene wiring.
   ///
@@ -1649,13 +1770,10 @@ class EngineController extends ChangeNotifier {
   /// policies, DNS and the stashed bindings — so
   /// edits made after saving never leak back in. Only the
   /// rule-set cache / source-library survival above applies.
-  void _applySceneProfile(
+  RoutingProfile _sceneProfileResult(
     RoutingProfile next, {
     bool mergeUserAssets = false,
   }) {
-    // Keep a snapshot so applying a scene is reversible.
-    _snapshot = _profile;
-    _snapshotAt = DateTime.now();
     final RoutingProfile old = _profile;
 
     final Map<String, ExitPool> oldPoolsById = <String, ExitPool>{
@@ -1692,14 +1810,15 @@ class EngineController extends ChangeNotifier {
           if (policy.enabled)
             ...<String?>[
               policy.poolId,
-              policy.chainPoolId,
-              policy.fallbackPoolId
+              policy.fallbackPoolId,
+              ...policy.hopPoolIds,
             ].whereType<String>(),
       if (mergeUserAssets)
         for (final FlowPolicy policy in old.policies)
-          if (nextEnabledPolicyIds.contains(policy.id))
-            ...<String?>[policy.chainPoolId, policy.fallbackPoolId]
-                .whereType<String>(),
+          if (nextEnabledPolicyIds.contains(policy.id)) ...<String>{
+            ...policy.hopPoolIds,
+            if (policy.fallbackPoolId != null) policy.fallbackPoolId!,
+          },
     };
     final bool oldHasPurposePool = old.pools.any((ExitPool pool) =>
         isBuiltinPoolId(pool.id) && pool.id != kFallbackPoolId);
@@ -1797,7 +1916,7 @@ class EngineController extends ChangeNotifier {
           poolId: policy.poolId != null && !isBuiltinPoolId(policy.poolId!)
               ? policy.poolId
               : null,
-          chainPoolId: policy.chainPoolId,
+          chainHops: policy.chainHops,
           fallbackPoolId: policy.fallbackDirect ? null : policy.fallbackPoolId,
           fallbackDirect: policy.fallbackDirect,
         );
@@ -1829,8 +1948,11 @@ class EngineController extends ChangeNotifier {
           bool refSurvives(String? poolId) =>
               poolId != null &&
               (poolIds.contains(poolId) || isBuiltinPoolId(poolId));
-          if (refSurvives(binding.chainPoolId)) {
-            out = out.copyWith(chainPoolId: binding.chainPoolId);
+          if (binding.chainHops.isNotEmpty) {
+            // Whole chain restores; a hop pool this scene does
+            // not preset stays referenced (stashed/heals back,
+            // like the old single chain pool).
+            out = out.copyWith(chainHops: binding.chainHops);
           }
           if (binding.fallbackDirect) {
             out = out
@@ -1992,7 +2114,7 @@ class EngineController extends ChangeNotifier {
       }
       return ref;
     }).toList();
-    _profile = next.copyWith(
+    return next.copyWith(
       pools: pools,
       policies: <FlowPolicy>[...preservedPolicies, ...policies],
       ruleSets: carriedRuleSets,
@@ -2015,6 +2137,18 @@ class EngineController extends ChangeNotifier {
       enabledRulesetSources: old.enabledRulesetSources,
       customRulesetSources: old.customRulesetSources,
     );
+  }
+
+  /// Applies a scene/preset wiring, keeping a snapshot for
+  /// rollback.
+  void _applySceneProfile(
+    RoutingProfile next, {
+    bool mergeUserAssets = false,
+  }) {
+    // Keep a snapshot so applying a scene is reversible.
+    _snapshot = _profile;
+    _snapshotAt = DateTime.now();
+    _profile = _sceneProfileResult(next, mergeUserAssets: mergeUserAssets);
     _log('info', '已切换场景方案：${_profile.name}');
     notifyListeners();
     _persist();
@@ -2025,17 +2159,313 @@ class EngineController extends ChangeNotifier {
     _backfillRuleSetCache();
   }
 
+  /// The profile applying preset [presetId] (built-in / full
+  /// template / user scene, as [selectPreset] resolves it) would
+  /// land, without applying anything. Null for an unknown id.
+  /// The template preview diffs the current profile against this
+  /// actual result instead of the raw template.
+  RoutingProfile? previewPresetProfile(String presetId) {
+    RoutingProfile? next = selectablePresetById(presetId);
+    final bool isBuiltin = next != null;
+    if (next == null) {
+      for (final scene in userScenarios) {
+        if (scene.id == presetId) next = scene.clone();
+      }
+    }
+    if (next == null) return null;
+    return _sceneProfileResult(next, mergeUserAssets: isBuiltin);
+  }
+
+  /// The profile applying user scene [scene] would land (exact
+  /// snapshot, rule-set cache / source library carried over).
+  RoutingProfile previewUserScenario(RoutingProfile scene) =>
+      _sceneProfileResult(scene.clone());
+
+  // -- manual live switch (pool + rule clone selector groups) -------------
+  //
+  // A manual node change whose compiled structure is unchanged
+  // goes through libbox selectOutbound instead of a config
+  // reload: the pool's own selector group plus every rule clone
+  // selector group over the same member set whose effective
+  // selection follows the change. Anything else (mode change,
+  // chain, a rule gaining its own clone group, REJECT target)
+  // returns null and the caller hot-reloads.
+
+  static Object? _stripSelectedNodeId(Object? value) {
+    if (value is Map) {
+      return <String, Object?>{
+        for (final MapEntry<dynamic, dynamic> e in value.entries)
+          if (e.key != 'selectedNodeId')
+            '${e.key}': _stripSelectedNodeId(e.value),
+      };
+    }
+    if (value is List) {
+      return value.map(_stripSelectedNodeId).toList();
+    }
+    return value;
+  }
+
+  /// Selector groups of [profile] as compiled: tag -> member
+  /// outbound tags. Empty when compilation fails (caller then
+  /// falls back to reload).
+  Map<String, Set<String>> _compiledSelectorGroups(RoutingProfile profile) {
+    try {
+      final Map<String, dynamic> config = compileConfig(
+        profile,
+        _nodes,
+        detourByNodeId: _nodeDetours,
+        chainHopsByNodeId: _nodeChainHops,
+        options: compileOptions,
+      );
+      return <String, Set<String>>{
+        for (final Object? raw in (config['outbounds'] as List? ?? const []))
+          if (raw is Map && raw['type'] == 'selector')
+            '${raw['tag']}': <String>{
+              for (final Object? member
+                  in (raw['outbounds'] as List? ?? const []))
+                '$member',
+            },
+      };
+    } catch (_) {
+      return const <String, Set<String>>{};
+    }
+  }
+
+  /// The compiled clone selector tag for [policy] over [pool]'s
+  /// member set, or null when the policy routes via the pool
+  /// group itself / no same-member-set clone group exists. The
+  /// compiler may claim the label with a ` #2` suffix on a name
+  /// collision, so match the label family and verify members.
+  String? _cloneSelectorTag(
+    RoutingProfile profile,
+    FlowPolicy policy,
+    ExitPool pool,
+    Map<String, String> nodeTags,
+    Map<String, Set<String>> selectors,
+  ) {
+    if (policy.action.type != FlowActionType.route ||
+        policy.chainEnabled ||
+        policy.selectorType != SelectorType.manual) {
+      return null;
+    }
+    final bool mirrorsPool = pool.selectorType == SelectorType.manual &&
+        (policy.selectedNodeId == null ||
+            policy.selectedNodeId == pool.selectedNodeId);
+    if (mirrorsPool) return null;
+    final Set<String> memberTags = <String>{
+      for (final ProxyNode n in poolMembers(pool))
+        if (nodeTags[n.id] != null) nodeTags[n.id]!,
+      if (pool.includeDirect) kDirectTag,
+    };
+    final String base = policyOutboundTagLabel(profile, policy);
+    for (final MapEntry<String, Set<String>> e in selectors.entries) {
+      if ((e.key == base || e.key.startsWith('$base #')) &&
+          e.value.length == memberTags.length &&
+          e.value.containsAll(memberTags)) {
+        return e.key;
+      }
+    }
+    return null;
+  }
+
+  /// Outbound tag a manual [selectedNodeId] resolves to in
+  /// [pool], or null when it cannot be live-switched (REJECT,
+  /// non-member, empty pool).
+  String? _manualOutboundTag(
+    ExitPool pool,
+    String? selectedNodeId,
+    Map<String, String> nodeTags,
+  ) {
+    if (selectedNodeId == kRejectMemberId) return null;
+    if (selectedNodeId == kDirectMemberId) {
+      return pool.includeDirect ? kDirectTag : null;
+    }
+    if (selectedNodeId != null) {
+      final bool isMember =
+          poolMembers(pool).any((ProxyNode n) => n.id == selectedNodeId);
+      return isMember ? nodeTags[selectedNodeId] : null;
+    }
+    // No pin: compiler default is the first member (or direct).
+    for (final ProxyNode n in poolMembers(pool)) {
+      final String? tag = nodeTags[n.id];
+      if (tag != null) return tag;
+    }
+    return pool.includeDirect ? kDirectTag : null;
+  }
+
+  /// Live-switch plan for [oldProfile] -> [newProfile] when the
+  /// only difference is manual `selectedNodeId` values: group
+  /// tag -> outbound tag for the pool groups and same-member-set
+  /// rule clone selector groups that must move. Null when any
+  /// part needs a real reload; an empty map when nothing moved.
+  Map<String, String>? _manualLiveSwitchPlan(
+    RoutingProfile oldProfile,
+    RoutingProfile newProfile,
+  ) {
+    if (!connected || _reloadInFlight) return null;
+    if (jsonEncode(_stripSelectedNodeId(oldProfile.toJson())) !=
+        jsonEncode(_stripSelectedNodeId(newProfile.toJson()))) {
+      return null;
+    }
+    final Map<String, ExitPool> oldPools = <String, ExitPool>{
+      for (final ExitPool pool in oldProfile.pools) pool.id: pool,
+    };
+    final Map<String, FlowPolicy> oldPolicies = <String, FlowPolicy>{
+      for (final FlowPolicy policy in oldProfile.policies) policy.id: policy,
+    };
+    final Set<String> changedPools = <String>{
+      for (final ExitPool pool in newProfile.pools)
+        if (oldPools[pool.id]?.selectedNodeId != pool.selectedNodeId) pool.id,
+    };
+    final Set<String> changedPolicies = <String>{
+      for (final FlowPolicy policy in newProfile.policies)
+        if (oldPolicies[policy.id]?.selectedNodeId != policy.selectedNodeId)
+          policy.id,
+    };
+    if (changedPools.isEmpty && changedPolicies.isEmpty) {
+      return const <String, String>{};
+    }
+    final tags = compileTags(oldProfile, _nodes,
+        detourByNodeId: _nodeDetours, chainHopsByNodeId: _nodeChainHops);
+    final Map<String, Set<String>> selectors =
+        _compiledSelectorGroups(oldProfile);
+    if (selectors.isEmpty) return null;
+    final Map<String, String> targets = <String, String>{};
+    for (final String poolId in changedPools) {
+      final ExitPool oldPool = oldPools[poolId]!;
+      final ExitPool newPool = newProfile.poolById(poolId)!;
+      if (oldPool.selectorType != SelectorType.manual ||
+          oldPool.chainNodeIds.isNotEmpty) {
+        return null;
+      }
+      final String? groupTag = tags.poolTags[poolId];
+      final String? outbound =
+          _manualOutboundTag(newPool, newPool.selectedNodeId, tags.nodeTags);
+      if (groupTag == null ||
+          outbound == null ||
+          !(selectors[groupTag]?.contains(outbound) ?? false)) {
+        return null;
+      }
+      targets[groupTag] = outbound;
+    }
+    for (final FlowPolicy newPolicy in newProfile.policies) {
+      final FlowPolicy oldPolicy = oldPolicies[newPolicy.id]!;
+      final bool policyChanged = changedPolicies.contains(newPolicy.id);
+      final bool poolChanged = changedPools.contains(newPolicy.poolId);
+      if (!policyChanged && !poolChanged) continue;
+      if (newPolicy.action.type != FlowActionType.route) continue;
+      final ExitPool? oldPool = oldProfile.poolById(oldPolicy.poolId);
+      final ExitPool? newPool = newProfile.poolById(newPolicy.poolId);
+      if (oldPool == null || newPool == null) return null;
+      final String? effectiveOld =
+          oldPolicy.selectedNodeId ?? oldPool.selectedNodeId;
+      final String? effectiveNew =
+          newPolicy.selectedNodeId ?? newPool.selectedNodeId;
+      if (effectiveOld == effectiveNew) continue;
+      // A chained rule routes via its chain clone group, never
+      // the pool/clone selector: moving its pin needs a reload.
+      if (oldPolicy.chainEnabled) return null;
+      final String? outbound =
+          _manualOutboundTag(newPool, effectiveNew, tags.nodeTags);
+      if (outbound == null) return null;
+      final String? cloneTag = _cloneSelectorTag(
+          oldProfile, oldPolicy, oldPool, tags.nodeTags, selectors);
+      if (cloneTag != null) {
+        if (!(selectors[cloneTag]?.contains(outbound) ?? false)) return null;
+        targets[cloneTag] = outbound;
+        continue;
+      }
+      // No clone group: the rule rode the pool group, so the
+      // pool switch must already land on its new effective node
+      // (mirroring rule following the pool). A rule gaining its
+      // own pick here would need a new clone group: reload.
+      final String? poolTag = tags.poolTags[newPolicy.poolId];
+      if (poolTag == null || targets[poolTag] != outbound) return null;
+    }
+    return targets;
+  }
+
+  /// Run a live-switch [targets] plan: optimistic UI selection,
+  /// one selectOutbound per group, hot-reload fallback when any
+  /// switch fails and [stillCurrent] (the user has not already
+  /// moved on / disconnected).
+  void _runLiveSwitch(
+    Map<String, String> targets, {
+    required bool Function() stillCurrent,
+  }) {
+    if (targets.isEmpty) return;
+    _groupSelections.addAll(targets);
+    _syncNotificationLabels();
+    notifyListeners();
+    unawaited(() async {
+      final List<bool> results = await Future.wait(<Future<bool>>[
+        for (final MapEntry<String, String> e in targets.entries)
+          () async {
+            try {
+              return await KernelChannel.selectOutbound(e.key, e.value)
+                  .timeout(const Duration(seconds: 5));
+            } catch (_) {
+              return false;
+            }
+          }(),
+      ]);
+      if (results.every((bool ok) => ok)) {
+        _log('info',
+            '已活切换出口（${targets.entries.map((e) => '${e.key} → ${e.value}').join('，')}）');
+        return;
+      }
+      if (!connected || !stillCurrent()) return;
+      _log('warn', '活切换出口失败，改走配置热重载');
+      _reloadIfRunning();
+    }());
+  }
+
+  /// Manual selections the current profile prescribes, by group
+  /// tag (pool groups + rule clone selector groups). Used to
+  /// keep a reload-restore snapshot from overwriting a manual
+  /// pick the new configuration already carries.
+  Map<String, String> _desiredManualSelections() {
+    final tags = _compiledTags();
+    final Map<String, Set<String>> selectors =
+        _compiledSelectorGroups(_profile);
+    final Map<String, String> desired = <String, String>{};
+    for (final ExitPool pool in _profile.pools) {
+      if (pool.selectorType != SelectorType.manual ||
+          pool.chainNodeIds.isNotEmpty ||
+          pool.selectedNodeId == null) {
+        continue;
+      }
+      final String? groupTag = tags.poolTags[pool.id];
+      final String? outbound =
+          _manualOutboundTag(pool, pool.selectedNodeId, tags.nodeTags);
+      if (groupTag != null && outbound != null) desired[groupTag] = outbound;
+    }
+    for (final FlowPolicy policy in _profile.policies) {
+      final ExitPool? pool = _profile.poolById(policy.poolId);
+      if (pool == null || policy.selectedNodeId == null) continue;
+      final String? cloneTag =
+          _cloneSelectorTag(_profile, policy, pool, tags.nodeTags, selectors);
+      final String? outbound =
+          _manualOutboundTag(pool, policy.selectedNodeId, tags.nodeTags);
+      if (cloneTag != null && outbound != null) desired[cloneTag] = outbound;
+    }
+    return desired;
+  }
+
   /// Edit how [poolId] picks its node: auto (urltest) / manual
   /// (selector with [selectedNodeId]) / failover / loadBalance.
-  /// Applies to every policy bound to the pool.
+  /// Policies mirroring the pool follow it; per-policy
+  /// overrides (own selector / own manual pin) are preserved.
+  /// Chain pools have no selector: this is a no-op for them.
   ///
   /// A manual→manual node switch while running goes through
   /// libbox selectOutbound (live switch, no config reload, no
   /// TUN rebuild) when the compiled structure is unchanged:
-  /// the pool was already a manual selector, no bound policy
-  /// had its own cloned selector group, and the target is a
-  /// current member. Any failure falls back to the hot reload,
-  /// so the kernel never silently keeps the old exit.
+  /// the pool group and every same-member-set rule clone
+  /// selector group following the switch move together (see
+  /// [_manualLiveSwitchPlan]). Any failure falls back to the
+  /// hot reload, so the kernel never silently keeps the old
+  /// exit.
   void setPoolSelector(
     String poolId, {
     required SelectorType selectorType,
@@ -2046,50 +2476,38 @@ class EngineController extends ChangeNotifier {
         selectorType: selectorType,
         selectedNodeId: selectedNodeId,
         userInitiated: true,
-        syncAllPolicies: true,
       );
+
+  /// The one pool-mode → policy rule, shared by every surface
+  /// (panel / dashboard mode switch, pool editor save, manual
+  /// fault switch): a policy that was mirroring the pool's old
+  /// selector (and, for manual, its pin or no pin) follows the
+  /// pool; a policy with its own selector or its own manual
+  /// pin is an override and is never overwritten by a pool
+  /// mode change.
+  static bool _policyMirrorsPool(FlowPolicy policy, ExitPool oldPool) =>
+      policy.poolId == oldPool.id &&
+      policy.selectorType == oldPool.selectorType &&
+      (oldPool.selectorType != SelectorType.manual ||
+          policy.selectedNodeId == null ||
+          policy.selectedNodeId == oldPool.selectedNodeId);
 
   /// [userInitiated] edits clear the pool's (and synced rules')
   /// manual-failover explanation — the user moved the pin, so
   /// the old fault note no longer describes the current node.
-  /// A fault switch passes false and [syncAllPolicies] false:
-  /// only rules mirroring the pool pin follow it, a rule pinning
-  /// its own node keeps that node (its own fault handling
-  /// applies) instead of being silently overwritten.
+  /// A fault switch passes false; it follows the same mirroring
+  /// rule, so a rule pinning its own node keeps that node (its
+  /// own fault handling applies).
   void _setPoolSelector(
     String poolId, {
     required SelectorType selectorType,
     String? selectedNodeId,
     required bool userInitiated,
-    required bool syncAllPolicies,
   }) {
     final ExitPool? oldPool = _profile.poolById(poolId);
-    ({String groupTag, String outboundTag})? liveSwitch;
-    if (connected &&
-        !_reloadInFlight &&
-        selectorType == SelectorType.manual &&
-        selectedNodeId != null &&
-        selectedNodeId != kRejectMemberId &&
-        oldPool != null &&
-        oldPool.selectorType == SelectorType.manual &&
-        oldPool.chainNodeIds.isEmpty &&
-        _profile.policies.where((FlowPolicy p) => p.poolId == poolId).every(
-            (FlowPolicy p) =>
-                p.selectorType == SelectorType.manual &&
-                p.chainPoolId == null &&
-                (p.selectedNodeId == null ||
-                    p.selectedNodeId == oldPool.selectedNodeId))) {
-      final tags = _compiledTags();
-      final String? groupTag = tags.poolTags[poolId];
-      final String? outboundTag = selectedNodeId == kDirectMemberId
-          ? (oldPool.includeDirect ? kDirectTag : null)
-          : (poolMembers(oldPool).any((ProxyNode n) => n.id == selectedNodeId)
-              ? tags.nodeTags[selectedNodeId]
-              : null);
-      if (groupTag != null && outboundTag != null) {
-        liveSwitch = (groupTag: groupTag, outboundTag: outboundTag);
-      }
-    }
+    // Chain pools compile pinned to the last hop; a selector
+    // edit would be a fake operation.
+    if (oldPool?.isChain ?? false) return;
     if (selectorType == SelectorType.manual && selectedNodeId != null) {
       _poolSelectionChangedAt[poolId] = (
         at: _clock(),
@@ -2098,7 +2516,12 @@ class EngineController extends ChangeNotifier {
             oldPool?.selectorType != SelectorType.manual,
       );
     }
-    _profile = _profile.copyWith(
+    final Set<String> syncedPolicyIds = <String>{
+      if (oldPool != null)
+        for (final FlowPolicy policy in _profile.policies)
+          if (_policyMirrorsPool(policy, oldPool)) policy.id,
+    };
+    final RoutingProfile newProfile = _profile.copyWith(
       pools: _profile.pools
           .map((pool) => pool.id == poolId
               ? pool.copyWith(
@@ -2109,11 +2532,7 @@ class EngineController extends ChangeNotifier {
               : pool)
           .toList(),
       policies: _profile.policies.map((policy) {
-        if (policy.poolId != poolId) return policy;
-        if (!syncAllPolicies &&
-            !(policy.selectorType == SelectorType.manual &&
-                (policy.selectedNodeId == null ||
-                    policy.selectedNodeId == oldPool?.selectedNodeId))) {
+        if (oldPool == null || !_policyMirrorsPool(policy, oldPool)) {
           return policy;
         }
         return policy.copyWith(
@@ -2123,57 +2542,275 @@ class EngineController extends ChangeNotifier {
         );
       }).toList(),
     );
+    final Map<String, String>? liveTargets =
+        _manualLiveSwitchPlan(_profile, newProfile);
+    _profile = newProfile;
     if (userInitiated &&
         oldPool != null &&
         (oldPool.selectorType != selectorType ||
             oldPool.selectedNodeId != selectedNodeId)) {
       _clearManualFailoverEvents(
         poolIds: <String>{poolId},
-        policyIds: <String>{
-          for (final FlowPolicy p in _profile.policies)
-            if (p.poolId == poolId) p.id,
-        },
+        policyIds: syncedPolicyIds,
       );
     }
     notifyListeners();
     _persist();
-    final ({String groupTag, String outboundTag})? live = liveSwitch;
-    if (live == null) {
+    if (liveTargets == null) {
       _reloadIfRunning();
       return;
     }
-    // Optimistic selection for the UI; the kernel's group report
-    // confirms (or corrects) it right after.
-    _groupSelections[live.groupTag] = live.outboundTag;
-    if (selectedNodeId != null) {
+    if (selectedNodeId != null && liveTargets.isNotEmpty) {
       _poolSelectionChangedAt[poolId] =
           (at: _clock(), nodeId: selectedNodeId, exactSwitch: true);
     }
+    _runLiveSwitch(
+      liveTargets,
+      stillCurrent: () =>
+          _profile.poolById(poolId)?.selectedNodeId == selectedNodeId &&
+          _profile.poolById(poolId)?.selectorType == SelectorType.manual,
+    );
+  }
+
+  // -- probe URL management （全局/每池测速网址） ------------------------------
+  //
+  // Precedence: a pool's own ExitPool.urltestUrl (empty/null =
+  // follow global) beats the global AppSettings.probeUrl, which
+  // beats kDefaultProbeUrl. The settings page offers 一键应用
+  // (write the global URL into every pool), 清空跟随全局 (clear
+  // every pool URL), and 定时应用 (re-apply on an interval);
+  // the interval and last-applied time persist in engine state.
+  // New pools arriving with a differing own URL are reported
+  // via [pendingPoolProbeUrlDiffs] for per-pool resolution.
+
+  static bool _isValidProbeUrl(String url) {
+    final Uri? uri = Uri.tryParse(url.trim());
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
+  /// The global probe URL as stored (trimmed), default when unset.
+  String get globalProbeUrl {
+    final String raw = (_app?.settings.probeUrl ?? '').trim();
+    return raw.isEmpty ? kDefaultProbeUrl : raw;
+  }
+
+  /// Effective probe URL for [pool]: pool's own valid urltestUrl
+  /// first, then the global URL, then the default.
+  String effectiveProbeUrlForPool(ExitPool pool) =>
+      pool.effectiveUrltestUrl(globalProbeUrl, fallback: kDefaultProbeUrl);
+
+  /// Real-request reachability check before saving a new global
+  /// probe URL: a plain GET (no proxy — the app's own traffic
+  /// stays out of the TUN), 2xx/3xx counts as reachable.
+  Future<({bool ok, String? error})> probeUrlReachable(String url) async {
+    final String target = url.trim();
+    if (!_isValidProbeUrl(target)) {
+      return (ok: false, error: '网址格式不对，需 http(s) 开头');
+    }
+    final ProbeUrlTester? injected = _probeUrlTester;
+    if (injected != null) return injected(target);
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8);
+    try {
+      final HttpClientRequest request = await client
+          .getUrl(Uri.parse(target))
+          .timeout(const Duration(seconds: 8));
+      request.followRedirects = false;
+      final HttpClientResponse response =
+          await request.close().timeout(const Duration(seconds: 8));
+      await response.drain<void>().timeout(const Duration(seconds: 8));
+      if (response.statusCode >= 200 && response.statusCode < 400) {
+        return (ok: true, error: null);
+      }
+      return (ok: false, error: 'HTTP ${response.statusCode}');
+    } on TimeoutException {
+      return (ok: false, error: '请求超时');
+    } catch (e) {
+      final String raw = '$e'.toLowerCase();
+      return (
+        ok: false,
+        error: raw.contains('timed out') || raw.contains('timeout')
+            ? '请求超时'
+            : '无法连接',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Counts for the 一键应用 confirmation: pools that would be
+  /// overwritten with the global URL vs pools already carrying
+  /// exactly it.
+  ({int willCover, int alreadySame, int total}) get probeUrlApplyPreview {
+    final String global = globalProbeUrl;
+    int same = 0;
+    for (final ExitPool pool in _profile.pools) {
+      if ((pool.urltestUrl ?? '').trim() == global) same++;
+    }
+    return (
+      willCover: _profile.pools.length - same,
+      alreadySame: same,
+      total: _profile.pools.length,
+    );
+  }
+
+  /// Pools carrying their own probe URL (清空跟随全局 count).
+  int get poolProbeUrlCount => _profile.pools
+      .where((ExitPool p) => (p.urltestUrl ?? '').trim().isNotEmpty)
+      .length;
+
+  DateTime? _probeUrlLastAppliedAt;
+  DateTime? get probeUrlLastAppliedAt => _probeUrlLastAppliedAt;
+
+  /// 定时应用 interval in days: 0 = off, else 1/7/30.
+  int _probeUrlApplyIntervalDays = 0;
+  int get probeUrlApplyIntervalDays => _probeUrlApplyIntervalDays;
+
+  void setProbeUrlApplyIntervalDays(int days) {
+    _probeUrlApplyIntervalDays =
+        const <int>{0, 1, 7, 30}.contains(days) ? days : 0;
+    _persistEngineState();
     notifyListeners();
-    unawaited(() async {
-      bool ok = false;
-      try {
-        ok = await KernelChannel.selectOutbound(
-          live.groupTag,
-          live.outboundTag,
-        ).timeout(const Duration(seconds: 5));
-      } catch (_) {
-        ok = false;
-      }
-      if (ok) {
-        _log('info', '已活切换出口（${live.groupTag} → ${live.outboundTag}）');
-        return;
-      }
-      // Safe degradation: full hot reload with the new selection,
-      // unless the user has already switched again / disconnected
-      // (then that newer intent owns the kernel state).
-      if (!connected) return;
-      if (_profile.poolById(poolId)?.selectedNodeId != selectedNodeId) {
-        return;
-      }
-      _log('warn', '活切换出口失败，改走配置热重载');
+    if (_probeUrlApplyIntervalDays > 0) {
+      startAutoMaintenance();
+      unawaited(_maybeScheduledProbeUrlApply());
+    }
+  }
+
+  /// 一键应用： write the global probe URL into every pool.
+  /// Returns the covered / already-same counts and logs them;
+  /// stamps the last-applied time (scheduled apply shares this).
+  ({int covered, int alreadySame}) applyGlobalProbeUrlToAllPools({
+    String source = '一键应用',
+  }) {
+    final preview = probeUrlApplyPreview;
+    final String global = globalProbeUrl;
+    if (preview.willCover > 0) {
+      _profile = _profile.copyWith(
+        pools: _profile.pools
+            .map((ExitPool pool) => (pool.urltestUrl ?? '').trim() == global
+                ? pool
+                : pool.copyWith(urltestUrl: global))
+            .toList(),
+      );
+      // Pools just written are known: no new-pool diff for them.
+      _knownPoolIds = _profile.pools.map((ExitPool p) => p.id).toSet();
+      _pendingPoolProbeUrlDiffs.clear();
+      _persist();
       _reloadIfRunning();
-    }());
+    }
+    _probeUrlLastAppliedAt = _clock();
+    _persistEngineState();
+    _log('info',
+        '测速网址$source：覆盖 ${preview.willCover} 池，已相同 ${preview.alreadySame} 池（$global）');
+    notifyListeners();
+    return (covered: preview.willCover, alreadySame: preview.alreadySame);
+  }
+
+  /// 清空跟随全局： clear every pool's own probe URL so all
+  /// pools follow the global one. Returns the cleared count.
+  int clearPoolProbeUrls() {
+    final int cleared = poolProbeUrlCount;
+    if (cleared == 0) return 0;
+    _profile = _profile.copyWith(
+      pools: _profile.pools
+          .map((ExitPool pool) => (pool.urltestUrl ?? '').trim().isEmpty
+              ? pool
+              : pool.copyWith(clearUrltestUrl: true))
+          .toList(),
+    );
+    _knownPoolIds = _profile.pools.map((ExitPool p) => p.id).toSet();
+    _pendingPoolProbeUrlDiffs.clear();
+    _persist();
+    _reloadIfRunning();
+    _log('info', '测速网址清空跟随全局：清空 $cleared 池');
+    notifyListeners();
+    return cleared;
+  }
+
+  /// Scheduled apply when due: interval on and last applied at
+  /// least that long ago (never applied = due immediately once
+  /// the user turns the schedule on / at load).
+  Future<void> _maybeScheduledProbeUrlApply() async {
+    final int days = _probeUrlApplyIntervalDays;
+    if (days <= 0 || _disposed) return;
+    final DateTime? last = _probeUrlLastAppliedAt;
+    if (last != null && _clock().difference(last) < Duration(days: days)) {
+      return;
+    }
+    applyGlobalProbeUrlToAllPools(source: '定时应用');
+  }
+
+  // New-pool probe-URL differences. _knownPoolIds starts null:
+  // the first observation (startup profile) is the baseline and
+  // never produces diffs; later ID-set additions do.
+  Set<String>? _knownPoolIds;
+  final List<({String poolId, String poolName, String poolUrl})>
+      _pendingPoolProbeUrlDiffs =
+      <({String poolId, String poolName, String poolUrl})>[];
+
+  /// Pending differences for the UI to resolve one by one
+  /// （覆盖/跳过 via [resolvePoolProbeUrlDiff]). Entries whose
+  /// pool vanished or whose URL now equals the global drop out.
+  List<PoolProbeUrlDiff> get pendingPoolProbeUrlDiffs {
+    final String global = globalProbeUrl;
+    return <PoolProbeUrlDiff>[
+      for (final diff in _pendingPoolProbeUrlDiffs)
+        if (_profile.poolById(diff.poolId) != null && diff.poolUrl != global)
+          (
+            poolId: diff.poolId,
+            poolName: diff.poolName,
+            poolUrl: diff.poolUrl,
+            globalUrl: global,
+          ),
+    ];
+  }
+
+  /// Detect pools whose IDs newly appeared since the last
+  /// observation and carry an own probe URL differing from the
+  /// global. Called from profile-change paths; idempotent.
+  void _detectNewPoolProbeUrlDiffs() {
+    final Set<String> currentIds =
+        _profile.pools.map((ExitPool p) => p.id).toSet();
+    final Set<String>? known = _knownPoolIds;
+    _knownPoolIds = currentIds;
+    // Drop pending entries for pools that no longer exist.
+    _pendingPoolProbeUrlDiffs
+        .removeWhere((diff) => !currentIds.contains(diff.poolId));
+    if (known == null) return;
+    final String global = globalProbeUrl;
+    for (final ExitPool pool in _profile.pools) {
+      if (known.contains(pool.id)) continue;
+      final String own = (pool.urltestUrl ?? '').trim();
+      if (own.isEmpty || own == global) continue;
+      if (_pendingPoolProbeUrlDiffs.any((d) => d.poolId == pool.id)) {
+        continue;
+      }
+      _pendingPoolProbeUrlDiffs
+          .add((poolId: pool.id, poolName: pool.name, poolUrl: own));
+      _log('info', '新池「${pool.name}」自带测速网址与全局不同，待确认是否覆盖（$own）');
+    }
+    if (_pendingPoolProbeUrlDiffs.isNotEmpty) notifyListeners();
+  }
+
+  /// Resolve one pending difference: [overwrite] writes the
+  /// global URL into the pool, otherwise the pool keeps its own.
+  void resolvePoolProbeUrlDiff(String poolId, {required bool overwrite}) {
+    _pendingPoolProbeUrlDiffs.removeWhere((d) => d.poolId == poolId);
+    if (overwrite) {
+      final String global = globalProbeUrl;
+      _profile = _profile.copyWith(
+        pools: _profile.pools
+            .map((ExitPool pool) =>
+                pool.id == poolId ? pool.copyWith(urltestUrl: global) : pool)
+            .toList(),
+      );
+      _persist();
+      _reloadIfRunning();
+    }
+    notifyListeners();
   }
 
   // -- manual fault switching （手动故障切换） -------------------------------
@@ -2386,13 +3023,11 @@ class EngineController extends ChangeNotifier {
     if (username == null || port <= 0 || lanSharesMixedPort(port)) {
       return probeNode(node);
     }
-    final String? rawUrl = pool.urltestUrl?.trim();
-    final Uri? parsed = rawUrl == null ? null : Uri.tryParse(rawUrl);
-    final String url = (parsed != null &&
-            (parsed.scheme == 'http' || parsed.scheme == 'https') &&
-            parsed.host.isNotEmpty)
-        ? rawUrl!
-        : 'https://www.gstatic.com/generate_204';
+    // Manual directed retest uses the pool's effective probe
+    // URL: the pool's own urltestUrl when set, else the global
+    // probe URL （测速规则 · 通用）, else the default — same
+    // precedence the compiler gives kernel urltest groups.
+    final String url = effectiveProbeUrlForPool(pool);
     final HttpClient client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 8);
     applyLocalProxy(client, port: port, username: username);
@@ -2603,7 +3238,6 @@ class EngineController extends ChangeNotifier {
           selectorType: SelectorType.manual,
           selectedNodeId: replacement.id,
           userInitiated: false,
-          syncAllPolicies: false,
         );
       } else {
         _profile = _profile.copyWith(
@@ -3066,7 +3700,7 @@ class EngineController extends ChangeNotifier {
       if (!policy.enabled) continue;
       for (final String? poolId in <String?>[
         policy.poolId,
-        policy.chainPoolId,
+        ...policy.hopPoolIds,
         policy.fallbackPoolId,
       ]) {
         if (poolId == null ||
@@ -3119,7 +3753,14 @@ class EngineController extends ChangeNotifier {
       }
     }
     final RoutingProfile oldProfile = _profile;
-    _profile = _withBuiltinPoolsHealed(_withRuleSetsEnabled(profile, pullOn));
+    final RoutingProfile newProfile =
+        _withBuiltinPoolsHealed(_withRuleSetsEnabled(profile, pullOn));
+    // Only selectedNodeId moved (manual structure unchanged):
+    // live-switch the pool + clone selector groups instead of
+    // reloading. Any other difference reloads as before.
+    final Map<String, String>? liveTargets =
+        pullOn.isEmpty ? _manualLiveSwitchPlan(oldProfile, newProfile) : null;
+    _profile = newProfile;
     // A user edit that moves a manual pin clears its fault
     // explanation; unrelated edits keep it.
     final Map<String, ExitPool> oldPools = <String, ExitPool>{
@@ -3147,7 +3788,12 @@ class EngineController extends ChangeNotifier {
     );
     _persist();
     notifyListeners();
-    _reloadIfRunning();
+    if (liveTargets == null) {
+      _reloadIfRunning();
+    } else {
+      _runLiveSwitch(liveTargets,
+          stillCurrent: () => identical(_profile, newProfile));
+    }
     if (pullOn.isNotEmpty) _backfillRuleSetCache();
   }
 
@@ -3283,10 +3929,24 @@ class EngineController extends ChangeNotifier {
   void upsertPool(ExitPool pool) {
     final pools = List<ExitPool>.of(_profile.pools);
     final int index = pools.indexWhere((p) => p.id == pool.id);
-    if (index >= 0 &&
-        (pools[index].selectorType != pool.selectorType ||
-            pools[index].selectedNodeId != pool.selectedNodeId)) {
-      _clearManualFailoverEvents(poolIds: <String>{pool.id});
+    final ExitPool? oldPool = index >= 0 ? pools[index] : null;
+    final bool selectorChanged = oldPool != null &&
+        (oldPool.selectorType != pool.selectorType ||
+            oldPool.selectedNodeId != pool.selectedNodeId);
+    // Same pool-mode → policy rule as setPoolSelector: editing
+    // the mode/pin in the pool editor syncs mirroring policies
+    // and preserves per-policy overrides. Chain pools have no
+    // selector, so converting to/from a chain syncs nothing.
+    final bool syncPolicies =
+        selectorChanged && !oldPool.isChain && !pool.isChain;
+    final Set<String> syncedPolicyIds = <String>{
+      if (syncPolicies)
+        for (final FlowPolicy policy in _profile.policies)
+          if (_policyMirrorsPool(policy, oldPool)) policy.id,
+    };
+    if (selectorChanged) {
+      _clearManualFailoverEvents(
+          poolIds: <String>{pool.id}, policyIds: syncedPolicyIds);
     }
     if (index >= 0) {
       pools[index] = pool;
@@ -3295,6 +3955,17 @@ class EngineController extends ChangeNotifier {
     }
     _profile = _profile.copyWith(
       pools: pools,
+      policies: syncPolicies
+          ? _profile.policies
+              .map((FlowPolicy policy) => syncedPolicyIds.contains(policy.id)
+                  ? policy.copyWith(
+                      selectorType: pool.selectorType,
+                      selectedNodeId: pool.selectedNodeId,
+                      clearSelectedNodeId: pool.selectedNodeId == null,
+                    )
+                  : policy)
+              .toList()
+          : _profile.policies,
       // A live definition supersedes any stashed one.
       preservedBuiltinPools: <String, ExitPool>{
         for (final MapEntry<String, ExitPool> e
@@ -3311,7 +3982,7 @@ class EngineController extends ChangeNotifier {
   bool deletePool(String poolId) {
     if (_profile.policies.any((p) =>
         p.poolId == poolId ||
-        p.chainPoolId == poolId ||
+        p.hopPoolIds.contains(poolId) ||
         p.fallbackPoolId == poolId)) {
       return false;
     }
@@ -3367,20 +4038,19 @@ class EngineController extends ChangeNotifier {
   }
 
   /// Delete a rule-set. [tag] may be a logical tag: every variant
-  /// goes, the tag is unbound from all flow classes, and a policy
-  /// auto-created for this set alone (now condition-less) is
-  /// removed with it. An exact variant tag (`x@source`) deletes
-  /// only that variant and keeps the binding.
+  /// goes and the tag is unbound from all flow classes. Any policy
+  /// left condition-less by the unbind is removed with it —
+  /// auto-created or hand-made alike — because a condition-less
+  /// class is a catch-all: keeping it would silently route (or
+  /// direct/reject) ALL traffic through that policy. An exact
+  /// variant tag (`x@source`) deletes only that variant and keeps
+  /// the binding.
   void deleteRuleSet(String tag) {
     if (tag.contains('@')) {
       _profile = _profile.copyWith(
         ruleSets: _profile.ruleSets.where((r) => r.tag != tag).toList(),
       );
     } else {
-      final removedNames = <String>{
-        for (final r in _profile.ruleSets)
-          if (r.logicalTag == tag && r.displayName != null) r.displayName!,
-      };
       final policies = <FlowPolicy>[];
       for (final policy in _profile.policies) {
         if (!policy.flowClass.ruleSetTags.contains(tag)) {
@@ -3393,9 +4063,9 @@ class EngineController extends ChangeNotifier {
                 policy.flowClass.ruleSetTags.where((t) => t != tag).toList(),
           ),
         );
-        final bool autoCreated = policy.id.startsWith('pol-custom-') ||
-            removedNames.contains(policy.name);
-        if (autoCreated && unbound.flowClass.isCatchAll) continue;
+        // Never leave a catch-all behind (see above). The UI
+        // undo re-inserts the removed policy whole.
+        if (unbound.flowClass.isCatchAll) continue;
         policies.add(unbound);
       }
       _profile = _profile.copyWith(
@@ -4879,6 +5549,10 @@ class EngineController extends ChangeNotifier {
         _kernelAvailable = true;
         if (message != null) _resolveReloadMarker(message);
         if (state == KernelState.running) {
+          if (_sessionEnded) {
+            _sessionEnded = false;
+            _clearSessionStats();
+          }
           _connectedSince ??= DateTime.now();
           _lastError = null;
           _connectStage = null;
@@ -4890,32 +5564,32 @@ class EngineController extends ChangeNotifier {
           // probing on every reload (mode switch, settings edit,
           // scene change) re-picked the exit far more often than
           // the configured urltest interval.
-          if (_app?.settings.exitProbeTiming == 'onOpen' &&
+          if ((_app?.settings.connectProbeEnabled ?? true) &&
               _exitProbeArmedGeneration != _connectGeneration) {
-            _exitProbeArmedGeneration = _connectGeneration;
-            // Due-check only: a quick reconnect whose exit pool was
-            // probed inside its urltest interval does not re-probe
-            // (the kernel's own first round still runs on start).
-            unawaited(_probeCurrentExit(dueByPoolInterval: true));
+            // The generation is marked only once the probe is
+            // accepted (or due-check satisfied): marking here
+            // used to consume the one onOpen chance while the
+            // command client was not subscribed yet, the RPC
+            // refused, and nothing ever retried.
+            unawaited(_probeExitOnOpen(_connectGeneration));
           }
         }
         if (state == KernelState.stopped || state == KernelState.error) {
+          _pendingSelectionRestore = null;
           _connectStage = null;
           _trafficReportedThisSession = false;
+          _statusFrameGeneration = -1;
+          _groupsFrameGeneration = -1;
+          _wakeStreamWaiters();
           _cancelWatchdog();
           _onKernelDown(previousState, state, message);
         }
+        if (state == KernelState.stopped || state == KernelState.error) {
+          _sessionEnded = true;
+        }
         if (state == KernelState.stopped) {
           _connectedSince = null;
-          _hits.clear();
-          _activeConnections.clear();
-          _sessionDestinations.clear();
-          _sessionDestinationSeenIds.clear();
-          _closedConnections.clear();
-          _sessionApps.clear();
-          _originByConnectionId.clear();
-          _appAttributionById.clear();
-          _destSourceById.clear();
+          _clearSessionStats();
         }
         if (state == KernelState.error && message != null) {
           _lastError = message;
@@ -4933,6 +5607,7 @@ class EngineController extends ChangeNotifier {
         final AutomationEngine? automation = _automation;
         if (automation != null) unawaited(automation.check());
       case KernelTrafficEvent(:final stats):
+        _noteStreamFrame(status: true);
         _onTraffic(stats);
         // Traffic UI refresh throttle （省电：流量刷新）: totals
         // accumulate on every event inside _onTraffic, listeners
@@ -4941,6 +5616,7 @@ class EngineController extends ChangeNotifier {
       case KernelConnectionsEvent(:final events):
         _onConnectionEvents(events);
       case KernelGroupsEvent(:final groups):
+        _noteStreamFrame(status: false);
         _onGroups(groups);
       case KernelLogEvent(:final level, :final message, :final epochMs):
         _resolveReloadMarker(message);
@@ -5328,29 +6004,59 @@ class EngineController extends ChangeNotifier {
         _ => '规则 · ${_profile.name}',
       };
 
-  /// Current-exit label for the native notification / QS tile:
-  /// the pinned node of the primary pool, 直连/拦截 for the
-  /// sentinel members, or 自动选择（池名） for auto pools (the
-  /// kernel picks; never guess a node name here).
+  /// Current-exit label for the native notification / QS tile.
+  /// Resolved through the same [primaryPool] + [currentExitOf]
+  /// the home current-exit card uses, so the notification can
+  /// never name a different exit than the home page: manual /
+  /// kernel / chain picks name the node, 直连/拦截 name the
+  /// sentinel, a merely predicted auto pick stays 自动选择
+  /// (never dressed up as the kernel's choice), and an empty
+  /// pool reads 暂无可用出口 — never 直连, which would claim
+  /// traffic leaves directly when it is in fact rejected.
+  /// A final-direct scene with no enabled proxy policy is
+  /// genuinely all-direct and reads 直连.
   String get notificationExitLabel {
-    if (_profile.finalDirect) return '直连';
-    ExitPool? pool;
-    for (final ExitPool candidate in _profile.pools) {
-      if (candidate.id == _profile.finalPoolId) pool = candidate;
-    }
-    pool ??=
-        _profile.pools.where((ExitPool e) => e.id == 'pool-proxy').firstOrNull;
-    pool ??= _profile.pools.firstOrNull;
-    if (pool == null) return '直连';
-    final String? selected = pool.selectedNodeId;
-    if (pool.selectorType == SelectorType.manual && selected != null) {
-      if (selected == kDirectMemberId) return '直连';
-      if (selected == kRejectMemberId) return '拦截';
-      for (final ProxyNode node in _nodes) {
-        if (node.id == selected) return node.name;
-      }
-    }
-    return '自动选择（${pool.name}）';
+    final bool anyProxyPolicy = _profile.policies.any(
+      (FlowPolicy p) => p.enabled && p.action.type == FlowActionType.route,
+    );
+    if (_profile.finalDirect && !anyProxyPolicy) return '直连';
+    final ExitPool? pool = primaryPool;
+    if (pool == null) return '暂无可用出口';
+    final CurrentExit current = currentExitOf(pool);
+    return switch (current.basis) {
+      CurrentExitBasis.direct => '直连',
+      CurrentExitBasis.reject => '拦截',
+      CurrentExitBasis.manual ||
+      CurrentExitBasis.kernel ||
+      CurrentExitBasis.lastKernel ||
+      CurrentExitBasis.chainLastHop =>
+        current.node?.name ?? '自动选择（${pool.name}）',
+      CurrentExitBasis.predicted => '自动选择（${pool.name}）',
+      CurrentExitBasis.none =>
+        poolMembers(pool).isEmpty && !pool.includeDirect && !pool.includeReject
+            ? '暂无可用出口（${pool.name}）'
+            : '自动选择（${pool.name}）',
+    };
+  }
+
+  String? _lastNotificationLabels;
+
+  /// Push fresh 出口/模式 labels to the native notification /
+  /// QS tile when they changed while connected (auto pool
+  /// re-picked, manual live switch, scene change). Start/reload
+  /// already carry labels; without this the shade kept naming
+  /// the exit from connect time.
+  void _syncNotificationLabels() {
+    if (!connected) return;
+    final String labels =
+        '${_profile.name}\u0000$notificationExitLabel\u0000$notificationModeLabel';
+    if (labels == _lastNotificationLabels) return;
+    _lastNotificationLabels = labels;
+    unawaited(KernelChannel.updateNotificationLabels(
+      profileName: _profile.name,
+      exitName: notificationExitLabel,
+      modeLabel: notificationModeLabel,
+    ));
   }
 
   Future<bool> connect() => _connectInternal(manual: true);
@@ -5641,6 +6347,13 @@ class EngineController extends ChangeNotifier {
   bool _reloadInFlight = false;
   bool _reloadQueued = false;
 
+  /// Group selections snapshotted before a hot reload, restored
+  /// once on the first groups report after it (the kernel resets
+  /// selector/urltest picks to the compiled defaults on reload).
+  /// One-shot: consumed by that first report, never re-armed by
+  /// the restore itself, so it cannot loop.
+  Map<String, String>? _pendingSelectionRestore;
+
   /// Edits made while the kernel is still starting: coalesced
   /// here and flushed as one reload when running arrives, instead
   /// of being dropped (the start compiled the pre-edit profile).
@@ -5744,8 +6457,7 @@ class EngineController extends ChangeNotifier {
   /// recorded in [lastCompileWarnings] and logged once per
   /// distinct warning set.
   ({String? json, List<String> problems}) _compileChecked() {
-    final Map<String, String> detours =
-        _app?.state.nodeDetours ?? const <String, String>{};
+    final Map<String, String> detours = _nodeDetours;
     final CompileOptions options = compileOptions;
     // Pre-start validation against the real profile (errors block
     // start / hot-reload before the kernel is touched), then
@@ -5756,12 +6468,14 @@ class EngineController extends ChangeNotifier {
       _profile,
       _nodes,
       detourByNodeId: detours,
+      chainHopsByNodeId: _nodeChainHops,
       options: options,
     );
     final CompileResult result = compileConfigWithWarnings(
       _profileForCompile(),
       _nodes,
       detourByNodeId: detours,
+      chainHopsByNodeId: _nodeChainHops,
       options: options,
     );
     final Set<String> seenWarnings = <String>{};
@@ -5964,6 +6678,18 @@ class EngineController extends ChangeNotifier {
       try {
         do {
           _reloadQueued = false;
+          // Snapshot before this pass compiles/dispatches: manual
+          // groups whose new configuration already prescribes a
+          // different pick are excluded (new manual choice wins),
+          // everything else is restored after the reload lands.
+          _pendingSelectionRestore = null;
+          final Map<String, String> desiredManual = _desiredManualSelections();
+          final Map<String, String> selectionSnapshot = <String, String>{
+            for (final MapEntry<String, String> e in _groupSelections.entries)
+              if (desiredManual[e.key] == null ||
+                  desiredManual[e.key] == e.value)
+                e.key: e.value,
+          };
           final int generation = ++_reloadGeneration;
           final String sceneName = _profile.name;
           // Pending receipt from pass start: sanitize/compile can
@@ -6018,6 +6744,12 @@ class EngineController extends ChangeNotifier {
                   _reloadReceipt.state == ReloadReceiptState.rolledBack)) {
             _registerRunningMixedAuth();
           }
+          if ((accepted ||
+                  (markerResolved &&
+                      _reloadReceipt.state == ReloadReceiptState.applied)) &&
+              selectionSnapshot.isNotEmpty) {
+            _pendingSelectionRestore = selectionSnapshot;
+          }
           if (markerResolved) {
             // Terminal receipt already recorded by the marker.
           } else if (accepted) {
@@ -6060,18 +6792,19 @@ class EngineController extends ChangeNotifier {
     }());
   }
 
-  // -- 参数设置：省电测速 / 流量刷新 ------------------------------------------
+  // -- 测速规则 / 流量刷新 --------------------------------------------------
+  // No app-side periodic probe timers: each mode's kernel
+  // urltest interval （自动/智能/故障转移/负载均衡） is the only
+  // schedule, plus the one connect probe and explicit manual
+  // sweeps. Manual pools are never probed on a timer.
 
-  Timer? _exitProbeTimer;
-  Timer? _allNodesProbeTimer;
-  String _probeTimerSignature = '';
   bool _probingCurrentExit = false;
-  bool _probingAllNodes = false;
+  String? _probingExitPoolId;
 
   /// Probe arbitration ledger: pool id -> when that pool was last
   /// actually probed, by ANY trigger (kernel periodic urltest
-  /// report, current-exit timing, all-nodes timing, manual sweep,
-  /// health remedy). The ten 测速与省电 items keep their own
+  /// report, connect probe, manual sweep,
+  /// health remedy). The 测速规则 items keep their own
   /// settings, but they no longer stack: every automatic trigger
   /// is a due-check against this ledger, so whichever schedule
   /// fires first satisfies the others until their own interval
@@ -6079,42 +6812,46 @@ class EngineController extends ChangeNotifier {
   /// 测速 (and the health remedy) forces a probe regardless.
   final Map<String, DateTime> _lastPoolProbeAt = <String, DateTime>{};
 
-  /// Effective kernel probe interval for [pool]: per-pool override
-  /// wins, else failover/load-balance use the failover check,
-  /// smart halves the urltest interval (floor 1m), auto uses it
-  /// as-is. Mirrors compiler.dart's urltest parameters.
+  /// Effective kernel probe interval for [pool], by selector
+  /// mode from the 测速规则 settings: 自动 urltestIntervalMinutes,
+  /// 智能 smartUrltestIntervalSeconds, 故障转移
+  /// failoverCheckIntervalSeconds, 负载均衡
+  /// loadBalanceCheckIntervalSeconds. Mirrors compiler.dart's
+  /// urltest parameters (same clamps); there is no per-pool
+  /// override any more.
   Duration _effectivePoolInterval(ExitPool pool) {
     final AppSettings? s = _app?.settings;
-    final int? override = pool.urltestIntervalSeconds;
-    if (override != null) {
-      return Duration(seconds: override.clamp(60, 86400).toInt());
-    }
     return switch (pool.selectorType) {
-      SelectorType.failover || SelectorType.loadBalance => Duration(
+      SelectorType.failover => Duration(
           seconds:
               (s?.failoverCheckIntervalSeconds ?? 120).clamp(10, 3600).toInt()),
+      SelectorType.loadBalance => Duration(
+          seconds: (s?.loadBalanceCheckIntervalSeconds ?? 120)
+              .clamp(10, 3600)
+              .toInt()),
       SelectorType.smart => Duration(
-          seconds: (((s?.urltestIntervalMinutes ?? 15).clamp(1, 60) * 30)
-              .clamp(60, 3600)
-              .toInt())),
+          seconds:
+              (s?.smartUrltestIntervalSeconds ?? 450).clamp(60, 3600).toInt()),
       _ => Duration(
           minutes: (s?.urltestIntervalMinutes ?? 15).clamp(1, 60).toInt()),
     };
   }
 
-  /// Effective switch tolerance for [pool], mirroring compiler
-  /// defaults and the per-pool override. Settings are the one
-  /// source; the home card only reads this back for its mode note.
+  /// Effective switch tolerance for [pool], by selector mode:
+  /// 自动 urltestToleranceMs, 智能 smartUrltestToleranceMs,
+  /// 负载均衡 loadBalanceToleranceMs, 故障转移 stays 0 (lowest
+  /// latency at each check, not ordered first-healthy).
+  /// Settings are the one source;
+  /// the home card only reads this back for its mode note.
   int effectivePoolToleranceMs(ExitPool pool) {
-    if (pool.urltestToleranceMs != null) {
-      return pool.urltestToleranceMs!.clamp(0, 1000).toInt();
-    }
-    final int base =
-        (_app?.settings.urltestToleranceMs ?? 50).clamp(0, 1000).toInt();
+    final AppSettings? s = _app?.settings;
     return switch (pool.selectorType) {
-      SelectorType.smart => base < 100 ? 100 : base,
+      SelectorType.smart =>
+        (s?.smartUrltestToleranceMs ?? 100).clamp(0, 1000).toInt(),
+      SelectorType.loadBalance =>
+        (s?.loadBalanceToleranceMs ?? 50).clamp(0, 1000).toInt(),
       SelectorType.failover => 0,
-      _ => base,
+      _ => (s?.urltestToleranceMs ?? 50).clamp(0, 1000).toInt(),
     };
   }
 
@@ -6131,10 +6868,14 @@ class EngineController extends ChangeNotifier {
   }) poolProbeTiming(ExitPool pool) {
     DateTime? last = _lastPoolProbeAt[pool.id];
     if (last == null) {
-      for (final ProxyNode member in poolMembers(pool)) {
-        final DateTime? at = _app?.latencyOf(member.id)?.checkedAt;
-        if (at != null && (last == null || at.isAfter(last))) last = at;
-      }
+      // Restart fallback is coverage-based like the ledger
+      // itself: the newest single member must not pose as a
+      // whole-pool probe while most members were never measured.
+      final List<ProxyNode> members = poolMembers(pool);
+      last = _coverageTime(members.length, <DateTime>[
+        for (final ProxyNode member in members)
+          if (_app?.latencyOf(member.id)?.checkedAt case final DateTime at) at,
+      ]);
     }
     final Duration interval = _effectivePoolInterval(pool);
     return (
@@ -6147,7 +6888,61 @@ class EngineController extends ChangeNotifier {
     );
   }
 
+  /// Share of a pool's members that must carry a timestamp from
+  /// one probe round before the ledger may stamp that round.
+  /// Below it the pool stays due, so the next trigger补测s the
+  /// unmeasured remainder instead of one lucky member's fresh
+  /// value suppressing every schedule for a full interval.
+  static const double _probeCoverageThreshold = 0.75;
+
+  /// The moment a round's coverage was reached: the k-th newest
+  /// member timestamp, k = ceil(75% of members). Null when fewer
+  /// than k members carry any timestamp. Stamping this (not the
+  /// newest) means a partial round stamps an old time and stays
+  /// due, while a full round stamps ~its completion.
+  DateTime? _coverageTime(int memberCount, Iterable<DateTime> times) {
+    if (memberCount <= 0) return null;
+    final List<DateTime> sorted = times.toList()
+      ..sort((DateTime a, DateTime b) => b.compareTo(a));
+    final int needed = (memberCount * _probeCoverageThreshold).ceil();
+    if (sorted.length < needed) return null;
+    return sorted[needed - 1];
+  }
+
+  /// Stamp [pool]'s ledger from per-member probe timestamps,
+  /// only when coverage reaches the threshold.
+  void _stampPoolCoverage(ExitPool pool, Map<String, DateTime> timesByNodeId) {
+    final List<ProxyNode> members = poolMembers(pool);
+    final DateTime? at = _coverageTime(members.length, <DateTime>[
+      for (final ProxyNode member in members)
+        if (timesByNodeId[member.id] case final DateTime t) t,
+    ]);
+    if (at != null) _stampPoolProbed(<String>[pool.id], at);
+  }
+
+  /// A compiled member with no latency record at all （未测速）:
+  /// the pool is due no matter what the ledger says, because a
+  /// stamp earned by other members says nothing about this one.
+  bool poolHasUnmeasuredMember(ExitPool pool) {
+    final tags = _compiledTags();
+    for (final ProxyNode member in poolMembers(pool)) {
+      if (!tags.nodeTags.containsKey(member.id)) continue;
+      if (_app?.latencyOf(member.id) == null &&
+          !_urlTestTimes.containsKey(member.id)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether [pool] compiles to a real kernel urltest group
+  /// (auto / smart / failover / load-balance with members).
+  bool isUrltestPool(String poolId) =>
+      urltestPoolIds(_profile, _nodes).contains(poolId);
+
   bool _poolProbeDue(String poolId, Duration interval) {
+    final ExitPool? pool = _profile.poolById(poolId);
+    if (pool != null && poolHasUnmeasuredMember(pool)) return true;
     final DateTime? last = _lastPoolProbeAt[poolId];
     return last == null || _clock().difference(last) >= interval;
   }
@@ -6160,9 +6955,106 @@ class EngineController extends ChangeNotifier {
     }
   }
 
-  /// Connect generation whose first running event already fired
-  /// the onOpen exit probe (hot reloads reuse the generation).
+  /// Connect generation whose onOpen exit probe was accepted by
+  /// the kernel (or satisfied by due-check). Marked only after
+  /// acceptance, never at the running event: a refused RPC must
+  /// leave the generation unmarked so a later trigger retries.
   int _exitProbeArmedGeneration = -1;
+
+  /// Generation with an onOpen probe currently waiting/retrying,
+  /// so duplicate running events do not stack probes.
+  int _exitProbePendingGeneration = -1;
+
+  /// First status (traffic) / groups frame per connect
+  /// generation. The command client subscribes only after the
+  /// kernel reaches running, so urlTestGroup RPCs issued at the
+  /// running event race that subscription and refuse; the
+  /// onOpen probe waits for both first frames instead.
+  int _statusFrameGeneration = -1;
+  int _groupsFrameGeneration = -1;
+  final List<Completer<void>> _streamWaiters = <Completer<void>>[];
+
+  bool get _commandStreamsReady =>
+      _statusFrameGeneration == _connectGeneration &&
+      _groupsFrameGeneration == _connectGeneration;
+
+  void _noteStreamFrame({required bool status}) {
+    if (status) {
+      _statusFrameGeneration = _connectGeneration;
+    } else {
+      _groupsFrameGeneration = _connectGeneration;
+    }
+    _wakeStreamWaiters();
+  }
+
+  void _wakeStreamWaiters() {
+    if (_streamWaiters.isEmpty) return;
+    final List<Completer<void>> waiters =
+        List<Completer<void>>.of(_streamWaiters);
+    _streamWaiters.clear();
+    for (final Completer<void> waiter in waiters) {
+      if (!waiter.isCompleted) waiter.complete();
+    }
+  }
+
+  /// Wait until both first frames of [generation] arrived, the
+  /// session ends, or [exitProbeStreamWaitTimeout] elapses
+  /// (then the caller attempts the RPC with refusal retries —
+  /// a dead groups stream must not lose the probe forever).
+  Future<void> _waitForCommandStreams(int generation) async {
+    final DateTime deadline = DateTime.now().add(exitProbeStreamWaitTimeout);
+    while (!_commandStreamsReady &&
+        generation == _connectGeneration &&
+        connected &&
+        !_disposed) {
+      final Duration remaining = deadline.difference(DateTime.now());
+      if (remaining <= Duration.zero) return;
+      final Completer<void> waiter = Completer<void>();
+      _streamWaiters.add(waiter);
+      // Manual timer so waking early cancels it (Future.timeout
+      // would leave the timer pending until the deadline).
+      final Timer timer = Timer(remaining, () {
+        if (!waiter.isCompleted) waiter.complete();
+      });
+      await waiter.future;
+      timer.cancel();
+      _streamWaiters.remove(waiter);
+    }
+  }
+
+  /// onOpen exit probe for one connect session: wait for the
+  /// command streams, probe with refusal backoff, and mark the
+  /// generation only once accepted / due-check satisfied.
+  Future<void> _probeExitOnOpen(int generation) async {
+    if (_exitProbeArmedGeneration == generation ||
+        _exitProbePendingGeneration == generation) {
+      return;
+    }
+    _exitProbePendingGeneration = generation;
+    try {
+      await _waitForCommandStreams(generation);
+      if (generation != _connectGeneration || !connected) return;
+      // A sweep already running may cover the exit pool; let it
+      // land (its coverage stamp then satisfies due-check)
+      // instead of racing a second trigger at the same group.
+      final Future<Map<String, int?>>? sweep = _urlTestSweepInFlight;
+      if (sweep != null) {
+        await sweep.catchError((Object _) => const <String, int?>{});
+        if (generation != _connectGeneration || !connected) return;
+      }
+      final bool accepted = await _probeCurrentExit(
+        dueByPoolInterval: true,
+        waitForStreams: false,
+        retryRefusals: true,
+        generation: generation,
+      );
+      if (accepted) _exitProbeArmedGeneration = generation;
+    } finally {
+      if (_exitProbePendingGeneration == generation) {
+        _exitProbePendingGeneration = -1;
+      }
+    }
+  }
 
   /// In-flight urltest sweep, coalesced: manual 测速 and the
   /// scheduled all-nodes sweep can ask at once, and each
@@ -6183,10 +7075,15 @@ class EngineController extends ChangeNotifier {
     _appForeground = foreground;
     if (foreground && !was) {
       _lastTrafficNotifyAt = null;
-      if (connected && _app?.settings.exitProbeTiming == 'onOpen') {
-        // 打开时 = due-check on return, gated by the exit pool's
-        // own urltest interval, not a separate cooldown switch.
-        unawaited(_probeCurrentExit(dueByPoolInterval: true));
+      if (connected && (_app?.settings.connectProbeEnabled ?? true)) {
+        // 连接后自动测 also due-checks on return to the app,
+        // gated by the exit pool's own urltest interval.
+        unawaited(_probeCurrentExit(
+          dueByPoolInterval: true,
+          waitForStreams: true,
+          retryRefusals: true,
+          generation: _connectGeneration,
+        ));
       }
       notifyListeners();
     }
@@ -6219,127 +7116,104 @@ class EngineController extends ChangeNotifier {
     return false;
   }
 
-  void _restartProbeTimers() {
-    final AppSettings? s = _app?.settings;
-    final String signature =
-        '${s?.exitProbeTiming}|${s?.allNodesProbeIntervalMinutes}';
-    if (signature == _probeTimerSignature) return;
-    _probeTimerSignature = signature;
-    _exitProbeTimer?.cancel();
-    _allNodesProbeTimer?.cancel();
-    // `off` / `onOpen` parse to null: no periodic exit timer.
-    final int? exitSeconds = int.tryParse(s?.exitProbeTiming ?? '');
-    if (exitSeconds != null && exitSeconds > 0) {
-      final int clamped = exitSeconds.clamp(10, 86400).toInt();
-      _exitProbeTimer = Timer.periodic(
-        Duration(seconds: clamped),
-        (_) => unawaited(
-            _probeCurrentExit(dueInterval: Duration(seconds: clamped))),
-      );
-    }
-    final int allMinutes =
-        (s?.allNodesProbeIntervalMinutes ?? 0).clamp(0, 1440).toInt();
-    if (allMinutes > 0) {
-      _allNodesProbeTimer = Timer.periodic(
-        Duration(minutes: allMinutes),
-        (_) => unawaited(_probeAllNodesScheduled()),
-      );
-    }
-  }
-
   /// Probes the current exit group only (final pool, else first
   /// urltest pool) through the kernel urltest; no-op disconnected.
-  /// Automatic callers pass a due interval ([dueByPoolInterval]
-  /// for 打开时 connect/foreground = the pool's effective urltest
-  /// interval, [dueInterval] for the timed exit setting = its own
-  /// seconds): if the pool was really probed inside that window
-  /// by any schedule, this trigger is already satisfied and does
-  /// nothing. [force] is the health remedy only.
-  Future<void> _probeCurrentExit({
+  /// The connect probe （连接后自动测） only fires when that exit
+  /// pool is 自动/智能： a 手动 exit is never auto-probed, and
+  /// 故障转移/负载均衡 already check on their own short kernel
+  /// interval. Automatic callers pass [dueByPoolInterval] (the
+  /// pool's effective urltest interval): if the pool was really
+  /// probed inside that window by any schedule, this trigger is
+  /// already satisfied and does nothing. [force] is the health
+  /// remedy only and bypasses the mode gate.
+  ///
+  /// Returns true when the trigger is settled: RPC accepted, or
+  /// due-check already satisfied, or there is no urltest exit
+  /// pool to probe. False when the RPC refused (after
+  /// [retryRefusals] backoff retries), the session changed, or
+  /// another probe is in flight — the caller must not mark the
+  /// connect generation consumed then. Acceptance does NOT
+  /// stamp the ledger: the groups report stamps it once member
+  /// coverage reaches the threshold (see _stampPoolCoverage).
+  Future<bool> _probeCurrentExit({
     bool force = false,
     bool dueByPoolInterval = false,
     Duration? dueInterval,
+    bool waitForStreams = false,
+    bool retryRefusals = false,
+    int? generation,
   }) async {
+    final int gen = generation ?? _connectGeneration;
+    if (waitForStreams) await _waitForCommandStreams(gen);
     if (!connected ||
+        gen != _connectGeneration ||
         _probingCurrentExit ||
         _urlTestSweepInFlight != null ||
         _profile.pools.isEmpty) {
-      return;
+      return false;
     }
     final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
     final String? exitPoolId = urltestPools.contains(_profile.finalPoolId)
         ? _profile.finalPoolId
         : (urltestPools.isEmpty ? null : urltestPools.first);
-    if (exitPoolId == null) return;
+    if (exitPoolId == null) return true;
+    if (!force) {
+      final ExitPool exitPool =
+          _profile.pools.firstWhere((ExitPool e) => e.id == exitPoolId);
+      if (exitPool.selectorType != SelectorType.auto &&
+          exitPool.selectorType != SelectorType.smart) {
+        return true;
+      }
+    }
     if (!force) {
       final ExitPool pool =
           _profile.pools.firstWhere((ExitPool e) => e.id == exitPoolId);
       final Duration interval = dueByPoolInterval
           ? _effectivePoolInterval(pool)
           : (dueInterval ?? Duration.zero);
-      if (!_poolProbeDue(exitPoolId, interval)) return;
+      if (!_poolProbeDue(exitPoolId, interval)) return true;
     }
+    final String? tag = _compiledTags().poolTags[exitPoolId];
+    if (tag == null) return true;
     _probingCurrentExit = true;
+    _probingExitPoolId = exitPoolId;
     try {
-      final tags = _compiledTags();
-      final String? tag = tags.poolTags[exitPoolId];
-      if (tag != null) {
+      final int attempts = retryRefusals ? exitProbeRetryDelays.length + 1 : 1;
+      for (int attempt = 0; attempt < attempts; attempt++) {
+        if (attempt > 0) {
+          await Future<void>.delayed(exitProbeRetryDelays[attempt - 1]);
+        }
         // Re-check right before triggering: the kernel may have
-        // gone down since entry, and a trigger that never landed
-        // must not stamp the ledger as if the pool was probed
-        // (that suppressed every due-check for a full interval).
-        if (!connected) return;
+        // gone down (or a new session started) since entry, and
+        // a trigger that never landed must not count as probed.
+        if (!connected || gen != _connectGeneration || _disposed) {
+          return false;
+        }
         bool triggered = false;
+        Object? error;
         try {
           triggered = await KernelChannel.urlTestGroup(tag)
               .timeout(const Duration(seconds: 15), onTimeout: () => false);
         } catch (e) {
-          _log('info', '出口测速跳过：内核未就绪，本次未测（$tag）：$e');
-          return;
+          error = e;
         }
-        if (triggered) {
-          _stampPoolProbed(<String>[exitPoolId]);
-        } else {
-          // RPC refused (stats/command client not ready yet):
-          // not a measurement, no ledger stamp, not a warning.
-          _log('info', '出口测速跳过：内核未就绪，本次未测（$tag）');
+        if (triggered) return true;
+        // RPC refused (command client not ready yet): not a
+        // measurement, no ledger stamp, not a warning. Retry
+        // with backoff when the caller asked; log once at the end.
+        if (attempt == attempts - 1) {
+          _log(
+            'info',
+            '出口测速跳过：内核未就绪，本次未测（$tag）'
+                '${attempts > 1 ? '，已重试 ${attempts - 1} 次' : ''}'
+                '${error == null ? '' : '：$error'}',
+          );
         }
       }
+      return false;
     } finally {
       _probingCurrentExit = false;
-    }
-  }
-
-  /// Scheduled all-nodes sweep: through-proxy urltest while
-  /// connected, direct TCP probes otherwise; results land in the
-  /// shared latency store either way.
-  Future<void> _probeAllNodesScheduled() async {
-    if (_probingAllNodes || _nodes.isEmpty) return;
-    _probingAllNodes = true;
-    try {
-      if (connected) {
-        // Only pools whose all-nodes interval has elapsed since
-        // their last real probe (any trigger) are swept; pools
-        // the kernel / exit timing / a manual sweep just probed
-        // are already satisfied and keep their exit.
-        final int minutes = _app?.settings.allNodesProbeIntervalMinutes ?? 0;
-        final Duration interval = Duration(minutes: minutes);
-        final Set<String> due = urltestPoolIds(_profile, _nodes)
-            .where((String id) => _poolProbeDue(id, interval))
-            .toSet();
-        if (due.isNotEmpty) await urlTestPools(due);
-      } else {
-        final List<ProxyNode> targets =
-            _nodes.where((n) => n.isUsableExit).toList();
-        final Map<String, ProbeResult> results = await probeNodes(targets);
-        _app?.recordProbeResults(results);
-      }
-    } catch (e) {
-      // Scheduled probing must never surface as an app error,
-      // but it must leave a trace.
-      _log('warn', '定时测速失败：$e');
-    } finally {
-      _probingAllNodes = false;
+      _probingExitPoolId = null;
     }
   }
 
@@ -6468,7 +7342,8 @@ class EngineController extends ChangeNotifier {
   Map<String, dynamic> compiledConfigForSimulation() => compileConfig(
         _profileForCompile(),
         _nodes,
-        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{},
+        detourByNodeId: _nodeDetours,
+        chainHopsByNodeId: _nodeChainHops,
         options: compileOptions,
       );
 
@@ -6515,29 +7390,44 @@ class EngineController extends ChangeNotifier {
   /// load-balance = the kernel-reported selection; before any
   /// kernel report the best measured member is returned as
   /// [CurrentExitBasis.predicted], never dressed up as real.
-  /// Chain pools report the last usable hop. Direct / reject
-  /// pins and kernel direct selections carry no node.
+  /// Chain pools report the last hop only when the whole chain
+  /// is usable; a broken chain reports no exit (never the last
+  /// remaining hop). Direct / reject pins and kernel direct
+  /// selections carry no node.
   ///
   /// Reading this never probes: selection changes must not
   /// trigger urltest sweeps (feedback loop, see _onGroups).
   CurrentExit currentExitOf(ExitPool pool) {
     if (pool.isChain) {
       final Map<String, ProxyNode> byId = _nodesById;
-      for (final String id in pool.chainNodeIds.reversed) {
+      final Set<String> seen = <String>{};
+      ProxyNode? last;
+      for (final String id in pool.chainNodeIds) {
         final ProxyNode? hop = byId[id];
-        if (hop != null && hop.isUsableExit) {
-          return CurrentExit(hop, CurrentExitBasis.chainLastHop);
+        if (!seen.add(id) ||
+            hop == null ||
+            !hop.isUsableExit ||
+            hop.protocol == ProxyProtocol.wireguard) {
+          return const CurrentExit(null, CurrentExitBasis.none);
         }
+        last = hop;
       }
-      return const CurrentExit(null, CurrentExitBasis.none);
+      return last == null
+          ? const CurrentExit(null, CurrentExitBasis.none)
+          : CurrentExit(last, CurrentExitBasis.chainLastHop);
     }
     final List<ProxyNode> members = poolMembers(pool);
     if (pool.selectorType == SelectorType.manual) {
       if (pool.selectedNodeId == kDirectMemberId && pool.includeDirect) {
         return const CurrentExit(null, CurrentExitBasis.direct);
       }
-      if (pool.selectedNodeId == kRejectMemberId && pool.includeReject) {
+      if (pool.selectedNodeId == kRejectMemberId) {
         return const CurrentExit(null, CurrentExitBasis.reject);
+      }
+      if (pool.selectedNodeId == kDirectMemberId) {
+        // DIRECT pin without a DIRECT member: broken, not the
+        // first proxy member.
+        return const CurrentExit(null, CurrentExitBasis.none);
       }
       for (final ProxyNode member in members) {
         if (member.id == pool.selectedNodeId) {
@@ -6613,20 +7503,23 @@ class EngineController extends ChangeNotifier {
     final Set<String> freshFailures = <String>{};
     final int nowSec = _clock().millisecondsSinceEpoch ~/ 1000;
     for (final KernelGroup group in groups) {
-      // Kernel periodic urltest is a real probe: stamp the ledger
-      // so app-side schedules due-check against it instead of
-      // re-probing a pool the kernel just measured.
+      // Kernel periodic urltest is a real probe: stamp the
+      // ledger so app-side schedules due-check against it
+      // instead of re-probing a pool the kernel just measured —
+      // but only once member coverage reaches the threshold.
+      // One member's fresh timestamp used to stamp the whole
+      // pool and suppress补测 of the unmeasured remainder for a
+      // full interval.
       final String? probedPoolId = poolIdByTag[group.tag];
       if (probedPoolId != null) {
-        int latestSec = 0;
-        for (final KernelGroupItem item in group.items) {
-          if (item.urlTestTimeSec > latestSec) {
-            latestSec = item.urlTestTimeSec;
-          }
-        }
-        if (latestSec > 0) {
-          _stampPoolProbed(<String>[probedPoolId],
-              DateTime.fromMillisecondsSinceEpoch(latestSec * 1000));
+        final ExitPool? probedPool = _profile.poolById(probedPoolId);
+        if (probedPool != null) {
+          _stampPoolCoverage(probedPool, <String, DateTime>{
+            for (final KernelGroupItem item in group.items)
+              if (item.urlTestTimeSec > 0 && nodeIdByTag[item.tag] != null)
+                nodeIdByTag[item.tag]!: DateTime.fromMillisecondsSinceEpoch(
+                    item.urlTestTimeSec * 1000),
+          });
         }
       }
       if (group.selected.isNotEmpty &&
@@ -6653,11 +7546,24 @@ class EngineController extends ChangeNotifier {
             item.urlTestTimeSec <= nowSec + 300) {
           freshFailures.add(nodeId);
         }
-        _urlTestTimes[nodeId] = item.urlTestTimeSec;
+        final int? knownSec = _urlTestTimes[nodeId];
+        if (knownSec == null || item.urlTestTimeSec > knownSec) {
+          _urlTestTimes[nodeId] = item.urlTestTimeSec;
+        }
         final int? delay = item.urlTestDelayMs > 0 ? item.urlTestDelayMs : null;
-        if (delay != null && _urlTestDelays[nodeId] != delay) {
+        if (delay != null) {
+          // Write on delay change OR when the shared store has
+          // no matching record: the in-memory delay alone used
+          // to suppress the write, leaving a node the kernel
+          // measured showing 未测速 in every list reading the
+          // store (record cleared / never landed).
+          final NodeLatency? stored = _app?.latencyOf(nodeId);
+          if (_urlTestDelays[nodeId] != delay ||
+              stored == null ||
+              stored.latencyMs != delay) {
+            changed[nodeId] = (ms: delay, error: null);
+          }
           _urlTestDelays[nodeId] = delay;
-          changed[nodeId] = (ms: delay, error: null);
         } else if (delay == null) {
           _urlTestDelays.remove(nodeId);
           // Record the failure even when the node never succeeded
@@ -6678,6 +7584,43 @@ class EngineController extends ChangeNotifier {
         in List<void Function()>.of(_groupsWaiters)) {
       waiter();
     }
+    // Reload selection restore (one-shot): the first groups
+    // report after a hot reload re-selects the pre-reload picks
+    // on groups that still exist with that member. Manual groups
+    // whose current profile prescribes a different pick are
+    // skipped — a manual choice made since the snapshot wins.
+    // The pending map is cleared before any RPC, so the restore
+    // can never re-trigger itself on the next report.
+    final Map<String, String>? restore =
+        groups.isEmpty ? null : _pendingSelectionRestore;
+    if (restore != null) {
+      _pendingSelectionRestore = null;
+      final Map<String, String> desiredManual = _desiredManualSelections();
+      for (final KernelGroup group in groups) {
+        final String? wanted = restore[group.tag];
+        if (wanted == null || wanted == group.selected) continue;
+        if (desiredManual[group.tag] != null &&
+            desiredManual[group.tag] != wanted) {
+          continue;
+        }
+        if (!group.items.any((KernelGroupItem i) => i.tag == wanted)) {
+          continue;
+        }
+        unawaited(() async {
+          bool ok = false;
+          try {
+            ok = await KernelChannel.selectOutbound(group.tag, wanted)
+                .timeout(const Duration(seconds: 5));
+          } catch (_) {
+            ok = false;
+          }
+          if (ok && !_disposed) {
+            _groupSelections[group.tag] = wanted;
+            notifyListeners();
+          }
+        }());
+      }
+    }
     // Deliberately no probe on selection change: urlTestGroup
     // re-probes the whole group and can re-pick the exit, so
     // probing because the selection changed feeds back into
@@ -6690,18 +7633,20 @@ class EngineController extends ChangeNotifier {
         evidenceNodeIds: freshFailures,
       ));
     }
+    // Kernel re-pick may have moved the primary exit.
+    _syncNotificationLabels();
   }
 
   /// Manual 测速全部： force-sweeps every urltest pool group and
   /// waits for fresh delay reports. Returns node id -> delay ms
-  /// (null = triggered but no report within [timeout]). With
-  /// unified delay on, runs a second warm round and reports
-  /// that. Requires a running kernel; returns empty when not
+  /// (null = triggered but no report within [timeout]).
+  /// Requires a running kernel; returns empty when not
   /// connected or when no pool's trigger landed (kernel not
   /// ready: nothing was measured, so no member is recorded as a
   /// timeout and the ledger is not stamped). Manual sweeps
-  /// ignore due-checks; pools whose trigger landed stamp the
-  /// ledger, resetting every automatic schedule's clock.
+  /// ignore due-checks; a round whose member coverage reaches
+  /// the threshold stamps the ledger, resetting every
+  /// automatic schedule's clock.
   Future<Map<String, int?>> urlTestAll({
     Duration timeout = const Duration(seconds: 15),
   }) =>
@@ -6733,17 +7678,12 @@ class EngineController extends ChangeNotifier {
     sweep = () async {
       try {
         if (!connected || _nodes.isEmpty) return const <String, int?>{};
-        final bool unified = _app?.settings.unifiedDelayEnabled ?? false;
         // Null = no trigger landed (kernel not ready): the whole
         // sweep is abandoned — no ledger stamp, no latency
-        // writes, and no unified second round against a kernel
-        // that just refused the first.
-        Map<String, int?>? result = await _urlTestRound(wantedPools, timeout);
-        if (result == null) return const <String, int?>{};
-        if (unified && connected) {
-          result = await _urlTestRound(wantedPools, timeout) ?? result;
-        }
-        return result;
+        // writes.
+        final Map<String, int?>? result =
+            await _urlTestRound(wantedPools, timeout);
+        return result ?? const <String, int?>{};
       } finally {
         if (identical(_urlTestSweepInFlight, sweep)) {
           _urlTestSweepInFlight = null;
@@ -6756,15 +7696,31 @@ class EngineController extends ChangeNotifier {
     return sweep;
   }
 
-  /// Manual sweep for a node scope （订阅 / 单节点测速）: borrows
-  /// the single urltest pool covering the most of [nodeIds]
-  /// (final pool wins ties) instead of sweeping every pool.
+  /// Manual sweep for a node scope. By default （单节点测速）
+  /// borrows the single urltest pool covering the most of
+  /// [nodeIds] (final pool wins ties) instead of sweeping every
+  /// pool and re-picking other exits as a side effect. With
+  /// [coverAll] （测速全部 / 订阅测速， where the user explicitly
+  /// asked for the whole scope) every urltest pool containing a
+  /// target node is swept, so coverage is the full scope rather
+  /// than whichever one pool happened to cover the most.
   /// Nodes in no urltest pool stay absent from the result.
   Future<Map<String, int?>> urlTestForNodes(
     Set<String> nodeIds, {
     Duration timeout = const Duration(seconds: 15),
+    bool coverAll = false,
   }) async {
     final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
+    if (coverAll) {
+      final Set<String> covering = <String>{
+        for (final ExitPool pool in _profile.pools)
+          if (urltestPools.contains(pool.id) &&
+              poolMembers(pool).any((ProxyNode n) => nodeIds.contains(n.id)))
+            pool.id,
+      };
+      if (covering.isEmpty) return const <String, int?>{};
+      return urlTestPools(covering, timeout: timeout);
+    }
     String? bestPoolId;
     int bestCover = 0;
     for (final ExitPool pool in _profile.pools) {
@@ -6784,12 +7740,157 @@ class EngineController extends ChangeNotifier {
     return urlTestPools(<String>{bestPoolId}, timeout: timeout);
   }
 
+  /// Picker-open补测: opening an auto pool's node selector
+  /// while connected, with members still 未测速， sweeps this
+  /// pool once so the list the user is looking at fills in.
+  /// Manual / chain pools never auto-probe (manual口径
+  /// unchanged — their selector carries an explicit 测速本池
+  /// button instead). Debounced per pool and coalesced with
+  /// in-flight sweeps / the exit probe. Returns whether a
+  /// sweep was fired.
+  final Map<String, DateTime> _pickerProbeAttemptAt = <String, DateTime>{};
+
+  bool maybeProbePoolOnPickerOpen(String poolId) {
+    if (!connected) return false;
+    final ExitPool? pool = _profile.poolById(poolId);
+    if (pool == null ||
+        pool.isChain ||
+        pool.selectorType == SelectorType.manual ||
+        !isUrltestPool(poolId)) {
+      return false;
+    }
+    if (!poolHasUnmeasuredMember(pool)) return false;
+    if ((_urlTestSweepPoolIds?.contains(poolId) ?? false) ||
+        _probingExitPoolId == poolId) {
+      return false;
+    }
+    final DateTime now = _clock();
+    final DateTime? last = _pickerProbeAttemptAt[poolId];
+    if (last != null && now.difference(last) < pickerProbeDebounce) {
+      return false;
+    }
+    _pickerProbeAttemptAt[poolId] = now;
+    unawaited(urlTestPools(<String>{poolId}));
+    return true;
+  }
+
+  /// Manual 测速本池： one explicit sweep of [poolId]'s members,
+  /// for manual / rule-designated selectors that never
+  /// auto-probe. Connected urltest pools sweep through the
+  /// kernel; a manual (selector) pool borrows the auto pool
+  /// covering most members for through-proxy delays and TCP
+  /// probes the uncovered remainder directly (the app's own
+  /// traffic never enters the TUN), so every member gets a
+  /// real measurement or an honest failure — UDP members with
+  /// no urltest coverage stay unmeasured, never fake-failed.
+  /// Disconnected is TCP only. Results land in the shared
+  /// latency store; the manual pin never moves for latency.
+  /// Concurrent calls for one pool coalesce.
+  final Map<String, Future<PoolProbeSummary>> _manualPoolProbeInFlight =
+      <String, Future<PoolProbeSummary>>{};
+
+  Future<PoolProbeSummary> manualProbePool(String poolId) {
+    final Future<PoolProbeSummary>? inFlight = _manualPoolProbeInFlight[poolId];
+    if (inFlight != null) return inFlight;
+    late final Future<PoolProbeSummary> run;
+    run = () async {
+      try {
+        return await _manualProbePool(poolId);
+      } finally {
+        if (identical(_manualPoolProbeInFlight[poolId], run)) {
+          _manualPoolProbeInFlight.remove(poolId);
+        }
+      }
+    }();
+    _manualPoolProbeInFlight[poolId] = run;
+    return run;
+  }
+
+  Future<PoolProbeSummary> _manualProbePool(String poolId) async {
+    const PoolProbeSummary empty = (
+      total: 0,
+      measured: 0,
+      ok: 0,
+      unsupported: 0,
+      fastestMs: null,
+      fastestNodeId: null,
+      viaUrltest: false,
+      viaTcp: false,
+    );
+    final ExitPool? pool = _profile.poolById(poolId);
+    if (pool == null) return empty;
+    final List<ProxyNode> members = poolMembers(pool);
+    if (members.isEmpty) return empty;
+    final Map<String, ProbeResult> results = <String, ProbeResult>{};
+    bool viaUrltest = false;
+    bool viaTcp = false;
+    if (connected) {
+      final Set<String> memberIds = members.map((ProxyNode n) => n.id).toSet();
+      final Map<String, int?> delays = isUrltestPool(poolId)
+          ? await urlTestPools(<String>{poolId})
+          : await urlTestForNodes(memberIds);
+      viaUrltest = delays.isNotEmpty;
+      for (final ProxyNode member in members) {
+        if (!delays.containsKey(member.id)) continue;
+        final int? ms = delays[member.id];
+        results[member.id] = ms == null
+            ? const ProbeResult(error: '经代理测速超时')
+            : ProbeResult(latencyMs: ms);
+      }
+      // Uncovered members (manual-only nodes, or a refused
+      // kernel sweep) still get a real TCP measurement instead
+      // of staying 未测速 behind a button that did nothing.
+      final List<ProxyNode> uncovered = <ProxyNode>[
+        for (final ProxyNode member in members)
+          if (!results.containsKey(member.id)) member,
+      ];
+      if (uncovered.isNotEmpty) {
+        viaTcp = true;
+        final Map<String, ProbeResult> tcp = await _nodeBatchProbe(uncovered);
+        _app?.recordProbeResults(tcp, source: 'tcp');
+        results.addAll(tcp);
+      }
+    } else {
+      viaTcp = true;
+      final Map<String, ProbeResult> tcp = await _nodeBatchProbe(members);
+      _app?.recordProbeResults(tcp, source: 'tcp');
+      results.addAll(tcp);
+    }
+    int ok = 0;
+    int unsupported = 0;
+    int? fastestMs;
+    String? fastestNodeId;
+    for (final MapEntry<String, ProbeResult> e in results.entries) {
+      if (e.value.unsupported) {
+        unsupported++;
+      } else if (e.value.ok) {
+        ok++;
+        if (fastestMs == null || e.value.latencyMs! < fastestMs) {
+          fastestMs = e.value.latencyMs;
+          fastestNodeId = e.key;
+        }
+      }
+    }
+    notifyListeners();
+    return (
+      total: members.length,
+      measured: results.length - unsupported,
+      ok: ok,
+      unsupported: unsupported,
+      fastestMs: fastestMs,
+      fastestNodeId: fastestNodeId,
+      viaUrltest: viaUrltest,
+      viaTcp: viaTcp,
+    );
+  }
+
   /// One sweep round. Returns null when no pool's trigger
   /// landed (disconnected at trigger time, or every urlTestGroup
   /// RPC refused / errored): the round is abandoned whole — no
   /// ledger stamp, no latency writes — because nothing was
   /// measured. Members of pools whose trigger refused stay
   /// absent from a partial round's result for the same reason.
+  /// A landed round stamps the ledger only on member coverage.
   Future<Map<String, int?>?> _urlTestRound(
       Set<String> sweepPoolIds, Duration timeout) async {
     final tags = _compiledTags();
@@ -6830,6 +7931,7 @@ class EngineController extends ChangeNotifier {
       if (reported.length >= wanted.length) done.complete();
     }
 
+    Set<String> triggeredPoolsThisRound = const <String>{};
     _groupsWaiters.add(check);
     try {
       // Re-check right before triggering, then wait for every
@@ -6869,9 +7971,11 @@ class EngineController extends ChangeNotifier {
         _log('info', '经代理测速跳过：内核未就绪，本次未测');
         return null;
       }
-      // Only pools that really probed stamp the ledger and have
-      // their members waited on / recorded.
-      _stampPoolProbed(triggeredPools);
+      // Only pools that really probed have their members waited
+      // on / recorded. The ledger stamps after the round, from
+      // member coverage — trigger acceptance alone is not a
+      // measurement of the whole pool.
+      triggeredPoolsThisRound = triggeredPools;
       for (final String poolId in triggeredPools) {
         wanted.addAll(membersByPool[poolId] ?? const <String>{});
       }
@@ -6905,6 +8009,17 @@ class EngineController extends ChangeNotifier {
       },
       source: 'urltest',
     );
+    // Coverage stamp from the round's own timestamps: a partial
+    // round (most members never reported) stamps an old time or
+    // nothing, so due-checks补测 instead of waiting an interval.
+    for (final String poolId in triggeredPoolsThisRound) {
+      final ExitPool? pool = _profile.poolById(poolId);
+      if (pool == null) continue;
+      _stampPoolCoverage(pool, <String, DateTime>{
+        for (final MapEntry<String, int> e in _urlTestTimes.entries)
+          e.key: DateTime.fromMillisecondsSinceEpoch(e.value * 1000),
+      });
+    }
     notifyListeners();
     return results;
   }
@@ -7225,6 +8340,28 @@ class EngineController extends ChangeNotifier {
   final Map<String, _SessionDestinationAcc> _sessionDestinations =
       <String, _SessionDestinationAcc>{};
   final Map<String, String> _sessionDestinationSeenIds = <String, String>{};
+  final Map<String, _DestAttribution> _destAttributionById =
+      <String, _DestAttribution>{};
+
+  /// Set when a session ends (stopped / error); the next running
+  /// transition clears the session stats first, so a reconnect
+  /// after an error never mixes two sessions' destinations.
+  /// Hot-reload starting→running does not set it.
+  bool _sessionEnded = false;
+
+  void _clearSessionStats() {
+    _hits.clear();
+    _activeConnections.clear();
+    _sessionDestinations.clear();
+    _sessionDestinationSeenIds.clear();
+    _destAttributionById.clear();
+    _closedConnections.clear();
+    _sessionApps.clear();
+    _originByConnectionId.clear();
+    _appAttributionById.clear();
+    _destSourceById.clear();
+  }
+
   final List<ClosedConnection> _closedConnections = <ClosedConnection>[];
   final Map<String, _SessionAppAcc> _sessionApps = <String, _SessionAppAcc>{};
 
@@ -7256,6 +8393,7 @@ class EngineController extends ChangeNotifier {
               uplinkBytes: a.uplinkBytes,
               downlinkBytes: a.downlinkBytes,
               outbounds: List<String>.unmodifiable(a.outbounds),
+              routeOutbounds: List<String>.unmodifiable(a.routeOutbounds),
               lastActiveAt: a.lastActiveAt,
               liveConnections: liveByHost[a.host] ?? 0,
               sourceApps: List<ConnectionOrigin>.unmodifiable(
@@ -7491,39 +8629,68 @@ class EngineController extends ChangeNotifier {
             host,
             () => _SessionDestinationAcc(host, _clock()),
           );
+          final int upDelta = event.uplinkDelta > 0 ? event.uplinkDelta : 0;
+          final int downDelta =
+              event.downlinkDelta > 0 ? event.downlinkDelta : 0;
           if (event.id.isEmpty) {
             dest.connections++;
+            dest.uplinkBytes += upDelta;
+            dest.downlinkBytes += downDelta;
           } else {
-            final String? previousHost = _sessionDestinationSeenIds[event.id];
-            if (previousHost == null) {
+            _sessionDestinationSeenIds[event.id] = host;
+            while (_sessionDestinationSeenIds.length > 5000) {
+              _sessionDestinationSeenIds
+                  .remove(_sessionDestinationSeenIds.keys.first);
+            }
+            final _DestAttribution? attribution =
+                _destAttributionById[event.id];
+            if (attribution == null) {
               dest.connections++;
-              _sessionDestinationSeenIds[event.id] = host;
-              while (_sessionDestinationSeenIds.length > 5000) {
-                _sessionDestinationSeenIds
-                    .remove(_sessionDestinationSeenIds.keys.first);
+              _destAttributionById[event.id] = _DestAttribution(host)
+                ..uplinkBytes = upDelta
+                ..downlinkBytes = downDelta;
+              while (_destAttributionById.length > 5000) {
+                _destAttributionById.remove(_destAttributionById.keys.first);
               }
-            } else if (previousHost != host) {
-              // Domain sniffed after connect: move the connection
-              // count to the real host (bytes already counted stay
-              // where their deltas landed).
-              final _SessionDestinationAcc? prev =
-                  _sessionDestinations[previousHost];
-              if (prev != null && prev.connections > 0) prev.connections--;
-              dest.connections++;
-              _sessionDestinationSeenIds[event.id] = host;
+              dest.uplinkBytes += upDelta;
+              dest.downlinkBytes += downDelta;
+            } else {
+              if (attribution.host != host) {
+                // Domain sniffed after connect: move the count
+                // AND the already-counted bytes to the real host,
+                // so the ranking never splits one connection
+                // across the raw IP and the domain.
+                final _SessionDestinationAcc? prev =
+                    _sessionDestinations[attribution.host];
+                if (prev != null) {
+                  if (prev.connections > 0) prev.connections--;
+                  prev.uplinkBytes -= attribution.uplinkBytes;
+                  prev.downlinkBytes -= attribution.downlinkBytes;
+                  if (prev.connections <= 0 && prev.totalBytes <= 0) {
+                    _sessionDestinations.remove(attribution.host);
+                  }
+                }
+                dest.connections++;
+                dest.uplinkBytes += attribution.uplinkBytes;
+                dest.downlinkBytes += attribution.downlinkBytes;
+                attribution.host = host;
+              }
+              attribution.uplinkBytes += upDelta;
+              attribution.downlinkBytes += downDelta;
+              dest.uplinkBytes += upDelta;
+              dest.downlinkBytes += downDelta;
             }
           }
-          if (event.uplinkDelta > 0) dest.uplinkBytes += event.uplinkDelta;
-          if (event.downlinkDelta > 0) {
-            dest.downlinkBytes += event.downlinkDelta;
+          // Final exit and route head are different facts; keep
+          // them in separate lists (see SessionDestination).
+          if (event.outbound.isNotEmpty &&
+              !dest.outbounds.contains(event.outbound)) {
+            dest.outbounds.add(event.outbound);
           }
-          for (final String tag in <String>[
-            event.routeOutbound,
-            event.outbound,
-          ]) {
-            if (tag.isNotEmpty && !dest.outbounds.contains(tag)) {
-              dest.outbounds.add(tag);
-            }
+          final String routeHead = event.routeOutbound;
+          if (routeHead.isNotEmpty &&
+              !dest.routeOutbounds.contains(routeHead)) {
+            dest.routeOutbounds.add(routeHead);
           }
           // Source apps for this destination, refcounted per
           // connection so late identification (or a sniffed host
@@ -8484,6 +9651,10 @@ class EngineController extends ChangeNotifier {
   bool get loaded => _loaded;
 
   Future<void> load() async {
+    // The loaded profile is the new baseline for new-pool
+    // probe-URL diff detection, not a batch of new pools.
+    _knownPoolIds = null;
+    _pendingPoolProbeUrlDiffs.clear();
     if (_app != null && !_app.loaded) {
       await _app.load();
     }
@@ -8514,6 +9685,10 @@ class EngineController extends ChangeNotifier {
             _nodesGeneration++;
           }
         }
+        _probeUrlApplyIntervalDays =
+            (state['probeUrlApplyIntervalDays'] as num?)?.toInt() ?? 0;
+        _probeUrlLastAppliedAt =
+            DateTime.tryParse('${state['probeUrlLastAppliedAt'] ?? ''}');
         _totalUplinkBytes = (state['totalUplinkBytes'] as num?)?.toInt() ?? 0;
         _totalDownlinkBytes =
             (state['totalDownlinkBytes'] as num?)?.toInt() ?? 0;
@@ -8591,6 +9766,7 @@ class EngineController extends ChangeNotifier {
       ),
     );
     _loaded = true;
+    _detectNewPoolProbeUrlDiffs();
     _syncAutomationRules();
     _syncPlatformSettings();
     startAutoMaintenance();
@@ -8648,6 +9824,7 @@ class EngineController extends ChangeNotifier {
   }
 
   Future<void> _maintenanceTick() async {
+    await _maybeScheduledProbeUrlApply();
     final AppSettings? s = _app?.settings;
     if (s == null || !s.rulesetAutoUpdate || _updatingRuleSets) return;
     final DateTime? latest = rulesetsUpdatedAt;
@@ -8667,6 +9844,7 @@ class EngineController extends ChangeNotifier {
 
   /// Profile edit persist: profile write-back + engine state.
   void _persist() {
+    _detectNewPoolProbeUrlDiffs();
     _writeProfileToApp();
     _persistEngineState();
   }
@@ -8694,6 +9872,9 @@ class EngineController extends ChangeNotifier {
         'activePresetId': _profile.id,
         if (_app == null) 'profile': _profile.toJson(),
         if (_app == null) 'nodes': _nodes.map((n) => n.toJson()).toList(),
+        'probeUrlApplyIntervalDays': _probeUrlApplyIntervalDays,
+        if (_probeUrlLastAppliedAt != null)
+          'probeUrlLastAppliedAt': _probeUrlLastAppliedAt!.toIso8601String(),
         'totalUplinkBytes': _totalUplinkBytes,
         'totalDownlinkBytes': _totalDownlinkBytes,
         'dailyTraffic': _dailyTraffic.map(
@@ -8725,9 +9906,8 @@ class EngineController extends ChangeNotifier {
     _flushEnginePersist();
     _disposed = true;
     _maintenanceTimer?.cancel();
-    _exitProbeTimer?.cancel();
-    _allNodesProbeTimer?.cancel();
     _logNotifyTimer?.cancel();
+    _wakeStreamWaiters();
     _logPersistTimer?.cancel();
     _selfHealTimer?.cancel();
     _stableTimer?.cancel();

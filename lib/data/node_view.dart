@@ -141,5 +141,6 @@ SubscriptionSource subscriptionSourceOf(
     autoUpdateLabel: subscription.updateIntervalHours <= 0
         ? '不自动更新'
         : '每 ${subscription.updateIntervalHours} 小时',
+    autoUpdateIntervalHours: subscription.updateIntervalHours,
   );
 }

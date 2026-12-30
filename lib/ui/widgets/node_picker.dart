@@ -3,8 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/engine_controller.dart' show PoolProbeSummary;
 import '../../app/l10n.dart';
 import '../../data/app_controller.dart';
+import '../../data/app_store.dart' show LatencyLabels, NodeLatency;
+import '../../data/node_view.dart' show latencyScore;
 import '../mock_data.dart';
 import 'common_widgets.dart';
 import 'exit_node_tile.dart';
@@ -67,6 +70,84 @@ List<ExitNode> filterSortPickerNodes(
     return c != 0 ? c : a.name.compareTo(b.name);
   });
   return members;
+}
+
+/// Re-read every node's latency from the shared store, keeping
+/// the caller's snapshot for everything else (name / region /
+/// protocol). Selector sheets are built once from a snapshot;
+/// without this a sweep landing while the sheet is open never
+/// shows until it is reopened.
+List<ExitNode> refreshExitNodeLatencies(
+  List<ExitNode> nodes,
+  AppController? controller,
+) {
+  if (controller == null) return nodes;
+  return <ExitNode>[
+    for (final ExitNode node in nodes)
+      if (node.isInfo || node.isUnsupported)
+        node
+      else
+        switch (controller.latencyOf(node.id)) {
+          // No shared record: keep the caller's snapshot (it may
+          // carry a measurement the store never took); a record
+          // appearing later still refreshes live via revision.
+          null => node,
+          final NodeLatency latency when latency.ok => node.copyWith(
+              latencyMs: latency.latencyMs!,
+              score: latencyScore(latency.latencyMs),
+              latencyLabel: '${latency.latencyMs} ms',
+            ),
+          final NodeLatency latency => node.copyWith(
+              latencyMs: 0,
+              score: 0,
+              latencyLabel: latency.failureLabel ?? LatencyLabels.untested,
+            ),
+        },
+  ];
+}
+
+/// Result line for one manual 测速本池 sweep, shared by every
+/// selector carrying the button: coverage, fastest member, and
+/// which path measured （经代理 urltest / TCP 建连 / 两者）.
+String poolProbeSummaryMessage(
+  PoolProbeSummary summary, {
+  required String poolName,
+  String? fastestName,
+  bool english = false,
+}) {
+  if (summary.total == 0) {
+    return english ? 'No members to test in $poolName' : '「$poolName」暂无成员可测速';
+  }
+  final String path = summary.viaUrltest && summary.viaTcp
+      ? (english ? 'proxy urltest + TCP' : '经代理 urltest + TCP 建连')
+      : summary.viaUrltest
+          ? (english ? 'proxy urltest delay' : '经代理 urltest 延迟')
+          : (english ? 'TCP connect delay' : 'TCP 建连延迟');
+  final String unsupported = summary.unsupported > 0
+      ? (english
+          ? ', ${summary.unsupported} UDP not measurable'
+          : '，${summary.unsupported} 个 UDP 协议测不了')
+      : '';
+  // Members neither measured nor unsupported were not covered by
+  // this sweep; naming them keeps the denominator honest instead
+  // of reading as if the whole pool was tested.
+  final int unmeasured = summary.total - summary.measured - summary.unsupported;
+  final String unmeasuredLabel = unmeasured > 0
+      ? (english ? ', $unmeasured not covered' : '，$unmeasured 个未覆盖')
+      : '';
+  if (summary.ok == 0) {
+    return english
+        ? '$poolName tested: none of ${summary.measured} reachable$unsupported$unmeasuredLabel ($path)'
+        : '「$poolName」测速完成：可测的 ${summary.measured} 个均未连通$unsupported$unmeasuredLabel（$path）';
+  }
+  final String fastest = fastestName == null || summary.fastestMs == null
+      ? ''
+      : (english
+          ? ', fastest $fastestName · ${summary.fastestMs} ms'
+          : '，最快 $fastestName · ${summary.fastestMs} ms');
+  return english
+      ? '$poolName tested: ${summary.ok}/${summary.measured} reachable$fastest$unsupported$unmeasuredLabel ($path)'
+      : '「$poolName」测速完成：${summary.ok}/${summary.measured} 连通$fastest$unsupported$unmeasuredLabel（$path）';
 }
 
 /// Favorite scope picker for a pool member: 全局收藏 applies to
@@ -217,11 +298,16 @@ Future<void> showNodeFavoriteScopeMenu(
   );
 }
 
-/// The one rich node row used by 代理 → 全部 / 分组， 策略 → 出口池
-/// and the rule editor's manual-node picker: flag badge, bold
+/// The one rich node row for every node-picking entrance （代理 →
+/// 全部 / 未分组 / 分组展开， 策略 → 出口池 / 规则手动指定， 首页
+/// 当前出口 / 其他路线 / 规则指定 / 测速全部， 链跳与上游， 代理链
+/// 编辑多选， 池编辑成员勾选， 全局搜索定位）: flag badge, bold
 /// two-line name, favorite scope chip, protocol + latency capsule,
 /// favorite star pinned to the top-left corner, violet highlight
-/// when selected.
+/// when selected. Entrances that need extra controls （池编辑的
+/// 成员勾选框 / 手动单选， 代理链的跳序） pass them through
+/// [leadingControl] / [trailingControl] / [orderIndex] instead of
+/// forking the row.
 class NodePickerRow extends StatelessWidget {
   const NodePickerRow({
     super.key,
@@ -233,6 +319,10 @@ class NodePickerRow extends StatelessWidget {
     this.onNodeMenu,
     this.detourName,
     this.otherPoolNames = const <String>[],
+    this.leadingControl,
+    this.trailingControl,
+    this.orderIndex,
+    this.extraDetail,
   });
 
   final ExitNode node;
@@ -249,6 +339,20 @@ class NodePickerRow extends StatelessWidget {
 
   /// Other pools whose current exit is this node (全部页 chips).
   final List<String> otherPoolNames;
+
+  /// Extra control before the region badge （池编辑成员勾选框）.
+  final Widget? leadingControl;
+
+  /// Extra control after the selected check （池编辑手动单选）.
+  final Widget? trailingControl;
+
+  /// 1-based position in an ordered multi-pick （代理链第 N 跳）;
+  /// shown as a chip so order survives sorting / searching.
+  final int? orderIndex;
+
+  /// Extra wording appended to the protocol line （池编辑的
+  /// 地区 · 来源）.
+  final String? extraDetail;
 
   @override
   Widget build(BuildContext context) {
@@ -283,6 +387,7 @@ class NodePickerRow extends StatelessWidget {
             ),
             child: Row(
               children: <Widget>[
+                if (leadingControl != null) leadingControl!,
                 RegionBadge(code: node.regionCode, size: AppSpacing.iconTile),
                 const SizedBox(width: AppSpacing.md),
                 Expanded(
@@ -313,6 +418,14 @@ class NodePickerRow extends StatelessWidget {
                               color: favoriteScope == FavoriteScope.poolOnly
                                   ? AppColors.accentViolet
                                   : context.palette.warning,
+                            ),
+                          if (orderIndex != null)
+                            TagChip(
+                              label: context.pick(
+                                '第 $orderIndex 跳',
+                                'Hop $orderIndex',
+                              ),
+                              color: AppColors.accentViolet,
                             ),
                           for (final String poolName in otherPoolNames)
                             TagChip(
@@ -353,33 +466,35 @@ class NodePickerRow extends StatelessWidget {
                                 : node.isUnsupported
                                     ? context.tr('xhttp 传输 · 内核不支持 · 已排除出出口池')
                                     : '${node.protocol}'
+                                        '${extraDetail == null || extraDetail!.isEmpty ? '' : ' · $extraDetail'}'
                                         '${detourName == null ? '' : ' · 经 $detourName 中转'}',
                             style: AppText.of(context)
                                 .bodySmall()
                                 .copyWith(fontSize: AppType.bodyCompact),
                           ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.s9,
-                                vertical: AppSpacing.xs),
-                            decoration: BoxDecoration(
-                              color: context.palette.surfaceMuted,
-                              borderRadius:
-                                  BorderRadius.circular(AppRadius.pill),
-                            ),
-                            child: Text(
-                              node.isInfo
-                                  ? context.tr('信息')
-                                  : node.latencyLabel,
-                              style: AppText.of(context).mono(
-                                size: 11.5,
-                                color: node.isInfo || node.latencyMs <= 0
-                                    ? context.palette.textMuted
-                                    : context.palette.textPrimary,
-                                weight: FontWeight.w600,
+                          if (node.isInfo || node.latencyLabel.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.s9,
+                                  vertical: AppSpacing.xs),
+                              decoration: BoxDecoration(
+                                color: context.palette.surfaceMuted,
+                                borderRadius:
+                                    BorderRadius.circular(AppRadius.pill),
+                              ),
+                              child: Text(
+                                node.isInfo
+                                    ? context.tr('信息')
+                                    : node.latencyLabel,
+                                style: AppText.of(context).mono(
+                                  size: 11.5,
+                                  color: node.isInfo || node.latencyMs <= 0
+                                      ? context.palette.textMuted
+                                      : context.palette.textPrimary,
+                                  weight: FontWeight.w600,
+                                ),
                               ),
                             ),
-                          ),
                         ],
                       ),
                     ],
@@ -395,6 +510,7 @@ class NodePickerRow extends StatelessWidget {
                       color: AppColors.accentViolet,
                     ),
                   ),
+                if (trailingControl != null) trailingControl!,
                 if (!node.isInfo && onNodeMenu != null)
                   IconButton(
                     tooltip: context.tr('节点操作'),
@@ -495,6 +611,90 @@ class NodePickerRow extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// DIRECT / REJECT specification row, shared by every picker
+/// that offers those sentinel exits （首页池 / 规则指定， 代理池
+/// 展开面板， 策略规则编辑， 池编辑）: radio + label + detail +
+/// 已指定， violet highlight when picked. One component so the
+/// sentinel rows never drift from the node rows beside them.
+class SpecialNodePickerRow extends StatelessWidget {
+  const SpecialNodePickerRow({
+    super.key,
+    required this.label,
+    required this.detail,
+    required this.picked,
+    required this.onTap,
+    this.rowKey,
+  });
+
+  final String label;
+  final String detail;
+  final bool picked;
+  final VoidCallback onTap;
+
+  /// Key for the tappable row itself (tests / finders); [key]
+  /// stays on the widget.
+  final Key? rowKey;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Material(
+        color: picked
+            ? AppColors.accentViolet.withValues(alpha: 0.10)
+            : context.palette.surface,
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        child: InkWell(
+          key: rowKey,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 56),
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.s14, vertical: AppSpacing.sm),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.innerCard),
+              border: Border.all(
+                color: picked
+                    ? AppColors.accentViolet.withValues(alpha: 0.45)
+                    : context.palette.border,
+              ),
+            ),
+            child: Row(
+              children: <Widget>[
+                Icon(
+                  picked
+                      ? Icons.radio_button_checked
+                      : Icons.radio_button_unchecked,
+                  size: 20,
+                  color:
+                      picked ? AppColors.accentBlue : context.palette.textMuted,
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: <Widget>[
+                      Text(label,
+                          style: AppText.of(context)
+                              .body()
+                              .copyWith(fontWeight: FontWeight.w600)),
+                      Text(detail, style: AppText.of(context).bodySmall()),
+                    ],
+                  ),
+                ),
+                if (picked)
+                  Text(context.tr('已指定'), style: AppText.of(context).caption()),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -637,6 +837,8 @@ class CurrentNodeBanner extends StatelessWidget {
                 ),
                 Text(
                   current?.name ?? emptyText,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: AppText.of(context).body().copyWith(
                         fontWeight: FontWeight.w700,
                       ),
@@ -644,6 +846,8 @@ class CurrentNodeBanner extends StatelessWidget {
                 if (subtitle != null && subtitle!.isNotEmpty)
                   Text(
                     subtitle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: AppText.of(context)
                         .bodySmall()
                         .copyWith(fontSize: AppType.bodyCompact),
@@ -663,10 +867,13 @@ class CurrentNodeBanner extends StatelessWidget {
   }
 }
 
-/// Single-choice node picker with the same search / sort /
-/// favorite pinning / rich rows as the pool expansion panel.
-/// Used by the rule editor's 手动指定节点； selection is reported
-/// through [onSelected] and never writes the pool itself.
+/// Node picker with the same search / sort / favorite pinning /
+/// rich rows as the pool expansion panel — the one template for
+/// every single-choice entrance (rule editor 手动指定， 首页池 /
+/// 规则指定 / 测速全部， 链跳前置节点） and, with [selectedOrder]
+/// + [onToggleSelected], ordered multi-choice （代理链编辑点选
+/// 添加跳）. Selection is reported through callbacks and never
+/// writes the pool itself.
 ///
 /// Opening it never hides the existing pick in a long list: a
 /// [CurrentNodeBanner] at the top names the designated node, the
@@ -680,18 +887,26 @@ class NodePickerList extends StatefulWidget {
     super.key,
     required this.nodes,
     required this.selectedId,
-    required this.onSelected,
+    this.onSelected,
     this.controller,
     this.poolId,
     this.poolName = '',
     this.maxHeight = 320,
     this.currentTitle,
     this.locateLabel,
+    this.detourNameOf,
+    this.onProbePool,
+    this.probePoolNote,
+    this.selectedOrder,
+    this.onToggleSelected,
+    this.bannerSubtitle,
   });
 
   final List<ExitNode> nodes;
   final String? selectedId;
-  final ValueChanged<String> onSelected;
+
+  /// Single-choice callback; null in multi-pick mode.
+  final ValueChanged<String>? onSelected;
 
   /// Shared store for favorites + per-pool sort; optional in
   /// tests / embeds (favorites hidden, sort stays local).
@@ -706,6 +921,32 @@ class NodePickerList extends StatefulWidget {
   /// default 当前指定 / 定位已选.
   final String? currentTitle;
   final String? locateLabel;
+
+  /// Front-node （经 X 中转） name per node, shown on the row's
+  /// protocol line so a node that already dials through another
+  /// node says so wherever it can be picked.
+  final String? Function(ExitNode node)? detourNameOf;
+
+  /// Explicit 测速本池 action for manual / rule-designated
+  /// selectors (which never auto-probe): shown as a button at
+  /// the top with [probePoolNote] explaining that. Returns an
+  /// optional result message for the snackbar. Null hides it.
+  final Future<String?> Function()? onProbePool;
+  final String? probePoolNote;
+
+  /// Ordered multi-pick mode （代理链跳序）: non-null switches the
+  /// list from single-choice [selectedId] / [onSelected] to
+  /// toggling ids in this order; rows show 第 N 跳 chips and the
+  /// banner names the current order. [onToggleSelected] receives
+  /// each tap; the caller owns the order list.
+  final List<String>? selectedOrder;
+  final ValueChanged<String>? onToggleSelected;
+
+  /// Banner subtitle override (already localised), e.g. the
+  /// chain hop order; default derives from the selected node.
+  final String? bannerSubtitle;
+
+  bool get isMulti => selectedOrder != null;
 
   @override
   State<NodePickerList> createState() => _NodePickerListState();
@@ -734,15 +975,26 @@ class _NodePickerListState extends State<NodePickerList> {
   String? _highlightId;
   Timer? _highlightTimer;
 
+  /// Live copy of [NodePickerList.nodes] with latencies re-read
+  /// from the shared store whenever its revision moves, so a
+  /// sweep landing while this selector is open shows in place
+  /// instead of freezing at the open-time snapshot.
+  late List<ExitNode> _liveNodes;
+  int _seenLatencyRevision = -1;
+  bool _probingPool = false;
+
   @override
   void initState() {
     super.initState();
+    _liveNodes = refreshExitNodeLatencies(widget.nodes, widget.controller);
+    _seenLatencyRevision = widget.controller?.latencyRevision ?? -1;
+    widget.controller?.addListener(_onControllerChanged);
     // Open already scrolled to the designated row: seed the
     // inner list's offset from its sorted index (expanding the
     // paging cap so the row exists), then refine exactly after
     // the first frame. No outer sheet scroll is touched.
     final int index = _sortedMembers('').indexWhere(
-      (ExitNode n) => n.id == widget.selectedId,
+      (ExitNode n) => n.id == _effectiveSelectedId,
     );
     double initialOffset = 0;
     if (index >= _autoLocateThreshold) {
@@ -750,7 +1002,7 @@ class _NodePickerListState extends State<NodePickerList> {
       initialOffset = (index * _rowExtentEstimate - widget.maxHeight * 0.33)
           .clamp(0, double.infinity)
           .toDouble();
-      _highlightId = widget.selectedId;
+      _highlightId = _effectiveSelectedId;
       _armHighlightTimer();
     }
     _scrollController = ScrollController(initialScrollOffset: initialOffset);
@@ -761,9 +1013,27 @@ class _NodePickerListState extends State<NodePickerList> {
     }
   }
 
+  void _onControllerChanged() {
+    final AppController? controller = widget.controller;
+    if (controller == null || !mounted) return;
+    if (controller.latencyRevision == _seenLatencyRevision) return;
+    _seenLatencyRevision = controller.latencyRevision;
+    setState(() {
+      _liveNodes = refreshExitNodeLatencies(_liveNodes, controller);
+    });
+  }
+
   @override
   void didUpdateWidget(NodePickerList oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.controller != oldWidget.controller) {
+      oldWidget.controller?.removeListener(_onControllerChanged);
+      widget.controller?.addListener(_onControllerChanged);
+      _seenLatencyRevision = widget.controller?.latencyRevision ?? -1;
+    }
+    if (!identical(widget.nodes, oldWidget.nodes)) {
+      _liveNodes = refreshExitNodeLatencies(widget.nodes, widget.controller);
+    }
     // Switching the bound pool in the rule editor re-designates
     // that pool's node: reset the search and locate the new pick.
     // A plain selection change (the user just tapped a row) never
@@ -780,6 +1050,7 @@ class _NodePickerListState extends State<NodePickerList> {
 
   @override
   void dispose() {
+    widget.controller?.removeListener(_onControllerChanged);
     _highlightTimer?.cancel();
     _scrollController.dispose();
     _queryController.dispose();
@@ -789,15 +1060,19 @@ class _NodePickerListState extends State<NodePickerList> {
   GlobalKey _rowKey(String nodeId) =>
       _rowKeys.putIfAbsent(nodeId, () => GlobalKey());
 
+  String? get _effectiveSelectedId => widget.isMulti
+      ? (widget.selectedOrder!.isEmpty ? null : widget.selectedOrder!.first)
+      : widget.selectedId;
+
   ExitNode? get _selectedNode {
-    for (final ExitNode node in widget.nodes) {
-      if (node.id == widget.selectedId) return node;
+    for (final ExitNode node in _liveNodes) {
+      if (node.id == _effectiveSelectedId) return node;
     }
     return null;
   }
 
   List<ExitNode> _sortedMembers(String query) => filterSortPickerNodes(
-        widget.nodes,
+        _liveNodes,
         query: query,
         sortMode: _sortMode,
         favoriteScopeOf: widget.controller == null
@@ -821,7 +1096,7 @@ class _NodePickerListState extends State<NodePickerList> {
     bool automatic = false,
     bool instant = false,
   }) async {
-    final String? selectedId = widget.selectedId;
+    final String? selectedId = _effectiveSelectedId;
     if (selectedId == null || selectedId.isEmpty) {
       if (!automatic) {
         showSkySnackBar(
@@ -1003,16 +1278,105 @@ class _NodePickerListState extends State<NodePickerList> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _probePool() async {
+    final Future<String?> Function()? action = widget.onProbePool;
+    if (action == null || _probingPool) return;
+    setState(() => _probingPool = true);
+    String? message;
+    try {
+      message = await action();
+    } catch (e) {
+      message =
+          mounted ? context.pick('测速失败：$e', 'Speed test failed: $e') : null;
+    }
+    if (!mounted) return;
+    setState(() => _probingPool = false);
+    if (message != null && message.isNotEmpty) {
+      showSkySnackBar(context, message);
+    }
+  }
+
+  Widget _probePoolHeader(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: <Widget>[
+        Semantics(
+          button: true,
+          enabled: !_probingPool,
+          label: context.tr('测速本池'),
+          child: Material(
+            color: AppColors.accentViolet.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: InkWell(
+              key: const ValueKey<String>('node-picker-probe-pool'),
+              onTap: _probingPool ? null : _probePool,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md,
+                  vertical: AppSpacing.sm,
+                ),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                  border: Border.all(
+                    color: AppColors.accentViolet.withValues(alpha: 0.55),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    if (_probingPool)
+                      const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    else
+                      const Icon(Icons.bolt_outlined,
+                          size: 17, color: AppColors.accentViolet),
+                    const SizedBox(width: AppSpacing.s5),
+                    Text(
+                      _probingPool
+                          ? context.pick('测速中…', 'Testing…')
+                          : context.tr('测速本池'),
+                      style: AppText.of(context)
+                          .bodySmall(AppColors.accentViolet)
+                          .copyWith(fontWeight: FontWeight.w700),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (widget.probePoolNote != null) ...<Widget>[
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Text(
+              widget.probePoolNote!,
+              style: AppText.of(context).caption(),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final List<ExitNode> members = _sortedMembers(_query);
     final int shown = members.length < _cap ? members.length : _cap;
     final ExitNode? selected = _selectedNode;
     final bool hasPick =
-        widget.selectedId != null && widget.selectedId!.isNotEmpty;
+        _effectiveSelectedId != null && _effectiveSelectedId!.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
+        if (widget.onProbePool != null) ...<Widget>[
+          _probePoolHeader(context),
+          const SizedBox(height: AppSpacing.sm),
+        ],
         // Top banner: the designated node is readable before
         // scrolling anywhere, with the shared ◎ locate button.
         CurrentNodeBanner(
@@ -1023,10 +1387,11 @@ class _NodePickerListState extends State<NodePickerList> {
           emptyText: hasPick
               ? context.pick('已选节点不在本列表中', 'Designated node not in this list')
               : context.pick('尚未指定节点', 'No node designated yet'),
-          subtitle: selected == null
-              ? null
-              : '${selected.regionName} · ${selected.protocol} · '
-                  '${selected.latencyLabel}',
+          subtitle: widget.bannerSubtitle ??
+              (selected == null
+                  ? null
+                  : '${selected.regionName} · ${selected.protocol} · '
+                      '${selected.latencyLabel}'),
           locateLabel:
               widget.locateLabel ?? context.pick('定位已选', 'Locate pick'),
           locateButtonKey: const ValueKey<String>('node-picker-locate'),
@@ -1096,6 +1461,9 @@ class _NodePickerListState extends State<NodePickerList> {
                   );
                 }
                 final ExitNode node = members[i];
+                final int orderIndex = widget.isMulti
+                    ? widget.selectedOrder!.indexOf(node.id)
+                    : -1;
                 return Padding(
                   padding: EdgeInsets.only(
                       bottom: i == shown - 1 ? 0 : AppSpacing.sm),
@@ -1104,10 +1472,16 @@ class _NodePickerListState extends State<NodePickerList> {
                     highlighted: _highlightId == node.id,
                     child: NodePickerRow(
                       node: node,
-                      selected: node.id == widget.selectedId,
+                      selected: widget.isMulti
+                          ? orderIndex >= 0
+                          : node.id == widget.selectedId,
+                      orderIndex: orderIndex >= 0 ? orderIndex + 1 : null,
                       favoriteScope: _scopeOf(node),
+                      detourName: widget.detourNameOf?.call(node),
                       onFavoriteTap: () => _onFavoriteTap(node),
-                      onTap: () => widget.onSelected(node.id),
+                      onTap: () => widget.isMulti
+                          ? widget.onToggleSelected?.call(node.id)
+                          : widget.onSelected?.call(node.id),
                     ),
                   ),
                 );

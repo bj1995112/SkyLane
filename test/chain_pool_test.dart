@@ -121,14 +121,14 @@ void main() {
       expect(_byTag(config, '链池链路1').containsKey('detour'), isFalse);
     });
 
-    test('invalid hops are skipped, duplicates keep first occurrence', () {
+    test('any invalid hop breaks the whole chain, no skipping', () {
       final ExitPool pool = ExitPool(
         id: 'pool-chain',
         name: '链池',
         nodeIds: <String>['a', 'b'],
         chainNodeIds: <String>['missing', 'a', 'wg', 'a', 'b'],
       );
-      final Map<String, dynamic> config = compileConfig(
+      final CompileResult result = compileConfigWithWarnings(
         _profileWith(pool),
         <ProxyNode>[
           _node('a'),
@@ -136,22 +136,22 @@ void main() {
           _node('wg', protocol: ProxyProtocol.wireguard),
         ],
       );
-
-      expect(_byTag(config, '链池')['default'], '链池链路2');
-      expect(_byTag(config, '链池链路1')['server'], 'a.example.com');
-      expect(_byTag(config, '链池链路1').containsKey('detour'), isFalse);
-      expect(_byTag(config, '链池链路2')['server'], 'b.example.com');
-      expect(_byTag(config, '链池链路2')['detour'], '链池链路1');
+      final Map<String, dynamic> config = result.config;
+      // Empty selector placeholder; final rejects instead of
+      // dialing a partial chain or the mirrored members.
+      expect(_byTag(config, '链池')['type'], 'selector');
       expect(
-        _outbounds(config)
-            .where((Map<dynamic, dynamic> o) =>
-                (o['tag'] as String).startsWith('链池链路3'))
-            .length,
-        0,
+        _outbounds(config).where(
+            (Map<dynamic, dynamic> o) => (o['tag'] as String).contains('链路')),
+        isEmpty,
       );
+      final List<dynamic> rules =
+          (config['route'] as Map)['rules'] as List<dynamic>;
+      expect((rules.last as Map)['action'], 'reject');
+      expect(result.warnings.map((w) => w.code), contains('chain_hop_missing'));
     });
 
-    test('all hops invalid falls back to ordinary pool logic', () {
+    test('all hops invalid does not fall back to ordinary pool logic', () {
       final ExitPool pool = ExitPool(
         id: 'pool-chain',
         name: '链池',
@@ -166,11 +166,9 @@ void main() {
           _node('wg', protocol: ProxyProtocol.wireguard),
         ],
       );
-
       final Map<dynamic, dynamic> poolOut = _byTag(config, '链池');
-      // Default selectorType.auto -> urltest over the members.
-      expect(poolOut['type'], 'urltest');
-      expect(poolOut['outbounds'], <String>['a', 'b']);
+      expect(poolOut['type'], 'selector');
+      expect(poolOut['outbounds'], isNot(<String>['a', 'b']));
       expect(
         _outbounds(config).where(
             (Map<dynamic, dynamic> o) => (o['tag'] as String).contains('链路')),

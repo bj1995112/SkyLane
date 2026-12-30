@@ -48,14 +48,14 @@ void main() {
     await tester.enterText(find.byType(TextField).first, 'clash');
     await tester.pump();
     expect(find.text('内核高级'), findsOneWidget);
-    expect(find.text('测速与省电'), findsNothing);
+    expect(find.text('测速规则'), findsNothing);
     // Row-level search result + the force-expanded row itself.
     expect(find.text('Clash API 兼容'), findsNWidgets(2));
 
     // Clearing search restores all groups.
     await tester.enterText(find.byType(TextField).first, '');
     await tester.pump();
-    expect(find.text('测速与省电'), findsOneWidget);
+    expect(find.text('测速规则'), findsOneWidget);
   });
 
   testWidgets('numeric field shows 未保存 and auto-saves on blur', (tester) async {

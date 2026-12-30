@@ -13,7 +13,6 @@ import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
-import 'package:skylane/data/probe_preset.dart';
 import 'package:skylane/ui/pages/settings_page.dart';
 
 Finder _recommended(String group) =>
@@ -66,8 +65,19 @@ void main() {
     final AppSettings s = controller.settings;
     // Drive every group away from its recommended values.
     s
-      ..exitProbeTiming = '30'
+      ..connectProbeEnabled = false
       ..urltestIntervalMinutes = 5
+      ..urltestToleranceMs = 0
+      ..smartUrltestIntervalSeconds = 60
+      ..smartUrltestToleranceMs = 0
+      ..manualFailoverEnabled = false
+      ..failoverCheckIntervalSeconds = 60
+      ..loadBalanceCheckIntervalSeconds = 60
+      ..loadBalanceToleranceMs = 0
+      ..probeUrl = 'https://example.com/generate_204'
+      ..trafficRefreshSeconds = 10
+      ..backgroundTrafficStatsSeconds = 0
+      ..homeAnimation = 'stopAfter'
       ..verboseCoreLogs = true
       ..autoConnectOnBoot = true
       ..killSwitchEnabled = false
@@ -119,12 +129,26 @@ void main() {
 
     await pumpSettings(tester, controller, engine);
 
-    // 测速与省电 -> 均衡 (the chip labelled 推荐).
-    await _tapRecommended(tester, '测速与省电');
-    expect(s.probePreset, ProbePreset.balanced);
+    // 测速规则 -> 默认值（连接后测开 / 五模式间隔容差 / 默认网址）；
+    // 内核日志不在此组，详细日志保持原样（日志组才管）。
+    await _tapRecommended(tester, '测速规则');
+    expect(s.connectProbeEnabled, isTrue);
     expect(s.urltestIntervalMinutes, 15);
-    expect(s.verboseCoreLogs, isFalse);
-    expect(engine.profile.logLevel, 'warn');
+    expect(s.urltestToleranceMs, 50);
+    expect(s.smartUrltestIntervalSeconds, 450);
+    expect(s.smartUrltestToleranceMs, 100);
+    expect(s.manualFailoverEnabled, isTrue);
+    expect(s.failoverCheckIntervalSeconds, 120);
+    expect(s.loadBalanceCheckIntervalSeconds, 120);
+    expect(s.loadBalanceToleranceMs, 50);
+    expect(s.probeUrl, kDefaultProbeUrl);
+    expect(s.verboseCoreLogs, isTrue);
+
+    // 显示与省电 -> 流量刷新 2s / 后台统计 60s / 动画一直播放。
+    await _tapRecommended(tester, '显示与省电');
+    expect(s.trafficRefreshSeconds, 2);
+    expect(s.backgroundTrafficStatsSeconds, 60);
+    expect(s.homeAnimation, 'always');
 
     // 连接 -> 自连关 / 严格路由开 / 局域网关，凭据保留。
     await _tapRecommended(tester, '连接');
@@ -369,6 +393,19 @@ void main() {
     final AppController controller = AppController();
     final AppSettings s = controller.settings;
     s
+      ..connectProbeEnabled = false
+      ..urltestIntervalMinutes = 5
+      ..urltestToleranceMs = 0
+      ..smartUrltestIntervalSeconds = 60
+      ..smartUrltestToleranceMs = 0
+      ..manualFailoverEnabled = false
+      ..failoverCheckIntervalSeconds = 60
+      ..loadBalanceCheckIntervalSeconds = 60
+      ..loadBalanceToleranceMs = 0
+      ..probeUrl = 'https://example.com/generate_204'
+      ..trafficRefreshSeconds = 10
+      ..backgroundTrafficStatsSeconds = 0
+      ..homeAnimation = 'stopAfter'
       ..verboseCoreLogs = true
       ..autoConnectOnBoot = true
       ..lanShareEnabled = true
@@ -396,16 +433,36 @@ void main() {
     expect(
         find.byKey(const ValueKey<String>('recommended-all')), findsOneWidget);
     expect(find.text('一键全部推荐'), findsOneWidget);
-    expect(find.text('恢复推荐'), findsNWidgets(11));
+    expect(find.text('恢复推荐'), findsNWidgets(12));
     expect(find.text('一键推荐'), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey<String>('recommended-all')));
     await tester.pumpAndSettle();
     // Aggregated diff preview across groups before applying.
     expect(find.textContaining('TUN MTU：1500 → 9000'), findsOneWidget);
+    // 测速规则 / 显示与省电 diff lines ride the same preview.
+    expect(find.textContaining('连接后自动测速：关 → 开'), findsOneWidget);
+    expect(
+        find.textContaining(
+            '全局测速网址：https://example.com/generate_204 → $kDefaultProbeUrl'),
+        findsOneWidget);
+    expect(find.textContaining('流量刷新：10 秒 → 2 秒'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(find.textContaining('「全部设置」已应用推荐设置'), findsOneWidget);
+    expect(s.connectProbeEnabled, isTrue);
+    expect(s.urltestIntervalMinutes, 15);
+    expect(s.urltestToleranceMs, 50);
+    expect(s.smartUrltestIntervalSeconds, 450);
+    expect(s.smartUrltestToleranceMs, 100);
+    expect(s.manualFailoverEnabled, isTrue);
+    expect(s.failoverCheckIntervalSeconds, 120);
+    expect(s.loadBalanceCheckIntervalSeconds, 120);
+    expect(s.loadBalanceToleranceMs, 50);
+    expect(s.probeUrl, kDefaultProbeUrl);
+    expect(s.trafficRefreshSeconds, 2);
+    expect(s.backgroundTrafficStatsSeconds, 60);
+    expect(s.homeAnimation, 'always');
     expect(s.verboseCoreLogs, isFalse);
     expect(s.autoConnectOnBoot, isFalse);
     expect(s.lanShareEnabled, isFalse);
@@ -426,6 +483,20 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('撤销'));
     await tester.pumpAndSettle();
+    // Undo snapshot is complete for the new probe/display fields.
+    expect(s.connectProbeEnabled, isFalse);
+    expect(s.urltestIntervalMinutes, 5);
+    expect(s.urltestToleranceMs, 0);
+    expect(s.smartUrltestIntervalSeconds, 60);
+    expect(s.smartUrltestToleranceMs, 0);
+    expect(s.manualFailoverEnabled, isFalse);
+    expect(s.failoverCheckIntervalSeconds, 60);
+    expect(s.loadBalanceCheckIntervalSeconds, 60);
+    expect(s.loadBalanceToleranceMs, 0);
+    expect(s.probeUrl, 'https://example.com/generate_204');
+    expect(s.trafficRefreshSeconds, 10);
+    expect(s.backgroundTrafficStatsSeconds, 0);
+    expect(s.homeAnimation, 'stopAfter');
     expect(s.verboseCoreLogs, isTrue);
     expect(s.autoConnectOnBoot, isTrue);
     expect(s.lanShareEnabled, isTrue);

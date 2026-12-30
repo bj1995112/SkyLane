@@ -5,8 +5,9 @@ import '../../app/l10n.dart';
 import '../../data/app_store.dart';
 
 /// The one global 手动故障切换 switch row, shared verbatim by the
-/// four surfaces that edit it — 首页出口卡手动区、代理池展开面板
-/// 手动区、规则编辑手动指定节点区、设置测速区. Every surface wires
+/// surfaces that edit it — 首页出口卡手动区、代理池展开面板手动区、
+/// 设置测速区. (规则编辑只显示状态一句，不再放开关；改开关去设置
+/// 或出口池面板。) Every surface wires
 /// [value] / [onChanged] to the same
 /// [AppSettings.manualFailoverEnabled] field, so flipping it
 /// anywhere flips it everywhere (same persisted field, default
@@ -14,9 +15,11 @@ import '../../data/app_store.dart';
 ///
 /// Copy is the unified manual-mode wording: manual pins are not
 /// probed on a timer and never move for latency; with the switch
-/// on, a confirmed fault moves the pin to the fastest available
-/// member of the same pool and stays manual; with it off, a dead
-/// manual node stays pinned.
+/// on, a confirmed fault verifies same-pool candidates and moves
+/// the pin to a faster available one (staying put when none is
+/// available) and stays manual; with it off, a dead manual node
+/// stays pinned. It must not promise the fastest member of the
+/// whole pool: only a bounded candidate set is verified.
 class ManualFailoverSwitchRow extends StatelessWidget {
   const ManualFailoverSwitchRow({
     super.key,
@@ -72,11 +75,13 @@ class ManualFailoverSwitchRow extends StatelessWidget {
                               (value
                                   ? context.pick(
                                       '手动固定不定期测速、不因延迟切换；确认故障后'
-                                          '切同池最快可用节点，仍为手动',
+                                          '在同池候选中验证并切到可用较快节点'
+                                          '（无可用则保持），仍为手动',
                                       'Manual pins are not probed on a timer '
                                           'and never move for latency; a '
-                                          'confirmed fault switches to the '
-                                          'fastest available node in the pool, '
+                                          'confirmed fault verifies same-pool '
+                                          'candidates and switches to a faster '
+                                          'available one (staying put if none), '
                                           'still manual',
                                     )
                                   : context.pick(
@@ -124,10 +129,11 @@ String manualModeNote(BuildContext context, {required bool failoverEnabled}) {
   return failoverEnabled
       ? context.pick(
           '手动：固定所选节点，不定期测速、不因延迟切换；确认故障后'
-              '切同池最快可用节点，仍为手动。',
+              '在同池候选中验证并切到可用较快节点（无可用则保持），仍为手动。',
           'Manual: pinned to the chosen node, no periodic probing '
-              'and no latency switching; a confirmed fault switches '
-              'to the fastest available node in the pool, still manual.',
+              'and no latency switching; a confirmed fault verifies '
+              'same-pool candidates and switches to a faster available '
+              'one (staying put if none), still manual.',
         )
       : context.pick(
           '手动：固定所选节点，不定期测速、不因延迟切换；手动故障切换'
