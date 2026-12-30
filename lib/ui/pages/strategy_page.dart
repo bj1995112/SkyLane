@@ -3237,22 +3237,17 @@ class _StrategyPageState extends State<StrategyPage> {
         _profile.policies.where((p) => p.poolId == pool.id).length;
     final SelectorType selector =
         model?.selectorType ?? policy?.selectorType ?? SelectorType.auto;
-    final String? storedNodeId =
-        model?.selectedNodeId ?? policy?.selectedNodeId;
-    // A stored pick that left the pool falls back to the first
-    // member, which is also the compiler's selector default.
-    final String? selectedNodeId =
-        members.any((ProxyNode n) => n.id == storedNodeId)
-            ? storedNodeId
-            : (members.isEmpty ? null : members.first.id);
-    final ProxyNode? currentNode =
-        members.where((ProxyNode n) => n.id == selectedNodeId).firstOrNull;
-    // No latency data source yet: never invent a fastest node.
-    final String currentLabel = members.isEmpty
-        ? '暂无节点'
-        : selector == SelectorType.manual
-            ? '当前 ${currentNode?.name ?? '未选'}'
-            : '连接后按延迟选';
+    // Current node from the engine resolver — same truth as
+    // home and the proxy page, never the stored pin alone.
+    final CurrentExit? current =
+        model == null ? null : _engine.currentExitOf(model);
+    final String? selectedNodeId = current?.node?.id;
+    final String currentLabel = switch (current?.basis) {
+      CurrentExitBasis.direct => '当前 直连',
+      CurrentExitBasis.reject => '当前 拦截',
+      CurrentExitBasis.none || null => members.isEmpty ? '暂无节点' : '未选',
+      _ => '当前 ${current!.node!.name}',
+    };
     return Container(
       padding: const EdgeInsets.fromLTRB(
           AppSpacing.lg, AppSpacing.s14, AppSpacing.lg, AppSpacing.s14),

@@ -11,6 +11,7 @@ import '../../data/node_probe.dart';
 import '../mock_data.dart';
 import 'common_widgets.dart';
 import 'exit_node_tile.dart';
+import 'locate_current.dart';
 
 /// Selector mode label shown on pool cards / in the shared panel:
 /// 自动最优 / 智能选择 / 手动选择 / 故障转移 / 负载均衡.
@@ -185,6 +186,20 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   static const int _pageSize = 60;
   String _query = '';
   int _cap = _pageSize;
+  final TextEditingController _queryController = TextEditingController();
+  final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
+  String? _highlightId;
+  Timer? _highlightTimer;
+
+  @override
+  void dispose() {
+    _highlightTimer?.cancel();
+    _queryController.dispose();
+    super.dispose();
+  }
+
+  GlobalKey _rowKey(String nodeId) =>
+      _rowKeys.putIfAbsent(nodeId, () => GlobalKey());
 
   /// Sort fallback when no controller is wired (tests / embeds);
   /// with a controller the per-pool persisted mode is the truth.
@@ -262,7 +277,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
 
   void _applyMode(String mode, {String? pinNodeId}) {
     if (mode == '手动选择') _rememberLastAuto();
-    String selectedId = pinNodeId ?? _group.selectedExitId;
+    String selectedId =
+        pinNodeId ?? _currentExit.node?.id ?? _group.selectedExitId;
     final List<ExitNode> candidates =
         _group.candidateIds.map(_nodeById).toList();
     if (pinNodeId == null &&
@@ -299,8 +315,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   void _switchSegment(String segment) {
     final String mode = _modeOfSegment(segment);
     if (_group.mode == mode) return;
-    if (mode == '手动选择' &&
-        (_group.candidateIds.isEmpty || _group.selectedExitId.isEmpty)) {
+    if (mode == '手动选择' && _group.candidateIds.isEmpty) {
       showSkySnackBar(context, '该出口池暂无可用节点，无法切换手动');
       return;
     }
@@ -308,9 +323,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     showSkySnackBar(
       context,
       switch (mode) {
-        '手动选择' =>
-          '「${_group.name}」已切换为手动 · 固定 ${_nodeById(_group.selectedExitId).name}'
-              '${widget.connected ? '，配置热重载中' : '，下次连接生效'}',
+        '手动选择' => '「${_group.name}」已切换为手动 · 固定 ${_currentExit.node?.name ?? ''}'
+            '${widget.connected ? '，配置热重载中' : '，下次连接生效'}',
         '智能选择' =>
           '「${_group.name}」已切换为智能选择${widget.connected ? '，配置热重载并测速中' : '，下次连接生效'}',
         _ =>
@@ -391,6 +405,143 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   // ------------------------------------------------------------------
   // Members
   // ------------------------------------------------------------------
+
+  /// Current exit from the one engine resolver (manual pin /
+  /// kernel / predicted / direct / reject / chain last hop).
+  /// Region groups without an engine pool fall back to the
+  /// group's stored selection.
+  CurrentExit get _currentExit {
+    final core.ExitPool? pool =
+        widget.isPool ? widget.engine?.profile.poolById(_group.id) : null;
+    if (pool != null && widget.engine != null) {
+      return widget.engine!.currentExitOf(pool);
+    }
+    if (_group.selectedExitId.isEmpty) {
+      return const CurrentExit(null, CurrentExitBasis.none);
+    }
+    for (final core.ProxyNode node
+        in _controller?.allNodes ?? const <core.ProxyNode>[]) {
+      if (node.id == _group.selectedExitId) {
+        return CurrentExit(node, CurrentExitBasis.manual);
+      }
+    }
+    return const CurrentExit(null, CurrentExitBasis.none);
+  }
+
+  /// 定位当前： expand paging to the current row, scroll it to
+  /// the upper third and glow it. A search that hides the row is
+  /// cleared (and said so); direct / reject / empty pools explain
+  /// instead of locating a stand-in first row.
+  Future<void> _locateCurrent(List<String> memberIds) async {
+    final CurrentExit current = _currentExit;
+    if (current.isDirect) {
+      showSkySnackBar(
+        context,
+        context.pick('本池当前走直连，没有当前节点可定位',
+            'This pool currently goes direct; no node to locate'),
+      );
+      return;
+    }
+    if (current.isReject) {
+      showSkySnackBar(
+        context,
+        context.pick('本池当前为拦截，没有当前节点可定位',
+            'This pool currently rejects traffic; no node to locate'),
+      );
+      return;
+    }
+    final String? nodeId = current.node?.id;
+    if (nodeId == null || nodeId.isEmpty) {
+      showSkySnackBar(
+        context,
+        context.pick('本池暂无当前节点（空池或尚未测速）',
+            'No current node yet (empty pool or unmeasured)'),
+      );
+      return;
+    }
+    bool clearedSearch = false;
+    List<ExitNode> members = _sortedMembers(memberIds);
+    if (!members.any((ExitNode n) => n.id == nodeId)) {
+      if (_query.isNotEmpty) {
+        _query = '';
+        _queryController.clear();
+        clearedSearch = true;
+        members = _sortedMembers(memberIds);
+      }
+    }
+    final int index = members.indexWhere((ExitNode n) => n.id == nodeId);
+    if (index < 0) {
+      showSkySnackBar(
+        context,
+        context.pick('当前节点不在本池成员列表中',
+            'The current node is not in this pool member list'),
+      );
+      return;
+    }
+    setState(() {
+      if (_cap <= index) _cap = index + 1;
+      _highlightId = nodeId;
+    });
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _highlightId = null);
+    });
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    await scrollRowIntoView(context, _rowKey(nodeId));
+    if (!mounted) return;
+    final bool excluded = _group.excludedIds.contains(nodeId);
+    if (clearedSearch || excluded) {
+      showSkySnackBar(
+        context,
+        excluded
+            ? context.pick('当前节点已被排除出本池，已定位到它',
+                'The current node is excluded from this pool; located it')
+            : context.pick('已清除组内搜索并定位当前节点',
+                'Cleared the in-pool search and located the current node'),
+      );
+    }
+  }
+
+  /// Sort drawer: 延迟 / 名称 / 地区， applied immediately, drawer
+  /// stays open. Favorite pinning is always on (not a switch);
+  /// the footer says so instead of the old inline 收藏置顶 text.
+  void _openSortDrawer() {
+    showFilterDrawer(
+      context,
+      title: '组内排序',
+      footerNote: context.pick(
+        '收藏节点始终置顶（全局收藏在仅本池收藏之前），排序只决定同层顺序。',
+        'Favorites always stay pinned (global before pool-only); '
+            'sort only orders within each layer.',
+      ),
+      sections: (BuildContext sheetContext) => <Widget>[
+        StatefulBuilder(
+          builder: (BuildContext context, StateSetter sheetSetState) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                for (final String mode in const <String>['延迟', '名称', '地区'])
+                  DrawerOptionTile(
+                    label: context.tr(mode),
+                    selected: _sortMode == mode,
+                    onTap: () {
+                      if (_controller != null) {
+                        _controller!.setPoolSortMode(_group.id, mode);
+                      } else {
+                        _localSortMode = mode;
+                      }
+                      sheetSetState(() {});
+                      setState(() {});
+                    },
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
 
   /// Member list for display: favorites pinned to the top layer,
   /// then the pool's persisted sort mode （名称 / 地区 / 延迟）;
@@ -633,54 +784,58 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     final bool excluded = _group.excludedIds.contains(node.id);
     return Opacity(
       opacity: excluded ? 0.45 : 1,
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: _nodeRow(
-              node,
-              selected: !excluded && node.id == _group.selectedExitId,
-              favoriteScope: _controller?.favoriteScopeOf(_group.id, node.id),
-              onFavoriteTap: () => _showFavoriteScopeMenu(node),
-              onTap: excluded
-                  ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
-                  : () {
-                      final bool wasAuto = _group.mode != '手动选择';
-                      final String restoreLabel = _restoreLabel;
-                      _applyMode('手动选择', pinNodeId: node.id);
-                      if (wasAuto) {
-                        _showActionSnackBar(
-                          '已手动指定 ${node.name}，自动选择暂停',
-                          actionLabel: restoreLabel,
-                          onAction: _restoreAuto,
-                        );
-                      }
-                    },
-            ),
-          ),
-          if (widget.isPool && widget.engine != null)
-            IconButton(
-              tooltip: excluded ? '恢复到本组' : '从本组排除',
-              icon: Icon(
-                excluded
-                    ? Icons.add_circle_outline
-                    : Icons.remove_circle_outline,
-                size: 20,
+      child: LocateGlow(
+        key: _rowKey(node.id),
+        highlighted: _highlightId == node.id,
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: _nodeRow(
+                node,
+                selected: node.id == _currentExit.node?.id,
+                favoriteScope: _controller?.favoriteScopeOf(_group.id, node.id),
+                onFavoriteTap: () => _showFavoriteScopeMenu(node),
+                onTap: excluded
+                    ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
+                    : () {
+                        final bool wasAuto = _group.mode != '手动选择';
+                        final String restoreLabel = _restoreLabel;
+                        _applyMode('手动选择', pinNodeId: node.id);
+                        if (wasAuto) {
+                          _showActionSnackBar(
+                            '已手动指定 ${node.name}，自动选择暂停',
+                            actionLabel: restoreLabel,
+                            onAction: _restoreAuto,
+                          );
+                        }
+                      },
               ),
-              onPressed: () {
-                widget.engine!.setPoolNodeExcluded(
-                  _group.id,
-                  node.id,
-                  !excluded,
-                );
-                showSkySnackBar(
-                  context,
-                  excluded
-                      ? '${node.name} 已恢复到本组'
-                      : '${node.name} 已从本组排除（两页同步）',
-                );
-              },
             ),
-        ],
+            if (widget.isPool && widget.engine != null)
+              IconButton(
+                tooltip: excluded ? '恢复到本组' : '从本组排除',
+                icon: Icon(
+                  excluded
+                      ? Icons.add_circle_outline
+                      : Icons.remove_circle_outline,
+                  size: 20,
+                ),
+                onPressed: () {
+                  widget.engine!.setPoolNodeExcluded(
+                    _group.id,
+                    node.id,
+                    !excluded,
+                  );
+                  showSkySnackBar(
+                    context,
+                    excluded
+                        ? '${node.name} 已恢复到本组'
+                        : '${node.name} 已从本组排除（两页同步）',
+                  );
+                },
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1062,12 +1217,42 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             style: AppText.of(context).caption(),
           )
         else ...<Widget>[
-          Text(
-            '组内节点 · 健康 $_healthyCount/${group.candidateIds.length}',
-            style: AppText.of(context).caption(),
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.xs,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: <Widget>[
+              Text(
+                context.pick(
+                  '组内节点 · 健康 $_healthyCount/${group.candidateIds.length}',
+                  'Members · healthy $_healthyCount/${group.candidateIds.length}',
+                ),
+                style: AppText.of(context).caption(),
+              ),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.xs,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: <Widget>[
+                  SummaryCapsule(
+                    label: '${context.tr(_sortMode)} ★',
+                    icon: Icons.swap_vert,
+                    emphasised: _sortMode != '延迟',
+                    onTap: _openSortDrawer,
+                  ),
+                  _capsuleAction(
+                    Icons.my_location_outlined,
+                    '定位当前',
+                    () => _locateCurrent(memberIds),
+                  ),
+                ],
+              ),
+            ],
           ),
           const SizedBox(height: AppSpacing.sm),
           TextField(
+            controller: _queryController,
             onChanged: (String v) => setState(() {
               _query = v;
               _cap = _pageSize;
@@ -1079,44 +1264,6 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
               hint: context.tr('名称、地区、协议或订阅'),
               icon: Icons.search,
             ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.xs,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              ChoiceChips(
-                options: const <String>['延迟', '名称', '地区'],
-                selected: _sortMode,
-                onSelected: (String v) {
-                  if (_controller != null) {
-                    _controller!.setPoolSortMode(group.id, v);
-                  } else {
-                    _localSortMode = v;
-                  }
-                  setState(() {});
-                },
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    Icons.star_border_rounded,
-                    size: 14,
-                    color: context.palette.textSecondary,
-                  ),
-                  const SizedBox(width: 2),
-                  Flexible(
-                    child: Text(
-                      context.tr('收藏置顶'),
-                      style: AppText.of(context).caption(),
-                    ),
-                  ),
-                ],
-              ),
-            ],
           ),
           const SizedBox(height: AppSpacing.sm),
           Builder(

@@ -76,10 +76,13 @@ void _expectSharedPanel() {
   // Members: health line, search, sort, favorite pinning, rich rows.
   expect(find.textContaining('组内节点 · 健康'), findsOneWidget);
   expect(find.text('搜索组内节点'), findsOneWidget);
-  expect(find.text('延迟'), findsOneWidget);
-  expect(find.text('名称'), findsOneWidget);
-  expect(find.text('地区'), findsOneWidget);
-  expect(find.text('收藏置顶'), findsOneWidget);
+  // Sort collapsed into a summary capsule; 收藏置顶 inline text
+  // is gone (drawer footer explains it), 定位当前 stays visible.
+  expect(find.text('延迟 ★'), findsOneWidget);
+  expect(find.text('名称'), findsNothing);
+  expect(find.text('地区'), findsNothing);
+  expect(find.text('收藏置顶'), findsNothing);
+  expect(find.text('定位当前'), findsOneWidget);
   expect(find.text('节点 02'), findsOneWidget);
   expect(find.text('42 ms'), findsOneWidget);
 }

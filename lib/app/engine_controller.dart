@@ -855,6 +855,62 @@ typedef CustomRulesetSourceResult = ({
   CustomRulesetSource? source,
 });
 
+/// How [CurrentExit] was determined. Every surface that names a
+/// pool's current node (home power subtitle, exit card, proxy
+/// 全部 highlight, group highlight, locate-current) reads the one
+/// resolver [EngineController.currentExitOf] so they can never
+/// disagree about which node is current or why.
+enum CurrentExitBasis {
+  /// Manual pool pinned to this member.
+  manual,
+
+  /// Kernel group report while connected.
+  kernel,
+
+  /// Kernel group report from the previous session.
+  lastKernel,
+
+  /// No kernel report yet: best measured member, shown as 预计.
+  predicted,
+
+  /// DIRECT member / kernel direct selection.
+  direct,
+
+  /// REJECT member pinned.
+  reject,
+
+  /// Proxy chain: traffic leaves from the last usable hop.
+  chainLastHop,
+
+  /// No current node (empty pool / nothing measured yet).
+  none,
+}
+
+/// A pool's current exit as resolved by
+/// [EngineController.currentExitOf]: the node (null for
+/// direct / reject / none) plus the basis it was picked by.
+class CurrentExit {
+  const CurrentExit(this.node, this.basis);
+
+  final ProxyNode? node;
+  final CurrentExitBasis basis;
+
+  bool get isDirect => basis == CurrentExitBasis.direct;
+  bool get isReject => basis == CurrentExitBasis.reject;
+
+  /// Chinese basis label shared by every surface.
+  String get basisLabel => switch (basis) {
+        CurrentExitBasis.manual => '手动固定',
+        CurrentExitBasis.kernel => '内核当前选择',
+        CurrentExitBasis.lastKernel => '上次内核选择',
+        CurrentExitBasis.predicted => '预计',
+        CurrentExitBasis.direct => '直连',
+        CurrentExitBasis.reject => '拦截',
+        CurrentExitBasis.chainLastHop => '代理链末跳',
+        CurrentExitBasis.none => '暂无成员',
+      };
+}
+
 class EngineController extends ChangeNotifier {
   /// When [app] is provided (the normal wiring), nodes and the active
   /// profile are owned by the data layer ([AppController] /
@@ -5445,6 +5501,111 @@ class EngineController extends ChangeNotifier {
     if (poolTag == null) return null;
     final String? selectedTag = _groupSelections[poolTag];
     return (selectedTag == null || selectedTag.isEmpty) ? null : selectedTag;
+  }
+
+  /// The pool the home current-exit card governs and the proxy
+  /// 全部 page pins into: the profile's final (default) pool,
+  /// else the shared `pool-proxy`, else the first pool. In a
+  /// final-direct scene the proxy pool still governs proxied
+  /// categories, so it stays primary there.
+  ExitPool? get primaryPool {
+    final List<ExitPool> pools = _profile.pools;
+    if (pools.isEmpty) return null;
+    if (!_profile.finalDirect) {
+      for (final ExitPool pool in pools) {
+        if (pool.id == _profile.finalPoolId) return pool;
+      }
+    }
+    for (final ExitPool pool in pools) {
+      if (pool.id == kFallbackPoolId) return pool;
+    }
+    return pools.first;
+  }
+
+  /// THE current-exit resolver. Manual = the pinned member (or
+  /// the compiler's selector default, the first member, when the
+  /// pin is missing / stale). Auto / smart / failover /
+  /// load-balance = the kernel-reported selection; before any
+  /// kernel report the best measured member is returned as
+  /// [CurrentExitBasis.predicted], never dressed up as real.
+  /// Chain pools report the last usable hop. Direct / reject
+  /// pins and kernel direct selections carry no node.
+  ///
+  /// Reading this never probes: selection changes must not
+  /// trigger urltest sweeps (feedback loop, see _onGroups).
+  CurrentExit currentExitOf(ExitPool pool) {
+    if (pool.isChain) {
+      final Map<String, ProxyNode> byId = <String, ProxyNode>{
+        for (final ProxyNode node in _nodes) node.id: node,
+      };
+      for (final String id in pool.chainNodeIds.reversed) {
+        final ProxyNode? hop = byId[id];
+        if (hop != null && hop.isUsableExit) {
+          return CurrentExit(hop, CurrentExitBasis.chainLastHop);
+        }
+      }
+      return const CurrentExit(null, CurrentExitBasis.none);
+    }
+    final List<ProxyNode> members = poolMembers(pool);
+    if (pool.selectorType == SelectorType.manual) {
+      if (pool.selectedNodeId == kDirectMemberId && pool.includeDirect) {
+        return const CurrentExit(null, CurrentExitBasis.direct);
+      }
+      if (pool.selectedNodeId == kRejectMemberId && pool.includeReject) {
+        return const CurrentExit(null, CurrentExitBasis.reject);
+      }
+      for (final ProxyNode member in members) {
+        if (member.id == pool.selectedNodeId) {
+          return CurrentExit(member, CurrentExitBasis.manual);
+        }
+      }
+      if (members.isNotEmpty) {
+        // Compiler selector default: first member tag.
+        return CurrentExit(members.first, CurrentExitBasis.manual);
+      }
+      if (pool.includeDirect) {
+        return const CurrentExit(null, CurrentExitBasis.direct);
+      }
+      return const CurrentExit(null, CurrentExitBasis.none);
+    }
+    if (kernelSelectedTag(pool) == kDirectTag) {
+      return const CurrentExit(null, CurrentExitBasis.direct);
+    }
+    final String? kernelId = kernelSelectedNodeId(pool);
+    for (final ProxyNode member in members) {
+      if (member.id == kernelId) {
+        return CurrentExit(
+          member,
+          connected ? CurrentExitBasis.kernel : CurrentExitBasis.lastKernel,
+        );
+      }
+    }
+    final ProxyNode? predicted = _predictedExit(pool, members);
+    if (predicted != null) {
+      return CurrentExit(predicted, CurrentExitBasis.predicted);
+    }
+    return const CurrentExit(null, CurrentExitBasis.none);
+  }
+
+  /// Best measured member for the 预计 display: smart ranks by
+  /// smart score (latency + failure rate + jitter), other auto
+  /// modes by latest latency. Unmeasured / failed members never
+  /// win; null when nothing has a successful measurement.
+  ProxyNode? _predictedExit(ExitPool pool, List<ProxyNode> members) {
+    ProxyNode? best;
+    double bestKey = -1;
+    for (final ProxyNode member in members) {
+      final NodeLatency? latency = _app?.latencyOf(member.id);
+      if (latency == null || !latency.ok) continue;
+      final double key = pool.selectorType == SelectorType.smart
+          ? (latency.smartScore ?? 0).toDouble()
+          : 100000.0 / (latency.latencyMs! + 1);
+      if (key > bestKey) {
+        bestKey = key;
+        best = member;
+      }
+    }
+    return best;
   }
 
   final List<void Function()> _groupsWaiters = <void Function()>[];

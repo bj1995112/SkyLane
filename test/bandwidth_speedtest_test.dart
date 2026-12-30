@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/app/l10n.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/bandwidth_speedtest.dart';
 import 'package:skylane/ui/pages/speedtest_page.dart';
@@ -66,6 +67,53 @@ class _FakeTransport implements SpeedtestTransport {
     lastRequest = request;
     return behaviour(request, cancelToken, onProgress);
   }
+}
+
+Future<void> _pumpSpeedtestPage(
+  WidgetTester tester, {
+  Size size = const Size(390, 844),
+  double textScale = 1,
+  String language = SkyLanguage.zhHans,
+  List<SpeedtestResult> history = const <SpeedtestResult>[],
+}) async {
+  final AppController controller = AppController();
+  final EngineController engine = EngineController(app: controller);
+  addTearDown(() {
+    engine.dispose();
+    controller.dispose();
+  });
+  final MemorySpeedtestHistoryStore store =
+      MemorySpeedtestHistoryStore(history);
+  final BandwidthSpeedtestRunner runner = BandwidthSpeedtestRunner(
+    transport: _FakeTransport((request, _, onProgress) async =>
+        _result(exitLabel: request.exit.label)),
+    historyStore: store,
+  );
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    SkyL10n(
+      language: language,
+      child: MaterialApp(
+        theme: AppTheme.light(),
+        builder: (BuildContext context, Widget? child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: SpeedtestPage(
+            engine: engine,
+            controller: controller,
+            runner: runner,
+            historyStore: store,
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump(const Duration(milliseconds: 100));
 }
 
 void main() {
@@ -272,6 +320,25 @@ void main() {
       ));
       expect(m?.appNumBytes, 62500000);
       expect(m?.minRttUs, 42000);
+      // 真机回归：服务器上传测量只带 TCPInfo，没有 AppInfo。
+      // 官方上传口径是 BytesReceived / ElapsedTime，只认
+      // AppInfo 会丢掉全部回报，上传永远测不出来。
+      final Ndt7Measurement? up = parseNdt7Measurement(jsonEncode(
+        <String, Object?>{
+          'Origin': 'server',
+          'Test': 'upload',
+          'TCPInfo': <String, Object?>{
+            'ElapsedTime': 4000000,
+            'BytesReceived': 20000000,
+            'MinRTT': 2000,
+            'RTT': 3000,
+            'RTTVar': 4000,
+          },
+        },
+      ));
+      expect(up?.appNumBytes, isNull);
+      expect(up?.reportedReceivedBytes, 20000000);
+      expect(up?.reportedElapsed, const Duration(seconds: 4));
       expect(parseNdt7Measurement('not json'), isNull);
       expect(parseNdt7Measurement('{"Origin":"server"}'), isNull);
     });
@@ -438,15 +505,17 @@ void main() {
           } else {
             final Stopwatch watch = Stopwatch()..start();
             int received = 0;
+            // 与真 M-Lab 服务器一致：上传测量只回报 TCPInfo
+            // （BytesReceived / ElapsedTime），不带 AppInfo。
             final Timer ackTimer =
                 Timer.periodic(const Duration(milliseconds: 100), (_) {
               try {
                 ws.add(jsonEncode(<String, Object?>{
-                  'AppInfo': <String, Object?>{
-                    'ElapsedTime': watch.elapsedMicroseconds,
-                    'NumBytes': received,
-                  },
+                  'Origin': 'server',
+                  'Test': 'upload',
                   'TCPInfo': <String, Object?>{
+                    'ElapsedTime': watch.elapsedMicroseconds,
+                    'BytesReceived': received,
                     'MinRTT': 31000,
                     'RTT': 33000,
                     'RTTVar': 2500,
@@ -488,6 +557,67 @@ void main() {
       expect(r.latencyBasis, 'tcp-rtt');
       expect(r.serverLabel, contains('Local'));
       expect(jsonEncode(r.toJson()), isNot(contains('access_token')));
+    });
+
+    test('NDT7 上传服务器不回报：人话错误，不暴露异常类型名', () async {
+      late HttpServer server;
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((HttpRequest req) async {
+        try {
+          if (req.uri.path == '/locate') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(jsonEncode(<String, Object?>{
+              'results': <Object?>[
+                <String, Object?>{
+                  'machine': 'mlab-loopback',
+                  'urls': <String, Object?>{
+                    'wss:///ndt/v7/download':
+                        'ws://127.0.0.1:${server.port}/ndt/v7/download?access_token=t',
+                    'wss:///ndt/v7/upload':
+                        'ws://127.0.0.1:${server.port}/ndt/v7/upload?access_token=t',
+                  },
+                },
+              ],
+            }));
+            await req.response.close();
+            return;
+          }
+          final WebSocket ws = await WebSocketTransformer.upgrade(req,
+              protocolSelector: (List<String> protocols) =>
+                  protocols.contains(kNdt7Subprotocol)
+                      ? kNdt7Subprotocol
+                      : null);
+          if (req.uri.path.endsWith('download')) {
+            ws.add(List<int>.filled(64 * 1024, 3));
+            await Future<void>.delayed(const Duration(milliseconds: 300));
+            await ws.close();
+          } else {
+            // 收数据但永远不回报测量，模拟服务器异常。
+            ws.listen((dynamic _) {});
+          }
+        } catch (_) {}
+      });
+      final BandwidthSpeedtestRunner runner = BandwidthSpeedtestRunner(
+        transport: RealSpeedtestTransport(
+          mlabLocateUrl: Uri.parse('http://127.0.0.1:${server.port}/locate'),
+        ),
+        historyStore: MemorySpeedtestHistoryStore(),
+      );
+      final SpeedtestResult r = await runner.run(const SpeedtestRequest(
+        exit: SpeedtestExit.direct(),
+        source: SpeedtestSource.mlab(),
+        proxyPort: 0,
+        options: SpeedtestOptions(
+          downloadDuration: Duration(seconds: 1),
+          uploadDuration: Duration(seconds: 2),
+          stallTimeout: Duration(seconds: 1),
+        ),
+      ));
+      expect(r.downloadMbps, isNotNull);
+      expect(r.uploadMbps, isNull);
+      expect(r.partialErrors.single, contains('未回报已收字节'));
+      expect(r.partialErrors.single, isNot(contains('String')));
     });
 
     test('取消能中断进行中的下载', () async {
@@ -587,12 +717,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('本次结果'), findsOneWidget);
+    expect(find.textContaining('出口节点到测速服务器'), findsWidgets);
     expect(find.textContaining('121'), findsWidgets);
     expect((await store.load()).length, 1);
     expect(find.textContaining('M-Lab NDT7'), findsWidgets);
   });
 
-  testWidgets('工具页诊断区有带宽测速入口，点开写清用途三点', (WidgetTester tester) async {
+  testWidgets('工具页诊断区有带宽测速入口，信息弹窗写清用途三点', (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
     addTearDown(() {
@@ -615,8 +746,67 @@ void main() {
     await tester.tap(find.text('带宽测速'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
+    // 用途三点收进右上角信息弹窗，首屏只留一行摘要。
+    expect(find.textContaining('换节点对比、怀疑限速时用'), findsOneWidget);
+    expect(find.textContaining('干什么：真跑数据'), findsNothing);
+    await tester.tap(find.byIcon(Icons.info_outline));
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('干什么：真跑数据'), findsOneWidget);
     expect(find.textContaining('什么时候用'), findsOneWidget);
     expect(find.textContaining('结果怎么看'), findsOneWidget);
+  });
+  testWidgets('测速页重设计：一屏内选出口→开始→结果，用途收进弹窗', (WidgetTester tester) async {
+    await _pumpSpeedtestPage(tester);
+    final double exitY = tester.getTopLeft(find.text('测哪个出口')).dy;
+    final double startY = tester.getTopLeft(find.text('开始测速')).dy;
+    final double resultY = tester.getTopLeft(find.text('尚未测速')).dy;
+    expect(exitY, lessThan(startY));
+    expect(startY, lessThan(resultY));
+    // 结果卡下载 / 上传大数字在首屏内可见。
+    expect(tester.getBottomLeft(find.text('下载')).dy, lessThan(844));
+    expect(tester.getBottomLeft(find.text('上传')).dy, lessThan(844));
+    expect(find.textContaining('耗流量明示'), findsOneWidget);
+    expect(find.textContaining('干什么：真跑数据'), findsNothing);
+    await tester.tap(find.byIcon(Icons.info_outline));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('这个工具是干什么的'), findsOneWidget);
+    expect(find.textContaining('结果怎么看'), findsOneWidget);
+    await tester.tap(find.text('知道了'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('干什么：真跑数据'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('测速页 320px 大字号无溢出', (WidgetTester tester) async {
+    await _pumpSpeedtestPage(
+      tester,
+      size: const Size(320, 844),
+      textScale: 2,
+      history: <SpeedtestResult>[
+        _result(
+          exitLabel: '默认出口 · 一个名字特别长的出口池用于折行检查',
+          errors: const <String>['上传：服务器未回报已收字节，请重试'],
+        ),
+      ],
+    );
+    expect(tester.takeException(), isNull);
+    await tester.drag(find.byType(ListView), const Offset(0, -1200));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('最近测速'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('测速页英文界面：标题/出口/开始/用途弹窗全英文', (WidgetTester tester) async {
+    await _pumpSpeedtestPage(tester, language: SkyLanguage.english);
+    expect(find.text('Bandwidth test'), findsOneWidget);
+    expect(find.text('Exit to measure'), findsOneWidget);
+    expect(find.text('Start test'), findsOneWidget);
+    expect(find.textContaining('Data use'), findsOneWidget);
+    expect(find.text('开始测速'), findsNothing);
+    await tester.tap(find.byIcon(Icons.info_outline));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('What this tool does'), findsOneWidget);
+    expect(find.textContaining('Reading: higher Mbps'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

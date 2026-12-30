@@ -1848,85 +1848,25 @@ class _DashboardPageState extends State<DashboardPage>
   // ------------------------------------------------------------------
   // Current exit stacked card + pools
   // ------------------------------------------------------------------
-  /// The pool the current-exit card governs: the profile's final
-  /// (default) pool, else the shared `pool-proxy`, else the first
-  /// pool. In a final-direct scene the proxy pool still governs
-  /// proxied categories, so the card keeps operating on it and
-  /// labels the direct fallback in the info grid.
-  ExitPool? get _primaryPool {
-    final List<ExitPool> pools = engine.profile.pools;
-    if (pools.isEmpty) return null;
-    if (!engine.profile.finalDirect) {
-      for (final ExitPool pool in pools) {
-        if (pool.id == engine.profile.finalPoolId) return pool;
-      }
-    }
-    for (final ExitPool pool in pools) {
-      if (pool.id == 'pool-proxy') return pool;
-    }
-    return pools.first;
-  }
+  /// The pool the current-exit card governs — the engine's
+  /// one definition, shared with the shell and proxy page.
+  ExitPool? get _primaryPool => engine.primaryPool;
 
   /// Node the card reports as current for [pool], plus how that
-  /// was determined. Manual = the pinned member. Auto / smart /
-  /// failover / load-balance = the kernel-reported selection when
-  /// connected; before any kernel report, the best measured
-  /// member is shown explicitly as 预计 (smart ranks by
-  /// [NodeLatency.smartScore] — latency + failure rate — auto by
-  /// lowest latency), never dressed up as the real current node.
+  /// was determined — straight from the engine resolver so the
+  /// card, power subtitle and proxy highlights always agree.
   ({ProxyNode? node, String basis}) _currentExitOf(
     ExitPool pool,
     List<ProxyNode> members,
   ) {
-    if (members.isEmpty) return (node: null, basis: '暂无成员');
-    if (pool.selectorType == SelectorType.manual) {
-      for (final ProxyNode member in members) {
-        if (member.id == pool.selectedNodeId) {
-          return (node: member, basis: '手动固定');
-        }
-      }
-      final String? picked = widget.selectedExit?.id;
-      for (final ProxyNode member in members) {
-        if (member.id == picked) return (node: member, basis: '手动固定');
-      }
-      return (node: members.first, basis: '手动固定');
-    }
-    final String? kernelId = engine.kernelSelectedNodeId(pool);
-    for (final ProxyNode member in members) {
-      if (member.id == kernelId) {
-        return (node: member, basis: connected ? '内核当前选择' : '上次内核选择');
-      }
-    }
-    final ProxyNode? predicted = _predictedExit(pool, members);
-    if (predicted != null) {
-      return (
-        node: predicted,
-        basis:
-            pool.selectorType == SelectorType.smart ? '预计 · 评分最高' : '预计 · 延迟最低',
-      );
-    }
-    return (node: null, basis: '由内核自动选择');
-  }
-
-  /// Best measured member for the 预计 display: smart ranks by
-  /// smart score (latency + failure rate + jitter), other auto
-  /// modes by latest latency. Unmeasured / failed members never
-  /// win; null when nothing has a successful measurement.
-  ProxyNode? _predictedExit(ExitPool pool, List<ProxyNode> members) {
-    ProxyNode? best;
-    double bestKey = -1;
-    for (final ProxyNode member in members) {
-      final NodeLatency? latency = widget.controller.latencyOf(member.id);
-      if (latency == null || !latency.ok) continue;
-      final double key = pool.selectorType == SelectorType.smart
-          ? (latency.smartScore ?? 0).toDouble()
-          : 100000.0 / (latency.latencyMs! + 1);
-      if (key > bestKey) {
-        bestKey = key;
-        best = member;
-      }
-    }
-    return best;
+    final CurrentExit current = engine.currentExitOf(pool);
+    final String basis = switch (current.basis) {
+      CurrentExitBasis.predicted =>
+        pool.selectorType == SelectorType.smart ? '预计 · 评分最高' : '预计 · 延迟最低',
+      CurrentExitBasis.none => members.isEmpty ? '暂无成员' : '由内核自动选择',
+      _ => current.basisLabel,
+    };
+    return (node: current.node, basis: basis);
   }
 
   Widget _exitStackCard(BuildContext context) {

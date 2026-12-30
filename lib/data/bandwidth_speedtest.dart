@@ -24,8 +24,12 @@
 /// 故不使用、不内置 token。
 ///
 /// 诚实口径：下载按客户端实际收到的字节算 goodput（剔除前
-/// 0.5s 预热）；NDT7 上行只按服务器回报的已收字节算，本地
-/// WebSocket 缓冲里没发出去的不算，服务器不回报就不给上行数字。
+/// 0.5s 预热）；NDT7 上行按官方口径用服务器测量消息
+/// `TCPInfo.BytesReceived` / `TCPInfo.ElapsedTime` 算（服务器
+/// 上传测量不带 AppInfo 已收字节，兼容时才退回 AppInfo），
+/// 本地 WebSocket 缓冲里没发出去的不算，服务器不回报就不给
+/// 上行数字。延迟是服务器 TCP_INFO 的 MinRTT，即出口节点到
+/// 测速服务器的往返，不含手机到出口节点那一段。
 /// 某一方向失败而另一方向成功时返回部分结果并标注错误，不
 /// 把失败方向填 0 冒充测过。取消不写历史。
 ///
@@ -803,6 +807,8 @@ class Ndt7Measurement {
   const Ndt7Measurement({
     this.appElapsedUs,
     this.appNumBytes,
+    this.tcpElapsedUs,
+    this.bytesReceived,
     this.minRttUs,
     this.rttUs,
     this.rttVarUs,
@@ -810,9 +816,25 @@ class Ndt7Measurement {
 
   final int? appElapsedUs;
   final int? appNumBytes;
+
+  /// 服务器 TCP_INFO 的已用时长 / 已收字节。NDT7 上传的官方
+  /// 口径就是这两个字段：服务器上传测量只回报 TCPInfo，
+  /// 不带 AppInfo 已收字节，只认 AppInfo 会把回报全丢掉。
+  final int? tcpElapsedUs;
+  final int? bytesReceived;
   final int? minRttUs;
   final int? rttUs;
   final int? rttVarUs;
+
+  /// 服务器回报的已收字节（上传方向）：优先官方口径
+  /// [bytesReceived]，没有时退回 AppInfo。
+  int? get reportedReceivedBytes => bytesReceived ?? appNumBytes;
+
+  /// 与 [reportedReceivedBytes] 对应的服务器已用时长。
+  Duration? get reportedElapsed {
+    final int? us = bytesReceived != null ? tcpElapsedUs : appElapsedUs;
+    return us == null ? null : Duration(microseconds: us);
+  }
 }
 
 Ndt7Measurement? parseNdt7Measurement(String text) {
@@ -831,11 +853,15 @@ Ndt7Measurement? parseNdt7Measurement(String text) {
     final Ndt7Measurement m = Ndt7Measurement(
       appElapsedUs: field(app, 'ElapsedTime'),
       appNumBytes: field(app, 'NumBytes'),
+      tcpElapsedUs: field(tcp, 'ElapsedTime'),
+      bytesReceived: field(tcp, 'BytesReceived'),
       minRttUs: field(tcp, 'MinRTT'),
       rttUs: field(tcp, 'RTT'),
       rttVarUs: field(tcp, 'RTTVar'),
     );
-    if (m.appNumBytes == null && m.minRttUs == null && m.rttUs == null) {
+    if (m.reportedReceivedBytes == null &&
+        m.minRttUs == null &&
+        m.rttUs == null) {
       return null;
     }
     return m;
@@ -964,8 +990,8 @@ class RealSpeedtestTransport implements SpeedtestTransport {
       return SpeedtestException(
           SpeedtestErrorKind.network, '$what网络错误（出口不可达、被拦截或连接被重置）');
     }
-    return SpeedtestException(
-        SpeedtestErrorKind.protocol, '$what失败（${e.runtimeType}）');
+    // 不把异常类型名（如 String）暴露给用户，只给人话和下一步。
+    return SpeedtestException(SpeedtestErrorKind.protocol, '$what失败，请重试或换测速源');
   }
 
   // ---- M-Lab NDT7 -------------------------------------------------------
@@ -1226,9 +1252,12 @@ class RealSpeedtestTransport implements SpeedtestTransport {
           if (m == null) return;
           if (m.minRttUs != null) minRtts.add(m.minRttUs! / 1000);
           if (m.rttVarUs != null) rttVars.add(m.rttVarUs! / 1000);
-          if (m.appNumBytes != null && m.appNumBytes! > acked) {
-            acked = m.appNumBytes!;
-            ackedElapsed = Duration(microseconds: m.appElapsedUs ?? 0);
+          // 官方上传回报在 TCPInfo.BytesReceived，AppInfo 只是
+          // 兼容退路；只认 AppInfo 会丢掉全部回报并卡死流控。
+          final int? reported = m.reportedReceivedBytes;
+          if (reported != null && reported > acked) {
+            acked = reported;
+            ackedElapsed = m.reportedElapsed ?? watch.elapsed;
             lastAckAt = DateTime.now();
             if (warmupAck == null &&
                 ackedElapsed >= const Duration(milliseconds: 500)) {
@@ -1276,7 +1305,12 @@ class RealSpeedtestTransport implements SpeedtestTransport {
         final int size = min(chunkSize, payload.length);
         ws.add(Uint8List.sublistView(payload, 0, size));
         sent += size;
-        if (chunkSize < payload.length) chunkSize *= 2;
+        // 按 NDT7 规范附录缩放：消息大小不超过已发量 1/16 时
+        // 才翻倍，上限 1 MiB。无条件每条翻倍会在慢上行上过早
+        // 塞出 1 MiB 大消息，服务器迟迟读不完一条。
+        if (chunkSize < payload.length && chunkSize <= sent ~/ 16) {
+          chunkSize *= 2;
+        }
         // 让出事件循环收测量消息，避免发送循环饿死接收。
         await Future<void>.delayed(Duration.zero);
       }
@@ -1298,9 +1332,15 @@ class RealSpeedtestTransport implements SpeedtestTransport {
     watch.stop();
     token.throwIfCancelled();
     if (acked <= 0) {
-      throw _mapError(
-        streamError ?? 'no server measurement',
-        '上传测速（服务器未回报已收字节，不按本地缓冲估算）',
+      final Object? error = streamError;
+      if (error != null) {
+        throw _mapError(error, '上传测速');
+      }
+      throw SpeedtestException(
+        SpeedtestErrorKind.protocol,
+        '服务器在时限内未回报已收字节（本地已排队发送约 '
+        '${formatSpeedtestBytes(sent)}，不按本地缓冲估算），'
+        '请重试或换测速源',
       );
     }
     final bool stalled =

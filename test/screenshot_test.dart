@@ -10,6 +10,8 @@ import 'package:skylane/app/app_shell.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/bandwidth_speedtest.dart';
+import 'package:skylane/ui/pages/speedtest_page.dart';
 
 final AppController _appController = AppController();
 final EngineController _engine = EngineController(app: _appController);
@@ -59,6 +61,33 @@ Widget _app(ThemeMode mode) {
   );
 }
 
+class _SpeedtestFakeTransport implements SpeedtestTransport {
+  @override
+  Future<SpeedtestResult> run(
+    SpeedtestRequest request, {
+    required SpeedtestCancelToken cancelToken,
+    void Function(SpeedtestProgress progress)? onProgress,
+  }) async {
+    final DateTime now = DateTime(2026, 12, 30, 13, 20);
+    return SpeedtestResult(
+      startedAt: now,
+      finishedAt: now.add(const Duration(seconds: 16)),
+      exitLabel: request.exit.label,
+      exitKind: request.exit.kind,
+      sourceId: 'mlab-ndt7',
+      sourceLabel: 'M-Lab NDT7',
+      serverLabel: 'Osaka, JP · mlab1-kix03',
+      downloadMbps: 80.7,
+      uploadMbps: 35.4,
+      latencyMs: 2,
+      jitterMs: 4,
+      latencyBasis: 'tcp-rtt',
+      bytesDown: 26 * 1024 * 1024,
+      bytesUp: 12 * 1024 * 1024,
+    );
+  }
+}
+
 void main() {
   setUpAll(() async {
     await _loadFonts();
@@ -67,8 +96,7 @@ void main() {
     const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(methods, (MethodCall call) async => null);
-    const MethodChannel events =
-        MethodChannel('com.skylane.app/kernel_events');
+    const MethodChannel events = MethodChannel('com.skylane.app/kernel_events');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(events, (MethodCall call) async => null);
   });
@@ -105,4 +133,35 @@ void main() {
       );
     });
   }
+  testWidgets('speedtest light', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    final MemorySpeedtestHistoryStore store = MemorySpeedtestHistoryStore();
+    await tester.pumpWidget(
+      MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SpeedtestPage(
+            engine: _engine,
+            controller: _appController,
+            runner: BandwidthSpeedtestRunner(
+              transport: _SpeedtestFakeTransport(),
+              historyStore: store,
+            ),
+            historyStore: store,
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.tap(find.text('开始测速'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('本次结果'), findsOneWidget);
+    await expectLater(
+      find.byType(MaterialApp),
+      matchesGoldenFile('goldens/speedtest_light.png'),
+    );
+  });
 }

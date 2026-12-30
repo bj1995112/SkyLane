@@ -19,6 +19,7 @@ import '../../data/subscription_service.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/exit_node_tile.dart';
+import '../widgets/locate_current.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
 import '../widgets/qr_share.dart';
@@ -96,8 +97,36 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   final TextEditingController _queryController = TextEditingController();
 
   String _segment = '订阅';
-  String _selectedNodeId = '';
   String _query = '';
+
+  /// Current exit per pool id, resolved by the engine's one
+  /// resolver during sync — the same source the home card and
+  /// power subtitle read, so highlights never disagree.
+  Map<String, CurrentExit> _currentByPoolId = <String, CurrentExit>{};
+  String? _primaryPoolId;
+
+  final ScrollController _scrollController = ScrollController();
+  final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
+  String? _highlightId;
+  Timer? _highlightTimer;
+
+  GlobalKey _rowKey(String scope, String nodeId) =>
+      _rowKeys.putIfAbsent('$scope:$nodeId', () => GlobalKey());
+
+  CurrentExit? get _primaryCurrent =>
+      _primaryPoolId == null ? null : _currentByPoolId[_primaryPoolId];
+
+  String? get _primaryCurrentNodeId => _primaryCurrent?.node?.id;
+
+  /// Other pools (not the default) whose current node is
+  /// [nodeId], for the small chip on the 全部 row.
+  List<String> _otherPoolNamesOf(String nodeId) => <String>[
+        for (final core.ExitPool pool
+            in widget.engine?.profile.pools ?? const <core.ExitPool>[])
+          if (pool.id != _primaryPoolId &&
+              _currentByPoolId[pool.id]?.node?.id == nodeId)
+            pool.name,
+      ];
   String _sortMode = '延迟评分';
 
   /// 全部 segment filter capsule: 全部 / 可用 / 收藏.
@@ -176,7 +205,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   @override
   void initState() {
     super.initState();
-    _selectedNodeId = widget.controller.settings.selectedNodeId ?? '';
     _syncFromController();
     widget.controller.addListener(_onControllerChanged);
     widget.engine?.addListener(_onControllerChanged);
@@ -186,6 +214,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
     widget.engine?.removeListener(_onControllerChanged);
+    _highlightTimer?.cancel();
+    _scrollController.dispose();
     _queryController.dispose();
     super.dispose();
   }
@@ -246,6 +276,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             exitNodeOf(c.applyNodeOverride(n),
                 sourceName: '手动添加', latency: c.latencyOf(n.id)),
     ].where((ExitNode n) => n.isProxy).toList();
+    _currentByPoolId = <String, CurrentExit>{};
     final core.RoutingProfile? profile =
         widget.engine?.profile ?? c.state.activeProfile;
     if (profile != null && profile.pools.isNotEmpty) {
@@ -268,12 +299,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         .where((id) =>
                             _nodes.any((n) => n.id == id && n.isSelectableExit))
                         .toList());
-            final String? stored = pool.selectedNodeId ??
-                profile.policies
-                    .where((pol) => pol.poolId == pool.id)
-                    .firstOrNull
-                    ?.selectedNodeId ??
-                c.state.groupSelections[pool.id];
+            // Current node from the engine resolver (manual pin /
+            // kernel / predicted / direct / reject / chain), the
+            // same source as home — never the stored pin alone,
+            // which froze auto pools on a stale member.
+            final CurrentExit? current = widget.engine?.currentExitOf(pool);
+            if (current != null) _currentByPoolId[pool.id] = current;
+            // With an engine the resolver is authoritative even
+            // when it returns no node (direct / reject / empty):
+            // falling back to the stored pin would resurrect a
+            // phantom 当前 on the group card.
+            final String? stored = current != null
+                ? current.node?.id
+                : (pool.selectedNodeId ?? c.state.groupSelections[pool.id]);
             final List<String> allIds = widget.engine != null
                 ? widget.engine!
                     .poolCandidates(pool)
@@ -340,16 +378,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ),
       ];
     }
-    // Default exit is the first real node; a stale selection
-    // pointing at an info pseudo-node （剩余流量/到期…) or at a
-    // just-disabled subscription is corrected to a visible node.
-    final bool selectionUsable = _visibleNodeList
-        .any((n) => n.id == _selectedNodeId && n.isSelectableExit);
-    if (!selectionUsable) {
-      final List<ExitNode> usable =
-          _visibleNodeList.where((n) => n.isSelectableExit).toList();
-      _selectedNodeId = usable.isEmpty ? '' : usable.first.id;
-    }
+    _primaryPoolId = widget.engine?.primaryPool?.id;
   }
 
   // ------------------------------------------------------------------
@@ -1856,7 +1885,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  void _selectNode(ExitNode node) {
+  /// Tapping a node on 全部 / 未分组 pins it as the default
+  /// pool's manual exit — the same pool the home card governs,
+  /// so the highlight, home exit and real traffic agree. A node
+  /// outside the default pool asks before joining it; nothing
+  /// is fake-highlighted.
+  Future<void> _selectNode(ExitNode node) async {
     if (node.isInfo) {
       showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口');
       return;
@@ -1865,9 +1899,219 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       showSkySnackBar(context, '「${node.name}」是 xhttp 传输，当前内核不支持，已排除出出口池');
       return;
     }
-    setState(() => _selectedNodeId = node.id);
+    final EngineController? engine = widget.engine;
+    final core.ExitPool? pool = engine?.primaryPool;
+    if (engine == null || pool == null) {
+      showSkySnackBar(
+        context,
+        context.pick(
+            '暂无默认出口池，无法固定节点', 'No default exit pool to pin this node to'),
+      );
+      return;
+    }
+    final bool inPool =
+        engine.poolMembers(pool).any((core.ProxyNode n) => n.id == node.id);
+    final bool excluded = pool.excludedNodeIds.contains(node.id);
+    if (!inPool) {
+      final bool? join = await showDialog<bool>(
+        context: context,
+        builder: (BuildContext dialogContext) => AlertDialog(
+          title:
+              Text(context.pick('加入默认出口池？', 'Add to the default exit pool?')),
+          content: Text(context.pick(
+            '「${node.name}」不在默认出口池「${pool.name}」中。'
+                '${excluded ? '它目前被排除在该池外。' : ''}'
+                '加入并固定为手动出口后，首页与实际流量都会走它。',
+            'This node is not in the default pool "${pool.name}". '
+                'Adding and pinning it makes home and real traffic use it.',
+          )),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text(context.tr('取消')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text(context.pick('加入并固定', 'Add and pin')),
+            ),
+          ],
+        ),
+      );
+      if (join != true || !mounted) return;
+      engine.upsertPool(pool.copyWith(
+        nodeIds: <String>[
+          ...pool.nodeIds,
+          if (!pool.nodeIds.contains(node.id)) node.id,
+        ],
+        excludedNodeIds:
+            pool.excludedNodeIds.where((String id) => id != node.id).toList(),
+      ));
+    }
+    engine.setPoolSelector(
+      pool.id,
+      selectorType: core.SelectorType.manual,
+      selectedNodeId: node.id,
+    );
     widget.controller.setSelectedNodeId(node.id);
-    showSkySnackBar(context, '已选中 ${node.name}（${node.sourceName}）');
+    showSkySnackBar(
+      context,
+      context.pick(
+        '已固定默认出口为 ${node.name}（手动）',
+        'Default exit pinned to ${node.name} (manual)',
+      ),
+    );
+  }
+
+  /// 定位当前 on 全部： resolve the default pool's current node,
+  /// clear any search/filter hiding it (and say so), expand
+  /// paging, scroll and glow. Direct / reject / empty explain.
+  Future<void> _locateCurrentAll() async {
+    final CurrentExit? current = _primaryCurrent;
+    if (current == null || current.basis == CurrentExitBasis.none) {
+      showSkySnackBar(
+        context,
+        context.pick(
+            '默认出口池暂无当前节点（空池或尚未测速）', 'The default pool has no current node yet'),
+      );
+      return;
+    }
+    if (current.isDirect || current.isReject) {
+      showSkySnackBar(
+        context,
+        current.isDirect
+            ? context.pick('默认出口当前走直连，没有当前节点可定位',
+                'The default exit goes direct; no node to locate')
+            : context.pick('默认出口当前为拦截，没有当前节点可定位',
+                'The default exit rejects traffic; no node to locate'),
+      );
+      return;
+    }
+    await _locateNodeInAll(current.node!.id);
+  }
+
+  Future<void> _locateNodeInAll(String nodeId) async {
+    bool cleared = false;
+    if (!_filteredNodes.any((ExitNode n) => n.id == nodeId)) {
+      if (_query.isNotEmpty || _nodeFilter != '全部') {
+        _query = '';
+        _queryController.clear();
+        _nodeFilter = '全部';
+        cleared = true;
+      }
+    }
+    final List<ExitNode> nodes = _filteredNodes;
+    final int index = nodes.indexWhere((ExitNode n) => n.id == nodeId);
+    if (index < 0) {
+      showSkySnackBar(
+        context,
+        context.pick(
+            '该节点不在全部列表中（订阅已停用或已隐藏）', 'That node is not in the all-nodes list'),
+      );
+      return;
+    }
+    setState(() {
+      if (_allNodesCap <= index) _allNodesCap = index + 1;
+      _highlightId = nodeId;
+    });
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _highlightId = null);
+    });
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    // Far rows may not be built yet in the page ListView: jump
+    // near the estimated offset first, then align precisely.
+    if (_rowKey('all', nodeId).currentContext == null &&
+        _scrollController.hasClients) {
+      final double estimate = (index * (AppSpacing.rowHeight + AppSpacing.sm))
+          .clamp(0, _scrollController.position.maxScrollExtent);
+      _scrollController.jumpTo(estimate);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
+    await scrollRowIntoView(context, _rowKey('all', nodeId));
+    if (cleared && mounted) {
+      showSkySnackBar(
+        context,
+        context.pick('已清除搜索与筛选并定位当前节点',
+            'Cleared search and filters and located the current node'),
+      );
+    }
+  }
+
+  /// 定位当前 inside 未分组： same glow, scoped to that card.
+  Future<void> _locateCurrentUngrouped(List<ExitNode> nodes) async {
+    final String? nodeId = _primaryCurrentNodeId;
+    final int index =
+        nodeId == null ? -1 : nodes.indexWhere((ExitNode n) => n.id == nodeId);
+    if (index < 0) {
+      showSkySnackBar(
+        context,
+        context.pick('默认出口的当前节点不在未分组中',
+            'The default current node is not in the ungrouped list'),
+      );
+      return;
+    }
+    setState(() {
+      _expandedGroups.add('ungrouped');
+      final int cap = _groupCaps['ungrouped'] ?? _nodePageSize;
+      if (cap <= index) _groupCaps['ungrouped'] = index + 1;
+      _highlightId = nodeId;
+    });
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _highlightId = null);
+    });
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    await scrollRowIntoView(context, _rowKey('ungrouped', nodeId!));
+  }
+
+  /// Filter/sort drawer for 全部： 显示范围 + 排序， applied
+  /// immediately, drawer stays open for a second change.
+  void _openAllFilterDrawer() {
+    showFilterDrawer(
+      context,
+      title: '筛选与排序',
+      footerNote: context.pick(
+        '「收藏」只含全局收藏；仅本池收藏只在对应池内置顶，不出现在这里。',
+        'Favorites here means global favorites only; pool-only '
+            'favorites pin inside their pool.',
+      ),
+      sections: (BuildContext sheetContext) => <Widget>[
+        StatefulBuilder(
+          builder: (BuildContext context, StateSetter sheetSetState) {
+            void apply(VoidCallback change) {
+              setState(() {
+                change();
+                _allNodesCap = _nodePageSize;
+              });
+              sheetSetState(() {});
+            }
+
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const DrawerSectionLabel('显示范围'),
+                for (final String filter in const <String>['全部', '可用', '收藏'])
+                  DrawerOptionTile(
+                    label: context.tr(filter),
+                    selected: _nodeFilter == filter,
+                    onTap: () => apply(() => _nodeFilter = filter),
+                  ),
+                const DrawerSectionLabel('排序'),
+                for (final String mode in const <String>['延迟评分', '延迟', '名称'])
+                  DrawerOptionTile(
+                    label: context.tr(mode),
+                    selected: _sortMode == mode,
+                    onTap: () => apply(() => _sortMode = mode),
+                  ),
+              ],
+            );
+          },
+        ),
+      ],
+    );
   }
 
   // ------------------------------------------------------------------
@@ -1903,11 +2147,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       case 'node':
         setState(() {
           _segment = '全部';
-          _selectedNodeId = result['id']!;
           _query = '';
           _queryController.clear();
+          _nodeFilter = '全部';
         });
-        showSkySnackBar(context, '已选中 ${_nodeById(result['id']!).name}');
+        await WidgetsBinding.instance.endOfFrame;
+        if (mounted) await _locateNodeInAll(result['id']!);
       case 'group':
         // No separate detail drawer any more: the shared pool
         // expansion panel is the one editing surface, so search
@@ -1927,49 +2172,96 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      // pageBottom clears the floating nav; add the bottom safe
-      // inset (the nav sits above it) so the last card is never
-      // hidden under the bar on gesture-bar devices.
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.page,
-        AppSpacing.page,
-        AppSpacing.page,
-        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
-      ),
+    final bool keyboardUp = MediaQuery.viewInsetsOf(context).bottom > 0;
+    return Stack(
       children: <Widget>[
-        _header(context),
-        if (_importFraction != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
-          // Stage text gets its own full-width line under the
-          // bar: beside the bar it was squeezed and capped at
-          // two lines, cutting long stage descriptions off.
-          LinearProgressIndicator(
-            value: _importFraction,
-            minHeight: 6,
-            borderRadius: BorderRadius.circular(AppRadius.pill),
+        ListView(
+          controller: _scrollController,
+          // pageBottom clears the floating nav; add the bottom safe
+          // inset (the nav sits above it) so the last card is never
+          // hidden under the bar on gesture-bar devices.
+          padding: EdgeInsets.fromLTRB(
+            AppSpacing.page,
+            AppSpacing.page,
+            AppSpacing.page,
+            AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
           ),
-          if (_importStage.isNotEmpty) ...<Widget>[
-            const SizedBox(height: AppSpacing.xs),
-            Text(_importStage, style: AppText.of(context).caption()),
+          children: <Widget>[
+            _header(context),
+            if (_importFraction != null) ...<Widget>[
+              const SizedBox(height: AppSpacing.md),
+              // Stage text gets its own full-width line under the
+              // bar: beside the bar it was squeezed and capped at
+              // two lines, cutting long stage descriptions off.
+              LinearProgressIndicator(
+                value: _importFraction,
+                minHeight: 6,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+              ),
+              if (_importStage.isNotEmpty) ...<Widget>[
+                const SizedBox(height: AppSpacing.xs),
+                Text(_importStage, style: AppText.of(context).caption()),
+              ],
+            ],
+            const SizedBox(height: AppSpacing.s18),
+            SegmentedCapsule(
+              options: <String>[
+                '订阅 · ${_sources.length}',
+                '分组 · ${_groups.length}',
+                '全部 · ${_visibleNodes.length}',
+              ],
+              selected: _segmentLabel(),
+              onSelected: (String value) {
+                setState(() => _segment = value.split(' ·').first);
+              },
+            ),
+            const SizedBox(height: AppSpacing.md),
+            if (_segment == '订阅') ..._subscriptionTab(context),
+            if (_segment == '分组') ..._groupsTab(context),
+            if (_segment == '全部') ..._allNodesTab(context),
           ],
-        ],
-        const SizedBox(height: AppSpacing.s18),
-        SegmentedCapsule(
-          options: <String>[
-            '订阅 · ${_sources.length}',
-            '分组 · ${_groups.length}',
-            '全部 · ${_visibleNodes.length}',
-          ],
-          selected: _segmentLabel(),
-          onSelected: (String value) {
-            setState(() => _segment = value.split(' ·').first);
-          },
         ),
-        const SizedBox(height: AppSpacing.md),
-        if (_segment == '订阅') ..._subscriptionTab(context),
-        if (_segment == '分组') ..._groupsTab(context),
-        if (_segment == '全部') ..._allNodesTab(context),
+        // 定位当前 stays reachable deep in the 全部 list; hidden
+        // while the keyboard is up and clear of the floating nav.
+        if (_segment == '全部' && !keyboardUp)
+          Positioned(
+            right: AppSpacing.page,
+            bottom: AppSpacing.floatingNavClearance +
+                MediaQuery.viewPaddingOf(context).bottom,
+            child: Material(
+              color: context.palette.capsuleSelected,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              elevation: 3,
+              child: InkWell(
+                onTap: _locateCurrentAll,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                    vertical: AppSpacing.sm,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Icon(
+                        Icons.my_location_outlined,
+                        size: 16,
+                        color: context.palette.capsuleSelectedText,
+                      ),
+                      const SizedBox(width: AppSpacing.xs),
+                      Text(
+                        context.tr('定位当前'),
+                        style: AppText.of(context)
+                            .bodySmall(context.palette.capsuleSelectedText)
+                            .copyWith(fontWeight: FontWeight.w700),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -2753,28 +3045,41 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ),
           if (expanded) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
+            Align(
+              alignment: Alignment.centerRight,
+              child: _capsuleAction(
+                Icons.my_location_outlined,
+                '定位当前',
+                () => _locateCurrentUngrouped(nodes),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
             for (int i = 0;
                 i <
                     (nodes.length < (_groupCaps['ungrouped'] ?? _nodePageSize)
                         ? nodes.length
                         : (_groupCaps['ungrouped'] ?? _nodePageSize));
                 i++) ...<Widget>[
-              _nodeRow(
-                nodes[i],
-                selected: nodes[i].id == _selectedNodeId,
-                onTap: () => _selectNode(nodes[i]),
-                favoriteScope: _isFavorite(nodes[i].id)
-                    ? FavoriteScope.global
-                    : FavoriteScope.none,
-                onFavoriteTap: () {
-                  widget.controller.toggleFavoriteNode(nodes[i].id);
-                  showSkySnackBar(
-                    context,
-                    _isFavorite(nodes[i].id)
-                        ? '已全局收藏 ${nodes[i].name}，全部池置顶'
-                        : '已取消全局收藏 ${nodes[i].name}',
-                  );
-                },
+              LocateGlow(
+                key: _rowKey('ungrouped', nodes[i].id),
+                highlighted: _highlightId == nodes[i].id,
+                child: _nodeRow(
+                  nodes[i],
+                  selected: nodes[i].id == _primaryCurrentNodeId,
+                  onTap: () => _selectNode(nodes[i]),
+                  favoriteScope: _isFavorite(nodes[i].id)
+                      ? FavoriteScope.global
+                      : FavoriteScope.none,
+                  onFavoriteTap: () {
+                    widget.controller.toggleFavoriteNode(nodes[i].id);
+                    showSkySnackBar(
+                      context,
+                      _isFavorite(nodes[i].id)
+                          ? '已全局收藏 ${nodes[i].name}，全部池置顶'
+                          : '已取消全局收藏 ${nodes[i].name}',
+                    );
+                  },
+                ),
               ),
               if (i != nodes.length - 1) const SizedBox(height: AppSpacing.sm),
             ],
@@ -2906,7 +3211,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       Text(
                         group.isChain
                             ? '代理链 · ${chainNames.isEmpty ? '无' : chainNames.join(' → ')}'
-                            : '${group.mode} · 当前 ${selected?.name ?? '无'}',
+                            : '${group.mode} · 当前 ${selected?.name ?? switch (_currentByPoolId[group.id]?.basis) {
+                                  CurrentExitBasis.direct => '直连',
+                                  CurrentExitBasis.reject => '拦截',
+                                  _ => '无',
+                                }}',
                         style: AppText.of(
                           context,
                         ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
@@ -3292,124 +3601,50 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   List<Widget> _allNodesTab(BuildContext context) {
     final List<ExitNode> nodes = _filteredNodes;
+    final bool nonDefault = _nodeFilter != '全部' || _sortMode != '延迟评分';
     return <Widget>[
-      TextField(
-        controller: _queryController,
-        onChanged: (String value) => setState(() {
-          _query = value;
-          _allNodesCap = _nodePageSize;
-        }),
-        style: AppText.of(context).body(),
-        decoration: skyInputDecoration(
-          context,
-          label: context.tr('搜索节点'),
-          hint: context.tr('名称、地区、协议或订阅'),
-          icon: Icons.search,
-        ).copyWith(
-          suffixIcon: _query.isEmpty
-              ? null
-              : IconButton(
-                  tooltip: context.tr('清除搜索'),
-                  icon: const Icon(Icons.close, size: 18),
-                  onPressed: () {
-                    _queryController.clear();
-                    setState(() {
-                      _query = '';
-                      _allNodesCap = _nodePageSize;
-                    });
-                  },
-                ),
-        ),
-      ),
-      const SizedBox(height: AppSpacing.md),
       Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          // Filters wrap inside their Expanded slot at 320px /
-          // 2x text instead of overflowing the row; the sort
-          // capsule keeps its place on the right.
           Expanded(
-            child: Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              children: <Widget>[
-                for (final String filter in const <String>['全部', '可用', '收藏'])
-                  _FilterCapsule(
-                    label: filter,
-                    selected: _nodeFilter == filter,
-                    onTap: () => setState(() {
-                      _nodeFilter = filter;
-                      _allNodesCap = _nodePageSize;
-                    }),
-                  ),
-              ],
+            child: TextField(
+              controller: _queryController,
+              onChanged: (String value) => setState(() {
+                _query = value;
+                _allNodesCap = _nodePageSize;
+              }),
+              style: AppText.of(context).body(),
+              decoration: skyInputDecoration(
+                context,
+                label: context.tr('搜索节点'),
+                hint: context.tr('名称、地区、协议或订阅'),
+                icon: Icons.search,
+              ).copyWith(
+                suffixIcon: _query.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: context.tr('清除搜索'),
+                        icon: const Icon(Icons.close, size: 18),
+                        onPressed: () {
+                          _queryController.clear();
+                          setState(() {
+                            _query = '';
+                            _allNodesCap = _nodePageSize;
+                          });
+                        },
+                      ),
+              ),
             ),
           ),
           const SizedBox(width: AppSpacing.sm),
-          // Sort stays one compact capsule on the filter row
-          // (speed test lives on the header bolt button).
-          PopupMenuButton<String>(
-            tooltip: context.tr('排序方式'),
-            initialValue: _sortMode,
-            onSelected: (String value) => setState(() {
-              _sortMode = value;
-              _allNodesCap = _nodePageSize;
-            }),
-            itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-              for (final String mode in const <String>['延迟评分', '延迟', '名称'])
-                PopupMenuItem<String>(
-                  value: mode,
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(child: Text(context.tr(mode))),
-                      if (mode == _sortMode)
-                        Icon(
-                          Icons.check,
-                          size: 17,
-                          color: context.palette.primarySolid,
-                        ),
-                    ],
-                  ),
-                ),
-            ],
-            child: Container(
-              // Bounded width so the filter Wrap keeps usable
-              // width, but the label wraps in full inside it
-              // (no line cap / ellipsis: "Latency score" at
-              // 2x wraps instead of truncating).
-              constraints: const BoxConstraints(minHeight: 44, maxWidth: 180),
-              padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.md, vertical: AppSpacing.sm),
-              decoration: BoxDecoration(
-                color: context.palette.surfaceMuted,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                border: Border.all(color: context.palette.border),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Icon(
-                    Icons.swap_vert,
-                    size: 15,
-                    color: context.palette.textSecondary,
-                  ),
-                  const SizedBox(width: AppSpacing.xs),
-                  Flexible(
-                    child: Text(
-                      context.tr(_sortMode),
-                      style: AppText.of(context)
-                          .bodySmall(context.palette.textSecondary)
-                          .copyWith(fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                  Icon(
-                    Icons.expand_more,
-                    size: 15,
-                    color: context.palette.textSecondary,
-                  ),
-                ],
-              ),
-            ),
+          // Filter + sort collapsed into one summary capsule;
+          // the drawer holds 显示范围 / 排序. Non-default state
+          // is emphasised so the view stays readable at a glance.
+          SummaryCapsule(
+            label: '${context.tr(_nodeFilter)} · ${context.tr(_sortMode)}',
+            icon: Icons.swap_vert,
+            emphasised: nonDefault,
+            onTap: _openAllFilterDrawer,
           ),
         ],
       ),
@@ -3460,22 +3695,27 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         for (int i = 0;
             i < (nodes.length < _allNodesCap ? nodes.length : _allNodesCap);
             i++) ...<Widget>[
-          _nodeRow(
-            nodes[i],
-            selected: nodes[i].id == _selectedNodeId,
-            onTap: () => _selectNode(nodes[i]),
-            favoriteScope: _isFavorite(nodes[i].id)
-                ? FavoriteScope.global
-                : FavoriteScope.none,
-            onFavoriteTap: () {
-              widget.controller.toggleFavoriteNode(nodes[i].id);
-              showSkySnackBar(
-                context,
-                _isFavorite(nodes[i].id)
-                    ? '已全局收藏 ${nodes[i].name}，全部池置顶'
-                    : '已取消全局收藏 ${nodes[i].name}',
-              );
-            },
+          LocateGlow(
+            key: _rowKey('all', nodes[i].id),
+            highlighted: _highlightId == nodes[i].id,
+            child: _nodeRow(
+              nodes[i],
+              selected: nodes[i].id == _primaryCurrentNodeId,
+              otherPoolNames: _otherPoolNamesOf(nodes[i].id),
+              onTap: () => _selectNode(nodes[i]),
+              favoriteScope: _isFavorite(nodes[i].id)
+                  ? FavoriteScope.global
+                  : FavoriteScope.none,
+              onFavoriteTap: () {
+                widget.controller.toggleFavoriteNode(nodes[i].id);
+                showSkySnackBar(
+                  context,
+                  _isFavorite(nodes[i].id)
+                      ? '已全局收藏 ${nodes[i].name}，全部池置顶'
+                      : '已取消全局收藏 ${nodes[i].name}',
+                );
+              },
+            ),
           ),
           if (i != nodes.length - 1) const SizedBox(height: AppSpacing.sm),
         ],
@@ -3497,6 +3737,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     required VoidCallback onTap,
     FavoriteScope? favoriteScope,
     VoidCallback? onFavoriteTap,
+    List<String> otherPoolNames = const <String>[],
   }) {
     final String? detourId = _detourByNodeId[node.id];
     // Info pseudo-nodes are marked, dimmed and not selectable /
@@ -3568,6 +3809,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                               color: favoriteScope == FavoriteScope.poolOnly
                                   ? AppColors.accentViolet
                                   : context.palette.warning,
+                            ),
+                          // Current node of another pool: small
+                          // chip, never the solid default highlight.
+                          for (final String poolName in otherPoolNames)
+                            TagChip(
+                              label: context.pick(
+                                '$poolName 当前',
+                                '$poolName current',
+                              ),
+                              color: AppColors.accentBlue,
                             ),
                           if (node.isInfo || node.isUnsupported)
                             Container(
@@ -3771,64 +4022,6 @@ class _BlackCapsuleButton extends StatelessWidget {
               color: context.palette.capsuleSelectedText,
               fontSize: AppType.title,
               fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Filter capsule （全部 / 可用 / 收藏）: black when selected.
-class _FilterCapsule extends StatelessWidget {
-  const _FilterCapsule({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      child: Material(
-        color: selected
-            ? context.palette.capsuleSelected
-            : context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.pill),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-          child: Container(
-            // No alignment: inside the filter Wrap an aligned
-            // Container stretches to the full row width and the
-            // capsules stack as giant vertical pills.
-            constraints: const BoxConstraints(minHeight: 44),
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-              border: Border.all(
-                color: selected
-                    ? context.palette.capsuleSelected
-                    : context.palette.border,
-              ),
-            ),
-            child: Text(
-              context.tr(label),
-              textAlign: TextAlign.center,
-              style: AppText.of(context)
-                  .bodySmall(
-                    selected
-                        ? context.palette.capsuleSelectedText
-                        : context.palette.textSecondary,
-                  )
-                  .copyWith(fontWeight: FontWeight.w600),
             ),
           ),
         ),

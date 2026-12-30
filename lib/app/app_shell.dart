@@ -215,6 +215,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       _engine.kernelVersion,
       identityHashCode(_engine.profile),
       settings.selectedNodeId,
+      // Kernel auto-selection moves without a profile change;
+      // the power subtitle / rail status read it via
+      // currentExitOf, so it belongs in the shell signature.
+      Object.hashAll(_engine.groupSelections.entries
+          .map((e) => Object.hash(e.key, e.value))),
       settings.askImportScope,
       settings.language,
       settings.themeMode,
@@ -322,48 +327,24 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     return '手动添加';
   }
 
-  /// Pool the home current-exit card governs (final pool, else
-  /// the shared proxy pool, else the first pool) — kept in sync
-  /// with DashboardPage._primaryPool.
-  ExitPool? get _primaryPool {
-    final List<ExitPool> pools = _engine.profile.pools;
-    if (pools.isEmpty) return null;
-    if (!_engine.profile.finalDirect) {
-      for (final ExitPool pool in pools) {
-        if (pool.id == _engine.profile.finalPoolId) return pool;
-      }
-    }
-    for (final ExitPool pool in pools) {
-      if (pool.id == 'pool-proxy') return pool;
-    }
-    return pools.first;
-  }
+  /// Pool the home current-exit card governs — the engine's
+  /// one definition, shared with the dashboard and proxy page.
+  ExitPool? get _primaryPool => _engine.primaryPool;
 
   ExitNode? get _selectedExit {
     final List<ExitNode> exits = _exits;
     if (exits.isEmpty) return null;
-    // Keep every surface (power subtitle, rail status, network
-    // refresh key) on the same current-exit source as the home
-    // exit card: a manual pin wins in manual mode; auto / smart /
-    // failover / load-balance report the kernel's current
-    // selection. Only before any kernel report (or when the
-    // kernel selection is not a plain node, e.g. direct / chain)
-    // fall back to the persisted pick, else the first node.
+    // One truth source: the engine resolver (manual pin /
+    // kernel current / predicted / chain last hop). Direct,
+    // reject and empty pools have no node — never fall back to
+    // the legacy persisted pick and dress it up as current.
     final ExitPool? pool = _primaryPool;
-    final String? currentId = pool == null
-        ? null
-        : pool.selectorType == SelectorType.manual
-            ? pool.selectedNodeId
-            : _engine.kernelSelectedNodeId(pool);
-    for (final String? id in <String?>[
-      currentId,
-      _controller.settings.selectedNodeId,
-    ]) {
-      for (final ExitNode exit in exits) {
-        if (exit.id == id) return exit;
-      }
+    if (pool == null) return null;
+    final String? currentId = _engine.currentExitOf(pool).node?.id;
+    for (final ExitNode exit in exits) {
+      if (exit.id == currentId) return exit;
     }
-    return exits.first;
+    return null;
   }
 
   void _selectExit(ExitNode node) {
