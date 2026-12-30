@@ -1227,6 +1227,17 @@ class EngineController extends ChangeNotifier {
   int _seenProfileRevision = 0;
   int _seenStateRevision = -1;
 
+  /// Hash of the detour map as of the last nodes-fingerprint
+  /// computation (detours are part of that fingerprint).
+  int? _lastDetoursHash;
+
+  int _detoursHash() {
+    final Map<String, String> detours =
+        _app?.state.nodeDetours ?? const <String, String>{};
+    final List<String> keys = detours.keys.toList()..sort();
+    return Object.hashAll(keys.map((String k) => Object.hash(k, detours[k])));
+  }
+
   void _syncFromApp() {
     if (_writingToApp || _app == null) return;
     // Duplicate notifies for one mutation (persist + explicit
@@ -1236,7 +1247,26 @@ class EngineController extends ChangeNotifier {
       return;
     }
     _seenStateRevision = _app.stateRevision;
-    _nodes = List<ProxyNode>.of(_app.visibleNodes);
+    // Latency records and other non-node mutations land here
+    // at urltest cadence while connected. When the visible
+    // node objects are element-identical and detours are
+    // unchanged, the nodes fingerprint cannot have moved:
+    // skip replacing the list (keeps the derived-data caches
+    // warm) and skip re-hashing every node's options.
+    final List<ProxyNode> visible = _app.visibleNodes;
+    bool nodesIdentical = visible.length == _nodes.length;
+    if (nodesIdentical) {
+      for (int i = 0; i < visible.length; i++) {
+        if (!identical(visible[i], _nodes[i])) {
+          nodesIdentical = false;
+          break;
+        }
+      }
+    }
+    if (!nodesIdentical) {
+      _nodes = List<ProxyNode>.of(visible);
+      _nodesGeneration++;
+    }
     _syncAutomationRules();
     _restartProbeTimers();
     final int fingerprint = _computeSettingsFingerprint();
@@ -1246,11 +1276,17 @@ class EngineController extends ChangeNotifier {
       _syncPlatformSettings();
       if (!first) _reloadIfRunning();
     }
-    final int nodesFingerprint = _computeNodesFingerprint();
-    if (nodesFingerprint != _nodesFingerprint) {
-      final bool first = _nodesFingerprint == null;
-      _nodesFingerprint = nodesFingerprint;
-      if (!first) _reloadIfRunning();
+    final int detoursHash = _detoursHash();
+    if (!nodesIdentical ||
+        detoursHash != _lastDetoursHash ||
+        _nodesFingerprint == null) {
+      _lastDetoursHash = detoursHash;
+      final int nodesFingerprint = _computeNodesFingerprint();
+      if (nodesFingerprint != _nodesFingerprint) {
+        final bool first = _nodesFingerprint == null;
+        _nodesFingerprint = nodesFingerprint;
+        if (!first) _reloadIfRunning();
+      }
     }
     if (_app.profileRevision != _seenProfileRevision) {
       _seenProfileRevision = _app.profileRevision;
@@ -1288,9 +1324,79 @@ class EngineController extends ChangeNotifier {
   List<ProxyNode> _nodes = <ProxyNode>[];
   List<ProxyNode> get nodes => List<ProxyNode>.unmodifiable(_nodes);
 
+  /// Content fingerprint of [_nodes] + detours, for UI
+  /// signatures that must notice node changes without hashing
+  /// every node on every engine notification.
+  int? get nodesFingerprint => _nodesFingerprint;
+
+  /// Bumped whenever [_nodes] is replaced by different node
+  /// objects. Keys the derived-data caches below (by-id map,
+  /// pool membership, compiled tags): those lookups run on
+  /// every home-card tick and used to rescan all nodes per
+  /// call (compileTags + poolCandidates), which is the
+  /// connected-state scroll jank with large subscriptions.
+  int _nodesGeneration = 0;
+
+  Map<String, ProxyNode>? _nodesByIdCache;
+  int _nodesByIdGeneration = -1;
+
+  Map<String, ProxyNode> get _nodesById {
+    final Map<String, ProxyNode>? cached = _nodesByIdCache;
+    if (cached != null && _nodesByIdGeneration == _nodesGeneration) {
+      return cached;
+    }
+    final Map<String, ProxyNode> byId = <String, ProxyNode>{
+      for (final ProxyNode node in _nodes) node.id: node,
+    };
+    _nodesByIdCache = byId;
+    _nodesByIdGeneration = _nodesGeneration;
+    return byId;
+  }
+
+  /// Pool membership per pool object (Expando: entries die
+  /// with draft pool objects from editors), stamped with the
+  /// nodes generation they were computed from. Pool objects
+  /// are replaced, never mutated, on every profile edit.
+  final Expando<(int, List<ProxyNode>)> _poolMembersCache =
+      Expando<(int, List<ProxyNode>)>('poolMembers');
+  final Expando<(int, List<ProxyNode>)> _poolCandidatesCache =
+      Expando<(int, List<ProxyNode>)>('poolCandidates');
+
+  /// Compiled outbound tags for the current profile + nodes +
+  /// detours. [compileTags] rescans every pool × node; the
+  /// kernel-selection lookups below call it per pool per UI
+  /// tick, so the result is cached until an input changes.
+  ({
+    Map<String, String> poolTags,
+    Map<String, String> nodeTags,
+    Map<String, String> tagToNodeId,
+  })? _compiledTagsCache;
+  int? _compiledTagsKey;
+
+  ({
+    Map<String, String> poolTags,
+    Map<String, String> nodeTags,
+    Map<String, String> tagToNodeId,
+  }) _compiledTags() {
+    final Map<String, String> detours =
+        _app?.state.nodeDetours ?? const <String, String>{};
+    final int key = Object.hash(
+      identityHashCode(_profile),
+      _nodesGeneration,
+      Object.hashAll(detours.entries.map((e) => Object.hash(e.key, e.value))),
+    );
+    final cached = _compiledTagsCache;
+    if (cached != null && _compiledTagsKey == key) return cached;
+    final tags = compileTags(_profile, _nodes, detourByNodeId: detours);
+    _compiledTagsCache = tags;
+    _compiledTagsKey = key;
+    return tags;
+  }
+
   /// Fed by the subscription/data layer whenever nodes change.
   void setNodes(List<ProxyNode> nodes) {
     _nodes = List<ProxyNode>.of(nodes);
+    _nodesGeneration++;
     final int fingerprint = _computeNodesFingerprint();
     final bool changed = fingerprint != _nodesFingerprint;
     _nodesFingerprint = fingerprint;
@@ -1301,20 +1407,30 @@ class EngineController extends ChangeNotifier {
 
   /// Nodes that actually land in [pool] (same membership rules as the
   /// compiler: explicit ids ∪ region filter ∪ includeAll).
+  /// Cached per pool object + nodes generation; callers get a
+  /// copy so nobody can mutate the cached list.
   List<ProxyNode> poolMembers(ExitPool pool) {
+    final (int, List<ProxyNode>)? hit = _poolMembersCache[pool];
+    if (hit != null && hit.$1 == _nodesGeneration) {
+      return List<ProxyNode>.of(hit.$2);
+    }
     final excluded = pool.excludedNodeIds.toSet();
-    return poolCandidates(pool)
+    final List<ProxyNode> members = poolCandidates(pool)
         .where((node) => !excluded.contains(node.id))
         .toList();
+    _poolMembersCache[pool] = (_nodesGeneration, members);
+    return List<ProxyNode>.of(members);
   }
 
   /// Members before [ExitPool.excludedNodeIds] is applied; the pool
   /// UI lists these so excluded nodes can be restored.
   List<ProxyNode> poolCandidates(ExitPool pool) {
+    final (int, List<ProxyNode>)? hit = _poolCandidatesCache[pool];
+    if (hit != null && hit.$1 == _nodesGeneration) {
+      return List<ProxyNode>.of(hit.$2);
+    }
     bool usable(ProxyNode node) => node.isUsableExit;
-    final Map<String, ProxyNode> byId = <String, ProxyNode>{
-      for (final ProxyNode node in _nodes) node.id: node,
-    };
+    final Map<String, ProxyNode> byId = _nodesById;
     final List<ProxyNode> out = <ProxyNode>[];
     final Set<String> seen = <String>{};
     // Explicit members first, in pool order (Clash group order is
@@ -1332,7 +1448,8 @@ class EngineController extends ChangeNotifier {
         }
       }
     }
-    return out;
+    _poolCandidatesCache[pool] = (_nodesGeneration, out);
+    return List<ProxyNode>.of(out);
   }
 
   /// Exclude / restore one node in [poolId] without touching the
@@ -1907,11 +2024,7 @@ class EngineController extends ChangeNotifier {
                 p.chainPoolId == null &&
                 (p.selectedNodeId == null ||
                     p.selectedNodeId == oldPool.selectedNodeId))) {
-      final tags = compileTags(
-        _profile,
-        _nodes,
-        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{},
-      );
+      final tags = _compiledTags();
       final String? groupTag = tags.poolTags[poolId];
       final String? outboundTag = selectedNodeId == kDirectMemberId
           ? (oldPool.includeDirect ? kDirectTag : null)
@@ -2108,22 +2221,170 @@ class EngineController extends ChangeNotifier {
   List<RoutingProfile> get userScenarios =>
       _app?.userScenarios ?? const <RoutingProfile>[];
 
+  /// The saved user scene the active profile belongs to, if
+  /// any. Identity lives in the profile id itself, so it
+  /// survives restarts — no page-level draft state.
+  RoutingProfile? get activeUserScene {
+    for (final RoutingProfile scene in userScenarios) {
+      if (scene.id == _profile.id) return scene;
+    }
+    return null;
+  }
+
+  bool get activeIsUserScene => activeUserScene != null;
+
+  /// Canonical scene JSON for dirty checks: runtime-only
+  /// fields (rule-set cache paths/stamps, source-library
+  /// carry-over, stash bookkeeping) are stripped so a cache
+  /// refresh never reads as an unsaved edit.
+  static String _sceneCanonicalJson(RoutingProfile profile) {
+    final Map<String, dynamic> json =
+        Map<String, dynamic>.from(profile.toJson());
+    for (final String key in <String>[
+      'rulesetSource',
+      'enabledRulesetSources',
+      'customRulesetSources',
+      'customRulesetTemplate',
+      'preservedPolicyBindings',
+      'preservedFinalPoolId',
+      'preservedBuiltinPools',
+    ]) {
+      json.remove(key);
+    }
+    final Object? sets = json['ruleSets'];
+    if (sets is List) {
+      json['ruleSets'] = <Object?>[
+        for (final Object? ref in sets)
+          if (ref is Map)
+            <String, dynamic>{
+              for (final MapEntry<dynamic, dynamic> e in ref.entries)
+                if (!<String>{
+                  'path',
+                  'version',
+                  'contentHash',
+                  'updatedAt',
+                  'sizeBytes',
+                  'lastSource',
+                  'entryCount',
+                  'lastError',
+                }.contains(e.key))
+                  '${e.key}': e.value,
+            }
+          else
+            ref,
+      ];
+    }
+    return jsonEncode(json);
+  }
+
+  /// Whether the active user scene has edits not yet saved
+  /// back to its snapshot. Always false for built-in/imported
+  /// profiles (copying them is the save path there).
+  bool get activeSceneDirty {
+    final RoutingProfile? scene = activeUserScene;
+    if (scene == null) return false;
+    return _sceneCanonicalJson(_profile) != _sceneCanonicalJson(scene);
+  }
+
+  String _uniqueSceneName(String base) {
+    final Set<String> taken = <String>{
+      for (final RoutingProfile s in userScenarios) s.name,
+    };
+    if (!taken.contains(base)) return base;
+    var i = 2;
+    while (taken.contains('$base $i')) {
+      i++;
+    }
+    return '$base $i';
+  }
+
   /// Saves the current wiring as a user scene named [name].
   /// Returns the saved profile (null without the data layer).
-  RoutingProfile? saveCurrentAsScenario(String name) {
+  RoutingProfile? saveCurrentAsScenario(String name, {String? existingId}) {
     final AppController? app = _app;
     if (app == null) return null;
     final String trimmed = name.trim();
     if (trimmed.isEmpty) return null;
     final RoutingProfile saved = _profile.clone().copyWith(
-          id: 'user-scene-${DateTime.now().microsecondsSinceEpoch}',
+          id: existingId ??
+              'user-scene-${DateTime.now().microsecondsSinceEpoch}',
           name: trimmed,
           description: '我的场景',
         );
     app.saveUserScenario(saved);
+    if (existingId != null && existingId == _profile.id) {
+      _profile = _profile.copyWith(name: trimmed, description: '我的场景');
+      _persist();
+    }
     _log('info', '已保存我的场景：$trimmed');
     notifyListeners();
     return saved;
+  }
+
+  /// Copies the current wiring into a new user scene and
+  /// adopts the copy's identity immediately: the active
+  /// profile becomes that scene (same wiring, so no kernel
+  /// reload), later saves update the same id, and the
+  /// identity survives restarts. This is also the explicit
+  /// save-as path.
+  RoutingProfile? copyCurrentToUserScene({String? name}) {
+    final AppController? app = _app;
+    if (app == null) return null;
+    final String sceneName = _uniqueSceneName(
+      (name == null || name.trim().isEmpty)
+          ? '${_profile.name} · 我的版'
+          : name.trim(),
+    );
+    final RoutingProfile saved = _profile.clone().copyWith(
+          id: 'user-scene-${DateTime.now().microsecondsSinceEpoch}',
+          name: sceneName,
+          description: '我的场景',
+        );
+    app.saveUserScenario(saved);
+    _profile = _profile.copyWith(
+      id: saved.id,
+      name: saved.name,
+      description: saved.description,
+    );
+    _persist();
+    _log('info', '已复制为我的场景：$sceneName');
+    notifyListeners();
+    return saved;
+  }
+
+  /// Copies a built-in template into a new user scene and
+  /// switches to the copy for editing. A different template
+  /// goes through [selectPreset] first (user assets merge,
+  /// pre-switch snapshot kept for rollback); copying the
+  /// active template copies the current wiring as-is,
+  /// including in-place edits, without resetting them.
+  RoutingProfile? copyPresetToUserScene(String presetId, {String? name}) {
+    RoutingProfile? preset;
+    for (final RoutingProfile p in presetProfiles()) {
+      if (p.id == presetId) preset = p;
+    }
+    if (preset == null) return null;
+    if (presetId != _profile.id && !selectPreset(presetId)) return null;
+    return copyCurrentToUserScene(
+      name: name ?? '${preset.name} · 我的版',
+    );
+  }
+
+  /// Explicitly saves active edits back to the active user
+  /// scene (same id). No auto-save anywhere.
+  RoutingProfile? updateActiveUserScene() {
+    final RoutingProfile? scene = activeUserScene;
+    if (scene == null) return null;
+    return saveCurrentAsScenario(_profile.name, existingId: scene.id);
+  }
+
+  /// Abandons unsaved edits, restoring the saved snapshot of
+  /// the active user scene.
+  bool discardActiveSceneEdits() {
+    final RoutingProfile? scene = activeUserScene;
+    if (scene == null || !activeSceneDirty) return false;
+    _applySceneProfile(scene.clone());
+    return _profile.id == scene.id && !activeSceneDirty;
   }
 
   /// Applies a saved user scene exactly as saved (no user-asset
@@ -5361,8 +5622,7 @@ class EngineController extends ChangeNotifier {
     }
     _probingCurrentExit = true;
     try {
-      final tags = compileTags(_profile, _nodes,
-          detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
+      final tags = _compiledTags();
       final String? tag = tags.poolTags[exitPoolId];
       if (tag != null) {
         // Re-check right before triggering: the kernel may have
@@ -5485,9 +5745,7 @@ class EngineController extends ChangeNotifier {
   String? kernelSelectedNodeId(ExitPool pool) {
     final String? selectedTag = kernelSelectedTag(pool);
     if (selectedTag == null) return null;
-    return compileTags(_profile, _nodes,
-            detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{})
-        .tagToNodeId[selectedTag];
+    return _compiledTags().tagToNodeId[selectedTag];
   }
 
   /// Raw outbound tag the kernel currently selects for [pool],
@@ -5495,8 +5753,7 @@ class EngineController extends ChangeNotifier {
   /// represent (`direct` for a DIRECT member, `<pool>链路N` for
   /// a chain pool's last hop). Null before any kernel report.
   String? kernelSelectedTag(ExitPool pool) {
-    final tags = compileTags(_profile, _nodes,
-        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
+    final tags = _compiledTags();
     final String? poolTag = tags.poolTags[pool.id];
     if (poolTag == null) return null;
     final String? selectedTag = _groupSelections[poolTag];
@@ -5535,9 +5792,7 @@ class EngineController extends ChangeNotifier {
   /// trigger urltest sweeps (feedback loop, see _onGroups).
   CurrentExit currentExitOf(ExitPool pool) {
     if (pool.isChain) {
-      final Map<String, ProxyNode> byId = <String, ProxyNode>{
-        for (final ProxyNode node in _nodes) node.id: node,
-      };
+      final Map<String, ProxyNode> byId = _nodesById;
       for (final String id in pool.chainNodeIds.reversed) {
         final ProxyNode? hop = byId[id];
         if (hop != null && hop.isUsableExit) {
@@ -5611,8 +5866,7 @@ class EngineController extends ChangeNotifier {
   final List<void Function()> _groupsWaiters = <void Function()>[];
 
   void _onGroups(List<KernelGroup> groups) {
-    final tags = compileTags(_profile, _nodes,
-        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
+    final tags = _compiledTags();
     final Map<String, String> nodeIdByTag = tags.tagToNodeId;
     final Map<String, ({int? ms, String? error})> changed =
         <String, ({int? ms, String? error})>{};
@@ -5777,8 +6031,7 @@ class EngineController extends ChangeNotifier {
   /// absent from a partial round's result for the same reason.
   Future<Map<String, int?>?> _urlTestRound(
       Set<String> sweepPoolIds, Duration timeout) async {
-    final tags = compileTags(_profile, _nodes,
-        detourByNodeId: _app?.state.nodeDetours ?? const <String, String>{});
+    final tags = _compiledTags();
     // Only members of the swept urltest pools get a report.
     // Manual / chain pools compile to selectors and nodes outside
     // every swept pool are never probed: absent from the result
@@ -7492,6 +7745,7 @@ class EngineController extends ChangeNotifier {
                       e.map((k, v) => MapEntry(k.toString(), v)),
                     ))
                 .toList();
+            _nodesGeneration++;
           }
         }
         _totalUplinkBytes = (state['totalUplinkBytes'] as num?)?.toInt() ?? 0;

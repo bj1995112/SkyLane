@@ -60,6 +60,7 @@ class SubscriptionsPage extends StatefulWidget {
     required this.onAskImportScopeChanged,
     this.engine,
     this.qrScanner = const MobileQrScanner(),
+    this.active = true,
   });
 
   final AppController controller;
@@ -74,6 +75,13 @@ class SubscriptionsPage extends StatefulWidget {
   /// chosen scope is reused (settings switch).
   final bool askImportScope;
   final ValueChanged<bool> onAskImportScopeChanged;
+
+  /// False while another tab is in front (the shell keeps this
+  /// page mounted in an IndexedStack). Engine/controller
+  /// notifications then defer the (node-list-wide) re-sync to
+  /// activation instead of rebuilding behind the home tab on
+  /// every traffic/log notify while connected.
+  final bool active;
 
   @override
   State<SubscriptionsPage> createState() => _SubscriptionsPageState();
@@ -220,9 +228,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     super.dispose();
   }
 
+  bool _dirtyWhileInactive = false;
+
   void _onControllerChanged() {
     if (!mounted) return;
+    if (!widget.active) {
+      _dirtyWhileInactive = true;
+      return;
+    }
     setState(_syncFromController);
+  }
+
+  @override
+  void didUpdateWidget(covariant SubscriptionsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.active && !oldWidget.active && _dirtyWhileInactive) {
+      _dirtyWhileInactive = false;
+      // Re-sync before the activation build reads the lists.
+      _syncFromController();
+    }
   }
 
   /// Rebuilds view lists from persisted real data. Groups are the
@@ -277,6 +301,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 sourceName: '手动添加', latency: c.latencyOf(n.id)),
     ].where((ExitNode n) => n.isProxy).toList();
     _currentByPoolId = <String, CurrentExit>{};
+    // Membership lookups below run per pool member; a linear
+    // _nodes.any per id made sync O(pools x nodes^2) on every
+    // engine/controller notify.
+    final Set<String> nodeIds = <String>{
+      for (final ExitNode n in _nodes) n.id,
+    };
+    final Set<String> selectableIds = <String>{
+      for (final ExitNode n in _nodes)
+        if (n.isSelectableExit) n.id,
+    };
     final core.RoutingProfile? profile =
         widget.engine?.profile ?? c.state.activeProfile;
     if (profile != null && profile.pools.isNotEmpty) {
@@ -288,17 +322,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ? widget.engine!
                     .poolMembers(pool)
                     .map((core.ProxyNode n) => n.id)
-                    .where((id) => _nodes.any((n) => n.id == id))
+                    .where(nodeIds.contains)
                     .toList()
                 : (pool.includeAll
                     ? _nodes
                         .where((n) => n.isSelectableExit)
                         .map((n) => n.id)
                         .toList()
-                    : pool.nodeIds
-                        .where((id) =>
-                            _nodes.any((n) => n.id == id && n.isSelectableExit))
-                        .toList());
+                    : pool.nodeIds.where(selectableIds.contains).toList());
             // Current node from the engine resolver (manual pin /
             // kernel / predicted / direct / reject / chain), the
             // same source as home — never the stored pin alone,
@@ -316,7 +347,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ? widget.engine!
                     .poolCandidates(pool)
                     .map((core.ProxyNode n) => n.id)
-                    .where((id) => _nodes.any((n) => n.id == id))
+                    .where(nodeIds.contains)
                     .toList()
                 : candidateIds;
             final List<core.FlowPolicy> bound =
@@ -2173,18 +2204,35 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   @override
   Widget build(BuildContext context) {
     final bool keyboardUp = MediaQuery.viewInsetsOf(context).bottom > 0;
+    // padding.bottom inside the shell body is the floating
+    // nav's top edge (safe area + hover gap + text-scale-grown
+    // height; see bottomAboveFloatingNav). The old
+    // pageBottom + viewPadding formula read viewPadding, which
+    // the Scaffold strips to zero in its body, so at large text
+    // sizes / gesture-bar devices the last card ended up under
+    // the bar. On 全部 the list also clears the 定位当前 capsule
+    // (12 gap + ~51 tall at 2x + 12 breathing) so the last card
+    // is fully visible above it at maximum scroll.
+    final double navTopOffset = MediaQuery.paddingOf(context).bottom;
+    final double listBottomClearance =
+        _segment == '全部' ? navTopOffset + 76 : navTopOffset + AppSpacing.lg;
+    // Floor: the pre-existing pageBottom + safe-area formula,
+    // which is what applies where padding.bottom is only the
+    // safe area (wide rail layout / bare embedding).
+    final double listBottomFloor =
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom;
+    final double listBottomPadding = listBottomClearance > listBottomFloor
+        ? listBottomClearance
+        : listBottomFloor;
     return Stack(
       children: <Widget>[
         ListView(
           controller: _scrollController,
-          // pageBottom clears the floating nav; add the bottom safe
-          // inset (the nav sits above it) so the last card is never
-          // hidden under the bar on gesture-bar devices.
           padding: EdgeInsets.fromLTRB(
             AppSpacing.page,
             AppSpacing.page,
             AppSpacing.page,
-            AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
+            listBottomPadding,
           ),
           children: <Widget>[
             _header(context),
@@ -2222,12 +2270,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ],
         ),
         // 定位当前 stays reachable deep in the 全部 list; hidden
-        // while the keyboard is up and clear of the floating nav.
+        // while the keyboard is up. Its bottom edge sits 12px
+        // above the floating nav's real top edge at any text
+        // scale / safe area (bottomAboveFloatingNav) — the old
+        // fixed 82px + viewPadding offset slid under the bar
+        // once it grew with large text, leaving only the
+        // capsule's top half visible and tappable.
         if (_segment == '全部' && !keyboardUp)
           Positioned(
             right: AppSpacing.page,
-            bottom: AppSpacing.floatingNavClearance +
-                MediaQuery.viewPaddingOf(context).bottom,
+            bottom: context.bottomAboveFloatingNav,
             child: Material(
               color: context.palette.capsuleSelected,
               borderRadius: BorderRadius.circular(AppRadius.pill),

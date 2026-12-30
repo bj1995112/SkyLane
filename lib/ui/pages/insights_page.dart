@@ -44,6 +44,7 @@ class InsightsPage extends StatefulWidget {
     required this.engine,
     this.controller,
     this.onSimulateDomain,
+    this.active = true,
   });
 
   final EngineController engine;
@@ -55,6 +56,11 @@ class InsightsPage extends StatefulWidget {
 
   /// Jump to 策略 → 匹配模拟 with this domain prefilled.
   final ValueChanged<String>? onSimulateDomain;
+
+  /// False while another tab is in front (IndexedStack keeps
+  /// this page mounted): cards skip their per-notify signature
+  /// walks (hits/connections/destinations) until activation.
+  final bool active;
 
   @override
   State<InsightsPage> createState() => _InsightsPageState();
@@ -386,24 +392,28 @@ class _InsightsPageState extends State<InsightsPage> {
         _EngineCard(
           engine: engine,
           signature: _statusSignature,
+          active: widget.active,
           builder: _statusStrip,
         ),
         const SizedBox(height: AppSpacing.cardGap),
         _EngineCard(
           engine: engine,
           signature: _connSignature,
+          active: widget.active,
           builder: _nowCard,
         ),
         const SizedBox(height: AppSpacing.cardGap),
         _EngineCard(
           engine: engine,
           signature: _hitsSignature,
+          active: widget.active,
           builder: _routingCard,
         ),
         const SizedBox(height: AppSpacing.cardGap),
         _EngineCard(
           engine: engine,
           signature: _overviewSignature,
+          active: widget.active,
           builder: (BuildContext context) =>
               _historyCard(context, engine.insights),
         ),
@@ -3469,11 +3479,16 @@ class _EngineCard extends StatefulWidget {
     required this.engine,
     required this.signature,
     required this.builder,
+    this.active = true,
   });
 
   final EngineController engine;
   final String Function() signature;
   final Widget Function(BuildContext context) builder;
+
+  /// False while the insights tab is offstage: signature
+  /// walks are skipped; activation re-snapshots + rebuilds.
+  final bool active;
 
   @override
   State<_EngineCard> createState() => _EngineCardState();
@@ -3504,6 +3519,7 @@ class _EngineCardState extends State<_EngineCard> {
   }
 
   void _onEngineChanged() {
+    if (!widget.active) return;
     final String next = widget.signature();
     if (next == _signature) return;
     _signature = next;

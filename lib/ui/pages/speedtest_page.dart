@@ -368,13 +368,22 @@ class _SpeedtestPageState extends State<SpeedtestPage> {
     return fraction.clamp(0.02, 0.98);
   }
 
-  String _latencyBasisLabel(BuildContext context, String? basis) =>
+  String _latencyBasisLabel(
+          BuildContext context, String? basis, SpeedtestExitKind exitKind) =>
       switch (basis) {
-        // 服务器 TCP_INFO MinRTT：出口节点到测速服务器的往返，
-        // 不含手机到出口节点那一段，所以数字会比节点延迟小。
+        // 服务器 TCP_INFO MinRTT 是「测速出口 ↔ 服务器」的
+        // 往返：经出口池测时出口在节点处，不含手机到节点那
+        // 一段、数字会比节点延迟小；直连测时没有节点，出口
+        // 就是本机，再说「出口节点…不含手机到节点」是错的
+        // （真机直连截图即此文案）。实际路线按分流可能经
+        // 节点也可能直连，用「测速出口」一词两边都成立。
+        'tcp-rtt' when exitKind == SpeedtestExitKind.direct => context.pick(
+            '本机到测速服务器的 TCP RTT（服务器回报，直连口径）',
+            'TCP RTT from this device to test server (server-reported, direct)',
+          ),
         'tcp-rtt' => context.pick(
-            '出口节点到测速服务器的 TCP RTT（服务器回报，不含手机到节点）',
-            'TCP RTT from exit node to test server (server-reported, excludes phone-to-node)',
+            '测速出口到测速服务器的 TCP RTT（服务器回报，经节点时不含手机到节点那一段）',
+            'TCP RTT from test exit to test server (server-reported; via a node it excludes phone-to-node)',
           ),
         'http-rtt' => context.pick('HTTP 往返', 'HTTP round trip'),
         'handshake' =>
@@ -395,10 +404,10 @@ class _SpeedtestPageState extends State<SpeedtestPage> {
             dialogContext.pick(
               '① 干什么：真跑数据测所选出口的下载 / 上传带宽（Mbps）、延迟和抖动，不是只测节点延迟。\n\n'
                   '② 什么时候用：换节点前后对比快慢、怀疑节点限速、看视频卡顿时。测速真耗流量，开始前会明示上限，可取消。\n\n'
-                  '③ 结果怎么看：下载 / 上传越大越快，延迟和抖动越小越稳；和历史记录对比，同一出口多次结果接近才可信。延迟是出口节点到测速服务器的往返，不含手机到节点那一段，会比节点延迟小。',
+                  '③ 结果怎么看：下载 / 上传越大越快，延迟和抖动越小越稳；和历史记录对比，同一出口多次结果接近才可信。这是单条连接的测速（NDT7 官方口径），多线程测速软件数字通常更高、不可直接比；下载低于上传多半是线路 / 节点下行真实不对称，不一定是测错。经节点测时延迟是出口节点到测速服务器的往返、不含手机到节点那一段，会比节点延迟小；直连测时延迟是本机到测速服务器的往返。省流（3 秒）爬坡占比大、结果偏低，只适合粗看。',
               '1) What: measures real download / upload bandwidth (Mbps), latency and jitter via the selected exit.\n\n'
                   '2) When: comparing nodes or checking for throttling. It uses real data; the cap is shown before starting and it can be cancelled.\n\n'
-                  '3) Reading: higher Mbps is faster; lower latency and jitter is steadier. Compare with history. Latency is exit-node-to-server RTT, excluding phone-to-node.',
+                  '3) Reading: higher Mbps is faster; lower latency and jitter is steadier. Compare with history. This is a single-connection test (official NDT7 basis); multi-thread speed tests usually read higher and are not directly comparable. Download below upload usually reflects real downlink asymmetry. Via a node, latency is exit-node-to-server RTT excluding phone-to-node; direct, it is device-to-server RTT. Saver (3s) reads low and is only a rough check.',
             ),
             style: AppText.of(dialogContext).body(),
           ),
@@ -850,7 +859,7 @@ class _SpeedtestPageState extends State<SpeedtestPage> {
           if (r?.latencyBasis != null) ...<Widget>[
             const SizedBox(height: AppSpacing.xs),
             Text(
-              '${context.pick('延迟口径', 'Latency basis')}：${_latencyBasisLabel(context, r!.latencyBasis)}',
+              '${context.pick('延迟口径', 'Latency basis')}：${_latencyBasisLabel(context, r!.latencyBasis, r.exitKind)}',
               style: AppText.of(context).caption(),
             ),
           ],

@@ -6,6 +6,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_shell.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/app/l10n.dart';
@@ -296,5 +297,93 @@ void main() {
     expect(find.text('All · Latency score'), findsOneWidget);
     expect(find.text('Locate current'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  // Regression: the floating nav grows with the text scale
+  // (70 -> 94 at 2x) and floats above the bottom safe area, so a
+  // fixed 82px capsule offset slides underneath it at large text
+  // sizes and only the capsule's top half stays visible/tappable.
+  testWidgets(
+      '全部 locate capsule clears floating nav at 2x text + safe area, '
+      'deep-scroll tap works, keyboard hides it',
+      (WidgetTester tester) async {
+    final setup = _setup();
+    setup.app.state.settings.autoCheckUpdate = false;
+    // Enough rows that the 全部 list really scrolls deep.
+    for (int i = 4; i <= 30; i++) {
+      setup.app.state.manualNodes.add(_node('n$i', '节点$i', 'HK'));
+    }
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    // Real devices report the gesture-bar inset as both padding
+    // and viewPadding (the nav's SafeArea consumes the former).
+    tester.view.padding = const FakeViewPadding(bottom: 34);
+    tester.view.viewPadding = const FakeViewPadding(bottom: 34);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      SkyL10n(
+        language: SkyLanguage.zhHans,
+        child: MaterialApp(
+          theme: AppTheme.light(),
+          builder: (BuildContext context, Widget? child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: const TextScaler.linear(2)),
+            child: child!,
+          ),
+          home: AppShell(appController: setup.app, engine: setup.engine),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.byIcon(Icons.swap_horiz_outlined));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.textContaining('全部 ·'));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    final Finder capsule = find.ancestor(
+      of: find.text('定位当前'),
+      matching: find.byType(InkWell),
+    );
+    expect(capsule, findsOneWidget);
+    // The frosted nav bar itself (BackdropFilter fills it exactly).
+    final Rect navRect = tester.getRect(find.byType(BackdropFilter));
+    Rect capsuleRect = tester.getRect(capsule);
+    expect(
+      capsuleRect.bottom,
+      lessThanOrEqualTo(navRect.top - 8),
+      reason: 'capsule $capsuleRect must sit fully above nav $navRect',
+    );
+    expect(capsuleRect.right, lessThanOrEqualTo(390 - AppSpacing.page + 0.5));
+    expect(tester.takeException(), isNull);
+
+    // Deep in the list the capsule stays put and its centre is
+    // really hit-testable (not covered by the nav).
+    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.pump(const Duration(milliseconds: 500));
+    capsuleRect = tester.getRect(capsule);
+    expect(capsuleRect.bottom, lessThanOrEqualTo(navRect.top - 8));
+    await tester.tapAt(capsuleRect.center);
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(tester.takeException(), isNull);
+    expect(find.text('定位当前'), findsOneWidget);
+
+    // Keyboard up: capsule hides (existing behaviour, kept);
+    // keyboard down: it comes back above the nav.
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('定位当前'), findsNothing);
+    tester.view.viewInsets = FakeViewPadding.zero;
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('定位当前'), findsOneWidget);
+    expect(
+      tester.getRect(capsule).bottom,
+      lessThanOrEqualTo(tester.getRect(find.byType(BackdropFilter)).top - 8),
+    );
+
+    await tester.pumpWidget(const SizedBox());
+    setup.engine.dispose();
+    setup.app.dispose();
   });
 }

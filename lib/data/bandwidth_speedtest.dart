@@ -23,13 +23,20 @@
 /// Cloudflare speed 端点现需 token 且条款不面向第三方客户端，
 /// 故不使用、不内置 token。
 ///
-/// 诚实口径：下载按客户端实际收到的字节算 goodput（剔除前
-/// 0.5s 预热）；NDT7 上行按官方口径用服务器测量消息
+/// 诚实口径：NDT7 是单条 TCP 连接的测量（官方设计如此，
+/// 与多线程测速软件的数字不可直接比，单流受往返时延、丢包
+/// 与节点单流限速影响更大）。下载按客户端实际收到的字节算
+/// goodput，从首字节开始计时、剔除其后 0.5s 预热，到时长 /
+/// 字节上限立即快照收尾，不等服务器关连接（服务器可能不理
+/// 客户端关闭、跑满其 10s 上限，旧实现会把多跑的时间与关
+/// 连接的死等都算进分母、把下载压低，省流档也会多耗流量）；
+/// NDT7 上行按官方口径用服务器测量消息
 /// `TCPInfo.BytesReceived` / `TCPInfo.ElapsedTime` 算（服务器
 /// 上传测量不带 AppInfo 已收字节，兼容时才退回 AppInfo），
 /// 本地 WebSocket 缓冲里没发出去的不算，服务器不回报就不给
-/// 上行数字。延迟是服务器 TCP_INFO 的 MinRTT，即出口节点到
-/// 测速服务器的往返，不含手机到出口节点那一段。
+/// 上行数字。延迟是服务器 TCP_INFO 的 MinRTT：经出口池测时
+/// 是出口节点到测速服务器的往返（不含手机到节点那一段），
+/// 直连测时是本机到测速服务器的往返。
 /// 某一方向失败而另一方向成功时返回部分结果并标注错误，不
 /// 把失败方向填 0 冒充测过。取消不写历史。
 ///
@@ -162,17 +169,22 @@ Uri? parseLibreSpeedBaseUrl(String raw) {
 /// 上限只会更短；字节上限防止千兆链路一次吃掉上 GB 流量。
 class SpeedtestOptions {
   const SpeedtestOptions({
-    this.downloadDuration = const Duration(seconds: 8),
-    this.uploadDuration = const Duration(seconds: 8),
+    this.downloadDuration = const Duration(seconds: 10),
+    this.uploadDuration = const Duration(seconds: 10),
     this.maxBytesPerDirection = 250 * 1024 * 1024,
     this.connectTimeout = const Duration(seconds: 10),
     this.stallTimeout = const Duration(seconds: 6),
   });
 
-  /// 标准：每方向最长 8s、最多约 250 MB。
+  /// 标准：每方向最长 10s、最多约 250 MB。10s 与 NDT7
+  /// 官方客户端 / 服务器的单方向时长一致，慢启动与代理
+  /// 爬坡摊得更薄；更短会系统性低估下载（下行爬坡通常
+  /// 比上行慢），不是把数字做大，是少扣爬坡段。
   static const SpeedtestOptions standard = SpeedtestOptions();
 
-  /// 省流：每方向最长 3s、最多约 60 MB，结果精度低一些。
+  /// 省流：每方向最长 3s、最多约 60 MB，到点立即快照停
+  /// （不会因服务器不关连接而跑满 10s 多耗流量）。3s 里
+  /// 爬坡占比大，结果精度低、通常偏低，只适合粗看。
   static const SpeedtestOptions saver = SpeedtestOptions(
     downloadDuration: Duration(seconds: 3),
     uploadDuration: Duration(seconds: 3),
@@ -1134,19 +1146,33 @@ class RealSpeedtestTransport implements SpeedtestTransport {
         await _connectWs(request, token, candidate.downloadUrl, handshake);
     final Stopwatch watch = Stopwatch()..start();
     int bytes = 0;
-    DateTime lastByteAt = DateTime.now();
+    // 计时锚点是首字节，不是握手完成：经代理 / 节点时首字节
+    // 可迟到数百毫秒，把这段空等算进分母、且让 0.5s 预热窗
+    // 大半落在空等里，会系统性压低下载（上行口径在服务器端
+    // 计时、无此空等，上下行因此不可比）。
+    Duration? firstByteAt;
+    Duration lastByteElapsed = Duration.zero;
+    bool capped = false;
+    DateTime lastByteWallAt = DateTime.now();
     DateTime lastProgressAt = DateTime.fromMillisecondsSinceEpoch(0);
     final List<SpeedtestByteSample> samples = <SpeedtestByteSample>[];
     final List<double> minRtts = <double>[];
     final List<double> rttVars = <double>[];
     final Completer<void> done = Completer<void>();
     Object? streamError;
+    void finish() {
+      if (!done.isCompleted) done.complete();
+    }
+
     final StreamSubscription<dynamic> sub = ws.listen(
       (dynamic message) {
+        if (capped) return;
         if (message is List<int>) {
+          firstByteAt ??= watch.elapsed;
+          final Duration elapsed = watch.elapsed - firstByteAt!;
           bytes += message.length;
-          lastByteAt = DateTime.now();
-          final Duration elapsed = watch.elapsed;
+          lastByteElapsed = elapsed;
+          lastByteWallAt = DateTime.now();
           if (samples.isEmpty ||
               elapsed - samples.last.elapsed >=
                   const Duration(milliseconds: 100)) {
@@ -1166,7 +1192,14 @@ class RealSpeedtestTransport implements SpeedtestTransport {
           }
           if (elapsed >= options.downloadDuration ||
               bytes >= options.maxBytesPerDirection) {
-            ws.close().ignore();
+            // 到上限立即快照收尾，不等服务器关连接：NDT7
+            // 服务器下载循环可能不读客户端的关闭帧、跑满
+            // 其 10s 上限才关（真机直连 8s 档实际跑了约
+            // 10s 即此因），旧实现把多跑的字节与时间、乃至
+            // 关连接握手的死等全算进结果，省流 3s 档也会
+            // 因此多耗流量。快照后忽略后续消息。
+            capped = true;
+            finish();
           }
         } else if (message is String) {
           final Ndt7Measurement? m = parseNdt7Measurement(message);
@@ -1176,44 +1209,53 @@ class RealSpeedtestTransport implements SpeedtestTransport {
       },
       onError: (Object e) {
         streamError = e;
-        if (!done.isCompleted) done.complete();
+        finish();
       },
-      onDone: () {
-        if (!done.isCompleted) done.complete();
-      },
+      onDone: finish,
       cancelOnError: true,
     );
+    // 兜底上限：首字节迟到 + 时长 + 卡死判定都覆盖后仍未
+    // 结束就按已收字节快照，不无限等服务器。
     final Timer capTimer = Timer(
-      options.downloadDuration + const Duration(seconds: 2),
-      () => ws.close().ignore(),
+      options.downloadDuration + options.stallTimeout,
+      finish,
     );
     final Timer stallTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (DateTime.now().difference(lastByteAt) > options.stallTimeout) {
-        ws.close().ignore();
+      if (DateTime.now().difference(lastByteWallAt) > options.stallTimeout) {
+        finish();
       }
     });
     try {
-      await done.future
-          .timeout(options.downloadDuration + const Duration(seconds: 5));
+      await done.future.timeout(options.downloadDuration +
+          options.stallTimeout +
+          const Duration(seconds: 5));
     } on TimeoutException {
       // 下面按已收字节判定；没字节就是失败。
     } finally {
       capTimer.cancel();
       stallTimer.cancel();
       await sub.cancel();
-      await ws.close().catchError((Object _) => ws);
+      // 不 await 关闭握手：服务器不理关闭帧时它能拖数秒，
+      // 既拖慢整轮测速、旧实现还把这段时间算进下载分母。
+      ws.close().ignore();
     }
     watch.stop();
     token.throwIfCancelled();
     if (bytes <= 0) {
       throw _mapError(streamError ?? 'no bytes', '下载测速');
     }
+    // 到上限快照的用末字节时刻作终点；服务器提前关连接的
+    // 用关连接时刻（相对首字节），中途卡死的死等仍算进
+    // 分母、不靠截尾把结果做高。
+    final Duration elapsed = capped
+        ? lastByteElapsed
+        : watch.elapsed - (firstByteAt ?? Duration.zero);
     final bool stalled =
-        DateTime.now().difference(lastByteAt) > options.stallTimeout &&
-            watch.elapsed < options.downloadDuration;
+        DateTime.now().difference(lastByteWallAt) > options.stallTimeout &&
+            elapsed < options.downloadDuration;
     return _DirectionOutcome(
       mbps: speedtestGoodputMbps(
-          totalBytes: bytes, elapsed: watch.elapsed, samples: samples),
+          totalBytes: bytes, elapsed: elapsed, samples: samples),
       bytes: bytes,
       minRttMs: _minOf(minRtts),
       jitterMs: _median(rttVars),
@@ -1327,7 +1369,8 @@ class RealSpeedtestTransport implements SpeedtestTransport {
       streamError ??= e;
     } finally {
       await sub.cancel();
-      await ws.close().catchError((Object _) => ws);
+      // 同下载：不 await 关闭握手，服务器不理关闭帧时不拖整轮。
+      ws.close().ignore();
     }
     watch.stop();
     token.throwIfCancelled();
@@ -1492,10 +1535,19 @@ class RealSpeedtestTransport implements SpeedtestTransport {
     final SpeedtestOptions options = request.options;
     final Stopwatch watch = Stopwatch()..start();
     int bytes = 0;
+    // 与 NDT7 下载一致：从首字节计时，建连 / TTFB 的空等
+    // 不进分母、也不占预热窗。
+    Duration? firstByteAt;
+    Duration elapsedNow() {
+      final Duration? anchor = firstByteAt;
+      return anchor == null ? Duration.zero : watch.elapsed - anchor;
+    }
+
     final List<SpeedtestByteSample> samples = <SpeedtestByteSample>[];
     DateTime lastProgressAt = DateTime.fromMillisecondsSinceEpoch(0);
     try {
-      while (watch.elapsed < options.downloadDuration &&
+      while (elapsedNow() < options.downloadDuration &&
+          watch.elapsed < options.downloadDuration + options.connectTimeout &&
           bytes < options.maxBytesPerDirection) {
         token.throwIfCancelled();
         final Uri url = base.resolve(
@@ -1514,8 +1566,9 @@ class RealSpeedtestTransport implements SpeedtestTransport {
         }
         await for (final List<int> chunk
             in resp.timeout(options.stallTimeout)) {
+          firstByteAt ??= watch.elapsed;
           bytes += chunk.length;
-          final Duration elapsed = watch.elapsed;
+          final Duration elapsed = elapsedNow();
           if (samples.isEmpty ||
               elapsed - samples.last.elapsed >=
                   const Duration(milliseconds: 100)) {
@@ -1546,7 +1599,7 @@ class RealSpeedtestTransport implements SpeedtestTransport {
       if (bytes <= 0) throw _mapError(e, '下载测速');
       return _DirectionOutcome(
         mbps: speedtestGoodputMbps(
-            totalBytes: bytes, elapsed: watch.elapsed, samples: samples),
+            totalBytes: bytes, elapsed: elapsedNow(), samples: samples),
         bytes: bytes,
         error: '中途中断，结果按已收字节计算',
       );
@@ -1557,7 +1610,7 @@ class RealSpeedtestTransport implements SpeedtestTransport {
     }
     return _DirectionOutcome(
       mbps: speedtestGoodputMbps(
-          totalBytes: bytes, elapsed: watch.elapsed, samples: samples),
+          totalBytes: bytes, elapsed: elapsedNow(), samples: samples),
       bytes: bytes,
     );
   }

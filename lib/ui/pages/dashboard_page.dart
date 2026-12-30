@@ -381,9 +381,20 @@ class _DashboardPageState extends State<DashboardPage>
       return;
     }
     final bool always = widget.controller.settings.homeAnimation == 'always';
-    if (always || _busy) {
+    if (_busy || (always && connected)) {
       _pulseStopTimer?.cancel();
       if (!_pulse.isAnimating) _pulse.repeat();
+      _pulseConnected = connected;
+      return;
+    }
+    if (!connected) {
+      // Disconnected the painter draws a static ring (no
+      // breathe, no orbit dot), so a repeating controller
+      // only burned a frame every vsync for nothing — the
+      // default 'always' mode did this forever.
+      _pulseStopTimer?.cancel();
+      if (_pulse.isAnimating) _pulse.stop();
+      _pulse.value = 0;
       _pulseConnected = connected;
       return;
     }
@@ -599,11 +610,11 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// Data signature for cards that are expensive or static
-  /// enough to memoize; null for the live cards （流量与会话 /
-  /// 连接数）, which rebuild on each tick but only
-  /// themselves. Every field the card reads must appear here,
-  /// or the card would serve stale data.
+  /// Data signature per card: a tick whose signature is
+  /// unchanged returns the cached widget instead of rebuilding
+  /// (log/connection chatter ticks far more often than any
+  /// card's data changes). Every field the card reads must
+  /// appear here, or the card would serve stale data.
   int? _cardSignature(BuildContext context, String id) {
     final int common = _commonSignature(context);
     switch (id) {
@@ -625,6 +636,49 @@ class _DashboardPageState extends State<DashboardPage>
         );
       case HomeCards.exit:
         return Object.hash(common, _exitSignature());
+      case HomeCards.trafficSession:
+        // Live card, but only when its data actually moved:
+        // log/connection notifies tick at up to ~3/s while
+        // connected and used to rebuild the whole card (rates,
+        // sparkline, today bars) every 400 ms tick. A traffic
+        // sample replaces lastTraffic (and appends history /
+        // today totals with it), so identity + totals cover
+        // every rendered value; the duration text has its own
+        // ValueListenable inside the cached widget.
+        final today = engine.todayTraffic;
+        return Object.hash(
+          common,
+          connected,
+          identityHashCode(engine.lastTraffic),
+          engine.connectionsIn,
+          engine.connectionsOut,
+          today.day,
+          today.uplinkBytes,
+          today.downlinkBytes,
+        );
+      case HomeCards.network:
+        // Static between exit changes: rebuilding it per tick
+        // recomputed every pool's probe option (pool membership
+        // + current-exit resolution per pool). Inputs: profile
+        // (pools/policies/mixed port), nodes, latency (predicted
+        // node labels), kernel selections, LAN/IPv6 settings.
+        final settings = widget.controller.settings;
+        return Object.hash(
+          common,
+          connected,
+          identityHashCode(engine.profile),
+          identityHashCode(widget.exits),
+          engine.nodesFingerprint,
+          _latencyGeneration,
+          widget.selectedExit?.id,
+          settings.lanShareEnabled,
+          settings.lanPort,
+          settings.lanAuthEnabled,
+          settings.lanUsername,
+          settings.ipv6Mode,
+          Object.hashAll(engine.profile.pools
+              .map((ExitPool pool) => engine.kernelSelectedNodeId(pool))),
+        );
       default:
         return null;
     }
@@ -1420,23 +1474,19 @@ class _DashboardPageState extends State<DashboardPage>
                   child: Stack(
                     alignment: Alignment.center,
                     children: <Widget>[
-                      // Only the ring repaints per pulse frame; the
-                      // centre disc below (with its blur shadow) is
-                      // a static sibling, not rebuilt by the
-                      // animation.
-                      AnimatedBuilder(
-                        animation: _pulse,
-                        builder: (BuildContext context, Widget? child) {
-                          return CustomPaint(
-                            size: const Size(216, 216),
-                            painter: _RingPainter(
-                              palette: context.palette,
-                              active: connected,
-                              busy: _busy,
-                              pulse: _pulse.value,
-                            ),
-                          );
-                        },
+                      // Only the ring repaints per pulse frame
+                      // (the painter listens to the controller
+                      // directly, no widget rebuild per frame);
+                      // the centre disc below (with its blur
+                      // shadow) is a static sibling.
+                      CustomPaint(
+                        size: const Size(216, 216),
+                        painter: _RingPainter(
+                          palette: context.palette,
+                          active: connected,
+                          busy: _busy,
+                          pulse: _pulse,
+                        ),
                       ),
                       Container(
                         width: 142,
@@ -1538,12 +1588,48 @@ class _DashboardPageState extends State<DashboardPage>
 
   Future<void> _switchMode(_Mode next) async {
     if (next == _mode) return;
+    // Unsaved user-scene edits get the same protection as on
+    // the strategy page: update first, switch without saving,
+    // or cancel — never silently lose them to a mode tap.
+    if (engine.activeSceneDirty) {
+      final String? choice = await showDialog<String>(
+        context: context,
+        builder: (BuildContext dialogContext) => AlertDialog(
+          title: Text(context.pick('有未保存的修改', 'Unsaved changes')),
+          content: Text(context.pick(
+            '我的场景「${engine.profile.name}」有未保存修改。切换模式后这些修改会丢失，先更新此场景再切换吗？',
+            'My scene "${engine.profile.name}" has unsaved changes that switching would lose. Update it first?',
+          )),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('cancel'),
+              child: Text(context.pick('取消', 'Cancel')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('discard'),
+              child: Text(context.pick('不保存直接切换', 'Switch without saving')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop('save'),
+              child: Text(context.pick('先更新', 'Update first')),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (choice == 'save') {
+        engine.updateActiveUserScene();
+        if (engine.activeSceneDirty) return;
+      } else if (choice != 'discard') {
+        return;
+      }
+    }
     // Leaving the rules profile discards its in-place edits when the
     // preset is reloaded later; the engine keeps a snapshot, but ask
     // first so nobody loses a tuned profile by tapping a segment.
     final bool customProfile =
         !_modePresetIds.values.contains(engine.profile.id);
-    if (_mode == _Mode.rules || customProfile) {
+    if ((_mode == _Mode.rules || customProfile) && !engine.activeIsUserScene) {
       final bool? ok = await showDialog<bool>(
         context: context,
         builder: (BuildContext dialogContext) => AlertDialog(
@@ -3748,24 +3834,29 @@ class _SheetEmpty extends StatelessWidget {
 /// Concentric rings around the power disc; the outer ring breathes
 /// while connected / connecting.
 class _RingPainter extends CustomPainter {
-  const _RingPainter({
+  _RingPainter({
     required this.palette,
     required this.active,
     required this.busy,
     required this.pulse,
-  });
+  }) : super(repaint: pulse);
 
   final SkyPalette palette;
   final bool active;
   final bool busy;
-  final double pulse;
+
+  /// Pulse phase source; also the repaint listenable, so a
+  /// pulse frame repaints this ring without rebuilding any
+  /// widget.
+  final Animation<double> pulse;
 
   @override
   void paint(Canvas canvas, Size size) {
     final Offset center = Offset(size.width / 2, size.height / 2);
     final double maxRadius = size.width / 2;
+    final double phase = pulse.value;
     final double breathe =
-        (active || busy) ? (0.5 + 0.5 * math.sin(pulse * 2 * math.pi)) : 0;
+        (active || busy) ? (0.5 + 0.5 * math.sin(phase * 2 * math.pi)) : 0;
 
     final List<(double, Color, double)> rings = <(double, Color, double)>[
       (
@@ -3803,7 +3894,7 @@ class _RingPainter extends CustomPainter {
     }
     // Orbit dot on the middle ring while active.
     if (active || busy) {
-      final double angle = pulse * 2 * math.pi - math.pi / 2;
+      final double angle = phase * 2 * math.pi - math.pi / 2;
       final double r = maxRadius - 18;
       canvas.drawCircle(
         center + Offset(math.cos(angle) * r, math.sin(angle) * r),

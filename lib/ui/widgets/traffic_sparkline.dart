@@ -119,8 +119,19 @@ class TrafficSparklinePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant TrafficSparklinePainter oldDelegate) =>
-      oldDelegate.points != points ||
-      oldDelegate.dimmed != dimmed ||
-      oldDelegate.palette != palette;
+  bool shouldRepaint(covariant TrafficSparklinePainter oldDelegate) {
+    if (oldDelegate.dimmed != dimmed || oldDelegate.palette != palette) {
+      return true;
+    }
+    // The engine hands out a fresh list copy per read, so list
+    // identity always differed and the chart repainted on
+    // every card rebuild. Points themselves are immutable
+    // samples: compare element identity (<= 60 points).
+    final List<TrafficPoint> old = oldDelegate.points;
+    if (old.length != points.length) return true;
+    for (int i = 0; i < points.length; i++) {
+      if (!identical(old[i], points[i])) return true;
+    }
+    return false;
+  }
 }

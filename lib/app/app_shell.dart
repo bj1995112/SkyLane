@@ -228,19 +228,11 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       Object.hashAll(_controller.subscriptions.map(
         (sub) => Object.hash(sub.id, sub.name),
       )),
-      Object.hashAll(_engine.nodes.map(
-        (ProxyNode node) => Object.hash(
-          node.id,
-          node.name,
-          node.server,
-          node.port,
-          node.region,
-          node.protocol,
-          node.isInfoNode,
-          node.subscriptionId,
-          identityHashCode(_controller.latencyOf(node.id)),
-        ),
-      )),
+      // Node fields + detours via the engine fingerprint and
+      // latency via its revision counter: hashing every node
+      // here ran on every traffic/log notification.
+      _engine.nodesFingerprint,
+      _controller.latencyRevision,
     );
   }
 
@@ -361,9 +353,45 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     );
   }
 
+  /// Last built page widget per tab + its input key. The shell
+  /// rebuilds on structural changes (connection, latency
+  /// records, kernel selection); returning the identical page
+  /// widget for tabs whose inputs did not change keeps their
+  /// elements from rebuilding behind the visible tab — each
+  /// page refreshes itself from engine/controller listeners
+  /// (deferred while offstage), and theme/locale changes still
+  /// reach them through inherited-widget dependencies.
+  final Map<int, (int, Widget)> _pageCache = <int, (int, Widget)>{};
+
+  Widget _pageAt(int index) {
+    // Language/theme ride in every key: some pages read them
+    // from settings in build without an inherited dependency
+    // or a controller listener to rebuild them.
+    final settings = _controller.settings;
+    final int display = Object.hash(
+      settings.language,
+      settings.themeMode,
+      settings.themeId,
+      settings.customThemeSeed,
+    );
+    final int key = switch (index) {
+      0 => Object.hash(display, identityHashCode(_exits), _selectedExit?.id,
+          _selectedIndex == 0),
+      1 => Object.hash(display, _askImportScope, _selectedIndex == 1),
+      2 => Object.hash(display, _simDomain, _simRequestId, _selectedIndex == 2),
+      3 => Object.hash(display, _selectedIndex == 3),
+      _ => Object.hash(display, _selectedIndex == 4),
+    };
+    final (int, Widget)? hit = _pageCache[index];
+    if (hit != null && hit.$1 == key) return hit.$2;
+    final Widget page = _buildPage(index);
+    _pageCache[index] = (key, page);
+    return page;
+  }
+
   /// Builds one tab page. Only called for visited tabs, so an
   /// unvisited tab's page (and its initState work) never runs.
-  Widget _pageAt(int index) {
+  Widget _buildPage(int index) {
     switch (index) {
       case 0:
         return DashboardPage(
@@ -384,6 +412,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           engine: _engine,
           askImportScope: _askImportScope,
           onAskImportScopeChanged: _setAskImportScope,
+          active: _selectedIndex == 1,
         );
       case 2:
         return StrategyPage(
@@ -393,11 +422,13 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           simDomain: _simDomain,
           simRequestId: _simRequestId,
           onOpenInsights: () => _selectTab(3),
+          active: _selectedIndex == 2,
         );
       case 3:
         return InsightsPage(
           engine: _engine,
           controller: _controller,
+          active: _selectedIndex == 3,
           onSimulateDomain: (String domain) {
             setState(() {
               _simDomain = domain;
@@ -413,6 +444,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         return ToolsPage(
           engine: _engine,
           controller: _controller,
+          active: _selectedIndex == 4,
           // Real navigation for tools entries that point at the
           // proxy tab （去代理页添加 / 导入节点修复）, instead of a
           // drawer that only closes itself.
@@ -448,10 +480,22 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool wide = constraints.maxWidth >= AppShell.wideBreakpoint;
-        final Widget body = IndexedStack(
-          key: _bodyKey,
-          index: _selectedIndex,
-          children: _pages(),
+        // Read the real keyboard inset here, above the Scaffold:
+        // the Scaffold strips viewInsets from its body (it
+        // resizes around the keyboard itself), so pages checking
+        // `MediaQuery.viewInsetsOf(context).bottom > 0` to hide
+        // floating elements / adjust toast margins would always
+        // see zero. _RestoredViewInsets puts the true value back
+        // for the page subtree; reading it here also rebuilds
+        // the shell when the keyboard opens/closes.
+        final EdgeInsets viewInsets = MediaQuery.viewInsetsOf(context);
+        final Widget body = _RestoredViewInsets(
+          viewInsets: viewInsets,
+          child: IndexedStack(
+            key: _bodyKey,
+            index: _selectedIndex,
+            children: _pages(),
+          ),
         );
         if (wide) {
           return Scaffold(
@@ -629,12 +673,12 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
     // (e.g. "Insights" at 2x in a ~59px tab). 94px at 2x still
     // clears the pages' 110px bottom padding with the gap.
     final double textScale = MediaQuery.textScalerOf(context).scale(1);
-    final double navHeight = 70 + (textScale - 1).clamp(0, 1) * 24;
+    final double navHeight = AppSpacing.floatingNavHeight(textScale);
     return SafeArea(
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(
-            AppSpacing.md, 0, AppSpacing.md, AppSpacing.s10),
+            AppSpacing.md, 0, AppSpacing.md, AppSpacing.floatingNavBottomGap),
         child: Container(
           height: navHeight,
           decoration: BoxDecoration(
@@ -741,6 +785,32 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
         border: Border.all(color: AppColors.accent.withValues(alpha: 0.5)),
       ),
       child: CustomPaint(painter: _BrandMarkPainter()),
+    );
+  }
+}
+
+/// Restores the true [MediaQueryData.viewInsets] (keyboard) for
+/// the page subtree. The shell Scaffold removes viewInsets from
+/// its body because it resizes around the keyboard itself, which
+/// left every in-page `viewInsets.bottom > 0` check (hide the
+/// 定位当前 capsule, toast margins) permanently false. Only
+/// viewInsets is restored: padding/viewPadding keep the
+/// Scaffold's values, where padding.bottom already encodes the
+/// floating nav's top edge (see `bottomAboveFloatingNav`).
+class _RestoredViewInsets extends StatelessWidget {
+  const _RestoredViewInsets({
+    required this.viewInsets,
+    required this.child,
+  });
+
+  final EdgeInsets viewInsets;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return MediaQuery(
+      data: MediaQuery.of(context).copyWith(viewInsets: viewInsets),
+      child: child,
     );
   }
 }

@@ -47,6 +47,7 @@ class ToolsPage extends StatefulWidget {
     required this.controller,
     this.onOpenProxy,
     this.onSimulateDomain,
+    this.active = true,
   });
 
   final EngineController engine;
@@ -59,6 +60,11 @@ class ToolsPage extends StatefulWidget {
   /// point there （去代理页添加 / 导入节点） really navigate when
   /// this is set instead of only closing a drawer.
   final VoidCallback? onOpenProxy;
+
+  /// False while another tab is in front (IndexedStack keeps
+  /// this page mounted): notifications defer their rebuild to
+  /// activation instead of rebuilding behind the home tab.
+  final bool active;
 
   @override
   State<ToolsPage> createState() => _ToolsPageState();
@@ -77,7 +83,7 @@ class _ToolsPageState extends State<ToolsPage> {
   }
 
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (mounted && widget.active) setState(() {});
   }
 
   /// Engine events arrive at traffic cadence; the tools list
@@ -94,7 +100,7 @@ class _ToolsPageState extends State<ToolsPage> {
     );
     if (signature == _engineSignature) return;
     _engineSignature = signature;
-    if (mounted) setState(() {});
+    if (mounted && widget.active) setState(() {});
   }
 
   @override

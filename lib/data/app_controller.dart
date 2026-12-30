@@ -183,6 +183,12 @@ class AppController extends ChangeNotifier {
   /// always go through copyWith/clone + [setActiveProfile].
   int _profileRevision = 0;
   int get profileRevision => _profileRevision;
+
+  /// Bumped whenever the per-node latency store changes, so UI
+  /// signatures can notice latency updates without hashing
+  /// every node's latency identity on every notification.
+  int _latencyRevision = 0;
+  int get latencyRevision => _latencyRevision;
   RoutingProfile? _lastPersistedProfile;
 
   StoredState get state => _state;
@@ -905,6 +911,7 @@ class AppController extends ChangeNotifier {
         );
       }
     });
+    _latencyRevision++;
     _persist();
   }
 
@@ -1822,6 +1829,7 @@ class AppController extends ChangeNotifier {
     _state.nodeLatencies
       ..clear()
       ..addAll(snap.nodeLatencies);
+    _latencyRevision++;
     _state.nodeOverrides
       ..clear()
       ..addAll(snap.nodeOverrides);
@@ -2306,6 +2314,7 @@ class AppController extends ChangeNotifier {
       (String id, _) => removedIds.contains(id),
     );
     cleaned += latenciesBefore - _state.nodeLatencies.length;
+    if (_state.nodeLatencies.length != latenciesBefore) _latencyRevision++;
     if (settings.selectedNodeId != null &&
         removedIds.contains(settings.selectedNodeId)) {
       settings.selectedNodeId = null;
@@ -2416,6 +2425,7 @@ class AppController extends ChangeNotifier {
     snap.nodeLatencies.forEach((String k, NodeLatency v) {
       _state.nodeLatencies.putIfAbsent(k, () => v);
     });
+    _latencyRevision++;
     settings.selectedNodeId ??= snap.selectedNodeId;
     _state.subscriptionOrder
       ..clear()

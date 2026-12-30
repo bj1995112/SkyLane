@@ -19,14 +19,15 @@ SpeedtestResult _result({
   List<String> errors = const <String>[],
   double? latency = 42,
   DateTime? at,
+  SpeedtestExitKind exitKind = SpeedtestExitKind.pool,
 }) {
   final DateTime started = at ?? DateTime(2026, 12, 30, 1, 0);
   return SpeedtestResult(
     startedAt: started,
     finishedAt: started.add(const Duration(seconds: 16)),
     exitLabel: exitLabel,
-    exitKind: SpeedtestExitKind.pool,
-    poolId: 'proxy',
+    exitKind: exitKind,
+    poolId: exitKind == SpeedtestExitKind.pool ? 'proxy' : null,
     sourceId: 'mlab-ndt7',
     sourceLabel: 'M-Lab NDT7',
     serverLabel: 'Tokyo, JP · mlab1.example',
@@ -361,6 +362,15 @@ void main() {
       expect(speedtestJitterMs(<double>[40]), isNull);
     });
 
+    test('标准档 10 秒对齐 NDT7 官方，省流 3 秒', () {
+      expect(SpeedtestOptions.standard.downloadDuration,
+          const Duration(seconds: 10));
+      expect(SpeedtestOptions.standard.uploadDuration,
+          const Duration(seconds: 10));
+      expect(
+          SpeedtestOptions.saver.downloadDuration, const Duration(seconds: 3));
+    });
+
     test('自定义后端地址校验与归一化', () {
       expect(parseLibreSpeedBaseUrl('speed.example.com/backend')?.toString(),
           'https://speed.example.com/backend/');
@@ -559,6 +569,111 @@ void main() {
       expect(jsonEncode(r.toJson()), isNot(contains('access_token')));
     });
 
+    test('NDT7 下载到上限快照收尾：服务器不理关闭、首字节迟到也不拖不压低', () async {
+      // 真机回归：服务器下载循环不读客户端关闭帧、跑满其
+      // 上限才关，旧实现等到关连接才停，8s 档实际跑约
+      // 10s 且把首字节前的空等算进分母，下载被压低、省流
+      // 档多耗流量。这里服务器首字节迟到 700ms 后以约
+      // 3.2 MiB/s 发满 4s 且不理关闭，客户端 1s 档应在
+      // 约 1s（自首字节起）快照收尾。
+      late HttpServer server;
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((HttpRequest req) async {
+        try {
+          if (req.uri.path == '/locate') {
+            req.response.headers.contentType = ContentType.json;
+            req.response.write(jsonEncode(<String, Object?>{
+              'results': <Object?>[
+                <String, Object?>{
+                  'machine': 'mlab-loopback',
+                  'urls': <String, Object?>{
+                    'wss:///ndt/v7/download':
+                        'ws://127.0.0.1:${server.port}/ndt/v7/download?access_token=t',
+                    'wss:///ndt/v7/upload':
+                        'ws://127.0.0.1:${server.port}/ndt/v7/upload?access_token=t',
+                  },
+                },
+              ],
+            }));
+            await req.response.close();
+            return;
+          }
+          final WebSocket ws = await WebSocketTransformer.upgrade(req,
+              protocolSelector: (List<String> protocols) =>
+                  protocols.contains(kNdt7Subprotocol)
+                      ? kNdt7Subprotocol
+                      : null);
+          if (req.uri.path.endsWith('download')) {
+            await Future<void>.delayed(const Duration(milliseconds: 700));
+            final List<int> chunk = List<int>.filled(64 * 1024, 3);
+            final Stopwatch watch = Stopwatch()..start();
+            while (watch.elapsed < const Duration(seconds: 4)) {
+              try {
+                ws.add(chunk);
+              } catch (_) {
+                break;
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+            }
+            try {
+              await ws.close();
+            } catch (_) {}
+          } else {
+            final Stopwatch watch = Stopwatch()..start();
+            int received = 0;
+            final Timer ackTimer =
+                Timer.periodic(const Duration(milliseconds: 100), (_) {
+              try {
+                ws.add(jsonEncode(<String, Object?>{
+                  'Origin': 'server',
+                  'Test': 'upload',
+                  'TCPInfo': <String, Object?>{
+                    'ElapsedTime': watch.elapsedMicroseconds,
+                    'BytesReceived': received,
+                    'MinRTT': 31000,
+                    'RTT': 33000,
+                    'RTTVar': 2500,
+                  },
+                }));
+              } catch (_) {}
+            });
+            ws.listen(
+                (dynamic message) {
+                  if (message is List<int>) received += message.length;
+                },
+                onDone: () => ackTimer.cancel(),
+                onError: (_) {
+                  ackTimer.cancel();
+                });
+          }
+        } catch (_) {}
+      });
+      final BandwidthSpeedtestRunner runner = BandwidthSpeedtestRunner(
+        transport: RealSpeedtestTransport(
+          mlabLocateUrl: Uri.parse('http://127.0.0.1:${server.port}/locate'),
+        ),
+        historyStore: MemorySpeedtestHistoryStore(),
+      );
+      final Stopwatch total = Stopwatch()..start();
+      final SpeedtestResult r = await runner.run(const SpeedtestRequest(
+        exit: SpeedtestExit.direct(),
+        source: SpeedtestSource.mlab(),
+        proxyPort: 0,
+        options: quick,
+      ));
+      total.stop();
+      // 下载约 0.7+1s、上传约 1s；旧实现要等服务器发满
+      // 4s 才停下载，总时长与字节数都会明显超。
+      expect(total.elapsed, lessThan(const Duration(seconds: 4)));
+      expect(r.bytesDown, lessThan(6 * 1024 * 1024));
+      expect(r.bytesDown, greaterThan(2 * 1024 * 1024));
+      // 约 3.2 MiB/s ≈ 26.8 Mbps；首字节前 700ms 空等若
+      // 算进分母会压到约 16 Mbps。
+      expect(r.downloadMbps, greaterThan(18));
+      expect(r.uploadMbps, isNotNull);
+    });
+
     test('NDT7 上传服务器不回报：人话错误，不暴露异常类型名', () async {
       late HttpServer server;
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -684,7 +799,8 @@ void main() {
           bytesDown: 10 * 1024 * 1024,
           serverLabel: 'Tokyo, JP',
         ));
-        return _result(exitLabel: request.exit.label);
+        return _result(
+            exitLabel: request.exit.label, exitKind: request.exit.kind);
       }),
       historyStore: store,
     );
@@ -717,7 +833,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('本次结果'), findsOneWidget);
-    expect(find.textContaining('出口节点到测速服务器'), findsWidgets);
+    // 未连接选的是本机直连：延迟口径必须是本机到服务器，
+    // 不能说「出口节点…不含手机到节点」（真机截图文案错）。
+    expect(find.textContaining('本机到测速服务器'), findsWidgets);
+    expect(find.textContaining('出口节点到测速服务器'), findsNothing);
     expect(find.textContaining('121'), findsWidgets);
     expect((await store.load()).length, 1);
     expect(find.textContaining('M-Lab NDT7'), findsWidgets);

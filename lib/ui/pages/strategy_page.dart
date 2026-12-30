@@ -48,6 +48,7 @@ class StrategyPage extends StatefulWidget {
     this.simDomain,
     this.simRequestId = 0,
     this.onOpenInsights,
+    this.active = true,
   });
 
   final EngineController engine;
@@ -71,6 +72,13 @@ class StrategyPage extends StatefulWidget {
 
   /// Jump to the 洞察 tab (命中诊断 → 查看会话去向).
   final VoidCallback? onOpenInsights;
+
+  /// False while another tab is in front (the shell keeps this
+  /// page mounted in an IndexedStack). Engine notifications
+  /// then only update bookkeeping; the rebuild is deferred to
+  /// activation instead of rebuilding this whole page on every
+  /// traffic/log notify behind the home tab.
+  final bool active;
 
   @override
   State<StrategyPage> createState() => _StrategyPageState();
@@ -133,6 +141,10 @@ class _StrategyPageState extends State<StrategyPage> {
   int _simSelected = 0;
   String? _simError;
   bool _simRunning = false;
+
+  /// Custom-template editing state is derived from the active
+  /// profile identity (engine.activeUserScene / activeSceneDirty),
+  /// never page memory: it survives restarts and sub-pages.
 
   /// 规则集速查 purpose explanation expanded (summary always
   /// visible; user asked for用途 written in-app,怕忘记）.
@@ -526,11 +538,15 @@ class _StrategyPageState extends State<StrategyPage> {
       _applyBandTimer?.cancel();
       if (_changeWhileConnected) {
         _applyBandTimer = Timer(_applyBandGrace, () {
-          if (mounted) setState(() {});
+          if (!mounted) return;
+          // Off-tab: the activation rebuild picks it up.
+          if (widget.active) setState(() {});
         });
       }
     }
-    if (mounted) setState(() {});
+    // Off-tab changes need no flag: activation rebuilds the
+    // page (parent passes active=true), reading live state.
+    if (mounted && widget.active) setState(() {});
   }
 
   @override
@@ -987,6 +1003,10 @@ class _StrategyPageState extends State<StrategyPage> {
         // The policy list follows, then the simulator entry.
         return <Widget>[
           _sceneCard(),
+          if (_engine.activeSceneDirty) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            _customDraftBanner(),
+          ],
           const SizedBox(height: AppSpacing.s20),
           _trafficFlowCard(),
           const SizedBox(height: AppSpacing.xl),
@@ -1408,22 +1428,62 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ),
               );
+              // One context action: built-in/imported profiles
+              // copy into My Scenes; a dirty user scene updates;
+              // a clean user scene shows no save button at all.
+              final bool sceneDirty = _engine.activeSceneDirty;
+              final bool isUserScene = _engine.activeIsUserScene;
+              final Widget? saveAction = (isUserScene && !sceneDirty)
+                  ? null
+                  : Material(
+                      color: AppColors.white.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      child: InkWell(
+                        onTap: sceneDirty
+                            ? _updateActiveScene
+                            : _copyCurrentAndEdit,
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 44),
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: AppSpacing.lg,
+                              vertical: AppSpacing.sm),
+                          child: Text(
+                            sceneDirty
+                                ? context.pick('更新此场景', 'Update this scene')
+                                : context.pick('复制为我的场景', 'Copy to My Scenes'),
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: AppColors.white,
+                              fontSize: AppType.body,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+              final Widget actions = Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                children: <Widget>[action, if (saveAction != null) saveAction],
+              );
               if (stacked) {
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
                     name,
                     const SizedBox(height: AppSpacing.sm),
-                    action,
+                    actions,
                   ],
                 );
               }
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Expanded(child: name),
-                  const SizedBox(width: AppSpacing.sm),
-                  action,
+                  name,
+                  const SizedBox(height: AppSpacing.sm),
+                  actions,
                 ],
               );
             },
@@ -2224,7 +2284,15 @@ class _StrategyPageState extends State<StrategyPage> {
                   '${scene.policies.where((FlowPolicy p) => p.enabled).length} 条启用策略 · '
                   '兜底${scene.finalDirect ? '直连' : '代理'}',
               onApply: () => _engine.applyUserScenario(scene),
+              onEdit: () => _editUserScene(scene),
               onDelete: () async {
+                if (scene.id == _profile.id && _engine.activeSceneDirty) {
+                  showSkySnackBar(
+                      context,
+                      context.pick('当前场景有未保存修改，先更新或放弃修改再删除',
+                          'Unsaved changes: update or discard before deleting'));
+                  return;
+                }
                 if (!await _confirmDelete(
                   title: context.pick('删除我的场景', 'Delete scene'),
                   body: context.pick(
@@ -2245,12 +2313,6 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
             const SizedBox(height: AppSpacing.cardGap),
           ],
-          OutlinedButton.icon(
-            onPressed: _saveCurrentScenario,
-            icon: const Icon(Icons.bookmark_add_outlined, size: 16),
-            label: const Text('把当前方案存为我的场景'),
-          ),
-          const SizedBox(height: AppSpacing.cardGap),
           if (_engine.subscriptionTemplates.isNotEmpty) ...<Widget>[
             Text(
               '订阅模板',
@@ -2275,7 +2337,7 @@ class _StrategyPageState extends State<StrategyPage> {
           for (final RoutingProfile preset in _engine.presets.where(
             (RoutingProfile p) => !isScenarioPresetId(p.id),
           )) ...<Widget>[
-            _presetRow(preset),
+            _presetRow(preset, onCopyEdit: () => _copyPresetAndEdit(preset)),
             const SizedBox(height: AppSpacing.cardGap),
           ],
           OutlinedButton.icon(
@@ -2286,7 +2348,9 @@ class _StrategyPageState extends State<StrategyPage> {
           if (_engine.hasSnapshot) ...<Widget>[
             const SizedBox(height: AppSpacing.cardGap),
             OutlinedButton.icon(
-              onPressed: () {
+              onPressed: () async {
+                if (!await _confirmDiscardUnsaved()) return;
+                if (!mounted) return;
                 _engine.rollbackSnapshot();
                 showSkySnackBar(context, '已回滚到快照「${_engine.snapshotName}」');
               },
@@ -2318,14 +2382,15 @@ class _StrategyPageState extends State<StrategyPage> {
     // (no 3-line ellipsis): ~5 lines at normal size, more
     // lines at 2x where the card also widens.
     return SizedBox(
-      height: 214 + grow * 150,
+      height: 272 + grow * 150,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        itemCount: scenarios.length,
+        itemCount: scenarios.length + 1,
         separatorBuilder: (BuildContext context, int index) =>
             const SizedBox(width: AppSpacing.cardGap),
         itemBuilder: (BuildContext context, int index) {
-          final RoutingProfile preset = scenarios[index];
+          if (index == 0) return _customTemplateCard(grow);
+          final RoutingProfile preset = scenarios[index - 1];
           final bool selected = preset.id == _engine.activePresetId;
           final (IconData, Color) visual =
               visuals[preset.id] ?? (Icons.tune_outlined, AppColors.accentBlue);
@@ -2429,6 +2494,14 @@ class _StrategyPageState extends State<StrategyPage> {
                       icon: const Icon(Icons.ios_share_outlined, size: 18),
                     ),
                   ],
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                OutlinedButton(
+                  onPressed: () => _copyPresetAndEdit(preset),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: const Size.fromHeight(44),
+                  ),
+                  child: Text(context.pick('复制编辑', 'Copy & edit')),
                 ),
               ],
             ),
@@ -2621,6 +2694,8 @@ class _StrategyPageState extends State<StrategyPage> {
     RoutingProfile preset, {
     String? subtitleOverride,
     VoidCallback? onApply,
+    VoidCallback? onEdit,
+    VoidCallback? onCopyEdit,
     VoidCallback? onDelete,
   }) {
     final bool selected = preset.id == _engine.activePresetId;
@@ -2767,6 +2842,62 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ),
               ),
+              if (onCopyEdit != null)
+                Material(
+                  color: context.palette.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.button),
+                  child: InkWell(
+                    onTap: onCopyEdit,
+                    borderRadius: BorderRadius.circular(AppRadius.button),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.s22),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(AppRadius.button),
+                        border: Border.all(color: context.palette.border),
+                      ),
+                      child: Center(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: Text(
+                          context.pick('复制编辑', 'Copy & edit'),
+                          style: AppText.of(context)
+                              .bodySmall()
+                              .copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (onEdit != null)
+                Material(
+                  color: context.palette.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.button),
+                  child: InkWell(
+                    onTap: onEdit,
+                    borderRadius: BorderRadius.circular(AppRadius.button),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.s22),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(AppRadius.button),
+                        border: Border.all(color: context.palette.border),
+                      ),
+                      child: Center(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: Text(
+                          context.pick('编辑', 'Edit'),
+                          style: AppText.of(context)
+                              .bodySmall()
+                              .copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
               if (onDelete != null) ...<Widget>[
                 Material(
                   color: context.palette.surface,
@@ -3001,11 +3132,13 @@ class _StrategyPageState extends State<StrategyPage> {
                       Expanded(
                         child: _primaryButton(
                           selected ? '已在使用中' : '应用「${preset.name}」',
-                          () {
+                          () async {
                             if (selected) {
                               Navigator.of(sheetContext).pop();
                               return;
                             }
+                            if (!await _confirmDiscardUnsaved()) return;
+                            if (!sheetContext.mounted) return;
                             final bool applied = onApply != null
                                 ? _applyVia(onApply, preset)
                                 : _engine.selectPreset(preset.id);
@@ -3045,43 +3178,309 @@ class _StrategyPageState extends State<StrategyPage> {
     return _engine.profile.id == preset.id;
   }
 
-  /// Save the current wiring as a user scene （我的场景）.
-  Future<void> _saveCurrentScenario() async {
+  Widget _customTemplateCard(double grow) {
+    final Color primary = context.palette.primarySolid;
+    return Container(
+      width: 176 + grow * 64,
+      padding: const EdgeInsets.fromLTRB(
+          AppSpacing.s14, AppSpacing.s14, AppSpacing.s14, AppSpacing.md),
+      decoration: BoxDecoration(
+        color: primary.withValues(alpha: 0.09),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        border: Border.all(color: primary.withValues(alpha: 0.55)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              _iconTile(Icons.tune_outlined, primary),
+              const SizedBox(width: AppSpacing.s10),
+              Expanded(
+                child: Text(
+                  context.tr('自定义模板'),
+                  style: AppText.of(context).body().copyWith(
+                      fontSize: AppType.bodyStrong,
+                      fontWeight: FontWeight.w700),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Expanded(
+            child: Text(
+              context.pick(
+                '复制当前方案自己改策略、顺序和出口池，可做多个场景。想从其他模板起步，点它卡片上的复制编辑。',
+                'Copy the current profile and edit policies, order and pools; make as many scenes as you like. To start from another template, tap Copy & edit on its card.',
+              ),
+              style: AppText.of(context)
+                  .bodySmall(context.palette.textSecondary)
+                  .copyWith(fontSize: AppType.labelLarge),
+            ),
+          ),
+          Material(
+            color: primary,
+            borderRadius: BorderRadius.circular(AppRadius.iconTile),
+            child: InkWell(
+              onTap: _copyCurrentAndEdit,
+              borderRadius: BorderRadius.circular(AppRadius.iconTile),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                alignment: Alignment.center,
+                child: Text(
+                  context.pick('复制当前方案并编辑', 'Copy current & edit'),
+                  style: const TextStyle(
+                    color: AppColors.white,
+                    fontSize: AppType.bodyCompact,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Unsaved-edit banner, derived from the active scene
+  /// identity: shown whenever the active user scene differs
+  /// from its saved snapshot, across restarts and sub-pages.
+  Widget _customDraftBanner() {
+    return _plainCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            context.pick(
+              '我的场景「${_profile.name}」· 已修改未保存',
+              'My scene "${_profile.name}" · unsaved changes',
+            ),
+            style: AppText.of(context)
+                .body()
+                .copyWith(fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            context.pick(
+              '改动已在当前方案生效，但还没写回这个场景。更新保存、另存一份，或放弃修改恢复已保存版本。',
+              'Edits are live in the current profile but not saved back to this scene yet. Update it, save as a new scene, or discard to restore the saved version.',
+            ),
+            style: AppText.of(context).bodySmall(context.palette.textSecondary),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: <Widget>[
+              _primaryButton(
+                context.pick('更新此场景', 'Update this scene'),
+                _updateActiveScene,
+              ),
+              OutlinedButton(
+                onPressed: _saveAsNewScene,
+                child: Text(context.pick('另存为', 'Save as new')),
+              ),
+              OutlinedButton(
+                onPressed: _discardSceneEdits,
+                child: Text(context.pick('放弃修改', 'Discard changes')),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _goOverviewTop() {
+    setState(() => _subPage = '总览');
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+  }
+
+  /// One-tap copy of the current wiring into a new user scene,
+  /// adopting the copy identity so editing continues on it.
+  Future<void> _copyCurrentAndEdit() async {
+    if (!await _confirmDiscardUnsaved()) return;
+    if (!mounted) return;
+    final RoutingProfile? saved = _engine.copyCurrentToUserScene(
+      name: context.pick(
+        '${_profile.name} · 我的版',
+        '${_profile.name} · my version',
+      ),
+    );
+    if (!mounted) return;
+    if (saved == null) {
+      showSkySnackBar(context, context.pick('复制失败', 'Copy failed'));
+      return;
+    }
+    Navigator.of(context).popUntil((Route<dynamic> r) => r.isFirst);
+    _goOverviewTop();
+    showSkySnackBar(
+      context,
+      context.pick(
+        '已复制为我的场景「${saved.name}」，直接改策略，改完点更新此场景',
+        'Copied to My Scenes as "${saved.name}"; edit policies, then tap Update this scene',
+      ),
+    );
+  }
+
+  /// Copy-edit a built-in template: generates the copy first,
+  /// then switches to the copy for editing (pre-switch
+  /// snapshot kept for rollback), and says so plainly.
+  Future<void> _copyPresetAndEdit(RoutingProfile preset) async {
+    if (!await _confirmDiscardUnsaved()) return;
+    if (!mounted) return;
+    final bool switching = preset.id != _profile.id;
+    final RoutingProfile? saved = _engine.copyPresetToUserScene(
+      preset.id,
+      name: context.pick(
+        '${preset.name} · 我的版',
+        '${preset.name} · my version',
+      ),
+    );
+    if (!mounted) return;
+    if (saved == null) {
+      showSkySnackBar(context, context.pick('复制失败', 'Copy failed'));
+      return;
+    }
+    Navigator.of(context).popUntil((Route<dynamic> r) => r.isFirst);
+    _goOverviewTop();
+    showSkySnackBar(
+      context,
+      switching
+          ? context.pick(
+              '已复制并切换到副本「${saved.name}」编辑，可回滚到切换前快照',
+              'Copied and switched to "${saved.name}" for editing; rollback snapshot kept',
+            )
+          : context.pick(
+              '已复制为我的场景「${saved.name}」，直接改策略，改完点更新此场景',
+              'Copied to My Scenes as "${saved.name}"; edit policies, then tap Update this scene',
+            ),
+    );
+  }
+
+  void _updateActiveScene() {
+    final RoutingProfile? saved = _engine.updateActiveUserScene();
+    if (!mounted) return;
+    showSkySnackBar(
+      context,
+      saved == null
+          ? context.pick('保存失败', 'Save failed')
+          : context.pick(
+              '已更新我的场景「${saved.name}」', 'Updated scene "${saved.name}"'),
+    );
+    setState(() {});
+  }
+
+  /// Explicit save-as: name prompt, new scene, adopt identity.
+  Future<void> _saveAsNewScene() async {
     final TextEditingController controller =
-        TextEditingController(text: _profile.name);
+        TextEditingController(text: '${_profile.name} 2');
     final String? name = await showDialog<String>(
       context: context,
       builder: (BuildContext dialogContext) {
         return AlertDialog(
-          title: const Text('存为我的场景'),
+          title: Text(context.pick('另存为我的场景', 'Save as new scene')),
           content: TextField(
             controller: controller,
             autofocus: true,
             decoration: skyInputDecoration(
               context,
-              label: '场景名称',
-              hint: '例如：出差 / 家里',
+              label: context.pick('场景名称', 'Scene name'),
+              hint: context.pick('例如：出差 / 家里', 'e.g. Travel / Home'),
             ),
           ),
           actions: <Widget>[
             TextButton(
               onPressed: () => Navigator.of(dialogContext).pop(),
-              child: const Text('取消'),
+              child: Text(context.pick('取消', 'Cancel')),
             ),
             TextButton(
               onPressed: () =>
                   Navigator.of(dialogContext).pop(controller.text.trim()),
-              child: const Text('保存'),
+              child: Text(context.pick('保存', 'Save')),
             ),
           ],
         );
       },
     );
+    controller.dispose();
     if (name == null || name.isEmpty || !mounted) return;
-    final RoutingProfile? saved = _engine.saveCurrentAsScenario(name);
+    final RoutingProfile? saved = _engine.copyCurrentToUserScene(name: name);
+    if (!mounted) return;
     showSkySnackBar(
       context,
-      saved == null ? '保存失败' : '已保存我的场景「$name」',
+      saved == null
+          ? context.pick('保存失败', 'Save failed')
+          : context.pick(
+              '已另存为我的场景「${saved.name}」', 'Saved as new scene "${saved.name}"'),
+    );
+    setState(() {});
+  }
+
+  void _discardSceneEdits() {
+    final bool ok = _engine.discardActiveSceneEdits();
+    if (!mounted) return;
+    showSkySnackBar(
+      context,
+      ok
+          ? context.pick(
+              '已放弃修改，恢复已保存版本', 'Changes discarded; saved version restored')
+          : context.pick('没有可放弃的修改', 'No changes to discard'),
+    );
+    setState(() {});
+  }
+
+  /// Unsaved-change protection for every apply entry: update
+  /// first, switch without saving, or cancel.
+  Future<bool> _confirmDiscardUnsaved() async {
+    if (!_engine.activeSceneDirty) return true;
+    final String? choice = await showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(context.pick('有未保存的修改', 'Unsaved changes')),
+        content: Text(context.pick(
+          '我的场景「${_profile.name}」有未保存修改。切换后这些修改会丢失，先更新此场景再切换吗？',
+          'My scene "${_profile.name}" has unsaved changes that switching would lose. Update it first?',
+        )),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('cancel'),
+            child: Text(context.pick('取消', 'Cancel')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('discard'),
+            child: Text(context.pick('不保存直接切换', 'Switch without saving')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop('save'),
+            child: Text(context.pick('先更新', 'Update first')),
+          ),
+        ],
+      ),
+    );
+    if (choice == 'save') {
+      _engine.updateActiveUserScene();
+      return !_engine.activeSceneDirty;
+    }
+    return choice == 'discard';
+  }
+
+  Future<void> _editUserScene(RoutingProfile scene) async {
+    if (scene.id != _profile.id) {
+      if (!await _confirmDiscardUnsaved()) return;
+      if (!mounted) return;
+      _engine.applyUserScenario(scene);
+    }
+    if (!mounted) return;
+    Navigator.of(context).popUntil((Route<dynamic> r) => r.isFirst);
+    _goOverviewTop();
+    showSkySnackBar(
+      context,
+      context.pick(
+        '正在编辑我的场景「${scene.name}」，改完点更新此场景',
+        'Editing my scene "${scene.name}"; tap Update this scene when done',
+      ),
     );
   }
 
@@ -3177,6 +3576,8 @@ class _StrategyPageState extends State<StrategyPage> {
       // Accepts the export envelope (optionally with nodes) and the
       // older bare RoutingProfile JSON.
       final TemplateImport parsed = parseTemplateExport(text);
+      if (!await _confirmDiscardUnsaved()) return;
+      if (!mounted) return;
       final int importedNodes =
           parsed.nodes.isEmpty ? 0 : _engine.importTemplateNodes(parsed.nodes);
       _engine.importProfile(parsed.profile);

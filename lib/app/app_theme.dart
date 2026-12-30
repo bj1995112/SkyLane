@@ -590,9 +590,25 @@ class AppSpacing {
   /// Standard list-row height inside a card (measured node row).
   static const double rowHeight = 64;
 
-  /// Bottom offset that clears the floating bottom navigation
-  /// (70 tall + 10 bottom gap, plus a 2px breathing margin).
-  /// Toasts sit this far above the safe-area bottom edge.
+  /// Floating bottom navigation geometry, single-sourced here so
+  /// the bar (app_shell) and anything floating above it cannot
+  /// drift apart: 70 tall at 1x text, growing by up to 24 as the
+  /// text scale goes to 2x, hovering [floatingNavBottomGap] above
+  /// the bottom safe area.
+  static const double floatingNavBaseHeight = 70;
+  static const double floatingNavBottomGap = s10;
+
+  static double floatingNavHeight(double textScale) =>
+      floatingNavBaseHeight + (textScale - 1).clamp(0, 1) * 24;
+
+  /// Bottom offset that clears the floating bottom navigation at
+  /// 1x text (70 tall + 10 bottom gap, plus a 2px breathing
+  /// margin). Toasts sit this far above the safe-area bottom
+  /// edge. NOTE: this is the 1x value only — at larger text
+  /// scales the bar is taller (see [floatingNavHeight]), so
+  /// in-body floating elements should use
+  /// `context.bottomAboveFloatingNav`, which reads the bar's
+  /// real top edge from the Scaffold instead of recomputing it.
   static const double floatingNavClearance = 82;
 }
 
@@ -1045,4 +1061,26 @@ class AppTheme {
 /// `context.reduceMotion`: system reduced-motion setting.
 extension SkyReduceMotionContext on BuildContext {
   bool get reduceMotion => MediaQuery.disableAnimationsOf(this);
+}
+
+/// `context.bottomAboveFloatingNav`: bottom offset (from the
+/// screen's bottom edge) at which a floating element inside a
+/// shell page sits fully above the floating bottom navigation,
+/// with a 12px gap.
+///
+/// This reads `MediaQuery.padding.bottom`, NOT viewPadding: the
+/// shell Scaffold uses `extendBody` with a bottomNavigationBar,
+/// so Flutter strips the body's bottom viewPadding to zero and
+/// instead reports padding.bottom as the bottom bar's full
+/// height — safe-area inset + 10px hover gap + the bar's
+/// text-scale-grown height (70 at 1x, 94 at 2x). That is the
+/// bar's exact top edge at any text scale / safe area, which a
+/// fixed clearance constant cannot reproduce (the old fixed
+/// 82px offset slid under the grown bar at large text sizes,
+/// leaving only a capsule's top half visible). On wide layouts
+/// (left rail, no bottom bar) padding.bottom is just the safe
+/// area, so the element rests 12px above it.
+extension SkyFloatingNavContext on BuildContext {
+  double get bottomAboveFloatingNav =>
+      MediaQuery.paddingOf(this).bottom + AppSpacing.md;
 }
