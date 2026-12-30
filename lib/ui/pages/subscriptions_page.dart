@@ -20,6 +20,7 @@ import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/exit_node_tile.dart';
 import '../widgets/locate_current.dart';
+import '../widgets/node_picker.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
 import '../widgets/qr_share.dart';
@@ -2152,13 +2153,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   bool _isPoolGroup(String groupId) =>
       widget.engine?.profile.poolById(groupId) != null;
 
-  static String _favoriteScopeLabel(FavoriteScope scope) => switch (scope) {
-        FavoriteScope.global => '全局收藏',
-        FavoriteScope.poolOnly => '本池收藏',
-        FavoriteScope.both => '全局+本池收藏',
-        FavoriteScope.none => '',
-      };
-
   /// Header search: across subscriptions, groups and nodes.
   Future<void> _openSearch() async {
     final Map<String, String>? result =
@@ -3115,8 +3109,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               LocateGlow(
                 key: _rowKey('ungrouped', nodes[i].id),
                 highlighted: _highlightId == nodes[i].id,
-                child: _nodeRow(
-                  nodes[i],
+                child: NodePickerRow(
+                  node: nodes[i],
+                  detourName: _detourByNodeId[nodes[i].id] == null
+                      ? null
+                      : _nodeById(_detourByNodeId[nodes[i].id]!).name,
+                  onNodeMenu: () => _nodeMenu(nodes[i]),
                   selected: nodes[i].id == _primaryCurrentNodeId,
                   onTap: () => _selectNode(nodes[i]),
                   favoriteScope: _isFavorite(nodes[i].id)
@@ -3750,8 +3748,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           LocateGlow(
             key: _rowKey('all', nodes[i].id),
             highlighted: _highlightId == nodes[i].id,
-            child: _nodeRow(
-              nodes[i],
+            child: NodePickerRow(
+              node: nodes[i],
+              detourName: _detourByNodeId[nodes[i].id] == null
+                  ? null
+                  : _nodeById(_detourByNodeId[nodes[i].id]!).name,
+              onNodeMenu: () => _nodeMenu(nodes[i]),
               selected: nodes[i].id == _primaryCurrentNodeId,
               otherPoolNames: _otherPoolNamesOf(nodes[i].id),
               onTap: () => _selectNode(nodes[i]),
@@ -3778,273 +3780,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
       ],
     ];
-  }
-
-  /// Flat node row (~64 high): flag badge, bold name, protocol
-  /// full name in grey, mono latency capsule, light-violet when
-  /// selected. Long-press opens upstream-chain / speed / share.
-  Widget _nodeRow(
-    ExitNode node, {
-    required bool selected,
-    required VoidCallback onTap,
-    FavoriteScope? favoriteScope,
-    VoidCallback? onFavoriteTap,
-    List<String> otherPoolNames = const <String>[],
-  }) {
-    final String? detourId = _detourByNodeId[node.id];
-    // Info pseudo-nodes are marked, dimmed and not selectable /
-    // long-pressable (no speed test, share or detour for them).
-    final Widget row = Semantics(
-      button: node.isSelectableExit,
-      selected: selected && node.isSelectableExit,
-      child: Material(
-        color: selected && node.isSelectableExit
-            ? AppColors.accentViolet.withValues(alpha: 0.10)
-            : context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: InkWell(
-          onTap: node.isInfo
-              ? () => showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口')
-              : node.isUnsupported
-                  ? () => showSkySnackBar(
-                      context, '「${node.name}」是 xhttp 传输，当前内核不支持，已排除出出口池')
-                  : onTap,
-          onLongPress: node.isInfo ? null : () => _nodeMenu(node),
-          borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s14, vertical: AppSpacing.s10),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(AppRadius.innerCard),
-              border: Border.all(
-                color: selected
-                    ? AppColors.accentViolet.withValues(alpha: 0.45)
-                    : context.palette.border,
-              ),
-            ),
-            child: Row(
-              children: <Widget>[
-                RegionBadge(code: node.regionCode, size: AppSpacing.iconTile),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: <Widget>[
-                      // Name owns its line (up to two lines); the
-                      // info badge no longer squeezes it from the
-                      // side, it wraps with the protocol line below.
-                      Text(
-                        node.name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppText.of(context).body().copyWith(
-                              fontSize: AppType.title,
-                              fontWeight: FontWeight.w700,
-                            ),
-                      ),
-                      const SizedBox(height: AppSpacing.xxs),
-                      Wrap(
-                        spacing: AppSpacing.s6,
-                        runSpacing: AppSpacing.xs,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[
-                          // Scope label next to the protocol; the
-                          // star itself sits at the card's top-left
-                          // corner so it never squeezes the name.
-                          if (!node.isInfo &&
-                              favoriteScope != null &&
-                              favoriteScope != FavoriteScope.none)
-                            TagChip(
-                              label: _favoriteScopeLabel(favoriteScope),
-                              color: favoriteScope == FavoriteScope.poolOnly
-                                  ? AppColors.accentViolet
-                                  : context.palette.warning,
-                            ),
-                          // Current node of another pool: small
-                          // chip, never the solid default highlight.
-                          for (final String poolName in otherPoolNames)
-                            TagChip(
-                              label: context.pick(
-                                '$poolName 当前',
-                                '$poolName current',
-                              ),
-                              color: AppColors.accentBlue,
-                            ),
-                          if (node.isInfo || node.isUnsupported)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.s6,
-                                vertical: AppSpacing.s1,
-                              ),
-                              decoration: BoxDecoration(
-                                color: context.palette.warning
-                                    .withValues(alpha: 0.14),
-                                borderRadius:
-                                    BorderRadius.circular(AppRadius.pill),
-                                border: Border.all(
-                                  color: context.palette.warning
-                                      .withValues(alpha: 0.45),
-                                ),
-                              ),
-                              child: Text(
-                                context.tr(node.isInfo ? '信息' : 'xhttp 不支持'),
-                                style: TextStyle(
-                                  color: context.palette.warning,
-                                  fontSize: AppType.label,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                          Text(
-                            node.isInfo
-                                ? context.tr('订阅信息 · 不是可用出口')
-                                : node.isUnsupported
-                                    ? context.tr('xhttp 传输 · 内核不支持 · 已排除出出口池')
-                                    : '${node.protocol}'
-                                        '${detourId == null ? '' : ' · 经 ${_nodeById(detourId).name} 中转'}',
-                            style: AppText.of(
-                              context,
-                            )
-                                .bodySmall()
-                                .copyWith(fontSize: AppType.bodyCompact),
-                          ),
-                          // Latency capsule rides the protocol
-                          // line so the ⋯ button on the right
-                          // never squeezes the node name.
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.s9,
-                                vertical: AppSpacing.xs),
-                            decoration: BoxDecoration(
-                              color: context.palette.surfaceMuted,
-                              borderRadius:
-                                  BorderRadius.circular(AppRadius.pill),
-                            ),
-                            child: Text(
-                              node.isInfo
-                                  ? context.tr('信息')
-                                  : node.latencyLabel,
-                              style: AppText.of(context).mono(
-                                size: 11.5,
-                                color: node.isInfo || node.latencyMs <= 0
-                                    ? context.palette.textMuted
-                                    : context.palette.textPrimary,
-                                weight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                if (!node.isInfo)
-                  IconButton(
-                    tooltip: context.tr('节点操作'),
-                    constraints:
-                        const BoxConstraints(minWidth: 44, minHeight: 44),
-                    padding: EdgeInsets.zero,
-                    icon: Icon(
-                      Icons.more_vert,
-                      size: 20,
-                      color: context.palette.textMuted,
-                    ),
-                    onPressed: () => _nodeMenu(node),
-                  ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    if (node.isInfo || node.isUnsupported) {
-      return Opacity(opacity: 0.62, child: row);
-    }
-    if (favoriteScope == null) return row;
-    // Star badge pinned to the card's top-left corner (overlay,
-    // so it never squeezes the name): gold = 全局收藏， violet =
-    // 仅本池收藏， gold with a violet dot = both, outline = none.
-    final Color starColor = switch (favoriteScope) {
-      FavoriteScope.poolOnly => AppColors.accentViolet,
-      FavoriteScope.global || FavoriteScope.both => context.palette.warning,
-      FavoriteScope.none => context.palette.textMuted,
-    };
-    return Stack(
-      clipBehavior: Clip.none,
-      children: <Widget>[
-        row,
-        Positioned(
-          // 44px hit area; the visible 24px badge stays pinned
-          // to the card's top-left corner (centred in the target
-          // offset so its corner position is unchanged).
-          left: -16,
-          top: -16,
-          child: Tooltip(
-            message: favoriteScope == FavoriteScope.none
-                ? context.tr('收藏（选作用域）')
-                : '${context.tr(_favoriteScopeLabel(favoriteScope))} · '
-                    '${context.pick('点按改作用域', 'tap to change scope')}',
-            child: Semantics(
-              button: true,
-              label: context.tr('收藏（选作用域）'),
-              child: Material(
-                color: AppColors.transparent,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: onFavoriteTap,
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: Center(
-                      child: Material(
-                        color: context.palette.surface,
-                        shape: CircleBorder(
-                          side: BorderSide(color: context.palette.border),
-                        ),
-                        elevation: 1,
-                        child: SizedBox(
-                          width: 24,
-                          height: 24,
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: <Widget>[
-                              Icon(
-                                favoriteScope == FavoriteScope.none
-                                    ? Icons.star_border
-                                    : Icons.star,
-                                size: 15,
-                                color: starColor,
-                              ),
-                              if (favoriteScope == FavoriteScope.both)
-                                Positioned(
-                                  right: 2,
-                                  bottom: 2,
-                                  child: Container(
-                                    width: 7,
-                                    height: 7,
-                                    decoration: const BoxDecoration(
-                                      color: AppColors.accentViolet,
-                                      shape: BoxShape.circle,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
   }
 }
 

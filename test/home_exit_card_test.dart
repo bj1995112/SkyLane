@@ -60,6 +60,30 @@ void main() {
     expect(justDied.smartScore, lessThanOrEqualTo(35));
   });
 
+  test('pool probe timing reads settings and manual has no next probe', () {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    addTearDown(() {
+      engine.dispose();
+      controller.dispose();
+    });
+    final ExitPool pool =
+        engine.profile.pools.firstWhere((ExitPool p) => p.id == 'pool-proxy');
+    expect(engine.poolProbeTiming(pool).interval, const Duration(minutes: 15));
+    expect(engine.poolProbeTiming(pool).toleranceMs, 50);
+    controller.settings.urltestIntervalMinutes = 20;
+    controller.settings.urltestToleranceMs = 80;
+    expect(engine.poolProbeTiming(pool).interval, const Duration(minutes: 20));
+    expect(engine.poolProbeTiming(pool).toleranceMs, 80);
+    engine.setPoolSelector(pool.id,
+        selectorType: SelectorType.manual, selectedNodeId: 'node-1');
+    final ExitPool manual =
+        engine.profile.pools.firstWhere((ExitPool p) => p.id == pool.id);
+    expect(engine.poolProbeTiming(manual).nextProbeAt, isNull);
+    expect(engine.poolSelectionChangedAt(manual)?.nodeId, 'node-1');
+    expect(engine.poolSelectionChangedAt(manual)?.exactSwitch, isTrue);
+  });
+
   testWidgets('exit card: info, mode switch, manual pin, restore auto',
       (WidgetTester tester) async {
     final AppController controller = AppController();
@@ -126,56 +150,64 @@ void main() {
     ExitPool pool() =>
         engine.profile.pools.firstWhere((ExitPool p) => p.id == 'pool-proxy');
 
-    // Auto by default: full info, predicted fastest labelled 预计.
+    // Auto by default: simplified card, predicted fastest,
+    // mode note reads interval/tolerance from settings.
     expect(pool().selectorType, SelectorType.auto);
     expect(find.text('当前出口'), findsOneWidget);
     expect(find.text('日本 01'), findsOneWidget);
-    expect(find.textContaining('出口池 Proxy'), findsOneWidget);
-    expect(find.textContaining('场景'), findsWidgets);
+    expect(find.textContaining('Proxy · 兜底池'), findsOneWidget);
+    expect(find.textContaining('自动：每 15 分钟'), findsOneWidget);
+    expect(find.textContaining('50ms'), findsOneWidget);
     expect(find.textContaining('预计 · 延迟最低'), findsOneWidget);
-    expect(find.textContaining('智能评分'), findsOneWidget);
-    expect(find.text('测速'), findsOneWidget);
+    expect(find.textContaining('智能评分'), findsNothing);
+    expect(find.textContaining('场景'), findsNothing);
+    expect(find.text('最快节点'), findsNothing);
+    expect(find.text('换节点'), findsNothing);
+    expect(find.text('全部路线'), findsNothing);
 
-    // Switch to 智能： pool really changes.
+    // Settings are the one source: change them, switch mode,
+    // and the smart note follows (half interval, tolerance
+    // floored at 100ms).
+    controller.settings.urltestIntervalMinutes = 20;
+    controller.settings.urltestToleranceMs = 80;
     await tester.tap(find.text('智能'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.smart);
+    expect(find.textContaining('智能：每 10 分钟'), findsOneWidget);
+    expect(find.textContaining('100ms'), findsOneWidget);
     expect(find.textContaining('预计 · 评分最高'), findsOneWidget);
 
-    // Switch to 手动： pins the displayed node, list expands in
-    // latency order (60 < 90 < 180).
+    // Manual pins the displayed node; no inline list.
     await tester.tap(find.text('手动'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.manual);
     expect(pool().selectedNodeId, '2');
-    expect(find.text('恢复自动选择'), findsOneWidget);
-    final double jpY = tester.getTopLeft(find.text('日本 01').last).dy;
-    final double hkY = tester.getTopLeft(find.text('香港 01')).dy;
-    final double usY = tester.getTopLeft(find.text('美国 01')).dy;
-    expect(jpY, lessThan(hkY));
-    expect(hkY, lessThan(usY));
+    expect(find.textContaining('手动：固定当前节点'), findsOneWidget);
+    expect(find.text('香港 01'), findsNothing);
+    expect(find.text('恢复自动选择'), findsNothing);
 
-    // Search filters the manual list.
-    await tester.enterText(find.byType(TextField), '美国');
+    // Tap the current node: shared picker with search.
+    await tester.tap(find.text('日本 01'));
+    await tester.pumpAndSettle();
+    expect(find.text('香港 01'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).last, '美国');
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('美国 01'), findsOneWidget);
     expect(find.text('香港 01'), findsNothing);
-
-    // Pin the searched node.
     await tester.tap(find.text('美国 01'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectedNodeId, '3');
     expect(picked?.id, '3');
 
-    // One-tap restore auto.
-    await tester.tap(find.text('恢复自动选择'));
+    // Restore auto from the mode segment itself.
+    await tester.tap(find.text('自动'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.auto);
-    expect(find.text('恢复自动选择'), findsNothing);
+    expect(find.textContaining('自动：每 20 分钟'), findsOneWidget);
+    expect(find.textContaining('80ms'), findsOneWidget);
   });
 
-  testWidgets(
-      'exit card: long names fit 360 width, manual list expands in-page',
+  testWidgets('exit card: long names fit 360 width, tap node opens picker',
       (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
@@ -255,29 +287,22 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
 
-    // Name wraps fully (no line cap) at full card width; source
-    // and server:port have their own lines; latency/status are
-    // chips on the second row instead of squeezing row one.
+    // Name wraps fully; source/server/scene chips are gone.
     final Finder nameFinder = find.text(longName);
     expect(nameFinder, findsOneWidget);
     expect(tester.widget<Text>(nameFinder).maxLines, isNull);
     expect(tester.getSize(nameFinder).height, greaterThan(24));
-    expect(find.textContaining('来源 $longSource'), findsOneWidget);
+    expect(find.textContaining(longSource), findsNothing);
     expect(
       find.textContaining('very-long-hostname-for-exit-card-layout'),
-      findsOneWidget,
+      findsNothing,
     );
-    expect(find.text('延迟 10 ms'), findsOneWidget);
-    expect(find.text('待连接'), findsOneWidget);
-    // Long pool/scene chips stay inside the 360-wide card.
-    final Finder poolChip = find.textContaining('出口池 $longPool');
-    expect(poolChip, findsOneWidget);
-    expect(tester.getSize(poolChip).width, lessThanOrEqualTo(360));
-    expect(find.textContaining('场景 $longScene'), findsOneWidget);
+    expect(find.text('10 ms'), findsOneWidget);
+    expect(find.textContaining(longPool), findsOneWidget);
+    expect(find.textContaining(longScene), findsNothing);
     expect(tester.takeException(), isNull);
 
-    // A latency update still reaches the (memoized) exit card:
-    // node 2 becomes fastest and takes over the current row.
+    // A latency update still reaches the memoized exit card.
     controller.recordLatencyOutcomes(
       <String, ({int? ms, String? error})>{
         '2': (ms: 5, error: null),
@@ -286,34 +311,19 @@ void main() {
     );
     engine.setNodes(nodes);
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('延迟 5 ms'), findsOneWidget);
-    // Previous fastest now appears once in the merged 最快节点
-    // section of the exit card (no longer the current row).
-    expect(find.text('最快节点'), findsOneWidget);
-    expect(find.text(longName), findsOneWidget);
+    expect(find.text('5 ms'), findsOneWidget);
+    expect(find.text('最快节点'), findsNothing);
+    expect(find.text(longName), findsNothing);
 
-    // Manual list: first 5 in-page, no nested scroll; the rest
-    // appear via 展开全部 and hide again via 收起.
+    // Manual mode has no inline list; tap current node for picker.
     await tester.tap(find.text('手动'));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('节点05'), findsOneWidget);
-    expect(find.text('节点06'), findsNothing);
     expect(find.text('节点08'), findsNothing);
-    final Finder expand = find.text('展开全部（共 8 个）');
-    expect(expand, findsOneWidget);
-    await tester.ensureVisible(expand);
+    await tester.tap(find.text('节点02'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).last, '节点08');
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(expand);
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('节点06'), findsOneWidget);
-    expect(find.text('节点08'), findsOneWidget);
-    expect(tester.takeException(), isNull);
-    final Finder collapse = find.text('收起');
-    await tester.ensureVisible(collapse);
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(collapse);
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('节点08'), findsNothing);
+    expect(find.text('节点08'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
 }

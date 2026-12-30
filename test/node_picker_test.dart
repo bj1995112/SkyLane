@@ -1,0 +1,100 @@
+// Shared node picker: the rule editor's 手动指定节点 reuses the
+// proxy page row / search / favorite pinning / latency / highlight.
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/ui/mock_data.dart';
+import 'package:skylane/ui/widgets/node_picker.dart';
+
+ExitNode _node(String id, String name, String region, int latencyMs) =>
+    ExitNode(
+      id: id,
+      name: name,
+      regionCode: region,
+      regionName: region == 'JP' ? '日本' : '中国香港',
+      city: '',
+      protocol: 'Shadowsocks',
+      latencyMs: latencyMs,
+      jitterMs: 0,
+      lossPercent: 0,
+      score: 80,
+      loadPercent: 0,
+      uptimePercent: 0,
+      downloadMbps: 0,
+      uploadMbps: 0,
+      exitIp: '',
+      sourceName: '手动添加',
+      latencyLabel: latencyMs <= 0 ? '未测速' : '$latencyMs ms',
+    );
+
+void main() {
+  testWidgets('search, favorite pinning, latency and selection highlight',
+      (WidgetTester tester) async {
+    final AppController controller = AppController();
+    controller.toggleFavoriteNode('hk1');
+    String? picked;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: NodePickerList(
+            nodes: <ExitNode>[
+              _node('jp1', 'JP 01', 'JP', 40),
+              _node('hk1', 'HK 01', 'HK', 120),
+              _node('jp2', 'JP 02', 'JP', 0),
+            ],
+            selectedId: 'jp1',
+            controller: controller,
+            poolId: 'pool-proxy',
+            poolName: 'Proxy',
+            onSelected: (String id) => picked = id,
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Favorite pins above the faster node; latency capsules show.
+    expect(
+      tester.getTopLeft(find.text('HK 01')).dy,
+      lessThan(tester.getTopLeft(find.text('JP 01')).dy),
+    );
+    expect(find.text('全局收藏'), findsOneWidget);
+    expect(find.text('40 ms'), findsOneWidget);
+    expect(find.text('120 ms'), findsOneWidget);
+    expect(find.text('未测速'), findsOneWidget);
+
+    // Selected row carries the violet highlight.
+    final Finder selectedRow = find.ancestor(
+      of: find.text('JP 01'),
+      matching: find.byType(NodePickerRow),
+    );
+    expect(tester.widget<NodePickerRow>(selectedRow).selected, isTrue);
+
+    // Search filters by name / region / protocol / source.
+    await tester.enterText(find.byType(TextField).first, 'JP 02');
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('JP 02'), findsWidgets);
+    expect(find.text('HK 01'), findsNothing);
+
+    await tester.tap(find.text('JP 02').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(picked, 'jp2');
+  });
+
+  test('filterSortPickerNodes: favorites first, then latency', () {
+    final List<ExitNode> sorted = filterSortPickerNodes(
+      <ExitNode>[
+        _node('a', 'A', 'JP', 30),
+        _node('b', 'B', 'JP', 10),
+        _node('c', 'C', 'JP', 0),
+      ],
+      query: '',
+      sortMode: '延迟',
+      favoriteScopeOf: (ExitNode n) =>
+          n.id == 'c' ? FavoriteScope.poolOnly : FavoriteScope.none,
+    );
+    expect(sorted.map((ExitNode n) => n.id), <String>['c', 'b', 'a']);
+  });
+}

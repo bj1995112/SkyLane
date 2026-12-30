@@ -405,11 +405,6 @@ String backupRestoreDiffSummary(StoredState current, StoredState restored) {
       restored.activeProfile?.ruleSets.length ?? 0,
     ),
     line(
-      '自定义规则',
-      current.activeProfile?.customRules.length ?? 0,
-      restored.activeProfile?.customRules.length ?? 0,
-    ),
-    line(
       '订阅策略模板',
       current.subscriptionTemplates.length,
       restored.subscriptionTemplates.length,

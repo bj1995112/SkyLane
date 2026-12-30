@@ -54,23 +54,13 @@ void main() {
       expect(minimal.blockQuic, isTrue);
     });
 
-    test('compiler order: private, custom, ads, CN, QUIC, final proxy', () {
-      final RoutingProfile profile = minimalProfile().copyWith(
-        customRules: <CustomRule>[
-          CustomRule(
-            id: 'c1',
-            value: 'example.org',
-            action: FlowActionType.direct,
-          ),
-        ],
-      );
+    test('compiler order: private, ads, CN, QUIC, final proxy', () {
+      final RoutingProfile profile = minimalProfile();
       final List<Map<String, dynamic>> rules = _rules(profile);
       int indexOf(bool Function(Map<String, dynamic>) test) =>
           rules.indexWhere(test);
       final int privateAt =
           indexOf((Map<String, dynamic> r) => r['ip_is_private'] == true);
-      final int customAt = indexOf((Map<String, dynamic> r) =>
-          (r['domain_suffix'] as List?)?.contains('example.org') == true);
       final int adsAt = indexOf((Map<String, dynamic> r) =>
           (r['rule_set'] as List?)?.contains('geosite-category-ads-all') ==
           true);
@@ -80,8 +70,7 @@ void main() {
           (r['protocol'] as List?)?.contains('quic') == true &&
           r['action'] == 'reject');
       expect(privateAt, greaterThanOrEqualTo(0));
-      expect(customAt, greaterThan(privateAt));
-      expect(adsAt, greaterThan(customAt));
+      expect(adsAt, greaterThan(privateAt));
       expect(cnAt, greaterThan(adsAt));
       expect(quicAt, greaterThan(cnAt));
     });
@@ -213,32 +202,22 @@ void main() {
   });
 
   group('legacy migration', () {
-    test('unknown preset id falls back to minimal, custom rules kept', () {
-      final RoutingProfile old = recommendedProfile().copyWith(
-        id: 'preset-removed-old',
-        customRules: <CustomRule>[
-          CustomRule(
-            id: 'c1',
-            value: 'example.org',
-            action: FlowActionType.direct,
-          ),
-        ],
-      );
+    test('unknown preset id falls back to minimal', () {
+      final RoutingProfile old =
+          recommendedProfile().copyWith(id: 'preset-removed-old');
       final RoutingProfile migrated = migrateLegacyProfile(old);
       expect(migrated.id, 'preset-minimal');
-      expect(migrated.customRules.single.value, 'example.org');
       // Removed templates are not migrated either: same fallback,
-      // no crash, custom rules kept.
+      // no crash.
       for (final String removed in <String>[
         'preset-streaming',
         'preset-work',
         'preset-game',
         'preset-recommended',
       ]) {
-        final RoutingProfile gone = migrateLegacyProfile(recommendedProfile()
-            .copyWith(id: removed, customRules: old.customRules));
+        final RoutingProfile gone =
+            migrateLegacyProfile(recommendedProfile().copyWith(id: removed));
         expect(gone.id, 'preset-minimal', reason: removed);
-        expect(gone.customRules.single.value, 'example.org', reason: removed);
       }
     });
 

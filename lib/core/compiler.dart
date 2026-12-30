@@ -1199,7 +1199,7 @@ List<CompileIssue> validateCompileInputs(
     }
   }
 
-  // -- policies / custom rules --------------------------------------------------
+  // -- policies --------------------------------------------------
   for (final FlowPolicy policy in profile.policies) {
     if (!policy.enabled) continue;
     final FlowClass c = policy.flowClass;
@@ -1238,14 +1238,6 @@ List<CompileIssue> validateCompileInputs(
       }
     }
   }
-  for (final CustomRule rule in profile.customRules) {
-    if (!rule.enabled || rule.value.trim().isEmpty) continue;
-    if (rule.isIp && !isValidCidr(rule.value, allowBareIp: true)) {
-      error('custom_rule_cidr_invalid', '自定义规则「${rule.value}」不是合法的 IP/CIDR',
-          rule.id);
-    }
-  }
-
   // -- DNS -----------------------------------------------------------------------
   if (profile.dns.remoteServer.trim().isEmpty ||
       profile.dns.directServer.trim().isEmpty) {
@@ -3412,9 +3404,6 @@ class _Compiler {
         'action': 'route',
         'outbound': kDirectTag,
       },
-      // User custom rules: highest priority over every policy.
-      for (final rule in profile.customRules)
-        if (rule.enabled && rule.value.trim().isNotEmpty) _customRule(rule),
     ];
 
     final List<FlowPolicy> ordered = <FlowPolicy>[
@@ -3430,7 +3419,7 @@ class _Compiler {
       final int byPriority = b.priority.compareTo(a.priority);
       return byPriority != 0 ? byPriority : indexOf[a]!.compareTo(indexOf[b]!);
     });
-    // QUIC guard placement: after private/custom (already emitted)
+    // QUIC guard placement: after private (already emitted)
     // and after the ads/private/CN policies, before the first
     // proxy category / the catch-all. Domestic QUIC claimed by
     // CN-direct keeps working; foreign QUIC is rejected so the
@@ -3510,53 +3499,6 @@ class _Compiler {
         'strategy': _dnsStrategy,
       },
     };
-  }
-
-  Map<String, dynamic> _customRule(CustomRule rule) {
-    var value = rule.value.trim().toLowerCase();
-    value = value
-        .replaceFirst(RegExp(r'^https?://'), '')
-        .split('/')
-        .first
-        .replaceFirst(RegExp(r'^\*\.'), '');
-    // Re-attach CIDR prefix lost by the path split above.
-    final raw = rule.value.trim();
-    final out = <String, dynamic>{};
-    if (rule.isIp) {
-      var cidr = raw;
-      if (!cidr.contains('/')) {
-        cidr = '$cidr/${cidr.contains(':') ? 128 : 32}';
-      }
-      out['ip_cidr'] = <String>[cidr];
-    } else {
-      out['domain_suffix'] = <String>[value];
-    }
-    switch (rule.action) {
-      case FlowActionType.direct:
-        out['action'] = 'route';
-        out['outbound'] = kDirectTag;
-        break;
-      case FlowActionType.block:
-      case FlowActionType.reject:
-        out['action'] = 'reject';
-        out['method'] = 'default';
-        break;
-      case FlowActionType.route:
-        // Custom "proxy" rule with no usable final exit rejects
-        // instead of routing to the empty-pool placeholder.
-        if (_finalRejects) {
-          out['action'] = 'reject';
-          out['method'] = 'default';
-        } else {
-          out['action'] = 'route';
-          out['outbound'] = _finalTag;
-        }
-        break;
-      case FlowActionType.dns:
-        out['action'] = 'hijack-dns';
-        break;
-    }
-    return out;
   }
 
   /// One policy compiles to one route rule per condition group when

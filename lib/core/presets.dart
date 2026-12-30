@@ -610,7 +610,7 @@ RoutingProfile recommendedProfile() {
 }
 
 /// Minimal profile （极简， the default scene): private direct first,
-/// then the user's custom rules (compiler order), ads rejected,
+/// ads rejected,
 /// CN direct, everything else via proxy. Only three rule-sets are
 /// referenced — geosite-cn, geoip-cn and the ads set — so startup
 /// and matching stay as light as possible. The private policy
@@ -1086,7 +1086,7 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
 /// `preset-*` ids — including the removed 流媒体 / 工作 / 游戏 /
 /// 推荐方案 templates, which are deliberately not migrated —
 /// fall back to the minimal scene instead of a wiring nothing
-/// recognises (user pools / custom rules / DNS survive that
+/// recognises (user pools / DNS survive that
 /// fallback). User/imported profiles pass through untouched.
 ///
 /// Purpose-pool migration: a known multi-pool scene saved when
@@ -1134,7 +1134,6 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
                 isCustomizedBuiltinPool(pool))
               pool.id: pool,
         },
-        customRules: profile.customRules,
         dns: profile.dns,
         rulesetSource: profile.rulesetSource,
         enabledRulesetSources: profile.enabledRulesetSources,
@@ -1369,7 +1368,7 @@ bool _sameJson(Object? a, Object? b) => jsonEncode(a) == jsonEncode(b);
 /// [base] is the profile as last imported (the snapshot taken at
 /// import/update time), [current] is what the user has now
 /// (possibly edited), [incoming] is the newly mapped profile.
-/// Per pool / policy / rule-set / custom rule (by id/tag) and per
+/// Per pool / policy / rule-set (by id/tag) and per
 /// scalar setting:
 ///  - only incoming changed  -> take incoming;
 ///  - only the user changed  -> keep the user's version
@@ -1516,16 +1515,6 @@ ImportedProfileMerge mergeImportedProfile({
     '规则集',
     (RuleSetRef r) => r.displayName ?? r.tag,
   );
-  final List<CustomRule> customRules = mergeList<CustomRule>(
-    base.customRules,
-    current.customRules,
-    incoming.customRules,
-    (CustomRule r) => r.id,
-    (CustomRule r) => r.toJson(),
-    '自定义规则',
-    (CustomRule r) => r.value,
-  );
-
   T scalar<T>(T bas, T cur, T inc, String label) {
     if (_sameJson(cur, bas)) return inc;
     if (_sameJson(inc, bas) || _sameJson(cur, inc)) return cur;
@@ -1543,7 +1532,6 @@ ImportedProfileMerge mergeImportedProfile({
     policies: policies,
     pools: pools,
     ruleSets: ruleSets,
-    customRules: customRules,
     dns: DnsSettings.fromJson(scalar<Map<String, dynamic>>(
       base.dns.toJson(),
       current.dns.toJson(),

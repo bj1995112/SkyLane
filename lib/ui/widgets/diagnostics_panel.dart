@@ -25,7 +25,7 @@ import '../../data/geo_names_zh.dart';
 import '../../data/net_diagnostics.dart';
 import 'common_widgets.dart';
 
-enum _DiagTab { leak, unlock }
+enum DiagnosticsTab { leak, unlock }
 
 /// Candidate-domain input shared by 链路追踪 / 网络诊断: candidates live inside the field behind a dropdown
 /// button instead of铺满一屏 chips. The panel groups 国内 /
@@ -370,17 +370,23 @@ class DiagnosticsPanel extends StatefulWidget {
     super.key,
     required this.engine,
     required this.controller,
+    this.onlyTab,
   });
 
   final EngineController engine;
   final AppController controller;
+
+  /// When set, only this probe is shown and the leak/unlock
+  /// segmented control is hidden (tools-page entry rows open
+  /// one probe at a time instead of embedding both panels).
+  final DiagnosticsTab? onlyTab;
 
   @override
   State<DiagnosticsPanel> createState() => _DiagnosticsPanelState();
 }
 
 class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
-  _DiagTab _tab = _DiagTab.leak;
+  late DiagnosticsTab _tab = widget.onlyTab ?? DiagnosticsTab.leak;
 
   EngineController get _engine => widget.engine;
 
@@ -445,28 +451,30 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          // Compact segmented control: the three probes share one
-          // surface instead of three tall icon tiles pushing the
-          // rest of the tools page below the fold.
-          Container(
-            padding: const EdgeInsets.all(AppSpacing.xxs),
-            decoration: BoxDecoration(
-              color: context.palette.surface,
-              borderRadius: BorderRadius.circular(AppRadius.innerCard),
-              border: Border.all(color: context.palette.border),
+          if (widget.onlyTab == null) ...<Widget>[
+            // Compact segmented control: the probes share one
+            // surface instead of tall icon tiles pushing the
+            // rest of the tools page below the fold.
+            Container(
+              padding: const EdgeInsets.all(AppSpacing.xxs),
+              decoration: BoxDecoration(
+                color: context.palette.surface,
+                borderRadius: BorderRadius.circular(AppRadius.innerCard),
+                border: Border.all(color: context.palette.border),
+              ),
+              child: Row(
+                children: <Widget>[
+                  for (final (DiagnosticsTab tab, IconData icon, String label)
+                      in <(DiagnosticsTab, IconData, String)>[
+                    (DiagnosticsTab.leak, Icons.water_drop_outlined, '泄漏检测'),
+                    (DiagnosticsTab.unlock, Icons.lock_open_outlined, '解锁检测'),
+                  ])
+                    Expanded(child: _tabButton(tab, icon, label)),
+                ],
+              ),
             ),
-            child: Row(
-              children: <Widget>[
-                for (final (_DiagTab tab, IconData icon, String label)
-                    in <(_DiagTab, IconData, String)>[
-                  (_DiagTab.leak, Icons.water_drop_outlined, '泄漏检测'),
-                  (_DiagTab.unlock, Icons.lock_open_outlined, '解锁检测'),
-                ])
-                  Expanded(child: _tabButton(tab, icon, label)),
-              ],
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
+            const SizedBox(height: AppSpacing.sm),
+          ],
           AnimatedSwitcher(
             duration: MediaQuery.of(context).disableAnimations
                 ? Duration.zero
@@ -486,7 +494,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               );
             },
             child: Container(
-              key: ValueKey<_DiagTab>(_tab),
+              key: ValueKey<DiagnosticsTab>(_tab),
               padding: const EdgeInsets.all(AppSpacing.cardPadding),
               decoration: BoxDecoration(
                 color: context.palette.surface,
@@ -501,8 +509,8 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                 ],
               ),
               child: switch (_tab) {
-                _DiagTab.leak => _leakPanel(context),
-                _DiagTab.unlock => _unlockPanel(context),
+                DiagnosticsTab.leak => _leakPanel(context),
+                DiagnosticsTab.unlock => _unlockPanel(context),
               },
             ),
           ),
@@ -511,7 +519,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
     );
   }
 
-  Widget _tabButton(_DiagTab tab, IconData icon, String label) {
+  Widget _tabButton(DiagnosticsTab tab, IconData icon, String label) {
     final bool selected = _tab == tab;
     final SkyPalette palette = context.palette;
     return Semantics(
@@ -932,48 +940,56 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                   '无法对比判定；请在设置中开启混合端口后重测。';
     });
     try {
-      Future<FetchResult> tracked(Future<FetchResult> future) {
+      Future<T> tracked<T>(Future<T> future) {
         return future.whenComplete(() {
           if (mounted) setState(() => _leakDone++);
         });
       }
 
-      // Each EDNS fetch reads kEdnsUrl afresh, minting a unique
-      // random subdomain per path so neither resolution can be
+      // Public-IP paths use the multi-source probe (ipify →
+      // GeoJS → Cloudflare): a single ipify request used to
+      // leave the direct baseline 未测到 on networks where that
+      // one host is unreachable directly. Each EDNS fetch
+      // reads kEdnsUrl afresh, minting a unique random
+      // subdomain per path so neither resolution can be
       // answered from the other path's cache.
-      final List<FetchResult> results = await Future.wait(<Future<FetchResult>>[
-        tracked(fetchText(kPublicIpUrl)),
-        if (mixedAvailable)
-          tracked(fetchText(kPublicIpUrl, proxyPort: mixedPort)),
+      final List<Object?> results =
+          await Future.wait<Object?>(<Future<Object?>>[
+        tracked(fetchPublicIp()),
+        if (mixedAvailable) tracked(fetchPublicIp(proxyPort: mixedPort)),
         tracked(fetchText(kEdnsUrl)),
         if (mixedAvailable) tracked(fetchText(kEdnsUrl, proxyPort: mixedPort)),
-        tracked(fetchText(kPublicIp6Url)),
+        tracked(fetchPublicIp(ipv6: true)),
         if (mixedAvailable)
-          tracked(fetchText(kPublicIp6Url, proxyPort: mixedPort)),
+          tracked(fetchPublicIp(proxyPort: mixedPort, ipv6: true)),
       ]);
-      final FetchResult directIpResult = results[0];
-      final FetchResult? proxyIpResult = mixedAvailable ? results[1] : null;
+      final PublicIpProbe directIpProbe = results[0] as PublicIpProbe;
+      final PublicIpProbe? proxyIpProbe =
+          mixedAvailable ? results[1] as PublicIpProbe : null;
       final int dnsIndex = mixedAvailable ? 2 : 1;
       final ({String ip, String geo})? directDns =
-          parseEdnsDns(results[dnsIndex].body);
-      final ({String ip, String geo})? proxyDns =
-          mixedAvailable ? parseEdnsDns(results[3].body) : null;
-      final String? directV6 =
-          parseIpifyIp(results[mixedAvailable ? 4 : 2].body);
-      final String? proxyV6 =
-          mixedAvailable ? parseIpifyIp(results[5].body) : null;
+          parseEdnsDns((results[dnsIndex] as FetchResult).body);
+      final ({String ip, String geo})? proxyDns = mixedAvailable
+          ? parseEdnsDns((results[3] as FetchResult).body)
+          : null;
+      final PublicIpProbe directV6Probe =
+          results[mixedAvailable ? 4 : 2] as PublicIpProbe;
+      final PublicIpProbe? proxyV6Probe =
+          mixedAvailable ? results[5] as PublicIpProbe : null;
+      final String? directV6 = directV6Probe.ip;
+      final String? proxyV6 = proxyV6Probe?.ip;
       if (!mounted) return;
       setState(() {
         _leakRunning = false;
         _leakDirect = _LeakPathValues(
-          ip: parseIpifyIp(directIpResult.body),
+          ip: directIpProbe.ip,
           dns: directDns?.ip,
           dnsGeo: directDns?.geo,
           v6: directV6,
         );
         _leakProxy = mixedAvailable
             ? _LeakPathValues(
-                ip: parseIpifyIp(proxyIpResult!.body),
+                ip: proxyIpProbe!.ip,
                 dns: proxyDns?.ip,
                 dnsGeo: proxyDns?.geo,
                 v6: proxyV6,
@@ -990,6 +1006,10 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
           proxyDnsGeo: proxyDns?.geo,
           directV6: directV6,
           proxyV6: proxyV6,
+          directIpError: directIpProbe.error,
+          proxyIpError: proxyIpProbe?.error,
+          directV6Error: directV6Probe.error,
+          proxyV6Error: proxyV6Probe?.error,
           ipv6Mode: widget.controller.settings.ipv6Mode,
           webrtcProtection: widget.controller.settings.webrtcLeakProtection,
           chinese: !context.l10n.isEnglish,

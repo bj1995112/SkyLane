@@ -167,8 +167,10 @@ void main() {
     )));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('尚未导入节点'), findsWidgets);
-    await tester.ensureVisible(find.textContaining('点按去代理页添加'));
-    await tester.tap(find.textContaining('点按去代理页添加'));
+    final Finder emptyExit = find.text('到「代理」页添加订阅或手动节点后，这里会显示当前出口。');
+    expect(emptyExit, findsOneWidget);
+    await tester.ensureVisible(emptyExit);
+    await tester.tap(emptyExit);
     await tester.pump(const Duration(milliseconds: 300));
     expect(opened, isTrue);
     // Flush network-card geo hedge/timeout timers.

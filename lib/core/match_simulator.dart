@@ -1,7 +1,7 @@
 /// Match simulator （匹配模拟） evaluated against the *actual
 /// compiled config* — the same `route.rules` list, in the same
 /// order, that the kernel receives on connect (sniff, DNS hijack,
-/// private-IP direct, custom rules, QUIC guard, policies sorted by
+/// private-IP direct, QUIC guard, policies sorted by
 /// priority, `route.final`). Nothing here re-derives routing from
 /// the policy model, so what the simulator shows is what the
 /// kernel would do with the same inputs, modulo the inputs a

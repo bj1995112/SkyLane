@@ -133,22 +133,9 @@ void main() {
     });
   });
 
-  group('custom rules + expanded presets compile', () {
-    test('custom rules first, mirror url, proxy download detour', () {
-      final profile = recommendedProfile().copyWith(
-        customRules: const <CustomRule>[
-          CustomRule(
-            id: 'c1',
-            value: '*.example.com',
-            action: FlowActionType.direct,
-          ),
-          CustomRule(
-            id: 'c2',
-            value: '1.2.3.4',
-            action: FlowActionType.reject,
-          ),
-        ],
-      );
+  group('expanded presets compile', () {
+    test('mirror url, proxy download detour', () {
+      final profile = recommendedProfile();
       final node = ProxyNode(
         id: 'n1',
         name: 'HK 01',
@@ -162,24 +149,11 @@ void main() {
       final route = config['route'] as Map<String, dynamic>;
       final rules = (route['rules'] as List).cast<Map<String, dynamic>>();
       // sniff, auth_user probe rules, hijack-dns x2 (protocol +
-      // port 53), DoT 853 reject, private, then custom rules.
-      // Locate by predicate: probe-rule count varies with pools.
+      // port 53), DoT 853 reject, private, then policies.
       final dot = rules.firstWhere(
         (r) => r['port'] is List && (r['port'] as List).contains(853),
       );
       expect(dot['action'], 'reject');
-      final customDomain = rules.firstWhere(
-        (r) => r['domain_suffix'] is List &&
-            (r['domain_suffix'] as List).contains('example.com'),
-      );
-      expect(customDomain['outbound'], 'direct');
-      final customIp = rules.firstWhere(
-        (r) => r['ip_cidr'] is List &&
-            (r['ip_cidr'] as List).contains('1.2.3.4/32'),
-      );
-      expect(customIp['action'], 'reject');
-      // Custom rules still come after the DoT reject.
-      expect(rules.indexOf(customDomain), greaterThan(rules.indexOf(dot)));
       final sets = (route['rule_set'] as List).cast<Map<String, dynamic>>();
       final cn = sets.firstWhere((s) => s['tag'] == 'geosite-cn');
       expect(cn['url'], contains('cdn.statically.io'));
@@ -319,18 +293,19 @@ void main() {
       );
     });
 
-    test('profile json round-trips source and custom rules', () {
+    test('profile json round-trips source, legacy customRules ignored', () {
       final profile = recommendedProfile().copyWith(
         rulesetSource: RulesetSource.dustinwin,
-        customRules: const <CustomRule>[
-          CustomRule(id: 'c1', value: 'example.org'),
-        ],
       );
+      final Map<String, dynamic> json = profile.toJson()
+        ..['customRules'] = <Map<String, dynamic>>[
+          <String, dynamic>{'id': 'c1', 'value': 'example.org'},
+        ];
       final back = RoutingProfile.fromJson(
-        jsonDecode(jsonEncode(profile.toJson())) as Map<String, dynamic>,
+        jsonDecode(jsonEncode(json)) as Map<String, dynamic>,
       );
       expect(back.rulesetSource, RulesetSource.dustinwin);
-      expect(back.customRules.single.value, 'example.org');
+      expect(back.toJson().containsKey('customRules'), isFalse);
     });
   });
 }

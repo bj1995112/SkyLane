@@ -94,6 +94,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(engine.profile.policies.any((p) => p.id == victimId), isTrue);
     expect(engine.profile.policies.first.id, victimId);
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('dirty editor sheet confirms before discarding',
@@ -135,6 +136,7 @@ void main() {
       engine.profile.policies.any((p) => p.name == '改过的名字'),
       isFalse,
     );
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('search-mode drag handle explains instead of faking drag',
@@ -189,7 +191,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('现在怎么样'), findsOneWidget);
+    expect(find.text('现在怎么样'), findsNothing);
+    expect(find.text('流量历史'), findsNothing);
     expect(find.textContaining('本次会话'), findsWidgets);
     // Scope detail lives behind the info entry, not a long banner.
     await tester.tap(find.byIcon(Icons.info_outline));
@@ -197,16 +200,6 @@ void main() {
     expect(find.textContaining('已关闭保留最近 500 条'), findsOneWidget);
     await tester.tap(find.text('知道了'));
     await tester.pump(const Duration(milliseconds: 300));
-    // History comparison is inside the collapsed history layer.
-    await tester.scrollUntilVisible(find.text('流量历史'), 300,
-        scrollable: find.byType(Scrollable).first);
-    await tester.tap(find.text('展开').last);
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.scrollUntilVisible(find.text('今日（未满一天）'), 300,
-        scrollable: find.byType(Scrollable).first);
-    expect(find.text('今日（未满一天）'), findsOneWidget);
-    expect(find.text('近 7 天日均'), findsOneWidget);
-    expect(find.text('峰值日（近 30 天）'), findsOneWidget);
 
     // Destinations page at 8; 显示更多 grows the cap by a page.
     await tester.scrollUntilVisible(find.text('host0.example.com'), -300,
@@ -238,7 +231,7 @@ void main() {
 
     // Destination search filters.
     await tester.enterText(
-        find.widgetWithText(TextField, '搜索应用 / 目的地 / 出口 / 策略'), 'host3');
+        find.widgetWithText(TextField, '搜索域名、应用、出口'), 'host3');
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('host3.example.com'), findsOneWidget);
     expect(find.text('host0.example.com'), findsNothing);
@@ -276,15 +269,8 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Right now'), findsOneWidget);
-    await tester.scrollUntilVisible(find.text('Traffic history'), 300,
-        scrollable: find.byType(Scrollable).first);
-    expect(find.text('Traffic history'), findsOneWidget);
-    expect(find.textContaining('7 days'), findsWidgets);
-    await tester.tap(find.text('Expand').last);
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.scrollUntilVisible(find.text('Today (partial)'), 300,
-        scrollable: find.byType(Scrollable).first);
-    expect(find.text('Today (partial)'), findsOneWidget);
+    expect(find.text('Right now'), findsNothing);
+    expect(find.text('Traffic history'), findsNothing);
+    expect(find.textContaining('By traffic'), findsOneWidget);
   });
 }

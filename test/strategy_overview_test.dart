@@ -38,7 +38,6 @@ void main() {
       '规则集',
       '命中分析',
       '批量改行为',
-      '置顶规则 · 优先于所有策略',
     ]) {
       expect(find.text(label), findsWidgets, reason: label);
     }

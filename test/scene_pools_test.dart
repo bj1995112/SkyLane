@@ -413,24 +413,15 @@ void main() {
       addTearDown(engine.dispose);
       engine.selectPreset('preset-full');
       final RoutingProfile saved = engine.profile.clone().copyWith(
-        id: 'user-scene-1',
-        name: '家里',
-        customRules: const <CustomRule>[
-          CustomRule(
-            id: 'custom-saved',
-            value: 'saved.example.com',
-            action: FlowActionType.direct,
-          ),
-        ],
-      );
+            id: 'user-scene-1',
+            name: '家里',
+          );
       engine.upsertPool(ExitPool(
           id: 'pool-later', name: '后来建的池', nodeIds: const <String>['hk1']));
       // Later edits must not leak into the snapshot: a manual pin
       // on the shared pool (which also pins its bound policies)
-      // and a custom rule added after saving.
       engine.setPoolSelector(kFallbackPoolId,
           selectorType: SelectorType.manual, selectedNodeId: 'hk1');
-      engine.addCustomRule('later.example.com', FlowActionType.direct);
       engine.applyUserScenario(saved);
       expect(engine.profile.id, 'user-scene-1');
       expect(engine.profile.poolById('pool-later'), isNull);
@@ -440,8 +431,6 @@ void main() {
       expect(_policy(engine.profile, 'policy-mail').selectorType,
           SelectorType.auto);
       expect(_policy(engine.profile, 'policy-mail').selectedNodeId, isNull);
-      expect(engine.profile.customRules.map((CustomRule r) => r.value),
-          <String>['saved.example.com']);
     });
 
     test('policy manual pick carries only within the same pool', () {

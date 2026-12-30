@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -13,49 +11,46 @@ import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
 import '../../data/daily_traffic.dart';
 import '../widgets/common_widgets.dart';
-import '../widgets/log_center.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 
-/// 洞察 — 三层：结论条（状态·占比·错误）/ 现在谁在走哪条路
-/// （按应用·目的地·连接，已关闭并入连接状态筛选）/
-/// 去向与流量历史（默认折叠摘要，展开看诊断与图表）。
+/// 洞察 — 一张卡：谁在走哪条路（目的地 / 按应用 / 连接）。
+/// 结论条、会话去向、流量历史已删（首页与策略页有替代），
+/// 只保留订阅额度警告小字。行左侧色条标去向：紫代理、
+/// 蓝直连、红拦截、橙 DNS、灰未知。
 ///
-/// Design borrowed from peer clients (FlClash / Clash Verge Rev /
-/// singboard): active + closed connections in one place with
-/// status counts that drill into the matching list, search +
-/// filters + sort on connections, detail showing rule + exit,
-/// usage ranked by domain. Charts that repeated the same hit
-/// data (decision donut / exit donut / heat strip / standalone
-/// rule ranking) are merged into the single routing block.
-///
-/// Honesty rules / 口径:
-/// * 流量历史随卡内时间范围走（按日桶真实累计，零填充，不倒推）。
-/// * 现在 / 会话去向是「本次连接会话」口径：目的地为会话累计
-///   （连接关闭后仍计入排行）、已关闭保留最近 500 条、命中为
-///   出口聚合；内核停止即清空、不落盘（域名敏感），不随时间
-///   范围变化，卡上明示。无数据显示空状态，绝不用策略条数
-///   冒充流量占比。
-/// * 出口命中只能定位到出口（池名 / `<策略>二跳` / direct），
-///   多条策略共用同一出口时合并一行明示无法拆分。
+/// 口径：本次会话累计（连接关闭后仍计入排行）、已关闭保留
+/// 最近 500 条默认折叠、内核停止即清空不落盘。排序可选
+/// 流量 / 时间 / 连接数 / 名称与方向，顺序冻结、重排才刷新。
+/// Prefill for 策略 → 新建规则 from an insight detail sheet:
+/// exactly one of [domain] / [packageName] is set.
+typedef InsightRulePrefill = ({
+  String? domain,
+  String? packageName,
+  String? name
+});
+
 class InsightsPage extends StatefulWidget {
   const InsightsPage({
     super.key,
     required this.engine,
     this.controller,
     this.onSimulateDomain,
+    this.onAddRule,
     this.active = true,
   });
 
   final EngineController engine;
 
-  /// Subscription quota source for the history card's
-  /// near-expiry / near-exhaustion warnings (null in tests that
-  /// only exercise engine data).
+  /// Subscription quota source for the near-expiry /
+  /// near-exhaustion warning line (null in tests).
   final AppController? controller;
 
   /// Jump to 策略 → 链路追踪 with this domain prefilled.
   final ValueChanged<String>? onSimulateDomain;
+
+  /// Jump to 策略 → 新建规则 with domain/app prefilled.
+  final ValueChanged<InsightRulePrefill>? onAddRule;
 
   /// False while another tab is in front (IndexedStack keeps
   /// this page mounted): cards skip their per-notify signature
@@ -66,15 +61,9 @@ class InsightsPage extends StatefulWidget {
   State<InsightsPage> createState() => _InsightsPageState();
 }
 
-enum _Range { today, week, month }
-
 enum _Detail { destinations, apps, connections }
 
-enum _ConnStatus { all, live, closed }
-
-enum _ConnSort { traffic, duration, recent }
-
-enum _RoutingView { policy, rule }
+enum _SortKind { traffic, time, connections, name }
 
 class _InsightsPageState extends State<InsightsPage> {
   EngineController get engine => widget.engine;
@@ -85,9 +74,10 @@ class _InsightsPageState extends State<InsightsPage> {
   /// traffic", and the copy must say so.
   bool get _awaitingTrafficReport =>
       engine.connected && !engine.insights.trafficReported;
-  _Range _range = _Range.today;
   _Detail _detail = _Detail.destinations;
-  DecisionKind? _selectedDecision;
+  _SortKind _sort = _SortKind.traffic;
+  bool _sortAscending = false;
+  bool _closedExpanded = false;
 
   // One shared search across 目的地/按应用/连接: switching tabs
   // keeps the query instead of each tab remembering its own.
@@ -97,23 +87,13 @@ class _InsightsPageState extends State<InsightsPage> {
   // instead of rendering hundreds of rows in one frame.
   static const int _destPage = 8;
   static const int _connPage = 10;
-  static const int _rulesPage = 12;
   int _destCap = _destPage;
   int _appCap = _destPage;
   int _connCap = _connPage;
-  int _rulesCap = _rulesPage;
-  bool _zeroPoliciesExpanded = false;
   int _closedCap = _connPage;
   DecisionKind? _connDecisionFilter;
   String _connProtocolFilter = '';
-  _ConnSort _connSort = _ConnSort.traffic;
-  _ConnStatus _connStatus = _ConnStatus.live;
   bool _connFiltersExpanded = false;
-  _RoutingView _routingView = _RoutingView.policy;
-  // Layer 3 defaults collapsed: routing/history are diagnostics,
-  // not the first-screen answer. Quota warnings still surface.
-  bool _routingExpanded = false;
-  bool _historyExpanded = false;
 
   /// Frozen display order per list scope. Live data updates values
   /// in place but never re-sorts under the user's finger (a row
@@ -123,22 +103,11 @@ class _InsightsPageState extends State<InsightsPage> {
   final Map<String, List<String>> _stableOrders = <String, List<String>>{};
   final Set<String> _resortScopes = <String>{};
 
-  /// Tapped chart bar (index into the shown series), scoped to the
-  /// range it was tapped in.
-  int? _selectedBar;
-  _Range? _selectedBarRange;
-
   @override
   void dispose() {
     _connSearch.dispose();
     super.dispose();
   }
-
-  String _rangeLabel(BuildContext context, _Range r) => switch (r) {
-        _Range.today => context.pick('今日', 'Today'),
-        _Range.week => context.pick('7 天', '7 days'),
-        _Range.month => context.pick('30 天', '30 days'),
-      };
 
   List<T> _stabilize<T>(
     String scope,
@@ -265,36 +234,6 @@ class _InsightsPageState extends State<InsightsPage> {
 
   // Cheap change signatures so an engine tick only rebuilds the
   // cards whose data actually moved (see _EngineCard).
-  String _overviewSignature() {
-    final InsightsSnapshot snap = engine.insights;
-    final List<TrafficPoint> history = engine.trafficHistory;
-    final TrafficPoint? last = history.isEmpty ? null : history.last;
-    int daily = 0;
-    for (final DailyTraffic d in engine.dailyTrafficLastDays(30)) {
-      daily += d.totalBytes;
-    }
-    return '$_range|${snap.todayDownlinkBytes}|${snap.todayUplinkBytes}|'
-        '${snap.totalDownlinkBytes}|${snap.totalUplinkBytes}|$daily|'
-        '${history.length}|${last?.at}|${last?.downloadMbps}|'
-        '${engine.connected}|$_selectedBar|$_selectedBarRange|$_historyExpanded';
-  }
-
-  String _hitsSignature() {
-    int bytes = 0;
-    int conns = 0;
-    int hash = 0;
-    for (final OutboundHits h in engine.outboundHits) {
-      bytes += h.totalBytes;
-      conns += h.connections;
-      hash = Object.hash(hash, h.outbound, h.rule, h.totalBytes);
-    }
-    return '${engine.outboundHits.length}|$bytes|$conns|$hash|'
-        '${identityHashCode(engine.profile)}|${engine.connected}|'
-        '$_awaitingTrafficReport|'
-        '$_selectedDecision|$_rulesCap|$_zeroPoliciesExpanded|'
-        '$_routingView|$_routingExpanded';
-  }
-
   String _connSignature() {
     int bytes = 0;
     int hash = 0;
@@ -318,63 +257,13 @@ class _InsightsPageState extends State<InsightsPage> {
         '${engine.recentClosedConnections.length}|$hash|'
         '${engine.connected}|$_awaitingTrafficReport|$_detail|$_connQuery|'
         '$_destCap|$_appCap|$_connCap|$_closedCap|'
-        '$_connDecisionFilter|$_connProtocolFilter|$_connSort|$_connStatus';
-  }
-
-  String _statusSignature() {
-    final InsightsSnapshot snap = engine.insights;
-    final List<OutboundHits> hits = engine.outboundHits;
-    int hitBytes = 0;
-    int hitConns = 0;
-    int hitHash = 0;
-    for (final OutboundHits h in hits) {
-      hitBytes += h.totalBytes;
-      hitConns += h.connections;
-      hitHash = Object.hash(hitHash, h.outbound, h.totalBytes);
-    }
-    return '${engine.connected}|${snap.connectedSeconds ~/ 10}|'
-        '${snap.trafficReported}|'
-        '${engine.activeConnections}|'
-        '${snap.sessionDownlinkBytes + snap.sessionUplinkBytes}|'
-        '$hitBytes|$hitConns|$hitHash|'
-        '${engine.importantErrorCount}|$_connDecisionFilter|$_detail';
-  }
-
-  /// Calendar-aligned range start so the headline total, the daily
-  /// chart and the log filter all cover the same days: 今日 = today,
-  /// 7 天 = today + previous 6 days, 30 天 = today + previous 29.
-  DateTime get _rangeStart {
-    final DateTime now = DateTime.now();
-    final DateTime today = DateTime(now.year, now.month, now.day);
-    return switch (_range) {
-      _Range.today => today,
-      _Range.week => today.subtract(const Duration(days: 6)),
-      _Range.month => today.subtract(const Duration(days: 29)),
-    };
-  }
-
-  /// (downlink, uplink) bytes inside the selected range, from the
-  /// persisted per-day buckets.
-  (int, int) _rangeTotals(InsightsSnapshot snap) {
-    if (_range == _Range.today) {
-      return (snap.todayDownlinkBytes, snap.todayUplinkBytes);
-    }
-    final List<DailyTraffic> series =
-        engine.dailyTrafficLastDays(_range == _Range.week ? 7 : 30);
-    int down = 0;
-    int up = 0;
-    for (final DailyTraffic d in series) {
-      down += d.downlinkBytes;
-      up += d.uplinkBytes;
-    }
-    return (down, up);
+        '$_connDecisionFilter|$_connProtocolFilter|$_sort|$_sortAscending|$_closedExpanded';
   }
 
   @override
   Widget build(BuildContext context) {
-    // Three layers, each listening on its own signature so a
-    // traffic tick never repaints the whole page:
-    // 1 结论条 2 现在 3 去向/历史（折叠摘要）。
+    // One card only; it listens on its own signature so a
+    // traffic tick never repaints the whole page.
     return ListView(
       // pageBottom clears the 70px floating nav + its 10px gap;
       // the nav itself sits above the safe area, so the bottom
@@ -388,244 +277,21 @@ class _InsightsPageState extends State<InsightsPage> {
       ),
       children: <Widget>[
         _header(context),
+        _quotaLine(context),
         const SizedBox(height: AppSpacing.lg),
-        _EngineCard(
-          engine: engine,
-          signature: _statusSignature,
-          active: widget.active,
-          builder: _statusStrip,
-        ),
-        const SizedBox(height: AppSpacing.cardGap),
         _EngineCard(
           engine: engine,
           signature: _connSignature,
           active: widget.active,
           builder: _nowCard,
         ),
-        const SizedBox(height: AppSpacing.cardGap),
-        _EngineCard(
-          engine: engine,
-          signature: _hitsSignature,
-          active: widget.active,
-          builder: _routingCard,
-        ),
-        const SizedBox(height: AppSpacing.cardGap),
-        _EngineCard(
-          engine: engine,
-          signature: _overviewSignature,
-          active: widget.active,
-          builder: (BuildContext context) =>
-              _historyCard(context, engine.insights),
-        ),
       ],
     );
   }
 
   // ------------------------------------------------------------------
-  // Block 1: status conclusion strip. Facts only, each cell drills
-  // into the matching place (peer pattern: dashboard counts open
-  // the filtered list; errors open the log center pre-filtered).
-  // ------------------------------------------------------------------
-  Widget _statusStrip(BuildContext context) {
-    final InsightsSnapshot snap = engine.insights;
-    final int sessionTotal =
-        snap.sessionDownlinkBytes + snap.sessionUplinkBytes;
-    final List<OutboundHits> hits = engine.outboundHits;
-    final OutboundHits? hottest = hits.isEmpty ? null : hits.first;
-    final int errors = engine.importantErrorCount;
-    final List<DecisionSliceData> slices = decisionSlicesFromHits(hits);
-    final int totalBytes =
-        slices.fold(0, (int sum, DecisionSliceData x) => sum + x.bytes);
-    final int totalConns =
-        slices.fold(0, (int sum, DecisionSliceData x) => sum + x.connections);
-    final bool byBytes = totalBytes > 0;
-    final int totalWeight = byBytes ? totalBytes : totalConns;
-    String labelOf(DecisionKind kind) => switch (kind) {
-          DecisionKind.proxy => context.pick('走代理', 'Proxy'),
-          DecisionKind.direct => context.tr('直连'),
-          DecisionKind.block => context.tr('拦截'),
-          DecisionKind.dns => 'DNS',
-          DecisionKind.unknown => context.tr('未知出口'),
-        };
-    Color colorOf(DecisionKind kind) => switch (kind) {
-          DecisionKind.proxy => AppColors.accentBlue,
-          DecisionKind.direct => context.palette.success,
-          DecisionKind.block => context.palette.danger,
-          DecisionKind.dns => context.palette.warning,
-          DecisionKind.unknown => AppColors.neutral,
-        };
-    final String headline = engine.connected
-        ? _awaitingTrafficReport
-            ? context.pick(
-                '已连接 ${formatDuration(snap.connectedSeconds)} · 等待内核上报流量 · 活跃 ${engine.activeConnections} 条',
-                'Connected ${formatDuration(snap.connectedSeconds)} · waiting for core traffic report · ${engine.activeConnections} live')
-            : context.pick(
-                '已连接 ${formatDuration(snap.connectedSeconds)} · 本次 ${_bytes(sessionTotal)} · 活跃 ${engine.activeConnections} 条',
-                'Connected ${formatDuration(snap.connectedSeconds)} · ${_bytes(sessionTotal)} this session · ${engine.activeConnections} live')
-        : context.pick('未连接 · 本次 ${_bytes(sessionTotal)}',
-            'Disconnected · ${_bytes(sessionTotal)} this session');
-    return SectionCard(
-      title: context.pick('现在怎么样', 'Right now'),
-      subtitle: engine.connected
-          ? context.pick('本次会话', 'This session')
-          : context.pick('未连接 · 上次会话口径', 'Disconnected · last session'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Wrap(
-            spacing: AppSpacing.sm,
-            runSpacing: AppSpacing.xs,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              Text(
-                headline,
-                style: AppText.of(context)
-                    .bodySmall(context.palette.textPrimary)
-                    .copyWith(fontWeight: FontWeight.w700),
-              ),
-              Semantics(
-                button: true,
-                label: context.pick('重要错误 $errors', 'Errors $errors'),
-                onTap: () =>
-                    showLogCenter(context, engine: engine, initialLevel: '错误'),
-                child: ExcludeSemantics(
-                  child: InkWell(
-                    onTap: () => showLogCenter(context,
-                        engine: engine, initialLevel: '错误'),
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 44),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-                      decoration: BoxDecoration(
-                        color: errors > 0
-                            ? context.palette.danger.withValues(alpha: 0.12)
-                            : context.palette.surfaceMuted,
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                      ),
-                      child: Center(
-                        widthFactor: 1,
-                        heightFactor: 1,
-                        child: Text(
-                          context.pick('重要错误 $errors', 'Errors $errors'),
-                          style: AppText.of(context).caption().copyWith(
-                                color: errors > 0
-                                    ? context.palette.danger
-                                    : context.palette.textSecondary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          if (totalWeight == 0)
-            Text(
-              _awaitingTrafficReport
-                  ? context.pick('统计订阅未接通 · 等待内核上报，暂不能判断去向（不代表没有流量）',
-                      'Stats subscription not connected · waiting for core report; route share unknown (not zero traffic)')
-                  : context.pick('暂无去向数据 · 产生流量后显示代理 / 直连占比',
-                      'No route data yet · proxy/direct share appears with traffic'),
-              style: AppText.of(context).caption(),
-            )
-          else
-            Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.xs,
-              children: <Widget>[
-                for (final DecisionSliceData slice in slices)
-                  Semantics(
-                    button: true,
-                    selected: _connDecisionFilter == slice.kind &&
-                        _detail == _Detail.connections,
-                    label:
-                        '${labelOf(slice.kind)} ${((byBytes ? slice.bytes : slice.connections) / totalWeight * 100).toStringAsFixed(0)}%',
-                    onTap: () => setState(() {
-                      _detail = _Detail.connections;
-                      _connStatus = _ConnStatus.live;
-                      _connDecisionFilter =
-                          _connDecisionFilter == slice.kind ? null : slice.kind;
-                      _selectedDecision = _connDecisionFilter;
-                      _connCap = _connPage;
-                    }),
-                    child: ExcludeSemantics(
-                      child: InkWell(
-                        onTap: () => setState(() {
-                          _detail = _Detail.connections;
-                          _connStatus = _ConnStatus.live;
-                          _connDecisionFilter =
-                              _connDecisionFilter == slice.kind
-                                  ? null
-                                  : slice.kind;
-                          _selectedDecision = _connDecisionFilter;
-                          _connCap = _connPage;
-                        }),
-                        borderRadius: BorderRadius.circular(AppRadius.pill),
-                        child: Container(
-                          constraints: const BoxConstraints(minHeight: 44),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: AppSpacing.sm,
-                              vertical: AppSpacing.xs),
-                          decoration: BoxDecoration(
-                            color: _connDecisionFilter == slice.kind &&
-                                    _detail == _Detail.connections
-                                ? colorOf(slice.kind).withValues(alpha: 0.16)
-                                : context.palette.surfaceMuted,
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                          ),
-                          child: Center(
-                            widthFactor: 1,
-                            heightFactor: 1,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: <Widget>[
-                                Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    color: colorOf(slice.kind),
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                                const SizedBox(width: AppSpacing.xs),
-                                Flexible(
-                                  child: Text(
-                                    '${labelOf(slice.kind)} ${((byBytes ? slice.bytes : slice.connections) / totalWeight * 100).toStringAsFixed(0)}%',
-                                    style: AppText.of(context)
-                                        .caption()
-                                        .copyWith(fontWeight: FontWeight.w600),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          if (hottest != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.xs),
-            Text(
-              context.pick(
-                  '最热出口 ${hottest.outbound.isEmpty ? '未知出口' : hottest.outbound} · ${_bytes(hottest.totalBytes)}',
-                  'Hottest exit ${hottest.outbound.isEmpty ? 'unknown' : hottest.outbound} · ${_bytes(hottest.totalBytes)}'),
-              style: AppText.of(context).caption(),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------------
-  // Block 2: 现在 — destinations (session cumulative) / live
-  // connections / recently closed, one card with counted segments.
+  // The one card: destinations / apps / connections, counted
+  // segments, shared search + sort, colour-coded route rows.
   // ------------------------------------------------------------------
   Widget _nowCard(BuildContext context) {
     final List<String> options = <String>[
@@ -673,6 +339,27 @@ class _InsightsPageState extends State<InsightsPage> {
             }),
           ),
           const SizedBox(height: AppSpacing.md),
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: _searchField(
+                  controller: _connSearch,
+                  query: _connQuery,
+                  hint: context.pick('搜索域名、应用、出口', 'Search host, app, exit'),
+                  onChanged: (String v) => setState(() {
+                    _connQuery = v;
+                    _destCap = _destPage;
+                    _appCap = _destPage;
+                    _connCap = _connPage;
+                    _closedCap = _connPage;
+                  }),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              _sortButton(context),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
           switch (_detail) {
             _Detail.destinations => _destinationsContent(context),
             _Detail.apps => _appsContent(context),
@@ -684,329 +371,224 @@ class _InsightsPageState extends State<InsightsPage> {
   }
 
   // ------------------------------------------------------------------
-  // Block 3: 本次会话去向 — decision share bar on top, then
-  // by-policy (default) or by-rule ranking. One card replaces the
-  // old decision donut + by-policy + exit donut + rule ranking.
+  // Route colour + sort helpers (shared by all three tabs).
   // ------------------------------------------------------------------
-  Widget _routingCard(BuildContext context) {
-    final List<String> options = <String>[
-      context.pick('按策略', 'By policy'),
-      context.pick('按规则', 'By rule'),
-    ];
-    final List<DecisionSliceData> slices =
-        decisionSlicesFromHits(engine.outboundHits);
-    final int totalBytes =
-        slices.fold(0, (int sum, DecisionSliceData x) => sum + x.bytes);
-    final int totalConns =
-        slices.fold(0, (int sum, DecisionSliceData x) => sum + x.connections);
-    final bool byBytes = totalBytes > 0;
-    final int totalWeight = byBytes ? totalBytes : totalConns;
-    String labelOf(DecisionKind kind) => switch (kind) {
-          DecisionKind.proxy => context.pick('走代理', 'Proxy'),
-          DecisionKind.direct => context.tr('直连'),
-          DecisionKind.block => context.tr('拦截'),
-          DecisionKind.dns => 'DNS',
-          DecisionKind.unknown => context.tr('未知出口'),
-        };
-    final String summary = totalWeight == 0
-        ? _awaitingTrafficReport
-            ? context.pick('等待内核上报', 'Waiting for core report')
-            : context.pick('暂无命中数据', 'No hit data yet')
-        : slices
-            .map((DecisionSliceData x) =>
-                '${labelOf(x.kind)} ${((byBytes ? x.bytes : x.connections) / totalWeight * 100).toStringAsFixed(0)}%')
-            .join(' · ');
-    return SectionCard(
-      title: context.pick('本次会话去向', 'Where traffic went'),
-      subtitle: summary,
-      trailing: _expandToggle(
-        context,
-        expanded: _routingExpanded,
-        onTap: () => setState(() => _routingExpanded = !_routingExpanded),
-      ),
-      child: !_routingExpanded
-          ? const SizedBox.shrink()
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                _decisionBar(context),
-                const SizedBox(height: AppSpacing.md),
-                SegmentedCapsule(
-                  options: options,
-                  selected: options[_routingView.index],
-                  onSelected: (String label) => setState(() {
-                    _routingView = _RoutingView.values[options.indexOf(label)];
-                  }),
-                ),
-                const SizedBox(height: AppSpacing.md),
-                switch (_routingView) {
-                  _RoutingView.policy => _byPolicyContent(context),
-                  _RoutingView.rule => _ruleRankingContent(context),
-                },
-              ],
-            ),
-    );
+  Color _kindColor(BuildContext context, DecisionKind kind) => switch (kind) {
+        DecisionKind.proxy => AppColors.catViolet,
+        DecisionKind.direct => AppColors.catBlue,
+        DecisionKind.block => context.palette.danger,
+        DecisionKind.dns => context.palette.warning,
+        DecisionKind.unknown => AppColors.neutral,
+      };
+
+  String _kindLabel(BuildContext context, DecisionKind kind) => switch (kind) {
+        DecisionKind.proxy => context.pick('代理', 'Proxy'),
+        DecisionKind.direct => context.tr('直连'),
+        DecisionKind.block => context.tr('拦截'),
+        DecisionKind.dns => 'DNS',
+        DecisionKind.unknown => context.pick('未知去向', 'Unknown route'),
+      };
+
+  /// One kind when every exit agrees; mixed exits stay honestly
+  /// unknown-grey instead of painting the row by its first exit.
+  DecisionKind _kindOfOutbounds(List<String> outbounds) {
+    if (outbounds.isEmpty) return DecisionKind.unknown;
+    final Set<DecisionKind> kinds = <DecisionKind>{
+      for (final String o in outbounds) _decisionKindOf(o, ''),
+    };
+    return kinds.length == 1 ? kinds.single : DecisionKind.unknown;
   }
 
-  Widget _expandToggle(
-    BuildContext context, {
-    required bool expanded,
+  /// Colour-route row shell: left colour bar + tinted ground, so
+  /// proxy / direct / block reads at a glance (彩色去向版）.
+  Widget _routeRow({
+    required BuildContext context,
+    required DecisionKind kind,
     required VoidCallback onTap,
+    required Widget child,
+    Key? key,
   }) {
-    final String label = expanded
-        ? context.pick('收起', 'Collapse')
-        : context.pick('展开', 'Expand');
-    return Semantics(
-      button: true,
-      expanded: expanded,
-      label: label,
-      onTap: onTap,
-      child: ExcludeSemantics(
-        child: TextButton.icon(
-          style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
-          onPressed: onTap,
-          icon:
-              Icon(expanded ? Icons.expand_less : Icons.expand_more, size: 18),
-          label: Text(label),
-        ),
-      ),
-    );
-  }
-
-  /// Decision share as one stacked bar + tappable legend chips
-  /// (proxy share at a glance; direct share anomaly is visible
-  /// without a donut). Weighted by bytes, falling back to
-  /// connection count while bytes are still 0.
-  Widget _decisionBar(BuildContext context) {
-    final List<DecisionSliceData> slices =
-        decisionSlicesFromHits(engine.outboundHits);
-    final int totalBytes =
-        slices.fold(0, (int sum, DecisionSliceData s) => sum + s.bytes);
-    final int totalConnections =
-        slices.fold(0, (int sum, DecisionSliceData s) => sum + s.connections);
-    final bool byBytes = totalBytes > 0;
-    int weightOf(DecisionSliceData s) => byBytes ? s.bytes : s.connections;
-    final int totalWeight = byBytes ? totalBytes : totalConnections;
-    String labelOf(DecisionKind kind) => switch (kind) {
-          DecisionKind.proxy => context.pick('走代理', 'Proxy'),
-          DecisionKind.direct => context.tr('直连'),
-          DecisionKind.block => context.tr('拦截'),
-          DecisionKind.dns => 'DNS',
-          DecisionKind.unknown => context.tr('未知出口'),
-        };
-    Color colorOf(DecisionKind kind) => switch (kind) {
-          DecisionKind.proxy => AppColors.accentBlue,
-          DecisionKind.direct => context.palette.success,
-          DecisionKind.block => context.palette.danger,
-          DecisionKind.dns => context.palette.warning,
-          DecisionKind.unknown => AppColors.neutral,
-        };
-    if (totalWeight == 0) {
-      return _emptyRow(
-        context,
-        icon: Icons.alt_route_outlined,
-        title: _awaitingTrafficReport
-            ? context.pick('等待内核上报', 'Waiting for core report')
-            : context.pick('暂无命中数据', 'No hit data yet'),
-        detail: _awaitingTrafficReport
-            ? context.pick('统计订阅未接通：内核还没上报本次会话数据，暂不能判断去向，不代表没有流量。',
-                'Stats subscription not connected: no session data reported yet, so route share is unknown — not zero traffic.')
-            : engine.connected
-                ? context.pick('内核运行中，等待连接事件上报；产生流量后这里会按真实命中画占比。',
-                    'Core running; shares appear from real hits once traffic flows.')
-                : context.pick('连接并产生流量后，这里会按出口命中画占比；不会用策略条数冒充。',
-                    'Connect and generate traffic; shares come from real exit hits, never policy counts.'),
-      );
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          context.pick(
-              '决策占比 · 按${byBytes ? '流量' : '连接数'}加权 · 共 $totalConnections 条连接',
-              'Decision share · by ${byBytes ? 'traffic' : 'connections'} · $totalConnections conns'),
-          style: AppText.of(context).caption(),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-          child: Row(
-            children: <Widget>[
-              for (final DecisionSliceData s in slices)
-                if (weightOf(s) > 0)
-                  Expanded(
-                    flex:
-                        math.max(1, (weightOf(s) / totalWeight * 1000).round()),
-                    child: Semantics(
-                      button: true,
-                      selected: _selectedDecision == s.kind,
-                      label: labelOf(s.kind),
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onTap: () => setState(() {
-                          _selectedDecision =
-                              _selectedDecision == s.kind ? null : s.kind;
-                          _detail = _Detail.connections;
-                          _connStatus = _ConnStatus.live;
-                          _connDecisionFilter = _selectedDecision;
-                        }),
-                        // 44px tap target; the painted bar stays
-                        // 14px, centred in the hit area.
-                        child: SizedBox(
-                          height: 44,
-                          child: Center(
-                            child: Container(
-                              height: 14,
-                              color: colorOf(s.kind).withValues(
-                                  alpha: _selectedDecision == null ||
-                                          _selectedDecision == s.kind
-                                      ? 1
-                                      : 0.35),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-            ],
+    final Color color = _kindColor(context, kind);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      child: Material(
+        key: key,
+        color: color.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.md),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 56),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              border: Border(left: BorderSide(color: color, width: 4)),
+            ),
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.sm, vertical: AppSpacing.s7),
+            child: child,
           ),
         ),
-        const SizedBox(height: AppSpacing.sm),
-        Wrap(
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.xs,
-          children: <Widget>[
-            for (final DecisionSliceData s in slices)
-              Semantics(
-                button: true,
-                selected: _selectedDecision == s.kind,
-                label:
-                    '${labelOf(s.kind)} ${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}% · ${_bytes(s.bytes)}',
-                onTap: () => setState(() {
-                  _selectedDecision =
-                      _selectedDecision == s.kind ? null : s.kind;
-                  _detail = _Detail.connections;
-                  _connStatus = _ConnStatus.live;
-                  _connDecisionFilter = _selectedDecision;
-                }),
-                child: ExcludeSemantics(
-                  child: GestureDetector(
-                    key: ValueKey<DecisionKind>(s.kind),
-                    onTap: () => setState(() {
-                      _selectedDecision =
-                          _selectedDecision == s.kind ? null : s.kind;
-                      _detail = _Detail.connections;
-                      _connStatus = _ConnStatus.live;
-                      _connDecisionFilter = _selectedDecision;
-                    }),
-                    child: Opacity(
-                      opacity: _selectedDecision == null ||
-                              _selectedDecision == s.kind
-                          ? 1
-                          : 0.45,
-                      child: Container(
-                        constraints: const BoxConstraints(minHeight: 44),
-                        // No alignment: an aligned Container expands
-                        // to the Wrap's full width (giant full-row
-                        // pill). Center with factors shrink-wraps.
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-                        decoration: BoxDecoration(
-                          color: context.palette.surfaceMuted,
-                          borderRadius: BorderRadius.circular(AppRadius.pill),
-                        ),
-                        child: Center(
-                          widthFactor: 1,
-                          heightFactor: 1,
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: <Widget>[
-                              Container(
-                                width: 8,
-                                height: 8,
-                                decoration: BoxDecoration(
-                                  color: colorOf(s.kind),
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                              const SizedBox(width: AppSpacing.xs),
-                              Flexible(
-                                child: Text(
-                                  '${labelOf(s.kind)} ${(weightOf(s) / totalWeight * 100).toStringAsFixed(0)}% · ${_bytes(s.bytes)}',
-                                  style: AppText.of(context).caption(),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ],
+      ),
     );
   }
 
-  // ------------------------------------------------------------------
-  // Block 4: 流量历史 — range lives inside this card (the only
-  // block it drives), compact totals + chart + comparison, plus
-  // subscription quota warnings only when near a limit.
-  // ------------------------------------------------------------------
-  Widget _historyCard(BuildContext context, InsightsSnapshot snap) {
-    final List<String> rangeOptions = <String>[
-      for (final _Range r in _Range.values) _rangeLabel(context, r),
-    ];
-    final int todayTotal = snap.todayDownlinkBytes + snap.todayUplinkBytes;
-    final int weekTotal = engine
-        .dailyTrafficLastDays(7)
-        .fold(0, (int sum, DailyTraffic d) => sum + d.totalBytes);
-    Widget expandedContent(BuildContext context) => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            SegmentedCapsule(
-              options: rangeOptions,
-              selected: _rangeLabel(context, _range),
-              onSelected: (String label) => setState(() {
-                _range = _Range.values[rangeOptions.indexOf(label)];
-                _selectedBar = null;
-                _selectedBarRange = null;
-              }),
+  String _sortLabel(BuildContext context) {
+    final String base = switch (_sort) {
+      _SortKind.traffic => context.pick('按流量', 'By traffic'),
+      _SortKind.time => context.pick('按时间', 'By time'),
+      _SortKind.connections => context.pick('按连接数', 'By connections'),
+      _SortKind.name => context.pick('按名称', 'By name'),
+    };
+    return '$base ${_sortAscending ? '↑' : '↓'}';
+  }
+
+  /// Comparator honouring kind + direction. Name ascending is
+  /// A→Z; the numeric kinds default big/new first (↓).
+  int _compareSort({
+    required int trafficA,
+    required int trafficB,
+    required DateTime timeA,
+    required DateTime timeB,
+    required int connsA,
+    required int connsB,
+    required String nameA,
+    required String nameB,
+  }) {
+    final int c = switch (_sort) {
+      _SortKind.traffic => trafficB.compareTo(trafficA),
+      _SortKind.time => timeB.compareTo(timeA),
+      _SortKind.connections => connsB.compareTo(connsA),
+      _SortKind.name => nameA.toLowerCase().compareTo(nameB.toLowerCase()),
+    };
+    final int directed =
+        _sort == _SortKind.name ? c : (_sortAscending ? -c : c);
+    return directed != 0
+        ? directed
+        : nameA.toLowerCase().compareTo(nameB.toLowerCase());
+  }
+
+  void _applySort(_SortKind kind, bool ascending) {
+    setState(() {
+      _sort = kind;
+      _sortAscending = ascending;
+      // A new sort re-orders immediately; afterwards the frozen
+      // order holds until 重排 (rows never jump under a finger).
+      _resortScopes.addAll(<String>['dest', 'apps']);
+      _stableOrders.removeWhere(
+          (String scope, List<String> _) => scope.startsWith('conn-'));
+    });
+  }
+
+  Widget _sortButton(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: '${context.pick('排序', 'Sort')}: ${_sortLabel(context)}',
+      child: Material(
+        color: context.palette.primarySolid,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: InkWell(
+          onTap: () => _showSortSheet(context),
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44),
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+            child: Center(
+              widthFactor: 1,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 132),
+                child: Text(
+                  _sortLabel(context),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.of(context).caption().copyWith(
+                        color: context.palette.onPrimary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
             ),
-            const SizedBox(height: AppSpacing.md),
-            _overviewContent(context, snap),
-          ],
-        );
-    Widget body(BuildContext context) => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            // Quota/expiry risk never hides inside the fold.
-            ..._quotaWarnings(context),
-            if (_historyExpanded) ...<Widget>[
-              const SizedBox(height: AppSpacing.md),
-              expandedContent(context),
-            ],
-          ],
-        );
-    final AppController? controller = widget.controller;
-    return SectionCard(
-      title: context.pick('流量历史', 'Traffic history'),
-      subtitle: context.pick(
-          '今日 ${_bytes(todayTotal)} · 近 7 天 ${_bytes(weekTotal)}',
-          'Today ${_bytes(todayTotal)} · 7 days ${_bytes(weekTotal)}'),
-      trailing: _expandToggle(
-        context,
-        expanded: _historyExpanded,
-        onTap: () => setState(() => _historyExpanded = !_historyExpanded),
+          ),
+        ),
       ),
-      child: controller == null
-          ? body(context)
-          : ListenableBuilder(
-              listenable: controller,
-              builder: (BuildContext context, Widget? child) => body(context),
+    );
+  }
+
+  void _showSortSheet(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (BuildContext sheetContext) {
+        Widget option(_SortKind kind, String label, IconData icon) {
+          final bool selected = _sort == kind;
+          return ListTile(
+            minTileHeight: 52,
+            leading: Icon(icon,
+                color: selected
+                    ? sheetContext.palette.primarySolid
+                    : sheetContext.palette.textSecondary),
+            title: Text(label,
+                style: TextStyle(
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500)),
+            trailing: selected
+                ? Icon(Icons.check, color: sheetContext.palette.primarySolid)
+                : null,
+            onTap: () {
+              Navigator.of(sheetContext).pop();
+              _applySort(kind, _sortAscending);
+            },
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(AppSpacing.page, AppSpacing.s10,
+                AppSpacing.page, AppSpacing.lg),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: sheetContext.palette.border,
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Text(sheetContext.pick('排序', 'Sort'),
+                    style: AppText.of(sheetContext).sectionTitle()),
+                const SizedBox(height: AppSpacing.sm),
+                option(
+                    _SortKind.traffic,
+                    sheetContext.pick('按流量', 'By traffic'),
+                    Icons.data_usage_outlined),
+                option(_SortKind.time, sheetContext.pick('按时间', 'By time'),
+                    Icons.schedule_outlined),
+                option(
+                    _SortKind.connections,
+                    sheetContext.pick('按连接数', 'By connections'),
+                    Icons.cable_outlined),
+                option(_SortKind.name, sheetContext.pick('按名称', 'By name'),
+                    Icons.sort_by_alpha_outlined),
+                const Divider(),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(sheetContext.pick(
+                      '升序（小到大 / 旧到新）', 'Ascending (small / old first)')),
+                  value: _sortAscending,
+                  onChanged: (bool v) {
+                    Navigator.of(sheetContext).pop();
+                    _applySort(_sort, v);
+                  },
+                ),
+              ],
             ),
+          ),
+        );
+      },
     );
   }
 
@@ -1017,7 +599,7 @@ class _InsightsPageState extends State<InsightsPage> {
         Text(context.tr('洞察'), style: AppText.of(context).pageTitle()),
         const SizedBox(height: AppSpacing.xxs),
         Text(
-          context.tr('流量、去向与连接记录'),
+          context.pick('谁在走哪条路', 'Who goes which way'),
           style: AppText.of(context).bodySmall(),
         ),
       ],
@@ -1094,57 +676,21 @@ class _InsightsPageState extends State<InsightsPage> {
     );
   }
 
-  // ------------------------------------------------------------------
-  // Traffic overview: real totals + recent-rate bars
-  // ------------------------------------------------------------------
-  Widget _overviewContent(BuildContext context, InsightsSnapshot snap) {
-    final (int rangeDown, int rangeUp) = _rangeTotals(snap);
-    final int rangeTotal = rangeDown + rangeUp;
-    final int lifetimeTotal = snap.totalDownlinkBytes + snap.totalUplinkBytes;
-    final String rangeName = switch (_range) {
-      _Range.today => context.pick('今日流量', 'Today'),
-      _Range.week => context.pick('近 7 天流量', 'Last 7 days'),
-      _Range.month => context.pick('近 30 天流量', 'Last 30 days'),
-    };
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: AppSpacing.sm,
-          runSpacing: AppSpacing.xs,
-          children: <Widget>[
-            Text(
-              _bytes(rangeTotal),
-              style: AppText.of(context).numeric(size: 30),
-            ),
-            Text(rangeName, style: AppText.of(context).caption()),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        _splitBar(context, rangeDown, rangeUp),
-        const SizedBox(height: AppSpacing.sm),
-        Wrap(
-          spacing: AppSpacing.lg,
-          runSpacing: AppSpacing.xs,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          children: <Widget>[
-            _legendDot(context, AppColors.accent,
-                '${context.tr('下载')} ${_bytes(rangeDown)}'),
-            _legendDot(context, context.palette.success,
-                '${context.tr('上传')} ${_bytes(rangeUp)}'),
-            Text(
-              context.pick('累计 ${_bytes(lifetimeTotal)}',
-                  'Lifetime ${_bytes(lifetimeTotal)}'),
-              style: AppText.of(context).caption(),
-            ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.md),
-        _barChartArea(context),
-        const SizedBox(height: AppSpacing.md),
-        _comparisonRow(context),
-      ],
+  /// Quota warnings as one small line under the header (the
+  /// history card that used to host them is deleted).
+  Widget _quotaLine(BuildContext context) {
+    final AppController? controller = widget.controller;
+    if (controller == null) return const SizedBox.shrink();
+    return ListenableBuilder(
+      listenable: Listenable.merge(<Listenable>[engine, controller]),
+      builder: (BuildContext context, Widget? child) {
+        final List<Widget> warnings = _quotaWarnings(context);
+        if (warnings.isEmpty) return const SizedBox.shrink();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: warnings,
+        );
+      },
     );
   }
 
@@ -1171,8 +717,8 @@ class _InsightsPageState extends State<InsightsPage> {
         if (remaining <= 0) {
           parts.add(context.pick('流量已用完', 'quota exhausted'));
         } else if (remaining < meta.totalBytes * 0.1) {
-          parts.add(context.pick(
-              '剩余流量 ${_bytes(remaining)}', '${_bytes(remaining)} left'));
+          parts.add(context.pick('剩余流量 ${formatBytes(remaining)}',
+              '${formatBytes(remaining)} left'));
           if (dailyAvg > 0) {
             parts.add(context.pick('按近 7 天日均约可用 ${remaining ~/ dailyAvg} 天',
                 '~${remaining ~/ dailyAvg} days at 7-day average'));
@@ -1210,427 +756,6 @@ class _InsightsPageState extends State<InsightsPage> {
     }
     return warnings;
   }
-
-  /// 今日 vs 昨日 / 近 7 天日均 / 近 30 天峰值日, all from the
-  /// persisted daily buckets. Today is a partial day and is
-  /// labelled as such; a zero yesterday shows 无记录 instead of
-  /// an infinite percentage.
-  Widget _comparisonRow(BuildContext context) {
-    final List<DailyTraffic> month = engine.dailyTrafficLastDays(30);
-    final DailyTraffic today = month.last;
-    final DailyTraffic yesterday = month[month.length - 2];
-    final int weekTotal = month
-        .sublist(month.length - 7)
-        .fold(0, (int sum, DailyTraffic d) => sum + d.totalBytes);
-    DailyTraffic peak = month.first;
-    for (final DailyTraffic d in month) {
-      if (d.totalBytes > peak.totalBytes) peak = d;
-    }
-    String dayLabel(String day) {
-      final List<String> parts = day.split('-');
-      return context.pick('${int.parse(parts[1])}月${int.parse(parts[2])}日',
-          '${parts[1]}/${parts[2]}');
-    }
-
-    final String vsYesterday = yesterday.totalBytes == 0
-        ? context.pick('昨日无记录', 'No record yesterday')
-        : () {
-            final double pct = (today.totalBytes - yesterday.totalBytes) /
-                yesterday.totalBytes *
-                100;
-            final String sign = pct >= 0 ? '▲' : '▼';
-            return context.pick(
-              '昨日 ${_bytes(yesterday.totalBytes)} · $sign${pct.abs().toStringAsFixed(0)}%',
-              'Yesterday ${_bytes(yesterday.totalBytes)} · $sign${pct.abs().toStringAsFixed(0)}%',
-            );
-          }();
-    final List<Widget> stats = <Widget>[
-      Expanded(
-        child: _miniStat(
-          context,
-          label: context.pick('今日（未满一天）', 'Today (partial)'),
-          value: _bytes(today.totalBytes),
-          detail: vsYesterday,
-        ),
-      ),
-      Expanded(
-        child: _miniStat(
-          context,
-          label: context.pick('近 7 天日均', '7-day daily avg'),
-          value: _bytes(weekTotal ~/ 7),
-          detail: context.pick('含今日 · 合计 ${_bytes(weekTotal)}',
-              'Incl. today · ${_bytes(weekTotal)} total'),
-        ),
-      ),
-      Expanded(
-        child: _miniStat(
-          context,
-          label: context.pick('峰值日（近 30 天）', 'Peak day (30d)'),
-          value: _bytes(peak.totalBytes),
-          detail: peak.totalBytes == 0
-              ? context.pick('暂无记录', 'No record yet')
-              : dayLabel(peak.day),
-        ),
-      ),
-    ];
-    // Same reflow rule as the status strip: three columns only
-    // when they fit, otherwise 2 + 1 so labels/values are not
-    // truncated at 320px / 2x text.
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final double scale = MediaQuery.textScalerOf(context).scale(1);
-        if (constraints.maxWidth / scale >= 300) {
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: stats,
-          );
-        }
-        return Column(
-          children: <Widget>[
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[stats[0], stats[1]],
-            ),
-            const SizedBox(height: AppSpacing.md),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[stats[2], const Expanded(child: SizedBox())],
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Widget _splitBar(BuildContext context, int downlinkBytes, int uplinkBytes) {
-    final int total = downlinkBytes + uplinkBytes;
-    final double downRatio = total == 0 ? 0.5 : downlinkBytes / total;
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(AppRadius.pill),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            flex: math.max(1, (downRatio * 1000).round()),
-            child: Container(
-              height: 8,
-              color:
-                  total == 0 ? context.palette.surfaceMuted : AppColors.accent,
-            ),
-          ),
-          Expanded(
-            flex: math.max(1, ((1 - downRatio) * 1000).round()),
-            child: Container(
-              height: 8,
-              color: total == 0
-                  ? context.palette.surfaceMuted
-                  : context.palette.success,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _legendDot(BuildContext context, Color color, String label) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: AppSpacing.s6),
-        Flexible(
-          child: Text(label, style: AppText.of(context).caption()),
-        ),
-      ],
-    );
-  }
-
-  Widget _miniStat(
-    BuildContext context, {
-    required String label,
-    required String value,
-    required String detail,
-  }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(
-          label,
-          style: AppText.of(context).caption(),
-        ),
-        const SizedBox(height: AppSpacing.xxs),
-        // Wrap at normal size instead of FittedBox-shrinking
-        // the byte total / ellipsizing the comparison detail
-        // in a third-width column.
-        Text(
-          value,
-          style: AppText.of(context).numeric(size: 16),
-        ),
-        Text(
-          detail,
-          style: AppText.of(context).caption(),
-        ),
-      ],
-    );
-  }
-
-  /// Today: real recent throughput samples. 7天/30天: stacked
-  /// per-day totals from the persisted daily buckets.
-  /// Chart with tap-to-inspect: tapping selects the nearest bar
-  /// and the caller shows its date/time + up/down detail below.
-  Widget _tappableChart(
-    BuildContext context,
-    List<(double, double)> bars,
-  ) {
-    final int? selected = _selectedBarRange == _range ? _selectedBar : null;
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapDown: (TapDownDetails details) {
-            if (bars.isEmpty || constraints.maxWidth <= 0) return;
-            final double ratio =
-                (details.localPosition.dx / constraints.maxWidth)
-                    .clamp(0.0, 1.0);
-            final int index =
-                bars.length == 1 ? 0 : (ratio * (bars.length - 1)).round();
-            setState(() {
-              _selectedBar = index;
-              _selectedBarRange = _range;
-            });
-          },
-          child: SizedBox(
-            height: 130,
-            width: double.infinity,
-            child: RepaintBoundary(
-              child: CustomPaint(
-                painter: _AreaPainter(
-                  bars: bars,
-                  palette: context.palette,
-                  selectedIndex: selected,
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _barChartArea(BuildContext context) {
-    if (_range != _Range.today) {
-      return _dailyChartArea(context, _range == _Range.week ? 7 : 30);
-    }
-    final List<TrafficPoint> points = engine.trafficHistory
-        .where((TrafficPoint p) => !p.at.isBefore(_rangeStart))
-        .toList();
-    if (points.isEmpty) {
-      return _chartEmpty(
-        context,
-        context.pick('今日暂无流量采样', 'No samples today yet'),
-        engine.connected
-            ? context.pick('等待内核上报流量事件…', 'Waiting for core traffic events…')
-            : context.pick('连接后，这里会按采样点画出今日的速率柱状图。',
-                'Connect to see today\'s rate samples here.'),
-      );
-    }
-    final List<TrafficPoint> shown =
-        points.length > 24 ? points.sublist(points.length - 24) : points;
-    double maxMbps = 0.1;
-    for (final TrafficPoint p in shown) {
-      maxMbps = math.max(maxMbps, p.downloadMbps + p.uploadMbps);
-    }
-    String two(int v) => v.toString().padLeft(2, '0');
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                context.pick(
-                    '今日速率采样 · 今日累计 '
-                        '${_bytes(engine.insights.todayDownlinkBytes + engine.insights.todayUplinkBytes)}',
-                    'Today\'s rate samples · '
-                        '${_bytes(engine.insights.todayDownlinkBytes + engine.insights.todayUplinkBytes)} today'),
-                style: AppText.of(context).caption(),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Text(
-                context.pick('峰值 ${maxMbps.toStringAsFixed(1)} Mbps',
-                    'Peak ${maxMbps.toStringAsFixed(1)} Mbps'),
-                style: AppText.of(context).caption()),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        _tappableChart(
-          context,
-          shown
-              .map((TrafficPoint p) => (p.downloadMbps, p.uploadMbps))
-              .toList(),
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        Text(
-          () {
-            final int? sel = _selectedBarRange == _range ? _selectedBar : null;
-            if (sel == null || sel >= shown.length) {
-              return context.pick(
-                  '点柱查看该时刻上下行速率', 'Tap a bar for its up/down rate');
-            }
-            final TrafficPoint p = shown[sel];
-            return context.pick(
-              '${two(p.at.hour)}:${two(p.at.minute)}:${two(p.at.second)} · '
-                  '↓ ${p.downloadMbps.toStringAsFixed(1)} Mbps · '
-                  '↑ ${p.uploadMbps.toStringAsFixed(1)} Mbps',
-              '${two(p.at.hour)}:${two(p.at.minute)}:${two(p.at.second)} · '
-                  '↓ ${p.downloadMbps.toStringAsFixed(1)} Mbps · '
-                  '↑ ${p.uploadMbps.toStringAsFixed(1)} Mbps',
-            );
-          }(),
-          style: AppText.of(context)
-              .caption()
-              .copyWith(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: <Widget>[
-            Text(
-              '${two(shown.first.at.hour)}:${two(shown.first.at.minute)}',
-              style: AppText.of(context).caption(),
-            ),
-            Text(context.tr('现在'), style: AppText.of(context).caption()),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _dailyChartArea(BuildContext context, int days) {
-    final List<DailyTraffic> series = engine.dailyTrafficLastDays(days);
-    final int rangeTotal =
-        series.fold(0, (int sum, DailyTraffic d) => sum + d.totalBytes);
-    if (rangeTotal == 0) {
-      return _chartEmpty(
-        context,
-        context.pick('近 $days 天暂无流量记录', 'No traffic in the last $days days'),
-        context.pick(
-            '连接并产生流量后，这里会按天累计上下行画出柱状图；'
-                '按日统计上线之前的流量只计入累计总量，不会倒推填充。',
-            'Daily up/down bars appear after connecting; traffic from '
-                'before daily tracking only counts toward the lifetime total.'),
-      );
-    }
-    int peak = 0;
-    for (final DailyTraffic d in series) {
-      if (d.totalBytes > peak) peak = d.totalBytes;
-    }
-    String labelOf(String day) {
-      final List<String> parts = day.split('-');
-      return '${int.parse(parts[1])}/${int.parse(parts[2])}';
-    }
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                context.pick('近 $days 天按日流量 · 合计 ${_bytes(rangeTotal)}',
-                    'Daily traffic, last $days days · ${_bytes(rangeTotal)}'),
-                style: AppText.of(context).caption(),
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Text(context.pick('峰值 ${_bytes(peak)}', 'Peak ${_bytes(peak)}'),
-                style: AppText.of(context).caption()),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        _tappableChart(
-          context,
-          series
-              .map((DailyTraffic d) => (
-                    d.downlinkBytes.toDouble(),
-                    d.uplinkBytes.toDouble(),
-                  ))
-              .toList(),
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        Text(
-          () {
-            final int? sel = _selectedBarRange == _range ? _selectedBar : null;
-            if (sel == null || sel >= series.length) {
-              return context.pick(
-                  '点柱查看该日上下行', 'Tap a bar for that day\'s up/down');
-            }
-            final DailyTraffic d = series[sel];
-            final List<String> parts = d.day.split('-');
-            final String date = context.pick(
-                '${int.parse(parts[1])}月${int.parse(parts[2])}日',
-                '${parts[1]}/${parts[2]}');
-            return context.pick(
-              '$date · ↓ ${_bytes(d.downlinkBytes)} · '
-                  '↑ ${_bytes(d.uplinkBytes)} · 合计 ${_bytes(d.totalBytes)}',
-              '$date · ↓ ${_bytes(d.downlinkBytes)} · '
-                  '↑ ${_bytes(d.uplinkBytes)} · ${_bytes(d.totalBytes)} total',
-            );
-          }(),
-          style: AppText.of(context)
-              .caption()
-              .copyWith(fontWeight: FontWeight.w600),
-        ),
-        const SizedBox(height: AppSpacing.xs),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: <Widget>[
-            Text(labelOf(series.first.day),
-                style: AppText.of(context).caption()),
-            if (days == 30)
-              Text(labelOf(series[series.length ~/ 2].day),
-                  style: AppText.of(context).caption()),
-            Text(context.pick('今天', 'Today'),
-                style: AppText.of(context).caption()),
-          ],
-        ),
-      ],
-    );
-  }
-
-  Widget _chartEmpty(BuildContext context, String title, String detail) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-          vertical: AppSpacing.s10, horizontal: AppSpacing.sm),
-      child: Column(
-        children: <Widget>[
-          Icon(Icons.bar_chart_outlined,
-              size: 26, color: context.palette.textMuted),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            title,
-            style: AppText.of(context)
-                .body(context.palette.textPrimary)
-                .copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            detail,
-            style: AppText.of(context).bodySmall(),
-            textAlign: TextAlign.center,
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------------
-  // Hot destinations: live connections aggregated by host.
-  // ------------------------------------------------------------------
 
   // ------------------------------------------------------------------
   // Source-app labelling. 口径： TUN 真实应用显示应用名+包名；
@@ -1734,15 +859,25 @@ class _InsightsPageState extends State<InsightsPage> {
                     _originMatches(o, query) ||
                     _originTitle(context, o).toLowerCase().contains(query)))
             .toList();
+    final List<SessionDestination> sorted =
+        List<SessionDestination>.of(filtered)
+          ..sort((SessionDestination a, SessionDestination b) => _compareSort(
+                trafficA: a.totalBytes,
+                trafficB: b.totalBytes,
+                timeA: a.lastActiveAt,
+                timeB: b.lastActiveAt,
+                connsA: a.connections,
+                connsB: b.connections,
+                nameA: a.host,
+                nameB: b.host,
+              ));
     final bool stale =
-        _orderStale('dest', filtered, (SessionDestination d) => d.host);
+        _orderStale('dest', sorted, (SessionDestination d) => d.host);
     final List<SessionDestination> ordered =
-        _stabilize('dest', filtered, (SessionDestination d) => d.host);
+        _stabilize('dest', sorted, (SessionDestination d) => d.host);
     final List<SessionDestination> shown = ordered.take(_destCap).toList();
     final int totalBytes =
         destinations.fold(0, (int a, SessionDestination d) => a + d.totalBytes);
-    final SessionDestination? top =
-        destinations.isEmpty ? null : destinations.first;
     if (destinations.isEmpty) {
       return _emptyRow(
         context,
@@ -1765,19 +900,6 @@ class _InsightsPageState extends State<InsightsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _searchField(
-          controller: _connSearch,
-          query: _connQuery,
-          hint: context.pick('搜索应用 / 目的地 / 出口 / 策略',
-              'Search app / destination / exit / policy'),
-          onChanged: (String v) => setState(() {
-            _connQuery = v;
-            _destCap = _destPage;
-            _appCap = _destPage;
-            _connCap = _connPage;
-            _closedCap = _connPage;
-          }),
-        ),
         if (ordered.length > 1) _stableOrderRow(context, 'dest', stale),
         if (ordered.isEmpty)
           Padding(
@@ -1789,11 +911,8 @@ class _InsightsPageState extends State<InsightsPage> {
             ),
           )
         else
-          for (int i = 0; i < shown.length; i++) ...<Widget>[
-            _destinationRow(context, i + 1, shown[i], top!, totalBytes),
-            if (i != shown.length - 1)
-              Divider(height: 1, color: context.palette.border),
-          ],
+          for (final SessionDestination d in shown)
+            _destinationRow(context, d, totalBytes),
         _expandRow(
           shown: shown.length,
           total: ordered.length,
@@ -1807,95 +926,67 @@ class _InsightsPageState extends State<InsightsPage> {
 
   Widget _destinationRow(
     BuildContext context,
-    int rank,
     SessionDestination dest,
-    SessionDestination top,
     int totalBytes,
   ) {
-    final double ratio =
-        top.totalBytes == 0 ? 0 : dest.totalBytes / top.totalBytes;
-    return InkWell(
+    final DecisionKind kind = _kindOfOutbounds(dest.outbounds);
+    String two(int v) => v.toString().padLeft(2, '0');
+    return _routeRow(
+      context: context,
+      kind: kind,
       key: ValueKey<String>('dest-${dest.host}'),
       onTap: () => _showDestinationSheet(context, dest),
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                SizedBox(
-                  width: 22,
-                  child: Text(
-                    '$rank',
-                    style: AppText.of(context).mono(
-                      size: 13,
-                      color: context.palette.textMuted,
-                    ),
-                  ),
+                Text(
+                  dest.host,
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textPrimary)
+                      .copyWith(fontWeight: FontWeight.w700),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        dest.host,
-                        style: AppText.of(context)
-                            .bodySmall(context.palette.textPrimary)
-                            .copyWith(fontWeight: FontWeight.w600),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        context.pick(
-                          '本次 ${dest.connections} 条连接 · 活跃 ${dest.liveConnections}'
-                              '${dest.sourceApps.isEmpty ? '' : ' · 来源 ${dest.sourceApps.take(2).map((ConnectionOrigin o) => _originLabel(context, o)).join('、')}${dest.sourceApps.length > 2 ? ' 等 ${dest.sourceApps.length} 个' : ''}'}'
-                              '${dest.outbounds.isEmpty ? '' : ' · 经 ${dest.outbounds.join('、')}'}',
-                          '${dest.connections} this session · ${dest.liveConnections} live'
-                              '${dest.sourceApps.isEmpty ? '' : ' · from ${dest.sourceApps.take(2).map((ConnectionOrigin o) => _originLabel(context, o)).join(', ')}${dest.sourceApps.length > 2 ? ' +${dest.sourceApps.length - 2} more' : ''}'}'
-                              '${dest.outbounds.isEmpty ? '' : ' · via ${dest.outbounds.join(', ')}'}',
-                        ),
-                        style: AppText.of(context).caption(),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: <Widget>[
-                    Text(
-                      '${_bytes(dest.totalBytes)}'
-                      '${totalBytes > 0 ? ' · ${(dest.totalBytes / totalBytes * 100).toStringAsFixed(0)}%' : ''}',
-                      style: AppText.of(context).mono(size: 13),
-                    ),
-                    Text(
-                      '↓ ${_bytes(dest.downlinkBytes)}'
-                      ' ↑ ${_bytes(dest.uplinkBytes)}',
-                      style: AppText.of(context).caption(),
-                    ),
-                  ],
+                Text(
+                  <String>[
+                    _kindLabel(context, kind),
+                    if (dest.sourceApps.isNotEmpty)
+                      dest.sourceApps
+                          .take(2)
+                          .map((ConnectionOrigin o) => _originLabel(context, o))
+                          .join(context.pick('、', ', ')),
+                    if (dest.outbounds.isNotEmpty)
+                      context.pick('经 ${dest.outbounds.join('、')}',
+                          'via ${dest.outbounds.join(', ')}'),
+                  ].join(' · '),
+                  style: AppText.of(context).caption(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
-            const SizedBox(height: AppSpacing.s5),
-            Padding(
-              padding: const EdgeInsets.only(left: AppSpacing.s22),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                child: LinearProgressIndicator(
-                  value: ratio.clamp(0.0, 1.0),
-                  minHeight: 4,
-                  backgroundColor: context.palette.surfaceMuted,
-                  color: AppColors.accent,
-                ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Text(
+                '${formatBytes(dest.totalBytes)}'
+                '${totalBytes > 0 ? ' · ${(dest.totalBytes / totalBytes * 100).toStringAsFixed(0)}%' : ''}',
+                style: AppText.of(context).mono(size: 13),
               ),
-            ),
-          ],
-        ),
+              Text(
+                context.pick(
+                    '${dest.connections} 连接 · ${two(dest.lastActiveAt.hour)}:${two(dest.lastActiveAt.minute)}',
+                    '${dest.connections} conns · ${two(dest.lastActiveAt.hour)}:${two(dest.lastActiveAt.minute)}'),
+                style: AppText.of(context).caption(),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -1922,12 +1013,22 @@ class _InsightsPageState extends State<InsightsPage> {
                     .any((String d) => d.toLowerCase().contains(query)))
             .toList();
     String keyOf(SessionAppTraffic a) => a.origin.key;
-    final bool stale = _orderStale('apps', filtered, keyOf);
-    final List<SessionAppTraffic> ordered = _stabilize('apps', filtered, keyOf);
+    final List<SessionAppTraffic> sorted = List<SessionAppTraffic>.of(filtered)
+      ..sort((SessionAppTraffic a, SessionAppTraffic b) => _compareSort(
+            trafficA: a.totalBytes,
+            trafficB: b.totalBytes,
+            timeA: a.lastActiveAt,
+            timeB: b.lastActiveAt,
+            connsA: a.connections,
+            connsB: b.connections,
+            nameA: _originTitle(context, a.origin),
+            nameB: _originTitle(context, b.origin),
+          ));
+    final bool stale = _orderStale('apps', sorted, keyOf);
+    final List<SessionAppTraffic> ordered = _stabilize('apps', sorted, keyOf);
     final List<SessionAppTraffic> shown = ordered.take(_appCap).toList();
     final int totalBytes =
         apps.fold(0, (int sum, SessionAppTraffic a) => sum + a.totalBytes);
-    final SessionAppTraffic? top = apps.isEmpty ? null : apps.first;
     if (apps.isEmpty) {
       return _emptyRow(
         context,
@@ -1950,18 +1051,6 @@ class _InsightsPageState extends State<InsightsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _searchField(
-          controller: _connSearch,
-          query: _connQuery,
-          hint: context.pick('搜索应用 / 目的地 / 出口 / 策略',
-              'Search app / destination / exit / policy'),
-          onChanged: (String v) => setState(() {
-            _connQuery = v;
-            _appCap = _destPage;
-            _connCap = _connPage;
-            _closedCap = _connPage;
-          }),
-        ),
         if (ordered.length > 1) _stableOrderRow(context, 'apps', stale),
         if (ordered.isEmpty)
           Padding(
@@ -1973,11 +1062,8 @@ class _InsightsPageState extends State<InsightsPage> {
             ),
           )
         else
-          for (int i = 0; i < shown.length; i++) ...<Widget>[
-            _appRow(context, i + 1, shown[i], top!, totalBytes),
-            if (i != shown.length - 1)
-              Divider(height: 1, color: context.palette.border),
-          ],
+          for (final SessionAppTraffic a in shown)
+            _appRow(context, a, totalBytes),
         _expandRow(
           shown: shown.length,
           total: ordered.length,
@@ -1991,104 +1077,195 @@ class _InsightsPageState extends State<InsightsPage> {
 
   Widget _appRow(
     BuildContext context,
-    int rank,
     SessionAppTraffic app,
-    SessionAppTraffic top,
     int totalBytes,
   ) {
-    final double ratio =
-        top.totalBytes == 0 ? 0 : app.totalBytes / top.totalBytes;
+    final DecisionKind kind = _kindOfOutbounds(app.outbounds);
     final String policies = app.routeOutbounds
         .map((String head) => _policyNamesForHead(context, head))
         .toSet()
         .join(context.pick('、', ', '));
-    return InkWell(
+    String two(int v) => v.toString().padLeft(2, '0');
+    return _routeRow(
+      context: context,
+      kind: kind,
       key: ValueKey<String>('app-${app.origin.key}'),
       onTap: () => _showAppSheet(context, app),
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Row(
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                SizedBox(
-                  width: 22,
-                  child: Text(
-                    '$rank',
-                    style: AppText.of(context).mono(
-                      size: 13,
-                      color: context.palette.textMuted,
-                    ),
-                  ),
+                Text(
+                  _originTitle(context, app.origin),
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textPrimary)
+                      .copyWith(fontWeight: FontWeight.w700),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        _originTitle(context, app.origin),
-                        style: AppText.of(context)
-                            .bodySmall(context.palette.textPrimary)
-                            .copyWith(fontWeight: FontWeight.w600),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                      Text(
-                        <String>[
-                          _originDetail(context, app.origin),
-                          context.pick(
-                            '本次 ${app.connections} 条连接 · 活跃 ${app.liveConnections}',
-                            '${app.connections} this session · ${app.liveConnections} live',
-                          ),
-                          if (app.outbounds.isNotEmpty)
-                            context.pick('出口 ${app.outbounds.join('、')}',
-                                'exit ${app.outbounds.join(', ')}'),
-                          if (policies.isNotEmpty)
-                            context.pick(
-                                '策略走向 $policies', 'via policy $policies'),
-                        ].join(' · '),
-                        style: AppText.of(context).caption(),
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: <Widget>[
-                    Text(
-                      '${_bytes(app.totalBytes)}'
-                      '${totalBytes > 0 ? ' · ${(app.totalBytes / totalBytes * 100).toStringAsFixed(0)}%' : ''}',
-                      style: AppText.of(context).mono(size: 13),
-                    ),
-                    Text(
-                      '↓ ${_bytes(app.downlinkBytes)}'
-                      ' ↑ ${_bytes(app.uplinkBytes)}',
-                      style: AppText.of(context).caption(),
-                    ),
-                  ],
+                Text(
+                  <String>[
+                    _kindLabel(context, kind),
+                    _originDetail(context, app.origin),
+                    if (policies.isNotEmpty)
+                      context.pick('策略 $policies', 'policy $policies'),
+                    if (app.outbounds.isNotEmpty)
+                      context.pick('出口 ${app.outbounds.join('、')}',
+                          'exit ${app.outbounds.join(', ')}'),
+                  ].join(' · '),
+                  style: AppText.of(context).caption(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
-            const SizedBox(height: AppSpacing.s5),
-            Padding(
-              padding: const EdgeInsets.only(left: AppSpacing.s22),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                child: LinearProgressIndicator(
-                  value: ratio.clamp(0.0, 1.0),
-                  minHeight: 4,
-                  backgroundColor: context.palette.surfaceMuted,
-                  color: AppColors.accent,
-                ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Text(
+                '${formatBytes(app.totalBytes)}'
+                '${totalBytes > 0 ? ' · ${(app.totalBytes / totalBytes * 100).toStringAsFixed(0)}%' : ''}',
+                style: AppText.of(context).mono(size: 13),
               ),
+              Text(
+                context.pick(
+                    '${app.connections} 连接 · ${two(app.lastActiveAt.hour)}:${two(app.lastActiveAt.minute)}',
+                    '${app.connections} conns · ${two(app.lastActiveAt.hour)}:${two(app.lastActiveAt.minute)}'),
+                style: AppText.of(context).caption(),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Unified detail sheet pieces: six core rows, advanced fold
+  // (copy-details lives there), three bottom actions.
+  // ------------------------------------------------------------------
+  String _clock(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:${t.second.toString().padLeft(2, '0')}';
+
+  Widget _kvRow(BuildContext context, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Flexible(
+            flex: 2,
+            child: Text(label, style: AppText.of(context).caption()),
+          ),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            flex: 3,
+            child: SelectableText(
+              value,
+              style: AppText.of(context).bodySmall(context.palette.textPrimary),
             ),
-          ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _advancedSection(
+    BuildContext context, {
+    required List<(String, String)> rows,
+    required String copyText,
+  }) {
+    return ExpansionTile(
+      tilePadding: EdgeInsets.zero,
+      childrenPadding: EdgeInsets.zero,
+      title: Text(context.pick('高级信息', 'Advanced'),
+          style: AppText.of(context)
+              .bodySmall(context.palette.textPrimary)
+              .copyWith(fontWeight: FontWeight.w700)),
+      children: <Widget>[
+        for (final (String label, String value) in rows)
+          _kvRow(context, label, value),
+        const SizedBox(height: AppSpacing.sm),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: copyText));
+              if (context.mounted) {
+                showSkySnackBar(
+                    context, context.pick('详情已复制', 'Details copied'));
+              }
+            },
+            icon: const Icon(Icons.copy_outlined, size: 18),
+            label: Text(context.pick('复制详情', 'Copy details')),
+          ),
         ),
+        const SizedBox(height: AppSpacing.sm),
+      ],
+    );
+  }
+
+  Widget _detailActions(
+    BuildContext context, {
+    required InsightRulePrefill? prefill,
+    required String? copyText,
+    required String copyLabel,
+    required String? traceDomain,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.md),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: FilledButton.icon(
+              onPressed: widget.onAddRule == null || prefill == null
+                  ? null
+                  : () {
+                      Navigator.of(context).pop();
+                      widget.onAddRule!(prefill);
+                    },
+              icon: const Icon(Icons.playlist_add_outlined, size: 18),
+              label: Text(context.pick('加入规则', 'Add rule'),
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: copyText == null || copyText.isEmpty
+                  ? null
+                  : () async {
+                      await Clipboard.setData(ClipboardData(text: copyText));
+                      if (context.mounted) {
+                        showSkySnackBar(context, context.pick('已复制', 'Copied'));
+                      }
+                    },
+              icon: const Icon(Icons.content_copy_outlined, size: 18),
+              label:
+                  Text(copyLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: OutlinedButton.icon(
+              onPressed: widget.onSimulateDomain == null ||
+                      traceDomain == null ||
+                      traceDomain.isEmpty
+                  ? null
+                  : () {
+                      Navigator.of(context).pop();
+                      widget.onSimulateDomain!(traceDomain);
+                    },
+              icon: const Icon(Icons.travel_explore_outlined, size: 18),
+              label: Text(context.pick('链路追踪', 'Trace'),
+                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2108,28 +1285,19 @@ class _InsightsPageState extends State<InsightsPage> {
               y.totalBytes.compareTo(x.totalBytes));
         String pick(String zh, String en) => sheetContext.pick(zh, en);
         final String policies = current.routeOutbounds
-            .map((String head) =>
-                '${_policyNamesForHead(sheetContext, head)}（$head）')
+            .map((String head) => _policyNamesForHead(sheetContext, head))
             .toSet()
             .join(pick('、', ', '));
-        final List<(String, String)> rows = <(String, String)>[
+        final List<(String, String)> core = <(String, String)>[
           (
-            pick('来源', 'Source'),
+            pick('来源应用', 'Source app'),
             '${_originTitle(sheetContext, current.origin)}'
                 '（${_originDetail(sheetContext, current.origin)}）'
           ),
-          if (current.origin.packageNames.isNotEmpty)
-            (pick('包名', 'Package'), current.origin.packageNames.join(', ')),
-          if (current.origin.sourceAddress.isNotEmpty)
-            (pick('来源地址', 'Source address'), current.origin.sourceAddress),
           (
-            pick('连接', 'Connections'),
-            pick('本次 ${current.connections} 条 · 活跃 ${current.liveConnections}',
-                '${current.connections} this session · ${current.liveConnections} live')
+            pick('命中策略', 'Matched policy'),
+            policies.isEmpty ? pick('未上报', 'Not reported') : policies
           ),
-          (pick('下载', 'Download'), _bytes(current.downlinkBytes)),
-          (pick('上传', 'Upload'), _bytes(current.uplinkBytes)),
-          (pick('合计', 'Total'), _bytes(current.totalBytes)),
           (
             pick('出口', 'Exit'),
             current.outbounds.isEmpty
@@ -2137,42 +1305,36 @@ class _InsightsPageState extends State<InsightsPage> {
                 : current.outbounds.join(pick('、', ', '))
           ),
           (
-            pick('策略走向', 'Policy route'),
-            policies.isEmpty ? pick('未上报', 'Not reported') : policies
+            pick('流量', 'Traffic'),
+            '${formatBytes(current.totalBytes)}'
+                '（↓ ${formatBytes(current.downlinkBytes)} ↑ ${formatBytes(current.uplinkBytes)}）'
           ),
+          (
+            pick('连接数', 'Connections'),
+            pick('本次 ${current.connections} 条 · 活跃 ${current.liveConnections}',
+                '${current.connections} this session · ${current.liveConnections} live')
+          ),
+          (pick('最后活跃', 'Last active'), _clock(current.lastActiveAt)),
+        ];
+        final List<(String, String)> advanced = <(String, String)>[
+          if (current.origin.packageNames.isNotEmpty)
+            (pick('包名', 'Package'), current.origin.packageNames.join(', ')),
+          if (current.origin.sourceAddress.isNotEmpty)
+            (pick('来源地址', 'Source address'), current.origin.sourceAddress),
           if (current.destinations.isNotEmpty)
             (
               pick('目的地', 'Destinations'),
               current.destinations.take(10).join(pick('、', ', '))
             ),
         ];
+        final String? package = current.origin.packageNames.firstOrNull;
         return (
           title: _originTitle(sheetContext, current.origin),
           subtitle: _originDetail(sheetContext, current.origin),
+          kind: _kindOfOutbounds(current.outbounds),
           children: <Widget>[
-            for (final (String label, String value) in rows)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Flexible(
-                      flex: 2,
-                      child: Text(label,
-                          style: AppText.of(sheetContext).caption()),
-                    ),
-                    const SizedBox(width: AppSpacing.md),
-                    Expanded(
-                      flex: 3,
-                      child: SelectableText(
-                        value,
-                        style: AppText.of(sheetContext)
-                            .bodySmall(sheetContext.palette.textPrimary),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            for (final (String label, String value) in core)
+              _kvRow(sheetContext, label, value),
             if (conns.isNotEmpty) ...<Widget>[
               const SizedBox(height: AppSpacing.md),
               Text(
@@ -2181,24 +1343,29 @@ class _InsightsPageState extends State<InsightsPage> {
                     .bodySmall(sheetContext.palette.textPrimary)
                     .copyWith(fontWeight: FontWeight.w700),
               ),
+              const SizedBox(height: AppSpacing.xs),
               for (final ActiveConnection conn in conns.take(10))
                 _connectionRow(sheetContext, conn),
             ],
-            const SizedBox(height: AppSpacing.md),
-            OutlinedButton.icon(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(
-                  text: rows
-                      .map(((String, String) r) => '${r.$1}: ${r.$2}')
-                      .join('\n'),
-                ));
-                if (sheetContext.mounted) {
-                  showSkySnackBar(
-                      sheetContext, pick('应用详情已复制', 'App details copied'));
-                }
-              },
-              icon: const Icon(Icons.copy_outlined, size: 18),
-              label: Text(pick('复制详情', 'Copy details')),
+            _advancedSection(
+              sheetContext,
+              rows: advanced,
+              copyText: <(String, String)>[...core, ...advanced]
+                  .map(((String, String) r) => '${r.$1}: ${r.$2}')
+                  .join('\n'),
+            ),
+            _detailActions(
+              sheetContext,
+              prefill: package == null
+                  ? null
+                  : (
+                      domain: null,
+                      packageName: package,
+                      name: _originTitle(sheetContext, current.origin),
+                    ),
+              copyText: package,
+              copyLabel: pick('复制包名', 'Copy package'),
+              traceDomain: current.destinations.firstOrNull,
             ),
           ],
         );
@@ -2272,21 +1439,9 @@ class _InsightsPageState extends State<InsightsPage> {
       DecisionKind.dns => 'DNS',
       DecisionKind.unknown => context.pick('未知', 'Unknown'),
     };
-    final String sortLabel = switch (_connSort) {
-      _ConnSort.traffic => context.pick('按流量', 'By traffic'),
-      _ConnSort.duration => context.pick('按时长', 'By duration'),
-      _ConnSort.recent => context.pick('按最近', 'Newest'),
-    };
-    final String statusLabel = switch (_connStatus) {
-      _ConnStatus.all => context.pick('全部状态', 'All states'),
-      _ConnStatus.live => context.pick('活跃', 'Live'),
-      _ConnStatus.closed => context.pick('已关闭', 'Closed'),
-    };
     final String summary = <String>[
-      statusLabel,
       routeLabel,
       if (_connProtocolFilter.isNotEmpty) _connProtocolFilter.toUpperCase(),
-      sortLabel,
     ].join(' · ');
     final String summaryLabel =
         '${context.pick('筛选', 'Filters')}${context.pick('：', ': ')}$summary';
@@ -2350,21 +1505,6 @@ class _InsightsPageState extends State<InsightsPage> {
         ),
         if (_connFiltersExpanded) ...<Widget>[
           const SizedBox(height: AppSpacing.sm),
-          group(context.pick('状态', 'State'), <Widget>[
-            _filterChip(context,
-                label: context.pick('全部状态', 'All states'),
-                selected: _connStatus == _ConnStatus.all,
-                onTap: () => setState(() => _connStatus = _ConnStatus.all)),
-            _filterChip(context,
-                label: context.pick('活跃', 'Live'),
-                selected: _connStatus == _ConnStatus.live,
-                onTap: () => setState(() => _connStatus = _ConnStatus.live)),
-            _filterChip(context,
-                label: context.pick('已关闭', 'Closed'),
-                selected: _connStatus == _ConnStatus.closed,
-                onTap: () => setState(() => _connStatus = _ConnStatus.closed)),
-          ]),
-          const SizedBox(height: AppSpacing.sm),
           group(context.pick('去向', 'Route'), <Widget>[
             _filterChip(context,
                 label: context.pick('全部去向', 'All routes'),
@@ -2399,21 +1539,6 @@ class _InsightsPageState extends State<InsightsPage> {
                 onTap: () => setState(() => _connProtocolFilter =
                     _connProtocolFilter == 'udp' ? '' : 'udp')),
           ]),
-          const SizedBox(height: AppSpacing.sm),
-          group(context.pick('排序', 'Sort'), <Widget>[
-            _filterChip(context,
-                label: context.pick('按流量', 'By traffic'),
-                selected: _connSort == _ConnSort.traffic,
-                onTap: () => setState(() => _connSort = _ConnSort.traffic)),
-            _filterChip(context,
-                label: context.pick('按时长', 'By duration'),
-                selected: _connSort == _ConnSort.duration,
-                onTap: () => setState(() => _connSort = _ConnSort.duration)),
-            _filterChip(context,
-                label: context.pick('按最近', 'Newest'),
-                selected: _connSort == _ConnSort.recent,
-                onTap: () => setState(() => _connSort = _ConnSort.recent)),
-          ]),
         ],
       ],
     );
@@ -2422,17 +1547,20 @@ class _InsightsPageState extends State<InsightsPage> {
   Widget _connectionsContent(BuildContext context) {
     final List<ActiveConnection> connections =
         List<ActiveConnection>.of(engine.activeConnectionList);
-    switch (_connSort) {
-      case _ConnSort.traffic:
-        connections.sort((ActiveConnection x, ActiveConnection y) =>
-            y.totalBytes.compareTo(x.totalBytes));
-      case _ConnSort.duration:
-        connections.sort((ActiveConnection x, ActiveConnection y) =>
-            x.since.compareTo(y.since));
-      case _ConnSort.recent:
-        connections.sort((ActiveConnection x, ActiveConnection y) =>
-            y.since.compareTo(x.since));
+    final Map<String, int> hostCounts = <String, int>{};
+    for (final ActiveConnection c in connections) {
+      hostCounts[c.host] = (hostCounts[c.host] ?? 0) + 1;
     }
+    connections.sort((ActiveConnection a, ActiveConnection b) => _compareSort(
+          trafficA: a.totalBytes,
+          trafficB: b.totalBytes,
+          timeA: a.since,
+          timeB: b.since,
+          connsA: hostCounts[a.host] ?? 1,
+          connsB: hostCounts[b.host] ?? 1,
+          nameA: a.host,
+          nameB: b.host,
+        ));
     final String query = _connQuery.trim().toLowerCase();
     bool matches(ActiveConnection c) {
       if (_connDecisionFilter != null &&
@@ -2458,7 +1586,7 @@ class _InsightsPageState extends State<InsightsPage> {
     String keyOf(ActiveConnection c) =>
         c.id.isNotEmpty ? c.id : '${c.host}@${c.since}';
     final String scope =
-        'conn-$_connSort-$_connDecisionFilter-$_connProtocolFilter';
+        'conn-$_sort-$_sortAscending-$_connDecisionFilter-$_connProtocolFilter';
     final bool stale = _orderStale(scope, filtered, keyOf);
     final List<ActiveConnection> ordered = _stabilize(scope, filtered, keyOf);
     final List<ActiveConnection> shown = ordered.take(_connCap).toList();
@@ -2467,27 +1595,8 @@ class _InsightsPageState extends State<InsightsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _searchField(
-          controller: _connSearch,
-          query: _connQuery,
-          hint: context.pick('搜索应用 / 目的地 / 出口 / 策略',
-              'Search app / destination / exit / policy'),
-          onChanged: (String v) => setState(() {
-            _connQuery = v;
-            _connCap = _connPage;
-            _closedCap = _connPage;
-          }),
-        ),
-        const SizedBox(height: AppSpacing.sm),
         _connectionFilters(context),
-        if (_connStatus != _ConnStatus.closed) ...<Widget>[
-          if (_connStatus == _ConnStatus.all) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            Text(context.pick('活跃', 'Live'),
-                style: AppText.of(context)
-                    .caption()
-                    .copyWith(fontWeight: FontWeight.w700)),
-          ],
+        ...<Widget>[
           if (ordered.length > 1) _stableOrderRow(context, scope, stale),
           if (connections.isEmpty)
             _emptyRow(
@@ -2514,11 +1623,7 @@ class _InsightsPageState extends State<InsightsPage> {
               ),
             )
           else
-            for (int i = 0; i < shown.length; i++) ...<Widget>[
-              _connectionRow(context, shown[i]),
-              if (i != shown.length - 1)
-                Divider(height: 1, color: context.palette.border),
-            ],
+            for (final ActiveConnection c in shown) _connectionRow(context, c),
           _expandRow(
             shown: shown.length,
             total: ordered.length,
@@ -2527,14 +1632,48 @@ class _InsightsPageState extends State<InsightsPage> {
             onCollapse: () => setState(() => _connCap = _connPage),
           ),
         ],
-        if (_connStatus != _ConnStatus.live) ...<Widget>[
-          if (_connStatus == _ConnStatus.all) ...<Widget>[
-            const SizedBox(height: AppSpacing.md),
-            Text(context.pick('已关闭', 'Closed'),
-                style: AppText.of(context)
-                    .caption()
-                    .copyWith(fontWeight: FontWeight.w700)),
-          ],
+        const SizedBox(height: AppSpacing.sm),
+        // 已关闭默认折叠：活跃是第一眼答案，关闭记录点开回看。
+        Semantics(
+          button: true,
+          expanded: _closedExpanded,
+          label: context.pick('已关闭 ${engine.recentClosedConnections.length}',
+              'Closed ${engine.recentClosedConnections.length}'),
+          child: Material(
+            color: context.palette.surfaceMuted,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: InkWell(
+              onTap: () => setState(() => _closedExpanded = !_closedExpanded),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                child: Row(
+                  children: <Widget>[
+                    const Icon(Icons.history_outlined, size: 18),
+                    const SizedBox(width: AppSpacing.xs),
+                    Expanded(
+                      child: Text(
+                        context.pick(
+                            '已关闭 ${engine.recentClosedConnections.length}',
+                            'Closed ${engine.recentClosedConnections.length}'),
+                        style: AppText.of(context)
+                            .bodySmall()
+                            .copyWith(fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    Icon(
+                        _closedExpanded ? Icons.expand_less : Icons.expand_more,
+                        size: 20),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_closedExpanded) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
           _closedList(context),
         ],
       ],
@@ -2563,6 +1702,20 @@ class _InsightsPageState extends State<InsightsPage> {
                 _originMatches(c.origin, query) ||
                 _originTitle(context, c.origin).toLowerCase().contains(query)))
         .toList();
+    final Map<String, int> hostCounts = <String, int>{};
+    for (final ClosedConnection c in filtered) {
+      hostCounts[c.host] = (hostCounts[c.host] ?? 0) + 1;
+    }
+    filtered.sort((ClosedConnection a, ClosedConnection b) => _compareSort(
+          trafficA: a.totalBytes,
+          trafficB: b.totalBytes,
+          timeA: a.closedAt,
+          timeB: b.closedAt,
+          connsA: hostCounts[a.host] ?? 1,
+          connsB: hostCounts[b.host] ?? 1,
+          nameA: a.host,
+          nameB: b.host,
+        ));
     final List<ClosedConnection> shown = filtered.take(_closedCap).toList();
     if (closed.isEmpty) {
       return _emptyRow(
@@ -2587,74 +1740,70 @@ class _InsightsPageState extends State<InsightsPage> {
             ),
           )
         else
-          for (int i = 0; i < shown.length; i++) ...<Widget>[
-            InkWell(
-              key: ValueKey<String>(
-                  'closed-${shown[i].id}-${shown[i].closedAt}'),
+          for (final ClosedConnection c in shown)
+            _routeRow(
+              context: context,
+              kind: _decisionKindOf(c.outbound, c.outboundType),
+              key: ValueKey<String>('closed-${c.id}-${c.closedAt}'),
               onTap: () => _showConnectionSheet(
                 context,
                 ActiveConnection(
-                  id: shown[i].id,
-                  domain: shown[i].domain,
-                  destination: shown[i].destination,
-                  outbound: shown[i].outbound,
-                  outboundType: shown[i].outboundType,
-                  rule: shown[i].rule,
-                  network: shown[i].network,
-                  uplinkBytes: shown[i].uplinkBytes,
-                  downlinkBytes: shown[i].downlinkBytes,
-                  since: shown[i].since,
-                  chain: shown[i].chain,
-                  origin: shown[i].origin,
+                  id: c.id,
+                  domain: c.domain,
+                  destination: c.destination,
+                  outbound: c.outbound,
+                  outboundType: c.outboundType,
+                  rule: c.rule,
+                  network: c.network,
+                  uplinkBytes: c.uplinkBytes,
+                  downlinkBytes: c.downlinkBytes,
+                  since: c.since,
+                  chain: c.chain,
+                  origin: c.origin,
                 ),
               ),
-              borderRadius: BorderRadius.circular(AppRadius.md),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
-                child: Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            shown[i].host.isEmpty
-                                ? context.pick('未知目标', 'Unknown target')
-                                : shown[i].host,
-                            style: AppText.of(context)
-                                .bodySmall(context.palette.textPrimary)
-                                .copyWith(fontWeight: FontWeight.w600),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          Text(
-                            <String>[
-                              _originLabel(context, shown[i].origin),
-                              context.pick(
-                                  '经 ${shown[i].outbound.isEmpty ? '未知出口' : shown[i].outbound}',
-                                  'via ${shown[i].outbound.isEmpty ? 'unknown' : shown[i].outbound}'),
-                              if (shown[i].rule.isNotEmpty) shown[i].rule,
-                              context.pick(
-                                  '${two(shown[i].closedAt.hour)}:${two(shown[i].closedAt.minute)}:${two(shown[i].closedAt.second)} 关闭 · 持续 ${formatDuration(shown[i].closedAt.difference(shown[i].since).inSeconds)}',
-                                  'closed ${two(shown[i].closedAt.hour)}:${two(shown[i].closedAt.minute)}:${two(shown[i].closedAt.second)} · ${formatDuration(shown[i].closedAt.difference(shown[i].since).inSeconds)}'),
-                            ].join(' · '),
-                            style: AppText.of(context).caption(),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
-                      ),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          c.host.isEmpty
+                              ? context.pick('未知目标', 'Unknown target')
+                              : c.host,
+                          style: AppText.of(context)
+                              .bodySmall(context.palette.textPrimary)
+                              .copyWith(fontWeight: FontWeight.w700),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(
+                          <String>[
+                            _kindLabel(context,
+                                _decisionKindOf(c.outbound, c.outboundType)),
+                            _originLabel(context, c.origin),
+                            context.pick(
+                                '经 ${c.outbound.isEmpty ? '未知出口' : c.outbound}',
+                                'via ${c.outbound.isEmpty ? 'unknown' : c.outbound}'),
+                            if (c.rule.isNotEmpty) c.rule,
+                            context.pick(
+                                '${two(c.closedAt.hour)}:${two(c.closedAt.minute)} 关闭 · 持续 ${formatDuration(c.closedAt.difference(c.since).inSeconds)}',
+                                'closed ${two(c.closedAt.hour)}:${two(c.closedAt.minute)} · ${formatDuration(c.closedAt.difference(c.since).inSeconds)}'),
+                          ].join(' · '),
+                          style: AppText.of(context).caption(),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: AppSpacing.sm),
-                    Text(_bytes(shown[i].totalBytes),
-                        style: AppText.of(context).mono(size: 13)),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Text(formatBytes(c.totalBytes),
+                      style: AppText.of(context).mono(size: 13)),
+                ],
               ),
             ),
-            if (i != shown.length - 1)
-              Divider(height: 1, color: context.palette.border),
-          ],
         _expandRow(
           shown: shown.length,
           total: filtered.length,
@@ -2668,69 +1817,65 @@ class _InsightsPageState extends State<InsightsPage> {
 
   Widget _connectionRow(BuildContext context, ActiveConnection conn) {
     String two(int v) => v.toString().padLeft(2, '0');
-    final String started = '${two(conn.since.hour)}:${two(conn.since.minute)}:'
-        '${two(conn.since.second)}';
+    final String started = '${two(conn.since.hour)}:${two(conn.since.minute)}';
     final String outbound =
         conn.outbound.isEmpty ? context.tr('未知出口') : conn.outbound;
-    return InkWell(
+    final DecisionKind kind = _decisionKindOf(conn.outbound, conn.outboundType);
+    return _routeRow(
+      context: context,
+      kind: kind,
       key: ValueKey<String>(
           'conn-${conn.id.isNotEmpty ? conn.id : '${conn.host}@${conn.since}'}'),
       onTap: () => _showConnectionSheet(context, conn),
-      borderRadius: BorderRadius.circular(AppRadius.md),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Text(
-                    conn.host.isEmpty
-                        ? context.pick('未知目标', 'Unknown target')
-                        : conn.host,
-                    style: AppText.of(context)
-                        .bodySmall(context.palette.textPrimary)
-                        .copyWith(fontWeight: FontWeight.w600),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  Text(
-                    <String>[
-                      _originLabel(context, conn.origin),
-                      if (conn.network.isNotEmpty) conn.network.toUpperCase(),
-                      context.pick('经 $outbound', 'via $outbound'),
-                      if (conn.rule.isNotEmpty) conn.rule,
-                      context.pick('$started 开始', 'since $started'),
-                      if (conn.totalBytes >= 10 * 1024 * 1024)
-                        context.pick('大流量', 'heavy'),
-                      if (DateTime.now().difference(conn.since).inMinutes >= 30)
-                        context.pick('长连接', 'long-lived'),
-                    ].join(' · '),
-                    style: AppText.of(context).caption(),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Text(
-                  _bytes(conn.totalBytes),
-                  style: AppText.of(context).mono(size: 13),
+                  conn.host.isEmpty
+                      ? context.pick('未知目标', 'Unknown target')
+                      : conn.host,
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textPrimary)
+                      .copyWith(fontWeight: FontWeight.w700),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 Text(
-                  '↓ ${_bytes(conn.downlinkBytes)}'
-                  ' ↑ ${_bytes(conn.uplinkBytes)}',
+                  <String>[
+                    _kindLabel(context, kind),
+                    _originLabel(context, conn.origin),
+                    if (conn.network.isNotEmpty) conn.network.toUpperCase(),
+                    context.pick('经 $outbound', 'via $outbound'),
+                    if (conn.rule.isNotEmpty) conn.rule,
+                    context.pick('$started 开始', 'since $started'),
+                    if (conn.totalBytes >= 10 * 1024 * 1024)
+                      context.pick('大流量', 'heavy'),
+                    if (DateTime.now().difference(conn.since).inMinutes >= 30)
+                      context.pick('长连接', 'long-lived'),
+                  ].join(' · '),
                   style: AppText.of(context).caption(),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ],
             ),
-          ],
-        ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Text(formatBytes(conn.totalBytes),
+                  style: AppText.of(context).mono(size: 13)),
+              Text(
+                '↓ ${formatBytes(conn.downlinkBytes)} ↑ ${formatBytes(conn.uplinkBytes)}',
+                style: AppText.of(context).caption(),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -2758,12 +1903,45 @@ class _InsightsPageState extends State<InsightsPage> {
         final (String ip, String port) = splitDestination(shown.destination);
         final int seconds =
             DateTime.now().difference(shown.since).inSeconds.clamp(0, 1 << 31);
-        String two(int v) => v.toString().padLeft(2, '0');
-        final String started = '${shown.since.year}-${two(shown.since.month)}-'
-            '${two(shown.since.day)} ${two(shown.since.hour)}:'
-            '${two(shown.since.minute)}:${two(shown.since.second)}';
         String pick(String zh, String en) => sheetContext.pick(zh, en);
-        final List<(String, String)> rows = <(String, String)>[
+        final List<(String, String)> core = <(String, String)>[
+          (
+            pick('来源应用', 'Source app'),
+            '${_originTitle(sheetContext, shown.origin)}'
+                '（${_originDetail(sheetContext, shown.origin)}）'
+          ),
+          (
+            pick('命中规则', 'Matched rule'),
+            shown.rule.isEmpty
+                ? pick('未标注（兜底或未上报）', 'Unlabelled (fallback or unreported)')
+                : shown.rule
+          ),
+          (
+            pick('出口', 'Exit'),
+            shown.outbound.isEmpty
+                ? pick('未知出口', 'Unknown exit')
+                : '${shown.outbound}'
+                    '${shown.outboundType.isEmpty ? '' : '（${shown.outboundType}）'}'
+          ),
+          (
+            pick('流量', 'Traffic'),
+            '${formatBytes(shown.totalBytes)}'
+                '（↓ ${formatBytes(shown.downlinkBytes)} ↑ ${formatBytes(shown.uplinkBytes)}）'
+          ),
+          (
+            pick('连接', 'Connection'),
+            <String>[
+              if (shown.network.isNotEmpty) shown.network.toUpperCase(),
+              live != null ? pick('活跃', 'Live') : pick('已关闭', 'Closed'),
+            ].join(' · ')
+          ),
+          (
+            pick('时间', 'Time'),
+            pick('${_clock(shown.since)} 开始 · 持续 ${formatDuration(seconds)}',
+                'since ${_clock(shown.since)} · ${formatDuration(seconds)}')
+          ),
+        ];
+        final List<(String, String)> advanced = <(String, String)>[
           (
             pick('域名', 'Domain'),
             shown.domain.isEmpty
@@ -2777,35 +1955,6 @@ class _InsightsPageState extends State<InsightsPage> {
           (
             pick('端口', 'Port'),
             port.isEmpty ? pick('未上报', 'Not reported') : port
-          ),
-          (
-            pick('协议', 'Protocol'),
-            shown.network.isEmpty
-                ? pick('未上报', 'Not reported')
-                : shown.network.toUpperCase()
-          ),
-          (
-            pick('出口', 'Exit'),
-            shown.outbound.isEmpty
-                ? pick('未知出口', 'Unknown exit')
-                : '${shown.outbound}'
-                    '${shown.outboundType.isEmpty ? '' : '（${shown.outboundType}）'}'
-          ),
-          (
-            pick('命中规则', 'Matched rule'),
-            shown.rule.isEmpty
-                ? pick('未标注（兜底或未上报）', 'Unlabelled (fallback or unreported)')
-                : shown.rule
-          ),
-          (pick('下载', 'Download'), _bytes(shown.downlinkBytes)),
-          (pick('上传', 'Upload'), _bytes(shown.uplinkBytes)),
-          (pick('合计', 'Total'), _bytes(shown.totalBytes)),
-          (pick('开始时间', 'Started'), started),
-          (pick('持续时长', 'Duration'), formatDuration(seconds)),
-          (
-            pick('来源应用', 'Source app'),
-            '${_originTitle(sheetContext, shown.origin)}'
-                '（${_originDetail(sheetContext, shown.origin)}）'
           ),
           if (shown.origin.packageNames.isNotEmpty)
             (pick('包名', 'Package'), shown.origin.packageNames.join(', ')),
@@ -2845,121 +1994,31 @@ class _InsightsPageState extends State<InsightsPage> {
             shown.id.isEmpty ? pick('未上报', 'Not reported') : shown.id
           ),
         ];
+        final String host = shown.host;
         return (
-          title: sheetContext.tr('连接详情'),
-          subtitle:
-              shown.host.isEmpty ? pick('未知目标', 'Unknown target') : shown.host,
+          title: host.isEmpty ? pick('未知目标', 'Unknown target') : host,
+          subtitle: live != null
+              ? pick('连接详情 · 实时更新中', 'Connection · updating live')
+              : pick('连接详情 · 已关闭快照', 'Connection · closed snapshot'),
+          kind: _decisionKindOf(shown.outbound, shown.outboundType),
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                StatusDot(
-                  color: live != null
-                      ? context.palette.success
-                      : AppColors.neutral,
-                  size: 8,
-                ),
-                const SizedBox(width: AppSpacing.s6),
-                Expanded(
-                  child: Text(
-                    live != null
-                        ? pick('实时更新中', 'Updating live')
-                        : pick('连接已关闭，以下为关闭前快照',
-                            'Connection closed; snapshot from before it closed'),
-                    style: AppText.of(sheetContext).caption().copyWith(
-                          fontWeight: FontWeight.w600,
-                          color: live != null
-                              ? context.palette.success
-                              : sheetContext.palette.textSecondary,
-                        ),
-                  ),
-                ),
-              ],
+            for (final (String label, String value) in core)
+              _kvRow(sheetContext, label, value),
+            _advancedSection(
+              sheetContext,
+              rows: advanced,
+              copyText: <(String, String)>[...core, ...advanced]
+                  .map(((String, String) r) => '${r.$1}: ${r.$2}')
+                  .join('\n'),
             ),
-            const SizedBox(height: AppSpacing.sm),
-            for (final (String label, String value) in rows)
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: AppSpacing.s7),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    // Flexible label column (was fixed 84px, which
-                    // squeezed values at 320px / 2x English).
-                    Flexible(
-                      flex: 2,
-                      child: Text(label,
-                          style: AppText.of(sheetContext).caption()),
-                    ),
-                    const SizedBox(width: AppSpacing.md),
-                    Expanded(
-                      flex: 3,
-                      child: SelectableText(
-                        value,
-                        style: AppText.of(sheetContext)
-                            .bodySmall(sheetContext.palette.textPrimary),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            const SizedBox(height: AppSpacing.md),
-            Text(
-              pick(
-                '出口为内核上报的 outbound 标签（池名或节点名）。',
-                'The exit is the outbound tag reported by the core '
-                    '(pool or node name).',
-              ),
-              style: AppText.of(sheetContext).caption(),
-            ),
-            const SizedBox(height: AppSpacing.md),
-            OutlinedButton.icon(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(
-                  text: rows
-                      .map(((String, String) r) => '${r.$1}: ${r.$2}')
-                      .join('\n'),
-                ));
-                if (sheetContext.mounted) {
-                  showSkySnackBar(sheetContext,
-                      pick('连接详情已复制', 'Connection details copied'));
-                }
-              },
-              icon: const Icon(Icons.copy_outlined, size: 18),
-              label: Text(pick('复制详情', 'Copy details')),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: shown.host.isEmpty
-                        ? null
-                        : () async {
-                            await Clipboard.setData(
-                                ClipboardData(text: shown.host));
-                            if (sheetContext.mounted) {
-                              showSkySnackBar(
-                                  sheetContext, pick('域名已复制', 'Host copied'));
-                            }
-                          },
-                    icon: const Icon(Icons.content_copy_outlined, size: 18),
-                    label: Text(pick('复制域名', 'Copy host')),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed:
-                        widget.onSimulateDomain == null || shown.domain.isEmpty
-                            ? null
-                            : () {
-                                Navigator.of(sheetContext).pop();
-                                widget.onSimulateDomain!(shown.domain);
-                              },
-                    icon: const Icon(Icons.travel_explore_outlined, size: 18),
-                    label: Text(pick('链路追踪', 'Trace')),
-                  ),
-                ),
-              ],
+            _detailActions(
+              sheetContext,
+              prefill: host.isEmpty
+                  ? null
+                  : (domain: host, packageName: null, name: host),
+              copyText: host,
+              copyLabel: pick('复制域名', 'Copy host'),
+              traceDomain: shown.domain.isEmpty ? host : shown.domain,
             ),
           ],
         );
@@ -3000,35 +2059,53 @@ class _InsightsPageState extends State<InsightsPage> {
                     dest.host)
             .take(5)
             .toList();
-        String two(int v) => v.toString().padLeft(2, '0');
+        String pick(String zh, String en) => sheetContext.pick(zh, en);
+        final String policies = current.outbounds
+            .map((String head) => _policyNamesForHead(sheetContext, head))
+            .toSet()
+            .join(pick('、', ', '));
+        final List<(String, String)> core = <(String, String)>[
+          (
+            pick('来源应用', 'Source app'),
+            current.sourceApps.isEmpty
+                ? pick('未识别', 'Unidentified')
+                : current.sourceApps
+                    .map((ConnectionOrigin o) => _originLabel(sheetContext, o))
+                    .join(pick('、', ', '))
+          ),
+          (
+            pick('命中策略', 'Matched policy'),
+            policies.isEmpty ? pick('未上报', 'Not reported') : policies
+          ),
+          (
+            pick('出口', 'Exit'),
+            current.outbounds.isEmpty
+                ? pick('未上报', 'Not reported')
+                : current.outbounds.join(pick('、', ', '))
+          ),
+          (
+            pick('流量', 'Traffic'),
+            '${formatBytes(current.totalBytes)}'
+                '（↓ ${formatBytes(current.downlinkBytes)} ↑ ${formatBytes(current.uplinkBytes)}）'
+          ),
+          (
+            pick('连接数', 'Connections'),
+            pick('本次 ${current.connections} 条 · 活跃 ${conns.length}',
+                '${current.connections} this session · ${conns.length} live')
+          ),
+          (pick('最后活跃', 'Last active'), _clock(current.lastActiveAt)),
+        ];
         return (
           title: dest.host,
-          subtitle: sheetContext.pick(
-            '本次会话 ${current.connections} 条连接 · 合计 ${_bytes(current.totalBytes)}'
-                '（↓ ${_bytes(current.downlinkBytes)} ↑ ${_bytes(current.uplinkBytes)}）'
-                ' · 活跃 ${conns.length} · 最后活跃 ${two(current.lastActiveAt.hour)}:${two(current.lastActiveAt.minute)}:${two(current.lastActiveAt.second)}',
-            '${current.connections} this session · ${_bytes(current.totalBytes)} total'
-                ' · ${conns.length} live',
-          ),
+          subtitle: pick('目的地详情', 'Destination'),
+          kind: _kindOfOutbounds(current.outbounds),
           children: <Widget>[
-            if (current.sourceApps.isNotEmpty)
-              Text(
-                sheetContext.pick(
-                  '来源 ${current.sourceApps.map((ConnectionOrigin o) => _originLabel(sheetContext, o)).join('、')}',
-                  'From ${current.sourceApps.map((ConnectionOrigin o) => _originLabel(sheetContext, o)).join(', ')}',
-                ),
-                style: AppText.of(sheetContext).caption(),
-              ),
-            if (current.outbounds.isNotEmpty)
-              Text(
-                sheetContext.pick('经 ${current.outbounds.join('、')}',
-                    'via ${current.outbounds.join(', ')}'),
-                style: AppText.of(sheetContext).caption(),
-              ),
-            const SizedBox(height: AppSpacing.sm),
+            for (final (String label, String value) in core)
+              _kvRow(sheetContext, label, value),
+            const SizedBox(height: AppSpacing.md),
             if (conns.isEmpty)
               Text(
-                sheetContext.pick('当前无活动连接（会话累计仍保留）。',
+                pick('当前无活动连接（会话累计仍保留）。',
                     'No live connections now (session total kept).'),
                 style: AppText.of(sheetContext).bodySmall(),
               )
@@ -3038,11 +2115,12 @@ class _InsightsPageState extends State<InsightsPage> {
             if (closed.isNotEmpty) ...<Widget>[
               const SizedBox(height: AppSpacing.md),
               Text(
-                sheetContext.pick('最近已关闭', 'Recently closed'),
+                pick('最近已关闭', 'Recently closed'),
                 style: AppText.of(sheetContext)
                     .bodySmall(sheetContext.palette.textPrimary)
                     .copyWith(fontWeight: FontWeight.w700),
               ),
+              const SizedBox(height: AppSpacing.xs),
               for (final ClosedConnection c in closed)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
@@ -3050,74 +2128,34 @@ class _InsightsPageState extends State<InsightsPage> {
                     children: <Widget>[
                       Expanded(
                         child: Text(
-                          '${two(c.closedAt.hour)}:${two(c.closedAt.minute)}:${two(c.closedAt.second)} · '
+                          '${_clock(c.closedAt)} · '
                           '${_originLabel(sheetContext, c.origin)} · '
                           '${c.outbound.isEmpty ? sheetContext.tr('未知出口') : c.outbound}',
                           style: AppText.of(sheetContext).caption(),
                         ),
                       ),
-                      Text(_bytes(c.totalBytes),
+                      Text(formatBytes(c.totalBytes),
                           style: AppText.of(sheetContext).mono(size: 12)),
                     ],
                   ),
                 ),
             ],
-            const SizedBox(height: AppSpacing.md),
-            OutlinedButton.icon(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(
-                  text: <String>[
-                    '${sheetContext.pick('目的地', 'Destination')}: ${dest.host}',
-                    '${sheetContext.pick('来源', 'Source')}: '
-                        '${current.sourceApps.isEmpty ? sheetContext.pick('未识别', 'Unidentified') : current.sourceApps.map((ConnectionOrigin o) => '${_originTitle(sheetContext, o)}（${_originDetail(sheetContext, o)}）').join('、')}',
-                    '${sheetContext.pick('连接', 'Connections')}: ${current.connections}'
-                        '（${sheetContext.pick('活跃', 'live')} ${conns.length}）',
-                    '${sheetContext.pick('合计', 'Total')}: ${_bytes(current.totalBytes)}'
-                        '（↓ ${_bytes(current.downlinkBytes)} ↑ ${_bytes(current.uplinkBytes)}）',
-                    if (current.outbounds.isNotEmpty)
-                      '${sheetContext.pick('出口', 'Exit')}: ${current.outbounds.join(', ')}',
-                  ].join('\n'),
-                ));
-                if (sheetContext.mounted) {
-                  showSkySnackBar(
-                      sheetContext,
-                      sheetContext.pick(
-                          '目的地详情已复制', 'Destination details copied'));
-                }
-              },
-              icon: const Icon(Icons.copy_outlined, size: 18),
-              label: Text(sheetContext.pick('复制详情', 'Copy details')),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: () async {
-                      await Clipboard.setData(ClipboardData(text: dest.host));
-                      if (sheetContext.mounted) {
-                        showSkySnackBar(sheetContext,
-                            sheetContext.pick('域名已复制', 'Host copied'));
-                      }
-                    },
-                    icon: const Icon(Icons.content_copy_outlined, size: 18),
-                    label: Text(sheetContext.pick('复制域名', 'Copy host')),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Expanded(
-                  child: OutlinedButton.icon(
-                    onPressed: widget.onSimulateDomain == null
-                        ? null
-                        : () {
-                            Navigator.of(sheetContext).pop();
-                            widget.onSimulateDomain!(dest.host);
-                          },
-                    icon: const Icon(Icons.travel_explore_outlined, size: 18),
-                    label: Text(sheetContext.pick('链路追踪', 'Trace')),
-                  ),
-                ),
+            _advancedSection(
+              sheetContext,
+              rows: <(String, String)>[
+                (pick('目的地', 'Destination'), dest.host),
               ],
+              copyText: <String>[
+                '${pick('目的地', 'Destination')}: ${dest.host}',
+                ...core.map(((String, String) r) => '${r.$1}: ${r.$2}'),
+              ].join('\n'),
+            ),
+            _detailActions(
+              sheetContext,
+              prefill: (domain: dest.host, packageName: null, name: dest.host),
+              copyText: dest.host,
+              copyLabel: pick('复制域名', 'Copy host'),
+              traceDomain: dest.host,
             ),
           ],
         );
@@ -3130,8 +2168,13 @@ class _InsightsPageState extends State<InsightsPage> {
   /// rebuilds never reach it without this listener).
   void _showSheet(
     BuildContext context, {
-    required ({String title, String? subtitle, List<Widget> children}) Function(
-            BuildContext context)
+    required ({
+      String title,
+      String? subtitle,
+      DecisionKind? kind,
+      List<Widget> children
+    })
+            Function(BuildContext context)
         builder,
   }) {
     showModalBottomSheet<void>(
@@ -3144,6 +2187,7 @@ class _InsightsPageState extends State<InsightsPage> {
             final ({
               String title,
               String? subtitle,
+              DecisionKind? kind,
               List<Widget> children
             }) content = builder(context);
             return SafeArea(
@@ -3173,11 +2217,39 @@ class _InsightsPageState extends State<InsightsPage> {
                         ),
                       ),
                       const SizedBox(height: AppSpacing.lg),
-                      Text(
-                        content.title,
-                        style: AppText.of(context)
-                            .pageTitle()
-                            .copyWith(fontSize: AppType.metric),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              content.title,
+                              style: AppText.of(context)
+                                  .pageTitle()
+                                  .copyWith(fontSize: AppType.metric),
+                            ),
+                          ),
+                          if (content.kind != null) ...<Widget>[
+                            const SizedBox(width: AppSpacing.sm),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                  vertical: AppSpacing.xs),
+                              decoration: BoxDecoration(
+                                color: _kindColor(context, content.kind!)
+                                    .withValues(alpha: 0.14),
+                                borderRadius:
+                                    BorderRadius.circular(AppRadius.pill),
+                              ),
+                              child: Text(
+                                _kindLabel(context, content.kind!),
+                                style: AppText.of(context).caption().copyWith(
+                                      color: _kindColor(context, content.kind!),
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                       if (content.subtitle != null) ...<Widget>[
                         const SizedBox(height: AppSpacing.xxs),
@@ -3234,238 +2306,6 @@ class _InsightsPageState extends State<InsightsPage> {
         ],
       ),
     );
-  }
-
-  // ------------------------------------------------------------------
-  // Traffic by policy: outbound hits mapped back to policies. Shared
-  // outbounds stay one merged row (see policyTrafficRows).
-  // ------------------------------------------------------------------
-  Widget _byPolicyContent(BuildContext context) {
-    final List<OutboundHits> hits = engine.outboundHits;
-    final List<PolicyTrafficRow> rows = policyTrafficRows(hits, engine.profile);
-    final List<PolicyTrafficRow> hitRowsSorted =
-        rows.where((PolicyTrafficRow r) => r.hasHits).toList();
-    final bool stale =
-        _orderStale('policy', hitRowsSorted, (PolicyTrafficRow r) => r.title);
-    final List<PolicyTrafficRow> hitRows =
-        _stabilize('policy', hitRowsSorted, (PolicyTrafficRow r) => r.title);
-    final List<PolicyTrafficRow> zeroRows =
-        rows.where((PolicyTrafficRow r) => !r.hasHits).toList();
-    final int maxHitBytes = hitRows.fold(
-        0, (int a, PolicyTrafficRow r) => a > r.totalBytes ? a : r.totalBytes);
-    return rows.isEmpty
-        ? Text(
-            context.pick('当前方案没有策略。到「策略」页添加后，这里会逐条列出。',
-                'No policies in this profile yet. Add some on the Strategy page.'),
-            style: AppText.of(context).bodySmall(),
-          )
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              // 横向条形排行：有命中的按流量降序，行为配色
-              // （代理蓝 / 直连绿 / 拦截红）；无命中只汇总一行。
-              if (hitRows.length > 1) _stableOrderRow(context, 'policy', stale),
-              for (final PolicyTrafficRow row in hitRows)
-                _policyBarRow(context, row, maxHitBytes),
-              if (zeroRows.isNotEmpty) ...<Widget>[
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.s6),
-                  child: Row(
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          context.pick(
-                            '${zeroRows.length} 条策略本次会话无命中'
-                                '${zeroRows.any((PolicyTrafficRow r) => r.logHitsOff) ? '（含已关闭记录命中）' : ''}',
-                            '${zeroRows.length} policies with no hits this session'
-                                '${zeroRows.any((PolicyTrafficRow r) => r.logHitsOff) ? ' (incl. hit-recording off)' : ''}',
-                          ),
-                          style: AppText.of(context).caption(),
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: () => setState(() =>
-                            _zeroPoliciesExpanded = !_zeroPoliciesExpanded),
-                        child: Text(_zeroPoliciesExpanded
-                            ? context.pick('收起', 'Show less')
-                            : context.pick('展开', 'Show')),
-                      ),
-                    ],
-                  ),
-                ),
-                if (_zeroPoliciesExpanded)
-                  for (final PolicyTrafficRow row in zeroRows)
-                    _policyBarRow(context, row, maxHitBytes),
-              ],
-              const SizedBox(height: AppSpacing.sm),
-              Text(
-                hits.isEmpty
-                    ? (engine.connected
-                        ? context.pick('等待连接事件上报；命中后按真实字节与连接数显示，不做估算。',
-                            'Waiting for connection events; real bytes and counts only, no estimates.')
-                        : context.pick('连接并产生流量后按真实命中显示；无数据时以「—」标注，不做估算。',
-                            'Real hits appear after connecting; no estimates.'))
-                    : context.pick(
-                        '命中只能定位到出口：多条策略共用同一出口时合并一行，'
-                            '不硬拆到单条策略；关闭「记录命中」的策略不计入。',
-                        'Hits locate the exit only: policies sharing an exit '
-                            'stay merged, never split by guesswork.'),
-                style: AppText.of(context).caption(),
-              ),
-            ],
-          );
-  }
-
-  Widget _policyBarRow(
-      BuildContext context, PolicyTrafficRow row, int maxBytes) {
-    final Color color = switch (row.actionType) {
-      FlowActionType.route => AppColors.accentBlue,
-      FlowActionType.direct => context.palette.success,
-      FlowActionType.reject || FlowActionType.block => context.palette.danger,
-      FlowActionType.dns => context.palette.warning,
-      null => AppColors.neutral,
-    };
-    final double ratio = maxBytes == 0 ? 0 : row.totalBytes / maxBytes;
-    return Padding(
-      key: ValueKey<String>('policy-${row.title}'),
-      padding: const EdgeInsets.symmetric(vertical: AppSpacing.s6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 10,
-                height: 10,
-                decoration: BoxDecoration(
-                    color: color,
-                    borderRadius: BorderRadius.circular(AppRadius.tiny)),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                child: Text(row.title,
-                    style: AppText.of(context)
-                        .bodySmall(context.palette.textPrimary)
-                        .copyWith(fontWeight: FontWeight.w600),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis),
-              ),
-              Text(
-                  '${_bytes(row.totalBytes)} · ${row.connections} ${context.pick('连接', 'conns')}',
-                  style: AppText.of(context).mono(size: 12)),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.s5),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-            child: LinearProgressIndicator(
-              value: ratio.clamp(0.02, 1.0),
-              minHeight: 8,
-              backgroundColor: context.palette.surfaceMuted,
-              color: color,
-            ),
-          ),
-          const SizedBox(height: AppSpacing.s3),
-          Text(row.subtitle, style: AppText.of(context).caption()),
-        ],
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------------
-  // Rule ranking (detail segment): hits aggregated by matched rule.
-  // ------------------------------------------------------------------
-  Widget _ruleRankingContent(BuildContext context) {
-    final List<RuleHitData> sorted = ruleRankingFromHits(engine.outboundHits);
-    final bool stale = _orderStale('rules', sorted, (RuleHitData r) => r.rule);
-    final List<RuleHitData> rules =
-        _stabilize('rules', sorted, (RuleHitData r) => r.rule);
-    final List<RuleHitData> shown = rules.take(_rulesCap).toList();
-    final int maxBytes =
-        rules.fold(0, (int a, RuleHitData r) => a > r.bytes ? a : r.bytes);
-    return rules.isEmpty
-        ? _emptyRow(
-            context,
-            icon: Icons.rule_outlined,
-            title: context.pick('暂无规则命中', 'No rule hits yet'),
-            detail: engine.connected
-                ? context.pick('等待连接事件上报；命中后这里会按规则排行。',
-                    'Waiting for connection events; rules rank here once hit.')
-                : context.pick('连接并产生流量后，这里会按命中规则排行。',
-                    'Connect and generate traffic to rank matched rules.'),
-          )
-        : Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              if (rules.length > 1) _stableOrderRow(context, 'rules', stale),
-              for (int i = 0; i < shown.length; i++)
-                Padding(
-                  key: ValueKey<String>('rule-${shown[i].rule}'),
-                  padding: const EdgeInsets.symmetric(vertical: AppSpacing.s6),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          SizedBox(
-                            width: 22,
-                            child: Text('${i + 1}',
-                                style: AppText.of(context).mono(
-                                    size: 13,
-                                    color: context.palette.textMuted)),
-                          ),
-                          Expanded(
-                            child: Text(
-                                shown[i].rule == '未标注规则'
-                                    ? context.pick('未标注规则', 'Unlabelled rule')
-                                    : shown[i].rule,
-                                style: AppText.of(context)
-                                    .bodySmall(context.palette.textPrimary)
-                                    .copyWith(fontWeight: FontWeight.w600),
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis),
-                          ),
-                          Text(
-                              '${_bytes(shown[i].bytes)} · ${shown[i].connections} ${context.pick('连接', 'conns')}',
-                              style: AppText.of(context).mono(size: 12)),
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.s5),
-                      Padding(
-                        padding: const EdgeInsets.only(left: AppSpacing.s22),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(AppRadius.pill),
-                          child: LinearProgressIndicator(
-                            value: maxBytes == 0
-                                ? 0
-                                : (shown[i].bytes / maxBytes).clamp(0.02, 1.0),
-                            minHeight: 6,
-                            backgroundColor: context.palette.surfaceMuted,
-                            color: AppColors.accentViolet,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              _expandRow(
-                shown: shown.length,
-                total: rules.length,
-                pageSize: _rulesPage,
-                onMore: () => setState(() => _rulesCap += _rulesPage),
-                onCollapse: () => setState(() => _rulesCap = _rulesPage),
-              ),
-            ],
-          );
-  }
-
-  static String _bytes(int bytes) {
-    if (bytes < 1024) return '$bytes B';
-    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(1)} KB';
-    if (bytes < 1024 * 1024 * 1024) {
-      return '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB';
-    }
-    return '${(bytes / 1024 / 1024 / 1024).toStringAsFixed(2)} GB';
   }
 }
 
@@ -4018,131 +2858,6 @@ List<RuleHitData> ruleRankingFromHits(List<OutboundHits> hits) {
 
 /// Stacked download/upload area chart with a peak marker. Each point
 /// is a (download, upload) pair in any unit; scaling is relative to
-/// the tallest stack. A single point renders as a flat band.
-class _AreaPainter extends CustomPainter {
-  const _AreaPainter({
-    required this.bars,
-    required this.palette,
-    this.selectedIndex,
-  });
-
-  final List<(double, double)> bars;
-  final SkyPalette palette;
-  final int? selectedIndex;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    if (bars.isEmpty) return;
-    double maxValue = 0.1;
-    int peakIndex = 0;
-    for (int i = 0; i < bars.length; i++) {
-      final double total = bars[i].$1 + bars[i].$2;
-      if (total > maxValue) {
-        maxValue = total;
-        peakIndex = i;
-      }
-    }
-    final Paint grid = Paint()
-      ..color = palette.border
-      ..strokeWidth = 1;
-    for (int i = 0; i <= 2; i++) {
-      final double y = size.height * i / 2;
-      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
-    }
-    double xOf(int i) =>
-        bars.length == 1 ? size.width / 2 : size.width * i / (bars.length - 1);
-    double yOf(double v) => size.height - (v / maxValue) * (size.height - 14);
-
-    Path areaPath(double Function(int) valueOf, {double base = 0}) {
-      final Path path = Path();
-      if (bars.length == 1) {
-        path.moveTo(0, yOf(valueOf(0)));
-        path.lineTo(size.width, yOf(valueOf(0)));
-        path.lineTo(size.width, yOf(base));
-        path.lineTo(0, yOf(base));
-      } else {
-        path.moveTo(xOf(0), yOf(valueOf(0)));
-        for (int i = 1; i < bars.length; i++) {
-          path.lineTo(xOf(i), yOf(valueOf(i)));
-        }
-        path.lineTo(xOf(bars.length - 1), yOf(base));
-        path.lineTo(xOf(0), yOf(base));
-      }
-      return path..close();
-    }
-
-    // Download area (bottom), upload stacked on top of it.
-    canvas.drawPath(
-      areaPath((int i) => bars[i].$1),
-      Paint()..color = AppColors.accent.withValues(alpha: 0.55),
-    );
-    canvas.drawPath(
-      areaPath((int i) => bars[i].$1 + bars[i].$2),
-      Paint()..color = palette.success.withValues(alpha: 0.35),
-    );
-    // Total outline.
-    final Path line = Path();
-    if (bars.length == 1) {
-      line.moveTo(0, yOf(bars[0].$1 + bars[0].$2));
-      line.lineTo(size.width, yOf(bars[0].$1 + bars[0].$2));
-    } else {
-      line.moveTo(xOf(0), yOf(bars[0].$1 + bars[0].$2));
-      for (int i = 1; i < bars.length; i++) {
-        line.lineTo(xOf(i), yOf(bars[i].$1 + bars[i].$2));
-      }
-    }
-    canvas.drawPath(
-      line,
-      Paint()
-        ..color = AppColors.accent
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
-    );
-    // Selected bar marker (tap-to-inspect).
-    final int? sel = selectedIndex;
-    if (sel != null && sel >= 0 && sel < bars.length) {
-      final double x = xOf(sel);
-      canvas.drawLine(
-        Offset(x, 0),
-        Offset(x, size.height),
-        Paint()
-          ..color = palette.warning.withValues(alpha: 0.7)
-          ..strokeWidth = 1.5,
-      );
-      canvas.drawCircle(
-        Offset(x, yOf(bars[sel].$1 + bars[sel].$2)),
-        5,
-        Paint()..color = palette.warning,
-      );
-      canvas.drawCircle(
-        Offset(x, yOf(bars[sel].$1 + bars[sel].$2)),
-        5,
-        Paint()
-          ..color = palette.surface
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2,
-      );
-    }
-    // Peak marker.
-    final Offset peak =
-        Offset(xOf(peakIndex), yOf(bars[peakIndex].$1 + bars[peakIndex].$2));
-    canvas.drawCircle(peak, 5, Paint()..color = palette.warning);
-    canvas.drawCircle(
-      peak,
-      5,
-      Paint()
-        ..color = palette.surface
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _AreaPainter oldDelegate) =>
-      oldDelegate.bars != bars ||
-      oldDelegate.palette != palette ||
-      oldDelegate.selectedIndex != selectedIndex;
-}
 
 /// Splits a kernel destination (`host:port` or `[ipv6]:port`) into
 /// (host, port); port is '' when absent or not numeric.

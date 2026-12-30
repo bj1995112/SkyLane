@@ -185,7 +185,6 @@ void main() {
     for (final (String label, String name) in <(String, String)>[
       ('出口池', 'strategy_pools'),
       ('规则集', 'strategy_rulesets'),
-      ('自定义规则', 'strategy_custom'),
       ('流分类', 'strategy_classes'),
       ('流行为', 'strategy_behaviours'),
       ('流策略', 'strategy_policies'),

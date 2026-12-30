@@ -25,8 +25,9 @@ ProxyNode _node(String id, String name, String region) => ProxyNode(
 
 Future<EngineController> _pumpStrategy(
   WidgetTester tester,
-  List<ProxyNode> nodes,
-) async {
+  List<ProxyNode> nodes, {
+  bool viaConditionIcon = false,
+}) async {
   final AppController app = AppController();
   app.state.manualNodes.addAll(nodes);
   final EngineController engine = EngineController(app: app);
@@ -50,9 +51,16 @@ Future<EngineController> _pumpStrategy(
   }
   await tester.enterText(find.byType(TextField).first, 'AI 服务');
   await tester.pump(const Duration(milliseconds: 300));
-  await tester.tap(find.text('AI 服务').last);
+  if (viaConditionIcon) {
+    await tester.tap(find.byTooltip('编辑条件').first);
+  } else {
+    await tester.tap(find.text('AI 服务').last);
+  }
   await tester.pump(const Duration(milliseconds: 600));
   expect(find.text('规则详情'), findsOneWidget);
+  // Row and condition icon open the same unified editor.
+  expect(find.text('匹配条件'), findsOneWidget);
+  expect(find.text('处置方式'), findsOneWidget);
   return engine;
 }
 
@@ -108,6 +116,7 @@ void main() {
         .firstWhere((o) => (o as Map)['tag'] == '${ai.name}出口') as Map;
     expect(policyOutbound['type'], 'selector');
     expect(policyOutbound['default'], 'JP 01');
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('manual selector with no nodes shows an empty state',
@@ -226,5 +235,64 @@ void main() {
     engine.setPoolNodeExcluded('pool-proxy', 'hk1', false);
     expect(
         engine.poolMembers(engine.profile.poolById('pool-proxy')!).length, 2);
+  });
+
+  testWidgets('condition icon opens the same unified editor',
+      (WidgetTester tester) async {
+    await _pumpStrategy(tester, const <ProxyNode>[], viaConditionIcon: true);
+  });
+
+  testWidgets('new rule: name, conditions, exit and placement in one sheet',
+      (WidgetTester tester) async {
+    final AppController app = AppController();
+    app.state.manualNodes.add(_node('jp1', 'JP 01', 'JP'));
+    final EngineController engine = EngineController(app: app);
+    engine.selectPreset('preset-full');
+    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(body: StrategyPage(engine: engine)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    for (int i = 0; i < 10 && find.text('新建').evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    await tester.ensureVisible(find.text('新建'));
+    await tester.tap(find.text('新建'));
+    await tester.pump(const Duration(milliseconds: 600));
+
+    // One sheet: placement choice, conditions (copy optional), exit.
+    expect(find.text('新建规则'), findsOneWidget);
+    expect(find.text('放在哪里'), findsOneWidget);
+    expect(find.text('规则表最前'), findsOneWidget);
+    expect(find.text('国内直连之前'), findsOneWidget);
+    expect(find.text('国内直连之后'), findsOneWidget);
+    expect(find.text('末尾'), findsOneWidget);
+    expect(find.text('匹配条件'), findsOneWidget);
+    expect(find.text('从已有规则复制条件（可选）'), findsOneWidget);
+    expect(find.text('处置方式'), findsOneWidget);
+
+    await tester.enterText(find.widgetWithText(TextField, '例如 游戏平台'), '我的规则');
+    await tester.enterText(
+        find.widgetWithText(TextField, 'example.com'), 'mysite.example.com');
+    await tester.tap(find.text('国内直连之后'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(find.text('保存'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('保存'));
+    await tester.pump(const Duration(milliseconds: 600));
+
+    final List<FlowPolicy> policies = engine.profile.policies;
+    final int cn = policies.indexWhere((p) => p.id == 'policy-cn');
+    final FlowPolicy created = policies.firstWhere((p) => p.name == '我的规则');
+    expect(policies.indexOf(created), cn + 1);
+    expect(created.flowClass.domainSuffixes, <String>['mysite.example.com']);
+    expect(created.enabled, isTrue);
+    await tester.pump(const Duration(seconds: 1));
   });
 }

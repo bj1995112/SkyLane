@@ -209,21 +209,32 @@ class _NetworkPageState extends State<NetworkPage> {
       // a match), and each EDNS fetch mints a fresh random
       // subdomain so the two resolutions cannot share a cache.
       final bool mixedAvailable = connected && mixedPort > 0;
-      final List<FetchResult> fetches = await Future.wait(<Future<FetchResult>>[
-        fetchText(kPublicIpUrl),
-        if (mixedAvailable) fetchText(kPublicIpUrl, proxyPort: mixedPort),
+      // Multi-source public-IP probe per path (same chain as
+      // the leak panel / home baseline): one unreachable ipify
+      // host must not leave the direct baseline 未测到 forever.
+      final List<Object?> fetches =
+          await Future.wait<Object?>(<Future<Object?>>[
+        fetchPublicIp(),
+        if (mixedAvailable) fetchPublicIp(proxyPort: mixedPort),
         fetchText(kEdnsUrl),
         if (mixedAvailable) fetchText(kEdnsUrl, proxyPort: mixedPort),
-        fetchText(kPublicIp6Url),
-        if (mixedAvailable) fetchText(kPublicIp6Url, proxyPort: mixedPort),
+        fetchPublicIp(ipv6: true),
+        if (mixedAvailable) fetchPublicIp(proxyPort: mixedPort, ipv6: true),
       ]);
-      final String? directIp = parseIpifyIp(fetches[0].body);
-      final String? proxyIp =
-          mixedAvailable ? parseIpifyIp(fetches[1].body) : null;
+      final PublicIpProbe directIpProbe = fetches[0] as PublicIpProbe;
+      final PublicIpProbe? proxyIpProbe =
+          mixedAvailable ? fetches[1] as PublicIpProbe : null;
+      final String? directIp = directIpProbe.ip;
+      final String? proxyIp = proxyIpProbe?.ip;
       final ({String ip, String geo})? directDns =
-          parseEdnsDns(fetches[mixedAvailable ? 2 : 1].body);
-      final ({String ip, String geo})? proxyDns =
-          mixedAvailable ? parseEdnsDns(fetches[3].body) : null;
+          parseEdnsDns((fetches[mixedAvailable ? 2 : 1] as FetchResult).body);
+      final ({String ip, String geo})? proxyDns = mixedAvailable
+          ? parseEdnsDns((fetches[3] as FetchResult).body)
+          : null;
+      final PublicIpProbe directV6Probe =
+          fetches[mixedAvailable ? 4 : 2] as PublicIpProbe;
+      final PublicIpProbe? proxyV6Probe =
+          mixedAvailable ? fetches[5] as PublicIpProbe : null;
       final List<LeakItem> leaks = leakVerdicts(
         connected: connected,
         mixedAvailable: mixedAvailable,
@@ -233,8 +244,12 @@ class _NetworkPageState extends State<NetworkPage> {
         proxyDns: proxyDns?.ip,
         directDnsGeo: directDns?.geo,
         proxyDnsGeo: proxyDns?.geo,
-        directV6: parseIpifyIp(fetches[mixedAvailable ? 4 : 2].body),
-        proxyV6: mixedAvailable ? parseIpifyIp(fetches[5].body) : null,
+        directV6: directV6Probe.ip,
+        proxyV6: proxyV6Probe?.ip,
+        directIpError: directIpProbe.error,
+        proxyIpError: proxyIpProbe?.error,
+        directV6Error: directV6Probe.error,
+        proxyV6Error: proxyV6Probe?.error,
         ipv6Mode: widget.controller?.settings.ipv6Mode ?? 'tunnel',
         webrtcProtection:
             widget.controller?.settings.webrtcLeakProtection ?? false,
@@ -266,6 +281,8 @@ class _NetworkPageState extends State<NetworkPage> {
             ruleCertain: ruleCertain,
             directIp: directIp,
             proxyIp: proxyIp,
+            directIpError: directIpProbe.error,
+            proxyIpError: proxyIpProbe?.error,
             leakItems: leaks,
             interfaceCount: _interfaces?.length,
           ),

@@ -1613,7 +1613,7 @@ class EngineController extends ChangeNotifier {
   ///
   /// Without it (user scenes), the saved snapshot applies
   /// exactly as saved — pools (selector and pick included),
-  /// policies, custom rules, DNS and the stashed bindings — so
+  /// policies, DNS and the stashed bindings — so
   /// edits made after saving never leak back in. Only the
   /// rule-set cache / source-library survival above applies.
   void _applySceneProfile(
@@ -1978,10 +1978,6 @@ class EngineController extends ChangeNotifier {
           mergeUserAssets && preservedFinalPoolId == null,
       preservedBuiltinPools:
           mergeUserAssets ? stashPools : next.preservedBuiltinPools,
-      // Custom rules are user wiring a built-in template does
-      // not own, so they carry over a scene switch; a user
-      // scene is a snapshot and restores its saved rules.
-      customRules: mergeUserAssets ? old.customRules : next.customRules,
       rulesetSource: old.rulesetSource,
       enabledRulesetSources: old.enabledRulesetSources,
       customRulesetSources: old.customRulesetSources,
@@ -2039,6 +2035,14 @@ class EngineController extends ChangeNotifier {
         liveSwitch = (groupTag: groupTag, outboundTag: outboundTag);
       }
     }
+    if (selectorType == SelectorType.manual && selectedNodeId != null) {
+      _poolSelectionChangedAt[poolId] = (
+        at: _clock(),
+        nodeId: selectedNodeId,
+        exactSwitch: oldPool?.selectedNodeId != selectedNodeId ||
+            oldPool?.selectorType != SelectorType.manual,
+      );
+    }
     _profile = _profile.copyWith(
       pools: _profile.pools
           .map((pool) => pool.id == poolId
@@ -2068,6 +2072,10 @@ class EngineController extends ChangeNotifier {
     // Optimistic selection for the UI; the kernel's group report
     // confirms (or corrects) it right after.
     _groupSelections[live.groupTag] = live.outboundTag;
+    if (selectedNodeId != null) {
+      _poolSelectionChangedAt[poolId] =
+          (at: _clock(), nodeId: selectedNodeId, exactSwitch: true);
+    }
     notifyListeners();
     unawaited(() async {
       bool ok = false;
@@ -2440,7 +2448,7 @@ class EngineController extends ChangeNotifier {
 
   /// Applies a saved user scene exactly as saved (no user-asset
   /// merge: the snapshot already contains the pools, policies
-  /// and custom rules it was saved with, and re-applying it
+  /// and re-applying it
   /// resets later edits; only the rule-set cache / source
   /// library, which are not scene wiring, carry over).
   bool applyUserScenario(RoutingProfile scene) {
@@ -2836,44 +2844,6 @@ class EngineController extends ChangeNotifier {
         policies: policies,
       );
     }
-    _persist();
-    notifyListeners();
-    _reloadIfRunning();
-  }
-
-  // -- custom rules ------------------------------------------------------------
-
-  void addCustomRule(String value, FlowActionType action) {
-    final v = value.trim();
-    if (v.isEmpty) return;
-    _profile = _profile.copyWith(customRules: <CustomRule>[
-      ..._profile.customRules,
-      CustomRule(
-        id: 'custom-${DateTime.now().millisecondsSinceEpoch}',
-        value: v,
-        action: action,
-      ),
-    ]);
-    _persist();
-    notifyListeners();
-    _reloadIfRunning();
-  }
-
-  void setCustomRuleEnabled(String id, bool enabled) {
-    _profile = _profile.copyWith(
-      customRules: _profile.customRules
-          .map((r) => r.id == id ? r.copyWith(enabled: enabled) : r)
-          .toList(),
-    );
-    _persist();
-    notifyListeners();
-    _reloadIfRunning();
-  }
-
-  void deleteCustomRule(String id) {
-    _profile = _profile.copyWith(
-      customRules: _profile.customRules.where((r) => r.id != id).toList(),
-    );
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -5568,6 +5538,51 @@ class EngineController extends ChangeNotifier {
     };
   }
 
+  /// Effective switch tolerance for [pool], mirroring compiler
+  /// defaults and the per-pool override. Settings are the one
+  /// source; the home card only reads this back for its mode note.
+  int effectivePoolToleranceMs(ExitPool pool) {
+    if (pool.urltestToleranceMs != null) {
+      return pool.urltestToleranceMs!.clamp(0, 1000).toInt();
+    }
+    final int base =
+        (_app?.settings.urltestToleranceMs ?? 50).clamp(0, 1000).toInt();
+    return switch (pool.selectorType) {
+      SelectorType.smart => base < 100 ? 100 : base,
+      SelectorType.failover => 0,
+      _ => base,
+    };
+  }
+
+  /// Real probe timing for [pool]: last actual probe from the
+  /// arbitration ledger (falling back to the newest member
+  /// latency timestamp after a restart), the effective interval
+  /// from settings / pool override, and the next due time.
+  /// Manual pools have no automatic next probe.
+  ({
+    DateTime? lastProbeAt,
+    DateTime? nextProbeAt,
+    Duration interval,
+    int toleranceMs
+  }) poolProbeTiming(ExitPool pool) {
+    DateTime? last = _lastPoolProbeAt[pool.id];
+    if (last == null) {
+      for (final ProxyNode member in poolMembers(pool)) {
+        final DateTime? at = _app?.latencyOf(member.id)?.checkedAt;
+        if (at != null && (last == null || at.isAfter(last))) last = at;
+      }
+    }
+    final Duration interval = _effectivePoolInterval(pool);
+    return (
+      lastProbeAt: last,
+      nextProbeAt: pool.selectorType == SelectorType.manual || last == null
+          ? null
+          : last.add(interval),
+      interval: interval,
+      toleranceMs: effectivePoolToleranceMs(pool),
+    );
+  }
+
   bool _poolProbeDue(String poolId, Duration interval) {
     final DateTime? last = _lastPoolProbeAt[poolId];
     return last == null || _clock().difference(last) >= interval;
@@ -5777,6 +5792,18 @@ class EngineController extends ChangeNotifier {
   final Map<String, String> _groupSelections = <String, String>{};
   Map<String, String> get groupSelections =>
       Map<String, String>.unmodifiable(_groupSelections);
+
+  /// Pool id -> when its current node was first observed / really
+  /// switched to. [exactSwitch] is false for the first kernel
+  /// report after launch (the node may have been current long
+  /// before), so the UI must not dress it up as a switch moment.
+  final Map<String, ({DateTime at, String nodeId, bool exactSwitch})>
+      _poolSelectionChangedAt =
+      <String, ({DateTime at, String nodeId, bool exactSwitch})>{};
+
+  ({DateTime at, String nodeId, bool exactSwitch})? poolSelectionChangedAt(
+          ExitPool pool) =>
+      _poolSelectionChangedAt[pool.id];
 
   /// Node id the kernel currently has selected in [pool] (urltest /
   /// selector report), or null when no report has arrived. This is
@@ -5990,7 +6017,17 @@ class EngineController extends ChangeNotifier {
       }
       if (group.selected.isNotEmpty &&
           _groupSelections[group.tag] != group.selected) {
+        final bool firstReport = !_groupSelections.containsKey(group.tag);
         _groupSelections[group.tag] = group.selected;
+        final String? selectedPoolId = poolIdByTag[group.tag];
+        final String? selectedNodeId = nodeIdByTag[group.selected];
+        if (selectedPoolId != null && selectedNodeId != null) {
+          _poolSelectionChangedAt[selectedPoolId] = (
+            at: _clock(),
+            nodeId: selectedNodeId,
+            exactSwitch: !firstReport,
+          );
+        }
       }
       for (final KernelGroupItem item in group.items) {
         final String? nodeId = nodeIdByTag[item.tag];

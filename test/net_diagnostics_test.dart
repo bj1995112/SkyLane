@@ -31,6 +31,88 @@ void main() {
     });
   });
 
+  group('fetchPublicIp multi-source', () {
+    test('ipify unreachable direct falls back to GeoJS', () async {
+      final List<String> seen = <String>[];
+      final PublicIpProbe probe = await fetchPublicIp(
+        fetcher: (String url,
+            {int proxyPort = 0,
+            Duration timeout = const Duration(seconds: 10)}) async {
+          seen.add(url);
+          if (url == kPublicIpUrl) {
+            return const FetchResult(error: '请求超时');
+          }
+          return const FetchResult(
+              statusCode: 200, body: '{"ip":"192.0.2.55"}');
+        },
+      );
+      expect(probe.ip, '192.0.2.55');
+      expect(probe.source, 'ipv4.geojs.io');
+      expect(seen, <String>[kPublicIpUrl, kPublicIpGeoJsUrl]);
+    });
+
+    test('cloudflare trace is last IPv4 fallback, errors kept', () async {
+      final PublicIpProbe probe = await fetchPublicIp(
+        fetcher: (String url,
+            {int proxyPort = 0,
+            Duration timeout = const Duration(seconds: 10)}) async {
+          if (url == kPublicIpCloudflareTraceUrl) {
+            return const FetchResult(
+                statusCode: 200, body: 'fl=1\nip=192.0.2.56\nloc=CN\n');
+          }
+          return const FetchResult(statusCode: 503, body: 'busy');
+        },
+      );
+      expect(probe.ip, '192.0.2.56');
+      expect(probe.source, 'cloudflare.com');
+
+      final PublicIpProbe failed = await fetchPublicIp(
+        fetcher: (String url,
+                {int proxyPort = 0,
+                Duration timeout = const Duration(seconds: 10)}) async =>
+            const FetchResult(error: '请求超时'),
+      );
+      expect(failed.ip, isNull);
+      expect(failed.error, contains('api.ipify.org'));
+      expect(failed.error, contains('ipv4.geojs.io'));
+      expect(failed.error, contains('cloudflare.com'));
+    });
+
+    test('IPv6 probe rejects IPv4 answers and falls back', () async {
+      final PublicIpProbe probe = await fetchPublicIp(
+        ipv6: true,
+        fetcher: (String url,
+            {int proxyPort = 0,
+            Duration timeout = const Duration(seconds: 10)}) async {
+          if (url == kPublicIp6Url) {
+            return const FetchResult(
+                statusCode: 200, body: '{"ip":"192.0.2.1"}');
+          }
+          return const FetchResult(
+              statusCode: 200, body: '{"ip":"2001:db8::7"}');
+        },
+      );
+      expect(probe.ip, '2001:db8::7');
+      expect(probe.source, 'ipv6.geojs.io');
+    });
+
+    test('missing baseline verdict carries the probe reason', () {
+      final List<LeakItem> items = leakVerdicts(
+        connected: true,
+        directIp: null,
+        proxyIp: '203.0.113.7',
+        directIpError: 'api.ipify.org 请求超时；ipv4.geojs.io 请求超时',
+        webrtcProtection: true,
+      );
+      final LeakItem real =
+          items.firstWhere((LeakItem i) => i.title == '真实 IP');
+      expect(real.verdict, LeakVerdict.unknown);
+      expect(real.detail, contains('直连基线未测到'));
+      expect(real.detail, contains('api.ipify.org 请求超时'));
+      expect(real.detail, contains('没有基线就不能判定'));
+    });
+  });
+
   group('leakVerdicts', () {
     LeakItem byTitle(List<LeakItem> items, String title) =>
         items.firstWhere((LeakItem i) => i.title == title);

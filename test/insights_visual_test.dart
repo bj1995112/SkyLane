@@ -94,13 +94,16 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('video.example.com').first);
     await tester.pumpAndSettle();
-    expect(find.textContaining('本次会话 1 条连接'), findsOneWidget);
+    expect(find.textContaining('本次 1 条'), findsOneWidget);
+    expect(find.text('加入规则'), findsOneWidget);
     await tester.tap(find.text('video.example.com').last);
     await tester.pumpAndSettle();
-    expect(find.text('连接详情'), findsOneWidget);
+    expect(find.textContaining('连接详情'), findsOneWidget);
+    await tester.tap(find.text('高级信息').last);
+    await tester.pumpAndSettle();
     expect(find.text('1.2.3.4'), findsOneWidget);
     expect(find.text('443'), findsOneWidget);
-    expect(find.text('TCP'), findsOneWidget);
+    expect(find.textContaining('TCP'), findsWidgets);
     // No source fields on the event: labelled 未识别， never guessed.
     expect(find.textContaining('未识别来源（入口与进程信息均未上报）'), findsOneWidget);
   });

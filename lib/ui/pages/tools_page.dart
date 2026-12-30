@@ -158,6 +158,18 @@ class _ToolsPageState extends State<ToolsPage> {
     );
   }
 
+  void _openDiagnostics(DiagnosticsTab tab, String title) {
+    showSkyDrawer(
+      context,
+      title: title,
+      child: DiagnosticsPanel(
+        engine: _engine,
+        controller: _controller,
+        onlyTab: tab,
+      ),
+    );
+  }
+
   void _pushPage(Widget page) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -190,94 +202,102 @@ class _ToolsPageState extends State<ToolsPage> {
           groupKey: 'diag',
           title: '诊断与测速',
           summary: context.pick(
-            '泄漏 · 解锁 · 全面诊断 · 测速 · 链路追踪，点开查看',
-            'Leak · unlock · diagnosis · speed · trace',
+            '链路追踪 · 泄漏 · 解锁 · 全面诊断 · 测速，点开查看',
+            'Trace · leak · unlock · diagnosis · speed',
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+          child: SkyGroupCard(
             children: <Widget>[
-              RepaintBoundary(
-                child: DiagnosticsPanel(
-                  engine: _engine,
-                  controller: _controller,
+              SkyRow(
+                icon: Icons.route_outlined,
+                color: AppColors.catCyan,
+                title: '链路追踪',
+                subtitle: '选条件看判定路径，并与真实请求对照；可只选应用测',
+                onTap: () => _openTrace(),
+              ),
+              SkyRow(
+                icon: Icons.water_drop_outlined,
+                color: AppColors.catBlue,
+                title: '泄漏检测',
+                subtitle: '对比代理与直连出口，看真实 IP / IPv6 是否泄漏',
+                onTap: () => _openDiagnostics(
+                  DiagnosticsTab.leak,
+                  '泄漏检测',
                 ),
               ),
-              const SizedBox(height: AppSpacing.sm),
-              SkyGroupCard(
-                children: <Widget>[
-                  SkyRow(
-                    icon: Icons.monitor_heart_outlined,
-                    color: AppColors.catTeal,
-                    title: '网络诊断',
-                    subtitle: '一键全面诊断：连接、DNS、出口、延迟、规则与泄漏',
-                    onTap: () => _pushPage(
-                      NetworkPage(
-                        engine: _engine,
-                        controller: _controller,
-                        onOpenProxy: widget.onOpenProxy,
-                      ),
-                    ),
+              SkyRow(
+                icon: Icons.lock_open_outlined,
+                color: AppColors.catViolet,
+                title: '解锁检测',
+                subtitle: '测常用服务经当前出口是否可达（可达不等于解锁）',
+                onTap: () => _openDiagnostics(
+                  DiagnosticsTab.unlock,
+                  '解锁检测',
+                ),
+              ),
+              SkyRow(
+                icon: Icons.monitor_heart_outlined,
+                color: AppColors.catTeal,
+                title: '网络诊断',
+                subtitle: '一键全面诊断：连接、DNS、出口、延迟、规则与泄漏',
+                onTap: () => _pushPage(
+                  NetworkPage(
+                    engine: _engine,
+                    controller: _controller,
+                    onOpenProxy: widget.onOpenProxy,
                   ),
-                  SkyRow(
-                    icon: Icons.speed_outlined,
-                    color: AppColors.catOrange,
-                    title: '测速',
-                    subtitle: context.pick(
-                      '节点延迟选节点 · 带宽 Mbps 看实际快慢',
-                      'Node latency · bandwidth Mbps',
-                    ),
-                    onTap: _showSpeedChooser,
+                ),
+              ),
+              SkyRow(
+                icon: Icons.speed_outlined,
+                color: AppColors.catOrange,
+                title: '测速',
+                subtitle: context.pick(
+                  '节点延迟选节点 · 带宽 Mbps 看实际快慢',
+                  'Node latency · bandwidth Mbps',
+                ),
+                onTap: _showSpeedChooser,
+              ),
+              SkyRow(
+                icon: Icons.router_outlined,
+                color: AppColors.catCyan,
+                title: 'STUN / NAT 检测',
+                subtitle: '看出口 UDP 通不通、NAT 严不严格；游戏慢、语音断时测',
+                onTap: () => showSkyDrawer(
+                  context,
+                  title: 'STUN / NAT 检测',
+                  child: StunNatPanel(
+                    engine: _engine,
+                    controller: _controller,
+                    embedded: true,
                   ),
-                  SkyRow(
-                    icon: Icons.router_outlined,
-                    color: AppColors.catCyan,
-                    title: 'STUN / NAT 检测',
-                    subtitle: '看出口 UDP 通不通、NAT 严不严格；游戏慢、语音断时测',
-                    onTap: () => showSkyDrawer(
-                      context,
-                      title: 'STUN / NAT 检测',
-                      child: StunNatPanel(
-                        engine: _engine,
-                        controller: _controller,
-                        embedded: true,
-                      ),
-                    ),
+                ),
+              ),
+              SkyRow(
+                icon: Icons.account_tree_outlined,
+                color: AppColors.catBlue,
+                title: 'DNS 追踪',
+                subtitle: '看域名怎么解析、最后走哪条路；网站打不开时查',
+                onTap: () => showSkyDrawer(
+                  context,
+                  title: 'DNS 追踪',
+                  child: DnsTracePanel(
+                    engine: _engine,
+                    controller: _controller,
+                    onOpenMatchSimulator: (String domain) {
+                      Navigator.of(context).pop();
+                      _openTrace(domain: domain);
+                    },
                   ),
-                  SkyRow(
-                    icon: Icons.account_tree_outlined,
-                    color: AppColors.catBlue,
-                    title: 'DNS 追踪',
-                    subtitle: '看域名怎么解析、最后走哪条路；网站打不开时查',
-                    onTap: () => showSkyDrawer(
-                      context,
-                      title: 'DNS 追踪',
-                      child: DnsTracePanel(
-                        engine: _engine,
-                        controller: _controller,
-                        onOpenMatchSimulator: (String domain) {
-                          Navigator.of(context).pop();
-                          _openTrace(domain: domain);
-                        },
-                      ),
-                    ),
-                  ),
-                  SkyRow(
-                    icon: Icons.route_outlined,
-                    color: AppColors.catCyan,
-                    title: '链路追踪',
-                    subtitle: '选条件看判定路径，并与真实请求对照；可只选应用测',
-                    onTap: () => _openTrace(),
-                  ),
-                  SkyRow(
-                    icon: Icons.network_ping_outlined,
-                    color: AppColors.catOrange,
-                    title: 'LocalPing 延迟检测',
-                    subtitle: '测到任意目标的延迟、抖动和丢包，含 UDP',
-                    onTap: () => _pushPage(
-                      LocalPingPage(engine: _engine, controller: _controller),
-                    ),
-                  ),
-                ],
+                ),
+              ),
+              SkyRow(
+                icon: Icons.network_ping_outlined,
+                color: AppColors.catOrange,
+                title: 'LocalPing 延迟检测',
+                subtitle: '测到任意目标的延迟、抖动和丢包，含 UDP',
+                onTap: () => _pushPage(
+                  LocalPingPage(engine: _engine, controller: _controller),
+                ),
               ),
             ],
           ),

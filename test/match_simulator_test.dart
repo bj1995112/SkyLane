@@ -30,10 +30,18 @@ RoutingProfile _profile({List<RuleSetRef>? ruleSets}) {
     name: 'test',
     pools: <ExitPool>[pool],
     ruleSets: ruleSets ?? const <RuleSetRef>[],
-    customRules: const <CustomRule>[
-      CustomRule(id: 'c1', value: 'special.example.com'),
-    ],
     policies: <FlowPolicy>[
+      FlowPolicy(
+        id: 'policy-special',
+        name: '特殊直连',
+        flowClass: FlowClass(
+          id: 'class-special',
+          name: '特殊',
+          domainSuffixes: const <String>['special.example.com'],
+        ),
+        action: const FlowAction.direct(),
+        priority: 100,
+      ),
       FlowPolicy(
         id: 'policy-cn',
         name: '国内直连',
@@ -97,10 +105,9 @@ void main() {
     expect(parseSimTarget('1.2.3.4:8443')!.port, 8443);
     expect(parseSimTarget('[2409:8c20::1]:80')!.ip, '2409:8c20::1');
     // Unchecked port: embedded :port must not participate.
-    expect(parseSimTarget('1.2.3.4:8443', useEmbeddedPort: false)!.port,
-        isNull);
     expect(
-        parseSimTarget('example.com:8443', useEmbeddedPort: false)!.port,
+        parseSimTarget('1.2.3.4:8443', useEmbeddedPort: false)!.port, isNull);
+    expect(parseSimTarget('example.com:8443', useEmbeddedPort: false)!.port,
         isNull);
     expect(parseSimTarget('localhost'), isNull);
     expect(parseSimTarget(''), isNull);
@@ -115,7 +122,8 @@ void main() {
     expect(parseIpBytes('999.1.1.1'), isNull);
   });
 
-  test('custom rule beats policies, in compiled order', () async {
+  test('first rule-table policy beats later policies, in compiled order',
+      () async {
     final SimOutcome out =
         await _sim(const SimInput(domain: 'special.example.com', port: 443));
     expect(out.hit, isNotNull);
@@ -129,7 +137,8 @@ void main() {
   });
 
   test('private IP hits compiled ip_is_private direct rule', () async {
-    final SimOutcome out = await _sim(const SimInput(ip: '192.168.1.1', port: 443));
+    final SimOutcome out =
+        await _sim(const SimInput(ip: '192.168.1.1', port: 443));
     expect(out.hit!.rule['ip_is_private'], isTrue);
     expect(out.outboundTag, 'direct');
     expect(out.certain, isTrue);
@@ -261,8 +270,7 @@ void _realisticTests() {
     expect(out.unknownBefore.single.detail, contains('混合'));
   });
 
-  test('resolveSimInput uses injected lookup, failure recorded',
-      () async {
+  test('resolveSimInput uses injected lookup, failure recorded', () async {
     final SimInput ok = await resolveSimInput(
       const SimInput(domain: 'x.example.com'),
       lookup: (String host) async =>

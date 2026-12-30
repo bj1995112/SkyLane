@@ -177,6 +177,9 @@ String _shortError(Object e) {
 /// way to observe DNS egress from inside an app.
 const String kPublicIpUrl = 'https://api.ipify.org?format=json';
 const String kPublicIp64Url = 'https://api64.ipify.org?format=json';
+const String kPublicIpGeoJsUrl = 'https://ipv4.geojs.io/v1/ip.json';
+const String kPublicIpCloudflareTraceUrl =
+    'https://www.cloudflare.com/cdn-cgi/trace';
 
 /// IPv6-only egress endpoints (AAAA-only hosts). The dual-stack
 /// api64 host must NOT be used to detect an IPv6 exit: with the
@@ -236,6 +239,89 @@ String? parseIpifyIp(String body) {
   }
   final String trimmed = body.trim();
   return InternetAddress.tryParse(trimmed)?.address;
+}
+
+/// Result of one public-IP probe round. [error] keeps every
+/// source's failure reason when no source answered, so the UI
+/// can say why a path is 未测到 instead of a bare 无法判定.
+class PublicIpProbe {
+  const PublicIpProbe({this.ip, this.error, this.source});
+
+  final String? ip;
+  final String? error;
+  final String? source;
+}
+
+typedef PublicIpFetcher = Future<FetchResult> Function(
+  String url, {
+  int proxyPort,
+  Duration timeout,
+});
+
+String? parseCloudflareTraceIp(String body) {
+  for (final String line in body.split('\n')) {
+    final String trimmed = line.trim();
+    if (trimmed.startsWith('ip=')) {
+      return InternetAddress.tryParse(trimmed.substring(3).trim())?.address;
+    }
+  }
+  return null;
+}
+
+/// Multi-source public-IP probe for one path (direct baseline
+/// or mixed port). A single ipify request used to decide the
+/// whole verdict: on networks where api.ipify.org is slow or
+/// unreachable directly (while the EDNS probe on the same path
+/// succeeds), the direct baseline stayed 未测到 forever and
+/// every comparison collapsed to 无法判定. Sources now fall
+/// back serially — ipify → GeoJS IP-only → Cloudflare trace
+/// for IPv4, api6.ipify → ipv6.geojs for IPv6 — the same chain
+/// the home card's direct baseline already uses, so the real
+/// address reaches a second provider only when the first
+/// actually failed. The address family is validated: an IPv4
+/// answer never counts as an IPv6 exit or vice versa.
+Future<PublicIpProbe> fetchPublicIp({
+  int proxyPort = 0,
+  bool ipv6 = false,
+  Duration timeout = const Duration(seconds: 6),
+  PublicIpFetcher? fetcher,
+}) async {
+  final PublicIpFetcher fetch = fetcher ??
+      ((String url,
+              {int proxyPort = 0,
+              Duration timeout = const Duration(seconds: 10)}) =>
+          fetchText(url, proxyPort: proxyPort, timeout: timeout));
+  final List<(String, String, String? Function(String))> sources = ipv6
+      ? <(String, String, String? Function(String))>[
+          ('api6.ipify.org', kPublicIp6Url, parseIpifyIp),
+          ('ipv6.geojs.io', kPublicIp6GeoJsUrl, parseIpifyIp),
+        ]
+      : <(String, String, String? Function(String))>[
+          ('api.ipify.org', kPublicIpUrl, parseIpifyIp),
+          ('ipv4.geojs.io', kPublicIpGeoJsUrl, parseIpifyIp),
+          (
+            'cloudflare.com',
+            kPublicIpCloudflareTraceUrl,
+            parseCloudflareTraceIp
+          ),
+        ];
+  final List<String> failures = <String>[];
+  for (final (String source, String url, String? Function(String) parse)
+      in sources) {
+    final FetchResult result =
+        await fetch(url, proxyPort: proxyPort, timeout: timeout);
+    final String? ip =
+        result.ok && (result.statusCode ?? 0) < 400 ? parse(result.body) : null;
+    if (ip != null && ip.contains(':') == ipv6) {
+      return PublicIpProbe(ip: ip, source: source);
+    }
+    failures.add(result.error != null
+        ? '$source ${result.error}'
+        : (result.statusCode ?? 0) >= 400
+            ? '$source HTTP ${result.statusCode}'
+            : '$source 无有效${ipv6 ? ' IPv6' : ' IPv4'} 结果');
+  }
+  return PublicIpProbe(error: failures.join('；'));
 }
 
 /// Resolver egress from an EDNS response body: (ip, geo label).
@@ -378,6 +464,10 @@ List<LeakItem> leakVerdicts({
   String? proxyDnsGeo,
   String? directV6,
   String? proxyV6,
+  String? directIpError,
+  String? proxyIpError,
+  String? directV6Error,
+  String? proxyV6Error,
   required bool webrtcProtection,
 
   /// UI language for the EDNS geo label inside details (the
@@ -398,6 +488,9 @@ List<LeakItem> leakVerdicts({
   String dnsLabel(String? ip, String? geo) => geo == null || geo.trim().isEmpty
       ? '$ip'
       : '$ip（${geoFreeformLabel(geo, chinese: chinese)}）';
+
+  String reason(String? error) =>
+      error == null || error.trim().isEmpty ? '' : '（$error）';
 
   // Real-IP egress (TCP exit vs direct baseline).
   if (!connected) {
@@ -460,15 +553,16 @@ List<LeakItem> leakVerdicts({
         items.add(LeakItem(
           title: '真实 IP',
           verdict: LeakVerdict.unknown,
-          detail: '经混合端口出口未测到（不经混合端口 '
+          detail: '经混合端口出口未测到${reason(proxyIpError)}（不经混合端口 '
               '${directIp ?? '亦未测到'}），部分未测到，无法判定',
         ));
       case ExitVsDirect.missingDirect:
         items.add(LeakItem(
           title: '真实 IP',
           verdict: LeakVerdict.unknown,
-          detail: '直连基线未测到（经混合端口出口 $proxyIp），'
-              '部分未测到，无法对比判定',
+          detail: '直连基线未测到${reason(directIpError)}（经混合端口出口 $proxyIp），'
+              '部分未测到，无法对比判定。可点开始检测重试；直连探测源在当前网络不可达时，'
+              '没有基线就不能判定是否泄漏',
         ));
     }
   }
@@ -610,15 +704,17 @@ List<LeakItem> leakVerdicts({
           verdict: LeakVerdict.unknown,
           detail: directIsV6
               ? '直连有 IPv6 出口 $directV6，经混合端口未测到 IPv6 出口'
-                  '（节点可能不支持 IPv6 或被拦截），部分未测到，无法判定'
-              : '两条路径均未测到 IPv6 出口，部分未测到，无法判定',
+                  '${reason(proxyV6Error)}（节点可能不支持 IPv6 或被拦截），'
+                  '部分未测到，无法判定'
+              : '两条路径均未测到 IPv6 出口${reason(directV6Error)}，'
+                  '部分未测到，无法判定',
         ));
       case ExitVsDirect.missingDirect:
         items.add(LeakItem(
           title: 'IPv6 泄漏',
           verdict: LeakVerdict.unknown,
-          detail: '经混合端口 IPv6 出口 $proxyV6，直连基线未测到 IPv6，'
-              '部分未测到，无法对比判定',
+          detail: '经混合端口 IPv6 出口 $proxyV6，直连基线未测到 IPv6'
+              '${reason(directV6Error)}，部分未测到，无法对比判定',
         ));
       case ExitVsDirect.expectedDirect:
       case ExitVsDirect.expectedBlock:
@@ -1227,6 +1323,8 @@ class DiagnoseInput {
     this.ruleCertain,
     this.directIp,
     this.proxyIp,
+    this.directIpError,
+    this.proxyIpError,
     this.leakItems,
     this.interfaceCount,
   });
@@ -1249,6 +1347,8 @@ class DiagnoseInput {
   final bool? ruleCertain;
   final String? directIp;
   final String? proxyIp;
+  final String? directIpError;
+  final String? proxyIpError;
   final List<LeakItem>? leakItems;
   final int? interfaceCount;
 }
@@ -1473,8 +1573,11 @@ List<DiagCheck> buildDiagnosis(DiagnoseInput input) {
           id: 'exit',
           title: '出口 IP',
           status: DiagStatus.unknown,
-          detail: '出口部分未测到（经混合端口 ${input.proxyIp ?? '未测到'}，'
-              '不经混合端口 ${input.directIp ?? '未测到'}），无法对比判定',
+          detail: '出口部分未测到（经混合端口 ${input.proxyIp ?? '未测到'}'
+              '${input.proxyIp == null && input.proxyIpError != null ? '（${input.proxyIpError}）' : ''}，'
+              '不经混合端口 ${input.directIp ?? '未测到'}'
+              '${input.directIp == null && input.directIpError != null ? '（${input.directIpError}）' : ''}），'
+              '无法对比判定。没有直连基线就不能判定是否泄漏，可重试检测',
         ));
       case ExitVsDirect.expectedDirect:
       case ExitVsDirect.expectedBlock:

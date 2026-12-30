@@ -79,6 +79,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   String? _simDomain;
   int _simRequestId = 0;
 
+  /// 洞察 → 加入规则 deep link (prefill + request counter).
+  InsightRulePrefill? _rulePrefill;
+  int _ruleRequestId = 0;
+
   /// Tabs mounted so far. Only these get a real page in the stack;
   /// the rest are placeholders until first selected (lazy mount).
   final Set<int> _visited = <int>{0};
@@ -378,7 +382,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       0 => Object.hash(display, identityHashCode(_exits), _selectedExit?.id,
           _selectedIndex == 0),
       1 => Object.hash(display, _askImportScope, _selectedIndex == 1),
-      2 => Object.hash(display, _selectedIndex == 2),
+      2 => Object.hash(display, _ruleRequestId, _selectedIndex == 2),
       3 => Object.hash(display, _selectedIndex == 3),
       _ => Object.hash(display, _simDomain, _simRequestId, _selectedIndex == 4),
     };
@@ -419,6 +423,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           engine: _engine,
           controller: _controller,
           sourceNameOf: _sourceNameOf,
+          rulePrefillDomain: _rulePrefill?.domain,
+          rulePrefillPackage: _rulePrefill?.packageName,
+          rulePrefillName: _rulePrefill?.name,
+          ruleRequestId: _ruleRequestId,
           onOpenInsights: () => _selectTab(3),
           onOpenTrace: () {
             setState(() {
@@ -440,6 +448,13 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               _simRequestId++;
             });
             _selectTab(4);
+          },
+          onAddRule: (InsightRulePrefill prefill) {
+            setState(() {
+              _rulePrefill = prefill;
+              _ruleRequestId++;
+            });
+            _selectTab(2);
           },
         );
       default:

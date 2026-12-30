@@ -347,4 +347,28 @@ void main() {
     );
     expect(out.notes.join('\n'), contains('没有任何已启用策略包含应用包名'));
   });
+
+  test('new rule placement is exactly where the user chose', () {
+    FlowPolicy pol(String id, {bool catchAll = false}) => FlowPolicy(
+          id: id,
+          name: id,
+          flowClass: FlowClass(
+            id: 'class-$id',
+            name: id,
+            domainSuffixes: catchAll ? const <String>[] : <String>['$id.com'],
+          ),
+        );
+    final List<FlowPolicy> policies = <FlowPolicy>[
+      pol('policy-ads'),
+      pol('policy-private'),
+      pol('policy-cn'),
+      pol('policy-ai'),
+      pol('policy-final', catchAll: true),
+    ];
+    expect(newRulePlacementIndex(policies, NewRulePlacement.first), 0);
+    expect(newRulePlacementIndex(policies, NewRulePlacement.beforeCn), 2);
+    expect(newRulePlacementIndex(policies, NewRulePlacement.afterCn), 3);
+    // End means before the trailing catch-all, so it can still hit.
+    expect(newRulePlacementIndex(policies, NewRulePlacement.end), 4);
+  });
 }

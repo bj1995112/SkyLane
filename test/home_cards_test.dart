@@ -170,8 +170,9 @@ void main() {
     await reveal(find.text('今日合计'), 300);
     expect(find.text('今日合计'), findsOneWidget);
     expect(find.text('场景切换'), findsNothing);
-    await reveal(find.text('最快节点'), 300);
-    expect(find.text('最快节点'), findsOneWidget);
+    await reveal(find.text('当前出口'), 300);
+    expect(find.text('当前出口'), findsOneWidget);
+    expect(find.text('最快节点'), findsNothing);
     await tester.pump(const Duration(seconds: 6));
   });
 }

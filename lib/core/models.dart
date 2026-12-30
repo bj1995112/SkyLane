@@ -1503,6 +1503,29 @@ int newPolicyInsertionIndex(List<FlowPolicy> policies) {
 /// List order is what the UI shows; a policy created with the
 /// default priority 0 in a renumbered profile otherwise sorts
 /// last in the compiler regardless of where it sits in the list.
+/// Where the user chose to put a newly created rule. Simple and
+/// explicit: no automatic guessing from the condition type.
+enum NewRulePlacement { first, beforeCn, afterCn, end }
+
+int newRulePlacementIndex(
+  List<FlowPolicy> policies,
+  NewRulePlacement placement,
+) {
+  final int cnIndex = policies.indexWhere((p) => p.id == 'policy-cn');
+  return switch (placement) {
+    NewRulePlacement.first => 0,
+    NewRulePlacement.beforeCn =>
+      cnIndex >= 0 ? cnIndex : newPolicyInsertionIndex(policies),
+    NewRulePlacement.afterCn => cnIndex >= 0 ? cnIndex + 1 : policies.length,
+    // End of the rule table, but before a trailing catch-all so
+    // the new rule can still match.
+    NewRulePlacement.end =>
+      policies.isNotEmpty && policies.last.flowClass.isCatchAll
+          ? policies.length - 1
+          : policies.length,
+  };
+}
+
 List<FlowPolicy> renumberPolicyPriorities(List<FlowPolicy> policies) =>
     <FlowPolicy>[
       for (int i = 0; i < policies.length; i++)
@@ -1734,54 +1757,6 @@ class RuleSetRef {
             json['entryCount'] == null ? null : _int(json['entryCount']),
         lastError: _strOrNull(json['lastError']),
         myRecommended: json['myRecommended'] == true,
-      );
-}
-
-/// A user-defined rule with the highest routing priority (after DNS
-/// hijack / private-IP handling). [value] is a domain (matched as
-/// domain_suffix) or an IP / CIDR (matched as ip_cidr).
-class CustomRule {
-  const CustomRule({
-    required this.id,
-    required this.value,
-    this.action = FlowActionType.route,
-    this.enabled = true,
-  });
-
-  final String id;
-  final String value;
-
-  /// route （代理） / direct （直连） / reject （拦截）.
-  final FlowActionType action;
-  final bool enabled;
-
-  bool get isIp {
-    final v = value.trim();
-    return v.contains('/') ||
-        RegExp(r'^[0-9.]+$').hasMatch(v) ||
-        v.contains(':');
-  }
-
-  CustomRule copyWith({String? value, FlowActionType? action, bool? enabled}) =>
-      CustomRule(
-        id: id,
-        value: value ?? this.value,
-        action: action ?? this.action,
-        enabled: enabled ?? this.enabled,
-      );
-
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'id': id,
-        'value': value,
-        'action': action.name,
-        'enabled': enabled,
-      };
-
-  factory CustomRule.fromJson(Map<String, dynamic> json) => CustomRule(
-        id: _str(json['id']),
-        value: _str(json['value']),
-        action: FlowActionType.fromWire(_strOrNull(json['action'])),
-        enabled: json['enabled'] != false,
       );
 }
 
@@ -2152,7 +2127,6 @@ class RoutingProfile {
     List<FlowPolicy>? policies,
     List<ExitPool>? pools,
     List<RuleSetRef>? ruleSets,
-    List<CustomRule>? customRules,
     this.dns = const DnsSettings(),
     this.finalPoolId,
     this.finalDirect = false,
@@ -2172,7 +2146,6 @@ class RoutingProfile {
   })  : policies = policies ?? <FlowPolicy>[],
         pools = pools ?? <ExitPool>[],
         ruleSets = ruleSets ?? <RuleSetRef>[],
-        customRules = customRules ?? <CustomRule>[],
         customRulesetSources = _normalizeCustomRulesetSources(
           customRulesetSources,
           customRulesetTemplate,
@@ -2228,8 +2201,6 @@ class RoutingProfile {
   final List<ExitPool> pools;
   final List<RuleSetRef> ruleSets;
 
-  /// Highest-priority user rules, evaluated before all policies.
-  final List<CustomRule> customRules;
   final DnsSettings dns;
 
   /// Pool for traffic no policy matched (`route.final`).
@@ -2238,7 +2209,7 @@ class RoutingProfile {
   /// When true, unmatched traffic goes direct regardless of [finalPoolId].
   final bool finalDirect;
 
-  /// Reject QUIC (UDP/443, sniffed `quic`) after private/custom/ads/CN
+  /// Reject QUIC (UDP/443, sniffed `quic`) after private/ads/CN
   /// policies have claimed their traffic, forcing browsers onto TCP
   /// so domain routing stays accurate. Domestic QUIC that matched
   /// CN-direct earlier is unaffected. Off in the game scene.
@@ -2331,7 +2302,6 @@ class RoutingProfile {
     List<FlowPolicy>? policies,
     List<ExitPool>? pools,
     List<RuleSetRef>? ruleSets,
-    List<CustomRule>? customRules,
     DnsSettings? dns,
     String? finalPoolId,
     bool? finalDirect,
@@ -2386,7 +2356,6 @@ class RoutingProfile {
       policies: policies ?? List<FlowPolicy>.of(this.policies),
       pools: pools ?? List<ExitPool>.of(this.pools),
       ruleSets: ruleSets ?? List<RuleSetRef>.of(this.ruleSets),
-      customRules: customRules ?? List<CustomRule>.of(this.customRules),
       dns: dns ?? this.dns,
       finalPoolId: finalPoolId ?? this.finalPoolId,
       finalDirect: finalDirect ?? this.finalDirect,
@@ -2420,7 +2389,6 @@ class RoutingProfile {
         'policies': policies.map((p) => p.toJson()).toList(),
         'pools': pools.map((p) => p.toJson()).toList(),
         'ruleSets': ruleSets.map((r) => r.toJson()).toList(),
-        'customRules': customRules.map((r) => r.toJson()).toList(),
         'dns': dns.toJson(),
         if (finalPoolId != null) 'finalPoolId': finalPoolId,
         'finalDirect': finalDirect,
@@ -2480,12 +2448,7 @@ class RoutingProfile {
                 .map((e) => RuleSetRef.fromJson(_map(e)))
                 .toList()
             : <RuleSetRef>[],
-        customRules: (json['customRules'] is List)
-            ? (json['customRules'] as List)
-                .whereType<Map>()
-                .map((e) => CustomRule.fromJson(_map(e)))
-                .toList()
-            : <CustomRule>[],
+        // Legacy `customRules` in old data is ignored (concept removed).
         dns: DnsSettings.fromJson(_map(json['dns'])),
         finalPoolId: _strOrNull(json['finalPoolId']),
         finalDirect: _bool(json['finalDirect']),

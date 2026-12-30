@@ -40,7 +40,6 @@ RoutingProfile _profile({
   String? finalPoolId,
   bool blockQuic = false,
   List<RuleSetRef>? ruleSets,
-  List<CustomRule>? customRules,
 }) =>
     RoutingProfile(
       id: 'p',
@@ -66,7 +65,6 @@ RoutingProfile _profile({
       finalPoolId: finalPoolId ?? 'good',
       blockQuic: blockQuic,
       ruleSets: ruleSets,
-      customRules: customRules,
     );
 
 void main() {
@@ -142,20 +140,6 @@ void main() {
       // No fallback-filter probing of unclassified names either.
       expect(dnsRules.any((r) => r['action'] == 'evaluate'), isFalse);
       expect(result.warnings.map((w) => w.code), contains('final_pool_empty'));
-    });
-
-    test('custom proxy rule rejects with no final exit', () {
-      final RoutingProfile profile = _profile(
-        finalPoolId: 'empty',
-        customRules: <CustomRule>[
-          const CustomRule(id: 'r1', value: 'x.example'),
-        ],
-      );
-      final Map<String, dynamic> config =
-          compileConfig(profile, <ProxyNode>[_node('n1')]);
-      final Map<String, dynamic> rule = _rules(config).firstWhere(
-          (r) => (r['domain_suffix'] as List?)?.contains('x.example') == true);
-      expect(rule['action'], 'reject');
     });
   });
 

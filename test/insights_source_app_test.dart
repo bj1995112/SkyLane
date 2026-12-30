@@ -277,7 +277,7 @@ void main() {
         (tester) async {
       await pumpPage(tester);
       // Destination row carries 来源 微信（包名）.
-      expect(find.textContaining('来源 微信（com.tencent.mm）'), findsOneWidget);
+      expect(find.textContaining('微信（com.tencent.mm）'), findsWidgets);
       expect(find.textContaining('SkyLane 内部'), findsWidgets);
       await tester.tap(find.text('连接 2'));
       await tester.pump();
@@ -308,7 +308,7 @@ void main() {
       await tester.pump();
       expect(find.text('微信'), findsOneWidget);
       expect(find.textContaining('com.tencent.mm'), findsWidgets);
-      expect(find.textContaining('策略走向'), findsWidgets);
+      expect(find.textContaining('策略 '), findsWidgets);
       expect(find.text('SkyLane 内部'), findsWidgets);
       // Search by app name.
       await tester.enterText(find.byType(TextField).first, '微信');
@@ -318,8 +318,11 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('微信'));
       await tester.pumpAndSettle();
+      expect(find.textContaining('命中策略'), findsWidgets);
+      expect(find.text('加入规则'), findsOneWidget);
+      await tester.tap(find.text('高级信息'));
+      await tester.pumpAndSettle();
       expect(find.textContaining('包名'), findsWidgets);
-      expect(find.textContaining('策略走向'), findsWidgets);
       await tester.tap(find.text('复制详情'));
       await tester.pump();
       expect(copied, contains('微信'));
@@ -353,9 +356,7 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('连接 0'));
       await tester.pump();
-      await tester.tap(find.textContaining('筛选：活跃'));
-      await tester.pump();
-      await tester.tap(find.text('已关闭'));
+      await tester.tap(find.textContaining('已关闭 1'));
       await tester.pump();
       expect(find.textContaining('微信（com.tencent.mm）'), findsOneWidget);
     });

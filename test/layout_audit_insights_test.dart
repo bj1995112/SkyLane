@@ -94,11 +94,10 @@ void main() {
       lessThanOrEqualTo(288),
     );
 
-    // Conclusion strip replaces the four cells: one headline +
-    // error pill, wrapping instead of truncating at 320px/2x.
-    expect(find.textContaining('Disconnected ·'), findsWidgets);
-    expect(find.text('Errors 0'), findsOneWidget);
-    expect(_exceeded(tester, 'Errors 0'), isFalse);
+    // Conclusion strip deleted: one card, search + sort row
+    // must not overflow at 320px/2x.
+    expect(find.text('Right now'), findsNothing);
+    expect(find.textContaining('By traffic'), findsOneWidget);
 
     // Bottom padding clears floating nav + safe-area inset.
     final ListView list = tester.widget<ListView>(find.byType(ListView));

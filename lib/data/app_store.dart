@@ -1960,7 +1960,6 @@ List<String> _damagedStoredStateSections(
         'policies',
         'pools',
         'ruleSets',
-        'customRules',
         'customRulesetSources',
       ],
       maps: const <String>['dns'],
@@ -1996,16 +1995,6 @@ List<String> _damagedStoredStateSections(
           'entryCount',
         ],
         bools: const <String>['enabled', 'myRecommended'],
-      ),
-    )) {
-      return false;
-    }
-    if (!entriesOk(
-      'customRules',
-      (Map<dynamic, dynamic> r) => fieldsOk(
-        r,
-        strings: const <String>['id', 'value', 'action'],
-        bools: const <String>['enabled'],
       ),
     )) {
       return false;
