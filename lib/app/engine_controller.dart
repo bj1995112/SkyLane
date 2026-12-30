@@ -946,8 +946,8 @@ class EngineController extends ChangeNotifier {
         _configPreflight = configPreflight,
         _dataPlaneProbe = dataPlaneProbe,
         _bundledAssetLoader = bundledAssetLoader ?? _rootBundleLoader {
-    _profile = migrateLegacyProfile(
-        _app?.state.activeProfile?.clone() ?? defaultProfile());
+    _profile = _healAppPolicies(migrateLegacyProfile(
+        _app?.state.activeProfile?.clone() ?? defaultProfile()));
     if (_app != null) {
       _nodes = List<ProxyNode>.of(_app.visibleNodes);
       _nodesFingerprint = _computeNodesFingerprint();
@@ -1292,8 +1292,8 @@ class EngineController extends ChangeNotifier {
       _seenProfileRevision = _app.profileRevision;
       final RoutingProfile? incoming = _app.state.activeProfile;
       if (incoming != null) {
-        _profile =
-            _mergePresetAdditions(migrateLegacyProfile(incoming.clone()));
+        _profile = _healAppPolicies(
+            _mergePresetAdditions(migrateLegacyProfile(incoming.clone())));
         _reloadIfRunning();
       }
     }
@@ -2288,7 +2288,7 @@ class EngineController extends ChangeNotifier {
 
   String _uniqueSceneName(String base) {
     final Set<String> taken = <String>{
-      for (final RoutingProfile s in userScenarios) s.name,
+      for (final RoutingProfile s in userScenarios) s.name.trim(),
     };
     if (!taken.contains(base)) return base;
     var i = 2;
@@ -2298,13 +2298,55 @@ class EngineController extends ChangeNotifier {
     return '$base $i';
   }
 
+  /// Whether another saved user scene already uses [name].
+  /// Built-in template names are deliberately not reserved:
+  /// only the copy in My Scenes must be unambiguous.
+  bool userSceneNameTaken(String name, {String? excludeSceneId}) {
+    final String trimmed = name.trim();
+    if (trimmed.isEmpty) return false;
+    return userScenarios.any(
+      (RoutingProfile scene) =>
+          scene.id != excludeSceneId && scene.name.trim() == trimmed,
+    );
+  }
+
+  /// Renames a saved user scene. Built-in templates cannot be
+  /// renamed through this path. When the scene is active, the
+  /// active profile name changes with it, so the strategy hero
+  /// and My Scenes list stay in sync without marking wiring
+  /// edits saved or dirty by themselves.
+  RoutingProfile? renameUserScene(String sceneId, String name) {
+    final AppController? app = _app;
+    final String trimmed = name.trim();
+    if (app == null || trimmed.isEmpty) return null;
+    RoutingProfile? scene;
+    for (final RoutingProfile candidate in userScenarios) {
+      if (candidate.id == sceneId) scene = candidate;
+    }
+    if (scene == null || userSceneNameTaken(trimmed, excludeSceneId: sceneId)) {
+      return null;
+    }
+    if (!app.renameUserScenario(sceneId, trimmed)) return null;
+    final RoutingProfile renamed = scene.clone().copyWith(name: trimmed);
+    if (_profile.id == sceneId) {
+      _profile = _profile.copyWith(name: trimmed);
+      _persist();
+    }
+    _log('info', '已重命名我的场景：$trimmed');
+    notifyListeners();
+    return renamed;
+  }
+
   /// Saves the current wiring as a user scene named [name].
   /// Returns the saved profile (null without the data layer).
   RoutingProfile? saveCurrentAsScenario(String name, {String? existingId}) {
     final AppController? app = _app;
     if (app == null) return null;
     final String trimmed = name.trim();
-    if (trimmed.isEmpty) return null;
+    if (trimmed.isEmpty ||
+        userSceneNameTaken(trimmed, excludeSceneId: existingId)) {
+      return null;
+    }
     final RoutingProfile saved = _profile.clone().copyWith(
           id: existingId ??
               'user-scene-${DateTime.now().microsecondsSinceEpoch}',
@@ -2330,11 +2372,16 @@ class EngineController extends ChangeNotifier {
   RoutingProfile? copyCurrentToUserScene({String? name}) {
     final AppController? app = _app;
     if (app == null) return null;
-    final String sceneName = _uniqueSceneName(
-      (name == null || name.trim().isEmpty)
-          ? '${_profile.name} · 我的版'
-          : name.trim(),
-    );
+    final String? requestedName =
+        (name == null || name.trim().isEmpty) ? null : name.trim();
+    // An explicitly entered name is never silently suffixed:
+    // duplicates fail so the UI can ask for another name. Only
+    // the automatic default gets a unique suffix.
+    if (requestedName != null && userSceneNameTaken(requestedName)) {
+      return null;
+    }
+    final String sceneName =
+        requestedName ?? _uniqueSceneName('${_profile.name} · 我的版');
     final RoutingProfile saved = _profile.clone().copyWith(
           id: 'user-scene-${DateTime.now().microsecondsSinceEpoch}',
           name: sceneName,
@@ -2364,10 +2411,15 @@ class EngineController extends ChangeNotifier {
       if (p.id == presetId) preset = p;
     }
     if (preset == null) return null;
+    final String? requestedName =
+        (name == null || name.trim().isEmpty) ? null : name.trim();
+    // Validate before switching templates: a duplicate name
+    // must not leave the user on a different scene.
+    if (requestedName != null && userSceneNameTaken(requestedName)) {
+      return null;
+    }
     if (presetId != _profile.id && !selectPreset(presetId)) return null;
-    return copyCurrentToUserScene(
-      name: name ?? '${preset.name} · 我的版',
-    );
+    return copyCurrentToUserScene(name: requestedName);
   }
 
   /// Explicitly saves active edits back to the active user
@@ -2503,6 +2555,16 @@ class EngineController extends ChangeNotifier {
     );
   }
 
+  /// Moves user per-app policies that were created behind the
+  /// broad category policies (where they could never match) up
+  /// to the new-policy slot. See [healMisplacedAppPolicies].
+  RoutingProfile _healAppPolicies(RoutingProfile profile) {
+    final List<FlowPolicy> healed = healMisplacedAppPolicies(profile.policies);
+    return identical(healed, profile.policies)
+        ? profile
+        : profile.copyWith(policies: healed);
+  }
+
   void applyProfile(RoutingProfile profile) {
     // Policies that just became enabled (or gained rule-set tags)
     // pull their sets on with them; a set the user deliberately
@@ -2590,20 +2652,15 @@ class EngineController extends ChangeNotifier {
       flowClass: flowClass,
       poolId: _profile.pools.isEmpty ? null : _profile.pools.first.id,
     );
-    final policies = List<FlowPolicy>.of(_profile.policies);
-    final int catchAll = policies.lastIndexWhere(
-      (p) =>
-          p.flowClass.domains.isEmpty &&
-          p.flowClass.domainSuffixes.isEmpty &&
-          p.flowClass.ruleSetTags.isEmpty,
-    );
-    if (catchAll >= 0) {
-      policies.insert(catchAll, policy);
-    } else {
-      policies.add(policy);
-    }
+    final List<FlowPolicy> policies = List<FlowPolicy>.of(_profile.policies);
+    // Specific user rules go before the broad category policies,
+    // and priorities are renumbered to list order: appending at
+    // the end with priority 0 left per-app rules shadowed by
+    // CN-direct / category rules (or sorted last entirely).
+    policies.insert(newPolicyInsertionIndex(policies), policy);
+    final List<FlowPolicy> ordered = renumberPolicyPriorities(policies);
     _profile = _withRuleSetsEnabled(
-      _profile.copyWith(policies: policies),
+      _profile.copyWith(policies: ordered),
       flowClass.ruleSetTags.toSet(),
     );
     _persist();
@@ -2617,17 +2674,26 @@ class EngineController extends ChangeNotifier {
     String? name,
     List<String>? domainSuffixes,
     FlowClass? flowClass,
+    bool enablePolicy = false,
   }) {
     _profile = _profile.copyWith(
       policies: _profile.policies.map((p) {
         if (p.id != policyId) return p;
         final FlowClass old = p.flowClass;
         return p.copyWith(
+          enabled: enablePolicy ? true : null,
           flowClass: flowClass ??
               old.copyWith(name: name, domainSuffixes: domainSuffixes),
         );
       }).toList(),
     );
+    if (enablePolicy) {
+      // Saving-and-enabling a user per-app policy that sat behind
+      // the broad category rules must also heal its position,
+      // or it is enabled yet still shadowed.
+      _profile = _profile.copyWith(
+          policies: healMisplacedAppPolicies(_profile.policies));
+    }
     if (flowClass != null) {
       _profile = _withRuleSetsEnabled(_profile, flowClass.ruleSetTags.toSet());
     }
@@ -3572,7 +3638,10 @@ class EngineController extends ChangeNotifier {
     }
   }
 
-  void setPolicyEnabled(String policyId, bool enabled) {
+  /// Returns true when re-enabling healed the policy's position
+  /// (a user per-app policy moved ahead of the broad category
+  /// rules it was shadowed by), so the UI can say so.
+  bool setPolicyEnabled(String policyId, bool enabled) {
     // Enabling a policy also enables the rule-sets it references
     // (optional preset categories ship disabled together) and
     // heals its built-in purpose pool back if the scene had it
@@ -3593,10 +3662,20 @@ class EngineController extends ChangeNotifier {
               .toList()
           : _profile.ruleSets,
     ));
+    bool moved = false;
+    if (enabled) {
+      final int before = _profile.policies.indexWhere((p) => p.id == policyId);
+      final List<FlowPolicy> healed =
+          healMisplacedAppPolicies(_profile.policies);
+      final int after = healed.indexWhere((p) => p.id == policyId);
+      moved = before >= 0 && after >= 0 && after != before;
+      if (moved) _profile = _profile.copyWith(policies: healed);
+    }
     notifyListeners();
     _persist();
     _reloadIfRunning();
     if (enabled) _backfillRuleSetCache();
+    return moved;
   }
 
   /// Replace the profile wholesale (imported strategy, data layer).

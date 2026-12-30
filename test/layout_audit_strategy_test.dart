@@ -124,7 +124,7 @@ void main() {
     // Short port placeholder instead of the truncated
     // 「端口（可…」, with the optional note as helper copy.
     expect(find.text('端口（可选）'), findsNothing);
-    expect(find.textContaining('端口与应用包名均可选'), findsOneWidget);
+    expect(find.textContaining('端口、应用包名与其余条件均可选'), findsOneWidget);
     final Finder portField = find.byWidgetPredicate(
       (Widget w) => w is TextField && w.decoration?.hintText == '端口',
     );

@@ -38,6 +38,99 @@ import 'settings_page.dart' show skyIosSwitch, skyOutlineInputDecoration;
 /// 18px title, 13px subtitle), cards radius 20 / padding 18,
 /// inner cards radius 18, list rows ~64px with 18/14 padding.
 /// All copy is SkyLane's own; data comes from the live engine model.
+class _SceneNameDialog extends StatefulWidget {
+  const _SceneNameDialog({
+    required this.title,
+    required this.initialName,
+    required this.confirmLabel,
+    required this.nameTaken,
+  });
+
+  final String title;
+  final String initialName;
+  final String confirmLabel;
+  final bool Function(String name) nameTaken;
+
+  @override
+  State<_SceneNameDialog> createState() => _SceneNameDialogState();
+}
+
+class _SceneNameDialogState extends State<_SceneNameDialog> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initialName);
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _controller.text.length,
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String trimmed = _controller.text.trim();
+    final String? error = trimmed.isEmpty
+        ? context.pick('请输入场景名称', 'Enter a scene name')
+        : widget.nameTaken(trimmed)
+            ? context.pick(
+                '已有同名场景，请换一个名称',
+                'A scene with this name already exists',
+              )
+            : null;
+    return AlertDialog(
+      title: Text(widget.title),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            context.pick(
+              '给这个场景起个名字，之后在「我的场景」里按这个名字找它。',
+              'Name this scene so you can find it later in My Scenes.',
+            ),
+          ),
+          const SizedBox(height: AppSpacing.md),
+          TextField(
+            key: const ValueKey<String>('scene-name-field'),
+            controller: _controller,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            onChanged: (_) => setState(() {}),
+            onSubmitted: (_) {
+              if (error == null) Navigator.of(context).pop(trimmed);
+            },
+            decoration: skyInputDecoration(
+              context,
+              label: context.pick('场景名称', 'Scene name'),
+              hint: context.pick(
+                  '例如：出差 / 家里 / 游戏专用', 'e.g. Travel / Home / Gaming'),
+            ).copyWith(errorText: error),
+          ),
+        ],
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: Text(context.pick('取消', 'Cancel')),
+        ),
+        FilledButton(
+          onPressed:
+              error == null ? () => Navigator.of(context).pop(trimmed) : null,
+          child: Text(widget.confirmLabel),
+        ),
+      ],
+    );
+  }
+}
+
 class StrategyPage extends StatefulWidget {
   const StrategyPage({
     super.key,
@@ -94,6 +187,13 @@ class _StrategyPageState extends State<StrategyPage> {
       TextEditingController(text: 'chat.openai.com');
   final TextEditingController _simPortController = TextEditingController();
   final TextEditingController _simPackageController = TextEditingController();
+  final TextEditingController _simNetworkController = TextEditingController();
+  final TextEditingController _simProtocolController = TextEditingController();
+  final TextEditingController _simProcessController = TextEditingController();
+  final TextEditingController _simWifiController = TextEditingController();
+  final TextEditingController _simSourceIpController = TextEditingController();
+  final TextEditingController _simSourcePortController =
+      TextEditingController();
   final TextEditingController _ruleSetSearch = TextEditingController();
   final TextEditingController _classSearch = TextEditingController();
   final TextEditingController _policySearch = TextEditingController();
@@ -557,6 +657,12 @@ class _StrategyPageState extends State<StrategyPage> {
     _simController.dispose();
     _simPortController.dispose();
     _simPackageController.dispose();
+    _simNetworkController.dispose();
+    _simProtocolController.dispose();
+    _simProcessController.dispose();
+    _simWifiController.dispose();
+    _simSourceIpController.dispose();
+    _simSourcePortController.dispose();
     _ruleSetSearch.dispose();
     _classSearch.dispose();
     _policySearch.dispose();
@@ -1463,10 +1569,47 @@ class _StrategyPageState extends State<StrategyPage> {
                         ),
                       ),
                     );
+              final Widget? renameAction = !isUserScene
+                  ? null
+                  : Material(
+                      color: AppColors.white.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
+                      child: InkWell(
+                        onTap: () => _renameUserScene(_engine.activeUserScene!),
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                        child: Container(
+                          constraints: const BoxConstraints(minHeight: 44),
+                          alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: AppSpacing.lg,
+                              vertical: AppSpacing.sm),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              const Icon(Icons.edit_outlined,
+                                  size: 16, color: AppColors.white),
+                              const SizedBox(width: AppSpacing.xs),
+                              Text(
+                                context.pick('重命名', 'Rename'),
+                                style: const TextStyle(
+                                  color: AppColors.white,
+                                  fontSize: AppType.body,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
               final Widget actions = Wrap(
                 spacing: AppSpacing.sm,
                 runSpacing: AppSpacing.sm,
-                children: <Widget>[action, if (saveAction != null) saveAction],
+                children: <Widget>[
+                  action,
+                  if (saveAction != null) saveAction,
+                  if (renameAction != null) renameAction,
+                ],
               );
               if (stacked) {
                 return Column(
@@ -1992,8 +2135,20 @@ class _StrategyPageState extends State<StrategyPage> {
                   skyIosSwitch(
                     context,
                     value: policy.enabled,
-                    onChanged: (bool v) =>
-                        _engine.setPolicyEnabled(policy.id, v),
+                    onChanged: (bool v) {
+                      final bool moved =
+                          _engine.setPolicyEnabled(policy.id, v);
+                      if (v && moved) {
+                        showSkySnackBar(
+                          context,
+                          context.pick(
+                            '已启用，并移到国内直连等宽分类前面，避免被遮蔽',
+                            'Enabled and moved ahead of the broad '
+                                'category rules so it is not shadowed',
+                          ),
+                        );
+                      }
+                    },
                   ),
                   if (catchAll)
                     SizedBox(
@@ -2284,6 +2439,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   '${scene.policies.where((FlowPolicy p) => p.enabled).length} 条启用策略 · '
                   '兜底${scene.finalDirect ? '直连' : '代理'}',
               onApply: () => _engine.applyUserScenario(scene),
+              onRename: () => _renameUserScene(scene),
               onEdit: () => _editUserScene(scene),
               onDelete: () async {
                 if (scene.id == _profile.id && _engine.activeSceneDirty) {
@@ -2694,6 +2850,7 @@ class _StrategyPageState extends State<StrategyPage> {
     RoutingProfile preset, {
     String? subtitleOverride,
     VoidCallback? onApply,
+    VoidCallback? onRename,
     VoidCallback? onEdit,
     VoidCallback? onCopyEdit,
     VoidCallback? onDelete,
@@ -2865,6 +3022,41 @@ class _StrategyPageState extends State<StrategyPage> {
                           style: AppText.of(context)
                               .bodySmall()
                               .copyWith(fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (onRename != null)
+                Material(
+                  color: context.palette.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.button),
+                  child: InkWell(
+                    onTap: onRename,
+                    borderRadius: BorderRadius.circular(AppRadius.button),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: AppSpacing.s22),
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(AppRadius.button),
+                        border: Border.all(color: context.palette.border),
+                      ),
+                      child: Center(
+                        widthFactor: 1,
+                        heightFactor: 1,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            const Icon(Icons.edit_outlined, size: 16),
+                            const SizedBox(width: AppSpacing.xs),
+                            Text(
+                              context.pick('重命名', 'Rename'),
+                              style: AppText.of(context)
+                                  .bodySmall()
+                                  .copyWith(fontWeight: FontWeight.w700),
+                            ),
+                          ],
                         ),
                       ),
                     ),
@@ -3297,17 +3489,74 @@ class _StrategyPageState extends State<StrategyPage> {
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
   }
 
-  /// One-tap copy of the current wiring into a new user scene,
-  /// adopting the copy identity so editing continues on it.
+  String _suggestedSceneName(String base) {
+    if (!_engine.userSceneNameTaken(base)) return base;
+    var i = 2;
+    while (_engine.userSceneNameTaken('$base $i')) {
+      i++;
+    }
+    return '$base $i';
+  }
+
+  /// Obvious scene-name prompt shared by copy, save-as and
+  /// rename. Empty and duplicate names stay in the dialog with
+  /// an inline error instead of being silently suffixed.
+  Future<String?> _promptSceneName({
+    required String title,
+    required String initialName,
+    required String confirmLabel,
+    String? excludeSceneId,
+  }) {
+    return showDialog<String>(
+      context: context,
+      builder: (BuildContext dialogContext) => _SceneNameDialog(
+        title: title,
+        initialName: initialName,
+        confirmLabel: confirmLabel,
+        nameTaken: (String name) => _engine.userSceneNameTaken(
+          name,
+          excludeSceneId: excludeSceneId,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _renameUserScene(RoutingProfile scene) async {
+    final String? name = await _promptSceneName(
+      title: context.pick('重命名场景', 'Rename scene'),
+      initialName: scene.name,
+      confirmLabel: context.pick('保存名称', 'Save name'),
+      excludeSceneId: scene.id,
+    );
+    if (name == null || !mounted) return;
+    final RoutingProfile? renamed = _engine.renameUserScene(scene.id, name);
+    if (!mounted) return;
+    showSkySnackBar(
+      context,
+      renamed == null
+          ? context.pick('重命名失败，已有同名场景', 'Rename failed: name already exists')
+          : context.pick(
+              '已重命名为「${renamed.name}」', 'Renamed to "${renamed.name}"'),
+    );
+    setState(() {});
+  }
+
+  /// Copy the current wiring into a new user scene after the
+  /// user names it, adopting the copy identity so editing
+  /// continues on it.
   Future<void> _copyCurrentAndEdit() async {
     if (!await _confirmDiscardUnsaved()) return;
     if (!mounted) return;
-    final RoutingProfile? saved = _engine.copyCurrentToUserScene(
-      name: context.pick(
+    final String? name = await _promptSceneName(
+      title: context.pick('给自定义场景命名', 'Name your custom scene'),
+      initialName: _suggestedSceneName(context.pick(
         '${_profile.name} · 我的版',
         '${_profile.name} · my version',
-      ),
+      )),
+      confirmLabel: context.pick('复制并编辑', 'Copy & edit'),
     );
+    if (name == null || !mounted) return;
+    final RoutingProfile? saved = _engine.copyCurrentToUserScene(name: name);
     if (!mounted) return;
     if (saved == null) {
       showSkySnackBar(context, context.pick('复制失败', 'Copy failed'));
@@ -3330,14 +3579,18 @@ class _StrategyPageState extends State<StrategyPage> {
   Future<void> _copyPresetAndEdit(RoutingProfile preset) async {
     if (!await _confirmDiscardUnsaved()) return;
     if (!mounted) return;
-    final bool switching = preset.id != _profile.id;
-    final RoutingProfile? saved = _engine.copyPresetToUserScene(
-      preset.id,
-      name: context.pick(
+    final String? name = await _promptSceneName(
+      title: context.pick('给自定义场景命名', 'Name your custom scene'),
+      initialName: _suggestedSceneName(context.pick(
         '${preset.name} · 我的版',
         '${preset.name} · my version',
-      ),
+      )),
+      confirmLabel: context.pick('复制并编辑', 'Copy & edit'),
     );
+    if (name == null || !mounted) return;
+    final bool switching = preset.id != _profile.id;
+    final RoutingProfile? saved =
+        _engine.copyPresetToUserScene(preset.id, name: name);
     if (!mounted) return;
     if (saved == null) {
       showSkySnackBar(context, context.pick('复制失败', 'Copy failed'));
@@ -3374,38 +3627,12 @@ class _StrategyPageState extends State<StrategyPage> {
 
   /// Explicit save-as: name prompt, new scene, adopt identity.
   Future<void> _saveAsNewScene() async {
-    final TextEditingController controller =
-        TextEditingController(text: '${_profile.name} 2');
-    final String? name = await showDialog<String>(
-      context: context,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          title: Text(context.pick('另存为我的场景', 'Save as new scene')),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            decoration: skyInputDecoration(
-              context,
-              label: context.pick('场景名称', 'Scene name'),
-              hint: context.pick('例如：出差 / 家里', 'e.g. Travel / Home'),
-            ),
-          ),
-          actions: <Widget>[
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(),
-              child: Text(context.pick('取消', 'Cancel')),
-            ),
-            TextButton(
-              onPressed: () =>
-                  Navigator.of(dialogContext).pop(controller.text.trim()),
-              child: Text(context.pick('保存', 'Save')),
-            ),
-          ],
-        );
-      },
+    final String? name = await _promptSceneName(
+      title: context.pick('另存为我的场景', 'Save as new scene'),
+      initialName: _suggestedSceneName('${_profile.name} 2'),
+      confirmLabel: context.pick('保存', 'Save'),
     );
-    controller.dispose();
-    if (name == null || name.isEmpty || !mounted) return;
+    if (name == null || !mounted) return;
     final RoutingProfile? saved = _engine.copyCurrentToUserScene(name: name);
     if (!mounted) return;
     showSkySnackBar(
@@ -5570,6 +5797,49 @@ class _StrategyPageState extends State<StrategyPage> {
                   fill: context.palette.background,
                 ).copyWith(hintMaxLines: 1),
               );
+              Widget optField(TextEditingController c, String hint) =>
+                  TextField(
+                    controller: c,
+                    autocorrect: false,
+                    style: AppText.of(context).body(),
+                    decoration: skyOutlineInputDecoration(
+                      context,
+                      hint: hint,
+                      fill: context.palette.background,
+                    ).copyWith(hintMaxLines: 1),
+                  );
+              final Widget extraFields = Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  const SizedBox(height: AppSpacing.sm),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                          child: optField(_simNetworkController, 'tcp/udp')),
+                      const SizedBox(width: AppSpacing.sm),
+                      Expanded(
+                          child: optField(_simProtocolController, '嗅探协议 tls')),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Row(
+                    children: <Widget>[
+                      Expanded(child: optField(_simProcessController, '进程名')),
+                      const SizedBox(width: AppSpacing.sm),
+                      Expanded(child: optField(_simWifiController, 'Wi-Fi 名称')),
+                    ],
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Row(
+                    children: <Widget>[
+                      Expanded(child: optField(_simSourceIpController, '源 IP')),
+                      const SizedBox(width: AppSpacing.sm),
+                      Expanded(
+                          child: optField(_simSourcePortController, '源端口')),
+                    ],
+                  ),
+                ],
+              );
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
@@ -5584,6 +5854,7 @@ class _StrategyPageState extends State<StrategyPage> {
                     portField,
                     const SizedBox(height: AppSpacing.sm),
                     packageField,
+                    extraFields,
                   ] else ...<Widget>[
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -5601,10 +5872,11 @@ class _StrategyPageState extends State<StrategyPage> {
                         Expanded(flex: 2, child: packageField),
                       ],
                     ),
+                    extraFields,
                   ],
                   const SizedBox(height: AppSpacing.sm),
                   Text(
-                    '可多行批量，如 chat.openai.com；端口与应用包名均可选',
+                    '可多行批量，如 chat.openai.com；端口、应用包名与其余条件均可选，填了才能判定对应条件',
                     style: AppText.of(context).caption(),
                   ),
                 ],
@@ -5811,6 +6083,49 @@ class _StrategyPageState extends State<StrategyPage> {
               padding: const EdgeInsets.only(bottom: AppSpacing.xs),
               child: Text(line, style: AppText.of(context).bodySmall()),
             ),
+          for (final DisabledPolicyShadow shadow
+              in result.disabledShadows) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              context.pick(
+                '停用策略「${shadow.policyName}」本可命中，但已停用不生效。',
+                'Disabled policy "${shadow.policyName}" would have '
+                    'matched, but it is off and has no effect.',
+              ),
+              style: AppText.of(context).bodySmall(context.palette.danger),
+            ),
+            InkWell(
+              onTap: () {
+                final bool moved =
+                    _engine.setPolicyEnabled(shadow.policyId, true);
+                showSkySnackBar(
+                  context,
+                  moved
+                      ? context.pick(
+                          '已启用「${shadow.policyName}」，并移到宽分类前面，重新测试看结果',
+                          'Enabled "${shadow.policyName}" and moved it '
+                              'ahead of broad rules; test again',
+                        )
+                      : context.pick(
+                          '已启用「${shadow.policyName}」，重新测试看结果',
+                          'Enabled "${shadow.policyName}"; test again',
+                        ),
+                );
+              },
+              child: Container(
+                constraints: const BoxConstraints(minHeight: 44),
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  context.pick('启用这条策略', 'Enable this policy'),
+                  style: TextStyle(
+                    color: context.palette.primarySolid,
+                    fontSize: AppType.bodyCompact,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ),
+          ],
           if (!result.certain) ...<Widget>[
             const SizedBox(height: AppSpacing.xs),
             Text(
@@ -6207,10 +6522,24 @@ class _StrategyPageState extends State<StrategyPage> {
     if (_simRunning) return;
     final int? port = int.tryParse(_simPortController.text.trim());
     final String pkg = _simPackageController.text.trim();
+    String? opt(TextEditingController c) {
+      final String v = c.text.trim();
+      return v.isEmpty ? null : v;
+    }
+
+    final int? sourcePort = int.tryParse(_simSourcePortController.text.trim());
     final List<SimInput> inputs = parseSimBatch(
       _simController.text,
       port: (port != null && port >= 1 && port <= 65535) ? port : null,
       packageName: pkg.isEmpty ? null : pkg,
+      network: opt(_simNetworkController)?.toLowerCase(),
+      protocol: opt(_simProtocolController)?.toLowerCase(),
+      processName: opt(_simProcessController),
+      wifiSsid: opt(_simWifiController),
+      sourceIp: opt(_simSourceIpController),
+      sourcePort: (sourcePort != null && sourcePort >= 1 && sourcePort <= 65535)
+          ? sourcePort
+          : null,
     );
     if (inputs.isEmpty) {
       _simLookupGeneration++;
@@ -6390,6 +6719,29 @@ class _StrategyPageState extends State<StrategyPage> {
           if (v != 'tcp' && v != 'udp') {
             return '网络类型「$v」无效，应为 tcp 或 udp';
           }
+        case 'package_name':
+          for (final String pkg in splitPackageNames(v)) {
+            if (!RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$')
+                .hasMatch(pkg)) {
+              return '应用包名「$pkg」无效，应形如 com.example.app';
+            }
+          }
+        case 'protocol':
+          const Set<String> known = <String>{
+            'dns',
+            'tls',
+            'http',
+            'quic',
+            'stun',
+            'bittorrent',
+            'dtls',
+            'ssh',
+            'rdp',
+            'ntp',
+          };
+          if (!known.contains(v.toLowerCase())) {
+            return '嗅探协议「$v」不在已知列表（${known.join(' / ')}），内核可能永不命中';
+          }
       }
     }
     return null;
@@ -6424,6 +6776,7 @@ class _StrategyPageState extends State<StrategyPage> {
     }.toList()
       ..sort();
     String? error;
+    bool saveAndEnable = false;
     String snapshot() => <String>[
           nameController.text,
           logic.name,
@@ -6479,6 +6832,34 @@ class _StrategyPageState extends State<StrategyPage> {
                           '多条件组合 · 在流策略中绑定处置后生效',
                           style: AppText.of(context).caption(),
                         ),
+                        if (policy != null && !policy.enabled) ...<Widget>[
+                          const SizedBox(height: AppSpacing.sm),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(AppSpacing.sm),
+                            decoration: BoxDecoration(
+                              color: context.palette.danger
+                                  .withValues(alpha: 0.08),
+                              borderRadius:
+                                  BorderRadius.circular(AppRadius.innerCard),
+                              border: Border.all(
+                                  color: context.palette.danger
+                                      .withValues(alpha: 0.35)),
+                            ),
+                            child: Text(
+                              context.pick(
+                                '所属策略「${policy.name}」已停用：只保存条件不会生效，'
+                                '请用「保存并启用」，或保存后到策略列表打开开关。',
+                                'Policy "${policy.name}" is disabled: saving '
+                                    'conditions alone has no effect. Use '
+                                    '"Save and enable", or switch it on in '
+                                    'the policy list after saving.',
+                              ),
+                              style: AppText.of(context)
+                                  .bodySmall(context.palette.danger),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: AppSpacing.md),
                         TextField(
                           controller: nameController,
@@ -6508,6 +6889,21 @@ class _StrategyPageState extends State<StrategyPage> {
                         ),
                         const SizedBox(height: AppSpacing.sm),
                         Text('匹配条件', style: AppText.of(context).caption()),
+                        if (rows.any((r) => r.$1 == 'process_name'))
+                          Text(
+                            '提醒：安卓上进程名通常识别不到，按应用分流请用「安卓应用」包名条件。',
+                            style: AppText.of(context).caption(),
+                          ),
+                        if (rows.any((r) => r.$1 == 'wifi_ssid'))
+                          Text(
+                            '提醒：Wi-Fi 名称需要精确定位权限才能读到，未授权时此条件永不命中。',
+                            style: AppText.of(context).caption(),
+                          ),
+                        if (rows.any((r) => r.$1 == 'ip_is_private'))
+                          Text(
+                            '提醒：私有 IP 流量由系统规则优先直连，此条件不能把局域网流量改走代理。',
+                            style: AppText.of(context).caption(),
+                          ),
                         if (hiddenConditions.isNotEmpty)
                           Text(
                             '共 ${allConditions.length} 条条件，此处编辑前 '
@@ -6759,7 +7155,38 @@ class _StrategyPageState extends State<StrategyPage> {
                               child: Text(context.tr('取消')),
                             ),
                             const SizedBox(width: AppSpacing.sm),
-                            _primaryButton('保存', () {
+                            if (policy != null && !policy.enabled)
+                              TextButton(
+                                onPressed: () {
+                                  if (nameController.text.trim().isEmpty) {
+                                    setSheetState(
+                                        () => error = '请填写流分类名称');
+                                    return;
+                                  }
+                                  if (!rows.any(
+                                      ((String, TextEditingController) r) =>
+                                          r.$2.text.trim().isNotEmpty)) {
+                                    setSheetState(
+                                        () => error = '请至少填写一条匹配条件');
+                                    return;
+                                  }
+                                  final String? invalid =
+                                      _invalidCondition(rows);
+                                  if (invalid != null) {
+                                    setSheetState(() => error = invalid);
+                                    return;
+                                  }
+                                  saveAndEnable = false;
+                                  Navigator.of(context).pop(true);
+                                },
+                                child: Text(context.pick(
+                                    '仅保存', 'Save only')),
+                              ),
+                            _primaryButton(
+                                policy != null && !policy.enabled
+                                    ? context.pick(
+                                        '保存并启用', 'Save and enable')
+                                    : '保存', () {
                               if (nameController.text.trim().isEmpty) {
                                 setSheetState(() => error = '请填写流分类名称');
                                 return;
@@ -6777,6 +7204,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                 setSheetState(() => error = invalid);
                                 return;
                               }
+                              saveAndEnable =
+                                  policy != null && !policy.enabled;
                               Navigator.of(context).pop(true);
                             }),
                           ],
@@ -6830,14 +7259,31 @@ class _StrategyPageState extends State<StrategyPage> {
         null,
         invert: invert,
       ));
+      showSkySnackBar(
+          context,
+          context.pick('流分类已保存并启用',
+              'Flow class saved and enabled'));
     } else {
       _engine.updateFlowClass(
         item.id,
         flowClass: _classFromConditions(old!.id, name, logic, values, old,
             invert: invert),
+        enablePolicy: saveAndEnable,
+      );
+      showSkySnackBar(
+        context,
+        saveAndEnable
+            ? context.pick('流分类已保存，所属策略已启用',
+                'Flow class saved; its policy is now enabled')
+            : (policy != null && !policy.enabled
+                ? context.pick(
+                    '流分类已保存，但所属策略仍停用，不会生效',
+                    'Flow class saved, but its policy is still '
+                        'disabled and has no effect')
+                : context.pick(
+                    '流分类已保存', 'Flow class saved')),
       );
     }
-    showSkySnackBar(context, '流分类已保存');
   }
 
   /// Behaviour drawer (borrowed layout): the five dispositions are
@@ -7738,12 +8184,9 @@ class _StrategyPageState extends State<StrategyPage> {
     );
     final List<FlowPolicy> policies = List<FlowPolicy>.of(_profile.policies);
     if (policy == null) {
-      final int catchAll = policies.lastIndexWhere(_isCatchAll);
-      if (catchAll >= 0) {
-        policies.insert(catchAll, saved);
-      } else {
-        policies.add(saved);
-      }
+      // Before the broad category policies, like new flow classes:
+      // appending a specific rule behind them left it shadowed.
+      policies.insert(newPolicyInsertionIndex(policies), saved);
     } else {
       final int index = policies.indexWhere((p) => p.id == policy.id);
       if (index < 0) return;

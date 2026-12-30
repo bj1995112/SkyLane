@@ -36,6 +36,10 @@ class SimInput {
     this.protocol,
     this.packageName,
     this.processName,
+    this.processPath,
+    this.wifiSsid,
+    this.sourceIp,
+    this.sourcePort,
     this.resolvedIps = const <String>[],
     this.dnsMs,
     this.dnsError,
@@ -53,6 +57,10 @@ class SimInput {
   final String? protocol;
   final String? packageName;
   final String? processName;
+  final String? processPath;
+  final String? wifiSsid;
+  final String? sourceIp;
+  final int? sourcePort;
 
   /// Real DNS answers for [domain] (system resolver, see
   /// [resolveSimInput]); empty when not resolved / resolution
@@ -79,6 +87,10 @@ class SimInput {
         protocol: protocol,
         packageName: packageName,
         processName: processName,
+        processPath: processPath,
+        wifiSsid: wifiSsid,
+        sourceIp: sourceIp,
+        sourcePort: sourcePort,
         resolvedIps: ips,
         dnsMs: ms,
         dnsError: error,
@@ -128,14 +140,29 @@ List<SimInput> parseSimBatch(
   String raw, {
   int? port,
   String? packageName,
+  String? network,
+  String? protocol,
+  String? processName,
+  String? wifiSsid,
+  String? sourceIp,
+  int? sourcePort,
   int cap = 50,
 }) {
   final List<SimInput> out = <SimInput>[];
   final Set<String> seen = <String>{};
   for (final String token in raw.split(RegExp(r'[\s,;，；、]+'))) {
     if (token.trim().isEmpty) continue;
-    final SimInput? input =
-        parseSimTarget(token, port: port, packageName: packageName);
+    final SimInput? input = parseSimTarget(
+      token,
+      port: port,
+      packageName: packageName,
+      network: network,
+      protocol: protocol,
+      processName: processName,
+      wifiSsid: wifiSsid,
+      sourceIp: sourceIp,
+      sourcePort: sourcePort,
+    );
     if (input == null) continue;
     if (!seen.add(input.targetLabel)) continue;
     out.add(input);
@@ -167,7 +194,17 @@ Future<List<SimOutcome>> simulateBatch(
 /// Parses free-form simulator input: a domain, an IP, optionally
 /// with `:port` (or `[v6]:port`), a scheme and a path. Returns
 /// null when nothing usable remains.
-SimInput? parseSimTarget(String raw, {int? port, String? packageName}) {
+SimInput? parseSimTarget(
+  String raw, {
+  int? port,
+  String? packageName,
+  String? network,
+  String? protocol,
+  String? processName,
+  String? wifiSsid,
+  String? sourceIp,
+  int? sourcePort,
+}) {
   var text = raw.trim().toLowerCase();
   text = text.replaceFirst(RegExp(r'^[a-z][a-z0-9+.-]*://'), '');
   text = text.split('/').first.split('?').first;
@@ -186,12 +223,30 @@ SimInput? parseSimTarget(String raw, {int? port, String? packageName}) {
   host = host.replaceFirst(RegExp(r'\.$'), '');
   if (host.isEmpty) return null;
   if (parseIpBytes(host) != null) {
-    return SimInput(ip: host, port: parsedPort, packageName: packageName);
+    return SimInput(
+        ip: host,
+        port: parsedPort,
+        packageName: packageName,
+        network: network,
+        protocol: protocol,
+        processName: processName,
+        wifiSsid: wifiSsid,
+        sourceIp: sourceIp,
+        sourcePort: sourcePort);
   }
   if (!host.contains('.') || host.contains(' ') || host.contains('_')) {
     return null;
   }
-  return SimInput(domain: host, port: parsedPort, packageName: packageName);
+  return SimInput(
+      domain: host,
+      port: parsedPort,
+      packageName: packageName,
+      network: network,
+      protocol: protocol,
+      processName: processName,
+      wifiSsid: wifiSsid,
+      sourceIp: sourceIp,
+      sourcePort: sourcePort);
 }
 
 /// Verdict for one compiled route rule.
@@ -224,6 +279,23 @@ class SimRuleStep {
   String? get outbound => rule['outbound']?.toString();
 }
 
+/// A disabled policy whose conditions would have matched the
+/// simulated input. Disabled policies compile to nothing, so
+/// without this shadow verdict the simulator silently reports
+/// the next rule / final and the user concludes their condition
+/// "does not match" when it is merely switched off.
+class DisabledPolicyShadow {
+  const DisabledPolicyShadow({
+    required this.policyId,
+    required this.policyName,
+    required this.detail,
+  });
+
+  final String policyId;
+  final String policyName;
+  final String detail;
+}
+
 /// Full simulation outcome.
 class SimOutcome {
   const SimOutcome({
@@ -234,6 +306,7 @@ class SimOutcome {
     required this.finalOutbound,
     required this.binaryRulesets,
     this.notes = const <String>[],
+    this.disabledShadows = const <DisabledPolicyShadow>[],
   });
 
   final SimInput input;
@@ -263,6 +336,9 @@ class SimOutcome {
   /// Honesty notes that are not tied to one rule (FakeIP
   /// answers excluded from IP judgement, ...).
   final List<String> notes;
+
+  /// Disabled policies that would have matched (shadow verdict).
+  final List<DisabledPolicyShadow> disabledShadows;
 
   bool get certain => unknownBefore.isEmpty;
 
@@ -303,6 +379,11 @@ class SimOutcome {
     if (binaryRulesets.isNotEmpty) {
       lines.add('规则集 ${binaryRulesets.join('、')} 缓存缺失/不可读，'
           '去规则集页更新后可确定判定。');
+    }
+    for (final DisabledPolicyShadow shadow in disabledShadows) {
+      lines.add('停用策略「${shadow.policyName}」本可命中'
+          '${shadow.detail.isEmpty ? '' : '（${shadow.detail}）'}，'
+          '但它已停用，所以不参与判定；启用后结果可能改变。');
     }
     lines.addAll(notes);
     return lines;
@@ -606,6 +687,8 @@ Future<SimOutcome> simulateCompiledConfig(
     }
   }
 
+  final List<DisabledPolicyShadow> disabledShadows =
+      await _disabledPolicyShadows(profile, effectiveInput, refsByTag);
   return SimOutcome(
     input: effectiveInput,
     steps: steps,
@@ -614,7 +697,96 @@ Future<SimOutcome> simulateCompiledConfig(
     finalOutbound: finalOutbound,
     binaryRulesets: binaryRulesets.toList(),
     notes: notes,
+    disabledShadows: disabledShadows,
   );
+}
+
+/// Shadow-judges every disabled policy's conditions with the
+/// same field grouping the compiler emits (OR groups flat,
+/// AND / inverted nested logical), reusing [_evalRule] so the
+/// verdict semantics cannot drift from live simulation.
+Future<List<DisabledPolicyShadow>> _disabledPolicyShadows(
+  RoutingProfile profile,
+  SimInput input,
+  Map<String, RuleSetRef> refsByTag,
+) async {
+  final List<DisabledPolicyShadow> out = <DisabledPolicyShadow>[];
+  for (final FlowPolicy policy in profile.policies) {
+    if (policy.enabled) continue;
+    final FlowClass c = policy.flowClass;
+    final List<MapEntry<String, Object>> groups =
+        <MapEntry<String, Object>>[
+      if (c.domains.isNotEmpty) MapEntry('domain', c.domains),
+      if (c.domainSuffixes.isNotEmpty)
+        MapEntry('domain_suffix', c.domainSuffixes),
+      if (c.domainKeywords.isNotEmpty)
+        MapEntry('domain_keyword', c.domainKeywords),
+      if (c.domainRegexes.isNotEmpty)
+        MapEntry('domain_regex', c.domainRegexes),
+      if (c.ipCidrs.isNotEmpty) MapEntry('ip_cidr', c.ipCidrs),
+      if (c.ports.isNotEmpty) MapEntry('port', c.ports),
+      if (c.portRanges.isNotEmpty) MapEntry('port_range', c.portRanges),
+      if (c.processNames.isNotEmpty)
+        MapEntry('process_name', c.processNames),
+      if (c.processPaths.isNotEmpty)
+        MapEntry('process_path', c.processPaths),
+      if (c.packageNames.isNotEmpty)
+        MapEntry('package_name', c.packageNames),
+      if (c.protocols.isNotEmpty) MapEntry('protocol', c.protocols),
+      if (c.networks.isNotEmpty) MapEntry('network', c.networks),
+      if (c.wifiSsids.isNotEmpty) MapEntry('wifi_ssid', c.wifiSsids),
+      if (c.sourceIpCidrs.isNotEmpty)
+        MapEntry('source_ip_cidr', c.sourceIpCidrs),
+      if (c.sourcePorts.isNotEmpty)
+        MapEntry('source_port', c.sourcePorts),
+      if (c.ipIsPrivate != null) MapEntry('ip_is_private', c.ipIsPrivate!),
+      if (c.ruleSetTags.isNotEmpty)
+        MapEntry('rule_set', <String>[
+          for (final String tag in c.ruleSetTags)
+            for (final RuleSetRef r in profile.ruleSets)
+              if (r.logicalTag == tag) r.tag,
+        ]),
+    ]..removeWhere((MapEntry<String, Object> e) =>
+        e.value is List && (e.value as List).isEmpty);
+    if (groups.isEmpty) continue;
+    final List<Map<String, dynamic>> rules =
+        groups.length > 1 && (c.logic == FlowLogic.and || c.invert)
+            ? <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'type': 'logical',
+                  'mode': c.logic.name,
+                  'rules': <Map<String, dynamic>>[
+                    for (final MapEntry<String, Object> e in groups)
+                      <String, dynamic>{e.key: e.value},
+                  ],
+                  if (c.invert) 'invert': true,
+                  'action': 'route',
+                  'outbound': 'direct',
+                },
+              ]
+            : <Map<String, dynamic>>[
+                for (final MapEntry<String, Object> e in groups)
+                  <String, dynamic>{
+                    e.key: e.value,
+                    if (c.invert) 'invert': true,
+                    'action': 'route',
+                    'outbound': 'direct',
+                  },
+              ];
+    for (final Map<String, dynamic> rule in rules) {
+      final (RulesetVerdict verdict, String detail) =
+          await _evalRule(rule, input, refsByTag, <String>{});
+      if (verdict == RulesetVerdict.hit) {
+        out.add(DisabledPolicyShadow(
+          policyId: policy.id,
+          policyName: policy.name,
+          detail: detail,
+        ));
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 List<String> _strings(Object? v) => switch (v) {
@@ -906,6 +1078,60 @@ Future<(RulesetVerdict, String)> _evalRule(
   stringGroup('protocol', input.protocol, '协议', '嗅探协议条件，未指定协议无法判定（内核嗅探后可判）');
   stringGroup('package_name', input.packageName, '应用包名', '应用条件，未输入包名无法判定');
   stringGroup('process_name', input.processName, '进程', '进程条件，未输入进程名无法判定');
+  stringGroup('process_path', input.processPath, '进程路径', '进程路径条件，未输入进程路径无法判定');
+  stringGroup('wifi_ssid', input.wifiSsid, 'Wi-Fi', 'Wi-Fi 条件，未输入 SSID 无法判定');
+  {
+    final List<String> cidrs = _strings(rule['source_ip_cidr']);
+    if (cidrs.isNotEmpty) {
+      if (input.sourceIp == null || input.sourceIp!.isEmpty) {
+        group(RulesetVerdict.unknown, '', '源 IP 条件，未输入源 IP 无法判定',
+            bucket: 'sourceAddress');
+      } else {
+        final bool matched =
+            cidrs.any((String c) => ipInCidr(input.sourceIp!, c));
+        group(matched ? RulesetVerdict.hit : RulesetVerdict.miss,
+            matched ? '源 IP ${input.sourceIp}' : '', '',
+            bucket: 'sourceAddress');
+      }
+    }
+    if (rule['source_ip_is_private'] is bool) {
+      final bool want = rule['source_ip_is_private'] as bool;
+      if (input.sourceIp == null || input.sourceIp!.isEmpty) {
+        group(RulesetVerdict.unknown, '', '源私有 IP 条件，未输入源 IP 无法判定',
+            bucket: 'sourceAddress');
+      } else {
+        final bool matched = isPrivateIp(input.sourceIp!) == want;
+        group(matched ? RulesetVerdict.hit : RulesetVerdict.miss,
+            matched ? '源私有 IP=$want' : '', '',
+            bucket: 'sourceAddress');
+      }
+    }
+    final List<int> sports = _ints(rule['source_port']);
+    if (sports.isNotEmpty) {
+      if (input.sourcePort == null) {
+        group(RulesetVerdict.unknown, '', '源端口条件，未输入源端口无法判定',
+            bucket: 'sourcePort');
+      } else {
+        final bool matched = sports.contains(input.sourcePort);
+        group(matched ? RulesetVerdict.hit : RulesetVerdict.miss,
+            matched ? '源端口 ${input.sourcePort}' : '', '',
+            bucket: 'sourcePort');
+      }
+    }
+    final List<String> sranges = _strings(rule['source_port_range']);
+    if (sranges.isNotEmpty) {
+      if (input.sourcePort == null) {
+        group(RulesetVerdict.unknown, '', '源端口范围条件，未输入源端口无法判定',
+            bucket: 'sourcePort');
+      } else {
+        final bool matched = sranges
+            .any((String r) => _portRangeMatches(input.sourcePort!, r));
+        group(matched ? RulesetVerdict.hit : RulesetVerdict.miss,
+            matched ? '源端口范围 ${input.sourcePort}' : '', '',
+            bucket: 'sourcePort');
+      }
+    }
+  }
 
   // Fields a simulator input can never supply. Presence is
   // what counts (source_ip_is_private is a bool, ports are
@@ -931,16 +1157,10 @@ Future<(RulesetVerdict, String)> _evalRule(
   }
 
   for (final (String field, String label) in const <(String, String)>[
-    ('process_path', '进程路径'),
     ('process_path_regex', '进程路径正则'),
     ('package_name_regex', '应用包名正则'),
-    ('wifi_ssid', 'Wi-Fi SSID'),
     ('wifi_bssid', 'Wi-Fi BSSID'),
-    ('source_ip_cidr', '源 IP 段'),
     ('source_geoip', '源 GeoIP'),
-    ('source_port', '源端口'),
-    ('source_port_range', '源端口范围'),
-    ('source_ip_is_private', '源私有 IP'),
     ('inbound', '入站'),
     ('auth_user', '认证用户'),
     ('clash_mode', 'Clash 模式'),

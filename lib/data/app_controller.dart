@@ -245,6 +245,18 @@ class AppController extends ChangeNotifier {
     await flushSaves();
   }
 
+  /// Renames a saved user scene in place, preserving list order.
+  bool renameUserScenario(String scenarioId, String name) {
+    final int index =
+        _state.userScenarios.indexWhere((p) => p.id == scenarioId);
+    if (index < 0) return false;
+    _state.userScenarios[index] =
+        _state.userScenarios[index].clone().copyWith(name: name);
+    _persist();
+    notifyListeners();
+    return true;
+  }
+
   void deleteUserScenario(String scenarioId) {
     _state.userScenarios.removeWhere((p) => p.id == scenarioId);
     _persist();

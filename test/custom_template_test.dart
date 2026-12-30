@@ -40,6 +40,52 @@ void main() {
     expect(engine.profile.id, second.id);
   });
 
+  test('explicit names reject duplicates and rename syncs active scene', () {
+    final EngineController engine = EngineController(app: AppController());
+    final RoutingProfile saved = engine.copyCurrentToUserScene(name: '出差专用')!;
+    expect(engine.profile.name, '出差专用');
+    expect(engine.copyCurrentToUserScene(name: '出差专用'), isNull);
+    expect(engine.userScenarios.length, 1);
+    expect(engine.profile.id, saved.id);
+
+    final RoutingProfile second = engine.copyCurrentToUserScene(name: '家里')!;
+    expect(engine.renameUserScene(second.id, '出差专用'), isNull);
+    expect(engine.profile.name, '家里');
+    final RoutingProfile renamed = engine.renameUserScene(second.id, '家里专用')!;
+    expect(renamed.id, second.id);
+    expect(engine.profile.name, '家里专用');
+    expect(
+      engine.userScenarios
+          .firstWhere((RoutingProfile s) => s.id == second.id)
+          .name,
+      '家里专用',
+    );
+    expect(engine.activeSceneDirty, isFalse);
+
+    _flipFirstPolicy(engine);
+    expect(engine.activeSceneDirty, isTrue);
+    expect(engine.renameUserScene(second.id, '家里改名')!.name, '家里改名');
+    expect(engine.profile.name, '家里改名');
+    expect(engine.activeSceneDirty, isTrue,
+        reason: 'renaming must not save or discard wiring edits');
+
+    // Built-in template names themselves are not renameable
+    // through the user-scene path.
+    expect(engine.renameUserScene('preset-daily', '我的日常'), isNull);
+  });
+
+  test('copy preset duplicate name does not switch templates', () {
+    final EngineController engine = EngineController(app: AppController());
+    engine.copyCurrentToUserScene(name: '隐私 · 我的版');
+    final String beforeId = engine.profile.id;
+    expect(
+      engine.copyPresetToUserScene('preset-privacy', name: '隐私 · 我的版'),
+      isNull,
+    );
+    expect(engine.profile.id, beforeId);
+    expect(engine.userScenarios.length, 1);
+  });
+
   test('copy preset switches to copy and keeps rollback', () {
     final EngineController engine = EngineController(app: AppController());
     final String beforeId = engine.profile.id;
@@ -78,7 +124,18 @@ void main() {
     expect(find.text('把当前方案存为我的场景'), findsNothing);
     await tester.tap(find.text('复制当前方案并编辑'));
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    expect(find.text('给自定义场景命名'), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey<String>('scene-name-field')), findsOneWidget);
+    await tester.enterText(
+        find.byKey(const ValueKey<String>('scene-name-field')), '出差专用');
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('复制并编辑'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
     expect(engine.activeIsUserScene, isTrue);
+    expect(engine.profile.name, '出差专用');
+    expect(find.text('出差专用'), findsWidgets);
+    expect(find.text('重命名'), findsOneWidget);
     expect(engine.userScenarios.length, 1);
     expect(find.text('复制为我的场景'), findsNothing);
     expect(find.text('更新此场景'), findsNothing);
@@ -98,11 +155,62 @@ void main() {
     expect(find.text('另存为'), findsOneWidget);
     expect(find.text('放弃修改'), findsOneWidget);
     final String sceneId = engine.profile.id;
-    await tester.tap(find.text('更新此场景').first);
+    await tester.ensureVisible(find.text('更新此场景').last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('更新此场景').last);
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     expect(engine.profile.id, sceneId);
     expect(engine.userScenarios.length, 1);
     expect(engine.activeSceneDirty, isFalse);
     expect(find.textContaining('已修改未保存'), findsNothing);
+
+    // Current custom scene rename syncs the hero immediately.
+    for (int i = 0; i < 6 && find.text('重命名').evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, 600));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    await tester.ensureVisible(find.text('重命名'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('重命名'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    expect(find.text('重命名场景'), findsOneWidget);
+    await tester.enterText(
+        find.byKey(const ValueKey<String>('scene-name-field')), '家里专用');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('已有同名场景，请换一个名称'), findsNothing);
+    await tester.tap(find.text('保存名称'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    expect(engine.profile.name, '家里专用');
+    expect(engine.userScenarios.single.name, '家里专用');
+    expect(find.text('家里专用'), findsWidgets);
+
+    // My Scenes row rename rejects a duplicate inline.
+    engine.copyCurrentToUserScene(name: '第二场景');
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(find.text('切换场景'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('切换场景'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    final Finder rowRename = find
+        .descendant(
+          of: find.byType(BottomSheet),
+          matching: find.text('重命名'),
+        )
+        .first;
+    await tester.scrollUntilVisible(rowRename, 300,
+        scrollable: find.byType(Scrollable).last);
+    await tester.ensureVisible(rowRename);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(rowRename);
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
+    await tester.enterText(
+        find.byKey(const ValueKey<String>('scene-name-field')), '家里专用');
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('已有同名场景，请换一个名称'), findsOneWidget);
+    final FilledButton saveButton =
+        tester.widget<FilledButton>(find.widgetWithText(FilledButton, '保存名称'));
+    expect(saveButton.onPressed, isNull);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle(const Duration(milliseconds: 100));
   });
 }

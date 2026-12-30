@@ -1483,6 +1483,63 @@ class FlowPolicy {
       );
 }
 
+/// Where a newly created user policy belongs in the match order:
+/// after the built-in guard policies （广告拦截 / 局域网直连） but
+/// before the broad category policies （国内直连 / AI / 流媒体…).
+/// Appending a specific user rule (per-app, a domain, …) behind
+/// those broad rules meant it was shadowed by whichever category
+/// claimed the traffic first — added, saved, and never matched.
+int newPolicyInsertionIndex(List<FlowPolicy> policies) {
+  int index = 0;
+  while (index < policies.length &&
+      (policies[index].id == 'policy-ads' ||
+          policies[index].id == 'policy-private')) {
+    index++;
+  }
+  return index;
+}
+
+/// Renumbers [policies] so priority order equals list order.
+/// List order is what the UI shows; a policy created with the
+/// default priority 0 in a renumbered profile otherwise sorts
+/// last in the compiler regardless of where it sits in the list.
+List<FlowPolicy> renumberPolicyPriorities(List<FlowPolicy> policies) =>
+    <FlowPolicy>[
+      for (int i = 0; i < policies.length; i++)
+        policies[i].copyWith(priority: (policies.length - i) * 10),
+    ];
+
+/// Heals user per-app policies created before [newPolicyInsertionIndex]
+/// existed: they were appended behind the broad category policies
+/// (and often left at priority 0), so CN-direct / category rules
+/// claimed the app's traffic first and the rule never matched.
+/// Moves enabled user (`pol-*`) package policies that sit behind
+/// `policy-cn` up to the new-policy slot and renumbers. Policies
+/// the user placed elsewhere on purpose keep their slot unless
+/// they are package policies behind CN-direct.
+List<FlowPolicy> healMisplacedAppPolicies(List<FlowPolicy> policies) {
+  final int cnIndex = policies.indexWhere((p) => p.id == 'policy-cn');
+  if (cnIndex < 0) return policies;
+  final List<FlowPolicy> misplaced = <FlowPolicy>[
+    for (int i = cnIndex + 1; i < policies.length; i++)
+      if (policies[i].enabled &&
+          policies[i].id.startsWith('pol-') &&
+          policies[i].flowClass.packageNames.isNotEmpty)
+        policies[i],
+  ];
+  if (misplaced.isEmpty) return policies;
+  final List<FlowPolicy> rest = <FlowPolicy>[
+    for (final FlowPolicy p in policies)
+      if (!misplaced.contains(p)) p,
+  ];
+  final int at = newPolicyInsertionIndex(rest);
+  return renumberPolicyPriorities(<FlowPolicy>[
+    ...rest.sublist(0, at),
+    ...misplaced,
+    ...rest.sublist(at),
+  ]);
+}
+
 // ---------------------------------------------------------------------------
 // Rule sets, DNS, profiles
 // ---------------------------------------------------------------------------
