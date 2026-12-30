@@ -1,6 +1,6 @@
 // Shared pool expansion panel parity: 代理 → 分组 and
 // 策略 → 出口池 expand into the exact same panel (mode segmented
-// + 高级故障转移/负载均衡， 编辑出口池/测速本组 capsules, enable
+// + 高级故障转移/负载均衡， 编辑出口池/测速本池 capsules, enable
 // switch, member search/sort/favorite/rich rows/paging), writing
 // to the same engine pool. No 更多 drawer, no delete capsule.
 import 'package:flutter/material.dart';
@@ -69,14 +69,14 @@ void _expectSharedPanel() {
   // Actions: edit + speed capsules, enable switch; delete and
   // the old 更多 drawer are gone.
   expect(find.text('编辑出口池'), findsOneWidget);
-  expect(find.text('测速本组'), findsOneWidget);
+  expect(find.text('测速本池'), findsOneWidget);
   expect(find.text('启用策略'), findsOneWidget);
   expect(find.text('更多'), findsNothing);
   expect(find.text('删除出口池'), findsNothing);
   expect(find.text('编辑成员'), findsNothing);
   // Members: health line, search, sort, favorite pinning, rich rows.
-  expect(find.textContaining('组内节点 · 健康'), findsOneWidget);
-  expect(find.text('搜索组内节点'), findsOneWidget);
+  expect(find.textContaining('池内节点 · 健康'), findsOneWidget);
+  expect(find.text('搜索池内节点'), findsOneWidget);
   // Sort collapsed into a summary capsule; 收藏置顶 inline text
   // is gone (drawer footer explains it), 定位当前 stays visible.
   expect(find.text('延迟 ★'), findsOneWidget);

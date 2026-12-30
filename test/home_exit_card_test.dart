@@ -198,7 +198,7 @@ void main() {
     expect(find.text('美国 01'), findsOneWidget);
     expect(find.text('香港 01'), findsNothing);
     await tester.tap(find.text('美国 01'));
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     expect(pool().selectedNodeId, '3');
     expect(picked?.id, '3');
 
@@ -440,13 +440,13 @@ void main() {
         findsOneWidget);
     expect(inRow('exit-route-pool-pool-stream', find.text('60 ms')),
         findsOneWidget);
-    // Basis + last probe time ride the caption line.
+    // Same proxy pool card: meta + probe timing detail line.
     expect(
-      inRow('exit-route-pool-pool-stream', find.textContaining('预计 · ')),
+      inRow('exit-route-pool-pool-stream', find.textContaining('节点 · 健康')),
       findsOneWidget,
     );
     expect(
-      inRow('exit-route-pool-pool-stream', find.textContaining('已测速')),
+      inRow('exit-route-pool-pool-stream', find.textContaining('已测')),
       findsOneWidget,
     );
 
@@ -487,7 +487,17 @@ void main() {
     await tester
         .tap(find.byKey(const ValueKey<String>('exit-route-rule-rule-1')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('规则指定节点：点按节点改为该规则的固定出口'), findsOneWidget);
+    expect(
+      find.textContaining('规则指定节点：与「代理」页同一出口池面板'),
+      findsOneWidget,
+    );
+    // Complete standard pool template in the sheet: mode
+    // segments, edit capsule and current-node banner.
+    expect(find.text('故障转移'), findsWidgets);
+    expect(find.text('编辑出口池'), findsOneWidget);
+    expect(find.text('当前节点'), findsOneWidget);
+    await tester.ensureVisible(find.text('香港 01').last);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('香港 01').last);
     await tester.pump(const Duration(milliseconds: 400));
     final FlowPolicy rule =

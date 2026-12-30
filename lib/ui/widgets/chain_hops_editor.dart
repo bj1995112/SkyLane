@@ -433,8 +433,10 @@ class _ChainHopsEditorState extends State<ChainHopsEditor> {
                 children: <Widget>[
                   Expanded(
                     child: Text(
-                      '前置节点：${_nodeById(hop.nodeId)?.name ?? '未选'}'
-                      '（全部节点 · ${_candidates.length} 个）',
+                      _expandedPicker == index
+                          ? '全部节点 · ${_candidates.length} 个'
+                          : '前置节点：${_nodeById(hop.nodeId)?.name ?? '未选'}'
+                              '（全部节点 · ${_candidates.length} 个）',
                       style: AppText.of(context).caption(),
                     ),
                   ),

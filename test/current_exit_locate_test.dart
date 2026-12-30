@@ -263,7 +263,7 @@ void main() {
 
     await tester.tap(find.text('延迟 ★'));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('组内排序'), findsOneWidget);
+    expect(find.text('池内排序'), findsOneWidget);
     expect(find.textContaining('收藏节点始终置顶'), findsOneWidget);
     await tester.ensureVisible(find.text('名称'));
     await tester.pump(const Duration(milliseconds: 300));
@@ -305,8 +305,7 @@ void main() {
   // sizes and only the capsule's top half stays visible/tappable.
   testWidgets(
       '全部 locate capsule clears floating nav at 2x text + safe area, '
-      'deep-scroll tap works, keyboard hides it',
-      (WidgetTester tester) async {
+      'deep-scroll tap works, keyboard hides it', (WidgetTester tester) async {
     final setup = _setup();
     setup.app.state.settings.autoCheckUpdate = false;
     // Enough rows that the 全部 list really scrolls deep.

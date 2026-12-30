@@ -310,8 +310,11 @@ void main() {
       await tapKey(tester, 'probe-row-全局测速网址');
       await tapKey(tester, 'probe-url-presets');
       await tester.pumpAndSettle();
-      await tester
-          .tap(find.text('https://www.msftconnecttest.com/connecttest.txt'));
+      // Only https 204 presets: the msft https / captive.apple
+      // presets saved direct but failed through nodes.
+      expect(find.textContaining('msftconnecttest'), findsNothing);
+      expect(find.textContaining('captive.apple'), findsNothing);
+      await tester.tap(find.text('https://www.google.com/generate_204'));
       await tester.pumpAndSettle();
       expect(
         tester
@@ -319,7 +322,7 @@ void main() {
                 find.byKey(const ValueKey<String>('probe-url-field')))
             .controller!
             .text,
-        'https://www.msftconnecttest.com/connecttest.txt',
+        'https://www.google.com/generate_204',
       );
       await tester.enterText(
           find.byKey(const ValueKey<String>('probe-url-field')), 'not a url');
@@ -342,13 +345,22 @@ void main() {
       expect(s.probeUrl, 'https://example.com/generate_204');
       await tapKey(tester, 'probe-url-restore-default');
       expect(s.probeUrl, kDefaultProbeUrl);
+      // Restore-default skips the reachability gate and says so.
+      expect(find.textContaining('已恢复默认网址（未测通'), findsOneWidget);
 
       // 一键应用 / 清空 / 定时应用 controls live under the URL.
       expect(find.byKey(const ValueKey<String>('probe-url-apply-all')),
           findsOneWidget);
       expect(find.byKey(const ValueKey<String>('probe-url-clear-all')),
           findsOneWidget);
+      // First enable is due immediately (never applied): it asks
+      // first, spelling out the overwrite/pin counts.
       await tapKey(tester, 'probe-url-schedule-7');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('并立即应用'), findsWidgets);
+      expect(find.textContaining('写死跟随全局'), findsWidgets);
+      await tapKey(tester, 'probe-url-schedule-confirm');
+      await tester.pumpAndSettle();
       expect(find.textContaining('上次应用'), findsOneWidget);
 
       // 显示与省电 holds refresh/background/animation.
@@ -602,9 +614,13 @@ void main() {
           reason: '空跟随全局');
       final preview = engine.probeUrlApplyPreview;
       expect(preview.willCover, 2);
+      expect(preview.overwriteOwn, 1);
+      expect(preview.pinFollowing, 1);
       expect(preview.alreadySame, 1);
       final result = engine.applyGlobalProbeUrlToAllPools();
       expect(result.covered, 2);
+      expect(result.overwrittenOwn, 1);
+      expect(result.pinnedFollowing, 1);
       expect(result.alreadySame, 1);
       expect(
         engine.profile.pools.every((p) => p.urltestUrl == kDefaultProbeUrl),

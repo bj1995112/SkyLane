@@ -134,7 +134,6 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '本次会话': 'This Session',
   '今日流量': 'Today',
   '场景切换': 'Scene',
-  '延迟': 'Latency',
   '连接数': 'Connections',
   '快捷操作': 'Quick Actions',
   '节点测速': 'Speed Test',
@@ -178,7 +177,10 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '筛选与排序': 'Filter & sort',
   '显示范围': 'Show',
   '排序': 'Sort',
-  '组内排序': 'Sort members',
+  // Legacy keys kept for surfaces not yet renamed to 池内 wording;
+  // new copy uses the 池内 keys below with the same English.
+  '组内排序': 'Sort pool members',
+  '池内排序': 'Sort pool members',
   '全部': 'All',
   '手动': 'Manual',
   '自动': 'Auto',
@@ -534,7 +536,8 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '每 6 小时': 'Every 6 hours',
   '每 12 小时': 'Every 12 hours',
   '名称（可选）': 'Name (optional)',
-  '搜索组内节点': 'Search nodes in group',
+  '搜索组内节点': 'Search nodes in pool',
+  '搜索池内节点': 'Search nodes in pool',
   '上移': 'Move up',
   '下移': 'Move down',
   '置顶': 'Pin to top',
@@ -634,11 +637,39 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '首页动画': 'Home animation',
   '一直播放': 'Always play',
   '几秒后停止': 'Stop after a few seconds',
+  '连接圆环样式': 'Connection orb style',
+  '首页中间大型圆环；预览为已连接效果，圆环与粒子顺时针转动，中间只显示状态。持续播放与否由「首页动画」决定':
+      'Large home orb; preview shows the connected state, rotating clockwise '
+          'with only the state in the centre. Home animation controls playback.',
+  '备选样式': 'Styles',
+  '自定义颜色': 'Custom colour',
+  '自定义速度': 'Custom speed',
+  '连接圆环粒子': 'Connection orb particles',
+  '粒子环、粒子河流与轨道点；关闭后保留样式圆环与渐变':
+      'Particle ring, particle river and orbit dot; off keeps the rings and gradients',
+  '圆环节点信息': 'Orb node information',
+  '节点名': 'Node name',
+  '圆环下方第一行，显示当前出口节点名称': 'First line below the orb: current exit node name',
+  '池名和模式': 'Pool and mode',
+  '圆环下方第二行，显示当前出口池与选择模式':
+      'Second line below the orb: current exit pool and selector mode',
+  '延迟': 'Latency',
+  '圆环下方第一行，显示当前节点最近测速延迟':
+      'First line below the orb: latest measured node latency',
+  '协议和地区': 'Protocol and region',
+  '圆环下方第二行，显示当前节点协议与地区': 'Second line below the orb: node protocol and region',
+  '测速时间': 'Probe time',
+  '圆环下方第三行，显示上次与下次测速时间': 'Third line below the orb: last and next probe times',
+  '首页中间大型圆环；默认彩虹粒子，预览为已连接效果，圆环与粒子顺时针转动，中间只显示状态，下方三行节点信息可逐项开关。持续播放与否由「首页动画」决定':
+      'Large home orb; rainbow particles by default, preview shows the '
+          'connected state rotating clockwise with only the state in the '
+          'centre and three switchable node-information lines below. '
+          'Home animation controls playback.',
   '内核日志': 'Core logs',
   '仅警告': 'Warnings only',
   '详细': 'Verbose',
   '高级（单项微调）': 'Advanced (fine-tune)',
-  '恢复推荐': 'Restore recommended',
+  '恢复推荐': 'Restore recommended settings',
   '一键全部推荐': 'Apply all recommended',
   '全部设置': 'All settings',
   '尚未检查': 'Not checked yet',
@@ -679,4 +710,18 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '已启用': 'Enabled',
   '更新中…': 'Updating…',
   '无流量配额信息': 'No quota info',
+  // P0 gaps found by the English audit: these tr() keys had no
+  // entry and fell back to Chinese in English mode.
+  '刷新网络信息': 'Refresh network info',
+  'xhttp 不支持': 'xhttp unsupported',
+  'xhttp 传输 · 内核不支持 · 已排除出出口池':
+      'xhttp transport · not supported by the core · excluded from exit pools',
+  'Tailscale 不支持': 'Tailscale unsupported',
+  'Tailscale 端点 · 内核未包含该组件 · 已排除出出口池':
+      'Tailscale endpoint · not included in this core build · excluded from exit pools',
+  '已指定': 'Designated',
+  '定位已选': 'Locate pick',
+  '测速本组': 'Test this pool',
+  '末尾（兜底之前）': 'At the end (before fallback)',
+  '★ 推荐': '★ Recommended',
 };

@@ -78,6 +78,10 @@ void main() {
       ..trafficRefreshSeconds = 10
       ..backgroundTrafficStatsSeconds = 0
       ..homeAnimation = 'stopAfter'
+      ..connectionOrbStyle = 'earthRoute'
+      ..connectionOrbColor = 0xFF0D9488
+      ..connectionOrbSpeedPercent = 150
+      ..connectionOrbParticles = false
       ..verboseCoreLogs = true
       ..autoConnectOnBoot = true
       ..killSwitchEnabled = false
@@ -144,11 +148,16 @@ void main() {
     expect(s.probeUrl, kDefaultProbeUrl);
     expect(s.verboseCoreLogs, isTrue);
 
-    // 显示与省电 -> 流量刷新 2s / 后台统计 60s / 动画一直播放。
+    // 显示与省电 -> 流量刷新 2s / 后台统计 60s / 动画一直播放 /
+    // 连接圆环彩虹粒子 · 默认色 · 1× · 粒子开。
     await _tapRecommended(tester, '显示与省电');
     expect(s.trafficRefreshSeconds, 2);
     expect(s.backgroundTrafficStatsSeconds, 60);
     expect(s.homeAnimation, 'always');
+    expect(s.connectionOrbStyle, 'rainbowParticles');
+    expect(s.connectionOrbColor, 0xFF5B4BDB);
+    expect(s.connectionOrbSpeedPercent, 100);
+    expect(s.connectionOrbParticles, isTrue);
 
     // 连接 -> 自连关 / 严格路由开 / 局域网关，凭据保留。
     await _tapRecommended(tester, '连接');
@@ -406,6 +415,10 @@ void main() {
       ..trafficRefreshSeconds = 10
       ..backgroundTrafficStatsSeconds = 0
       ..homeAnimation = 'stopAfter'
+      ..connectionOrbStyle = 'glassCloud'
+      ..connectionOrbColor = 0xFFDB2777
+      ..connectionOrbSpeedPercent = 50
+      ..connectionOrbParticles = false
       ..verboseCoreLogs = true
       ..autoConnectOnBoot = true
       ..lanShareEnabled = true
@@ -447,6 +460,10 @@ void main() {
             '全局测速网址：https://example.com/generate_204 → $kDefaultProbeUrl'),
         findsOneWidget);
     expect(find.textContaining('流量刷新：10 秒 → 2 秒'), findsOneWidget);
+    expect(find.textContaining('连接圆环样式：玻璃云球 → 彩虹粒子'), findsOneWidget);
+    // The global probe URL reset is not reachability-tested and
+    // the preview says so instead of implying verification.
+    expect(find.textContaining('全局测速网址将恢复为默认网址，未测通'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('recommended-confirm')));
     await tester.pump();
     expect(find.textContaining('「全部设置」已应用推荐设置'), findsOneWidget);
@@ -463,6 +480,10 @@ void main() {
     expect(s.trafficRefreshSeconds, 2);
     expect(s.backgroundTrafficStatsSeconds, 60);
     expect(s.homeAnimation, 'always');
+    expect(s.connectionOrbStyle, 'rainbowParticles');
+    expect(s.connectionOrbColor, 0xFF5B4BDB);
+    expect(s.connectionOrbSpeedPercent, 100);
+    expect(s.connectionOrbParticles, isTrue);
     expect(s.verboseCoreLogs, isFalse);
     expect(s.autoConnectOnBoot, isFalse);
     expect(s.lanShareEnabled, isFalse);
@@ -497,6 +518,10 @@ void main() {
     expect(s.trafficRefreshSeconds, 10);
     expect(s.backgroundTrafficStatsSeconds, 0);
     expect(s.homeAnimation, 'stopAfter');
+    expect(s.connectionOrbStyle, 'glassCloud');
+    expect(s.connectionOrbColor, 0xFFDB2777);
+    expect(s.connectionOrbSpeedPercent, 50);
+    expect(s.connectionOrbParticles, isFalse);
     expect(s.verboseCoreLogs, isTrue);
     expect(s.autoConnectOnBoot, isTrue);
     expect(s.lanShareEnabled, isTrue);

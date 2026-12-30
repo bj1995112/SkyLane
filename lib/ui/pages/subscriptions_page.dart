@@ -1241,7 +1241,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     } else if (ok.isEmpty) {
       showSkySnackBar(
         context,
-        '$scopeLabel测速完成：可测的 ${results.length - unsupported} 个均未连通'
+        '$scopeLabel测速完成：可测的 ${results.length - unsupported} 个${viaUrltest ? '均未测通（超时/无报告）' : '均未连通'}'
         '${unsupported > 0 ? '（$unsupported 个 UDP 协议未连接时测不了，连接后经代理测）' : ''}'
         '${unmeasured > 0 ? '，$unmeasured 个不在自动池未测' : ''}',
       );
@@ -2139,7 +2139,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       return;
     }
     if (node.isUnsupported) {
-      showSkySnackBar(context, '「${node.name}」是 xhttp 传输，当前内核不支持，已排除出出口池');
+      showSkySnackBar(
+          context, '「${node.name}」${unsupportedNodeDetailLabel(node)}');
       return;
     }
     final EngineController? engine = widget.engine;
@@ -3344,24 +3345,26 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   String _poolTimingLine(ExitGroup group) {
-    if (group.isChain) return '按跳顺序拨号 · 不定期测速';
     final core.ExitPool? pool = widget.engine?.profile.poolById(group.id);
     if (pool == null || widget.engine == null) {
-      return group.mode == '手动选择' ? '手动固定' : '';
-    }
-    if (pool.selectorType == core.SelectorType.manual) {
-      return widget.controller.settings.manualFailoverEnabled
-          ? '手动固定 · 故障才换'
-          : '手动固定 · 故障不换';
+      return group.isChain
+          ? '按跳顺序拨号 · 不定期测速'
+          : group.mode == '手动选择'
+              ? '手动固定'
+              : '';
     }
     final timing = widget.engine!.poolProbeTiming(pool);
-    String clock(DateTime at) =>
-        '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
-    if (timing.lastProbeAt == null) {
-      return widget.engine!.connected ? '等待首次测速' : '连接后首次测速';
-    }
-    return '${clock(timing.lastProbeAt!)} 已测'
-        '${timing.nextProbeAt == null ? '' : timing.nextProbeAt!.isAfter(DateTime.now()) ? ' · 下次 ${clock(timing.nextProbeAt!)}' : ' · 测速已到期'}';
+    return poolTimingLine(
+      lastProbeAt: timing.lastProbeAt,
+      nextProbeAt: timing.nextProbeAt,
+      lastAttemptAt: timing.lastAttemptAt,
+      lastAttemptAllFailed: timing.lastAttemptAllFailed,
+      connected: widget.engine!.connected,
+      manual: pool.selectorType == core.SelectorType.manual,
+      chain: pool.isChain,
+      manualFailoverEnabled: widget.controller.settings.manualFailoverEnabled,
+      compact: true,
+    );
   }
 
   Widget _groupCard(ExitGroup group) {
@@ -3503,7 +3506,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           if (pool.id != oldPool?.id) pool.name,
       ],
       globalProbeUrl: widget.engine!.globalProbeUrl,
-      probeUrlTester: widget.engine!.probeUrlReachable,
+      probeUrlTester: (String url) =>
+          widget.engine!.probeUrlReachable(url, poolId: oldPool?.id),
     );
     if (result == null || !mounted) return;
     if (result.deleteRequested) {

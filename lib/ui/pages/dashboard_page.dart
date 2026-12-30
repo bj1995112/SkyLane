@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -9,25 +8,29 @@ import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
 import '../../core/models.dart';
 import '../../data/app_controller.dart';
-import '../../data/daily_traffic.dart';
+import '../../data/daily_traffic.dart' show DailyTraffic;
 import '../../data/home_cards.dart';
 import '../../data/node_probe.dart';
 import '../../data/app_store.dart'
     show AppSettings, ManualFailoverEvent, NodeLatency;
-import '../../data/node_view.dart'
-    show exitNodeOf, protocolLabelOf, regionNameOf;
+import '../../data/node_view.dart' show protocolLabelOf, regionNameOf;
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/connection_orb.dart';
 import '../widgets/exit_node_tile.dart';
 import '../widgets/log_center.dart';
 import '../widgets/manual_failover_switch.dart';
 import '../widgets/network_card.dart';
 import '../widgets/node_picker.dart';
 import '../widgets/pool_card.dart';
+import '../widgets/pool_editor_sheet.dart';
+import '../widgets/pool_expansion_panel.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
-import '../widgets/traffic_sparkline.dart';
+import '../widgets/traffic_packet_river.dart';
+import 'insights_page.dart'
+    show DecisionKind, InsightsOpenRequest, InsightsOpenTarget;
 import 'subscriptions_page.dart';
 
 /// 首页 — 连接开关、模式分段、流量与会话、当前出口与网络。
@@ -48,6 +51,7 @@ class DashboardPage extends StatefulWidget {
     required this.onToggleConnection,
     required this.onExitSelected,
     this.onOpenProxy,
+    this.onOpenInsights,
     this.active = true,
   });
 
@@ -68,6 +72,14 @@ class DashboardPage extends StatefulWidget {
   /// proxy page is pushed as a full page so the entry is never
   /// a dead end.
   final VoidCallback? onOpenProxy;
+
+  /// Switches to the insights tab at the requested section (and
+  /// connection decision filter), wired by the shell. The traffic
+  /// card's 实时进出 tiles tap through here: 应用进入 lands on
+  /// 按应用， each outbound bucket on 连接 filtered by its
+  /// decision. Null (tests / unwired) renders the same counts
+  /// without tap affordances instead of dead buttons.
+  final ValueChanged<InsightsOpenRequest>? onOpenInsights;
 
   /// False while another tab is in front (the shell keeps this
   /// page mounted in an IndexedStack). Pauses the ring pulse and
@@ -115,7 +127,7 @@ class _DashboardPageState extends State<DashboardPage>
   /// node import, error banner, theme/language switch).
   int _structuralSignature() {
     final settings = widget.controller.settings;
-    return Object.hash(
+    return Object.hashAll(<Object?>[
       connected,
       _busy,
       engine.kernelState,
@@ -129,8 +141,17 @@ class _DashboardPageState extends State<DashboardPage>
       settings.themeId,
       settings.customThemeSeed,
       settings.homeAnimation,
+      settings.connectionOrbStyle,
+      settings.connectionOrbColor,
+      settings.connectionOrbSpeedPercent,
+      settings.connectionOrbParticles,
+      settings.connectionOrbShowNodeName,
+      settings.connectionOrbShowPoolMode,
+      settings.connectionOrbShowLatency,
+      settings.connectionOrbShowProtocolRegion,
+      settings.connectionOrbShowProbeTime,
       Object.hashAll(widget.controller.homeCardIds),
-    );
+    ]);
   }
 
   int? _lastStructuralSignature;
@@ -237,6 +258,14 @@ class _DashboardPageState extends State<DashboardPage>
   /// on the current-exit card; active routes always show.
   bool _idleRoutesExpanded = false;
 
+  /// Other-route pools expanded in place with the exact proxy
+  /// pool template (header + PoolExpansionPanel), not a home
+  /// compact variant.
+  final Set<String> _expandedRoutePools = <String>{};
+  String? _poolSpeedTestingId;
+  int _poolSpeedDone = 0;
+  int _poolSpeedTotal = 0;
+
   /// Home card edit mode: drag to reorder, remove, add from the
   /// library. Every change persists immediately via the controller.
   bool _editingCards = false;
@@ -246,7 +275,10 @@ class _DashboardPageState extends State<DashboardPage>
     super.initState();
     _pulse = AnimationController(
       vsync: this,
-      duration: AppMotion.toast,
+      duration: connectionOrbDuration(
+        widget.controller.settings.connectionOrbSpeedPercent,
+      ),
+      value: 0.16,
     );
     _durationSeconds.value = engine.insights.connectedSeconds;
     _lastStructuralSignature = _structuralSignature();
@@ -330,6 +362,11 @@ class _DashboardPageState extends State<DashboardPage>
       _lastStructuralSignature = null;
       _syncPulse();
     }
+    if (!identical(oldWidget.onOpenInsights, widget.onOpenInsights)) {
+      // Cached traffic card closures capture the old callback.
+      _cardMemo.remove(HomeCards.trafficSession);
+      _scheduleCardTick();
+    }
     if (!identical(oldWidget.exits, widget.exits) ||
         oldWidget.selectedExit?.id != widget.selectedExit?.id) {
       // New exit list identity = nodes/latency/source changed in
@@ -370,12 +407,26 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   void _syncPulse() {
+    final Duration orbDuration = connectionOrbDuration(
+      widget.controller.settings.connectionOrbSpeedPercent,
+    );
+    if (_pulse.duration != orbDuration) {
+      final double phase = _pulse.value;
+      final bool wasAnimating = _pulse.isAnimating;
+      _pulse
+        ..stop()
+        ..duration = orbDuration
+        ..value = phase;
+      if (wasAnimating && widget.active && !_reduceMotion) {
+        _pulse.repeat();
+      }
+    }
     if (_reduceMotion) {
       // System reduced motion wins over the 首页动画 setting:
       // the ring rests at its settled state, no repeating pulse.
       _pulseStopTimer?.cancel();
       if (_pulse.isAnimating) _pulse.stop();
-      _pulse.value = 0;
+      _pulse.value = 0.16;
       return;
     }
     if (!widget.active) {
@@ -398,7 +449,7 @@ class _DashboardPageState extends State<DashboardPage>
       // default 'always' mode did this forever.
       _pulseStopTimer?.cancel();
       if (_pulse.isAnimating) _pulse.stop();
-      _pulse.value = 0;
+      _pulse.value = 0.16;
       _pulseConnected = connected;
       return;
     }
@@ -412,7 +463,7 @@ class _DashboardPageState extends State<DashboardPage>
         });
       } else {
         _pulse.stop();
-        _pulse.value = 0;
+        _pulse.value = 0.16;
       }
     }
   }
@@ -610,6 +661,15 @@ class _DashboardPageState extends State<DashboardPage>
       settings.themeId,
       settings.customThemeSeed,
       settings.homeAnimation,
+      settings.connectionOrbStyle,
+      settings.connectionOrbColor,
+      settings.connectionOrbSpeedPercent,
+      settings.connectionOrbParticles,
+      settings.connectionOrbShowNodeName,
+      settings.connectionOrbShowPoolMode,
+      settings.connectionOrbShowLatency,
+      settings.connectionOrbShowProtocolRegion,
+      settings.connectionOrbShowProbeTime,
     );
   }
 
@@ -623,7 +683,9 @@ class _DashboardPageState extends State<DashboardPage>
     switch (id) {
       case HomeCards.connection:
         final ExitNode? node = widget.selectedExit;
-        return Object.hash(
+        final ExitPool? pool = _primaryPool;
+        final timing = pool == null ? null : engine.poolProbeTiming(pool);
+        return Object.hashAll(<Object?>[
           common,
           connected,
           _busy,
@@ -633,32 +695,81 @@ class _DashboardPageState extends State<DashboardPage>
           engine.profile.name,
           node?.id,
           node?.name,
+          node?.protocol,
+          node?.regionName,
+          node?.city,
+          node?.regionCode,
           node == null ? null : _latencyMs[node.id],
+          node == null ? null : _latencyFailureLabel(node.id),
+          pool?.id,
+          pool?.name,
+          pool?.selectorType,
+          pool?.isChain,
+          pool == null ? null : engine.currentExitOf(pool).basis,
+          timing?.lastProbeAt,
+          timing?.nextProbeAt,
+          timing?.lastAttemptAt,
+          timing?.lastAttemptAllFailed,
+          widget.controller.settings.manualFailoverEnabled,
           widget.exits.isEmpty,
           identityHashCode(widget.onToggleConnection),
-        );
+        ]);
       case HomeCards.exit:
         return Object.hash(common, _exitSignature());
       case HomeCards.trafficSession:
         // Live card, but only when its data actually moved:
         // log/connection notifies tick at up to ~3/s while
-        // connected and used to rebuild the whole card (rates,
-        // sparkline, today bars) every 400 ms tick. A traffic
-        // sample replaces lastTraffic (and appends history /
-        // today totals with it), so identity + totals cover
-        // every rendered value; the duration text has its own
+        // connected and used to rebuild the whole card every
+        // 400 ms tick. Every rendered value is in the hash:
+        // current rates + history summary (peak / average /
+        // sample count / last sample), session + today bytes,
+        // the 实时进出 counts and TCP/UDP split from the same
+        // active-connection snapshot the card counts, motion
+        // inputs (active tab, reduced motion, callback
+        // identity); the duration text has its own
         // ValueListenable inside the cached widget.
         final today = engine.todayTraffic;
-        return Object.hash(
+        final InsightsSnapshot snap = engine.insights;
+        final List<TrafficPoint> history = engine.trafficHistory;
+        final TrafficRateSummary rates = summarizeTrafficRates(history);
+        final TrafficFlowCounts flow =
+            countTrafficFlow(engine.activeConnectionList);
+        final TrafficPoint? last = history.isEmpty ? null : history.last;
+        return Object.hashAll(<Object?>[
           common,
           connected,
+          widget.active,
+          MediaQuery.disableAnimationsOf(context),
+          identityHashCode(widget.onOpenInsights),
           identityHashCode(engine.lastTraffic),
           engine.connectionsIn,
           engine.connectionsOut,
+          snap.hasData,
+          snap.trafficReported,
+          snap.sessionUplinkBytes,
+          snap.sessionDownlinkBytes,
           today.day,
           today.uplinkBytes,
           today.downlinkBytes,
-        );
+          rates.sampleCount,
+          rates.peakDownloadMbps,
+          rates.peakUploadMbps,
+          rates.averageDownloadMbps,
+          rates.averageUploadMbps,
+          last?.at,
+          last?.downloadMbps,
+          last?.uploadMbps,
+          flow.appTotal,
+          flow.proxy,
+          flow.direct,
+          flow.unknown,
+          flow.block,
+          flow.dns,
+          flow.activeTotal,
+          flow.tcp,
+          flow.udp,
+          flow.otherNetwork,
+        ]);
       case HomeCards.network:
         // Static between exit changes: rebuilding it per tick
         // recomputed every pool's probe option (pool membership
@@ -715,6 +826,8 @@ class _DashboardPageState extends State<DashboardPage>
           engine.poolSelectionChangedAt(pool)?.at,
           engine.poolSelectionChangedAt(pool)?.nodeId,
           engine.poolProbeTiming(pool).lastProbeAt,
+          engine.poolProbeTiming(pool).lastAttemptAt,
+          engine.poolProbeTiming(pool).lastAttemptAllFailed,
         ),
       ),
     );
@@ -723,6 +836,10 @@ class _DashboardPageState extends State<DashboardPage>
       connected,
       _probing,
       _idleRoutesExpanded,
+      Object.hashAll(_expandedRoutePools.toList()..sort()),
+      _poolSpeedTestingId,
+      _poolSpeedDone,
+      _poolSpeedTotal,
       // Probe tuning the exit card's mode note reads back.
       Object.hash(
         settings.urltestIntervalMinutes,
@@ -1454,20 +1571,102 @@ class _DashboardPageState extends State<DashboardPage>
   // ------------------------------------------------------------------
   // Central power button with concentric rings
   // ------------------------------------------------------------------
+  /// Real three-line node information below the orb, in the
+  /// approved default layout. The five 显示与省电 switches hide
+  /// parts independently; data always comes from the primary
+  /// pool's current exit, its probe ledger and the shared
+  /// latency store — never from the current-exit card's copy.
+  ConnectionOrbNodeInfo _orbNodeInfo(BuildContext context) {
+    final settings = widget.controller.settings;
+    final ExitNode? node = widget.selectedExit;
+    final ExitPool? pool = _primaryPool;
+    final CurrentExit? current =
+        pool == null ? null : engine.currentExitOf(pool);
+    final bool measured = node != null && _latencyMs.containsKey(node.id);
+    final int? latencyMs = node == null ? null : _latencyMs[node.id];
+    final String latencyLabel = node == null
+        ? ''
+        : !measured
+            ? context.tr('未测速')
+            : latencyMs == null
+                ? (_latencyFailureLabel(node.id) ?? context.tr('未连通'))
+                : '${latencyMs}ms';
+    final String nodeName = node?.name ??
+        switch (current?.basis) {
+          CurrentExitBasis.direct => context.tr('直连'),
+          CurrentExitBasis.reject => context.tr('拦截'),
+          _ => pool?.isChain == true
+              ? context.pick('代理链不可用', 'Proxy chain unavailable')
+              : context.pick('暂无当前节点', 'No current node'),
+        };
+    final String poolModeLabel = pool == null
+        ? ''
+        : '${pool.name.endsWith('池') ? pool.name : context.pick('${pool.name}池', '${pool.name} pool')}'
+            ' · ${pool.isChain ? context.pick('代理链', 'Proxy chain') : context.tr(poolModeShortLabel(pool.selectorType))}';
+    final String regionLabel = node == null
+        ? ''
+        : node.regionName.isNotEmpty
+            ? node.regionName
+            : node.city.isNotEmpty
+                ? node.city
+                : node.regionCode;
+    final String protocolRegionLabel = node == null
+        ? ''
+        : <String>[
+            if (node.protocol.isNotEmpty) node.protocol,
+            if (regionLabel.isNotEmpty) regionLabel,
+          ].join(' · ');
+    final String probeTimeLabel = pool == null
+        ? ''
+        : poolTimingLine(
+            lastProbeAt: engine.poolProbeTiming(pool).lastProbeAt,
+            nextProbeAt: engine.poolProbeTiming(pool).nextProbeAt,
+            lastAttemptAt: engine.poolProbeTiming(pool).lastAttemptAt,
+            lastAttemptAllFailed:
+                engine.poolProbeTiming(pool).lastAttemptAllFailed,
+            connected: connected,
+            manual: pool.selectorType == SelectorType.manual,
+            chain: pool.isChain,
+            manualFailoverEnabled: settings.manualFailoverEnabled,
+          );
+    return ConnectionOrbNodeInfo(
+      showNodeName: settings.connectionOrbShowNodeName,
+      showPoolMode: settings.connectionOrbShowPoolMode,
+      showLatency: settings.connectionOrbShowLatency,
+      showProtocolRegion: settings.connectionOrbShowProtocolRegion,
+      showProbeTime: settings.connectionOrbShowProbeTime,
+      nodeName: nodeName,
+      latencyLabel: latencyLabel,
+      latencyColor: latencyMs == null
+          ? context.palette.textMuted
+          : context.palette.latencyColor(latencyMs),
+      poolModeLabel: poolModeLabel,
+      protocolRegionLabel: protocolRegionLabel,
+      probeTimeLabel: probeTimeLabel,
+    );
+  }
+
   Widget _powerSection(BuildContext context) {
     final ExitNode? node = widget.selectedExit;
+    final ConnectionOrbNodeInfo nodeInfo = _orbNodeInfo(context);
+    final bool showNodeInfo = connected && !_busy && !nodeInfo.isEmpty;
     final String subtitle;
+    final String semanticsHint;
     if (_busy) {
       subtitle = engine.connectStage ?? '处理中，点按取消';
+      semanticsHint = subtitle;
     } else if (connected) {
+      subtitle = '点按断开';
       final int? ms = node == null ? null : _latencyMs[node.id];
-      subtitle = node == null
+      semanticsHint = node == null
           ? '点按断开'
-          : '${node.name}${ms != null ? ' · $ms ms' : ''}，点按断开';
+          : '${node.name}${ms != null ? ' · ${ms}ms' : ''}，点按断开';
     } else if (widget.exits.isEmpty && _mode != _Mode.direct) {
       subtitle = '尚未导入节点，先到「代理」页添加';
+      semanticsHint = subtitle;
     } else {
       subtitle = '点按连接';
+      semanticsHint = subtitle;
     }
     return Column(
       children: <Widget>[
@@ -1478,95 +1677,41 @@ class _DashboardPageState extends State<DashboardPage>
             connected ? '断开连接' : '连接',
             connected ? 'Disconnect' : 'Connect',
           ),
-          hint: subtitle,
+          hint: semanticsHint,
           onTap: () => widget.onToggleConnection(),
           child: ExcludeSemantics(
             child: GestureDetector(
               onTap: () => widget.onToggleConnection(),
               child: RepaintBoundary(
-                child: SizedBox(
-                  width: 216,
-                  height: 216,
-                  child: Stack(
-                    alignment: Alignment.center,
-                    children: <Widget>[
-                      // Only the ring repaints per pulse frame
-                      // (the painter listens to the controller
-                      // directly, no widget rebuild per frame);
-                      // the centre disc below (with its blur
-                      // shadow) is a static sibling.
-                      CustomPaint(
-                        size: const Size(216, 216),
-                        painter: _RingPainter(
-                          palette: context.palette,
-                          active: connected,
-                          busy: _busy,
-                          pulse: _pulse,
-                        ),
-                      ),
-                      Container(
-                        width: 142,
-                        height: 142,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Color.alphaBlend(
-                            context.palette.surface,
-                            context.palette.backgroundRaised,
-                          ),
-                          border: Border.all(
-                            color: context.palette.borderStrong,
-                          ),
-                          boxShadow: <BoxShadow>[
-                            BoxShadow(
-                              color: context.palette.shadowColor,
-                              blurRadius: 24,
-                              offset: const Offset(0, 10),
-                              spreadRadius: -12,
-                            ),
-                          ],
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: <Widget>[
-                            Icon(
-                              Icons.power_settings_new,
-                              size: 34,
-                              color: connected
-                                  ? context.palette.success
-                                  : (_busy
-                                      ? context.palette.warning
-                                      : context.palette.textMuted),
-                            ),
-                            const SizedBox(height: AppSpacing.s6),
-                            Text(
-                              _busy
-                                  ? (engine.connectStage ??
-                                      context.tr(_stateLabel))
-                                  : context.tr(_stateLabel),
-                              style: AppText.of(context).numeric(size: 20),
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
+                child: ConnectionOrb(
+                  style: widget.controller.settings.connectionOrbStyle,
+                  seedColor:
+                      Color(widget.controller.settings.connectionOrbColor),
+                  particlesEnabled:
+                      widget.controller.settings.connectionOrbParticles,
+                  active: connected,
+                  busy: _busy,
+                  // Centre carries only the state label; node
+                  // information sits in three lines below the orb.
+                  label: context.tr(_stateLabel),
+                  animation: _pulse,
                 ),
               ),
             ),
           ),
         ),
         const SizedBox(height: AppSpacing.sm),
-        // Full wrap: the connect stage (rule-set name / progress)
-        // must not ellipsize; the disc above keeps the 1-line
-        // short state.
-        Text(
-          subtitle,
-          style: AppText.of(context).bodySmall(),
-          textAlign: TextAlign.center,
-        ),
+        if (showNodeInfo)
+          nodeInfo
+        else
+          // Full wrap: the connect stage (rule-set name / progress)
+          // must not ellipsize; the disc above keeps the 1-line
+          // short state.
+          Text(
+            subtitle,
+            style: AppText.of(context).bodySmall(),
+            textAlign: TextAlign.center,
+          ),
       ],
     );
   }
@@ -1682,270 +1827,740 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   // ------------------------------------------------------------------
-  // Merged traffic + session card: live rates + sparkline on top,
-  // session duration / bytes / connections below one divider.
+  // Merged traffic + session card: dark packet-river panel (live
+  // download / upload streams) on top, peak / average / session /
+  // duration / today / active-connection stats below it, then the
+  // 实时进出 section (app connections in -> outbound buckets out,
+  // replacing the old last-7-days bars in this position).
   // ------------------------------------------------------------------
   Widget _trafficSessionCard(BuildContext context) {
     final TrafficStats? traffic = engine.lastTraffic;
     final List<TrafficPoint> history = engine.trafficHistory;
     final InsightsSnapshot snap = engine.insights;
+    final TrafficRateSummary rates = summarizeTrafficRates(history);
+    // One snapshot for every live count on the card, so 应用进入,
+    // the outbound buckets, 活跃连接 and TCP/UDP always agree.
+    final TrafficFlowCounts flow =
+        countTrafficFlow(engine.activeConnectionList);
     final int sessionTotal =
         snap.sessionDownlinkBytes + snap.sessionUplinkBytes;
+    final int downloadBps = connected ? (traffic?.downlinkBps ?? 0) : 0;
+    final int uploadBps = connected ? (traffic?.uplinkBps ?? 0) : 0;
     return SectionCard(
       title: context.tr('流量与会话'),
       subtitle: connected
-          ? '实时速率 · 自连接建立起累计'
-          : (snap.hasData ? '未连接 · 上次会话数据' : '未连接 · 无实时数据'),
+          ? context.pick(
+              '实时速率 · 自连接建立起累计', 'Live rates · since this connection started')
+          : (snap.hasData
+              ? context.pick('未连接 · 上次会话数据', 'Disconnected · last session data')
+              : context.pick('未连接 · 无实时数据', 'Disconnected · no live data')),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: _rateStat(
-                  context,
-                  icon: Icons.arrow_downward,
-                  label: context.tr('下载'),
-                  bps: connected ? (traffic?.downlinkBps ?? 0) : 0,
-                  color: AppColors.accent,
-                ),
-              ),
-              Expanded(
-                child: _rateStat(
-                  context,
-                  icon: Icons.arrow_upward,
-                  label: context.tr('上传'),
-                  bps: connected ? (traffic?.uplinkBps ?? 0) : 0,
-                  color: context.palette.success,
-                ),
-              ),
-            ],
+          _riverPanel(
+            context,
+            history: history,
+            rates: rates,
+            downloadBps: downloadBps,
+            uploadBps: uploadBps,
           ),
           const SizedBox(height: AppSpacing.md),
-          SizedBox(
-            height: 68,
-            width: double.infinity,
-            child: history.length < 2
-                ? Center(
-                    child: Text(
-                      connected ? '等待内核流量采样…' : '连接后这里会显示速率折线',
-                      style: AppText.of(context).caption(),
-                    ),
-                  )
-                : RepaintBoundary(
-                    child: CustomPaint(
-                      painter: TrafficSparklinePainter(
-                        points: history,
-                        palette: context.palette,
-                        dimmed: !connected,
-                      ),
-                    ),
-                  ),
-          ),
-          if (history.length >= 2) ...<Widget>[
-            const SizedBox(height: AppSpacing.xs),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: <Widget>[
-                Flexible(
-                  child: Text(
-                    '近 ${history.length} 个采样点',
-                    style: AppText.of(context).caption(),
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Text('现在', style: AppText.of(context).caption()),
-              ],
-            ),
-          ],
-          const SizedBox(height: AppSpacing.md),
-          Divider(height: 1, color: context.palette.border),
-          const SizedBox(height: AppSpacing.md),
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: ValueListenableBuilder<int>(
-                  valueListenable: _durationSeconds,
-                  builder: (BuildContext context, int seconds, Widget? child) {
-                    return _sessionStat(
-                      context,
-                      label: '连接时长',
-                      value: formatDuration(seconds),
-                    );
-                  },
-                ),
-              ),
-              Expanded(
-                child: _sessionStat(
-                  context,
-                  label: '会话流量',
-                  value: _formatBytes(sessionTotal),
-                  detail:
-                      '↓ ${_formatBytes(snap.sessionDownlinkBytes)} · ↑ ${_formatBytes(snap.sessionUplinkBytes)}',
-                ),
-              ),
-              Expanded(
-                child: _sessionStat(
-                  context,
-                  label: '连接数',
-                  value: engine.connectionsIn?.toString() ?? '—',
-                  detail: engine.connectionsIn == null
-                      ? (connected ? '等待上报' : '未连接')
-                      : '入 ${engine.connectionsIn} · 出 ${engine.connectionsOut ?? 0}',
-                ),
-              ),
-            ],
+          _trafficStatGrid(
+            context,
+            snap: snap,
+            rates: rates,
+            flow: flow,
+            sessionTotal: sessionTotal,
           ),
           const SizedBox(height: AppSpacing.md),
-          Divider(height: 1, color: context.palette.border),
-          const SizedBox(height: AppSpacing.md),
-          _todaySection(context, snap),
+          _liveFlowSection(
+            context,
+            flow,
+            totalBps: downloadBps + uploadBps,
+          ),
         ],
       ),
     );
   }
 
-  /// 今日流量 section merged into the traffic/session card:
-  /// today's totals + last-7-days mini bars (daily buckets).
-  Widget _todaySection(BuildContext context, InsightsSnapshot snap) {
-    final List<DailyTraffic> week = engine.dailyTrafficLastDays(7);
-    final int maxBytes = week.fold(
-      1,
-      (int m, DailyTraffic d) => d.totalBytes > m ? d.totalBytes : m,
+  /// Always-dark 数据包河流 panel: current download / upload rates
+  /// over the two flowing streams (download in, upload out), so
+  /// the card reads the same in light and dark themes.
+  Widget _riverPanel(
+    BuildContext context, {
+    required List<TrafficPoint> history,
+    required TrafficRateSummary rates,
+    required int downloadBps,
+    required int uploadBps,
+  }) {
+    final Widget downloadRate = _riverRate(
+      context,
+      icon: Icons.arrow_downward,
+      label: context.pick('↓下载', '↓ Download'),
+      bps: downloadBps,
+      color: TrafficRiverColors.download,
     );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Expanded(
-              child: _sessionStat(
-                context,
-                label: context.tr('今日合计'),
-                value: _formatBytes(
-                  snap.todayDownlinkBytes + snap.todayUplinkBytes,
-                ),
-              ),
-            ),
-            Expanded(
-              child: _sessionStat(
-                context,
-                label: context.tr('下载'),
-                value: _formatBytes(snap.todayDownlinkBytes),
-              ),
-            ),
-            Expanded(
-              child: _sessionStat(
-                context,
-                label: context.tr('上传'),
-                value: _formatBytes(snap.todayUplinkBytes),
-              ),
-            ),
-          ],
+    final Widget uploadRate = _riverRate(
+      context,
+      icon: Icons.arrow_upward,
+      label: context.pick('↑上传', '↑ Upload'),
+      bps: uploadBps,
+      color: TrafficRiverColors.upload,
+    );
+    return Container(
+      key: const ValueKey<String>('traffic-packet-river-panel'),
+      decoration: BoxDecoration(
+        gradient: const RadialGradient(
+          center: Alignment(-0.6, -1),
+          radius: 1.35,
+          colors: <Color>[Color(0xFF3B2F8F), Color(0xFF17142E)],
+          stops: <double>[0, 0.62],
         ),
-        const SizedBox(height: AppSpacing.md),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: <Widget>[
-            for (final DailyTraffic day in week)
-              Expanded(
-                child: Column(
+        borderRadius: BorderRadius.circular(22),
+      ),
+      padding: const EdgeInsets.all(15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final bool stacked = constraints.maxWidth < 270 ||
+                  MediaQuery.textScalerOf(context).scale(10) > 13;
+              if (stacked) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Container(
-                      height: 6 + 36 * (day.totalBytes / maxBytes),
-                      margin:
-                          const EdgeInsets.symmetric(horizontal: AppSpacing.s3),
-                      decoration: BoxDecoration(
-                        color: day.day == week.last.day
-                            ? AppColors.accent
-                            : AppColors.accent.withValues(alpha: 0.35),
-                        borderRadius: BorderRadius.circular(AppRadius.xxs),
-                      ),
-                    ),
-                    const SizedBox(height: AppSpacing.xs),
-                    Text(
-                      day.day.substring(8),
-                      style: AppText.of(context).caption(),
-                    ),
+                    downloadRate,
+                    const SizedBox(height: AppSpacing.sm),
+                    uploadRate,
                   ],
+                );
+              }
+              return Row(
+                children: <Widget>[
+                  Expanded(child: downloadRate),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(child: uploadRate),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Semantics(
+            label: context.pick(
+              '数据包河流：下载 ${_formatRate(downloadBps)}，'
+                  '上传 ${_formatRate(uploadBps)}'
+                  '${connected ? '' : '，未连接'}',
+              'Packet river: download ${_formatRate(downloadBps)}, '
+                  'upload ${_formatRate(uploadBps)}'
+                  '${connected ? '' : ', disconnected'}',
+            ),
+            child: ExcludeSemantics(
+              child: SizedBox(
+                height: 96,
+                width: double.infinity,
+                child: TrafficPacketRiver(
+                  points: history,
+                  downloadBps: downloadBps,
+                  uploadBps: uploadBps,
+                  connected: connected,
+                  homeAnimation: widget.controller.settings.homeAnimation,
+                  active: widget.active,
                 ),
               ),
-          ],
-        ),
-        const SizedBox(height: AppSpacing.xxs),
-        Text('近 7 天（柱高为当日总流量）', style: AppText.of(context).caption()),
-      ],
+            ),
+          ),
+          Text(
+            !connected
+                ? context.pick('未连接 · 河流静止', 'Disconnected · river at rest')
+                : rates.hasSamples
+                    ? context.pick(
+                        '峰值 ${_formatRateMbps(rates.peakDownloadMbps)} · '
+                            '平均 ${_formatRateMbps(rates.averageDownloadMbps)}',
+                        'Peak ${_formatRateMbps(rates.peakDownloadMbps)} · '
+                            'Average ${_formatRateMbps(rates.averageDownloadMbps)}',
+                      )
+                    : context.pick(
+                        '等待内核流量采样…', 'Waiting for core traffic samples…'),
+            style: AppText.of(context).caption(TrafficRiverColors.textMuted),
+          ),
+          // Keep the full peak / average labels available to
+          // assistive tech and tests without breaking the graphic.
+          Semantics(
+            label: context.pick(
+              '峰值速率 ↓ ${_formatRateMbps(rates.peakDownloadMbps)} '
+                  '↑ ${_formatRateMbps(rates.peakUploadMbps)}；'
+                  '平均速率 ↓ ${_formatRateMbps(rates.averageDownloadMbps)} '
+                  '↑ ${_formatRateMbps(rates.averageUploadMbps)}',
+              'Peak rate ↓ ${_formatRateMbps(rates.peakDownloadMbps)} '
+                  '↑ ${_formatRateMbps(rates.peakUploadMbps)}; '
+                  'Average rate ↓ ${_formatRateMbps(rates.averageDownloadMbps)} '
+                  '↑ ${_formatRateMbps(rates.averageUploadMbps)}',
+            ),
+            child: const SizedBox.shrink(),
+          ),
+        ],
+      ),
     );
   }
 
-  Widget _rateStat(
+  Widget _riverRate(
     BuildContext context, {
     required IconData icon,
     required String label,
     required int bps,
     required Color color,
   }) {
-    return Row(
+    final bool upload = icon == Icons.arrow_upward;
+    return Column(
+      crossAxisAlignment:
+          upload ? CrossAxisAlignment.end : CrossAxisAlignment.start,
       children: <Widget>[
-        Container(
-          width: AppSpacing.iconTile,
-          height: AppSpacing.iconTile,
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.13),
-            borderRadius: BorderRadius.circular(AppRadius.iconTile),
-          ),
-          child: Icon(icon, size: 18, color: color),
+        Text(
+          label,
+          textAlign: upload ? TextAlign.end : TextAlign.start,
+          style: AppText.of(context).caption(TrafficRiverColors.textMuted),
         ),
-        const SizedBox(width: AppSpacing.sm),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text(label, style: AppText.of(context).caption()),
-              // No FittedBox: at large text the rate wraps
-              // (number / unit) at full size instead of
-              // shrinking to unreadable.
-              Text(
-                _formatRate(bps),
-                style: AppText.of(
-                  context,
-                ).mono(size: 15, weight: FontWeight.w700),
-              ),
-            ],
+        Text(
+          _formatRate(bps),
+          textAlign: upload ? TextAlign.end : TextAlign.start,
+          style: AppText.of(context).numeric(
+            size: 24,
+            color: TrafficRiverColors.textPrimary
+                .withValues(alpha: connected ? 1 : 0.55),
           ),
         ),
       ],
     );
   }
 
-  Widget _sessionStat(
+  /// 本次流量 / 连接时长 / 今日流量 / 活跃连接 (with the
+  /// TCP/UDP split) as one plain centred row — no boxes, per
+  /// the approved graphic. Narrow screens / large text fall
+  /// back to two plain columns so nothing shrinks unreadable.
+  Widget _trafficStatGrid(
+    BuildContext context, {
+    required InsightsSnapshot snap,
+    required TrafficRateSummary rates,
+    required TrafficFlowCounts flow,
+    required int sessionTotal,
+  }) {
+    final bool waitingReport =
+        connected && !snap.trafficReported && sessionTotal == 0;
+    final List<Widget> tiles = <Widget>[
+      _statTile(
+        context,
+        tileKey: 'traffic-stat-session',
+        label: context.pick('本次流量', 'Session traffic'),
+        value: waitingReport ? '—' : _formatBytes(sessionTotal),
+        detail: waitingReport
+            ? context.pick('等待内核上报', 'Waiting for core report')
+            : '↓ ${_formatBytes(snap.sessionDownlinkBytes)} · '
+                '↑ ${_formatBytes(snap.sessionUplinkBytes)}',
+        showDetail: waitingReport,
+        onTap: () => _showTrafficDetail(context, initialRange: 0),
+      ),
+      ValueListenableBuilder<int>(
+        valueListenable: _durationSeconds,
+        builder: (BuildContext context, int seconds, Widget? child) {
+          return _statTile(
+            context,
+            label: context.pick('连接时长', 'Connected for'),
+            value: formatDuration(seconds),
+            detail: connected
+                ? context.pick('已连接', 'Connected')
+                : context.pick('未连接', 'Disconnected'),
+          );
+        },
+      ),
+      _statTile(
+        context,
+        tileKey: 'traffic-stat-today',
+        label: context.pick('今日流量', 'Today'),
+        value: _formatBytes(
+          snap.todayDownlinkBytes + snap.todayUplinkBytes,
+        ),
+        detail: '↓ ${_formatBytes(snap.todayDownlinkBytes)} · '
+            '↑ ${_formatBytes(snap.todayUplinkBytes)}',
+        onTap: () => _showTrafficDetail(context, initialRange: 1),
+      ),
+      _statTile(
+        context,
+        tileKey: 'traffic-stat-active',
+        label: context.pick('活跃连接', 'Active connections'),
+        value: connected ? '${flow.activeTotal}' : '—',
+        detail: connected
+            ? 'TCP ${flow.tcp} · UDP ${flow.udp}'
+                '${flow.otherNetwork > 0 ? context.pick(' · 其他 ${flow.otherNetwork}', ' · other ${flow.otherNetwork}') : ''}'
+            : context.pick('未连接', 'Disconnected'),
+        showDetail: connected,
+        onTap: widget.onOpenInsights == null
+            ? null
+            : () => widget.onOpenInsights!(
+                  (target: InsightsOpenTarget.connections, decision: null),
+                ),
+      ),
+    ];
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double width = constraints.maxWidth;
+        final double textScale = MediaQuery.textScalerOf(context).scale(10);
+        final int columns = width >= 290 && textScale <= 12.5
+            ? 4
+            : width >= 180
+                ? 2
+                : 1;
+        if (columns == 4) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              for (final Widget tile in tiles) Expanded(child: tile),
+            ],
+          );
+        }
+        const double gap = AppSpacing.sm;
+        final double tileWidth = (width - gap * (columns - 1)) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: <Widget>[
+            for (final Widget tile in tiles)
+              SizedBox(width: tileWidth, child: tile),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _statTile(
     BuildContext context, {
     required String label,
     required String value,
-    String? detail,
+    required String detail,
+    String? tileKey,
+    bool showDetail = false,
+    VoidCallback? onTap,
   }) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Text(label, style: AppText.of(context).caption()),
-        const SizedBox(height: AppSpacing.xxs),
-        // Value and detail wrap at normal size: a FittedBox
-        // shrank long durations / byte totals, and the 1-line
-        // detail ellipsized the up/down split in a 1/3 column.
-        Text(
-          value,
-          style: AppText.of(context).numeric(size: 19),
+    // Approved graphic: plain centred label over value, no
+    // box / border / chevron. Detail stays in semantics (and
+    // in the 流量详细 drawer); only the TCP/UDP split and the
+    // waiting-for-report note render, as one small line.
+    final Widget tile = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.of(context).caption(),
+            ),
+            const SizedBox(height: 2),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                value,
+                maxLines: 1,
+                textAlign: TextAlign.center,
+                style: AppText.of(context).numeric(size: 17),
+              ),
+            ),
+            if (showDetail)
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  detail,
+                  maxLines: 1,
+                  textAlign: TextAlign.center,
+                  style: AppText.of(context).caption(),
+                ),
+              ),
+          ],
         ),
-        if (detail != null)
-          Text(
-            detail,
-            style: AppText.of(context).caption(),
+      ),
+    );
+    if (onTap == null) {
+      return tileKey == null
+          ? tile
+          : KeyedSubtree(key: ValueKey<String>(tileKey), child: tile);
+    }
+    return Semantics(
+      button: true,
+      label: '$label $value，$detail',
+      child: ExcludeSemantics(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: tileKey == null ? null : ValueKey<String>(tileKey),
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(12),
+            child: tile,
           ),
-      ],
+        ),
+      ),
     );
   }
+
+  /// 流量详细抽屉: 本次 / 今日 / 近7天 / 近30天 / 近90天,
+  /// all from the real per-day buckets (90-day retention) plus
+  /// the session counters and lifetime totals. 本次 and 今日
+  /// tiles open it at their own range.
+  void _showTrafficDetail(BuildContext context, {required int initialRange}) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: false,
+      builder: (BuildContext sheetContext) => _TrafficDetailSheet(
+        engine: engine,
+        initialRange: initialRange,
+        formatBytes: _formatBytes,
+      ),
+    );
+  }
+
+  /// 实时进出, strictly the approved graphic: one gradient
+  /// card, 应用进入 and 代理出去 as large numbers in translucent
+  /// tiles on the left and right, bidirectional particles in
+  /// the middle, and one bottom row — 直连 · 未知 (real
+  /// 拦截 / DNS folded into 未知 with a small breakdown) ·
+  /// 点数看详细. Every number opens the matching 洞察 detail.
+  Widget _liveFlowSection(
+    BuildContext context,
+    TrafficFlowCounts flow, {
+    required int totalBps,
+  }) {
+    final bool tappable = widget.onOpenInsights != null;
+    return Container(
+      key: const ValueKey<String>('traffic-live-flow-card'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: connected
+              ? const <Color>[Color(0xFF241F4E), Color(0xFF1479A8)]
+              : const <Color>[Color(0xFF1B2138), Color(0xFF24475C)],
+        ),
+        borderRadius: BorderRadius.circular(26),
+      ),
+      padding: const EdgeInsets.all(17),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            context.pick('实时进出', 'Live in / out'),
+            style: AppText.of(context).sectionTitle().copyWith(
+                  fontSize: AppType.subtitle,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white.withValues(alpha: connected ? 1 : 0.7),
+                ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Expanded(child: _flowAppsTile(context, flow)),
+              SizedBox(
+                width:
+                    MediaQuery.textScalerOf(context).scale(10) > 13.5 ? 58 : 92,
+                height: 54,
+                child: Semantics(
+                  label: context.pick(
+                    '实时进出粒子流：应用进入 ${flow.appTotal} 条，'
+                        '代理 ${flow.proxy}、直连 ${flow.direct}、'
+                        '未知 ${flow.unknown}'
+                        '${flow.block > 0 ? '、拦截 ${flow.block}' : ''}'
+                        '${flow.dns > 0 ? '、DNS ${flow.dns}' : ''}',
+                    'Live flow particles: ${flow.appTotal} app connections '
+                        'in, ${flow.proxy} proxy, ${flow.direct} direct, '
+                        '${flow.unknown} unknown'
+                        '${flow.block > 0 ? ', ${flow.block} blocked' : ''}'
+                        '${flow.dns > 0 ? ', ${flow.dns} DNS' : ''}',
+                  ),
+                  child: ExcludeSemantics(
+                    child: TrafficFlowParticles(
+                      flow: flow,
+                      totalBps: totalBps,
+                      connected: connected,
+                      homeAnimation: widget.controller.settings.homeAnimation,
+                      active: widget.active,
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(child: _flowProxyTile(context, flow)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          // Approved graphic bottom line, always one row:
+          // 直连 · 未知 · 点数看详细. Real 拦截 / DNS counts
+          // fold into the 未知 number with a small breakdown,
+          // so they never wrap the card into a second row.
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: <Widget>[
+              Flexible(
+                flex: 3,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: _flowBucketChip(
+                      context,
+                      kind: DecisionKind.direct,
+                      label: context.pick('直连', 'Direct'),
+                      count: flow.direct,
+                      color: TrafficRiverColors.direct,
+                    ),
+                  ),
+                ),
+              ),
+              Flexible(
+                flex: 5,
+                child: Align(
+                  alignment: Alignment.center,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: _flowBucketChip(
+                      context,
+                      kind: DecisionKind.unknown,
+                      label: context.pick('未知', 'Unknown'),
+                      count: flow.unknown + flow.block + flow.dns,
+                      color: TrafficRiverColors.unknown,
+                      detail: flow.block == 0 && flow.dns == 0
+                          ? context.pick('含未上报', 'incl. unreported')
+                          : context.pick(
+                              '含${flow.block > 0 ? '拦截${flow.block}' : ''}'
+                                  '${flow.block > 0 && flow.dns > 0 ? '·' : ''}'
+                                  '${flow.dns > 0 ? 'DNS${flow.dns}' : ''}',
+                              'incl.${flow.block > 0 ? ' blocked ${flow.block}' : ''}'
+                                  '${flow.block > 0 && flow.dns > 0 ? ' ·' : ''}'
+                                  '${flow.dns > 0 ? ' DNS ${flow.dns}' : ''}',
+                            ),
+                    ),
+                  ),
+                ),
+              ),
+              Flexible(
+                flex: 4,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: tappable
+                      ? Text(
+                          context.pick('点数看详细 ›', 'Tap a count for detail ›'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.right,
+                          style: AppText.of(context).caption(
+                            const Color(0xFFD8E6FF),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            ],
+          ),
+          if (!connected || flow.appTotal == 0) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              !connected
+                  ? context.pick(
+                      '未连接 · 连接后这里实时显示应用连接的进出。',
+                      'Disconnected · live app in / out appears after '
+                          'connecting.',
+                    )
+                  : context.pick(
+                      '暂无已识别应用的活跃连接；SkyLane 内部、局域网与'
+                          '未识别来源不计入。',
+                      'No live identified-app connections; SkyLane-'
+                          'internal, LAN and unidentified sources are '
+                          'excluded.',
+                    ),
+              style: AppText.of(context).caption(const Color(0xFFD8E6FF)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _flowNumberTile(
+    BuildContext context, {
+    required String label,
+    required int count,
+    required String keyName,
+    required String semanticsLabel,
+    required VoidCallback? onTap,
+  }) {
+    final Widget body = Container(
+      constraints: const BoxConstraints(minHeight: 82),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.13),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: <Widget>[
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: AppText.of(context).bodySmall().copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+          ),
+          Text(
+            '$count',
+            textAlign: TextAlign.center,
+            style: AppText.of(context).numeric(size: 28, color: Colors.white),
+          ),
+        ],
+      ),
+    );
+    if (onTap == null) return body;
+    return Semantics(
+      button: true,
+      label: semanticsLabel,
+      child: ExcludeSemantics(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: ValueKey<String>(keyName),
+            borderRadius: BorderRadius.circular(20),
+            onTap: onTap,
+            child: body,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _flowAppsTile(BuildContext context, TrafficFlowCounts flow) {
+    final ValueChanged<InsightsOpenRequest>? open = widget.onOpenInsights;
+    return _flowNumberTile(
+      context,
+      label: context.pick('应用进入', 'Apps in'),
+      count: flow.appTotal,
+      keyName: 'traffic-flow-apps',
+      semanticsLabel: context.pick(
+        '应用进入 ${flow.appTotal} 条，点击查看按应用',
+        'Apps in: ${flow.appTotal}, tap to view by app',
+      ),
+      onTap: open == null
+          ? null
+          : () => open((target: InsightsOpenTarget.apps, decision: null)),
+    );
+  }
+
+  Widget _flowProxyTile(BuildContext context, TrafficFlowCounts flow) {
+    final ValueChanged<InsightsOpenRequest>? open = widget.onOpenInsights;
+    return _flowNumberTile(
+      context,
+      label: context.pick('代理出去', 'Proxy out'),
+      count: flow.proxy,
+      keyName: 'traffic-flow-proxy',
+      semanticsLabel: context.pick(
+        '代理出去 ${flow.proxy} 条，点击查看对应连接',
+        'Proxy out: ${flow.proxy}, tap to view matching connections',
+      ),
+      onTap: open == null
+          ? null
+          : () => open((
+                target: InsightsOpenTarget.connections,
+                decision: DecisionKind.proxy,
+              )),
+    );
+  }
+
+  Widget _flowBucketChip(
+    BuildContext context, {
+    required DecisionKind kind,
+    required String label,
+    required int count,
+    required Color color,
+    String? detail,
+  }) {
+    final ValueChanged<InsightsOpenRequest>? open = widget.onOpenInsights;
+    final Widget body = ConstrainedBox(
+      constraints: BoxConstraints(
+        minHeight: 48,
+        maxWidth: MediaQuery.sizeOf(context).width - 72,
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.of(context).bodySmall().copyWith(
+                      color: const Color(0xFFD8E6FF),
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              '$count',
+              style: AppText.of(context).numeric(size: 16, color: Colors.white),
+            ),
+            if (detail != null) ...<Widget>[
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  detail,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.of(context).caption(const Color(0xFFD8E6FF)),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    if (open == null) return body;
+    return Semantics(
+      button: true,
+      label: context.pick(
+        '$label $count 条，点击查看对应连接',
+        '$label: $count, tap to view matching connections',
+      ),
+      child: ExcludeSemantics(
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: ValueKey<String>('traffic-flow-${kind.name}'),
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            onTap: () => open((
+              target: InsightsOpenTarget.connections,
+              decision: kind,
+            )),
+            child: body,
+          ),
+        ),
+      ),
+    );
+  }
+
+  static String _formatRateMbps(double mbps) =>
+      _formatRate((mbps * 1000000 / 8).round());
 
   // ------------------------------------------------------------------
   // Current exit stacked card + pools
@@ -2245,16 +2860,14 @@ class _DashboardPageState extends State<DashboardPage>
     }
     if (pool.selectorType == SelectorType.manual) {
       parts.add('固定节点');
-    } else if (timing.lastProbeAt == null) {
-      parts.add(connected ? '等待首次测速' : '连接后首次测速');
     } else {
-      parts.add('${_formatClock(timing.lastProbeAt!)} 已测速');
-      final DateTime? next = timing.nextProbeAt;
-      if (next != null) {
-        parts.add(next.isAfter(DateTime.now())
-            ? '下次测速 ${_formatClock(next)}'
-            : '测速已到期');
-      }
+      parts.add(poolTimingLine(
+        lastProbeAt: timing.lastProbeAt,
+        nextProbeAt: timing.nextProbeAt,
+        lastAttemptAt: timing.lastAttemptAt,
+        lastAttemptAllFailed: timing.lastAttemptAllFailed,
+        connected: connected,
+      ));
     }
     return parts.join(' · ');
   }
@@ -2681,79 +3294,244 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// One other-pool mini-card: pool name + selector mode badge,
-  /// current node, basis + last probe time, latency on the
-  /// right. Tap opens the shared node picker for that pool.
+  ExitGroup _poolGroup(ExitPool pool) {
+    final List<ProxyNode> members = engine.poolMembers(pool);
+    final List<ProxyNode> candidates = engine.poolCandidates(pool);
+    final int refCount =
+        engine.profile.policies.where((p) => p.poolId == pool.id).length;
+    return exitGroupForPool(
+      pool: pool,
+      members: members,
+      candidates: candidates,
+      selectedNodeId: engine.currentExitOf(pool).node?.id,
+      ruleCount: refCount,
+      policiesEnabled: refCount == 0
+          ? null
+          : engine.profile.policies
+              .where((p) => p.poolId == pool.id)
+              .any((p) => p.enabled),
+      purpose: '首页出口池',
+    );
+  }
+
+  String? _detourName(ExitNode node) {
+    final String? frontId = widget.controller.state.nodeDetours[node.id];
+    if (frontId == null) return null;
+    for (final ExitNode exit in widget.exits) {
+      if (exit.id == frontId) return exit.name;
+    }
+    return null;
+  }
+
+  Future<void> _editPool(ExitPool pool) async {
+    final Map<String, ExitNode> exitById = <String, ExitNode>{
+      for (final ExitNode exit in widget.exits) exit.id: exit,
+    };
+    final PoolEditorResult? result = await showPoolEditorSheet(
+      context,
+      nodes: <PoolEditorNode>[
+        for (final ProxyNode n in engine.nodes)
+          if (n.isUsableExit)
+            PoolEditorNode(
+              id: n.id,
+              name: n.name,
+              regionCode: n.region ?? '--',
+              protocolLabel: protocolLabelOf(n.protocol),
+              sourceName: exitById[n.id]?.sourceName ??
+                  (n.subscriptionId == null ? '手动添加' : '订阅节点'),
+              latencyLabel: exitById[n.id]?.latencyLabel ?? '未测速',
+              sourceId: n.subscriptionId ?? kManualSourceId,
+              protocolWire: n.protocol.wireName,
+            ),
+      ],
+      existing: pool,
+      otherPoolNames: <String>[
+        for (final ExitPool p in engine.profile.pools)
+          if (p.id != pool.id) p.name,
+      ],
+      globalProbeUrl: engine.globalProbeUrl,
+      probeUrlTester: (String url) =>
+          engine.probeUrlReachable(url, poolId: pool.id),
+    );
+    if (result == null || !mounted) return;
+    if (result.deleteRequested) {
+      final bool ok = engine.deletePool(pool.id);
+      showSkySnackBar(
+        context,
+        ok ? '「${pool.name}」已删除' : '删除失败：仍被流策略或全局兜底引用，先到策略页改绑',
+      );
+      return;
+    }
+    engine.upsertPool(result.pool!);
+    showSkySnackBar(context, '出口池「${result.pool!.name}」已保存');
+  }
+
+  Future<void> _speedTestPool(ExitPool pool) async {
+    if (_poolSpeedTestingId != null) return;
+    final Set<String> memberIds =
+        engine.poolMembers(pool).map((ProxyNode n) => n.id).toSet();
+    final List<ExitNode> targets = <ExitNode>[
+      for (final ExitNode exit in widget.exits)
+        if (memberIds.contains(exit.id)) exit,
+    ];
+    setState(() {
+      _poolSpeedTestingId = pool.id;
+      _poolSpeedDone = 0;
+      _poolSpeedTotal = targets.length;
+    });
+    await runPoolSpeedTest(
+      context,
+      controller: widget.controller,
+      engine: engine,
+      targets: targets,
+      scopeLabel: '本池',
+      poolId: pool.id,
+      onProgress: (int done, int total) {
+        if (!mounted) return;
+        setState(() {
+          _poolSpeedDone = done;
+          _poolSpeedTotal = total;
+        });
+      },
+    );
+    if (mounted) setState(() => _poolSpeedTestingId = null);
+  }
+
+  /// The standard proxy-pool expansion template for [pool],
+  /// complete and unchanged. With [onSelectionOverride]
+  /// （规则指定） only a member tap's save target differs: it
+  /// reports the pick instead of pinning the pool.
+  Widget _poolPanel(
+    ExitPool pool, {
+    String? selectionOverrideId,
+    ValueChanged<String>? onSelectionOverride,
+    ValueChanged<String>? onMemberPinned,
+  }) {
+    return PoolExpansionPanel(
+      key: ValueKey<String>('pool-panel-${pool.id}'),
+      group: _poolGroup(pool),
+      nodes: widget.exits,
+      isPool: true,
+      connected: connected,
+      controller: widget.controller,
+      engine: engine,
+      onEditPool: () => _editPool(pool),
+      onSpeedTestGroup: () => _speedTestPool(pool),
+      speedTesting: _poolSpeedTestingId == pool.id,
+      speedLabel: '测速中 $_poolSpeedDone/$_poolSpeedTotal',
+      detourNameOf: _detourName,
+      selectionOverrideId: selectionOverrideId,
+      onSelectionOverride: onSelectionOverride,
+      onMemberPinned: onSelectionOverride != null
+          ? null
+          : (String nodeId) {
+              if (pool.id == _primaryPool?.id) {
+                for (final ExitNode exit in widget.exits) {
+                  if (exit.id == nodeId) widget.onExitSelected(exit);
+                }
+              }
+              onMemberPinned?.call(nodeId);
+            },
+    );
+  }
+
+  /// One other pool, rendered exactly as 代理 → 分组 renders
+  /// it: same white card, same PoolCardHeader (not compact),
+  /// tap expands the same PoolExpansionPanel in place.
   Widget _routeRow(BuildContext context, ExitPool pool) {
     final List<ProxyNode> members = engine.poolMembers(pool);
+    final List<ProxyNode> candidates = engine.poolCandidates(pool);
     final CurrentExit current = engine.currentExitOf(pool);
     final ProxyNode? node = current.node;
-    final String nodeLabel = switch (current.basis) {
-      CurrentExitBasis.direct => '直连',
-      CurrentExitBasis.reject => '拦截（REJECT）',
-      CurrentExitBasis.chainLastHop => '链末跳 ${node?.name ?? '暂无'}',
-      _ => node?.name ?? (members.isEmpty ? '暂无成员' : '由内核自动选择'),
+    final bool expanded = _expandedRoutePools.contains(pool.id);
+    final Map<String, ExitNode> exitById = <String, ExitNode>{
+      for (final ExitNode exit in widget.exits) exit.id: exit,
     };
-    final ({String text, Color color}) latency = _latencyOf(context, node);
+    final int healthy = members.where((ProxyNode n) {
+      final ExitNode? exit = exitById[n.id];
+      return exit != null && exit.latencyMs > 0 && exit.score >= 70;
+    }).length;
     final timing = engine.poolProbeTiming(pool);
-    // Manual (and chain) pools never show 下次测速： they do not
-    // probe on a cycle. Auto/smart/failover/load-balance show
-    // last + next on the card's full-width caption line.
-    final String probeText = pool.isChain
-        ? ''
-        : pool.selectorType == SelectorType.manual
-            ? '不定期测速'
-            : timing.lastProbeAt == null
-                ? (connected ? '等待首次测速' : '连接后首次测速')
-                : '${_formatClock(timing.lastProbeAt!)} 已测速'
-                    '${timing.nextProbeAt == null ? '' : timing.nextProbeAt!.isAfter(DateTime.now()) ? ' · 下次测速 ${_formatClock(timing.nextProbeAt!)}' : ' · 测速已到期'}';
     final ManualFailoverEvent? failoverEvent =
         pool.selectorType == SelectorType.manual
             ? engine.latestManualFailoverForPool(pool.id)
             : null;
-    final String detail = pool.isChain
-        ? (node == null
-            ? '代理链有失效跳，整条链不可用；到「代理」页编辑代理链'
-            : '代理链末跳为出口 · 改跳到「代理」页编辑代理链')
-        : members.isEmpty
-            ? '到「代理」页编辑这个出口池的成员'
-            : '${current.basisLabel} · $probeText'
-                '${failoverEvent == null ? '' : '\n${failoverEvent.describe(english: context.l10n.isEnglish)}'}';
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
       child: Container(
         key: ValueKey<String>('exit-route-pool-${pool.id}'),
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.md,
-          vertical: AppSpacing.s10,
-        ),
+        padding: const EdgeInsets.all(AppSpacing.cardPadding),
         decoration: BoxDecoration(
           color: context.palette.surface,
-          borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          border: Border.all(
-            color: (pool.isChain
-                    ? AppColors.accentViolet
-                    : poolModeColor(context, pool.selectorType))
-                .withValues(alpha: 0.38),
-          ),
+          borderRadius: BorderRadius.circular(AppRadius.card),
+          border: Border.all(color: context.palette.border),
+          boxShadow: <BoxShadow>[
+            BoxShadow(
+              color: context.palette.shadowColor,
+              blurRadius: 24,
+              offset: const Offset(0, 8),
+              spreadRadius: -14,
+            ),
+          ],
         ),
-        child: PoolCardHeader(
-          compact: true,
-          name: pool.name,
-          modeLabel:
-              pool.isChain ? '代理链' : poolModeShortLabel(pool.selectorType),
-          modeColor: pool.isChain
-              ? AppColors.accentViolet
-              : poolModeColor(context, pool.selectorType),
-          regionCode: node?.region ?? '',
-          currentLabel: nodeLabel,
-          metaLine: '${members.length}节点',
-          timingLine: detail,
-          latencyText: latency.text,
-          latencyColor: latency.color,
-          onTap: members.isEmpty || pool.isChain
-              ? null
-              : () => _showPoolMemberPicker(context, pool),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            PoolCardHeader(
+              name: pool.name,
+              modeLabel:
+                  pool.isChain ? '代理链' : poolModeShortLabel(pool.selectorType),
+              modeColor: pool.isChain
+                  ? AppColors.accentViolet
+                  : poolModeColor(context, pool.selectorType),
+              regionCode: node?.region ?? '',
+              currentLabel: pool.isChain
+                  ? (node == null
+                      ? '代理链不可用（有失效跳）'
+                      : pool.chainNodeIds
+                          .map((String id) => exitById[id]?.name ?? '失效跳')
+                          .join(' → '))
+                  : '当前 ${node?.name ?? switch (current.basis) {
+                        CurrentExitBasis.direct => '直连',
+                        CurrentExitBasis.reject => '拦截',
+                        _ => '无',
+                      }}',
+              metaLine: '${candidates.length}节点 · 健康 $healthy'
+                  '${pool.excludedNodeIds.isEmpty ? '' : ' · 已排除 ${pool.excludedNodeIds.length}'}',
+              timingLine: poolTimingLine(
+                lastProbeAt: timing.lastProbeAt,
+                nextProbeAt: timing.nextProbeAt,
+                lastAttemptAt: timing.lastAttemptAt,
+                lastAttemptAllFailed: timing.lastAttemptAllFailed,
+                connected: connected,
+                manual: pool.selectorType == SelectorType.manual,
+                chain: pool.isChain,
+                manualFailoverEnabled:
+                    widget.controller.settings.manualFailoverEnabled,
+                compact: true,
+              ),
+              latencyText: exitById[node?.id]?.latencyLabel ?? '无',
+              latencyColor: node == null ||
+                      (exitById[node.id]?.latencyMs ?? 0) <= 0
+                  ? context.palette.textMuted
+                  : context.palette.latencyColor(exitById[node.id]!.latencyMs),
+              expanded: expanded,
+              onTap: () => setState(() => expanded
+                  ? _expandedRoutePools.remove(pool.id)
+                  : _expandedRoutePools.add(pool.id)),
+            ),
+            if (failoverEvent != null) ...<Widget>[
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                failoverEvent.describe(english: context.l10n.isEnglish),
+                style: AppText.of(context).caption(),
+              ),
+            ],
+            if (expanded) ...<Widget>[
+              const SizedBox(height: AppSpacing.md),
+              _poolPanel(pool),
+            ],
+          ],
         ),
       ),
     );
@@ -2811,36 +3589,6 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// Explicit 测速本池 for manual / rule-designated selectors:
-  /// one manual sweep, result line for the picker's snackbar.
-  /// Never switches the pin (manual口径 unchanged).
-  Future<String?> Function() _probePoolAction(
-    BuildContext context,
-    ExitPool pool,
-    List<ProxyNode> members,
-  ) {
-    final bool english = context.l10n.isEnglish;
-    return () async {
-      final PoolProbeSummary summary = await engine.manualProbePool(pool.id);
-      String? fastestName;
-      for (final ProxyNode member in members) {
-        if (member.id == summary.fastestNodeId) fastestName = member.name;
-      }
-      return poolProbeSummaryMessage(
-        summary,
-        poolName: pool.name,
-        fastestName: fastestName,
-        english: english,
-      );
-    };
-  }
-
-  String _manualProbeNote(BuildContext context) => context.pick(
-        '手动固定不自动测速；点「测速本池」手动测一轮，不会切换当前节点。',
-        'Manual pins are not auto-tested; tap Test this pool to '
-            'measure once — the current node will not switch.',
-      );
-
   /// DIRECT / REJECT specification row inside a picker sheet:
   /// the shared [SpecialNodePickerRow] template.
   Widget _specialPickerRow({
@@ -2859,226 +3607,86 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// Node picker for one rule-pinned exit. Picking rewrites
-  /// only this policy's pinned node (the pool's own selector
-  /// and other rules sharing the pool are untouched, matching
-  /// the compiler's per-policy selector isolation).
+  /// Rule-pinned exit picker: the corresponding pool's
+  /// standard expansion template, complete and unchanged —
+  /// tapping a member rewrites only this policy's pinned
+  /// node, never the pool's own selector or other rules
+  /// sharing the pool.
   void _showRuleNodePicker(BuildContext context, FlowPolicy policy) {
     final ExitPool? pool = engine.profile.poolById(policy.poolId);
     if (pool == null) return;
-    final List<ProxyNode> members = engine.poolMembers(pool);
-    final Map<String, ExitNode> exitById = <String, ExitNode>{
-      for (final ExitNode exit in widget.exits) exit.id: exit,
-    };
+    void pick(String nodeId, String label) {
+      engine.applyProfile(
+        engine.profile.copyWith(
+          policies: <FlowPolicy>[
+            for (final FlowPolicy p in engine.profile.policies)
+              p.id == policy.id
+                  ? p.copyWith(
+                      selectorType: SelectorType.manual,
+                      selectedNodeId: nodeId,
+                    )
+                  : p,
+          ],
+        ),
+      );
+      Navigator.of(context).pop();
+      showSkySnackBar(context, '规则「${policy.name}」指定节点已改为 $label');
+    }
+
     _showSheet(
       context,
       title: policy.name,
-      subtitle: '规则指定节点：点按节点改为该规则的固定出口，'
-          '不影响「${pool.name}」池本身的选择',
+      subtitle: '规则指定节点：与「代理」页同一出口池面板，'
+          '点按节点改为该规则的固定出口，'
+          '不影响「${pool.name}」池本身的选择。',
       children: <Widget>[
-        if (pool.isChain)
+        if (pool.isChain) ...<Widget>[
           const _SheetEmpty(
             icon: Icons.link_outlined,
             title: '出口是代理链',
             detail: '链的最后一跳为出口，规则指定单个节点/直连不会生效；'
                 '改跳请到「代理」页编辑代理链。下面指定拦截 REJECT 仍会真生效。',
           ),
-        if (pool.includeDirect && !pool.isChain)
-          _specialPickerRow(
-            key: 'rule-picker-direct',
-            label: '直连 DIRECT',
-            detail: '本规则手动固定直连，不经代理',
-            picked: policy.selectedNodeId == kDirectMemberId,
-            onTap: () {
-              engine.applyProfile(
-                engine.profile.copyWith(
-                  policies: <FlowPolicy>[
-                    for (final FlowPolicy p in engine.profile.policies)
-                      p.id == policy.id
-                          ? p.copyWith(
-                              selectorType: SelectorType.manual,
-                              selectedNodeId: kDirectMemberId,
-                            )
-                          : p,
-                  ],
-                ),
-              );
-              Navigator.of(context).pop();
-              showSkySnackBar(context, '规则「${policy.name}」已指定直连 DIRECT');
-            },
-          ),
-        if (pool.includeReject)
-          _specialPickerRow(
-            key: 'rule-picker-reject',
-            label: '拦截 REJECT',
-            detail: '本规则手动固定拦截，命中流量直接拒绝',
-            picked: policy.selectedNodeId == kRejectMemberId,
-            onTap: () {
-              engine.applyProfile(
-                engine.profile.copyWith(
-                  policies: <FlowPolicy>[
-                    for (final FlowPolicy p in engine.profile.policies)
-                      p.id == policy.id
-                          ? p.copyWith(
-                              selectorType: SelectorType.manual,
-                              selectedNodeId: kRejectMemberId,
-                            )
-                          : p,
-                  ],
-                ),
-              );
-              Navigator.of(context).pop();
-              showSkySnackBar(context, '规则「${policy.name}」已指定拦截 REJECT');
-            },
-          ),
-        if (members.isEmpty)
-          const _SheetEmpty(
-            icon: Icons.hub_outlined,
-            title: '该池暂无成员',
-            detail: '到「代理」页编辑这个出口池的成员后，再回来选择指定节点。',
-          )
-        else if (!pool.isChain)
-          NodePickerList(
-            nodes: <ExitNode>[
-              for (final ProxyNode member in members)
-                exitById[member.id] ??
-                    exitNodeOf(
-                      member,
-                      sourceName:
-                          member.subscriptionId == null ? '手动添加' : '订阅节点',
-                      latency: widget.controller.latencyOf(member.id),
-                    ),
-            ],
-            selectedId: policy.selectedNodeId,
-            controller: widget.controller,
-            poolId: pool.id,
-            poolName: pool.name,
-            maxHeight: 420,
-            onProbePool: _probePoolAction(context, pool, members),
-            probePoolNote: _manualProbeNote(context),
-            onSelected: (String nodeId) {
-              ProxyNode? picked;
-              for (final ProxyNode member in members) {
-                if (member.id == nodeId) picked = member;
-              }
-              if (picked == null) return;
-              engine.applyProfile(
-                engine.profile.copyWith(
-                  policies: <FlowPolicy>[
-                    for (final FlowPolicy p in engine.profile.policies)
-                      p.id == policy.id
-                          ? p.copyWith(
-                              selectorType: SelectorType.manual,
-                              selectedNodeId: nodeId,
-                            )
-                          : p,
-                  ],
-                ),
-              );
-              Navigator.of(context).pop();
-              showSkySnackBar(
-                context,
-                '规则「${policy.name}」指定节点已改为 ${picked.name}',
-              );
+          if (pool.includeReject)
+            _specialPickerRow(
+              key: 'rule-picker-reject',
+              label: '拦截 REJECT',
+              detail: '本规则手动固定拦截，命中流量直接拒绝',
+              picked: policy.selectedNodeId == kRejectMemberId,
+              onTap: () => pick(kRejectMemberId, '拦截 REJECT'),
+            ),
+        ] else
+          _poolPanel(
+            pool,
+            selectionOverrideId: policy.selectedNodeId,
+            onSelectionOverride: (String nodeId) {
+              final String label = nodeId == kDirectMemberId
+                  ? '直连 DIRECT'
+                  : nodeId == kRejectMemberId
+                      ? '拦截 REJECT'
+                      : engine.nodes
+                          .firstWhere((ProxyNode n) => n.id == nodeId)
+                          .name;
+              pick(nodeId, label);
             },
           ),
       ],
     );
   }
 
-  /// Shared node picker for one pool (current-node tap and
-  /// route-row tap). Picking pins the pool manually; the sheet
-  /// says so plainly on non-manual pools.
+  /// Current-node tap: the corresponding pool's exact
+  /// expansion template in a sheet — same panel as 代理分组，
+  /// nothing re-designed for home.
   void _showPoolMemberPicker(BuildContext context, ExitPool pool) {
-    if (pool.isChain) {
-      showSkySnackBar(context, '代理链没有可选出口，最后一跳为出口；改跳请到「代理」页编辑代理链');
-      return;
-    }
-    final List<ProxyNode> members = engine.poolMembers(pool);
-    final bool manual = pool.selectorType == SelectorType.manual;
-    // Auto pool with 未测速 members:补测 this pool while the
-    // selector is open (debounced; manual pools never auto).
-    if (!manual) engine.maybeProbePoolOnPickerOpen(pool.id);
-    final ProxyNode? current = engine.currentExitOf(pool).node;
-    final Map<String, ExitNode> exitById = <String, ExitNode>{
-      for (final ExitNode exit in widget.exits) exit.id: exit,
-    };
     _showSheet(
       context,
       title: pool.name,
-      subtitle: manual
-          ? '点按节点固定为当前出口'
-          : '当前为${_selectorLabel(pool.selectorType)}模式，点按节点将切换为手动并固定',
+      subtitle: '与「代理」页同一出口池面板：模式、成员、测速、编辑都在这里。',
       children: <Widget>[
-        if (pool.includeDirect)
-          _specialPickerRow(
-            key: 'pool-picker-direct',
-            label: '直连 DIRECT',
-            detail: '手动固定直连，不经代理',
-            picked: manual && pool.selectedNodeId == kDirectMemberId,
-            onTap: () {
-              engine.setPoolSelector(pool.id,
-                  selectorType: SelectorType.manual,
-                  selectedNodeId: kDirectMemberId);
-              Navigator.of(context).pop();
-              showSkySnackBar(context, '「${pool.name}」已指定直连 DIRECT');
-            },
-          ),
-        if (pool.includeReject)
-          _specialPickerRow(
-            key: 'pool-picker-reject',
-            label: '拦截 REJECT',
-            detail: '手动固定拦截，命中流量直接拒绝',
-            picked: manual && pool.selectedNodeId == kRejectMemberId,
-            onTap: () {
-              engine.setPoolSelector(pool.id,
-                  selectorType: SelectorType.manual,
-                  selectedNodeId: kRejectMemberId);
-              Navigator.of(context).pop();
-              showSkySnackBar(context, '「${pool.name}」已指定拦截 REJECT');
-            },
-          ),
-        if (members.isEmpty)
-          const _SheetEmpty(
-            icon: Icons.hub_outlined,
-            title: '该池暂无成员',
-            detail: '到「代理」页编辑这个出口池的成员后，再回来选择出口。',
-          )
-        else
-          NodePickerList(
-            nodes: <ExitNode>[
-              for (final ProxyNode member in members)
-                exitById[member.id] ??
-                    exitNodeOf(
-                      member,
-                      sourceName:
-                          member.subscriptionId == null ? '手动添加' : '订阅节点',
-                      latency: widget.controller.latencyOf(member.id),
-                    ),
-            ],
-            selectedId: current?.id,
-            controller: widget.controller,
-            poolId: pool.id,
-            poolName: pool.name,
-            maxHeight: 420,
-            onProbePool:
-                manual ? _probePoolAction(context, pool, members) : null,
-            probePoolNote: manual ? _manualProbeNote(context) : null,
-            onSelected: (String nodeId) {
-              for (final ProxyNode member in members) {
-                if (member.id != nodeId) continue;
-                _selectPoolNode(pool, member);
-                Navigator.of(context).pop();
-                showSkySnackBar(
-                  context,
-                  manual
-                      ? '「${pool.name}」出口已切换为 ${member.name}'
-                      : '「${pool.name}」已切换为手动 · ${member.name}',
-                );
-                return;
-              }
-            },
-          ),
+        _poolPanel(
+          pool,
+          onMemberPinned: (_) => Navigator.of(context).pop(),
+        ),
       ],
     );
   }
@@ -3464,11 +4072,181 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   static String _formatRate(int bytesPerSecond) {
-    if (bytesPerSecond < 1024) return '$bytesPerSecond B/s';
-    if (bytesPerSecond < 1024 * 1024) {
-      return '${(bytesPerSecond / 1024).toStringAsFixed(1)} KB/s';
+    // Counter-reset samples can carry a hugely negative diff;
+    // a negative rate is not a measurement, it reads as 0.
+    final int bps = bytesPerSecond < 0 ? 0 : bytesPerSecond;
+    if (bps < 1024) return '$bps B/s';
+    // KB/s only below 100 KB/s: "326.5 KB/s" wrapped in the
+    // half-width rate column, "0.31 MB/s" does not.
+    if (bps < 100 * 1024) {
+      return '${(bps / 1024).toStringAsFixed(1)} KB/s';
     }
-    return '${(bytesPerSecond / 1024 / 1024).toStringAsFixed(2)} MB/s';
+    if (bps < 1024 * 1024 * 1024) {
+      return '${(bps / 1024 / 1024).toStringAsFixed(2)} MB/s';
+    }
+    return '${(bps / 1024 / 1024 / 1024).toStringAsFixed(2)} GB/s';
+  }
+}
+
+/// 流量详细抽屉. Ranges: 0 = 本次会话， 1/7/30/90 = per-day
+/// buckets ending today. Totals, daily average and bars all
+/// derive from the same real buckets; lifetime 累计 comes from
+/// the persisted totals. No subscription-quota claims: this is
+/// kernel-global traffic, not airport usage.
+class _TrafficDetailSheet extends StatefulWidget {
+  const _TrafficDetailSheet({
+    required this.engine,
+    required this.initialRange,
+    required this.formatBytes,
+  });
+
+  final EngineController engine;
+  final int initialRange;
+  final String Function(int) formatBytes;
+
+  @override
+  State<_TrafficDetailSheet> createState() => _TrafficDetailSheetState();
+}
+
+class _TrafficDetailSheetState extends State<_TrafficDetailSheet> {
+  late int _range = widget.initialRange;
+
+  @override
+  Widget build(BuildContext context) {
+    final InsightsSnapshot snap = widget.engine.insights;
+    final List<DailyTraffic> days = _range == 0
+        ? const <DailyTraffic>[]
+        : widget.engine.dailyTrafficLastDays(_range);
+    final int down = _range == 0
+        ? snap.sessionDownlinkBytes
+        : days.fold<int>(0, (int s, DailyTraffic d) => s + d.downlinkBytes);
+    final int up = _range == 0
+        ? snap.sessionUplinkBytes
+        : days.fold<int>(0, (int s, DailyTraffic d) => s + d.uplinkBytes);
+    final int total = down + up;
+    final int maxDay = days.fold<int>(
+        0, (int m, DailyTraffic d) => d.totalBytes > m ? d.totalBytes : m);
+    final List<(int, String)> ranges = <(int, String)>[
+      (0, context.pick('本次', 'Session')),
+      (1, context.pick('今日', 'Today')),
+      (7, context.pick('近7天', '7 days')),
+      (30, context.pick('近30天', '30 days')),
+      (90, context.pick('近90天', '90 days')),
+    ];
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.of(context).size.height * 0.85,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg, AppSpacing.md, AppSpacing.lg, AppSpacing.lg),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const _SheetHandle(),
+              const SizedBox(height: AppSpacing.md),
+              Text(
+                context.pick('流量详细', 'Traffic detail'),
+                style: AppText.of(context).sectionTitle(),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                children: <Widget>[
+                  for (final (int value, String label) in ranges)
+                    ChoiceChip(
+                      key: ValueKey<String>('traffic-detail-range-$value'),
+                      label: Text(label),
+                      selected: _range == value,
+                      onSelected: (_) => setState(() => _range = value),
+                    ),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.lg),
+              Text(
+                widget.formatBytes(total),
+                key: const ValueKey<String>('traffic-detail-total'),
+                style: AppText.of(context).numeric(size: 30),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                '↓ ${widget.formatBytes(down)} · ↑ ${widget.formatBytes(up)}'
+                '${_range > 1 ? context.pick(' · 日均 ${widget.formatBytes(total ~/ _range)}', ' · daily avg ${widget.formatBytes(total ~/ _range)}') : ''}',
+                style: AppText.of(context).caption(),
+              ),
+              if (_range > 0) ...<Widget>[
+                const SizedBox(height: AppSpacing.lg),
+                SizedBox(
+                  height: 88,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: <Widget>[
+                      for (final DailyTraffic day in days)
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 1),
+                            child: Container(
+                              height: maxDay == 0
+                                  ? 3
+                                  : 3 + 85 * day.totalBytes / maxDay,
+                              decoration: BoxDecoration(
+                                color: day == days.last
+                                    ? context.palette.primarySolid
+                                    : context.palette.primarySolid
+                                        .withValues(alpha: 0.35),
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.xs),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: <Widget>[
+                    Text(days.first.day.substring(5),
+                        style: AppText.of(context).caption()),
+                    Text(
+                      context.pick(
+                          '今天 ${widget.formatBytes(days.last.totalBytes)}',
+                          'Today ${widget.formatBytes(days.last.totalBytes)}'),
+                      style: AppText.of(context).caption(),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: AppSpacing.lg),
+              Divider(height: 1, color: context.palette.border),
+              const SizedBox(height: AppSpacing.md),
+              Text(
+                context.pick(
+                  '累计流量 ${widget.formatBytes(snap.totalDownlinkBytes + snap.totalUplinkBytes)}'
+                      '（↓ ${widget.formatBytes(snap.totalDownlinkBytes)} · '
+                      '↑ ${widget.formatBytes(snap.totalUplinkBytes)}）',
+                  'Lifetime ${widget.formatBytes(snap.totalDownlinkBytes + snap.totalUplinkBytes)}'
+                      ' (↓ ${widget.formatBytes(snap.totalDownlinkBytes)} · '
+                      '↑ ${widget.formatBytes(snap.totalUplinkBytes)})',
+                ),
+                style: AppText.of(context).body(),
+              ),
+              const SizedBox(height: AppSpacing.xs),
+              Text(
+                context.pick(
+                  '内核全局流量口径，不是订阅用量；按日数据保留 90 天。',
+                  'Kernel-global traffic, not subscription usage; daily data kept 90 days.',
+                ),
+                style: AppText.of(context).caption(),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -3552,87 +4330,6 @@ class _SheetEmpty extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Concentric rings around the power disc; the outer ring breathes
-/// while connected / connecting.
-class _RingPainter extends CustomPainter {
-  _RingPainter({
-    required this.palette,
-    required this.active,
-    required this.busy,
-    required this.pulse,
-  }) : super(repaint: pulse);
-
-  final SkyPalette palette;
-  final bool active;
-  final bool busy;
-
-  /// Pulse phase source; also the repaint listenable, so a
-  /// pulse frame repaints this ring without rebuilding any
-  /// widget.
-  final Animation<double> pulse;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Offset center = Offset(size.width / 2, size.height / 2);
-    final double maxRadius = size.width / 2;
-    final double phase = pulse.value;
-    final double breathe =
-        (active || busy) ? (0.5 + 0.5 * math.sin(phase * 2 * math.pi)) : 0;
-
-    final List<(double, Color, double)> rings = <(double, Color, double)>[
-      (
-        maxRadius - 2,
-        (active ? palette.success : palette.borderStrong).withValues(
-          alpha: active ? 0.25 + 0.35 * breathe : 0.22,
-        ),
-        1.5,
-      ),
-      (
-        maxRadius - 18,
-        (active ? palette.primarySolid : palette.borderStrong).withValues(
-          alpha: active ? 0.45 : 0.32,
-        ),
-        2,
-      ),
-      (
-        maxRadius - 34,
-        (busy
-                ? palette.warning
-                : (active ? palette.accentCyan : palette.textMuted))
-            .withValues(alpha: (active || busy) ? 0.8 : 0.3),
-        2,
-      ),
-    ];
-    for (final (double radius, Color color, double width) in rings) {
-      canvas.drawCircle(
-        center,
-        radius,
-        Paint()
-          ..color = color
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = width,
-      );
-    }
-    // Orbit dot on the middle ring while active.
-    if (active || busy) {
-      final double angle = phase * 2 * math.pi - math.pi / 2;
-      final double r = maxRadius - 18;
-      canvas.drawCircle(
-        center + Offset(math.cos(angle) * r, math.sin(angle) * r),
-        4,
-        Paint()..color = busy ? palette.warning : palette.primarySolid,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _RingPainter oldDelegate) =>
-      oldDelegate.active != active ||
-      oldDelegate.busy != busy ||
-      oldDelegate.pulse != pulse ||
-      oldDelegate.palette != palette;
 }
 
 /// Clears a card-memo entry when the card's element leaves the

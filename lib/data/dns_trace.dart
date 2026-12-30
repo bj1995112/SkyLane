@@ -1715,8 +1715,8 @@ DnsTraceStep _exitStep({
         final ProxyNode? manualNode =
             byId(policy?.selectedNodeId ?? pool.selectedNodeId);
         if (kernelNode != null) {
-          lines.add(_pick(english, '当前节点：${kernelNode.name}（内核上报的组内选中）',
-              'Current node: ${kernelNode.name} (group selection reported by the core)'));
+          lines.add(_pick(english, '当前节点：${kernelNode.name}（内核上报的池内选中）',
+              'Current node: ${kernelNode.name} (pool selection reported by the core)'));
         } else if (manualNode != null) {
           lines.add(_pick(
               english,

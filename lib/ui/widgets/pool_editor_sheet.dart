@@ -24,10 +24,10 @@ import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
 import '../../core/models.dart';
 import '../../data/node_view.dart' show regionNameOf;
-import '../../data/probe_url_check.dart' show checkProbeUrlReachable;
 import 'common_widgets.dart';
 import '../mock_data.dart' show ExitNode;
 import 'node_picker.dart' show NodePickerRow, SpecialNodePickerRow;
+import 'probe_url_field.dart';
 
 /// One selectable node row in the pool editor. Callers adapt their
 /// own view models (proxy page `ExitNode`, strategy `ProxyNode`)
@@ -112,8 +112,8 @@ String poolSelectorLabel(SelectorType type) => poolSelectorModes
 
 /// Real-request probe-URL check run before saving a pool with
 /// its own URL: ok, or an error reason. Callers pass the
-/// engine's checker (injectable in tests); the sheet default
-/// performs a real GET via [checkProbeUrlReachable].
+/// engine's through-exit checker (injectable in tests); with
+/// no tester the sheet fails closed rather than testing direct.
 typedef PoolProbeUrlTester = Future<({bool ok, String? error})> Function(
     String url);
 
@@ -481,8 +481,11 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
         _checkingProbeUrl = true;
         _error = null;
       });
-      final PoolProbeUrlTester tester =
-          widget.probeUrlTester ?? checkProbeUrlReachable;
+      // No tester = no through-exit path: fail closed instead
+      // of a direct request that can pass while every node
+      // fails the same URL.
+      final PoolProbeUrlTester tester = widget.probeUrlTester ??
+          (String _) async => (ok: false, error: '未连接出口，无法经本池测通；先连接再保存');
       ({bool ok, String? error}) result;
       try {
         result = await tester(probeUrl);
@@ -1064,19 +1067,14 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        TextField(
-          key: const ValueKey<String>('pool-editor-urltest-url'),
+        ProbeUrlField(
+          fieldKey: const ValueKey<String>('pool-editor-urltest-url'),
+          presetsKey: const ValueKey<String>('pool-editor-urltest-presets'),
           controller: _urltestUrlController,
-          keyboardType: TextInputType.url,
-          autocorrect: false,
+          label: '本池测速网址（可选）',
+          hint: global.isEmpty ? '留空跟随全局测速网址' : '留空跟随全局：$global',
           enabled: !_checkingProbeUrl,
           onChanged: (_) => setState(() => _error = null),
-          decoration: skyInputDecoration(
-            context,
-            label: '本池测速网址（可选）',
-            hint: global.isEmpty ? '留空跟随全局测速网址' : '留空跟随全局：$global',
-            icon: Icons.speed_outlined,
-          ),
         ),
         const SizedBox(height: AppSpacing.xs),
         Row(
@@ -1084,8 +1082,8 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
             Expanded(
               child: Text(
                 hasOwn
-                    ? '只测这个池时请求这个网址，优先于全局；保存前会真实请求一次，测不通不保存。'
-                    : '留空跟随全局测速网址；填了只管这个池，保存前会真实请求一次测通。',
+                    ? '只测这个池时请求这个网址，优先于全局；保存前经本池出口真实请求一次，测不通不保存。'
+                    : '留空跟随全局测速网址；填了只管这个池，保存前经本池出口真实请求一次测通。',
                 style: AppText.of(context).caption(),
               ),
             ),

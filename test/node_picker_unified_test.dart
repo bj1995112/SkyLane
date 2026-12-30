@@ -119,7 +119,8 @@ void main() {
     expect(tapped, isTrue);
   });
 
-  testWidgets('home other routes: auto shows 下次测速 full-width, manual never',
+  testWidgets(
+      'home other routes: proxy pool card, auto shows 下次 full-width, manual never',
       (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
@@ -205,12 +206,17 @@ void main() {
           matching: matching,
         );
 
-    // Auto other-route card: 已测速 + 下次测速 on the caption.
+    // Auto other-route card is the proxy pool card verbatim:
+    // meta + 已测/下次 on the full-width detail line.
     final Finder autoDetail =
-        inRow('exit-route-pool-pool-auto', find.textContaining('下次测速'));
+        inRow('exit-route-pool-pool-auto', find.textContaining('下次 '));
     expect(autoDetail, findsOneWidget);
     expect(
-      inRow('exit-route-pool-pool-auto', find.textContaining('已测速')),
+      inRow('exit-route-pool-pool-auto', find.textContaining('已测')),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-auto', find.textContaining('2节点 · 健康')),
       findsOneWidget,
     );
     // Caption sits below the latency, full card width (not
@@ -224,9 +230,9 @@ void main() {
     );
     expect(tester.widget<Text>(autoDetail).maxLines, 2);
 
-    // Manual other-route card: no 下次测速 anywhere in the card.
+    // Manual other-route card: no 下次 anywhere in the card.
     expect(
-      inRow('exit-route-pool-pool-manual', find.textContaining('下次测速')),
+      inRow('exit-route-pool-pool-manual', find.textContaining('下次')),
       findsNothing,
     );
     expect(

@@ -79,8 +79,20 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   String? _simDomain;
   int _simRequestId = 0;
 
+  /// 首页 → 洞察 deep link (target + request counter). The
+  /// counter makes every tap a fresh request even when it asks
+  /// for the same target/decision as the previous one, so the
+  /// insights page re-applies it instead of treating it as a
+  /// rebuild with unchanged props.
+  InsightsOpenRequest? _insightsOpenRequest;
+  int _insightsOpenRequestId = 0;
+
   /// 洞察 → 加入规则 deep link (prefill + request counter).
+  /// Single and batch prefills clear each other: whichever entry
+  /// the user used last is the one the editor opens with, never
+  /// a stale mix of both.
   InsightRulePrefill? _rulePrefill;
+  InsightRuleBatchPrefill? _ruleBatchPrefill;
   int _ruleRequestId = 0;
 
   /// Tabs mounted so far. Only these get a real page in the stack;
@@ -383,7 +395,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           _selectedIndex == 0),
       1 => Object.hash(display, _askImportScope, _selectedIndex == 1),
       2 => Object.hash(display, _ruleRequestId, _selectedIndex == 2),
-      3 => Object.hash(display, _selectedIndex == 3),
+      3 => Object.hash(display, _insightsOpenRequestId, _selectedIndex == 3),
       _ => Object.hash(display, _simDomain, _simRequestId, _selectedIndex == 4),
     };
     final (int, Widget)? hit = _pageCache[index];
@@ -405,6 +417,15 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           selectedExit: _selectedExit,
           onToggleConnection: _toggleConnection,
           onExitSelected: _selectExit,
+          // 首页 traffic/session entries jump to 洞察 pre-aimed at
+          // the tapped target (and decision filter, when given).
+          onOpenInsights: (InsightsOpenRequest request) {
+            setState(() {
+              _insightsOpenRequest = request;
+              _insightsOpenRequestId++;
+            });
+            _selectTab(3);
+          },
           // Lets the home page pause its ring pulse + 1s ticker
           // while another tab is in front (IndexedStack keeps it
           // mounted, so without this it animates off-screen).
@@ -425,7 +446,10 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           sourceNameOf: _sourceNameOf,
           rulePrefillDomain: _rulePrefill?.domain,
           rulePrefillPackage: _rulePrefill?.packageName,
-          rulePrefillName: _rulePrefill?.name,
+          rulePrefillDomains: _ruleBatchPrefill?.domains ?? const <String>[],
+          rulePrefillPackages:
+              _ruleBatchPrefill?.packageNames ?? const <String>[],
+          rulePrefillName: _ruleBatchPrefill?.name ?? _rulePrefill?.name,
           ruleRequestId: _ruleRequestId,
           onOpenInsights: () => _selectTab(3),
           onOpenTrace: () {
@@ -442,6 +466,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           engine: _engine,
           controller: _controller,
           active: _selectedIndex == 3,
+          openRequest: _insightsOpenRequest,
+          openRequestId: _insightsOpenRequestId,
           onSimulateDomain: (String domain) {
             setState(() {
               _simDomain = domain;
@@ -452,6 +478,15 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           onAddRule: (InsightRulePrefill prefill) {
             setState(() {
               _rulePrefill = prefill;
+              _ruleBatchPrefill = null;
+              _ruleRequestId++;
+            });
+            _selectTab(2);
+          },
+          onAddRules: (InsightRuleBatchPrefill prefill) {
+            setState(() {
+              _ruleBatchPrefill = prefill;
+              _rulePrefill = null;
               _ruleRequestId++;
             });
             _selectTab(2);

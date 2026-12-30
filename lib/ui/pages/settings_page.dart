@@ -20,8 +20,10 @@ import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/connection_orb.dart';
 import '../widgets/log_center.dart';
 import '../widgets/manual_failover_switch.dart';
+import '../widgets/probe_url_field.dart';
 
 /// 设置抽屉 + 工具页共用的行/卡片/抽屉原语（clean-room 自写文案）。
 ///
@@ -55,31 +57,36 @@ class _RecommendedButton extends StatelessWidget {
   Widget build(BuildContext context) {
     // 44dp tap target with a quiet pill drawn inside it, so the
     // link reads as a small chip on the group header card without
-    // shrinking the touch area.
-    return TextButton(
-      key: ValueKey<String>('recommended-$group'),
-      style: TextButton.styleFrom(
-        minimumSize: const Size(0, 44),
-        padding: EdgeInsets.zero,
-        foregroundColor: context.palette.textMuted,
-        textStyle: AppText.of(context)
-            .bodySmall()
-            .copyWith(fontSize: AppType.caption, fontWeight: FontWeight.w600),
-      ),
-      onPressed: onPressed,
-      child: Container(
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.s10,
-          vertical: AppSpacing.s6,
+    // shrinking the touch area. Width-capped so the long English
+    // label wraps inside the pill instead of overflowing the
+    // header row (the Chinese label is far below the cap).
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 156),
+      child: TextButton(
+        key: ValueKey<String>('recommended-$group'),
+        style: TextButton.styleFrom(
+          minimumSize: const Size(0, 44),
+          padding: EdgeInsets.zero,
+          foregroundColor: context.palette.textMuted,
+          textStyle: AppText.of(context)
+              .bodySmall()
+              .copyWith(fontSize: AppType.caption, fontWeight: FontWeight.w600),
         ),
-        decoration: BoxDecoration(
-          color: context.palette.surfaceMuted,
-          borderRadius: BorderRadius.circular(AppRadius.pill),
+        onPressed: onPressed,
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.s10,
+            vertical: AppSpacing.s6,
+          ),
+          decoration: BoxDecoration(
+            color: context.palette.surfaceMuted,
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+          ),
+          // Wrap rather than ellipsize the action label when the
+          // header row is squeezed (narrow width / large text).
+          child: Text(context.pick('恢复推荐', 'Restore recommended settings'),
+              textAlign: TextAlign.center),
         ),
-        // Wrap rather than ellipsize the action label when the
-        // header row is squeezed (narrow width / large text).
-        child: Text(context.pick('恢复推荐', 'Recommended'),
-            textAlign: TextAlign.center),
       ),
     );
   }
@@ -164,10 +171,14 @@ typedef RecommendedChange = ({
 /// Diff preview dialog shared by the settings page and the
 /// DNS drawer: lists every change (current → recommended) by
 /// group; returns true only when the user confirms applying.
+/// [note] carries a caveat the diff lines alone would hide
+/// (e.g. the global probe URL returns to the default without
+/// the reachability test manual saves go through).
 Future<bool?> showRecommendedDiffDialog(
   BuildContext context, {
   required String title,
   required List<(String, List<RecommendedChange>)> sections,
+  String? note,
 }) {
   return showDialog<bool>(
     context: context,
@@ -188,6 +199,16 @@ Future<bool?> showRecommendedDiffDialog(
                 ),
                 style: AppText.of(context).bodySmall(),
               ),
+              if (note != null) ...<Widget>[
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  note,
+                  style: AppText.of(context).bodySmall().copyWith(
+                        color: context.palette.warning,
+                        fontWeight: FontWeight.w600,
+                      ),
+                ),
+              ],
               for (final (String group, List<RecommendedChange> changes)
                   in sections) ...<Widget>[
                 const SizedBox(height: AppSpacing.md),
@@ -474,6 +495,21 @@ const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
     zh: '首页动画',
     en: 'Home animation',
     keywords: 'animation pulse 光环动画 省电'
+  ),
+  (
+    group: '显示与省电',
+    zh: '连接圆环样式',
+    en: 'Connection orb style',
+    keywords: 'connection orb ring rainbow glass cloud deep space earth route '
+        'minimal breathing colour color speed particles 圆环 彩虹粒子 玻璃云球 '
+        '深空粒子 地球航线 极简呼吸 自定义颜色 速度 粒子'
+  ),
+  (
+    group: '显示与省电',
+    zh: '圆环节点信息',
+    en: 'Orb node information',
+    keywords: 'orb node name pool mode latency protocol region probe time '
+        '节点名 池名 模式 延迟 协议 地区 测速时间'
   ),
   // 连接
   (
@@ -1293,20 +1329,10 @@ class SettingsPage extends StatelessWidget {
   }
 }
 
-/// 全局测速网址候选预设：收进输入框右侧下拉，点选只填入
-/// 输入框，保存前仍要测通才真正保存。
-const List<String> kProbeUrlPresets = <String>[
-  'https://www.gstatic.com/generate_204',
-  'https://www.google.com/generate_204',
-  'https://connectivitycheck.gstatic.com/generate_204',
-  'https://www.msftconnecttest.com/connecttest.txt',
-  'https://captive.apple.com/hotspot-detect.html',
-  'http://www.gstatic.com/generate_204',
-];
-
 /// 全局测速网址编辑器（测速规则 · 通用）：候选预设收进输入框
-/// 下拉，也可自定义输入；保存前先真实请求测通，测不通明示
-/// 原因且不保存。「恢复默认」写回 [kDefaultProbeUrl]。
+/// 下拉，也可自定义输入；保存前经当前出口真实请求测通，测不通明示
+/// 原因且不保存。「恢复默认」写回 [kDefaultProbeUrl]，不走测通门
+/// （断开时也能恢复），但明示未测通，不静默。
 class _ProbeUrlInput extends StatefulWidget {
   const _ProbeUrlInput({
     super.key,
@@ -1376,7 +1402,7 @@ class _ProbeUrlInputState extends State<_ProbeUrlInput> {
     setState(() {
       _testing = true;
       _error = null;
-      _status = context.pick('正在测通…', 'Testing…');
+      _status = context.pick('正在经出口测通…', 'Testing via exit…');
     });
     final ({bool ok, String? error}) result = await widget.tester(url);
     if (!mounted) return;
@@ -1394,7 +1420,7 @@ class _ProbeUrlInputState extends State<_ProbeUrlInput> {
     setState(() {
       _testing = false;
       _error = null;
-      _status = context.pick('已测通并保存', 'Reachable; saved');
+      _status = context.pick('已测通并保存（经出口）', 'Reachable via exit; saved');
     });
     _lastInitialUrl = url;
     widget.onSave(url);
@@ -1413,46 +1439,16 @@ class _ProbeUrlInputState extends State<_ProbeUrlInput> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          TextField(
-            key: const ValueKey<String>('probe-url-field'),
+          ProbeUrlField(
+            fieldKey: const ValueKey<String>('probe-url-field'),
+            presetsKey: const ValueKey<String>('probe-url-presets'),
             controller: _controller,
-            keyboardType: TextInputType.url,
-            autocorrect: false,
-            decoration: InputDecoration(
-              isDense: true,
-              hintText: kDefaultProbeUrl,
-              errorText: _error,
-              border: const OutlineInputBorder(),
-              suffixIcon: PopupMenuButton<String>(
-                key: const ValueKey<String>('probe-url-presets'),
-                tooltip: context.pick('候选网址', 'Preset URLs'),
-                icon: const Icon(Icons.arrow_drop_down),
-                onSelected: (String url) {
-                  _controller.text = url;
-                  setState(() {
-                    _error = null;
-                    _status = null;
-                  });
-                },
-                itemBuilder: (BuildContext context) => <PopupMenuEntry<String>>[
-                  for (final String url in kProbeUrlPresets)
-                    PopupMenuItem<String>(
-                      value: url,
-                      child: Row(
-                        children: <Widget>[
-                          SizedBox(
-                            width: 24,
-                            child: _controller.text.trim() == url
-                                ? const Icon(Icons.check, size: 18)
-                                : null,
-                          ),
-                          Expanded(child: Text(url)),
-                        ],
-                      ),
-                    ),
-                ],
-              ),
-            ),
+            hint: kDefaultProbeUrl,
+            errorText: _error,
+            onChanged: (_) => setState(() {
+              _error = null;
+              _status = null;
+            }),
             onSubmitted: (_) => _save(),
           ),
           if (_status != null) ...<Widget>[
@@ -1490,7 +1486,15 @@ class _ProbeUrlInputState extends State<_ProbeUrlInput> {
                         _lastInitialUrl = kDefaultProbeUrl;
                         setState(() {
                           _error = null;
-                          _status = null;
+                          // Restore-default deliberately skips the
+                          // reachability gate manual saves use (it
+                          // must work while disconnected); say so
+                          // instead of implying it was tested.
+                          _status = context.pick(
+                            '已恢复默认网址（未测通：恢复默认不走测通，连接后测速时验证）',
+                            'Default URL restored (not tested: restore '
+                                'skips the reachability check)',
+                          );
                         });
                         widget.onRestoreDefault();
                       },
@@ -1944,9 +1948,53 @@ class _SettingsContentState extends State<_SettingsContent>
     if (mounted) setState(() {});
   }
 
-  void _saveLan({
+  /// Save LAN sharing from the fields. Returns false (and says
+  /// why, without claiming 已保存） when the port field is not a
+  /// 1–65535 integer or collides with the mixed / Clash API /
+  /// SOCKS / HTTP port — the old silent fallback to the stored
+  /// port (and clamp) reported success for a value never saved.
+  /// Explicitly turning sharing OFF is never blocked by the
+  /// port field: the stored port is kept as-is.
+  bool _saveLan({
     bool? enabled,
   }) {
+    if (enabled == false) {
+      _controller.setLanShare(
+        enabled: false,
+        port: _settings.lanPort,
+        authEnabled: true,
+        username: _lanUserController.text.trim().isEmpty
+            ? _settings.lanUsername
+            : _lanUserController.text.trim(),
+        password: _lanPasswordController.text.isEmpty
+            ? _settings.lanPassword
+            : _lanPasswordController.text,
+      );
+      if (mounted) setState(() {});
+      return true;
+    }
+    final int? port = int.tryParse(_lanPortController.text.trim());
+    if (port == null || port < 1 || port > 65535) {
+      showSkySnackBar(
+        context,
+        enabled == true
+            ? '局域网端口需为 1–65535 的整数，未开启局域网连接'
+            : '局域网端口需为 1–65535 的整数，未保存',
+      );
+      if (mounted) setState(() {});
+      return false;
+    }
+    final String? conflict = _portConflict(port, 'lan');
+    if (conflict != null) {
+      showSkySnackBar(
+        context,
+        enabled == true
+            ? '局域网端口与$conflict相同，未开启局域网连接，请先改端口'
+            : '局域网端口与$conflict相同，未保存',
+      );
+      if (mounted) setState(() {});
+      return false;
+    }
     // LAN authentication is mandatory — there is no switch to
     // turn it off. Intercept empty credentials and auto-generate
     // (secure random) so the fields the user sees are the
@@ -1959,16 +2007,15 @@ class _SettingsContentState extends State<_SettingsContent>
       _lanPasswordController.text = generateRandomPassword();
       showSkySnackBar(context, '已自动生成局域网密码，可在下方修改');
     }
-    final int port =
-        int.tryParse(_lanPortController.text.trim()) ?? _settings.lanPort;
     _controller.setLanShare(
       enabled: enabled ?? _settings.lanShareEnabled,
-      port: port.clamp(1, 65535).toInt(),
+      port: port,
       authEnabled: true,
       username: _lanUserController.text.trim(),
       password: _lanPasswordController.text,
     );
     if (mounted) setState(() {});
+    return true;
   }
 
   /// Re-seed the text fields from persisted values after a
@@ -2006,6 +2053,13 @@ class _SettingsContentState extends State<_SettingsContent>
   bool _batchApplying = false;
   bool _batchUndoing = false;
   final List<VoidCallback> _batchUndos = <VoidCallback>[];
+
+  /// Recommended-port plan for the running 一键全部推荐 (see
+  /// _batchRecommendedPortPlan), so applying group by group
+  /// writes exactly what the preview listed even though
+  /// earlier groups change the live listeners later groups
+  /// check against (连接 turns LAN sharing off before TUN).
+  ({int lan, int mixed, int clash})? _batchRecommendedPorts;
 
   void _notifyRecommended(String group, VoidCallback undo) {
     if (_batchApplying) {
@@ -2051,7 +2105,9 @@ class _SettingsContentState extends State<_SettingsContent>
   /// diff preview and the group-header deviation marker, so
   /// what the preview lists is what applying changes.
   List<({String label, String current, String recommended})> _recommendedDiff(
-      String group) {
+    String group, {
+    ({int lan, int mixed, int clash})? batchPorts,
+  }) {
     final AppSettings s = _settings;
     ({String label, String current, String recommended}) item(
             String label, Object? current, Object? recommended) =>
@@ -2089,13 +2145,35 @@ class _SettingsContentState extends State<_SettingsContent>
                   : _secondsLabel(s.backgroundTrafficStatsSeconds),
               _secondsLabel(60)),
           item('首页动画', s.homeAnimation == 'always' ? '一直播放' : '几秒后停止', '一直播放'),
+          item(
+            '连接圆环样式',
+            _connectionOrbStyleLabel(s.connectionOrbStyle),
+            _connectionOrbStyleLabel(ConnectionOrbStyles.rainbowParticles),
+          ),
+          item(
+            '连接圆环颜色',
+            _connectionOrbColorLabel(s.connectionOrbColor),
+            _connectionOrbColorLabel(0xFF5B4BDB),
+          ),
+          item(
+            '连接圆环速度',
+            _connectionOrbSpeedLabel(s.connectionOrbSpeedPercent),
+            _connectionOrbSpeedLabel(100),
+          ),
+          item('连接圆环粒子', _onOff(s.connectionOrbParticles), _onOff(true)),
+          item('圆环节点名', _onOff(s.connectionOrbShowNodeName), _onOff(true)),
+          item('圆环池名和模式', _onOff(s.connectionOrbShowPoolMode), _onOff(true)),
+          item('圆环延迟', _onOff(s.connectionOrbShowLatency), _onOff(true)),
+          item('圆环协议和地区', _onOff(s.connectionOrbShowProtocolRegion),
+              _onOff(true)),
+          item('圆环测速时间', _onOff(s.connectionOrbShowProbeTime), _onOff(true)),
         ];
       case '连接':
         return <({String label, String current, String recommended})>[
           item('开机自连', _onOff(s.autoConnectOnBoot), _onOff(false)),
           item('严格路由（Kill switch）', _onOff(s.killSwitchEnabled), _onOff(true)),
           item('允许局域网连接', _onOff(s.lanShareEnabled), _onOff(false)),
-          item('局域网端口', s.lanPort, 7890),
+          item('局域网端口', s.lanPort, batchPorts?.lan ?? _recommendedLanPort()),
           item('局域网连接认证', _onOff(s.lanAuthEnabled), _onOff(true)),
         ];
       case '分应用与 Wi-Fi':
@@ -2103,15 +2181,11 @@ class _SettingsContentState extends State<_SettingsContent>
           item('分应用代理', s.perAppMode, 'off'),
         ];
       case 'TUN':
-        final bool mixedPortTaken = (s.lanShareEnabled && s.lanPort == 7890) ||
-            (s.clashApiEnabled && s.clashApiPort == 7890) ||
-            s.socksInboundPort == 7890 ||
-            s.httpInboundPort == 7890;
         return <({String label, String current, String recommended})>[
           item('TUN 模式', _onOff(_profile.tunEnabled), _onOff(true)),
           item('TUN MTU', s.tunMtu, 9000),
           item('混合入站端口', _profile.mixedPort,
-              mixedPortTaken ? _profile.mixedPort : 7890),
+              batchPorts?.mixed ?? _recommendedMixedPort()),
         ];
       case '防泄漏':
         return <({String label, String current, String recommended})>[
@@ -2128,13 +2202,11 @@ class _SettingsContentState extends State<_SettingsContent>
           item('协议嗅探', _onOff(s.sniffEnabled), _onOff(true)),
         ];
       case '内核高级':
-        final bool clashPortTaken = _profile.mixedPort == 9090 ||
-            (s.lanShareEnabled && s.lanPort == 9090);
         return <({String label, String current, String recommended})>[
           item('内核缓存文件', _onOff(s.cacheFileEnabled), _onOff(true)),
           item('Clash API 兼容', _onOff(s.clashApiEnabled), _onOff(false)),
           item('Clash API 端口', s.clashApiPort,
-              clashPortTaken ? s.clashApiPort : 9090),
+              batchPorts?.clash ?? _recommendedClashPort()),
           item('多路复用 Multiplex', _onOff(s.multiplexEnabled), _onOff(false)),
           item('多路复用协议', s.multiplexProtocol, 'h2mux'),
           item('TCP Fast Open', _onOff(s.tcpFastOpen), _onOff(false)),
@@ -2176,12 +2248,56 @@ class _SettingsContentState extends State<_SettingsContent>
     }
   }
 
-  /// Only the values that would actually change.
+  /// Only the values that would actually change. [batchPorts]
+  /// carries the 一键全部推荐 port plan (see
+  /// [_batchRecommendedPortPlan]) so its preview lists the
+  /// ports applying will actually write.
   List<({String label, String current, String recommended})>
-      _recommendedChanges(String group) => _recommendedDiff(group)
-          .where((({String label, String current, String recommended}) e) =>
-              e.current != e.recommended)
-          .toList();
+      _recommendedChanges(
+    String group, {
+    ({int lan, int mixed, int clash})? batchPorts,
+  }) =>
+          _recommendedDiff(group, batchPorts: batchPorts)
+              .where((({String label, String current, String recommended}) e) =>
+                  e.current != e.recommended)
+              .toList();
+
+  /// Recommended ports for 一键全部推荐, simulated in group
+  /// order: 连接 runs before TUN and turns LAN sharing off, so
+  /// a LAN-held 7890 no longer blocks the mixed port there;
+  /// 内核高级 runs last with LAN off and the mixed port already
+  /// decided. Preview and apply share this plan, so neither
+  /// re-decides against a half-applied state.
+  ({int lan, int mixed, int clash}) _batchRecommendedPortPlan() {
+    final AppSettings s = _settings;
+    final int lan = _recommendedLanPort();
+    final bool mixedTaken = (s.clashApiEnabled && s.clashApiPort == 7890) ||
+        s.socksInboundPort == 7890 ||
+        s.httpInboundPort == 7890;
+    final int mixed = mixedTaken ? _profile.mixedPort : 7890;
+    final bool clashTaken = mixed == 9090 ||
+        s.socksInboundPort == 9090 ||
+        s.httpInboundPort == 9090;
+    final int clash = clashTaken ? s.clashApiPort : 9090;
+    return (lan: lan, mixed: mixed, clash: clash);
+  }
+
+  /// Caveat for a recommended apply that resets the global
+  /// probe URL: unlike a manual save it does not go through
+  /// the reachability test, so the preview must say 未测通
+  /// instead of letting the diff line imply it was verified.
+  String? _probeUrlRecommendedNote(
+    Iterable<({String label, String current, String recommended})> changes,
+  ) {
+    if (!changes.any((e) => e.label == '全局测速网址')) return null;
+    return context.pick(
+      '注意：全局测速网址将恢复为默认网址，未测通（恢复推荐不走测通门，'
+          '连接后测速时才会验证）；其余设置确认后立即生效。',
+      'Note: the global probe URL returns to the default without '
+          'a reachability test (not tested; verified by probing '
+          'after connecting).',
+    );
+  }
 
   /// Diff preview before applying recommended values: lists
   /// every change (current → recommended), nothing applies
@@ -2199,18 +2315,23 @@ class _SettingsContentState extends State<_SettingsContent>
     }
     final bool? ok = await showRecommendedDiffDialog(
       context,
-      title: context.pick('恢复推荐 · $group', 'Recommended · $group'),
+      title: context.pick(
+          '恢复推荐 · $group', 'Restore recommended settings · $group'),
       sections: <(
         String,
         List<({String label, String current, String recommended})>
       )>[
         (group, changes),
       ],
+      note: _probeUrlRecommendedNote(changes),
     );
     if (ok == true && mounted) _applyRecommended(group);
   }
 
   Future<void> _confirmAllRecommended() async {
+    // One port plan for preview and apply (see
+    // _batchRecommendedPortPlan / _batchRecommendedPorts).
+    final ({int lan, int mixed, int clash}) ports = _batchRecommendedPortPlan();
     final List<
             (
               String,
@@ -2218,8 +2339,8 @@ class _SettingsContentState extends State<_SettingsContent>
             )> sections =
         <(String, List<({String label, String current, String recommended})>)>[
       for (final String group in _allRecommendedGroups)
-        if (_recommendedChanges(group).isNotEmpty)
-          (group, _recommendedChanges(group)),
+        if (_recommendedChanges(group, batchPorts: ports).isNotEmpty)
+          (group, _recommendedChanges(group, batchPorts: ports)),
     ];
     if (sections.isEmpty) {
       showSkySnackBar(
@@ -2232,17 +2353,22 @@ class _SettingsContentState extends State<_SettingsContent>
       context,
       title: context.pick('一键全部推荐', 'Apply all recommended'),
       sections: sections,
+      note: _probeUrlRecommendedNote(
+        sections.expand((section) => section.$2),
+      ),
     );
-    if (ok == true && mounted) _applyAllRecommended();
+    if (ok == true && mounted) _applyAllRecommended(ports);
   }
 
-  void _applyAllRecommended() {
+  void _applyAllRecommended(({int lan, int mixed, int clash}) ports) {
     _batchApplying = true;
+    _batchRecommendedPorts = ports;
     _batchUndos.clear();
     for (final String group in _allRecommendedGroups) {
       _applyRecommended(group);
     }
     _batchApplying = false;
+    _batchRecommendedPorts = null;
     final List<VoidCallback> undos = List<VoidCallback>.of(_batchUndos);
     _batchUndos.clear();
     _showRecommendedApplied(context, '全部设置', () {
@@ -2316,16 +2442,45 @@ class _SettingsContentState extends State<_SettingsContent>
           final int trafficRefresh = s.trafficRefreshSeconds;
           final int backgroundStats = s.backgroundTrafficStatsSeconds;
           final String homeAnimation = s.homeAnimation;
+          final String connectionOrbStyle = s.connectionOrbStyle;
+          final int connectionOrbColor = s.connectionOrbColor;
+          final int connectionOrbSpeed = s.connectionOrbSpeedPercent;
+          final bool connectionOrbParticles = s.connectionOrbParticles;
+          final bool connectionOrbShowNodeName = s.connectionOrbShowNodeName;
+          final bool connectionOrbShowPoolMode = s.connectionOrbShowPoolMode;
+          final bool connectionOrbShowLatency = s.connectionOrbShowLatency;
+          final bool connectionOrbShowProtocolRegion =
+              s.connectionOrbShowProtocolRegion;
+          final bool connectionOrbShowProbeTime = s.connectionOrbShowProbeTime;
           _save((AppSettings v) {
             v.trafficRefreshSeconds = 2;
             v.backgroundTrafficStatsSeconds = 60;
             v.homeAnimation = 'always';
+            v.connectionOrbStyle = ConnectionOrbStyles.rainbowParticles;
+            v.connectionOrbColor = 0xFF5B4BDB;
+            v.connectionOrbSpeedPercent = 100;
+            v.connectionOrbParticles = true;
+            v.connectionOrbShowNodeName = true;
+            v.connectionOrbShowPoolMode = true;
+            v.connectionOrbShowLatency = true;
+            v.connectionOrbShowProtocolRegion = true;
+            v.connectionOrbShowProbeTime = true;
           });
           _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.trafficRefreshSeconds = trafficRefresh;
               v.backgroundTrafficStatsSeconds = backgroundStats;
               v.homeAnimation = homeAnimation;
+              v.connectionOrbStyle = connectionOrbStyle;
+              v.connectionOrbColor = connectionOrbColor;
+              v.connectionOrbSpeedPercent = connectionOrbSpeed;
+              v.connectionOrbParticles = connectionOrbParticles;
+              v.connectionOrbShowNodeName = connectionOrbShowNodeName;
+              v.connectionOrbShowPoolMode = connectionOrbShowPoolMode;
+              v.connectionOrbShowLatency = connectionOrbShowLatency;
+              v.connectionOrbShowProtocolRegion =
+                  connectionOrbShowProtocolRegion;
+              v.connectionOrbShowProbeTime = connectionOrbShowProbeTime;
             });
             _showUndone();
           });
@@ -2346,9 +2501,11 @@ class _SettingsContentState extends State<_SettingsContent>
           });
           // LAN sharing off (never opened by a recommendation);
           // credentials are kept for a later manual re-enable.
+          // The stored port only resets to 7890 when no live
+          // listener holds it (see _recommendedLanPort).
           _controller.setLanShare(
             enabled: false,
-            port: 7890,
+            port: _batchRecommendedPorts?.lan ?? _recommendedLanPort(),
             authEnabled: true,
             username: lanUser,
             password: lanPassword,
@@ -2387,16 +2544,12 @@ class _SettingsContentState extends State<_SettingsContent>
           final int mixedPort = _profile.mixedPort;
           // 9000 is the MTU chip labelled 推荐. The mixed port
           // only resets to its 7890 default when nothing else
-          // already listens there (LAN / Clash / extra inbounds).
-          final bool mixedPortTaken = (_settings.lanShareEnabled &&
-                  _settings.lanPort == 7890) ||
-              (_settings.clashApiEnabled && _settings.clashApiPort == 7890) ||
-              _settings.socksInboundPort == 7890 ||
-              _settings.httpInboundPort == 7890;
+          // already listens there (LAN / Clash / extra inbounds,
+          // see _recommendedMixedPort).
           _save((AppSettings v) => v.tunMtu = 9000);
           _applyProfile(_profile.copyWith(
             tunEnabled: true,
-            mixedPort: mixedPortTaken ? mixedPort : 7890,
+            mixedPort: _batchRecommendedPorts?.mixed ?? _recommendedMixedPort(),
           ));
           _syncFieldControllers();
           _notifyRecommended(group, () {
@@ -2474,13 +2627,15 @@ class _SettingsContentState extends State<_SettingsContent>
           final int socksPort = s.socksInboundPort;
           final int httpPort = s.httpInboundPort;
           // Clash API stays/becomes OFF (its secret is kept);
-          // its stored port only resets to 9090 when free.
-          final bool clashPortTaken = _profile.mixedPort == 9090 ||
-              (_settings.lanShareEnabled && _settings.lanPort == 9090);
+          // its stored port only resets to 9090 when free of the
+          // mixed / LAN / SOCKS / HTTP ports (see
+          // _recommendedClashPort).
+          final int recommendedClashPort =
+              _batchRecommendedPorts?.clash ?? _recommendedClashPort();
           _save((AppSettings v) {
             v.cacheFileEnabled = true;
             v.clashApiEnabled = false;
-            if (!clashPortTaken) v.clashApiPort = 9090;
+            v.clashApiPort = recommendedClashPort;
             v.multiplexEnabled = false;
             v.multiplexProtocol = 'h2mux';
             v.tcpFastOpen = false;
@@ -2678,7 +2833,11 @@ class _SettingsContentState extends State<_SettingsContent>
     final List<(String, String, Widget Function())> groups =
         <(String, String, Widget Function())>[
       ('测速规则', '测速 urltest 间隔 容差 自动 智能 手动 故障转移 负载均衡 测速网址', _probeRulesGroup),
-      ('显示与省电', '流量刷新 后台统计 首页动画 动画 省电', _displayPowerGroup),
+      (
+        '显示与省电',
+        '流量刷新 后台统计 首页动画 连接圆环 彩虹粒子 玻璃云球 颜色 速度 粒子 节点名 池名 模式 延迟 协议 地区 测速时间 动画 省电',
+        _displayPowerGroup
+      ),
       ('连接', '开机自连 kill switch 严格路由 局域网 lan 端口 认证 密码', _connectionGroup),
       ('分应用与 Wi-Fi', '分应用 应用排除 绕过 仅所选 wifi ssid 定位', _perAppGroup),
       ('TUN', 'tun mtu stack 混合入站端口 端口', _tunGroup),
@@ -2881,8 +3040,8 @@ class _SettingsContentState extends State<_SettingsContent>
     '显示与省电': (
       Icons.battery_saver_outlined,
       AppColors.catBlue,
-      '流量刷新 · 后台统计 · 首页动画',
-      'Refresh · background stats · animation',
+      '流量刷新 · 后台统计 · 首页动画 · 连接圆环',
+      'Refresh · background stats · animation · orb',
     ),
     '连接': (
       Icons.cable_outlined,
@@ -3655,7 +3814,7 @@ class _SettingsContentState extends State<_SettingsContent>
             ? context.pick('默认', 'Default')
             : st.probeUrl,
         subtitle: '池自带网址优先，空则跟随这个全局网址；'
-            '保存前会先测通，测不通不保存',
+            '保存前经当前出口测通，测不通不保存；未连接不能保存自定义网址',
         children: <Widget>[
           _ProbeUrlInput(
             key: const ValueKey<String>('probe-url-input'),
@@ -3711,10 +3870,13 @@ class _SettingsContentState extends State<_SettingsContent>
           Text(
             context.pick(
               '每池可自带网址（空=跟随全局）。当前 $ownCount 池自带网址，'
+                  '${preview.total - ownCount} 池跟随全局，'
                   '${preview.alreadySame} 池已与全局相同，共 ${preview.total} 池。',
               'Pools may carry their own URL (empty = follow global). '
-                  '$ownCount pools have their own, ${preview.alreadySame} '
-                  'already match global, ${preview.total} total.',
+                  '$ownCount pools have their own, '
+                  '${preview.total - ownCount} follow global, '
+                  '${preview.alreadySame} already match global, '
+                  '${preview.total} total.',
             ),
             style: AppText.of(context).bodySmall().copyWith(
                   fontSize: AppType.bodyCompact,
@@ -3754,6 +3916,22 @@ class _SettingsContentState extends State<_SettingsContent>
                 ),
           ),
           const SizedBox(height: AppSpacing.xs),
+          Text(
+            context.pick(
+              '到期时把全局网址写入全部池：覆盖每池自带网址，'
+                  '跟随全局的池会被写死为当时的全局网址，之后改全局不再自动跟随。',
+              'When due, writes the global URL into every pool: own '
+                  'URLs are overwritten and pools following global are '
+                  'pinned to it, so later global changes no longer '
+                  'reach them.',
+            ),
+            style: AppText.of(context).bodySmall().copyWith(
+                  fontSize: AppType.bodyCompact,
+                  height: 1.35,
+                  color: context.palette.textMuted,
+                ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -3768,7 +3946,7 @@ class _SettingsContentState extends State<_SettingsContent>
                   key: ValueKey<String>('probe-url-schedule-$days'),
                   label: Text(label),
                   selected: _engine.probeUrlApplyIntervalDays == days,
-                  onSelected: (_) => _engine.setProbeUrlApplyIntervalDays(days),
+                  onSelected: (_) => _onProbeUrlScheduleSelected(days, label),
                 ),
             ],
           ),
@@ -3784,6 +3962,82 @@ class _SettingsContentState extends State<_SettingsContent>
     );
   }
 
+  /// 定时应用 chip: turning it on or changing the period applies
+  /// immediately when already due (never applied, or last apply
+  /// at least the new period ago) — that first apply overwrites
+  /// every pool's own URL and pins pools following the global
+  /// URL, so it needs an explicit confirmation spelling both
+  /// out instead of happening silently on chip tap. A change
+  /// that is not due yet, and turning it off, apply directly.
+  Future<void> _onProbeUrlScheduleSelected(int days, String label) async {
+    if (days == _engine.probeUrlApplyIntervalDays) return;
+    if (!_engine.probeUrlScheduleWouldApplyImmediately(days)) {
+      _engine.setProbeUrlApplyIntervalDays(days);
+      if (mounted) setState(() {});
+      return;
+    }
+    final preview = _engine.probeUrlApplyPreview;
+    final bool neverApplied = _engine.probeUrlLastAppliedAt == null;
+    final bool? ok = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext dialogContext) => AlertDialog(
+        title: Text(context.pick(
+          '开启定时应用（$label）并立即应用？',
+          'Enable scheduled apply ($label) and apply now?',
+        )),
+        content: Text(context.pick(
+          '${neverApplied ? '从未应用过，' : '距上次应用已到期，'}'
+              '开启后会立即把全局测速网址写入全部池：'
+              '覆盖自带网址 ${preview.overwriteOwn} 池，'
+              '写死跟随全局 ${preview.pinFollowing} 池'
+              '（写死后改全局不再自动跟随），'
+              '已相同 ${preview.alreadySame} 池，共 ${preview.total} 池。'
+              '之后每$label到期再应用一次。',
+          '${neverApplied ? 'Never applied before; ' : 'Already due; '}'
+              'enabling applies immediately, writing the global '
+              'probe URL into every pool: '
+              '${preview.overwriteOwn} own URLs overwritten, '
+              '${preview.pinFollowing} following pools pinned '
+              '(later global changes no longer reach them), '
+              '${preview.alreadySame} already the same, '
+              '${preview.total} total. Then it re-applies when due.',
+        )),
+        actions: <Widget>[
+          TextButton(
+            key: const ValueKey<String>('probe-url-schedule-cancel'),
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(context.pick('取消', 'Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey<String>('probe-url-schedule-confirm'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(context.pick('开启并立即应用', 'Enable & apply now')),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+    if (ok != true) {
+      // Rebuild so the chip falls back to the still-current period.
+      setState(() {});
+      return;
+    }
+    _engine.setProbeUrlApplyIntervalDays(days);
+    setState(() {});
+    showSkySnackBar(
+      context,
+      context.pick(
+        '定时应用已开启并立即应用：覆盖自带网址 ${preview.overwriteOwn} 池，'
+            '写死跟随全局 ${preview.pinFollowing} 池，'
+            '已相同 ${preview.alreadySame} 池',
+        'Scheduled apply on and applied now: '
+            '${preview.overwriteOwn} own URLs overwritten, '
+            '${preview.pinFollowing} following pools pinned, '
+            '${preview.alreadySame} already the same',
+      ),
+    );
+  }
+
   Future<void> _confirmApplyProbeUrlToAll() async {
     final preview = _engine.probeUrlApplyPreview;
     final bool? ok = await showDialog<bool>(
@@ -3791,11 +4045,16 @@ class _SettingsContentState extends State<_SettingsContent>
       builder: (BuildContext dialogContext) => AlertDialog(
         title: Text(context.pick('一键应用全部池？', 'Apply to all pools?')),
         content: Text(context.pick(
-          '将把全局测速网址写入全部池：覆盖 ${preview.willCover} 池，'
-              '已相同 ${preview.alreadySame} 池。池自带网址会被覆盖。',
+          '将把全局测速网址写入全部池：覆盖自带网址 ${preview.overwriteOwn} 池，'
+              '写死跟随全局 ${preview.pinFollowing} 池'
+              '（写死后改全局不再自动跟随），'
+              '已相同 ${preview.alreadySame} 池，共 ${preview.total} 池。',
           'Writes the global probe URL into every pool: '
-              '${preview.willCover} overwritten, '
-              '${preview.alreadySame} already the same.',
+              '${preview.overwriteOwn} own URLs overwritten, '
+              '${preview.pinFollowing} following pools pinned '
+              '(later global changes no longer reach them), '
+              '${preview.alreadySame} already the same, '
+              '${preview.total} total.',
         )),
         actions: <Widget>[
           TextButton(
@@ -3815,8 +4074,11 @@ class _SettingsContentState extends State<_SettingsContent>
     showSkySnackBar(
       context,
       context.pick(
-        '已应用：覆盖 ${result.covered} 池，已相同 ${result.alreadySame} 池',
-        'Applied: ${result.covered} overwritten, '
+        '已应用：覆盖自带网址 ${result.overwrittenOwn} 池，'
+            '写死跟随全局 ${result.pinnedFollowing} 池，'
+            '已相同 ${result.alreadySame} 池',
+        'Applied: ${result.overwrittenOwn} own URLs overwritten, '
+            '${result.pinnedFollowing} following pools pinned, '
             '${result.alreadySame} already the same',
       ),
     );
@@ -3856,8 +4118,330 @@ class _SettingsContentState extends State<_SettingsContent>
   }
 
   // -- 显示与省电 ----------------------------------------------------------
-  // 流量刷新 / 后台统计 / 首页动画：只管显示与采样频率，
+  // 流量刷新 / 后台统计 / 首页动画 / 连接圆环：只管显示与采样频率，
   // 不触发测速。内核日志只在「日志与级别」组。
+
+  String _connectionOrbStyleLabel(String style) =>
+      switch (ConnectionOrbStyles.normalize(style)) {
+        ConnectionOrbStyles.glassCloud => context.pick('玻璃云球', 'Glass cloud'),
+        ConnectionOrbStyles.deepSpace =>
+          context.pick('深空粒子', 'Deep-space particles'),
+        ConnectionOrbStyles.earthRoute => context.pick('地球航线', 'Earth route'),
+        ConnectionOrbStyles.minimalBreathing =>
+          context.pick('极简呼吸', 'Minimal breathing'),
+        _ => context.pick('彩虹粒子', 'Rainbow particles'),
+      };
+
+  String _connectionOrbColorLabel(int color) =>
+      '#${(color & 0xFFFFFF).toRadixString(16).padLeft(6, '0').toUpperCase()}';
+
+  String _connectionOrbSpeedLabel(int percent) {
+    final String value = (percent / 100).toStringAsFixed(2);
+    final String trimmed =
+        value.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+    return '$trimmed×';
+  }
+
+  /// Connection-orb editor: live clockwise preview, five built-in
+  /// styles, custom seed colour (swatches + hue), custom speed,
+  /// the particle switch and the five node-information switches.
+  /// The centre preview intentionally shows only 「已连接」,
+  /// matching the home orb; the three sample lines below it use
+  /// the exact home layout so each switch previews immediately.
+  List<Widget> _connectionOrbEditor(AppSettings st) {
+    final Color seed = Color(st.connectionOrbColor);
+    final HSLColor hsl = HSLColor.fromColor(seed);
+    const List<Color> swatches = <Color>[
+      Color(0xFF5B4BDB),
+      AppColors.catBlue,
+      AppColors.catCyan,
+      AppColors.catTeal,
+      AppColors.catGreenStrong,
+      AppColors.catAmber,
+      AppColors.catOrange,
+      AppColors.catRed,
+      AppColors.catPink,
+      AppColors.catViolet,
+      AppColors.catSlate,
+    ];
+    void saveColor(Color color) => _save(
+          (AppSettings s) => s.connectionOrbColor = color.toARGB32(),
+        );
+    return <Widget>[
+      Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ConnectionOrbPreview(
+              key: const ValueKey<String>('connection-orb-preview'),
+              style: st.connectionOrbStyle,
+              seedColor: seed,
+              speedPercent: st.connectionOrbSpeedPercent,
+              particlesEnabled: st.connectionOrbParticles,
+              label: context.tr('已连接'),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            ConnectionOrbNodeInfo(
+              showNodeName: st.connectionOrbShowNodeName,
+              showPoolMode: st.connectionOrbShowPoolMode,
+              showLatency: st.connectionOrbShowLatency,
+              showProtocolRegion: st.connectionOrbShowProtocolRegion,
+              showProbeTime: st.connectionOrbShowProbeTime,
+              nodeName: context.pick('节点名称', 'Node name'),
+              latencyLabel: '66ms',
+              latencyColor: context.palette.success,
+              poolModeLabel: context.pick('Proxy池 · 自动', 'Proxy pool · Auto'),
+              protocolRegionLabel:
+                  context.pick('VLESS · 中国香港', 'VLESS · Hong Kong, China'),
+              probeTimeLabel: context.pick(
+                '20:56 已测速 · 下次测速 21:11',
+                '20:56 tested · next 21:11',
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: AppSpacing.sm),
+      _modeSetting(
+        '备选样式',
+        <Widget>[
+          for (final String style in ConnectionOrbStyles.values)
+            _probeOption(
+              optionKey: 'connection-orb-style-$style',
+              label: style == ConnectionOrbStyles.rainbowParticles
+                  ? '${_connectionOrbStyleLabel(style)} · '
+                      '${context.pick('推荐', 'Recommended')}'
+                  : _connectionOrbStyleLabel(style),
+              selected:
+                  ConnectionOrbStyles.normalize(st.connectionOrbStyle) == style,
+              onTap: () =>
+                  _save((AppSettings s) => s.connectionOrbStyle = style),
+            ),
+        ],
+      ),
+      _modeSetting(
+        '自定义颜色',
+        <Widget>[
+          Padding(
+            padding: const EdgeInsets.all(AppSpacing.md),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.sm,
+                  children: <Widget>[
+                    for (final Color color in swatches)
+                      Semantics(
+                        button: true,
+                        selected: seed == color,
+                        label: '${context.pick('圆环颜色', 'Orb colour')} '
+                            '${_connectionOrbColorLabel(color.toARGB32())}',
+                        child: InkWell(
+                          key: ValueKey<String>(
+                            'connection-orb-color-'
+                            '${_connectionOrbColorLabel(color.toARGB32())}',
+                          ),
+                          customBorder: const CircleBorder(),
+                          onTap: () => saveColor(color),
+                          child: Container(
+                            width: 44,
+                            height: 44,
+                            decoration: BoxDecoration(
+                              color: color,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: seed == color
+                                    ? context.palette.textPrimary
+                                    : AppColors.transparent,
+                                width: 3,
+                              ),
+                            ),
+                            child: seed == color
+                                ? const Icon(
+                                    Icons.check,
+                                    color: AppColors.white,
+                                    size: 20,
+                                  )
+                                : null,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.sm),
+                Row(
+                  children: <Widget>[
+                    Text(
+                      context.pick('色相', 'Hue'),
+                      style: AppText.of(context).bodySmall(),
+                    ),
+                    Expanded(
+                      child: Slider(
+                        key: const ValueKey<String>('connection-orb-color-hue'),
+                        value: hsl.hue,
+                        min: 0,
+                        max: 360,
+                        activeColor: seed,
+                        onChanged: (double hue) => saveColor(
+                          HSLColor.fromAHSL(
+                            1,
+                            hue,
+                            hsl.saturation.clamp(0.45, 0.85).toDouble(),
+                            hsl.lightness.clamp(0.42, 0.62).toDouble(),
+                          ).toColor(),
+                        ),
+                      ),
+                    ),
+                    Text(
+                      _connectionOrbColorLabel(st.connectionOrbColor),
+                      style: AppText.of(context).bodySmall().copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      _modeSetting(
+        '自定义速度',
+        <Widget>[
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.md,
+              AppSpacing.sm,
+              AppSpacing.md,
+              AppSpacing.md,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Wrap(
+                  spacing: AppSpacing.sm,
+                  runSpacing: AppSpacing.sm,
+                  children: <Widget>[
+                    for (final int percent in const <int>[50, 100, 150, 200])
+                      ChoiceChip(
+                        key: ValueKey<String>('connection-orb-speed-$percent'),
+                        label: Text(
+                          percent == 100
+                              ? '${_connectionOrbSpeedLabel(percent)} · '
+                                  '${context.pick('推荐', 'Recommended')}'
+                              : _connectionOrbSpeedLabel(percent),
+                        ),
+                        selected: st.connectionOrbSpeedPercent == percent,
+                        onSelected: (_) => _save(
+                          (AppSettings s) =>
+                              s.connectionOrbSpeedPercent = percent,
+                        ),
+                      ),
+                  ],
+                ),
+                Row(
+                  children: <Widget>[
+                    Text(
+                      context.pick('速度', 'Speed'),
+                      style: AppText.of(context).bodySmall(),
+                    ),
+                    Expanded(
+                      child: Slider(
+                        key: const ValueKey<String>(
+                            'connection-orb-speed-slider'),
+                        value: st.connectionOrbSpeedPercent.toDouble(),
+                        min: 50,
+                        max: 200,
+                        divisions: 30,
+                        label: _connectionOrbSpeedLabel(
+                            st.connectionOrbSpeedPercent),
+                        onChanged: (double value) => _save(
+                          (AppSettings s) =>
+                              s.connectionOrbSpeedPercent = value.round(),
+                        ),
+                      ),
+                    ),
+                    Text(
+                      _connectionOrbSpeedLabel(st.connectionOrbSpeedPercent),
+                      style: AppText.of(context).bodySmall().copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      SkySwitchRow(
+        key: const ValueKey<String>('connection-orb-particles'),
+        icon: Icons.auto_awesome_outlined,
+        color: AppColors.catViolet,
+        title: '连接圆环粒子',
+        subtitle: '粒子环、粒子河流与轨道点；关闭后保留样式圆环与渐变',
+        value: st.connectionOrbParticles,
+        onChanged: (bool v) =>
+            _save((AppSettings s) => s.connectionOrbParticles = v),
+      ),
+      _modeSetting(
+        '圆环节点信息',
+        <Widget>[
+          SkySwitchRow(
+            key: const ValueKey<String>('connection-orb-show-node-name'),
+            icon: Icons.dns_outlined,
+            color: AppColors.catBlue,
+            title: '节点名',
+            subtitle: '圆环下方第一行，显示当前出口节点名称',
+            value: st.connectionOrbShowNodeName,
+            onChanged: (bool v) =>
+                _save((AppSettings s) => s.connectionOrbShowNodeName = v),
+          ),
+          SkySwitchRow(
+            key: const ValueKey<String>('connection-orb-show-pool-mode'),
+            icon: Icons.route_outlined,
+            color: AppColors.catCyan,
+            title: '池名和模式',
+            subtitle: '圆环下方第二行，显示当前出口池与选择模式',
+            value: st.connectionOrbShowPoolMode,
+            onChanged: (bool v) =>
+                _save((AppSettings s) => s.connectionOrbShowPoolMode = v),
+          ),
+          SkySwitchRow(
+            key: const ValueKey<String>('connection-orb-show-latency'),
+            icon: Icons.speed_outlined,
+            color: AppColors.catGreenStrong,
+            title: '延迟',
+            subtitle: '圆环下方第一行，显示当前节点最近测速延迟',
+            value: st.connectionOrbShowLatency,
+            onChanged: (bool v) =>
+                _save((AppSettings s) => s.connectionOrbShowLatency = v),
+          ),
+          SkySwitchRow(
+            key: const ValueKey<String>('connection-orb-show-protocol-region'),
+            icon: Icons.public_outlined,
+            color: AppColors.catViolet,
+            title: '协议和地区',
+            subtitle: '圆环下方第二行，显示当前节点协议与地区',
+            value: st.connectionOrbShowProtocolRegion,
+            onChanged: (bool v) =>
+                _save((AppSettings s) => s.connectionOrbShowProtocolRegion = v),
+          ),
+          SkySwitchRow(
+            key: const ValueKey<String>('connection-orb-show-probe-time'),
+            icon: Icons.schedule_outlined,
+            color: AppColors.catAmber,
+            title: '测速时间',
+            subtitle: '圆环下方第三行，显示上次与下次测速时间',
+            value: st.connectionOrbShowProbeTime,
+            onChanged: (bool v) =>
+                _save((AppSettings s) => s.connectionOrbShowProbeTime = v),
+          ),
+        ],
+      ),
+    ];
+  }
 
   Widget _displayPowerGroup() {
     final AppSettings st = _settings;
@@ -3935,6 +4519,14 @@ class _SettingsContentState extends State<_SettingsContent>
               : context.pick('几秒后停止', 'Stop after a few seconds'),
           onPick: (String v) => _save((AppSettings s) => s.homeAnimation = v),
         ),
+      ),
+      _probeRow(
+        title: '连接圆环样式',
+        valueLabel: _connectionOrbStyleLabel(st.connectionOrbStyle),
+        subtitle: '首页中间大型圆环；默认彩虹粒子，预览为已连接效果，圆环与粒子顺时针转动，'
+            '中间只显示状态，下方三行节点信息可逐项开关。持续播放与否由「首页动画」决定',
+        panel: false,
+        children: _connectionOrbEditor(st),
       ),
     ];
     return SkyGroupCard(
@@ -4042,19 +4634,32 @@ class _SettingsContentState extends State<_SettingsContent>
               value: lan,
               onChanged: (bool v) => _saveLan(enabled: v),
             ),
+            // The port row stays visible while sharing is off:
+            // enabling is blocked when the stored port collides
+            // with the mixed / Clash / SOCKS / HTTP port (the
+            // defaults collide), so the user must be able to
+            // change it before turning sharing on.
+            _numberRow(
+              icon: Icons.settings_ethernet,
+              color: AppColors.catBlue,
+              title: '局域网端口',
+              subtitle: lan
+                  ? '局域网 mixed 入站端口 · 不能与混合/Clash/SOCKS/HTTP '
+                      '端口相同 · 热重载'
+                  : '关闭时可先改端口，开启局域网时生效 · '
+                      '不能与混合/Clash/SOCKS/HTTP 端口相同',
+              controller: _lanPortController,
+              savedValue: '${_settings.lanPort}',
+              onApply: () {
+                if (_saveLan()) {
+                  showSkySnackBar(
+                    context,
+                    lan ? '局域网端口已保存' : '局域网端口已保存，开启局域网时生效',
+                  );
+                }
+              },
+            ),
             if (lan) ...<Widget>[
-              _numberRow(
-                icon: Icons.settings_ethernet,
-                color: AppColors.catBlue,
-                title: '局域网端口',
-                subtitle: '局域网 mixed 入站端口 · 热重载',
-                controller: _lanPortController,
-                savedValue: '${_settings.lanPort}',
-                onApply: () {
-                  _saveLan();
-                  showSkySnackBar(context, '局域网端口已保存');
-                },
-              ),
               // No auth switch: LAN authentication is mandatory,
               // the credentials below are always required.
               _textRow(
@@ -4064,8 +4669,9 @@ class _SettingsContentState extends State<_SettingsContent>
                 controller: _lanUserController,
                 savedValue: _settings.lanUsername,
                 onApply: () {
-                  _saveLan();
-                  showSkySnackBar(context, '局域网用户名已保存');
+                  if (_saveLan()) {
+                    showSkySnackBar(context, '局域网用户名已保存');
+                  }
                 },
               ),
               _textRow(
@@ -4076,8 +4682,9 @@ class _SettingsContentState extends State<_SettingsContent>
                 savedValue: _settings.lanPassword,
                 obscure: true,
                 onApply: () {
-                  _saveLan();
-                  showSkySnackBar(context, '局域网密码已保存');
+                  if (_saveLan()) {
+                    showSkySnackBar(context, '局域网密码已保存');
+                  }
                 },
               ),
             ],
@@ -4258,7 +4865,11 @@ class _SettingsContentState extends State<_SettingsContent>
               color: AppColors.catBlue,
               title: '混合入站端口',
               subtitle: 'HTTP/SOCKS5 端口 · 需认证（用户名 '
-                  'skylane-local，密码每次连接随机生成）',
+                  'skylane-local，密码每次连接随机生成）· '
+                  '不能与局域网/Clash/SOCKS/HTTP 端口相同 · '
+                  '0=关闭：本机代理入站关闭，手动配代理的 App 无法经'
+                  '本机端口上网，经出口测通测速网址与数据面健康探针'
+                  '也不可用（TUN 流量不受影响）',
               controller: _mixedPortController,
               savedValue: '${_profile.mixedPort}',
               onApply: () {
@@ -4266,11 +4877,19 @@ class _SettingsContentState extends State<_SettingsContent>
                     int.tryParse(_mixedPortController.text.trim());
                 if (port == null ||
                     !(port == 0 || (port >= 1024 && port <= 65535))) {
-                  showSkySnackBar(context, '端口需为 0 或 1024–65535');
+                  showSkySnackBar(context, '端口需为 0 或 1024–65535，未保存');
+                  return;
+                }
+                final String? conflict = _portConflict(port, 'mixed');
+                if (conflict != null) {
+                  showSkySnackBar(context, '混合入站端口与$conflict相同，未保存');
                   return;
                 }
                 _applyProfile(_profile.copyWith(mixedPort: port));
-                showSkySnackBar(context, '混合入站端口已应用到当前方案');
+                showSkySnackBar(
+                  context,
+                  port == 0 ? '混合入站已关闭：本机代理入站与经出口测通不可用' : '混合入站端口已应用到当前方案',
+                );
               },
             ),
           ],
@@ -4468,11 +5087,28 @@ class _SettingsContentState extends State<_SettingsContent>
   // sing-box 1.15 官方字段逐项对应（docs/kernel-features.md）；
   // 全部经 CompileOptions 编译消费，连接中修改热重载。
 
-  /// Name of the inbound [port] collides with, or null. [self] is
-  /// the inbound being edited ('clash' / 'socks' / 'http').
+  /// Name of the inbound [port] collides with, or null — the one
+  /// port-collision check every entry goes through: editing the
+  /// mixed / LAN / Clash API / SOCKS / HTTP port, turning LAN
+  /// sharing or the Clash API on, and the recommended values.
+  /// [self] is the inbound being edited or enabled ('mixed' /
+  /// 'lan' / 'clash' / 'socks' / 'http') and never conflicts
+  /// with itself. Only live listeners count: a disabled LAN /
+  /// Clash API stored port, a mixed port of 0 (off) and SOCKS /
+  /// HTTP ports of 0 (off) hold nothing, so equality with them
+  /// is allowed here and enabling them later re-checks against
+  /// whoever took the port meanwhile (their port rows stay
+  /// visible while off, so a blocked enable can be fixed).
   String? _portConflict(int port, String self) {
-    if (port == _profile.mixedPort) return '混合入站端口';
-    if (_settings.lanShareEnabled && port == _settings.lanPort) {
+    if (port <= 0) return null;
+    if (self != 'mixed' &&
+        _profile.mixedPort > 0 &&
+        port == _profile.mixedPort) {
+      return '混合入站端口';
+    }
+    if (self != 'lan' &&
+        _settings.lanShareEnabled &&
+        port == _settings.lanPort) {
       return '局域网端口';
     }
     if (self != 'clash' &&
@@ -4492,6 +5128,21 @@ class _SettingsContentState extends State<_SettingsContent>
     }
     return null;
   }
+
+  /// Recommended LAN port: the 7890 default unless a live
+  /// listener already holds it, in which case the current port
+  /// stays (the diff preview shows no change for it).
+  int _recommendedLanPort() =>
+      _portConflict(7890, 'lan') == null ? 7890 : _settings.lanPort;
+
+  /// Recommended mixed port: same contract as [_recommendedLanPort].
+  int _recommendedMixedPort() =>
+      _portConflict(7890, 'mixed') == null ? 7890 : _profile.mixedPort;
+
+  /// Recommended Clash API port: the 9090 default unless held by
+  /// the mixed / LAN / SOCKS / HTTP port, else current stays.
+  int _recommendedClashPort() =>
+      _portConflict(9090, 'clash') == null ? 9090 : _settings.clashApiPort;
 
   void _saveInboundPort(
     TextEditingController controller,
@@ -4541,6 +5192,24 @@ class _SettingsContentState extends State<_SettingsContent>
                   _save((AppSettings s) => s.clashApiEnabled = false);
                   return;
                 }
+                // Enabling must not collide with a live listener:
+                // validate the port field (visible while off, so
+                // a blocked enable can be fixed) before the
+                // confirm dialog, and never enable on conflict.
+                final int? clashPort =
+                    int.tryParse(_clashPortController.text.trim());
+                if (clashPort == null || clashPort < 1 || clashPort > 65535) {
+                  showSkySnackBar(context, 'Clash API 端口需为 1–65535 的整数，未开启');
+                  if (mounted) setState(() {});
+                  return;
+                }
+                final String? conflict = _portConflict(clashPort, 'clash');
+                if (conflict != null) {
+                  showSkySnackBar(
+                      context, 'Clash API 端口与$conflict相同，未开启，请先改端口');
+                  if (mounted) setState(() {});
+                  return;
+                }
                 final bool? ok = await showDialog<bool>(
                   context: context,
                   builder: (BuildContext dialogContext) => AlertDialog(
@@ -4567,6 +5236,7 @@ class _SettingsContentState extends State<_SettingsContent>
                 }
                 _save((AppSettings s) {
                   s.clashApiEnabled = true;
+                  s.clashApiPort = clashPort;
                   s.clashApiSecret = _clashSecretController.text;
                 });
               },
@@ -4681,30 +5351,41 @@ class _SettingsContentState extends State<_SettingsContent>
               onApply: () => _save((AppSettings s) => s.sniffTimeoutMs =
                   int.tryParse(_sniffTimeoutController.text.trim()) ?? 0),
             ),
+            // Port row stays visible while the API is off, for
+            // the same reason as the LAN port row: enabling is
+            // blocked on collision, so it must be fixable first.
+            _numberRow(
+              icon: Icons.api_outlined,
+              color: AppColors.catViolet,
+              title: 'Clash API 端口',
+              subtitle: _settings.clashApiEnabled
+                  ? '仅监听 127.0.0.1 · 不能与混合/局域网/SOCKS/HTTP 端口相同'
+                  : '关闭时可先改端口，开启 Clash API 时生效 · '
+                      '不能与混合/局域网/SOCKS/HTTP 端口相同',
+              controller: _clashPortController,
+              savedValue: '${_settings.clashApiPort}',
+              onApply: () {
+                final int? port =
+                    int.tryParse(_clashPortController.text.trim());
+                if (port == null || port < 1 || port > 65535) {
+                  showSkySnackBar(context, 'Clash API 端口需为 1–65535 的整数，未保存');
+                  return;
+                }
+                final String? clash = _portConflict(port, 'clash');
+                if (clash != null) {
+                  showSkySnackBar(context, 'Clash API 端口与$clash相同，未保存');
+                  return;
+                }
+                _save((AppSettings s) => s.clashApiPort = port);
+                showSkySnackBar(
+                  context,
+                  _settings.clashApiEnabled
+                      ? 'Clash API 端口已保存'
+                      : 'Clash API 端口已保存，开启 Clash API 时生效',
+                );
+              },
+            ),
             if (_settings.clashApiEnabled) ...<Widget>[
-              _numberRow(
-                icon: Icons.api_outlined,
-                color: AppColors.catViolet,
-                title: 'Clash API 端口',
-                subtitle: '仅监听 127.0.0.1 · 不能与混合/局域网/SOCKS/HTTP 端口相同',
-                controller: _clashPortController,
-                savedValue: '${_settings.clashApiPort}',
-                onApply: () {
-                  final int? port =
-                      int.tryParse(_clashPortController.text.trim());
-                  if (port == null || port < 1 || port > 65535) {
-                    showSkySnackBar(context, '端口需为 1–65535');
-                    return;
-                  }
-                  final String? clash = _portConflict(port, 'clash');
-                  if (clash != null) {
-                    showSkySnackBar(context, '端口与$clash相同，未保存');
-                    return;
-                  }
-                  _save((AppSettings s) => s.clashApiPort = port);
-                  showSkySnackBar(context, 'Clash API 端口已保存');
-                },
-              ),
               _textRow(
                 icon: Icons.key_outlined,
                 color: AppColors.catViolet,
@@ -5386,7 +6067,8 @@ class _DnsSettingsDrawerState extends State<DnsSettingsDrawer> {
     }
     final bool? ok = await showRecommendedDiffDialog(
       context,
-      title: context.pick('恢复推荐 · $group', 'Recommended · $group'),
+      title: context.pick(
+          '恢复推荐 · $group', 'Restore recommended settings · $group'),
       sections: <(String, List<RecommendedChange>)>[(group, changes)],
     );
     if (ok == true && mounted) _applyDnsRecommended(group);

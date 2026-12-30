@@ -30,6 +30,30 @@ typedef InsightRulePrefill = ({
   String? name
 });
 
+/// Which 洞察 tab an external jump (e.g. from 首页 / 策略） opens.
+enum InsightsOpenTarget { destinations, apps, connections }
+
+/// External jump request: open [target] with the shared route
+/// filter preset to [decision] (null clears the filter). Pair
+/// with a bumped `openRequestId` so repeat jumps to the same
+/// target re-apply.
+typedef InsightsOpenRequest = ({
+  InsightsOpenTarget target,
+  DecisionKind? decision
+});
+
+/// Batch prefill for 策略 → 新建规则 from 洞察 multi-select:
+/// every selected destination host (domains and public IPs —
+/// IPs ride in [domains] exactly like the single-add prefill,
+/// the strategy side classifies them into IP conditions) plus
+/// every selected app package. Already-covered entries are
+/// filtered out before this is handed over.
+typedef InsightRuleBatchPrefill = ({
+  List<String> domains,
+  List<String> packageNames,
+  String? name
+});
+
 class InsightsPage extends StatefulWidget {
   const InsightsPage({
     super.key,
@@ -37,6 +61,9 @@ class InsightsPage extends StatefulWidget {
     this.controller,
     this.onSimulateDomain,
     this.onAddRule,
+    this.onAddRules,
+    this.openRequest,
+    this.openRequestId = 0,
     this.active = true,
   });
 
@@ -51,6 +78,16 @@ class InsightsPage extends StatefulWidget {
 
   /// Jump to 策略 → 新建规则 with domain/app prefilled.
   final ValueChanged<InsightRulePrefill>? onAddRule;
+
+  /// Jump to 策略 → 新建规则 with a multi-select batch prefilled.
+  final ValueChanged<InsightRuleBatchPrefill>? onAddRules;
+
+  /// External jump: tab + shared route filter to apply on
+  /// init and whenever [openRequestId] (or the request itself)
+  /// changes. A steady request never re-applies over the
+  /// user's own tab/filter changes.
+  final InsightsOpenRequest? openRequest;
+  final int openRequestId;
 
   /// False while another tab is in front (IndexedStack keeps
   /// this page mounted): cards skip their per-notify signature
@@ -91,8 +128,21 @@ class _InsightsPageState extends State<InsightsPage> {
   int _appCap = _destPage;
   int _connCap = _connPage;
   int _closedCap = _connPage;
+
+  /// Shared route filter across 目的地 / 按应用 / 连接： set by
+  /// tapping a 会话去向占比 segment (tap again to clear), by an
+  /// external [InsightsOpenRequest], or by the connection
+  /// filter chips — one value, every tab honours it.
   DecisionKind? _connDecisionFilter;
   String _connProtocolFilter = '';
+
+  /// Multi-select （目的地 / 按应用 long-press): selections from
+  /// both tabs accumulate into one batch. Keys are destination
+  /// hosts / app origin keys, so live re-sorts never lose them.
+  bool _multiSelect = false;
+  final Set<String> _selectedDestHosts = <String>{};
+  final Set<String> _selectedAppKeys = <String>{};
+  int get _selectedCount => _selectedDestHosts.length + _selectedAppKeys.length;
   bool _connFiltersExpanded = false;
 
   /// Frozen display order per list scope. Live data updates values
@@ -102,6 +152,46 @@ class _InsightsPageState extends State<InsightsPage> {
   /// on demand.
   final Map<String, List<String>> _stableOrders = <String, List<String>>{};
   final Set<String> _resortScopes = <String>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _applyOpenRequest(widget.openRequest);
+  }
+
+  @override
+  void didUpdateWidget(InsightsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.openRequestId != oldWidget.openRequestId ||
+        widget.openRequest != oldWidget.openRequest) {
+      _applyOpenRequest(widget.openRequest);
+    }
+  }
+
+  /// Applies an external jump: target tab + shared route
+  /// filter (a null decision clears it). Multi-select exits so
+  /// the jump lands on a clean list. No setState: initState /
+  /// didUpdateWidget both precede the build that shows it.
+  void _applyOpenRequest(InsightsOpenRequest? request) {
+    if (request == null) return;
+    _detail = switch (request.target) {
+      InsightsOpenTarget.destinations => _Detail.destinations,
+      InsightsOpenTarget.apps => _Detail.apps,
+      InsightsOpenTarget.connections => _Detail.connections,
+    };
+    _connDecisionFilter = request.decision;
+    _exitMultiSelect();
+    _destCap = _destPage;
+    _appCap = _destPage;
+    _connCap = _connPage;
+    _closedCap = _connPage;
+  }
+
+  void _exitMultiSelect() {
+    _multiSelect = false;
+    _selectedDestHosts.clear();
+    _selectedAppKeys.clear();
+  }
 
   @override
   void dispose() {
@@ -251,40 +341,82 @@ class _InsightsPageState extends State<InsightsPage> {
       appBytes += a.totalBytes;
       hash = Object.hash(hash, a.origin.key, a.totalBytes, a.liveConnections);
     }
+    int hitBytes = 0;
+    int hitConns = 0;
+    for (final OutboundHits h in engine.outboundHits) {
+      hitBytes += h.totalBytes;
+      hitConns += h.connections;
+      hash = Object.hash(hash, h.outbound, h.outboundType, h.totalBytes);
+    }
+    // 已加规则 marks derive from the current profile's policy
+    // conditions: a profile edit must repaint even when no
+    // traffic moved.
+    int profileHash = engine.profile.policies.length;
+    for (final FlowPolicy policy in engine.profile.policies) {
+      final FlowClass fc = policy.flowClass;
+      profileHash = Object.hash(
+        profileHash,
+        fc.logic,
+        fc.invert,
+        fc.ipIsPrivate,
+        Object.hashAll(fc.domains),
+        Object.hashAll(fc.domainSuffixes),
+        Object.hashAll(fc.domainKeywords),
+        Object.hashAll(fc.domainRegexes),
+        Object.hashAll(fc.ipCidrs),
+        Object.hashAll(fc.packageNames),
+      );
+    }
     return '${engine.activeConnectionList.length}|$bytes|'
         '${engine.sessionDestinations.length}|$destBytes|'
         '${engine.sessionAppTraffic.length}|$appBytes|'
         '${engine.recentClosedConnections.length}|$hash|'
+        '$hitBytes|$hitConns|$profileHash|'
         '${engine.connected}|$_awaitingTrafficReport|$_detail|$_connQuery|'
         '$_destCap|$_appCap|$_connCap|$_closedCap|'
-        '$_connDecisionFilter|$_connProtocolFilter|$_sort|$_sortAscending|$_closedExpanded';
+        '$_connDecisionFilter|$_connProtocolFilter|$_sort|$_sortAscending|$_closedExpanded|'
+        '$_multiSelect|$_selectedCount';
   }
 
   @override
   Widget build(BuildContext context) {
     // One card only; it listens on its own signature so a
-    // traffic tick never repaints the whole page.
-    return ListView(
-      // pageBottom clears the 70px floating nav + its 10px gap;
-      // the nav itself sits above the safe area, so the bottom
-      // inset must be added or the last card slides under it on
-      // gesture-bar devices.
-      padding: EdgeInsets.fromLTRB(
-        AppSpacing.page,
-        AppSpacing.page,
-        AppSpacing.page,
-        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
-      ),
+    // traffic tick never repaints the whole page. In
+    // multi-select a batch bar floats above the nav.
+    return Stack(
       children: <Widget>[
-        _header(context),
-        _quotaLine(context),
-        const SizedBox(height: AppSpacing.lg),
-        _EngineCard(
-          engine: engine,
-          signature: _connSignature,
-          active: widget.active,
-          builder: _nowCard,
+        ListView(
+          // pageBottom clears the 70px floating nav + its 10px gap;
+          // the nav itself sits above the safe area, so the bottom
+          // inset must be added or the last card slides under it on
+          // gesture-bar devices.
+          padding: EdgeInsets.fromLTRB(
+            AppSpacing.page,
+            AppSpacing.page,
+            AppSpacing.page,
+            AppSpacing.pageBottom +
+                MediaQuery.viewPaddingOf(context).bottom +
+                (_multiSelect ? 88 : 0),
+          ),
+          children: <Widget>[
+            _header(context),
+            _quotaLine(context),
+            const SizedBox(height: AppSpacing.lg),
+            _EngineCard(
+              engine: engine,
+              signature: _connSignature,
+              active: widget.active,
+              builder: _nowCard,
+            ),
+          ],
         ),
+        if (_multiSelect)
+          Positioned(
+            left: AppSpacing.page,
+            right: AppSpacing.page,
+            bottom: context.bottomAboveFloatingNav,
+            child: _multiSelectBar(context),
+          ),
       ],
     );
   }
@@ -331,6 +463,8 @@ class _InsightsPageState extends State<InsightsPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          _decisionShareBar(context),
+          const SizedBox(height: AppSpacing.md),
           SegmentedCapsule(
             options: options,
             selected: options[_detail.index],
@@ -399,6 +533,580 @@ class _InsightsPageState extends State<InsightsPage> {
     return kinds.length == 1 ? kinds.single : DecisionKind.unknown;
   }
 
+  // ------------------------------------------------------------------
+  // 会话去向占比条： decisionSlicesFromHits(engine.outboundHits)
+  // at the card top. Only buckets with real recorded hits show
+  // （代理/直连/未知为主；拦截/DNS only when the kernel actually
+  // reported such an outbound). Tapping a segment (or its
+  // legend) sets the one shared route filter honoured by all
+  // three tabs; tapping it again clears.
+  // ------------------------------------------------------------------
+  void _setDecisionFilter(DecisionKind? kind) {
+    setState(() {
+      _connDecisionFilter = kind;
+      _destCap = _destPage;
+      _appCap = _destPage;
+      _connCap = _connPage;
+      _closedCap = _connPage;
+    });
+  }
+
+  void _toggleDecisionFilter(DecisionKind kind) =>
+      _setDecisionFilter(_connDecisionFilter == kind ? null : kind);
+
+  /// Route kinds an aggregated row's exits belong to. A mixed
+  /// proxy+direct row matches both filters (it really sent
+  /// traffic both ways); no exits at all is 未知.
+  Set<DecisionKind> _kindsOfOutbounds(List<String> outbounds) =>
+      outbounds.isEmpty
+          ? <DecisionKind>{DecisionKind.unknown}
+          : <DecisionKind>{
+              for (final String o in outbounds) _decisionKindOf(o, ''),
+            };
+
+  bool _matchesDecisionFilter(List<String> outbounds) =>
+      _connDecisionFilter == null ||
+      _kindsOfOutbounds(outbounds).contains(_connDecisionFilter);
+
+  Widget _decisionShareBar(BuildContext context) {
+    final List<DecisionSliceData> slices =
+        decisionSlicesFromHits(engine.outboundHits);
+    final int totalBytes =
+        slices.fold(0, (int sum, DecisionSliceData s) => sum + s.bytes);
+    final int totalConns =
+        slices.fold(0, (int sum, DecisionSliceData s) => sum + s.connections);
+    // Share by traffic; a session whose recorded hits carry
+    // connections but zero bytes (e.g. only 未知出口） shares by
+    // connection count instead of rendering an all-zero bar.
+    double shareOf(DecisionSliceData s) => totalBytes > 0
+        ? s.bytes / totalBytes
+        : (totalConns > 0 ? s.connections / totalConns : 0);
+    String percentOf(DecisionSliceData s) {
+      final double v = shareOf(s) * 100;
+      return '${v == 0 || v >= 10 ? v.toStringAsFixed(0) : v.toStringAsFixed(1)}%';
+    }
+
+    // Visible legend: percent + traffic. Connection count
+    // rides in the semantics label only, keeping the chips
+    // short enough to share rows on a phone.
+    String sliceLabel(DecisionSliceData s) =>
+        '${_kindLabel(context, s.kind)} ${percentOf(s)} · '
+        '${formatBytes(s.bytes)}';
+    String sliceSemanticsLabel(DecisionSliceData s) => '${sliceLabel(s)} · '
+        '${context.pick('${s.connections} 连接', '${s.connections} conns')}';
+    return Column(
+      key: const ValueKey<String>('insights-decision-share'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                context.pick('会话去向占比', 'Session route share'),
+                style: AppText.of(context)
+                    .bodySmall(context.palette.textPrimary)
+                    .copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+            if (_connDecisionFilter != null)
+              TextButton(
+                style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                onPressed: () => _setDecisionFilter(null),
+                child: Text(context.pick('取消筛选', 'Clear filter')),
+              ),
+          ],
+        ),
+        Text(
+          context.pick(
+            '本次会话 · 按已记录命中统计（关闭「记录命中」的策略不计入）；点一段筛选三页签，再点取消。',
+            'This session · recorded hits only (policies with hit '
+                'recording off are excluded). Tap a segment to filter '
+                'all three tabs; tap again to clear.',
+          ),
+          style: AppText.of(context).caption(),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        if (slices.isEmpty) ...<Widget>[
+          Container(
+            height: 18,
+            decoration: BoxDecoration(
+              color: context.palette.surfaceMuted,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            context.pick('暂无已记录命中，产生连接后这里显示代理 / 直连等去向占比。',
+                'No recorded hits yet; route share appears once connections flow.'),
+            style: AppText.of(context).caption(),
+          ),
+        ] else ...<Widget>[
+          ClipRRect(
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: Row(
+              children: <Widget>[
+                for (final DecisionSliceData s in slices)
+                  Expanded(
+                    // Floor the flex so a tiny slice stays a
+                    // visible, tappable segment.
+                    flex: (shareOf(s) * 1000).round().clamp(48, 1000),
+                    child: Semantics(
+                      button: true,
+                      selected: _connDecisionFilter == s.kind,
+                      label: sliceSemanticsLabel(s),
+                      onTap: () => _toggleDecisionFilter(s.kind),
+                      child: ExcludeSemantics(
+                        child: GestureDetector(
+                          key:
+                              ValueKey<String>('insights-ratio-${s.kind.name}'),
+                          onTap: () => _toggleDecisionFilter(s.kind),
+                          child: Container(
+                            height: 22,
+                            decoration: BoxDecoration(
+                              color: _kindColor(context, s.kind).withValues(
+                                alpha: _connDecisionFilter == null ||
+                                        _connDecisionFilter == s.kind
+                                    ? 1
+                                    : 0.35,
+                              ),
+                              border: _connDecisionFilter == s.kind
+                                  ? Border.all(
+                                      color: context.palette.textPrimary,
+                                      width: 2,
+                                    )
+                                  : null,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              return Wrap(
+                spacing: AppSpacing.xs,
+                runSpacing: AppSpacing.xs,
+                children: <Widget>[
+                  for (final DecisionSliceData s in slices)
+                    Semantics(
+                      button: true,
+                      selected: _connDecisionFilter == s.kind,
+                      label: sliceSemanticsLabel(s),
+                      onTap: () => _toggleDecisionFilter(s.kind),
+                      child: ExcludeSemantics(
+                        child: Material(
+                          color: _connDecisionFilter == s.kind
+                              ? _kindColor(context, s.kind)
+                                  .withValues(alpha: 0.16)
+                              : context.palette.surfaceMuted,
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                          child: InkWell(
+                            key: ValueKey<String>(
+                                'insights-ratio-legend-${s.kind.name}'),
+                            onTap: () => _toggleDecisionFilter(s.kind),
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                            child: Container(
+                              constraints: BoxConstraints(
+                                minHeight: 44,
+                                maxWidth: constraints.maxWidth,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.sm,
+                                  vertical: AppSpacing.xs),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Container(
+                                    width: 10,
+                                    height: 10,
+                                    decoration: BoxDecoration(
+                                      color: _kindColor(context, s.kind),
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: AppSpacing.xs),
+                                  Flexible(
+                                    child: Text(
+                                      sliceLabel(s),
+                                      style: AppText.of(context)
+                                          .caption()
+                                          .copyWith(
+                                            color: context.palette.textPrimary,
+                                            fontWeight:
+                                                _connDecisionFilter == s.kind
+                                                    ? FontWeight.w700
+                                                    : FontWeight.w500,
+                                          ),
+                                    ),
+                                  ),
+                                  if (_connDecisionFilter ==
+                                      s.kind) ...<Widget>[
+                                    const SizedBox(width: AppSpacing.xs),
+                                    const Icon(Icons.check, size: 15),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+          if (_connDecisionFilter != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Text(
+              context.pick(
+                '已按「${_kindLabel(context, _connDecisionFilter!)}」筛选目的地 / 按应用 / 连接，再点该段取消。',
+                'Filtering destinations / apps / connections by '
+                    '"${_kindLabel(context, _connDecisionFilter!)}"; '
+                    'tap the segment again to clear.',
+              ),
+              style: AppText.of(context).caption(),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // 已加规则 marking + multi-select eligibility.
+  // ------------------------------------------------------------------
+  Widget _addedRulePill(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.xs, vertical: AppSpacing.xxs),
+      decoration: BoxDecoration(
+        color: context.palette.success.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+      ),
+      child: Text(
+        context.pick('已加规则', 'In rules'),
+        style: AppText.of(context).caption().copyWith(
+              color: context.palette.success,
+              fontWeight: FontWeight.w700,
+            ),
+      ),
+    );
+  }
+
+  /// Why a destination cannot be batch-added, or null when it
+  /// can. Internal / LAN / unidentified targets never become
+  /// rules from here.
+  String? _destinationUnselectableReason(BuildContext context, String host) {
+    final String h = _normalizeHost(host);
+    if (h.isEmpty || h == '未知目标') {
+      return context.pick(
+          '未识别目标，不可加入规则', 'Unidentified target; cannot add a rule');
+    }
+    if (_isIpHost(h)) {
+      return _isPrivateIp(h)
+          ? context.pick(
+              '局域网/内部地址，不可加入规则', 'LAN/internal address; cannot add a rule')
+          : null;
+    }
+    if (h == 'localhost' ||
+        !h.contains('.') ||
+        h.endsWith('.local') ||
+        h.endsWith('.lan') ||
+        h.endsWith('.home') ||
+        h.endsWith('.internal') ||
+        h.endsWith('.intranet')) {
+      return context.pick(
+          '内部/局域网名称，不可加入规则', 'Internal/LAN name; cannot add a rule');
+    }
+    return null;
+  }
+
+  /// Why an app row cannot be batch-added, or null when it can.
+  String? _appUnselectableReason(
+      BuildContext context, ConnectionOrigin origin) {
+    return switch (origin.kind) {
+      ConnectionSourceKind.app => origin.packageNames.isEmpty
+          ? context.pick(
+              '未识别包名，不可加入规则', 'No package identified; cannot add a rule')
+          : null,
+      ConnectionSourceKind.internal => context.pick(
+          'SkyLane 内部流量，不可加入规则', 'SkyLane internal; cannot add a rule'),
+      ConnectionSourceKind.lanDevice =>
+        context.pick('局域网设备，不可加入规则', 'LAN device; cannot add a rule'),
+      ConnectionSourceKind.unidentified =>
+        context.pick('未识别来源，不可加入规则', 'Unidentified source; cannot add a rule'),
+    };
+  }
+
+  Widget _multiHint(BuildContext context) {
+    if (_multiSelect) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      child: Text(
+        context.pick('长按目的地或应用可多选，批量加入规则。',
+            'Long-press a destination or app to select several and add rules in batch.'),
+        style: AppText.of(context).caption(),
+      ),
+    );
+  }
+
+  /// In-list multi-select toolbar: 全选当前可见 (toggle) over
+  /// the rows actually shown. Already-added and unselectable
+  /// rows are excluded from select-all; an added row can still
+  /// be ticked by hand and is then skipped (with a notice) at
+  /// batch time.
+  Widget _multiSelectToolbar(
+    BuildContext context, {
+    required int visibleEligible,
+    required bool allVisibleSelected,
+    required VoidCallback onToggleSelectAllVisible,
+  }) {
+    if (!_multiSelect) return const SizedBox.shrink();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                context.pick('多选模式 · 已选 $_selectedCount 项',
+                    'Multi-select · $_selectedCount selected'),
+                style: AppText.of(context)
+                    .bodySmall(context.palette.textPrimary)
+                    .copyWith(fontWeight: FontWeight.w700),
+              ),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+              onPressed: visibleEligible == 0 ? null : onToggleSelectAllVisible,
+              child: Text(
+                allVisibleSelected
+                    ? context.pick('取消全选当前可见', 'Deselect visible')
+                    : context.pick('全选当前可见', 'Select visible'),
+                textAlign: TextAlign.center,
+              ),
+            ),
+          ],
+        ),
+        Text(
+          context.pick(
+              '全选不含已加规则与不可选项；已加项手动勾选后批量时会跳过并提示。',
+              'Select-all skips in-rules and unselectable rows; '
+                  'hand-ticked in-rules rows are skipped with a notice.'),
+          style: AppText.of(context).caption(),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+      ],
+    );
+  }
+
+  /// Floating bottom batch bar (above the floating nav).
+  Widget _multiSelectBar(BuildContext context) {
+    final bool canBatch = widget.onAddRules != null || widget.onAddRule != null;
+    return Material(
+      key: const ValueKey<String>('insights-multi-bar'),
+      color: context.palette.surface,
+      elevation: 6,
+      borderRadius: BorderRadius.circular(AppRadius.lg),
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          border: Border.all(color: context.palette.border),
+        ),
+        padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.sm, vertical: AppSpacing.sm),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    context.pick(
+                        '已选 $_selectedCount 项', '$_selectedCount selected'),
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textPrimary)
+                        .copyWith(fontWeight: FontWeight.w700),
+                  ),
+                  Text(
+                    context.pick('目的地与应用可一起批量加入',
+                        'Destinations and apps batch together'),
+                    style: AppText.of(context).caption(),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            TextButton(
+              style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+              onPressed: () => setState(_exitMultiSelect),
+              child: Text(context.pick('取消', 'Cancel')),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Flexible(
+              child: FilledButton.icon(
+                key: const ValueKey<String>('insights-batch-add'),
+                style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+                onPressed:
+                    _selectedCount == 0 || !canBatch ? null : _batchAddRules,
+                icon: const Icon(Icons.playlist_add_outlined, size: 18),
+                label: Text(
+                  context.pick('批量加入规则', 'Add rules in batch'),
+                  textAlign: TextAlign.center,
+                  softWrap: true,
+                  maxLines: 2,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _enterMultiSelectDestination(
+      BuildContext context, SessionDestination dest, _RuleCoverage coverage) {
+    final String? reason = _destinationUnselectableReason(context, dest.host);
+    setState(() {
+      _multiSelect = true;
+      // Already-added rows start unselected (no duplicates).
+      if (reason == null && !coverage.coversHost(dest.host)) {
+        _selectedDestHosts.add(dest.host);
+      }
+    });
+    if (reason != null) showSkySnackBar(context, reason);
+  }
+
+  void _toggleDestinationSelection(
+      BuildContext context, SessionDestination dest) {
+    final String? reason = _destinationUnselectableReason(context, dest.host);
+    if (reason != null) {
+      showSkySnackBar(context, reason);
+      return;
+    }
+    setState(() {
+      if (!_selectedDestHosts.remove(dest.host)) {
+        _selectedDestHosts.add(dest.host);
+      }
+    });
+  }
+
+  void _enterMultiSelectApp(
+      BuildContext context, SessionAppTraffic app, _RuleCoverage coverage) {
+    final String? reason = _appUnselectableReason(context, app.origin);
+    setState(() {
+      _multiSelect = true;
+      if (reason == null && !coverage.coversApp(app.origin.packageNames)) {
+        _selectedAppKeys.add(app.origin.key);
+      }
+    });
+    if (reason != null) showSkySnackBar(context, reason);
+  }
+
+  void _toggleAppSelection(BuildContext context, SessionAppTraffic app) {
+    final String? reason = _appUnselectableReason(context, app.origin);
+    if (reason != null) {
+      showSkySnackBar(context, reason);
+      return;
+    }
+    setState(() {
+      if (!_selectedAppKeys.remove(app.origin.key)) {
+        _selectedAppKeys.add(app.origin.key);
+      }
+    });
+  }
+
+  /// Resolves the selection against live session data, drops
+  /// already-covered / unselectable / vanished entries (with a
+  /// notice), and hands the rest to 策略 as one batch prefill.
+  /// IPs ride in `domains`, exactly like the single-add
+  /// prefill; the strategy side classifies them.
+  void _batchAddRules() {
+    final _RuleCoverage coverage = _RuleCoverage(engine.profile);
+    final List<String> domains = <String>[];
+    final List<String> packageNames = <String>[];
+    int skipped = 0;
+    int matchedDests = 0;
+    int matchedApps = 0;
+    String? singleName;
+    for (final SessionDestination dest in engine.sessionDestinations) {
+      if (!_selectedDestHosts.contains(dest.host)) continue;
+      matchedDests++;
+      if (_destinationUnselectableReason(context, dest.host) != null ||
+          coverage.coversHost(dest.host)) {
+        skipped++;
+        continue;
+      }
+      if (!domains.contains(dest.host)) domains.add(dest.host);
+      singleName = dest.host;
+    }
+    for (final SessionAppTraffic app in engine.sessionAppTraffic) {
+      if (!_selectedAppKeys.contains(app.origin.key)) continue;
+      matchedApps++;
+      if (_appUnselectableReason(context, app.origin) != null) {
+        skipped++;
+        continue;
+      }
+      for (final String pkg in app.origin.packageNames) {
+        if (coverage.coversPackage(pkg)) {
+          skipped++;
+        } else if (!packageNames.contains(pkg)) {
+          packageNames.add(pkg);
+        }
+      }
+      singleName = _originTitle(context, app.origin);
+    }
+    skipped += (_selectedDestHosts.length - matchedDests) +
+        (_selectedAppKeys.length - matchedApps);
+    if (domains.isEmpty && packageNames.isEmpty) {
+      showSkySnackBar(
+        context,
+        context.pick('所选内容已在规则中或不可加入，已全部跳过，未重复添加。',
+            'Everything selected is already in rules or unselectable; nothing added.'),
+      );
+      return;
+    }
+    if (skipped > 0) {
+      showSkySnackBar(
+        context,
+        context.pick('已跳过 $skipped 项已在规则中或不可加入的内容。',
+            'Skipped $skipped item(s) already in rules or unselectable.'),
+      );
+    }
+    final int total = domains.length + packageNames.length;
+    final String? name = total == 1 ? singleName : null;
+    if (widget.onAddRules != null) {
+      final InsightRuleBatchPrefill prefill = (
+        domains: domains,
+        packageNames: packageNames,
+        name: name,
+      );
+      setState(_exitMultiSelect);
+      widget.onAddRules!(prefill);
+    } else if (total == 1 && widget.onAddRule != null) {
+      // Batch callback not wired yet: a one-item batch still
+      // goes through the existing single-add path.
+      final InsightRulePrefill prefill = (
+        domain: domains.firstOrNull,
+        packageName: packageNames.firstOrNull,
+        name: name,
+      );
+      setState(_exitMultiSelect);
+      widget.onAddRule!(prefill);
+    } else {
+      showSkySnackBar(
+        context,
+        context.pick('批量加入规则尚未接通，请先单条加入。',
+            'Batch add is not wired up yet; add rules one by one for now.'),
+      );
+    }
+  }
+
   /// Colour-route row shell: left colour bar + tinted ground, so
   /// proxy / direct / block reads at a glance (彩色去向版）.
   Widget _routeRow({
@@ -407,22 +1115,36 @@ class _InsightsPageState extends State<InsightsPage> {
     required VoidCallback onTap,
     required Widget child,
     Key? key,
+    VoidCallback? onLongPress,
+    bool selected = false,
   }) {
     final Color color = _kindColor(context, kind);
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.xs),
       child: Material(
         key: key,
-        color: color.withValues(alpha: 0.07),
+        color: color.withValues(alpha: selected ? 0.16 : 0.07),
         borderRadius: BorderRadius.circular(AppRadius.md),
         child: InkWell(
           onTap: onTap,
+          onLongPress: onLongPress,
           borderRadius: BorderRadius.circular(AppRadius.md),
           child: Container(
             constraints: const BoxConstraints(minHeight: 56),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(AppRadius.md),
-              border: Border(left: BorderSide(color: color, width: 4)),
+              border: Border(
+                left: BorderSide(color: color, width: 4),
+                top: selected
+                    ? BorderSide(color: color, width: 1.5)
+                    : BorderSide.none,
+                right: selected
+                    ? BorderSide(color: color, width: 1.5)
+                    : BorderSide.none,
+                bottom: selected
+                    ? BorderSide(color: color, width: 1.5)
+                    : BorderSide.none,
+              ),
             ),
             padding: const EdgeInsets.symmetric(
                 horizontal: AppSpacing.sm, vertical: AppSpacing.s7),
@@ -848,10 +1570,10 @@ class _InsightsPageState extends State<InsightsPage> {
   Widget _destinationsContent(BuildContext context) {
     final List<SessionDestination> destinations = engine.sessionDestinations;
     final String query = _connQuery.trim().toLowerCase();
-    final List<SessionDestination> filtered = query.isEmpty
-        ? destinations
-        : destinations
-            .where((SessionDestination d) =>
+    final List<SessionDestination> filtered = destinations
+        .where((SessionDestination d) =>
+            _matchesDecisionFilter(d.outbounds) &&
+            (query.isEmpty ||
                 d.host.toLowerCase().contains(query) ||
                 d.outbounds
                     .any((String o) => o.toLowerCase().contains(query)) ||
@@ -859,8 +1581,8 @@ class _InsightsPageState extends State<InsightsPage> {
                     .any((String o) => o.toLowerCase().contains(query)) ||
                 d.sourceApps.any((ConnectionOrigin o) =>
                     _originMatches(o, query) ||
-                    _originTitle(context, o).toLowerCase().contains(query)))
-            .toList();
+                    _originTitle(context, o).toLowerCase().contains(query))))
+        .toList();
     final List<SessionDestination> sorted =
         List<SessionDestination>.of(filtered)
           ..sort((SessionDestination a, SessionDestination b) => _compareSort(
@@ -899,22 +1621,52 @@ class _InsightsPageState extends State<InsightsPage> {
                     'Ranked by session traffic after connecting; cleared when the session ends.'),
       );
     }
+    final _RuleCoverage coverage = _RuleCoverage(engine.profile);
+    final List<SessionDestination> visibleEligible = shown
+        .where((SessionDestination d) =>
+            _destinationUnselectableReason(context, d.host) == null &&
+            !coverage.coversHost(d.host))
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
+        _multiHint(context),
+        _multiSelectToolbar(
+          context,
+          visibleEligible: visibleEligible.length,
+          allVisibleSelected: visibleEligible.isNotEmpty &&
+              visibleEligible.every((SessionDestination d) =>
+                  _selectedDestHosts.contains(d.host)),
+          onToggleSelectAllVisible: () => setState(() {
+            final bool allSelected = visibleEligible.every(
+                (SessionDestination d) => _selectedDestHosts.contains(d.host));
+            for (final SessionDestination d in visibleEligible) {
+              if (allSelected) {
+                _selectedDestHosts.remove(d.host);
+              } else {
+                _selectedDestHosts.add(d.host);
+              }
+            }
+          }),
+        ),
         if (ordered.length > 1) _stableOrderRow(context, 'dest', stale),
         if (ordered.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
             child: Text(
-              context.pick('没有匹配「$_connQuery」的目的地',
-                  'No destination matches "$_connQuery"'),
+              _connDecisionFilter != null && query.isEmpty
+                  ? context.pick(
+                      '没有走「${_kindLabel(context, _connDecisionFilter!)}」的目的地',
+                      'No destination goes via '
+                          '"${_kindLabel(context, _connDecisionFilter!)}"')
+                  : context.pick('没有匹配「$_connQuery」的目的地',
+                      'No destination matches "$_connQuery"'),
               style: AppText.of(context).bodySmall(),
             ),
           )
         else
           for (final SessionDestination d in shown)
-            _destinationRow(context, d, totalBytes),
+            _destinationRow(context, d, totalBytes, coverage),
         _expandRow(
           shown: shown.length,
           total: ordered.length,
@@ -958,32 +1710,60 @@ class _InsightsPageState extends State<InsightsPage> {
     BuildContext context,
     SessionDestination dest,
     int totalBytes,
+    _RuleCoverage coverage,
   ) {
     final DecisionKind kind = _kindOfOutbounds(dest.outbounds);
+    final bool added = coverage.coversHost(dest.host);
+    final String? unselectable =
+        _destinationUnselectableReason(context, dest.host);
+    final bool selected = _selectedDestHosts.contains(dest.host);
     String two(int v) => v.toString().padLeft(2, '0');
     return _routeRow(
       context: context,
       kind: kind,
       key: ValueKey<String>('dest-${dest.host}'),
-      onTap: () => _showDestinationSheet(context, dest),
+      selected: _multiSelect && selected,
+      onTap: () => _multiSelect
+          ? _toggleDestinationSelection(context, dest)
+          : _showDestinationSheet(context, dest),
+      onLongPress: () => _enterMultiSelectDestination(context, dest, coverage),
       child: Row(
         children: <Widget>[
+          if (_multiSelect)
+            Checkbox(
+              key: ValueKey<String>('dest-check-${dest.host}'),
+              value: selected,
+              onChanged: unselectable != null
+                  ? null
+                  : (_) => _toggleDestinationSelection(context, dest),
+            ),
           Expanded(
             flex: 3,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  dest.host,
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.textPrimary)
-                      .copyWith(fontWeight: FontWeight.w700),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                Row(
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        dest.host,
+                        style: AppText.of(context)
+                            .bodySmall(context.palette.textPrimary)
+                            .copyWith(fontWeight: FontWeight.w700),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (added) ...<Widget>[
+                      const SizedBox(width: AppSpacing.xs),
+                      _addedRulePill(context),
+                    ],
+                  ],
                 ),
                 Text(
                   <String>[
                     _kindLabel(context, kind),
+                    if (_multiSelect && unselectable != null) unselectable,
                     if (dest.sourceApps.isNotEmpty)
                       dest.sourceApps
                           .take(2)
@@ -1022,10 +1802,10 @@ class _InsightsPageState extends State<InsightsPage> {
   Widget _appsContent(BuildContext context) {
     final List<SessionAppTraffic> apps = engine.sessionAppTraffic;
     final String query = _connQuery.trim().toLowerCase();
-    final List<SessionAppTraffic> filtered = query.isEmpty
-        ? apps
-        : apps
-            .where((SessionAppTraffic a) =>
+    final List<SessionAppTraffic> filtered = apps
+        .where((SessionAppTraffic a) =>
+            _matchesDecisionFilter(a.outbounds) &&
+            (query.isEmpty ||
                 _originMatches(a.origin, query) ||
                 _originTitle(context, a.origin).toLowerCase().contains(query) ||
                 a.outbounds
@@ -1033,8 +1813,8 @@ class _InsightsPageState extends State<InsightsPage> {
                 a.routeOutbounds
                     .any((String o) => o.toLowerCase().contains(query)) ||
                 a.destinations
-                    .any((String d) => d.toLowerCase().contains(query)))
-            .toList();
+                    .any((String d) => d.toLowerCase().contains(query))))
+        .toList();
     String keyOf(SessionAppTraffic a) => a.origin.key;
     final List<SessionAppTraffic> sorted = List<SessionAppTraffic>.of(filtered)
       ..sort((SessionAppTraffic a, SessionAppTraffic b) => _compareSort(
@@ -1071,22 +1851,53 @@ class _InsightsPageState extends State<InsightsPage> {
               ),
       );
     }
+    final _RuleCoverage coverage = _RuleCoverage(engine.profile);
+    final List<SessionAppTraffic> visibleEligible = shown
+        .where((SessionAppTraffic a) =>
+            _appUnselectableReason(context, a.origin) == null &&
+            !coverage.coversApp(a.origin.packageNames))
+        .toList();
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
+        _multiHint(context),
+        _multiSelectToolbar(
+          context,
+          visibleEligible: visibleEligible.length,
+          allVisibleSelected: visibleEligible.isNotEmpty &&
+              visibleEligible.every((SessionAppTraffic a) =>
+                  _selectedAppKeys.contains(a.origin.key)),
+          onToggleSelectAllVisible: () => setState(() {
+            final bool allSelected = visibleEligible.every(
+                (SessionAppTraffic a) =>
+                    _selectedAppKeys.contains(a.origin.key));
+            for (final SessionAppTraffic a in visibleEligible) {
+              if (allSelected) {
+                _selectedAppKeys.remove(a.origin.key);
+              } else {
+                _selectedAppKeys.add(a.origin.key);
+              }
+            }
+          }),
+        ),
         if (ordered.length > 1) _stableOrderRow(context, 'apps', stale),
         if (ordered.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
             child: Text(
-              context.pick('没有匹配「$_connQuery」的来源应用',
-                  'No source app matches "$_connQuery"'),
+              _connDecisionFilter != null && query.isEmpty
+                  ? context.pick(
+                      '没有走「${_kindLabel(context, _connDecisionFilter!)}」的来源应用',
+                      'No source app goes via '
+                          '"${_kindLabel(context, _connDecisionFilter!)}"')
+                  : context.pick('没有匹配「$_connQuery」的来源应用',
+                      'No source app matches "$_connQuery"'),
               style: AppText.of(context).bodySmall(),
             ),
           )
         else
           for (final SessionAppTraffic a in shown)
-            _appRow(context, a, totalBytes),
+            _appRow(context, a, totalBytes, coverage),
         _expandRow(
           shown: shown.length,
           total: ordered.length,
@@ -1102,8 +1913,12 @@ class _InsightsPageState extends State<InsightsPage> {
     BuildContext context,
     SessionAppTraffic app,
     int totalBytes,
+    _RuleCoverage coverage,
   ) {
     final DecisionKind kind = _kindOfOutbounds(app.outbounds);
+    final bool added = coverage.coversApp(app.origin.packageNames);
+    final String? unselectable = _appUnselectableReason(context, app.origin);
+    final bool selected = _selectedAppKeys.contains(app.origin.key);
     final String policies = app.routeOutbounds
         .map((String head) => _policyNamesForHead(context, head))
         .toSet()
@@ -1113,25 +1928,48 @@ class _InsightsPageState extends State<InsightsPage> {
       context: context,
       kind: kind,
       key: ValueKey<String>('app-${app.origin.key}'),
-      onTap: () => _showAppSheet(context, app),
+      selected: _multiSelect && selected,
+      onTap: () => _multiSelect
+          ? _toggleAppSelection(context, app)
+          : _showAppSheet(context, app),
+      onLongPress: () => _enterMultiSelectApp(context, app, coverage),
       child: Row(
         children: <Widget>[
+          if (_multiSelect)
+            Checkbox(
+              key: ValueKey<String>('app-check-${app.origin.key}'),
+              value: selected,
+              onChanged: unselectable != null
+                  ? null
+                  : (_) => _toggleAppSelection(context, app),
+            ),
           Expanded(
             flex: 3,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                Text(
-                  _originTitle(context, app.origin),
-                  style: AppText.of(context)
-                      .bodySmall(context.palette.textPrimary)
-                      .copyWith(fontWeight: FontWeight.w700),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                Row(
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        _originTitle(context, app.origin),
+                        style: AppText.of(context)
+                            .bodySmall(context.palette.textPrimary)
+                            .copyWith(fontWeight: FontWeight.w700),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (added) ...<Widget>[
+                      const SizedBox(width: AppSpacing.xs),
+                      _addedRulePill(context),
+                    ],
+                  ],
                 ),
                 Text(
                   <String>[
                     _kindLabel(context, kind),
+                    if (_multiSelect && unselectable != null) unselectable,
                     _originDetail(context, app.origin),
                     if (policies.isNotEmpty)
                       context.pick('策略 $policies', 'policy $policies'),
@@ -1561,22 +2399,30 @@ class _InsightsPageState extends State<InsightsPage> {
             _filterChip(context,
                 label: context.pick('全部去向', 'All routes'),
                 selected: _connDecisionFilter == null,
-                onTap: () => setState(() => _connDecisionFilter = null)),
+                onTap: () => _setDecisionFilter(null)),
             _filterChip(context,
                 label: context.pick('走代理', 'Proxy'),
                 selected: _connDecisionFilter == DecisionKind.proxy,
-                onTap: () =>
-                    setState(() => _connDecisionFilter = DecisionKind.proxy)),
+                onTap: () => _setDecisionFilter(DecisionKind.proxy)),
             _filterChip(context,
                 label: context.tr('直连'),
                 selected: _connDecisionFilter == DecisionKind.direct,
-                onTap: () =>
-                    setState(() => _connDecisionFilter = DecisionKind.direct)),
+                onTap: () => _setDecisionFilter(DecisionKind.direct)),
             _filterChip(context,
                 label: context.tr('拦截'),
                 selected: _connDecisionFilter == DecisionKind.block,
-                onTap: () =>
-                    setState(() => _connDecisionFilter = DecisionKind.block)),
+                onTap: () => _setDecisionFilter(DecisionKind.block)),
+            // DNS / 未知 are reachable here too, so a filter set
+            // from the share bar (or an external jump) can always
+            // be switched by hand inside the connections tab.
+            _filterChip(context,
+                label: 'DNS',
+                selected: _connDecisionFilter == DecisionKind.dns,
+                onTap: () => _setDecisionFilter(DecisionKind.dns)),
+            _filterChip(context,
+                label: context.pick('未知去向', 'Unknown route'),
+                selected: _connDecisionFilter == DecisionKind.unknown,
+                onTap: () => _setDecisionFilter(DecisionKind.unknown)),
           ]),
           const SizedBox(height: AppSpacing.sm),
           group(context.pick('协议', 'Protocol'), <Widget>[
@@ -2933,4 +3779,216 @@ List<RuleHitData> ruleRankingFromHits(List<OutboundHits> hits) {
     return (dest.substring(0, colon), dest.substring(colon + 1));
   }
   return (dest, '');
+}
+
+/// Normalizes a host for rule comparison: lower-case, trimmed,
+/// no trailing dot, no leading dot / `*.` wildcard marker.
+String _normalizeHost(String raw) {
+  String h = raw.trim().toLowerCase();
+  if (h.startsWith('*.')) h = h.substring(2);
+  while (h.startsWith('.')) {
+    h = h.substring(1);
+  }
+  while (h.endsWith('.')) {
+    h = h.substring(0, h.length - 1);
+  }
+  return h;
+}
+
+/// Parses an IPv4/IPv6 literal to bytes, or null when [raw] is
+/// not an IP literal. IPv6 `::` compression and an embedded
+/// IPv4 tail are supported; zone ids are not.
+List<int>? _parseIpBytes(String raw) {
+  final String ip = raw.trim().toLowerCase();
+  if (ip.isEmpty) return null;
+  if (!ip.contains(':')) {
+    final List<String> parts = ip.split('.');
+    if (parts.length != 4) return null;
+    final List<int> bytes = <int>[];
+    for (final String part in parts) {
+      if (part.isEmpty || part.length > 3) return null;
+      final int? v = int.tryParse(part);
+      if (v == null || v < 0 || v > 255) return null;
+      // Reject non-canonical forms int.tryParse tolerates (+1).
+      if (v.toString() != part && !(part.length > 1 && part.startsWith('0'))) {
+        return null;
+      }
+      bytes.add(v);
+    }
+    return bytes;
+  }
+  String body = ip;
+  List<int> tail = const <int>[];
+  final int lastColon = body.lastIndexOf(':');
+  final String lastPart = body.substring(lastColon + 1);
+  if (lastPart.contains('.')) {
+    final List<int>? v4 = _parseIpBytes(lastPart);
+    if (v4 == null) return null;
+    tail = v4;
+    body = body.substring(0, lastColon);
+    if (body.endsWith(':')) body = '$body:';
+  }
+  final List<String> halves = body.split('::');
+  if (halves.length > 2) return null;
+  List<int>? groupsOf(String part) {
+    if (part.isEmpty) return const <int>[];
+    final List<int> groups = <int>[];
+    for (final String g in part.split(':')) {
+      if (g.isEmpty || g.length > 4) return null;
+      final int? v = int.tryParse(g, radix: 16);
+      if (v == null || v < 0 || v > 0xffff) return null;
+      groups.add(v);
+    }
+    return groups;
+  }
+
+  final List<int>? head = groupsOf(halves[0]);
+  final List<int>? rest = halves.length == 2 ? groupsOf(halves[1]) : head;
+  if (head == null || rest == null) return null;
+  final int tailGroups = tail.length ~/ 2;
+  final List<int> groups;
+  if (halves.length == 2) {
+    final int missing = 8 - tailGroups - head.length - rest.length;
+    if (missing < 1) return null;
+    groups = <int>[...head, ...List<int>.filled(missing, 0), ...rest];
+  } else {
+    if (head.length + tailGroups != 8) return null;
+    groups = head;
+  }
+  return <int>[
+    for (final int g in groups) ...<int>[(g >> 8) & 0xff, g & 0xff],
+    ...tail,
+  ];
+}
+
+bool _isIpHost(String host) => _parseIpBytes(host) != null;
+
+/// Private / loopback / link-local / CGNAT / reserved ranges —
+/// the LAN/internal bucket that never becomes a rule from
+/// 洞察. Documentation ranges (192.0.2.0/24 etc.) count as
+/// public here: they are not the user's LAN.
+bool _isPrivateIp(String host) {
+  final List<int>? b = _parseIpBytes(host);
+  if (b == null) return false;
+  if (b.length == 4) {
+    if (b[0] == 10 || b[0] == 127 || b[0] == 0) return true;
+    if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return true;
+    if (b[0] == 192 && b[1] == 168) return true;
+    if (b[0] == 169 && b[1] == 254) return true;
+    if (b[0] == 100 && b[1] >= 64 && b[1] <= 127) return true;
+    if (b[0] >= 224) return true; // multicast / reserved
+    return false;
+  }
+  bool allZero(int from, int to) =>
+      b.sublist(from, to).every((int v) => v == 0);
+  if (allZero(0, 15) && (b[15] == 0 || b[15] == 1)) return true; // :: / ::1
+  if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return true; // fe80::/10
+  if ((b[0] & 0xfe) == 0xfc) return true; // fc00::/7 unique-local
+  if (b[0] == 0xff) return true; // multicast
+  // IPv4-mapped ::ffff:a.b.c.d follows the embedded address.
+  if (allZero(0, 10) && b[10] == 0xff && b[11] == 0xff) {
+    return _isPrivateIp(b.sublist(12).join('.'));
+  }
+  return false;
+}
+
+/// Whether IP literal [host] falls inside [cidr] (`a.b.c.d/n`,
+/// `v6/n`, or a bare IP meaning a host route). Unparseable
+/// input is false — never guess coverage.
+bool _ipInCidr(String host, String cidr) {
+  final List<String> parts = cidr.trim().split('/');
+  if (parts.length > 2) return false;
+  final List<int>? ip = _parseIpBytes(host);
+  final List<int>? base = _parseIpBytes(parts[0]);
+  if (ip == null || base == null || ip.length != base.length) return false;
+  final int maxPrefix = ip.length * 8;
+  final int prefix =
+      parts.length == 2 ? (int.tryParse(parts[1].trim()) ?? -1) : maxPrefix;
+  if (prefix < 0 || prefix > maxPrefix) return false;
+  for (int i = 0; i < prefix; i++) {
+    final int mask = 0x80 >> (i % 8);
+    if ((ip[i ~/ 8] & mask) != (base[i ~/ 8] & mask)) return false;
+  }
+  return true;
+}
+
+/// Deterministic 已加规则 coverage from the current profile's
+/// policy conditions. A host/package counts as covered only
+/// when a condition unambiguously matches it:
+///
+/// * exact domains, domain suffixes, keywords and regexes;
+/// * IP CIDRs (and `ip_is_private` true/false) for IP hosts;
+/// * exact package names.
+///
+/// Conservative where it cannot be sure: inverted classes,
+/// multi-group AND classes (the domain alone does not make
+/// the policy match), catch-all classes, rule-sets (contents
+/// unknown here), ports/protocols/process names and other
+/// non-identifying groups never mark a row. Disabled policies
+/// still count — the entry is in the rules either way.
+class _RuleCoverage {
+  _RuleCoverage(RoutingProfile profile) {
+    for (final FlowPolicy policy in profile.policies) {
+      final FlowClass fc = policy.flowClass;
+      if (fc.invert) continue;
+      if (fc.logic == FlowLogic.and && fc.conditionCount > 1) continue;
+      if (fc.isCatchAll) continue;
+      _domains.addAll(fc.domains.map(_normalizeHost));
+      _suffixes.addAll(fc.domainSuffixes.map(_normalizeHost));
+      _keywords
+          .addAll(fc.domainKeywords.map((String k) => k.trim().toLowerCase()));
+      for (final String pattern in fc.domainRegexes) {
+        try {
+          _regexes.add(RegExp(pattern, caseSensitive: false));
+        } on FormatException {
+          // An invalid regex matches nothing deterministically.
+        }
+      }
+      _cidrs.addAll(fc.ipCidrs);
+      if (fc.ipIsPrivate == true) _privateIpCovered = true;
+      if (fc.ipIsPrivate == false) _publicIpCovered = true;
+      _packages.addAll(fc.packageNames.map((String p) => p.trim()));
+    }
+    _domains.remove('');
+    _suffixes.remove('');
+    _keywords.remove('');
+    _packages.remove('');
+  }
+
+  final Set<String> _domains = <String>{};
+  final Set<String> _suffixes = <String>{};
+  final Set<String> _keywords = <String>{};
+  final List<RegExp> _regexes = <RegExp>[];
+  final List<String> _cidrs = <String>[];
+  final Set<String> _packages = <String>{};
+  bool _privateIpCovered = false;
+  bool _publicIpCovered = false;
+
+  bool coversHost(String rawHost) {
+    final String host = _normalizeHost(rawHost);
+    if (host.isEmpty) return false;
+    if (_isIpHost(host)) {
+      if (_cidrs.any((String cidr) => _ipInCidr(host, cidr))) return true;
+      return _isPrivateIp(host) ? _privateIpCovered : _publicIpCovered;
+    }
+    if (_domains.contains(host)) return true;
+    for (final String suffix in _suffixes) {
+      if (host == suffix || host.endsWith('.$suffix')) return true;
+    }
+    for (final String keyword in _keywords) {
+      if (host.contains(keyword)) return true;
+    }
+    for (final RegExp regex in _regexes) {
+      if (regex.hasMatch(host)) return true;
+    }
+    return false;
+  }
+
+  bool coversPackage(String packageName) =>
+      _packages.contains(packageName.trim());
+
+  /// An app row (possibly a shared UID) is 已加 only when
+  /// every one of its packages is already covered.
+  bool coversApp(List<String> packageNames) =>
+      packageNames.isNotEmpty && packageNames.every(coversPackage);
 }

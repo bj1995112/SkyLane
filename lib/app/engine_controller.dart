@@ -39,6 +39,7 @@ import '../core/probe_auth.dart'
         clearRunningMixedAuth,
         isProbeUsername,
         kLocalProxyUsername,
+        kProbeDirectUsername,
         lanSharesMixedPort,
         probeUsernameForPolicy,
         probeUsernameForPool,
@@ -2601,56 +2602,111 @@ class EngineController extends ChangeNotifier {
   String effectiveProbeUrlForPool(ExitPool pool) =>
       pool.effectiveUrltestUrl(globalProbeUrl, fallback: kDefaultProbeUrl);
 
-  /// Real-request reachability check before saving a new global
-  /// probe URL: a plain GET (no proxy — the app's own traffic
-  /// stays out of the TUN), 2xx/3xx counts as reachable.
-  Future<({bool ok, String? error})> probeUrlReachable(String url) async {
+  /// Real-request reachability check before saving a probe URL.
+  ///
+  /// This deliberately measures through the exit that will run
+  /// urltest, not this app's direct traffic: the app is excluded
+  /// from the TUN, so a direct GET can succeed while every node
+  /// fails the same URL (the captive.apple incident). A pool URL
+  /// goes through that pool's `probe-<poolId>` user; the global
+  /// URL goes through the primary/final pool (or direct when the
+  /// final route is direct). When no exit path exists
+  /// (disconnected, mixed port off, LAN sharing occupying it)
+  /// the check fails closed instead of silently falling back to
+  /// a direct request that proves nothing about the nodes.
+  /// HEAD + any HTTP response mirrors sing-box urltest, which
+  /// counts any status as reachable.
+  Future<({bool ok, String? error})> probeUrlReachable(
+    String url, {
+    String? poolId,
+  }) async {
     final String target = url.trim();
     if (!_isValidProbeUrl(target)) {
-      return (ok: false, error: '网址格式不对，需 http(s) 开头');
+      return (ok: false, error: '网址格式不对，需 http(s) 开头的完整网址');
     }
     final ProbeUrlTester? injected = _probeUrlTester;
     if (injected != null) return injected(target);
+    if (!connected) {
+      return (ok: false, error: '未连接，无法经出口测通；连接后再保存');
+    }
+    final int port = _profile.mixedPort;
+    if (port <= 0) {
+      return (ok: false, error: '本地混合端口已关闭，无法经出口测通；打开后再保存');
+    }
+    if (lanSharesMixedPort(port)) {
+      return (ok: false, error: '局域网共享占用混合端口，无法指定出口测通；关闭共享后再保存');
+    }
+    final ExitPool? pool = poolId == null ? null : _profile.poolById(poolId);
+    final String username = pool != null
+        ? probeUsernameForPool(pool.id)
+        : _profile.finalDirect
+            ? kProbeDirectUsername
+            : primaryPool != null
+                ? probeUsernameForPool(primaryPool!.id)
+                : kLocalProxyUsername;
     final HttpClient client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 8);
+    applyLocalProxy(client, port: port, username: username);
     try {
       final HttpClientRequest request = await client
-          .getUrl(Uri.parse(target))
+          .headUrl(Uri.parse(target))
           .timeout(const Duration(seconds: 8));
       request.followRedirects = false;
       final HttpClientResponse response =
           await request.close().timeout(const Duration(seconds: 8));
       await response.drain<void>().timeout(const Duration(seconds: 8));
-      if (response.statusCode >= 200 && response.statusCode < 400) {
+      if (response.statusCode < 500) {
         return (ok: true, error: null);
       }
-      return (ok: false, error: 'HTTP ${response.statusCode}');
+      return (ok: false, error: '经出口请求 HTTP ${response.statusCode}');
     } on TimeoutException {
-      return (ok: false, error: '请求超时');
+      return (ok: false, error: '经出口请求超时');
     } catch (e) {
       final String raw = '$e'.toLowerCase();
       return (
         ok: false,
         error: raw.contains('timed out') || raw.contains('timeout')
-            ? '请求超时'
-            : '无法连接',
+            ? '经出口请求超时'
+            : '经出口无法连接',
       );
     } finally {
       client.close(force: true);
     }
   }
 
-  /// Counts for the 一键应用 confirmation: pools that would be
-  /// overwritten with the global URL vs pools already carrying
-  /// exactly it.
-  ({int willCover, int alreadySame, int total}) get probeUrlApplyPreview {
+  /// Counts for the 一键应用 / 定时应用 confirmations, split by
+  /// what applying does to each pool: [overwriteOwn] pools carry
+  /// a different own URL that would be overwritten, [pinFollowing]
+  /// pools currently follow the global URL (empty own URL) and
+  /// would have the current global URL written into them (pinned:
+  /// later global changes no longer reach them), [alreadySame]
+  /// pools already carry exactly the global URL. [willCover] is
+  /// overwriteOwn + pinFollowing, kept for existing callers.
+  ({
+    int willCover,
+    int overwriteOwn,
+    int pinFollowing,
+    int alreadySame,
+    int total
+  }) get probeUrlApplyPreview {
     final String global = globalProbeUrl;
     int same = 0;
+    int overwriteOwn = 0;
+    int pinFollowing = 0;
     for (final ExitPool pool in _profile.pools) {
-      if ((pool.urltestUrl ?? '').trim() == global) same++;
+      final String own = (pool.urltestUrl ?? '').trim();
+      if (own == global) {
+        same++;
+      } else if (own.isEmpty) {
+        pinFollowing++;
+      } else {
+        overwriteOwn++;
+      }
     }
     return (
-      willCover: _profile.pools.length - same,
+      willCover: overwriteOwn + pinFollowing,
+      overwriteOwn: overwriteOwn,
+      pinFollowing: pinFollowing,
       alreadySame: same,
       total: _profile.pools.length,
     );
@@ -2668,6 +2724,18 @@ class EngineController extends ChangeNotifier {
   int _probeUrlApplyIntervalDays = 0;
   int get probeUrlApplyIntervalDays => _probeUrlApplyIntervalDays;
 
+  /// Whether turning the schedule on (or changing it to [days])
+  /// would apply immediately because it is already due: never
+  /// applied, or last applied at least [days] ago. The settings
+  /// page confirms with the user first in that case, since the
+  /// immediate apply overwrites every pool's own URL and pins
+  /// pools that currently follow the global URL.
+  bool probeUrlScheduleWouldApplyImmediately(int days) {
+    if (days <= 0) return false;
+    final DateTime? last = _probeUrlLastAppliedAt;
+    return last == null || _clock().difference(last) >= Duration(days: days);
+  }
+
   void setProbeUrlApplyIntervalDays(int days) {
     _probeUrlApplyIntervalDays =
         const <int>{0, 1, 7, 30}.contains(days) ? days : 0;
@@ -2680,9 +2748,11 @@ class EngineController extends ChangeNotifier {
   }
 
   /// 一键应用： write the global probe URL into every pool.
-  /// Returns the covered / already-same counts and logs them;
+  /// Returns the covered counts split into overwritten-own vs
+  /// pinned-following (see [probeUrlApplyPreview]) and logs them;
   /// stamps the last-applied time (scheduled apply shares this).
-  ({int covered, int alreadySame}) applyGlobalProbeUrlToAllPools({
+  ({int covered, int overwrittenOwn, int pinnedFollowing, int alreadySame})
+      applyGlobalProbeUrlToAllPools({
     String source = '一键应用',
   }) {
     final preview = probeUrlApplyPreview;
@@ -2703,10 +2773,18 @@ class EngineController extends ChangeNotifier {
     }
     _probeUrlLastAppliedAt = _clock();
     _persistEngineState();
-    _log('info',
-        '测速网址$source：覆盖 ${preview.willCover} 池，已相同 ${preview.alreadySame} 池（$global）');
+    _log(
+        'info',
+        '测速网址$source：覆盖自带网址 ${preview.overwriteOwn} 池，'
+            '写死跟随全局 ${preview.pinFollowing} 池，'
+            '已相同 ${preview.alreadySame} 池（$global）');
     notifyListeners();
-    return (covered: preview.willCover, alreadySame: preview.alreadySame);
+    return (
+      covered: preview.willCover,
+      overwrittenOwn: preview.overwriteOwn,
+      pinnedFollowing: preview.pinFollowing,
+      alreadySame: preview.alreadySame,
+    );
   }
 
   /// 清空跟随全局： clear every pool's own probe URL so all
@@ -2736,10 +2814,7 @@ class EngineController extends ChangeNotifier {
   Future<void> _maybeScheduledProbeUrlApply() async {
     final int days = _probeUrlApplyIntervalDays;
     if (days <= 0 || _disposed) return;
-    final DateTime? last = _probeUrlLastAppliedAt;
-    if (last != null && _clock().difference(last) < Duration(days: days)) {
-      return;
-    }
+    if (!probeUrlScheduleWouldApplyImmediately(days)) return;
     applyGlobalProbeUrlToAllPools(source: '定时应用');
   }
 
@@ -6812,6 +6887,24 @@ class EngineController extends ChangeNotifier {
   /// 测速 (and the health remedy) forces a probe regardless.
   final Map<String, DateTime> _lastPoolProbeAt = <String, DateTime>{};
 
+  /// Last whole-round attempt that measured nothing, per pool.
+  /// A failed round is still a real probe: without this the
+  /// ledger stayed at the last success, the card read
+  /// 测速已到期 forever, and due-checks kept re-firing a round
+  /// that had just failed. Kept separate from
+  /// [_lastPoolProbeAt] so a failure never poses as a success.
+  final Map<String, DateTime> _lastPoolProbeAttemptAt = <String, DateTime>{};
+  final Set<String> _lastPoolProbeAllFailed = <String>{};
+
+  void _stampPoolProbeAttempt(String poolId, {required bool allFailed}) {
+    _lastPoolProbeAttemptAt[poolId] = _clock();
+    if (allFailed) {
+      _lastPoolProbeAllFailed.add(poolId);
+    } else {
+      _lastPoolProbeAllFailed.remove(poolId);
+    }
+  }
+
   /// Effective kernel probe interval for [pool], by selector
   /// mode from the 测速规则 settings: 自动 urltestIntervalMinutes,
   /// 智能 smartUrltestIntervalSeconds, 故障转移
@@ -6863,6 +6956,8 @@ class EngineController extends ChangeNotifier {
   ({
     DateTime? lastProbeAt,
     DateTime? nextProbeAt,
+    DateTime? lastAttemptAt,
+    bool lastAttemptAllFailed,
     Duration interval,
     int toleranceMs
   }) poolProbeTiming(ExitPool pool) {
@@ -6878,11 +6973,19 @@ class EngineController extends ChangeNotifier {
       ]);
     }
     final Duration interval = _effectivePoolInterval(pool);
+    final DateTime? attempt = _lastPoolProbeAttemptAt[pool.id];
+    final bool allFailed = _lastPoolProbeAllFailed.contains(pool.id);
+    final DateTime? clockBase =
+        allFailed && attempt != null && (last == null || attempt.isAfter(last))
+            ? attempt
+            : last;
     return (
       lastProbeAt: last,
-      nextProbeAt: pool.selectorType == SelectorType.manual || last == null
+      nextProbeAt: pool.selectorType == SelectorType.manual || clockBase == null
           ? null
-          : last.add(interval),
+          : clockBase.add(interval),
+      lastAttemptAt: attempt,
+      lastAttemptAllFailed: allFailed,
       interval: interval,
       toleranceMs: effectivePoolToleranceMs(pool),
     );
@@ -6941,6 +7044,16 @@ class EngineController extends ChangeNotifier {
       urltestPoolIds(_profile, _nodes).contains(poolId);
 
   bool _poolProbeDue(String poolId, Duration interval) {
+    // A just-failed whole round suppresses补测 until its own
+    // interval elapses, even though members still read
+    // unmeasured/failed: re-firing immediately only repeats
+    // the same failure (bad probe URL, dead exit).
+    final DateTime? attempt = _lastPoolProbeAttemptAt[poolId];
+    if (_lastPoolProbeAllFailed.contains(poolId) &&
+        attempt != null &&
+        _clock().difference(attempt) < interval) {
+      return false;
+    }
     final ExitPool? pool = _profile.poolById(poolId);
     if (pool != null && poolHasUnmeasuredMember(pool)) return true;
     final DateTime? last = _lastPoolProbeAt[poolId];
@@ -6952,6 +7065,7 @@ class EngineController extends ChangeNotifier {
     for (final String id in poolIds) {
       final DateTime? last = _lastPoolProbeAt[id];
       if (last == null || stamp.isAfter(last)) _lastPoolProbeAt[id] = stamp;
+      _lastPoolProbeAllFailed.remove(id);
     }
   }
 
@@ -7486,6 +7600,18 @@ class EngineController extends ChangeNotifier {
   final List<void Function()> _groupsWaiters = <void Function()>[];
 
   void _onGroups(List<KernelGroup> groups) {
+    // Snapshot the UI-visible selection / probe-ledger state:
+    // a kernel re-pick or a fresh ledger stamp must reach the
+    // home orb node information and pool cards even when no
+    // latency value changed (recording latencies notifies via
+    // the app controller, but selection/timing alone did not).
+    final Map<String, String> selectionsBefore =
+        Map<String, String>.of(_groupSelections);
+    final Map<String, DateTime> probeBefore =
+        Map<String, DateTime>.of(_lastPoolProbeAt);
+    final Map<String, DateTime> attemptBefore =
+        Map<String, DateTime>.of(_lastPoolProbeAttemptAt);
+    final Set<String> allFailedBefore = Set<String>.of(_lastPoolProbeAllFailed);
     final tags = _compiledTags();
     final Map<String, String> nodeIdByTag = tags.tagToNodeId;
     final Map<String, ({int? ms, String? error})> changed =
@@ -7635,6 +7761,17 @@ class EngineController extends ChangeNotifier {
     }
     // Kernel re-pick may have moved the primary exit.
     _syncNotificationLabels();
+    bool mapChanged<K, V>(Map<K, V> before, Map<K, V> after) =>
+        before.length != after.length ||
+        before.entries.any((MapEntry<K, V> e) => after[e.key] != e.value);
+    if (changed.isNotEmpty ||
+        mapChanged(selectionsBefore, _groupSelections) ||
+        mapChanged(probeBefore, _lastPoolProbeAt) ||
+        mapChanged(attemptBefore, _lastPoolProbeAttemptAt) ||
+        allFailedBefore.length != _lastPoolProbeAllFailed.length ||
+        !allFailedBefore.containsAll(_lastPoolProbeAllFailed)) {
+      notifyListeners();
+    }
   }
 
   /// Manual 测速全部： force-sweeps every urltest pool group and
@@ -7760,6 +7897,7 @@ class EngineController extends ChangeNotifier {
       return false;
     }
     if (!poolHasUnmeasuredMember(pool)) return false;
+    if (!_poolProbeDue(poolId, _effectivePoolInterval(pool))) return false;
     if ((_urlTestSweepPoolIds?.contains(poolId) ?? false) ||
         _probingExitPoolId == poolId) {
       return false;
@@ -7870,6 +8008,11 @@ class EngineController extends ChangeNotifier {
           fastestNodeId = e.key;
         }
       }
+    }
+    if (results.isNotEmpty && ok == 0 && unsupported < results.length) {
+      _stampPoolProbeAttempt(poolId, allFailed: true);
+    } else if (ok > 0) {
+      _stampPoolProbeAttempt(poolId, allFailed: false);
     }
     notifyListeners();
     return (
@@ -8019,6 +8162,12 @@ class EngineController extends ChangeNotifier {
         for (final MapEntry<String, int> e in _urlTestTimes.entries)
           e.key: DateTime.fromMillisecondsSinceEpoch(e.value * 1000),
       });
+      final Set<String> memberIds = membersByPool[poolId] ?? const <String>{};
+      final bool anyOk = memberIds.any((String id) => results[id] != null);
+      // Whole round measured nothing: stamp the attempt so the
+      // card shows 已测 · 全部失败 · 下次 … and due-checks wait
+      // one interval instead of reading 已到期 and re-firing.
+      _stampPoolProbeAttempt(poolId, allFailed: memberIds.isNotEmpty && !anyOk);
     }
     notifyListeners();
     return results;

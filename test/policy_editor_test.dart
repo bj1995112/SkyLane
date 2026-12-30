@@ -11,6 +11,7 @@ import 'package:skylane/core/models.dart';
 import 'package:skylane/core/presets.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/ui/pages/strategy_page.dart';
+import 'package:skylane/ui/widgets/pool_expansion_panel.dart';
 
 ProxyNode _node(String id, String name, String region) => ProxyNode(
       id: id,
@@ -87,18 +88,29 @@ void main() {
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
 
-    // Bound pool members are listed for single choice; the top
-    // banner names the current designation (effective first
-    // member HK 01) with the shared ◎ 定位已选 button.
-    expect(find.textContaining('选择节点（AI池 · 2 个）'), findsOneWidget);
+    // The corresponding pool's standard panel, complete and
+    // unchanged: mode segments, edit capsule, enable-policy
+    // switch and the current-node banner (effective first
+    // member HK 01) with the shared ◎ 定位当前 button.
+    expect(find.byType(PoolExpansionPanel), findsOneWidget);
+    expect(find.text('编辑出口池'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(PoolExpansionPanel),
+        matching: find.text('启用策略'),
+      ),
+      findsOneWidget,
+    );
+    for (final String segment in <String>['故障转移', '负载均衡']) {
+      expect(find.text(segment), findsWidgets, reason: segment);
+    }
     // Rule editor shows only the global state sentence; the
     // switch itself lives in settings / pool panel.
     expect(find.textContaining('全局手动故障切换：'), findsOneWidget);
     expect(find.textContaining('在设置和出口池面板改'), findsOneWidget);
-    expect(find.text('当前指定'), findsOneWidget);
-    expect(find.text('定位已选'), findsOneWidget);
-    expect(find.text('HK 01'), findsNWidgets(2)); // banner + row
-    expect(find.text('JP 01'), findsOneWidget);
+    expect(find.text('当前节点'), findsOneWidget);
+    expect(find.text('定位当前'), findsOneWidget);
+    expect(find.text('HK 01'), findsWidgets); // banner (+ row below fold)
 
     await tester.ensureVisible(find.text('JP 01'));
     await tester.pump(const Duration(milliseconds: 300));
@@ -143,8 +155,7 @@ void main() {
             of: find.text('本规则手动指定节点'), matching: find.byType(Row)),
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('还没有节点'), findsOneWidget);
-    expect(find.textContaining('导入订阅'), findsWidgets);
+    expect(find.textContaining('池内暂无节点'), findsOneWidget);
   });
 
   testWidgets('pool editor prefills name and explicit membership',
@@ -262,7 +273,7 @@ void main() {
     app.state.manualNodes.add(_node('jp1', 'JP 01', 'JP'));
     final EngineController engine = EngineController(app: app);
     engine.selectPreset('preset-full');
-    tester.view.physicalSize = const Size(780, 1688);
+    tester.view.physicalSize = const Size(780, 2400);
     tester.view.devicePixelRatio = 2.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -286,7 +297,7 @@ void main() {
     expect(find.text('规则表最前'), findsOneWidget);
     expect(find.text('国内直连之前'), findsOneWidget);
     expect(find.text('国内直连之后'), findsOneWidget);
-    expect(find.text('末尾'), findsOneWidget);
+    expect(find.text('末尾（兜底之前）'), findsOneWidget);
     expect(find.text('匹配条件'), findsOneWidget);
     expect(find.text('从已有规则复制条件（可选）'), findsOneWidget);
     expect(find.text('处置方式'), findsOneWidget);

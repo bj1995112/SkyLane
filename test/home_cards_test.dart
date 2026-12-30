@@ -109,14 +109,30 @@ void main() {
     // Default borrowed form.
     expect(find.text('流量与会话'), findsOneWidget);
     expect(find.text('快捷操作'), findsNothing);
-    expect(find.text('今日合计'), findsOneWidget);
+    expect(find.text('今日流量'), findsOneWidget);
 
     Future<void> reveal(Finder finder, double delta) async {
-      await tester.scrollUntilVisible(
-        finder,
-        delta,
-        scrollable: find.byType(Scrollable).first,
-      );
+      try {
+        await tester.scrollUntilVisible(
+          finder,
+          delta,
+          scrollable: find.byType(Scrollable).first,
+        );
+      } on StateError {
+        // Target sits the other way (tall cards + retained
+        // scroll position after reordering): jump to the far
+        // end and scroll back.
+        await tester.drag(
+          find.byType(Scrollable).first,
+          Offset(0, delta > 0 ? 3000 : -3000),
+        );
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.scrollUntilVisible(
+          finder,
+          delta,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
       await tester.ensureVisible(finder);
       await tester.pump(const Duration(milliseconds: 300));
     }
@@ -141,7 +157,15 @@ void main() {
     await tester.tap(find.text('添加卡片'));
     await settle();
     expect(find.text('卡片库'), findsOneWidget);
-    expect(find.text('今日流量'), findsNothing);
+    // No standalone 今日流量 card in the library (the label now
+    // lives as a stat inside the traffic card behind the sheet).
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('今日流量'),
+      ),
+      findsNothing,
+    );
     expect(find.text('延迟'), findsNothing);
     await tester.tap(find.text('网络出口'));
     await settle();
@@ -167,8 +191,15 @@ void main() {
     await reveal(find.text('完成'), -300);
     await tester.tap(find.text('完成'));
     await tester.pump(const Duration(milliseconds: 400));
-    await reveal(find.text('今日合计'), 300);
-    expect(find.text('今日合计'), findsOneWidget);
+    // Back to the top first: the taller traffic card may sit
+    // above the retained scroll position after reordering.
+    await tester.drag(
+      find.byType(Scrollable).first,
+      const Offset(0, 3000),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    await reveal(find.text('今日流量'), 300);
+    expect(find.text('今日流量'), findsOneWidget);
     expect(find.text('场景切换'), findsNothing);
     await reveal(find.text('当前出口'), 300);
     expect(find.text('当前出口'), findsOneWidget);

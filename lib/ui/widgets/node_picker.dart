@@ -13,6 +13,20 @@ import 'common_widgets.dart';
 import 'exit_node_tile.dart';
 import 'locate_current.dart';
 
+/// Unsupported-node wording: [ExitNode.isUnsupported] covers both
+/// xhttp transports and Tailscale endpoints, but they are different
+/// reasons and must never share the xhttp label. `node_view` labels
+/// Tailscale endpoints with protocol `Tailscale`, which is how the
+/// row tells them apart without a model change.
+bool isTailscaleExitNode(ExitNode node) => node.protocol == 'Tailscale';
+
+String unsupportedNodeChipLabel(ExitNode node) =>
+    isTailscaleExitNode(node) ? 'Tailscale 不支持' : 'xhttp 不支持';
+
+String unsupportedNodeDetailLabel(ExitNode node) => isTailscaleExitNode(node)
+    ? 'Tailscale 端点 · 内核未包含该组件 · 已排除出出口池'
+    : 'xhttp 传输 · 内核不支持 · 已排除出出口池';
+
 /// Favorite scope wording shared by every node list.
 String nodeFavoriteScopeLabel(FavoriteScope scope) => switch (scope) {
       FavoriteScope.global => '全局收藏',
@@ -138,7 +152,7 @@ String poolProbeSummaryMessage(
   if (summary.ok == 0) {
     return english
         ? '$poolName tested: none of ${summary.measured} reachable$unsupported$unmeasuredLabel ($path)'
-        : '「$poolName」测速完成：可测的 ${summary.measured} 个均未连通$unsupported$unmeasuredLabel（$path）';
+        : '「$poolName」测速完成：可测的 ${summary.measured} 个${summary.viaUrltest ? '均未测通（超时/无报告）' : '均未连通'}$unsupported$unmeasuredLabel（$path）';
   }
   final String fastest = fastestName == null || summary.fastestMs == null
       ? ''
@@ -369,7 +383,17 @@ class NodePickerRow extends StatelessWidget {
               ? () => showSkySnackBar(context, '这是订阅信息节点（${node.name}），不能设为出口')
               : node.isUnsupported
                   ? () => showSkySnackBar(
-                      context, '「${node.name}」是 xhttp 传输，当前内核不支持，已排除出出口池')
+                        context,
+                        isTailscaleExitNode(node)
+                            ? context.pick(
+                                '「${node.name}」是 Tailscale 端点，当前内核构建未包含该组件，暂不支持，已排除出出口池',
+                                '"${node.name}" is a Tailscale endpoint; this core build does not include that component, so it is excluded from exit pools',
+                              )
+                            : context.pick(
+                                '「${node.name}」是 xhttp 传输，当前内核不支持，已排除出出口池',
+                                '"${node.name}" uses xhttp transport, which the core does not support; it is excluded from exit pools',
+                              ),
+                      )
                   : onTap,
           onLongPress: node.isInfo ? null : onNodeMenu,
           borderRadius: BorderRadius.circular(AppRadius.innerCard),
@@ -452,7 +476,9 @@ class NodePickerRow extends StatelessWidget {
                                 ),
                               ),
                               child: Text(
-                                context.tr(node.isInfo ? '信息' : 'xhttp 不支持'),
+                                context.tr(node.isInfo
+                                    ? '信息'
+                                    : unsupportedNodeChipLabel(node)),
                                 style: TextStyle(
                                   color: context.palette.warning,
                                   fontSize: AppType.label,
@@ -464,7 +490,8 @@ class NodePickerRow extends StatelessWidget {
                             node.isInfo
                                 ? context.tr('订阅信息 · 不是可用出口')
                                 : node.isUnsupported
-                                    ? context.tr('xhttp 传输 · 内核不支持 · 已排除出出口池')
+                                    ? context
+                                        .tr(unsupportedNodeDetailLabel(node))
                                     : '${node.protocol}'
                                         '${extraDetail == null || extraDetail!.isEmpty ? '' : ' · $extraDetail'}'
                                         '${detourName == null ? '' : ' · 经 $detourName 中转'}',
@@ -703,26 +730,35 @@ class SpecialNodePickerRow extends StatelessWidget {
 /// 面板 / 规则编辑手动指定节点）: crosshair icon + short label in a
 /// violet-tinted capsule, 44dp tall, label wraps instead of
 /// shrinking at large text scales. [label] arrives already
-/// localised （定位当前 / 定位已选）.
+/// localised （定位当前 / 定位已选）. The two labels are kept by
+/// scope — 定位当前 finds the pool's current exit, 定位已选 finds
+/// the node designated in this picker — and [hint] states that
+/// scope the same way everywhere (tooltip + semantics), so the
+/// short label never has to carry the explanation alone.
 class LocateCurrentButton extends StatelessWidget {
   const LocateCurrentButton({
     super.key,
     required this.label,
     required this.onTap,
+    this.hint,
   });
 
   final String label;
   final VoidCallback? onTap;
+
+  /// Scope explanation, already localised; null = label only.
+  final String? hint;
 
   @override
   Widget build(BuildContext context) {
     final bool enabled = onTap != null;
     final Color fg =
         enabled ? AppColors.accentViolet : context.palette.textMuted;
-    return Semantics(
+    final Widget button = Semantics(
       button: true,
       enabled: enabled,
       label: label,
+      hint: hint,
       child: Material(
         color: AppColors.accentViolet.withValues(alpha: enabled ? 0.12 : 0.05),
         borderRadius: BorderRadius.circular(AppRadius.pill),
@@ -761,6 +797,8 @@ class LocateCurrentButton extends StatelessWidget {
         ),
       ),
     );
+    if (hint == null || hint!.isEmpty) return button;
+    return Tooltip(message: hint!, child: button);
   }
 }
 
@@ -782,6 +820,7 @@ class CurrentNodeBanner extends StatelessWidget {
     required this.onLocate,
     this.subtitle,
     this.locateButtonKey,
+    this.locateHint,
   });
 
   final String title;
@@ -791,6 +830,10 @@ class CurrentNodeBanner extends StatelessWidget {
   final String locateLabel;
   final VoidCallback? onLocate;
   final Key? locateButtonKey;
+
+  /// Scope explanation for the locate button (see
+  /// [LocateCurrentButton.hint]); already localised.
+  final String? locateHint;
 
   @override
   Widget build(BuildContext context) {
@@ -837,7 +880,7 @@ class CurrentNodeBanner extends StatelessWidget {
                 ),
                 Text(
                   current?.name ?? emptyText,
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: AppText.of(context).body().copyWith(
                         fontWeight: FontWeight.w700,
@@ -846,7 +889,7 @@ class CurrentNodeBanner extends StatelessWidget {
                 if (subtitle != null && subtitle!.isNotEmpty)
                   Text(
                     subtitle!,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: AppText.of(context)
                         .bodySmall()
@@ -859,6 +902,7 @@ class CurrentNodeBanner extends StatelessWidget {
           LocateCurrentButton(
             key: locateButtonKey,
             label: locateLabel,
+            hint: locateHint,
             onTap: onLocate,
           ),
         ],
@@ -1216,7 +1260,7 @@ class _NodePickerListState extends State<NodePickerList> {
   void _openSortDrawer() {
     showFilterDrawer(
       context,
-      title: '组内排序',
+      title: '池内排序',
       footerNote: context.pick(
         '收藏节点始终置顶（全局收藏在仅本池收藏之前），排序只决定同层顺序。',
         'Favorites always stay pinned (global before pool-only); '
@@ -1394,6 +1438,11 @@ class _NodePickerListState extends State<NodePickerList> {
                       '${selected.latencyLabel}'),
           locateLabel:
               widget.locateLabel ?? context.pick('定位已选', 'Locate pick'),
+          locateHint: widget.locateLabel == null
+              ? context.pick(
+                  '在本列表里找到已指定的节点', 'Find the designated node in this list')
+              : context.pick(
+                  '在本列表里找到上方横幅所指的节点', 'Find the node named above in this list'),
           locateButtonKey: const ValueKey<String>('node-picker-locate'),
           onLocate: () => _locateSelected(),
         ),

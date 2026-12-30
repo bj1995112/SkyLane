@@ -147,6 +147,62 @@ class _SceneNameDialogState extends State<_SceneNameDialog> {
   }
 }
 
+/// Overview fallback wording, from the profile's actual final
+/// route — never a blanket 代理. Mirrors the compiler: finalDirect
+/// goes direct; otherwise route.final points at [finalPoolId]
+/// (falling back to the first pool), a manual pool pinned to
+/// REJECT / DIRECT rejects / goes direct, and a final pool with
+/// no usable member rejects instead of going direct. Returns
+/// (Chinese, English) for `context.pick`.
+(String, String) strategyFallbackLabels(
+  RoutingProfile profile, {
+  List<ProxyNode> nodes = const <ProxyNode>[],
+}) {
+  if (profile.finalDirect) return ('直连', 'Direct');
+  final ExitPool? pool = profile.poolById(profile.finalPoolId) ??
+      (profile.pools.isEmpty ? null : profile.pools.first);
+  if (pool == null) {
+    return ('拦截（无兜底出口池）', 'Reject (no fallback pool)');
+  }
+  if (!pool.isChain && pool.selectorType == SelectorType.manual) {
+    if (pool.selectedNodeId == kRejectMemberId) {
+      return ('拦截 · ${pool.name}', 'Reject · ${pool.name}');
+    }
+    if (pool.selectedNodeId == kDirectMemberId) {
+      return pool.includeDirect
+          ? ('直连 · ${pool.name}', 'Direct · ${pool.name}')
+          : (
+              '拦截 · ${pool.name}（指定直连已失效）',
+              'Reject · ${pool.name} (direct pin no longer offered)'
+            );
+    }
+  }
+  final Set<String> excluded = pool.excludedNodeIds.toSet();
+  final bool hasMember = pool.isChain
+      ? pool.chainNodeIds.every(
+          (String id) => nodes.any(
+            (ProxyNode n) => n.id == id && n.isUsableExit,
+          ),
+        )
+      : nodes.any(
+          (ProxyNode n) =>
+              n.isUsableExit &&
+              !excluded.contains(n.id) &&
+              (pool.nodeIds.contains(n.id) || poolDynamicMatches(pool, n)),
+        );
+  if (!hasMember && (pool.isChain || !pool.includeDirect)) {
+    return (
+      '拦截 · ${pool.name}（池内暂无可用成员）',
+      'Reject · ${pool.name} (no usable pool members)'
+    );
+  }
+  if (!hasMember && !pool.isChain && pool.includeDirect) {
+    // Only the DIRECT member can carry traffic.
+    return ('直连 · ${pool.name}', 'Direct · ${pool.name}');
+  }
+  return ('代理池 · ${pool.name}', 'Proxy pool · ${pool.name}');
+}
+
 class StrategyPage extends StatefulWidget {
   const StrategyPage({
     super.key,
@@ -158,6 +214,8 @@ class StrategyPage extends StatefulWidget {
     this.simRequestId = 0,
     this.rulePrefillDomain,
     this.rulePrefillPackage,
+    this.rulePrefillDomains = const <String>[],
+    this.rulePrefillPackages = const <String>[],
     this.rulePrefillName,
     this.ruleRequestId = 0,
     this.onOpenInsights,
@@ -186,9 +244,14 @@ class StrategyPage extends StatefulWidget {
   final int simRequestId;
 
   /// 洞察 → 加入规则： open 新建规则 prefilled with this domain
-  /// (or package) when [ruleRequestId] changes.
+  /// (or package) when [ruleRequestId] changes. The single-value
+  /// props stay for the detail-sheet entry; the batch lists carry
+  /// a multi-select from 洞察 and are merged with (and deduped
+  /// against) the single values into one 任一命中 (OR) rule.
   final String? rulePrefillDomain;
   final String? rulePrefillPackage;
+  final List<String> rulePrefillDomains;
+  final List<String> rulePrefillPackages;
   final String? rulePrefillName;
   final int ruleRequestId;
 
@@ -319,7 +382,7 @@ class _StrategyPageState extends State<StrategyPage> {
   int _poolSpeedDone = 0;
   int _poolSpeedTotal = 0;
 
-  /// 测速本组 from the shared pool panel: same sweep + reporting
+  /// 测速本池 from the shared pool panel: same sweep + reporting
   /// as the proxy page (urltest while connected, TCP otherwise).
   Future<void> _speedTestPool(ExitGroup group, List<ExitNode> nodes) async {
     final AppController? controller = widget.controller;
@@ -340,7 +403,7 @@ class _StrategyPageState extends State<StrategyPage> {
         for (final String id in group.candidateIds)
           if (byId[id] != null) byId[id]!,
       ],
-      scopeLabel: '本组',
+      scopeLabel: '本池',
       poolId: group.id,
       onProgress: (int done, int total) {
         if (mounted) {
@@ -672,12 +735,16 @@ class _StrategyPageState extends State<StrategyPage> {
 
   void _openPrefilledRule() {
     if (!mounted || widget.traceOnly) return;
-    _subPage = '总览';
+    if (_subPage != '总览') {
+      setState(() => _subPage = '总览');
+    }
     _editPolicy(
       null,
       prefillName: widget.rulePrefillName,
       prefillDomain: widget.rulePrefillDomain,
       prefillPackage: widget.rulePrefillPackage,
+      prefillDomains: widget.rulePrefillDomains,
+      prefillPackages: widget.rulePrefillPackages,
     );
   }
 
@@ -1672,11 +1739,11 @@ class _StrategyPageState extends State<StrategyPage> {
               stat('${enabled.length}/${_profile.policies.length}',
                   context.pick('启用策略', 'Enabled')),
               const SizedBox(width: AppSpacing.sm),
-              stat(
-                  _profile.finalDirect
-                      ? context.tr('直连')
-                      : context.pick('代理', 'Proxy'),
-                  context.pick('兜底去向', 'Fallback')),
+              stat(() {
+                final (String zh, String en) =
+                    strategyFallbackLabels(_profile, nodes: _engine.nodes);
+                return context.pick(zh, en);
+              }(), context.pick('兜底去向', 'Fallback')),
               const SizedBox(width: AppSpacing.sm),
               stat('$proxy · $direct · $block',
                   context.pick('代理 · 直连 · 拦截', 'Proxy · Direct · Reject')),
@@ -1728,7 +1795,11 @@ class _StrategyPageState extends State<StrategyPage> {
       (
         '出口池',
         '${_profile.pools.length} 个池',
-        '兜底${_profile.finalDirect ? '直连' : '代理'}',
+        () {
+          final (String zh, String en) =
+              strategyFallbackLabels(_profile, nodes: _engine.nodes);
+          return context.pick('兜底$zh', 'Fallback: $en');
+        }(),
         Icons.group_work_outlined,
         AppColors.catGreen,
         '出口池',
@@ -2507,7 +2578,7 @@ class _StrategyPageState extends State<StrategyPage> {
               scene,
               subtitleOverride:
                   '自定义 · ${scene.policies.where((FlowPolicy p) => p.enabled).length} 条启用策略 · '
-                  '兜底${scene.finalDirect ? '直连' : '代理'}',
+                  '兜底${strategyFallbackLabels(scene, nodes: _engine.nodes).$1}',
               onApply: () => _engine.applyUserScenario(scene),
               previewProfile: _engine.previewUserScenario(scene),
               onRename: () => _renameUserScene(scene),
@@ -3308,7 +3379,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                   '规则集 ${landed.ruleSets.map((r) => r.logicalTag).toSet().length} 套'),
                           TagChip(label: '出口池 ${landed.pools.length} 个'),
                           TagChip(
-                              label: '兜底${landed.finalDirect ? '直连' : '代理'}'),
+                              label:
+                                  '兜底${strategyFallbackLabels(landed, nodes: _engine.nodes).$1}'),
                           TagChip(
                               label: 'QUIC 拦截${landed.blockQuic ? '开' : '关'}'),
                         ],
@@ -4019,20 +4091,20 @@ class _StrategyPageState extends State<StrategyPage> {
             metaLine: '${members.length}节点'
                 '${excludedIds.isEmpty ? '' : ' · 已排除 ${excludedIds.length}'}'
                 ' · ${refCount == 0 ? '未被引用' : '被 $refCount 条策略引用'}',
-            timingLine: model == null || model.isChain
-                ? '按跳顺序拨号 · 不定期测速'
-                : selector == SelectorType.manual
-                    ? '手动固定'
-                    : () {
-                        final timing = _engine.poolProbeTiming(model);
-                        String clock(DateTime at) =>
-                            '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
-                        if (timing.lastProbeAt == null) {
-                          return _engine.connected ? '等待首次测速' : '连接后首次测速';
-                        }
-                        return '${clock(timing.lastProbeAt!)} 已测'
-                            '${timing.nextProbeAt == null ? '' : timing.nextProbeAt!.isAfter(DateTime.now()) ? ' · 下次 ${clock(timing.nextProbeAt!)}' : ' · 测速已到期'}';
-                      }(),
+            timingLine: model == null
+                ? ''
+                : poolTimingLine(
+                    lastProbeAt: _engine.poolProbeTiming(model).lastProbeAt,
+                    nextProbeAt: _engine.poolProbeTiming(model).nextProbeAt,
+                    lastAttemptAt: _engine.poolProbeTiming(model).lastAttemptAt,
+                    lastAttemptAllFailed:
+                        _engine.poolProbeTiming(model).lastAttemptAllFailed,
+                    connected: _engine.connected,
+                    manual: selector == SelectorType.manual,
+                    chain: model.isChain,
+                    manualFailoverEnabled: _engine.manualFailoverEnabled,
+                    compact: true,
+                  ),
             latencyText: () {
               final int? ms = current?.node == null
                   ? null
@@ -4078,29 +4150,18 @@ class _StrategyPageState extends State<StrategyPage> {
                       latency: widget.controller?.latencyOf(n.id),
                     ),
                 ];
-                final List<String> candidateIds =
-                    members.map((ProxyNode n) => n.id).toList();
-                final ExitGroup group = ExitGroup(
-                  id: model.id,
-                  name: model.name,
-                  purpose: '策略出口池',
-                  mode: poolModeLabelOf(selector),
-                  candidateIds: candidateIds,
-                  selectedExitId: selectedNodeId ?? '',
+                final ExitGroup group = exitGroupForPool(
+                  pool: model,
+                  members: members,
+                  candidates: candidates,
+                  selectedNodeId: selectedNodeId,
                   ruleCount: refCount,
-                  description: '',
-                  allCandidateIds:
-                      candidates.map((ProxyNode n) => n.id).toList(),
-                  excludedIds: excludedIds
-                      .where((String id) =>
-                          candidates.any((ProxyNode n) => n.id == id))
-                      .toList(),
                   policiesEnabled: refCount == 0
                       ? null
                       : _profile.policies
                           .where((p) => p.poolId == pool.id)
                           .any((p) => p.enabled),
-                  chainIds: model.chainNodeIds,
+                  purpose: '策略出口池',
                 );
                 return PoolExpansionPanel(
                   key: ValueKey<String>('pool-panel-${pool.id}'),
@@ -4358,9 +4419,12 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           const SizedBox(height: AppSpacing.xs),
           Text(
-            '单选一个来源：默认 SagerNet 官方最稳，可切 DustinWin 国内优化，'
-            '也可使用下方保存的自定义来源。切换后下属规则同步勾选，'
-            '旧来源同步取消，自定义集不受影响。',
+            '单选一个来源：默认 SagerNet（推荐），也可切 DustinWin，'
+            '或使用下方保存的自定义来源。切换后果：新来源下属规则集会全部启用'
+            '（原先单独关掉的也会重新打开），旧来源下属规则集同步取消，'
+            '自定义集不受影响；旧来源的本地缓存不会迁移到新来源，'
+            '新来源需要重新下载；下载失败也不会自动切回旧来源，'
+            '需要手动切回或重试更新。',
             style: AppText.of(context).caption(),
           ),
           const SizedBox(height: AppSpacing.s10),
@@ -6449,12 +6513,12 @@ class _StrategyPageState extends State<StrategyPage> {
             howZh = policyManual
                 ? '策略手动指定'
                 : kernelId != null
-                    ? '组内选中（内核上报）'
+                    ? '池内选中（内核上报）'
                     : '手动指定';
             howEn = policyManual
                 ? 'manually pinned by policy'
                 : kernelId != null
-                    ? 'selected in group (kernel-reported)'
+                    ? 'selected in pool (kernel-reported)'
                     : 'manually pinned';
           } else if (members.isNotEmpty) {
             node = members.first;
@@ -7118,15 +7182,130 @@ class _StrategyPageState extends State<StrategyPage> {
       {bool focusConditions = false,
       String? prefillName,
       String? prefillDomain,
-      String? prefillPackage}) async {
-    final TextEditingController nameController =
-        TextEditingController(text: policy?.name ?? prefillName ?? '');
+      String? prefillPackage,
+      List<String> prefillDomains = const <String>[],
+      List<String> prefillPackages = const <String>[]}) async {
+    // 洞察加入规则预填（单条 + 批量合并）：域名走域名后缀，IP 走
+    // ip_cidr（裸 IPv4 补 /32、裸 IPv6 补 /128，已带前缀的原样
+    // 保留），应用走包名条件；归一化后去重，多条件任一命中
+    // (OR)。位置与出口仍是编辑器里的默认项，由用户在保存前选，
+    // 这里不替用户落盘。
+    bool isIpv4(String v) {
+      final List<String> parts = v.split('.');
+      return parts.length == 4 &&
+          parts.every((String p) {
+            final int? n = int.tryParse(p);
+            return n != null && n >= 0 && n <= 255 && p == '$n';
+          });
+    }
+
+    bool isIpv6(String v) =>
+        v.contains(':') && RegExp(r'^[0-9a-f:.]+$').hasMatch(v);
+
+    (String, String)? destinationCondition(String raw) {
+      String v = raw.trim().toLowerCase();
+      if (v.isEmpty) return null;
+      // Bracketed IPv6, optionally with a port: [2001:db8::1]:443.
+      if (v.startsWith('[') && v.contains(']')) {
+        v = v.substring(1, v.indexOf(']'));
+      }
+      if (v.contains('://')) {
+        final String host = Uri.tryParse(v)?.host ?? '';
+        if (host.isNotEmpty) v = host;
+      }
+      String? prefix;
+      final int slash = v.lastIndexOf('/');
+      if (slash > 0) {
+        final String host = v.substring(0, slash);
+        final String tail = v.substring(slash + 1);
+        if ((isIpv4(host) || isIpv6(host)) && int.tryParse(tail) != null) {
+          prefix = tail;
+          v = host;
+        }
+      }
+      if (isIpv4(v)) return ('ip_cidr', '$v/${prefix ?? '32'}');
+      if (isIpv6(v)) return ('ip_cidr', '$v/${prefix ?? '128'}');
+      if (v.startsWith('*.')) v = v.substring(2);
+      final RegExpMatch? hostPort =
+          RegExp(r'^([a-z0-9.-]+):\d+$').firstMatch(v);
+      if (hostPort != null) v = hostPort.group(1)!;
+      while (v.startsWith('.')) {
+        v = v.substring(1);
+      }
+      while (v.endsWith('.')) {
+        v = v.substring(0, v.length - 1);
+      }
+      if (v.isEmpty) return null;
+      return ('domain_suffix', v);
+    }
+
+    final List<(String, String)> prefillConditions = <(String, String)>[];
+    if (policy == null) {
+      final Set<String> seen = <String>{};
+      void addCondition((String, String)? condition) {
+        if (condition == null) return;
+        if (seen.add('${condition.$1}=${condition.$2}')) {
+          prefillConditions.add(condition);
+        }
+      }
+
+      for (final String raw in <String>[
+        if (prefillDomain != null) prefillDomain,
+        ...prefillDomains,
+      ]) {
+        addCondition(destinationCondition(raw));
+      }
+      for (final String raw in <String>[
+        if (prefillPackage != null) prefillPackage,
+        ...prefillPackages,
+      ]) {
+        for (final String pkg in splitPackageNames(raw)) {
+          addCondition(('package_name', pkg));
+        }
+      }
+    }
+
+    String generatedPrefillName() {
+      if (prefillConditions.isEmpty) return '';
+      String display((String, String) c) => c.$1 == 'ip_cidr'
+          ? c.$2.replaceFirst(RegExp(r'/(32|128)$'), '')
+          : c.$2;
+      final String first = display(prefillConditions.first);
+      final int count = prefillConditions.length;
+      if (count == 1) return first;
+      final bool allPackages = prefillConditions
+          .every(((String, String) c) => c.$1 == 'package_name');
+      final bool allDestinations = prefillConditions
+          .every(((String, String) c) => c.$1 != 'package_name');
+      if (allPackages) {
+        return context.pick(
+            '$first 等 $count 个应用', '$first + ${count - 1} more apps');
+      }
+      if (allDestinations) {
+        return context.pick(
+            '$first 等 $count 个目的地', '$first + ${count - 1} more destinations');
+      }
+      return context.pick(
+          '$first 等 $count 项', '$first + ${count - 1} more items');
+    }
+
+    final String trimmedPrefillName = prefillName?.trim() ?? '';
+    final TextEditingController nameController = TextEditingController(
+      text: policy?.name ??
+          (trimmedPrefillName.isNotEmpty
+              ? trimmedPrefillName
+              : generatedPrefillName()),
+    );
     String copySourceId = '';
     FlowClass? conditionBase = policy?.flowClass;
-    FlowLogic logic = policy?.flowClass.logic ?? FlowLogic.or;
+    FlowLogic logic = prefillConditions.isNotEmpty
+        ? FlowLogic.or
+        : policy?.flowClass.logic ?? FlowLogic.or;
     bool invert = policy?.flowClass.invert ?? false;
     const int editableCap = 100;
-    List<(String, String)> allConditions = classConditions(policy?.flowClass);
+    List<(String, String)> allConditions = prefillConditions.isNotEmpty
+        ? prefillConditions
+        : classConditions(policy?.flowClass);
     List<(String, String)> hiddenConditions = allConditions.length > editableCap
         ? allConditions.sublist(editableCap)
         : const <(String, String)>[];
@@ -7135,35 +7314,18 @@ class _StrategyPageState extends State<StrategyPage> {
             : allConditions)
         .map(((String, String) r) => (r.$1, TextEditingController(text: r.$2)))
         .toList();
-    if (policy == null &&
-        ((prefillDomain?.isNotEmpty ?? false) ||
-            (prefillPackage?.isNotEmpty ?? false))) {
-      // 洞察加入规则预填：域名走后缀（IP 走 ip_cidr），应用走包名。
-      final String domain = prefillDomain?.trim() ?? '';
-      final bool isIpv4 = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$').hasMatch(domain);
-      conditionRows = <ConditionRow>[
-        if (domain.isNotEmpty)
-          (
-            isIpv4 || domain.contains(':') ? 'ip_cidr' : 'domain_suffix',
-            TextEditingController(
-                text: isIpv4
-                    ? '$domain/32'
-                    : domain.contains(':')
-                        ? '$domain/128'
-                        : domain),
-          )
-        else
-          (
-            'package_name',
-            TextEditingController(text: prefillPackage!.trim()),
-          ),
-      ];
-    }
     final List<String> ruleSetTags = <String>{
       for (final RuleSetRef r in _profile.ruleSets) r.logicalTag,
     }.toList()
       ..sort();
-    NewRulePlacement placement = NewRulePlacement.afterCn;
+    // Without a 国内直连 policy there is nothing to be before/after:
+    // afterCn would append behind the trailing catch-all （兜底） and
+    // the new rule could never match, so those two options are
+    // hidden and the default is 末尾（兜底之前）.
+    final bool hasCnDirect =
+        _profile.policies.any((FlowPolicy p) => p.id == 'policy-cn');
+    NewRulePlacement placement =
+        hasCnDirect ? NewRulePlacement.afterCn : NewRulePlacement.end;
     final GlobalKey conditionSectionKey = GlobalKey();
     bool focusScheduled = false;
     String behaviour = policy == null
@@ -7330,27 +7492,47 @@ class _StrategyPageState extends State<StrategyPage> {
                               style: AppText.of(context).caption()),
                           const SizedBox(height: AppSpacing.xs),
                           ChoiceChips(
-                            options: const <String>[
-                              '规则表最前',
-                              '国内直连之前',
-                              '国内直连之后',
-                              '末尾',
-                            ],
+                            options: hasCnDirect
+                                ? const <String>[
+                                    '规则表最前',
+                                    '国内直连之前',
+                                    '国内直连之后',
+                                    '末尾（兜底之前）',
+                                  ]
+                                : const <String>[
+                                    '规则表最前',
+                                    '末尾（兜底之前）',
+                                  ],
                             selected: switch (placement) {
                               NewRulePlacement.first => '规则表最前',
                               NewRulePlacement.beforeCn => '国内直连之前',
                               NewRulePlacement.afterCn => '国内直连之后',
-                              NewRulePlacement.end => '末尾',
+                              NewRulePlacement.end => '末尾（兜底之前）',
                             },
                             onSelected: (String v) => setSheetState(() {
                               placement = switch (v) {
                                 '规则表最前' => NewRulePlacement.first,
                                 '国内直连之前' => NewRulePlacement.beforeCn,
-                                '末尾' => NewRulePlacement.end,
+                                '末尾（兜底之前）' => NewRulePlacement.end,
                                 _ => NewRulePlacement.afterCn,
                               };
                             }),
                           ),
+                          if (!hasCnDirect)
+                            Padding(
+                              padding:
+                                  const EdgeInsets.only(top: AppSpacing.xs),
+                              child: Text(
+                                context.pick(
+                                  '当前没有「国内直连」策略，所以没有「国内直连之前 / 之后」；'
+                                      '「末尾（兜底之前）」放在兜底策略之前，仍能命中。',
+                                  'There is no China-direct policy, so before/after '
+                                      'options are hidden; the end option sits before '
+                                      'the fallback and can still match.',
+                                ),
+                                style: AppText.of(context).caption(),
+                              ),
+                            ),
                         ],
                         const SizedBox(height: AppSpacing.md),
                         Container(
@@ -7601,29 +7783,12 @@ class _StrategyPageState extends State<StrategyPage> {
                                 ),
                               ),
                             if (manualNode) ...<Widget>[
-                              if (pool?.isChain ?? false)
+                              if (pool?.isChain ?? false) ...<Widget>[
                                 Text(
                                   '出口是代理链：最后一跳为出口，指定单个节点/直连不会生效；'
                                   '改跳请到「代理」页编辑代理链。指定拦截 REJECT 仍会真生效。',
                                   style: AppText.of(context).bodySmall(),
                                 ),
-                              if ((pool?.includeDirect ?? false) &&
-                                      !(pool?.isChain ?? false) ||
-                                  (pool?.includeReject ?? false)) ...<Widget>[
-                                Text('指定出口',
-                                    style: AppText.of(context).caption()),
-                                const SizedBox(height: AppSpacing.xs),
-                                if ((pool?.includeDirect ?? false) &&
-                                    !(pool?.isChain ?? false))
-                                  SpecialNodePickerRow(
-                                    rowKey: const ValueKey<String>(
-                                        'rule-editor-direct'),
-                                    label: '直连 DIRECT',
-                                    detail: '本规则手动固定直连，不经代理',
-                                    picked: nodeId == kDirectMemberId,
-                                    onTap: () => setSheetState(
-                                        () => nodeId = kDirectMemberId),
-                                  ),
                                 if (pool?.includeReject ?? false)
                                   SpecialNodePickerRow(
                                     rowKey: const ValueKey<String>(
@@ -7634,88 +7799,88 @@ class _StrategyPageState extends State<StrategyPage> {
                                     onTap: () => setSheetState(
                                         () => nodeId = kRejectMemberId),
                                   ),
-                                const SizedBox(height: AppSpacing.sm),
-                              ],
-                              Text(
-                                pool == null
-                                    ? '选择节点'
-                                    : '选择节点（${pool.name} · ${members.length} 个）',
-                                style: AppText.of(context).caption(),
-                              ),
-                              const SizedBox(height: AppSpacing.xs),
-                              if (pool?.isChain ?? false)
+                              ] else if (pool == null)
                                 Text(
-                                  '代理链的跳不在这里选；上方指定拦截或关闭手动指定。',
-                                  style: AppText.of(context).bodySmall(),
-                                )
-                              else if (members.isEmpty)
-                                Text(
-                                  '出口池里还没有节点。先到「代理」页导入订阅，'
-                                  '再回来选手动节点；未选时走池内第一个可用出口。',
+                                  '先选择出口池，再指定节点。',
                                   style: AppText.of(context).bodySmall(),
                                 )
                               else
-                                // Same picker as 代理 → 分组 / 全部：
-                                // search, favorite pinning, sort,
-                                // latency capsule, selected highlight.
-                                // Picking only sets this rule's node;
-                                // the shared pool is never rewritten.
-                                NodePickerList(
-                                  nodes: <ExitNode>[
-                                    for (final ProxyNode n in members)
-                                      exitNodeOf(
-                                        n,
-                                        sourceName:
-                                            widget.sourceNameOf?.call(n) ??
-                                                (n.subscriptionId == null
-                                                    ? '手动添加'
-                                                    : '订阅节点'),
-                                        latency:
-                                            widget.controller?.latencyOf(n.id),
-                                      ),
-                                  ],
-                                  selectedId: effectiveNodeId,
-                                  controller: widget.controller,
-                                  poolId: pool?.id,
-                                  poolName: pool?.name ?? '',
-                                  // Rule-designated = manual: never
-                                  // auto-probes, explicit button only.
-                                  onProbePool: pool == null
-                                      ? null
-                                      : () async {
-                                          final PoolProbeSummary summary =
-                                              await _engine
-                                                  .manualProbePool(pool.id);
-                                          String? fastestName;
-                                          for (final ProxyNode n in members) {
-                                            if (n.id == summary.fastestNodeId) {
-                                              fastestName = n.name;
-                                            }
-                                          }
-                                          return poolProbeSummaryMessage(
-                                            summary,
-                                            poolName: pool.name,
-                                            fastestName: fastestName,
-                                            english: context.l10n.isEnglish,
-                                          );
-                                        },
-                                  probePoolNote: context.pick(
-                                    '手动指定不自动测速；点「测速本池」手动测一轮，不会切换已选节点。',
-                                    'Manual designation is not auto-tested; '
-                                        'tap Test this pool to measure once — '
-                                        'the picked node will not switch.',
-                                  ),
-                                  // Rows name their own front
-                                  // （经 X 中转） so the front choice
-                                  // below is made with eyes open.
-                                  detourNameOf: (ExitNode n) {
-                                    final ProxyNode? node = _nodeById(n.id);
-                                    return node == null
-                                        ? null
-                                        : _selfFrontName(node);
+                                // The corresponding pool's standard
+                                // expansion template, complete and
+                                // unchanged (mode / edit / speed /
+                                // enable-policy / members): only
+                                // the data scope is this pool and
+                                // a member tap's save target is
+                                // this rule's designated node.
+                                Builder(
+                                  builder: (BuildContext context) {
+                                    final List<ExitNode> nodes = <ExitNode>[
+                                      for (final ProxyNode n in _engine.nodes)
+                                        exitNodeOf(
+                                          n,
+                                          sourceName:
+                                              widget.sourceNameOf?.call(n) ??
+                                                  (n.subscriptionId == null
+                                                      ? '手动添加'
+                                                      : '订阅节点'),
+                                          latency: widget.controller
+                                              ?.latencyOf(n.id),
+                                        ),
+                                    ];
+                                    final int refCount = _profile.policies
+                                        .where((p) => p.poolId == pool.id)
+                                        .length;
+                                    final ExitGroup group = exitGroupForPool(
+                                      pool: pool,
+                                      members: members,
+                                      candidates: _engine.poolCandidates(pool),
+                                      selectedNodeId: effectiveNodeId,
+                                      ruleCount: refCount,
+                                      policiesEnabled: refCount == 0
+                                          ? null
+                                          : _profile.policies
+                                              .where((p) => p.poolId == pool.id)
+                                              .any((p) => p.enabled),
+                                      purpose: '策略出口池',
+                                    );
+                                    return PoolExpansionPanel(
+                                      key: ValueKey<String>(
+                                          'rule-pool-panel-${pool.id}'),
+                                      group: group,
+                                      nodes: nodes,
+                                      isPool: true,
+                                      connected: _engine.connected,
+                                      controller: widget.controller,
+                                      engine: _engine,
+                                      onEditPool: () async {
+                                        await _editPool(_Pool(
+                                          id: pool.id,
+                                          name: pool.name,
+                                          regionCode: '',
+                                          memberIds: <String>[],
+                                        ));
+                                        if (context.mounted) {
+                                          setSheetState(() {});
+                                        }
+                                      },
+                                      onSpeedTestGroup: widget.controller ==
+                                              null
+                                          ? null
+                                          : () => _speedTestPool(group, nodes),
+                                      speedTesting: _poolSpeedTesting,
+                                      speedLabel:
+                                          '测速中 $_poolSpeedDone/$_poolSpeedTotal',
+                                      detourNameOf: (ExitNode n) {
+                                        final ProxyNode? node = _nodeById(n.id);
+                                        return node == null
+                                            ? null
+                                            : _selfFrontName(node);
+                                      },
+                                      selectionOverrideId: effectiveNodeId,
+                                      onSelectionOverride: (String id) =>
+                                          setSheetState(() => nodeId = id),
+                                    );
                                   },
-                                  onSelected: (String id) =>
-                                      setSheetState(() => nodeId = id),
                                 ),
                             ],
                           ] else
@@ -8054,7 +8219,8 @@ class _StrategyPageState extends State<StrategyPage> {
           if (p.id != model?.id) p.name,
       ],
       globalProbeUrl: _engine.globalProbeUrl,
-      probeUrlTester: _engine.probeUrlReachable,
+      probeUrlTester: (String url) =>
+          _engine.probeUrlReachable(url, poolId: model?.id),
     );
     if (result == null || !mounted) return;
     if (result.deleteRequested) {
@@ -8146,9 +8312,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                 .body()
                                 .copyWith(fontWeight: FontWeight.w700)),
                         if (source == RulesetSource.sagernet)
-                          const TagChip(label: '★ 第一推荐')
-                        else if (source == RulesetSource.dustinwin)
-                          const TagChip(label: '第二推荐'),
+                          const TagChip(label: '★ 推荐'),
                         if (enabled)
                           Text(
                             '使用中',

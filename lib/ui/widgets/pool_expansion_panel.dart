@@ -34,6 +34,39 @@ core.SelectorType poolSelectorOfMode(String mode) => switch (mode) {
       _ => core.SelectorType.auto,
     };
 
+/// The one ExitGroup adapter for a stored pool, shared by
+/// 代理分组 / 策略出口池 / 首页其他路线 / 规则指定选节点 so
+/// every surface feeds [PoolExpansionPanel] the same shape
+/// (members, pre-exclusion candidates, excluded ids, chain
+/// hops) instead of hand-rolling a near-copy per page.
+ExitGroup exitGroupForPool({
+  required core.ExitPool pool,
+  required List<core.ProxyNode> members,
+  required List<core.ProxyNode> candidates,
+  required String? selectedNodeId,
+  int ruleCount = 0,
+  bool? policiesEnabled,
+  String purpose = '出口池',
+}) {
+  final Set<String> excluded = pool.excludedNodeIds.toSet();
+  return ExitGroup(
+    id: pool.id,
+    name: pool.name,
+    purpose: purpose,
+    mode: poolModeLabelOf(pool.selectorType),
+    candidateIds: members.map((core.ProxyNode n) => n.id).toList(),
+    selectedExitId: selectedNodeId ?? '',
+    ruleCount: ruleCount,
+    description: '',
+    allCandidateIds: candidates.map((core.ProxyNode n) => n.id).toList(),
+    excludedIds: excluded
+        .where((String id) => candidates.any((core.ProxyNode n) => n.id == id))
+        .toList(),
+    policiesEnabled: policiesEnabled,
+    chainIds: pool.chainNodeIds,
+  );
+}
+
 /// Speed-test one pool's members and report like the proxy page:
 /// connected sweeps go through the kernel urltest for THIS pool
 /// only ([poolId]; other pools keep their exit), manual / chain
@@ -63,7 +96,7 @@ Future<void> runPoolSpeedTest(
   }
   onProgress?.call(0, coreNodes.length);
   // Manual / chain pools compile to selectors the kernel never
-  // urltests: their 测速本组 is the explicit manual sweep
+  // urltests: their 测速本池 is the explicit manual sweep
   // (borrowed urltest coverage + direct TCP for the rest),
   // which works connected instead of refusing.
   if (poolId != null &&
@@ -132,7 +165,7 @@ Future<void> runPoolSpeedTest(
   } else if (ok.isEmpty) {
     showSkySnackBar(
       context,
-      '$scopeLabel测速完成：可测的 ${results.length - unsupported} 个均未连通'
+      '$scopeLabel测速完成：可测的 ${results.length - unsupported} 个${viaUrltest ? '均未测通（超时/无报告）' : '均未连通'}'
       '${unsupported > 0 ? '（$unsupported 个 UDP 协议未连接时测不了，连接后经代理测）' : ''}'
       '${unmeasured > 0 ? '，$unmeasured 个不在自动池未测' : ''}',
     );
@@ -163,7 +196,7 @@ class PoolExpansionPanel extends StatefulWidget {
     required this.nodes,
     required this.isPool,
     required this.connected,
-    required this.onEditPool,
+    this.onEditPool,
     this.controller,
     this.engine,
     this.editLabel,
@@ -173,6 +206,9 @@ class PoolExpansionPanel extends StatefulWidget {
     this.onGroupUpdated,
     this.onNodeMenu,
     this.detourNameOf,
+    this.selectionOverrideId,
+    this.onSelectionOverride,
+    this.onMemberPinned,
   });
 
   final ExitGroup group;
@@ -187,7 +223,7 @@ class PoolExpansionPanel extends StatefulWidget {
 
   /// Opens the unified pool editor (or the chain editor on the
   /// proxy page for chain pools).
-  final VoidCallback onEditPool;
+  final VoidCallback? onEditPool;
 
   /// Edit capsule label; defaults to 编辑出口池 / 编辑代理链.
   final String? editLabel;
@@ -195,7 +231,7 @@ class PoolExpansionPanel extends StatefulWidget {
   final AppController? controller;
   final EngineController? engine;
 
-  /// 测速本组 action; capsule hidden when null.
+  /// 测速本池 action; capsule hidden when null.
   final VoidCallback? onSpeedTestGroup;
   final bool speedTesting;
   final String? speedLabel;
@@ -209,6 +245,22 @@ class PoolExpansionPanel extends StatefulWidget {
 
   /// Upstream （链式） node name shown on the protocol line.
   final String? Function(ExitNode node)? detourNameOf;
+
+  /// Rule-designated reuse （规则指定节点）: the exact same pool
+  /// panel template, nothing hidden or re-worded — only the
+  /// data scope (this pool's members) and the save target of a
+  /// member tap differ: tapping reports through
+  /// [onSelectionOverride] to write the rule's designated node
+  /// instead of pinning the pool. Every other control （模式 /
+  /// 编辑 / 测速 / 启用策略 / 排除） is the standard template's.
+  /// Null = normal pool panel behaviour.
+  final String? selectionOverrideId;
+  final ValueChanged<String>? onSelectionOverride;
+
+  /// Normal-panel member pin notification (home primary pool
+  /// syncs its selected exit / closes its sheet). The panel
+  /// itself still performs the pin exactly as on 代理分组.
+  final ValueChanged<String>? onMemberPinned;
 
   @override
   State<PoolExpansionPanel> createState() => _PoolExpansionPanelState();
@@ -247,7 +299,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     widget.controller?.addListener(_onControllerChanged);
     // Opening an auto pool with 未测速 members补测s this pool
     // once (debounced in the engine); manual pools never
-    // auto-probe — their 测速本组 button is the explicit entry.
+    // auto-probe — their 测速本池 button is the explicit entry.
     if (widget.isPool) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) widget.engine?.maybeProbePoolOnPickerOpen(_group.id);
@@ -436,7 +488,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     // Switching mode does not force a sweep of every pool: the
     // hot-reloaded urltest group probes on its own cycle and the
     // panel keeps showing the most recent results until then
-    // (or until the user taps 测速本组）. Forcing urlTestAll here
+    // (or until the user taps 测速本池）. Forcing urlTestAll here
     // re-picked every other pool's exit as a side effect.
   }
 
@@ -581,6 +633,25 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   /// Region groups without an engine pool fall back to the
   /// group's stored selection.
   CurrentExit get _currentExit {
+    // Rule-designated reuse: the banner / row highlight name the
+    // rule's designated node (the save target), while the rest
+    // of the panel is the pool's standard template verbatim.
+    if (widget.onSelectionOverride != null) {
+      final String? id = widget.selectionOverrideId;
+      if (id == core.kDirectMemberId) {
+        return const CurrentExit(null, CurrentExitBasis.direct);
+      }
+      if (id == core.kRejectMemberId) {
+        return const CurrentExit(null, CurrentExitBasis.reject);
+      }
+      for (final core.ProxyNode node
+          in _controller?.allNodes ?? const <core.ProxyNode>[]) {
+        if (node.id == id) {
+          return CurrentExit(node, CurrentExitBasis.manual);
+        }
+      }
+      return const CurrentExit(null, CurrentExitBasis.none);
+    }
     final core.ExitPool? pool =
         widget.isPool ? widget.engine?.profile.poolById(_group.id) : null;
     if (pool != null && widget.engine != null) {
@@ -667,7 +738,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         excluded
             ? context.pick('当前节点已被排除出本池，已定位到它',
                 'The current node is excluded from this pool; located it')
-            : context.pick('已清除组内搜索并定位当前节点',
+            : context.pick('已清除池内搜索并定位当前节点',
                 'Cleared the in-pool search and located the current node'),
       );
     }
@@ -679,7 +750,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   void _openSortDrawer() {
     showFilterDrawer(
       context,
-      title: '组内排序',
+      title: '池内排序',
       footerNote: context.pick(
         '收藏节点始终置顶（全局收藏在仅本池收藏之前），排序只决定同层顺序。',
         'Favorites always stay pinned (global before pool-only); '
@@ -802,29 +873,37 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                     ? null
                     : () => widget.onNodeMenu!(node),
                 onFavoriteTap: () => _showFavoriteScopeMenu(node),
+                // Standard template behaviour first: chain hops
+                // are read-only in every scope. Otherwise only
+                // the save target differs （规则指定 vs 固定本池）.
                 onTap: _group.isChain
                     ? () => showSkySnackBar(
                         context, '这是代理链的跳，点选不能改出口；改顺序或换跳请点「编辑代理链」')
-                    : excluded
-                        ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
-                        : () {
-                            final bool wasAuto = _group.mode != '手动选择';
-                            final String restoreLabel = _restoreLabel;
-                            _applyMode('手动选择', pinNodeId: node.id);
-                            if (wasAuto) {
-                              _showActionSnackBar(
-                                '已手动指定 ${node.name}，固定使用'
-                                '${_manualFailoverEnabled ? '（确认故障才切换）' : '（故障也不自动切换）'}',
-                                actionLabel: restoreLabel,
-                                onAction: _restoreAuto,
-                              );
-                            }
-                          },
+                    : widget.onSelectionOverride != null
+                        ? excluded
+                            ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
+                            : () => widget.onSelectionOverride!(node.id)
+                        : excluded
+                            ? () => showSkySnackBar(context, '该节点已排除，先恢复再选择')
+                            : () {
+                                final bool wasAuto = _group.mode != '手动选择';
+                                final String restoreLabel = _restoreLabel;
+                                _applyMode('手动选择', pinNodeId: node.id);
+                                widget.onMemberPinned?.call(node.id);
+                                if (wasAuto) {
+                                  _showActionSnackBar(
+                                    '已手动指定 ${node.name}，固定使用'
+                                    '${_manualFailoverEnabled ? '（确认故障才切换）' : '（故障也不自动切换）'}',
+                                    actionLabel: restoreLabel,
+                                    onAction: _restoreAuto,
+                                  );
+                                }
+                              },
               ),
             ),
             if (widget.isPool && widget.engine != null && !_group.isChain)
               IconButton(
-                tooltip: excluded ? '恢复到本组' : '从本组排除',
+                tooltip: excluded ? '恢复到本池' : '从本池排除',
                 icon: Icon(
                   excluded
                       ? Icons.add_circle_outline
@@ -840,8 +919,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                   showSkySnackBar(
                     context,
                     excluded
-                        ? '${node.name} 已恢复到本组'
-                        : '${node.name} 已从本组排除（两页同步）',
+                        ? '${node.name} 已恢复到本池'
+                        : '${node.name} 已从本池排除（两页同步）',
                   );
                 },
               ),
@@ -861,15 +940,22 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       return const SizedBox.shrink();
     }
     Widget row(String key, String label, String detail, String memberId) {
-      final bool picked = pool.selectorType == core.SelectorType.manual &&
-          pool.selectedNodeId == memberId;
+      final bool picked = widget.onSelectionOverride != null
+          ? widget.selectionOverrideId == memberId
+          : pool.selectorType == core.SelectorType.manual &&
+              pool.selectedNodeId == memberId;
       return SpecialNodePickerRow(
         rowKey: ValueKey<String>(key),
         label: label,
         detail: detail,
         picked: picked,
         onTap: () {
+          if (widget.onSelectionOverride != null) {
+            widget.onSelectionOverride!(memberId);
+            return;
+          }
           _applyMode('手动选择', pinNodeId: memberId);
+          widget.onMemberPinned?.call(memberId);
           showSkySnackBar(context,
               '已手动指定 $label，固定使用${widget.connected ? '，配置热重载中' : '，下次连接生效'}');
         },
@@ -997,6 +1083,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           ? '$basis · ${node.protocol} · ${node.latencyLabel}'
           : (current.isDirect || current.isReject ? basis : null),
       locateLabel: context.pick('定位当前', 'Locate current'),
+      locateHint: context.pick(
+          '在本池里找到当前生效的节点', 'Find the node currently in effect in this pool'),
       onLocate: () => _locateCurrent(memberIds),
     );
   }
@@ -1028,11 +1116,12 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           runSpacing: AppSpacing.sm,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: <Widget>[
-            _capsuleAction(Icons.edit_outlined, editLabel, widget.onEditPool),
+            if (widget.onEditPool != null)
+              _capsuleAction(Icons.edit_outlined, editLabel, widget.onEditPool),
             if (widget.onSpeedTestGroup != null)
               _capsuleAction(
                 Icons.bolt_outlined,
-                widget.speedTesting ? (widget.speedLabel ?? '测速中') : '测速本组',
+                widget.speedTesting ? (widget.speedLabel ?? '测速中') : '测速本池',
                 widget.speedTesting ? null : widget.onSpeedTestGroup,
               ),
             if (widget.isPool &&
@@ -1065,7 +1154,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         _specialMemberRows(),
         if (memberIds.isEmpty)
           Text(
-            '组内暂无节点，点「$editLabel」添加。',
+            '池内暂无节点，点「$editLabel」添加。',
             style: AppText.of(context).caption(),
           )
         else ...<Widget>[
@@ -1081,8 +1170,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             children: <Widget>[
               Text(
                 context.pick(
-                  '组内节点 · 健康 $_healthyCount/${group.candidateIds.length}',
-                  'Members · healthy $_healthyCount/${group.candidateIds.length}',
+                  '池内节点 · 健康 $_healthyCount/${group.candidateIds.length}',
+                  'Pool members · healthy $_healthyCount/${group.candidateIds.length}',
                 ),
                 style: AppText.of(context).caption(),
               ),
@@ -1104,7 +1193,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             style: AppText.of(context).body(),
             decoration: skyInputDecoration(
               context,
-              label: context.tr('搜索组内节点'),
+              label: context.tr('搜索池内节点'),
               hint: context.tr('名称、地区、协议或订阅'),
               icon: Icons.search,
             ),

@@ -170,10 +170,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
     // Shared pool expansion panel (same as 策略 → 出口池）:
-    // 编辑出口池 + 测速本组 capsules, no 更多 drawer, no delete
+    // 编辑出口池 + 测速本池 capsules, no 更多 drawer, no delete
     // capsule (deleting lives only in the editor sheet).
     expect(find.text('编辑出口池'), findsOneWidget);
-    expect(find.text('测速本组'), findsOneWidget);
+    expect(find.text('测速本池'), findsOneWidget);
     expect(find.text('更多'), findsNothing);
     expect(find.text('删除出口池'), findsNothing);
     expect(find.text(_nodeName), findsWidgets);

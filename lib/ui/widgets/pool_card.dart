@@ -72,8 +72,43 @@ String poolModeNote(
   };
 }
 
+/// One probe-timing wording for every pool surface （代理 /
+/// 策略 / 首页）: a whole round that measured nothing still
+/// counts as an attempt, so it reads 已测 · 全部失败 with the
+/// next time instead of staying 测速已到期 forever.
+String poolTimingLine({
+  required DateTime? lastProbeAt,
+  required DateTime? nextProbeAt,
+  DateTime? lastAttemptAt,
+  bool lastAttemptAllFailed = false,
+  required bool connected,
+  bool manual = false,
+  bool chain = false,
+  bool manualFailoverEnabled = true,
+  bool compact = false,
+}) {
+  if (chain) return '按跳顺序拨号 · 不定期测速';
+  if (manual) {
+    return manualFailoverEnabled ? '手动固定 · 故障才换' : '手动固定 · 故障不换';
+  }
+  String clock(DateTime at) =>
+      '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+  final bool attemptIsLatest = lastAttemptAllFailed &&
+      lastAttemptAt != null &&
+      (lastProbeAt == null || lastAttemptAt.isAfter(lastProbeAt));
+  final DateTime? shown = attemptIsLatest ? lastAttemptAt : lastProbeAt;
+  if (shown == null) return connected ? '等待首次测速' : '连接后首次测速';
+  final String next = nextProbeAt == null
+      ? ''
+      : nextProbeAt.isAfter(DateTime.now())
+          ? ' · ${compact ? '下次' : '下次测速'} ${clock(nextProbeAt)}'
+          : ' · 测速已到期';
+  return '${clock(shown)} ${compact ? '已测' : '已测速'}'
+      '${attemptIsLatest ? ' · 全部失败' : ''}$next';
+}
+
 /// Unified pool card header, reused by 代理分组 / 策略出口池 /
-/// 首页其他路线 (compact). Three lines max when collapsed:
+/// 首页其他路线 (same non-compact card). Three lines max when collapsed:
 /// flag + name + mode chip + latency + chevron; current node ·
 /// member count · health; last/next probe (or manual/chain
 /// wording). Long names ellipsize on one line — never wrap the
@@ -125,98 +160,107 @@ class PoolCardHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Widget body = Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+    final String detailLine = <String>[
+      if (metaLine != null && metaLine!.isNotEmpty) metaLine!,
+      if (timingLine != null && timingLine!.isNotEmpty) timingLine!,
+    ].join(' · ');
+    final Widget body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        if (regionCode.isNotEmpty)
-          RegionBadge(code: regionCode, size: AppSpacing.iconTile)
-        else
-          Container(
-            width: AppSpacing.iconTile,
-            height: AppSpacing.iconTile,
-            decoration: BoxDecoration(
-              color: modeColor.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(AppRadius.iconTile),
-            ),
-            child: Icon(Icons.route_outlined, size: 18, color: modeColor),
-          ),
-        const SizedBox(width: AppSpacing.md),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Row(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            if (regionCode.isNotEmpty)
+              RegionBadge(code: regionCode, size: AppSpacing.iconTile)
+            else
+              Container(
+                width: AppSpacing.iconTile,
+                height: AppSpacing.iconTile,
+                decoration: BoxDecoration(
+                  color: modeColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(AppRadius.iconTile),
+                ),
+                child: Icon(Icons.route_outlined, size: 18, color: modeColor),
+              ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
-                  Flexible(
-                    child: Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context).sectionTitle().copyWith(
-                            fontSize: compact
-                                ? AppType.bodyCompact
-                                : AppType.subtitle,
-                            fontWeight: FontWeight.w700,
-                          ),
-                    ),
+                  Row(
+                    children: <Widget>[
+                      Flexible(
+                        child: Text(
+                          name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.of(context).sectionTitle().copyWith(
+                                fontSize: compact
+                                    ? AppType.bodyCompact
+                                    : AppType.subtitle,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.s6),
+                      TagChip(label: modeLabel, color: modeColor),
+                      if (extraBadge != null) ...<Widget>[
+                        const SizedBox(width: AppSpacing.s6),
+                        TagChip(label: extraBadge!, color: AppColors.neutral),
+                      ],
+                    ],
                   ),
-                  const SizedBox(width: AppSpacing.s6),
-                  TagChip(label: modeLabel, color: modeColor),
-                  if (extraBadge != null) ...<Widget>[
-                    const SizedBox(width: AppSpacing.s6),
-                    TagChip(label: extraBadge!, color: AppColors.neutral),
-                  ],
+                  const SizedBox(height: AppSpacing.xxs),
+                  // Current node owns its line and ellipsizes alone;
+                  // member count / health rides the timing line so a
+                  // long node name never truncates it away.
+                  Text(
+                    currentLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppText.of(context).bodySmall(),
+                  ),
                 ],
               ),
-              const SizedBox(height: AppSpacing.xxs),
-              // Current node owns its line and ellipsizes alone;
-              // member count / health rides the timing line so a
-              // long node name never truncates it away.
-              Text(
-                currentLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: AppText.of(context).bodySmall(),
-              ),
-              if ((metaLine != null && metaLine!.isNotEmpty) ||
-                  (timingLine != null && timingLine!.isNotEmpty))
-                Text(
-                  <String>[
-                    if (metaLine != null && metaLine!.isNotEmpty) metaLine!,
-                    if (timingLine != null && timingLine!.isNotEmpty)
-                      timingLine!,
-                  ].join(' · '),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppText.of(context).caption(),
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(width: AppSpacing.sm),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: <Widget>[
-            Text(
-              latencyText,
-              maxLines: 1,
-              style: AppText.of(context).mono(
-                size: AppType.bodyCompact,
-                color: latencyColor,
-                weight: FontWeight.w700,
-              ),
             ),
-            Icon(
-              expanded == null
-                  ? Icons.chevron_right
-                  : expanded!
-                      ? Icons.expand_less
-                      : Icons.expand_more,
-              size: 18,
-              color: context.palette.textMuted,
+            const SizedBox(width: AppSpacing.sm),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                Text(
+                  latencyText,
+                  maxLines: 1,
+                  style: AppText.of(context).mono(
+                    size: AppType.bodyCompact,
+                    color: latencyColor,
+                    weight: FontWeight.w700,
+                  ),
+                ),
+                Icon(
+                  expanded == null
+                      ? Icons.chevron_right
+                      : expanded!
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                  size: 18,
+                  color: context.palette.textMuted,
+                ),
+              ],
             ),
           ],
         ),
+        if (detailLine.isNotEmpty) ...<Widget>[
+          const SizedBox(height: AppSpacing.xxs),
+          // Full card width, never squeezed between flag and
+          // latency: 首页 used to truncate 下次测速 here while
+          // 代理 (shorter wording) happened to fit.
+          Text(
+            detailLine,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: AppText.of(context).caption(),
+          ),
+        ],
       ],
     );
     if (onTap == null && onLongPress == null) return body;

@@ -443,6 +443,15 @@ class AppSettings {
     this.backgroundTrafficStatsSeconds = 60,
     this.homeAnimation = 'always',
     this.homeAnimationDefaultMigrated = true,
+    this.connectionOrbStyle = 'rainbowParticles',
+    this.connectionOrbColor = 0xFF5B4BDB,
+    this.connectionOrbSpeedPercent = 100,
+    this.connectionOrbParticles = true,
+    this.connectionOrbShowNodeName = true,
+    this.connectionOrbShowPoolMode = true,
+    this.connectionOrbShowLatency = true,
+    this.connectionOrbShowProtocolRegion = true,
+    this.connectionOrbShowProbeTime = true,
     this.urltestIntervalMinutes = 15,
     this.urltestToleranceMs = 50,
     this.manualFailoverEnabled = true,
@@ -753,6 +762,38 @@ class AppSettings {
   /// switch back to `stopAfter` is then respected.
   bool homeAnimationDefaultMigrated;
 
+  /// Home connection-orb style: `rainbowParticles` (recommended),
+  /// `glassCloud`, `deepSpace`, `earthRoute` or
+  /// `minimalBreathing`. Unknown persisted values fall back to
+  /// the rainbow particle orb on load.
+  String connectionOrbStyle;
+
+  /// Custom orb seed colour (opaque ARGB). Every style derives
+  /// its palette from this colour; the rainbow style rotates a
+  /// hue wheel around it instead of ignoring the custom colour.
+  int connectionOrbColor;
+
+  /// Orb animation speed as a percentage of the standard pace
+  /// (50..200; 100 is recommended). Rotation is always
+  /// clockwise; this only changes how fast it turns/breathes.
+  int connectionOrbSpeedPercent;
+
+  /// Whether the orb draws its particle ring / particle river /
+  /// stars / orbit dot. Turning it off keeps the style's rings
+  /// and gradients, just without the moving particles.
+  bool connectionOrbParticles;
+
+  /// Node information shown in three lines directly below the
+  /// home connection orb. Each part can be hidden independently;
+  /// all five are on in the recommended default graphic:
+  /// node name + latency / pool + mode + protocol + region /
+  /// last + next probe time.
+  bool connectionOrbShowNodeName;
+  bool connectionOrbShowPoolMode;
+  bool connectionOrbShowLatency;
+  bool connectionOrbShowProtocolRegion;
+  bool connectionOrbShowProbeTime;
+
   /// Auto urltest re-probe interval in minutes (custom 1..60,
   /// compiled into auto groups; smart has its own seconds field
   /// above). Recommended 15.
@@ -895,6 +936,15 @@ class AppSettings {
         'backgroundTrafficStatsSeconds': backgroundTrafficStatsSeconds,
         'homeAnimation': homeAnimation,
         'homeAnimationDefaultMigrated': homeAnimationDefaultMigrated,
+        'connectionOrbStyle': connectionOrbStyle,
+        'connectionOrbColor': connectionOrbColor,
+        'connectionOrbSpeedPercent': connectionOrbSpeedPercent,
+        'connectionOrbParticles': connectionOrbParticles,
+        'connectionOrbShowNodeName': connectionOrbShowNodeName,
+        'connectionOrbShowPoolMode': connectionOrbShowPoolMode,
+        'connectionOrbShowLatency': connectionOrbShowLatency,
+        'connectionOrbShowProtocolRegion': connectionOrbShowProtocolRegion,
+        'connectionOrbShowProbeTime': connectionOrbShowProbeTime,
         'urltestIntervalMinutes': urltestIntervalMinutes,
         'urltestToleranceMs': urltestToleranceMs,
         'manualFailoverEnabled': manualFailoverEnabled,
@@ -1024,6 +1074,29 @@ class AppSettings {
             ? (json['homeAnimation'] == 'stopAfter' ? 'stopAfter' : 'always')
             : 'always',
         homeAnimationDefaultMigrated: true,
+        connectionOrbStyle: const <String>{
+          'rainbowParticles',
+          'glassCloud',
+          'deepSpace',
+          'earthRoute',
+          'minimalBreathing',
+        }.contains(json['connectionOrbStyle'])
+            ? json['connectionOrbStyle'].toString()
+            : 'rainbowParticles',
+        connectionOrbColor:
+            ((json['connectionOrbColor'] as num?)?.toInt() ?? 0xFF5B4BDB) |
+                0xFF000000,
+        connectionOrbSpeedPercent:
+            ((json['connectionOrbSpeedPercent'] as num?)?.toInt() ?? 100)
+                .clamp(50, 200)
+                .toInt(),
+        connectionOrbParticles: json['connectionOrbParticles'] != false,
+        connectionOrbShowNodeName: json['connectionOrbShowNodeName'] != false,
+        connectionOrbShowPoolMode: json['connectionOrbShowPoolMode'] != false,
+        connectionOrbShowLatency: json['connectionOrbShowLatency'] != false,
+        connectionOrbShowProtocolRegion:
+            json['connectionOrbShowProtocolRegion'] != false,
+        connectionOrbShowProbeTime: json['connectionOrbShowProbeTime'] != false,
         urltestIntervalMinutes:
             ((json['urltestIntervalMinutes'] as num?)?.toInt() ?? 15)
                 .clamp(1, 60)
@@ -2483,9 +2556,12 @@ List<String> _damagedStoredStateSections(
           'webdavLastSyncResult',
           'clashApiSecret',
           'homeAnimation',
+          'connectionOrbStyle',
         ],
         nums: const <String>[
           'customThemeSeed',
+          'connectionOrbColor',
+          'connectionOrbSpeedPercent',
           'lanPort',
           'tunMtu',
           'rulesetAutoUpdateIntervalHours',
@@ -2527,6 +2603,12 @@ List<String> _damagedStoredStateSections(
           'rulesetAutoUpdate',
           'rulesetDownloadViaProxy',
           'homeAnimationDefaultMigrated',
+          'connectionOrbParticles',
+          'connectionOrbShowNodeName',
+          'connectionOrbShowPoolMode',
+          'connectionOrbShowLatency',
+          'connectionOrbShowProtocolRegion',
+          'connectionOrbShowProbeTime',
           'manualFailoverEnabled',
           'interruptExistConnections',
           'dnsDisableCache',
