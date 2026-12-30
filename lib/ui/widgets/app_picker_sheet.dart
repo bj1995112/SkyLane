@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/l10n.dart';
 import '../../platform/installed_apps.dart';
 import '../pages/settings_page.dart'
     show skyIosSwitch, skyOutlineInputDecoration;
@@ -16,6 +17,7 @@ Future<List<String>?> showAppPickerSheet(
   BuildContext context, {
   required Set<String> initiallySelected,
   Future<List<InstalledApp>> Function() loader = listInstalledApps,
+  bool singleSelect = false,
 }) {
   return showModalBottomSheet<List<String>>(
     context: context,
@@ -28,18 +30,147 @@ Future<List<String>?> showAppPickerSheet(
     builder: (BuildContext sheetContext) => _AppPickerSheet(
       initiallySelected: initiallySelected,
       loader: loader,
+      singleSelect: singleSelect,
     ),
   );
+}
+
+/// Single-app variant for diagnostics: returns the real installed
+/// app (icon/name/package), not just a package string, so the
+/// caller can show exactly which app will be simulated. Manual
+/// package entry is disabled in this mode.
+Future<InstalledApp?> showSingleAppPickerSheet(
+  BuildContext context, {
+  String? initiallySelectedPackage,
+  Future<List<InstalledApp>> Function() loader = listInstalledApps,
+}) {
+  return showModalBottomSheet<InstalledApp>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: context.palette.sheetBackground,
+    shape: const RoundedRectangleBorder(
+      borderRadius:
+          BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
+    ),
+    builder: (BuildContext sheetContext) => _AppPickerSheet(
+      initiallySelected:
+          initiallySelectedPackage == null || initiallySelectedPackage.isEmpty
+              ? const <String>{}
+              : <String>{initiallySelectedPackage},
+      loader: loader,
+      singleSelect: true,
+      returnSingleApp: true,
+    ),
+  );
+}
+
+/// Tap-to-pick app field shared by match simulator and trace.
+/// Shows the selected real app's icon, name and package; there is
+/// deliberately no free-text package input to mistype.
+class AppPackagePickerField extends StatelessWidget {
+  const AppPackagePickerField({
+    super.key,
+    required this.selected,
+    required this.onChanged,
+    this.loader = listInstalledApps,
+    this.enabled = true,
+  });
+
+  final InstalledApp? selected;
+  final ValueChanged<InstalledApp?> onChanged;
+  final Future<List<InstalledApp>> Function() loader;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final SkyPalette palette = context.palette;
+    final InstalledApp? app = selected;
+    return Material(
+      color: palette.background,
+      borderRadius: BorderRadius.circular(AppRadius.lg),
+      child: InkWell(
+        onTap: enabled
+            ? () async {
+                final InstalledApp? picked = await showSingleAppPickerSheet(
+                  context,
+                  initiallySelectedPackage: app?.packageName,
+                  loader: loader,
+                );
+                if (picked != null) onChanged(picked);
+              }
+            : null,
+        borderRadius: BorderRadius.circular(AppRadius.lg),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 56),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.sm,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.lg),
+            border: Border.all(color: palette.borderStrong),
+          ),
+          child: Row(
+            children: <Widget>[
+              if (app?.iconPng != null)
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(AppRadius.chip),
+                  child: Image.memory(app!.iconPng!,
+                      width: 36, height: 36, fit: BoxFit.cover),
+                )
+              else
+                Icon(Icons.apps_outlined, size: 22, color: palette.textMuted),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: app == null
+                    ? Text(
+                        context.pick('选择应用（可选，测按应用分流）',
+                            'Choose app (optional, per-app routing)'),
+                        style: AppText.of(context)
+                            .bodySmall(palette.textSecondary),
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(app.name,
+                              style: AppText.of(context)
+                                  .body(palette.textPrimary)),
+                          Text(app.packageName,
+                              style: AppText.of(context).caption()),
+                        ],
+                      ),
+              ),
+              if (app != null)
+                IconButton(
+                  tooltip: context.pick('清除应用', 'Clear app'),
+                  constraints:
+                      const BoxConstraints(minWidth: 44, minHeight: 44),
+                  icon: const Icon(Icons.close, size: 18),
+                  onPressed: enabled ? () => onChanged(null) : null,
+                )
+              else
+                Icon(Icons.chevron_right, color: palette.textMuted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _AppPickerSheet extends StatefulWidget {
   const _AppPickerSheet({
     required this.initiallySelected,
     required this.loader,
+    this.singleSelect = false,
+    this.returnSingleApp = false,
   });
 
   final Set<String> initiallySelected;
   final Future<List<InstalledApp>> Function() loader;
+  final bool singleSelect;
+  final bool returnSingleApp;
 
   @override
   State<_AppPickerSheet> createState() => _AppPickerSheetState();
@@ -76,6 +207,35 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
     } catch (e) {
       if (mounted) setState(() => _error = e);
     }
+  }
+
+  void _toggle(String packageName) {
+    if (widget.singleSelect) {
+      if (widget.returnSingleApp) {
+        final InstalledApp? app = (_apps ?? const <InstalledApp>[])
+            .where((InstalledApp a) => a.packageName == packageName)
+            .firstOrNull;
+        Navigator.of(context).pop<InstalledApp>(
+          app ??
+              InstalledApp(
+                  name: packageName, packageName: packageName, isSystem: false),
+        );
+      } else {
+        Navigator.of(context).pop(<String>[packageName]);
+      }
+      return;
+    }
+    setState(() {
+      if (_selected.contains(packageName)) {
+        _selected.remove(packageName);
+      } else if (widget.singleSelect) {
+        _selected
+          ..clear()
+          ..add(packageName);
+      } else {
+        _selected.add(packageName);
+      }
+    });
   }
 
   List<InstalledApp> get _visible {
@@ -136,7 +296,9 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
                     Text('选择应用', style: AppText.of(context).sectionTitle()),
                     const SizedBox(height: AppSpacing.xs),
                     Text(
-                      '已选 ${_selected.length} 个 · 按包名匹配，可多选',
+                      widget.singleSelect
+                          ? '按包名匹配，单选'
+                          : '已选 ${_selected.length} 个 · 按包名匹配，可多选',
                       style: AppText.of(context).caption(),
                     ),
                     const SizedBox(height: AppSpacing.md),
@@ -179,8 +341,25 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
                     ),
                     const SizedBox(width: AppSpacing.sm),
                     FilledButton(
-                      onPressed: () =>
-                          Navigator.of(context).pop(_selected.toList()..sort()),
+                      onPressed: () {
+                        if (widget.returnSingleApp) {
+                          if (_selected.isEmpty) {
+                            Navigator.of(context).pop();
+                            return;
+                          }
+                          final String pkg = _selected.first;
+                          final InstalledApp app = (_apps ??
+                                      const <InstalledApp>[])
+                                  .where(
+                                      (InstalledApp a) => a.packageName == pkg)
+                                  .firstOrNull ??
+                              InstalledApp(
+                                  name: pkg, packageName: pkg, isSystem: false);
+                          Navigator.of(context).pop(app);
+                          return;
+                        }
+                        Navigator.of(context).pop(_selected.toList()..sort());
+                      },
                       style: FilledButton.styleFrom(
                         backgroundColor: palette.primarySolid,
                         foregroundColor: AppColors.white,
@@ -229,7 +408,8 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
       shrinkWrap: true,
       padding: const EdgeInsets.fromLTRB(
           AppSpacing.s18, AppSpacing.xs, AppSpacing.s18, AppSpacing.sm),
-      itemCount: visible.length + (_queryLooksLikePackage ? 1 : 0),
+      itemCount: visible.length +
+          (!widget.singleSelect && _queryLooksLikePackage ? 1 : 0),
       itemBuilder: (BuildContext context, int index) {
         if (index == visible.length) {
           final String pkg = _query.trim();
@@ -242,8 +422,7 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
             subtitle:
                 Text('未安装或不在列表中的应用', style: AppText.of(context).caption()),
             trailing: _check(context, on),
-            onTap: () =>
-                setState(() => on ? _selected.remove(pkg) : _selected.add(pkg)),
+            onTap: () => _toggle(pkg),
           );
         }
         final InstalledApp app = visible[index];
@@ -266,9 +445,7 @@ class _AppPickerSheetState extends State<_AppPickerSheet> {
             style: AppText.of(context).caption(),
           ),
           trailing: _check(context, on),
-          onTap: () => setState(() => on
-              ? _selected.remove(app.packageName)
-              : _selected.add(app.packageName)),
+          onTap: () => _toggle(app.packageName),
         );
       },
     );

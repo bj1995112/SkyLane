@@ -687,6 +687,67 @@ Future<SimOutcome> simulateCompiledConfig(
     }
   }
 
+  // Per-app near-miss diagnosis: filling a package name and
+  // landing on final (or another rule) otherwise looks like the
+  // package condition is broken. Name the enabled policies that
+  // carry this package and why they did not carry this input —
+  // most often an AND class whose other conditions (domain
+  // suffix / rule-set / port…) did not also match, or no enabled
+  // policy carrying the package at all (exact package mismatch).
+  final String? inputPackage = effectiveInput.packageName?.trim();
+  if (inputPackage != null && inputPackage.isNotEmpty) {
+    final List<FlowPolicy> carriers = profile.policies
+        .where((FlowPolicy p) =>
+            p.enabled &&
+            p.flowClass.packageNames.any((String pkg) =>
+                pkg.trim().toLowerCase() == inputPackage.toLowerCase()))
+        .toList();
+    final bool hitByPackage = hit != null &&
+        _strings(hit.rule['package_name']).any((String pkg) =>
+            pkg.trim().toLowerCase() == inputPackage.toLowerCase());
+    if (!hitByPackage) {
+      if (carriers.isEmpty) {
+        notes.add('没有任何已启用策略包含应用包名 $inputPackage，'
+            '所以按应用条件不会命中；请核对策略里选的应用与这里选的是同一个，'
+            '且所属策略已启用。');
+      } else {
+        for (final FlowPolicy policy in carriers) {
+          final FlowClass c = policy.flowClass;
+          final List<String> others = <String>[
+            if (c.domains.isNotEmpty) '域名 ${c.domains.join('、')}',
+            if (c.domainSuffixes.isNotEmpty)
+              '域名后缀 ${c.domainSuffixes.join('、')}',
+            if (c.domainKeywords.isNotEmpty)
+              '域名关键词 ${c.domainKeywords.join('、')}',
+            if (c.domainRegexes.isNotEmpty) '域名正则',
+            if (c.ipCidrs.isNotEmpty) 'IP 段 ${c.ipCidrs.join('、')}',
+            if (c.ports.isNotEmpty) '端口 ${c.ports.join('、')}',
+            if (c.portRanges.isNotEmpty) '端口范围 ${c.portRanges.join('、')}',
+            if (c.ruleSetTags.isNotEmpty) '规则集 ${c.ruleSetTags.join('、')}',
+            if (c.protocols.isNotEmpty) '协议 ${c.protocols.join('、')}',
+            if (c.networks.isNotEmpty) '网络 ${c.networks.join('、')}',
+            if (c.wifiSsids.isNotEmpty) 'Wi-Fi ${c.wifiSsids.join('、')}',
+            if (c.processNames.isNotEmpty) '进程 ${c.processNames.join('、')}',
+          ];
+          if (c.logic == FlowLogic.and && others.isNotEmpty) {
+            notes.add('策略「${policy.name}」包含该应用，但条件逻辑是'
+                '「全部命中」：还必须同时满足 ${others.join('；')}。'
+                '本次输入未全部满足，所以包名命中了整条也不命中；'
+                '只想按应用走指定出口时，把该分类改成「任一命中」，'
+                '或单独新建只有应用条件的分类。');
+          } else if (hit != null) {
+            notes.add('策略「${policy.name}」包含该应用，但更靠前的规则 '
+                '#${hit.index} 已先命中，首中即停；把该策略移到更前面'
+                '才能按应用走。');
+          } else {
+            notes.add('策略「${policy.name}」包含该应用但本次未命中，'
+                '请看逐条判定里该策略规则的 verdict 与条件组合。');
+          }
+        }
+      }
+    }
+  }
+
   final List<DisabledPolicyShadow> disabledShadows =
       await _disabledPolicyShadows(profile, effectiveInput, refsByTag);
   return SimOutcome(
@@ -714,31 +775,25 @@ Future<List<DisabledPolicyShadow>> _disabledPolicyShadows(
   for (final FlowPolicy policy in profile.policies) {
     if (policy.enabled) continue;
     final FlowClass c = policy.flowClass;
-    final List<MapEntry<String, Object>> groups =
-        <MapEntry<String, Object>>[
+    final List<MapEntry<String, Object>> groups = <MapEntry<String, Object>>[
       if (c.domains.isNotEmpty) MapEntry('domain', c.domains),
       if (c.domainSuffixes.isNotEmpty)
         MapEntry('domain_suffix', c.domainSuffixes),
       if (c.domainKeywords.isNotEmpty)
         MapEntry('domain_keyword', c.domainKeywords),
-      if (c.domainRegexes.isNotEmpty)
-        MapEntry('domain_regex', c.domainRegexes),
+      if (c.domainRegexes.isNotEmpty) MapEntry('domain_regex', c.domainRegexes),
       if (c.ipCidrs.isNotEmpty) MapEntry('ip_cidr', c.ipCidrs),
       if (c.ports.isNotEmpty) MapEntry('port', c.ports),
       if (c.portRanges.isNotEmpty) MapEntry('port_range', c.portRanges),
-      if (c.processNames.isNotEmpty)
-        MapEntry('process_name', c.processNames),
-      if (c.processPaths.isNotEmpty)
-        MapEntry('process_path', c.processPaths),
-      if (c.packageNames.isNotEmpty)
-        MapEntry('package_name', c.packageNames),
+      if (c.processNames.isNotEmpty) MapEntry('process_name', c.processNames),
+      if (c.processPaths.isNotEmpty) MapEntry('process_path', c.processPaths),
+      if (c.packageNames.isNotEmpty) MapEntry('package_name', c.packageNames),
       if (c.protocols.isNotEmpty) MapEntry('protocol', c.protocols),
       if (c.networks.isNotEmpty) MapEntry('network', c.networks),
       if (c.wifiSsids.isNotEmpty) MapEntry('wifi_ssid', c.wifiSsids),
       if (c.sourceIpCidrs.isNotEmpty)
         MapEntry('source_ip_cidr', c.sourceIpCidrs),
-      if (c.sourcePorts.isNotEmpty)
-        MapEntry('source_port', c.sourcePorts),
+      if (c.sourcePorts.isNotEmpty) MapEntry('source_port', c.sourcePorts),
       if (c.ipIsPrivate != null) MapEntry('ip_is_private', c.ipIsPrivate!),
       if (c.ruleSetTags.isNotEmpty)
         MapEntry('rule_set', <String>[
@@ -1124,8 +1179,8 @@ Future<(RulesetVerdict, String)> _evalRule(
         group(RulesetVerdict.unknown, '', '源端口范围条件，未输入源端口无法判定',
             bucket: 'sourcePort');
       } else {
-        final bool matched = sranges
-            .any((String r) => _portRangeMatches(input.sourcePort!, r));
+        final bool matched =
+            sranges.any((String r) => _portRangeMatches(input.sourcePort!, r));
         group(matched ? RulesetVerdict.hit : RulesetVerdict.miss,
             matched ? '源端口范围 ${input.sourcePort}' : '', '',
             bucket: 'sourcePort');

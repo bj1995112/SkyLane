@@ -148,7 +148,7 @@ typedef DnsTraceResolver = Future<DnsMeasuredAnswer> Function(
   DnsMeasureRequest request,
 );
 
-/// 规则集判定，默认与匹配模拟同一口径
+/// 规则集判定，默认与链路追踪同一口径
 /// （[matchTargetInCachedRuleset]），测试可注入。
 typedef DnsRulesetMatcher = Future<DomainVerdict> Function(
   RuleSetRef ref, {
@@ -1746,9 +1746,9 @@ DnsTraceStep _exitStep({
   lines.add(_pick(
       english,
       '判定按 TCP 443 / TLS、实际编译的 route.rules 进行，'
-          '与匹配模拟同一口径；IP 类规则按上面的实测真实地址判定',
+          '与链路追踪同一口径；IP 类规则按上面的实测真实地址判定',
       'Judged for TCP 443 / TLS against the compiled route.rules, the '
-          'same basis as the match simulator; IP rules use the measured '
+          'same basis as the trace; IP rules use the measured '
           'real addresses above'));
   return DnsTraceStep(
     title: _pick(english, '策略与最终出口', 'Policy & final exit'),

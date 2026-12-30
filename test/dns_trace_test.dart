@@ -677,7 +677,7 @@ void main() {
       return (controller, engine);
     }
 
-    testWidgets('320px + 2x：用途说明常驻可见，展开三点齐全，跑完可跳匹配模拟',
+    testWidgets('320px + 2x：用途说明常驻可见，展开三点齐全，跑完可跳链路追踪',
         (WidgetTester tester) async {
       String? openedDomain;
       await pumpPanel(
@@ -707,8 +707,8 @@ void main() {
       expect(find.text('推导'), findsWidgets);
       expect(tester.takeException(), isNull);
 
-      await tester.ensureVisible(find.text('在匹配模拟中打开'));
-      await tester.tap(find.text('在匹配模拟中打开'));
+      await tester.ensureVisible(find.text('在链路追踪中打开'));
+      await tester.tap(find.text('在链路追踪中打开'));
       expect(openedDomain, 'example.com');
       expect(tester.takeException(), isNull);
     });
@@ -777,8 +777,8 @@ void main() {
       );
       expect(tester.takeException(), isNull);
 
-      await tester.ensureVisible(find.text('Open in match simulator'));
-      await tester.tap(find.text('Open in match simulator'));
+      await tester.ensureVisible(find.text('Open in trace'));
+      await tester.tap(find.text('Open in trace'));
       expect(openedDomain, 'example.com');
 
       // 关键中文残留不存在：扫全部 Text，池/节点等用户数据名
@@ -801,7 +801,7 @@ void main() {
         '候选',
         'DNS 规则与服务器',
         '策略与最终出口',
-        '在匹配模拟中打开',
+        '在链路追踪中打开',
         '请输入完整域名',
         '已取消',
       ]) {

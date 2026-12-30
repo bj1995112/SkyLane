@@ -54,7 +54,7 @@ class InsightsPage extends StatefulWidget {
   /// only exercise engine data).
   final AppController? controller;
 
-  /// Jump to 策略 → 匹配模拟 with this domain prefilled.
+  /// Jump to 策略 → 链路追踪 with this domain prefilled.
   final ValueChanged<String>? onSimulateDomain;
 
   /// False while another tab is in front (IndexedStack keeps
@@ -2956,7 +2956,7 @@ class _InsightsPageState extends State<InsightsPage> {
                                 widget.onSimulateDomain!(shown.domain);
                               },
                     icon: const Icon(Icons.travel_explore_outlined, size: 18),
-                    label: Text(pick('匹配模拟', 'Simulate')),
+                    label: Text(pick('链路追踪', 'Trace')),
                   ),
                 ),
               ],
@@ -3114,7 +3114,7 @@ class _InsightsPageState extends State<InsightsPage> {
                             widget.onSimulateDomain!(dest.host);
                           },
                     icon: const Icon(Icons.travel_explore_outlined, size: 18),
-                    label: Text(sheetContext.pick('匹配模拟', 'Simulate')),
+                    label: Text(sheetContext.pick('链路追踪', 'Trace')),
                   ),
                 ),
               ],

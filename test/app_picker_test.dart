@@ -116,4 +116,36 @@ void main() {
       matchesGoldenFile('goldens/app_picker.png'),
     );
   });
+
+  testWidgets('single picker returns real app, no manual package row',
+      (WidgetTester tester) async {
+    InstalledApp? picked;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Builder(
+            builder: (BuildContext context) => TextButton(
+              onPressed: () async {
+                picked = await showSingleAppPickerSheet(
+                  context,
+                  loader: () async => _fakeApps,
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('手动添加包名'), findsNothing);
+    expect(find.text('微信'), findsOneWidget);
+    expect(find.text('com.tencent.mm'), findsOneWidget);
+    await tester.tap(find.text('微信'));
+    await tester.pumpAndSettle();
+    expect(picked?.name, '微信');
+    expect(picked?.packageName, 'com.tencent.mm');
+  });
 }

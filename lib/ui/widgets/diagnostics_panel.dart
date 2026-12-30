@@ -1,11 +1,9 @@
-/// 工具页顶部诊断区：三图标（链路追踪 / 泄漏检测 / 解锁检测）
+/// 工具页顶部诊断区：泄漏检测 / 解锁检测两页签（链路追踪
+/// 已与匹配模拟合并为策略页唯一入口，此处不再重复）
 /// + 选中面板，形态借鉴参考截图，功能全部自写真实。网络诊断
 /// 不再占一个纯预告 tab（点开只是「打开网络诊断」按钮），入口
 /// 收敛到工具页「诊断」分组的网络诊断行直达全页：
 ///
-/// - 链路追踪：真实 DNS 解析计时 + 按实际编译规则判定
-///   （复用 match_simulator）+ 出口节点直连握手计时；路径一跳
-///   Android 无 traceroute API，如实标注不支持。
 /// - 泄漏检测：经本地混合端口 vs 不经混合端口的出口 IP / IPv6
 ///   出口对比（与直连不同为正常、一致才疑似泄漏，与首页徽章
 ///   同一套判定）；EDNS 只作节点解析器信息展示（经所选路径
@@ -22,19 +20,14 @@ import 'package:flutter/material.dart';
 import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
-import '../../core/compiler.dart';
-import '../../core/match_simulator.dart';
-import '../../core/models.dart';
 import '../../data/app_controller.dart';
 import '../../data/geo_names_zh.dart';
 import '../../data/net_diagnostics.dart';
-import '../../data/node_probe.dart';
 import 'common_widgets.dart';
 
-enum _DiagTab { trace, leak, unlock }
+enum _DiagTab { leak, unlock }
 
-/// Candidate-domain input shared by 链路追踪 / 网络诊断 /
-/// 匹配模拟: candidates live inside the field behind a dropdown
+/// Candidate-domain input shared by 链路追踪 / 网络诊断: candidates live inside the field behind a dropdown
 /// button instead of铺满一屏 chips. The panel groups 国内 /
 /// 国外 presets, user-saved customs (deletable) and optional
 /// history; typing while it is open filters, and a new domain
@@ -64,7 +57,7 @@ class ProbeDomainField extends StatefulWidget {
   final ValueChanged<String> onDeleteCustom;
 
   /// Extra action after a candidate is picked (the field text
-  /// is already set); e.g. 匹配模拟 runs immediately.
+  /// is already set); e.g. 链路追踪 runs immediately.
   final ValueChanged<String>? onPick;
   final ValueChanged<String>? onChanged;
   final ValueChanged<String>? onSubmitted;
@@ -386,31 +379,10 @@ class DiagnosticsPanel extends StatefulWidget {
   State<DiagnosticsPanel> createState() => _DiagnosticsPanelState();
 }
 
-class _TraceStep {
-  const _TraceStep({
-    required this.title,
-    required this.detail,
-    this.trailing = '',
-    this.ok = true,
-  });
-
-  final String title;
-  final String detail;
-  final String trailing;
-  final bool ok;
-}
-
 class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
-  _DiagTab _tab = _DiagTab.trace;
+  _DiagTab _tab = _DiagTab.leak;
 
   EngineController get _engine => widget.engine;
-
-  // -- trace state -----------------------------------------------------------
-  final TextEditingController _traceController =
-      TextEditingController(text: 'openai.com');
-  bool _tracing = false;
-  List<_TraceStep>? _traceSteps;
-  String? _traceError;
 
   // -- leak state ------------------------------------------------------------
   bool _leakRunning = false;
@@ -449,7 +421,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
 
   @override
   void dispose() {
-    _traceController.dispose();
     _customNameController.dispose();
     _customUrlController.dispose();
     super.dispose();
@@ -488,7 +459,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               children: <Widget>[
                 for (final (_DiagTab tab, IconData icon, String label)
                     in <(_DiagTab, IconData, String)>[
-                  (_DiagTab.trace, Icons.route_outlined, '链路追踪'),
                   (_DiagTab.leak, Icons.water_drop_outlined, '泄漏检测'),
                   (_DiagTab.unlock, Icons.lock_open_outlined, '解锁检测'),
                 ])
@@ -531,7 +501,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
                 ],
               ),
               child: switch (_tab) {
-                _DiagTab.trace => _tracePanel(context),
                 _DiagTab.leak => _leakPanel(context),
                 _DiagTab.unlock => _unlockPanel(context),
               },
@@ -648,435 +617,6 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
         ),
       ),
     );
-  }
-
-  // -------------------------------------------------------------------------
-  // 链路追踪
-  // -------------------------------------------------------------------------
-
-  Widget _tracePanel(BuildContext context) {
-    final bool stacked = MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
-        MediaQuery.sizeOf(context).width < 360;
-    final Widget domainField = ProbeDomainField(
-      controller: _traceController,
-      hintText: '域名，如 openai.com',
-      // Merged view: custom reachability targets also
-      // appear as candidates here, one custom site
-      // everywhere.
-      customs: mergedCustomProbeDomains(
-        customProbeDomains: widget.controller.settings.customProbeDomains,
-        customUnlockTargets: widget.controller.settings.customUnlockTargets,
-      ),
-      onChanged: (_) => setState(() {}),
-      onSubmitted: (_) => _runTrace(),
-      onAddCustom: (String domain) {
-        widget.controller.updateSettings((settings) {
-          if (!settings.customProbeDomains.contains(domain)) {
-            settings.customProbeDomains.add(domain);
-          }
-          // Same site in the reachability list too,
-          // disabled until the user opts it into a
-          // run there.
-          final bool represented = siteEntryForDomain(domain) != null ||
-              settings.customUnlockTargets.any(
-                (CustomUnlockTarget t) => customTargetDomain(t) == domain,
-              );
-          if (!represented) {
-            settings.customUnlockTargets.add(CustomUnlockTarget(
-              name: domain,
-              url: 'https://$domain',
-              enabled: false,
-            ));
-          }
-        });
-        setState(() {});
-      },
-      onDeleteCustom: (String domain) {
-        // Deleting the custom site removes it from
-        // both lists, so it does not resurface via
-        // the merge.
-        widget.controller.updateSettings((settings) {
-          settings.customProbeDomains.remove(domain);
-          settings.customUnlockTargets.removeWhere(
-            (CustomUnlockTarget t) => customTargetDomain(t) == domain,
-          );
-        });
-        setState(() {});
-      },
-    );
-    final Widget traceButton = FilledButton(
-      onPressed: _tracing ? null : _runTrace,
-      style: FilledButton.styleFrom(
-        backgroundColor: context.palette.capsuleSelected,
-        foregroundColor: context.palette.capsuleSelectedText,
-        minimumSize: const Size(0, 44),
-        padding: const EdgeInsets.symmetric(
-            horizontal: AppSpacing.s22, vertical: AppSpacing.s14),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.md),
-        ),
-      ),
-      child: Text(_tracing ? '追踪中…' : '追踪'),
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        if (stacked) ...<Widget>[
-          domainField,
-          const SizedBox(height: AppSpacing.sm),
-          Align(alignment: Alignment.centerRight, child: traceButton),
-        ] else
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(child: domainField),
-              const SizedBox(width: AppSpacing.sm),
-              traceButton,
-            ],
-          ),
-        if (_tracing) _loadingBar('正在解析 DNS、判定规则并测出口握手…'),
-        if (!_tracing &&
-            _traceSteps == null &&
-            _traceError == null) ...<Widget>[
-          const SizedBox(height: AppSpacing.md),
-          _emptyHint(Icons.route_outlined, '输入域名后点「追踪」，逐跳看 DNS、流分类、流策略与出口。'),
-        ],
-        if (_traceError != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            _traceError!,
-            style: TextStyle(
-                color: context.palette.danger, fontSize: AppType.bodyCompact),
-          ),
-        ],
-        if (_traceSteps != null) ...<Widget>[
-          const SizedBox(height: AppSpacing.lg),
-          for (int i = 0; i < _traceSteps!.length; i++)
-            _staggeredStep(i, _traceSteps!.length),
-          const SizedBox(height: AppSpacing.sm),
-          Text(
-            '判定按 TCP 443 / TLS、连接时实际编译的 route.rules 逐条进行；'
-            'DNS 为系统解析器实测（已连接时经 TUN，可能是 FakeIP）；'
-            '出口握手为直连节点地址的 TCP 建连耗时，不代表经代理延迟。',
-            style: AppText.of(context).caption(),
-          ),
-        ],
-      ],
-    );
-  }
-
-  /// Steps light up one by one (fade + rise + dot scale) so the
-  /// chain reads in order; instant when animations are disabled.
-  Widget _staggeredStep(int index, int total) {
-    final bool reduce = MediaQuery.of(context).disableAnimations;
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0, end: 1),
-      duration: reduce
-          ? Duration.zero
-          : Duration(milliseconds: 320 + index * AppMotion.staggerStepLongMs),
-      curve: AppMotion.easeOut,
-      builder: (BuildContext context, double value, Widget? child) {
-        final double totalMs = 320 + index * 260;
-        final double t =
-            ((value * totalMs - index * 260) / 320).clamp(0.0, 1.0);
-        return Opacity(
-          opacity: t,
-          child: Transform.translate(
-            offset: Offset(0, (1 - t) * 12),
-            child: child,
-          ),
-        );
-      },
-      child: _timelineRow(
-        _traceSteps![index],
-        last: index == total - 1,
-        stepIndex: index,
-      ),
-    );
-  }
-
-  /// Trailing label with count-up for the ms figure it carries.
-  Widget _countUpTrailing(String trailing, Color color, int stepIndex) {
-    final RegExpMatch? match = RegExp(r'(\d+)\s*ms').firstMatch(trailing);
-    final TextStyle style = TextStyle(
-      fontSize: AppType.bodyCompact,
-      fontWeight: FontWeight.w600,
-      color: color,
-    );
-    if (match == null || MediaQuery.of(context).disableAnimations) {
-      return Text(trailing, style: style, textAlign: TextAlign.right);
-    }
-    final int target = int.parse(match.group(1)!);
-    return TweenAnimationBuilder<int>(
-      tween: IntTween(begin: 0, end: target),
-      duration:
-          Duration(milliseconds: 500 + stepIndex * AppMotion.staggerStepLongMs),
-      curve: AppMotion.easeOut,
-      builder: (BuildContext context, int value, Widget? child) {
-        return Text(
-          trailing.replaceFirst(match.group(0)!, '$value ms'),
-          style: style,
-        );
-      },
-    );
-  }
-
-  Widget _timelineRow(_TraceStep step,
-      {required bool last, int stepIndex = 0}) {
-    final SkyPalette palette = context.palette;
-    final Color dot = step.ok ? palette.success : palette.warning;
-    return IntrinsicHeight(
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Column(
-            children: <Widget>[
-              Container(
-                width: 13,
-                height: 13,
-                margin: const EdgeInsets.only(top: AppSpacing.s3),
-                decoration: BoxDecoration(
-                  color: dot,
-                  shape: BoxShape.circle,
-                  boxShadow: <BoxShadow>[
-                    BoxShadow(
-                      color: dot.withValues(alpha: 0.35),
-                      blurRadius: 6,
-                    ),
-                  ],
-                ),
-              ),
-              if (!last)
-                Expanded(
-                  child: Container(width: 2, color: palette.border),
-                ),
-            ],
-          ),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Padding(
-              padding: EdgeInsets.only(bottom: last ? 0 : AppSpacing.lg),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Expanded(
-                        child: Text(
-                          step.title,
-                          style: const TextStyle(
-                            fontSize: AppType.title,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      if (step.trailing.isNotEmpty) ...<Widget>[
-                        const SizedBox(width: AppSpacing.sm),
-                        Flexible(
-                          child:
-                              _countUpTrailing(step.trailing, dot, stepIndex),
-                        ),
-                      ],
-                    ],
-                  ),
-                  if (step.detail.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: AppSpacing.xxs),
-                    Text(
-                      step.detail,
-                      style: AppText.of(context).bodySmall(),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Future<void> _runTrace() async {
-    if (_tracing) return;
-    final SimInput? parsed = parseSimTarget(_traceController.text);
-    if (parsed == null || parsed.domain == null) {
-      setState(() {
-        _traceError = '请输入完整域名，例如 openai.com';
-        _traceSteps = null;
-      });
-      return;
-    }
-    final String domain = parsed.domain!;
-    setState(() {
-      _tracing = true;
-      _traceError = null;
-    });
-    try {
-      final bool connected = _engine.connected;
-      final RoutingProfile profile = _engine.profile;
-
-      // Real DNS resolution, timed.
-      final TimedLookup lookup = await lookupTimed(domain);
-
-      // Routing verdict from the actual compiled rules.
-      final SimOutcome outcome = await simulateCompiledConfig(
-        _engine.compiledConfigForSimulation(),
-        profile,
-        SimInput(
-          domain: domain,
-          port: parsed.port ?? 443,
-          network: 'tcp',
-          protocol: 'tls',
-          // Feed the real DNS answers in so geoip/private-IP
-          // rules decide for real, not as unknown.
-          resolvedIps: lookup.addresses,
-          dnsMs: lookup.ms,
-          dnsError: lookup.error,
-        ),
-      );
-      final String outboundTag = outcome.outboundTag;
-      final tags = compileTags(profile, _engine.nodes);
-
-      // Map the outbound tag back to pool / policy / node.
-      ExitPool? pool;
-      for (final ExitPool p in profile.pools) {
-        if (tags.poolTags[p.id] == outboundTag) pool = p;
-      }
-      FlowPolicy? policy;
-      if (pool != null) {
-        for (final FlowPolicy p in profile.policies) {
-          if (p.enabled && p.poolId == pool.id) {
-            policy = p;
-            break;
-          }
-        }
-      }
-      ProxyNode? exitNode;
-      String exitHow = '';
-      if (pool != null) {
-        final String? kernelId = _engine.kernelSelectedNodeId(pool);
-        final String? manualId = policy?.selectedNodeId ?? pool.selectedNodeId;
-        final List<ProxyNode> members = _engine.poolMembers(pool);
-        ProxyNode? byId(String? id) {
-          if (id == null) return null;
-          for (final ProxyNode n in members) {
-            if (n.id == id) return n;
-          }
-          return null;
-        }
-
-        exitNode = byId(kernelId) ?? byId(manualId);
-        if (exitNode != null) {
-          exitHow = kernelId != null ? '组内选中（内核上报）' : '手动指定';
-        } else if (members.isNotEmpty) {
-          // No selection reported: show a member for the handshake
-          // probe but label it as a sample, not the chosen exit.
-          exitNode = members.first;
-          exitHow = connected ? '由内核自动选择（以下为成员样本）' : '未连接（以下为成员样本）';
-        }
-      } else {
-        final String? nodeId = tags.tagToNodeId[outboundTag];
-        if (nodeId != null) {
-          for (final ProxyNode n in _engine.nodes) {
-            if (n.id == nodeId) exitNode = n;
-          }
-          exitHow = '策略直达节点';
-        }
-      }
-
-      // Exit handshake timing (direct socket, labelled as such).
-      HandshakeResult? handshake;
-      if (exitNode != null) {
-        handshake = isTcpProbeable(exitNode.protocol)
-            ? await tcpHandshakeTimed(exitNode.server, exitNode.port)
-            : const HandshakeResult(unsupported: true);
-      } else if (outboundTag == 'direct' && lookup.firstV4 != null) {
-        handshake = await tcpHandshakeTimed(
-          lookup.firstV4!,
-          parsed.port ?? 443,
-        );
-      }
-
-      final SimRuleStep? hit = outcome.hit;
-      final String classDetail = hit == null
-          ? '无策略命中，落到兜底 route.final'
-          : '第 ${hit.index + 1} 条规则命中'
-              '${hit.detail.isEmpty ? '' : ' · ${hit.detail}'}'
-              '${outcome.certain ? '' : '（更靠前有无法判定规则，为候选结果）'}';
-      final String policyDetail = switch (outboundTag) {
-        'direct' => '本地直连',
-        'reject' => '拦截',
-        'hijack-dns' => 'DNS 劫持',
-        _ => policy != null
-            ? '${policy.name} · 分类「${policy.flowClass.name}」'
-            : '出口组：${pool?.name ?? outboundTag}',
-      };
-      final String exitDetail = switch (outboundTag) {
-        'direct' => '直连目标 ${lookup.firstV4 ?? domain}:${parsed.port ?? 443}',
-        'reject' => '连接将被拒绝，无出口',
-        'hijack-dns' => 'DNS 请求由内核接管处理',
-        _ => exitNode == null
-            ? '出口组无可用成员'
-            : '${exitNode.name} · $exitHow\n'
-                '${exitNode.server}:${exitNode.port}',
-      };
-
-      if (!mounted) return;
-      setState(() {
-        _tracing = false;
-        _traceSteps = <_TraceStep>[
-          _TraceStep(
-            title: '入站',
-            detail: 'TUN · VpnService',
-            trailing: connected ? '已连接' : '未连接',
-            ok: connected,
-          ),
-          _TraceStep(
-            title: 'DNS',
-            detail: lookup.ok
-                ? '$domain → ${lookup.addresses.take(3).join('、')}'
-                    '${connected ? '（经 TUN 解析）' : ''}'
-                : '解析失败：${lookup.error ?? '未知错误'}',
-            trailing: lookup.ms != null ? '${lookup.ms} ms' : '',
-            ok: lookup.ok,
-          ),
-          _TraceStep(
-            title: '流分类',
-            detail: classDetail,
-            trailing: outcome.certain ? '确定' : '候选',
-            ok: outcome.certain,
-          ),
-          _TraceStep(
-            title: '流策略',
-            detail: policyDetail,
-            trailing: pool != null ? '出口组：${pool.name}' : '',
-          ),
-          _TraceStep(
-            title: '出口',
-            detail: exitDetail,
-            trailing: handshake == null
-                ? ''
-                : handshake.unsupported
-                    ? 'UDP 协议无 TCP 握手'
-                    : handshake.ok
-                        ? '直连握手 ${handshake.ms} ms'
-                        : '握手失败 · ${handshake.error}',
-            ok: handshake?.ok ?? outboundTag != 'reject',
-          ),
-          const _TraceStep(
-            title: '路径',
-            detail: '不支持当前平台（Android 无 traceroute 接口，无法逐跳探测）',
-            ok: false,
-          ),
-        ];
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _tracing = false;
-        _traceError = '追踪失败：$e';
-      });
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -1334,12 +874,14 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
               Icon(Icons.phone_android_outlined,
                   size: 18, color: palette.textSecondary),
               const SizedBox(width: AppSpacing.xs),
-              Text(
-                '本机两条路径实测',
-                style: TextStyle(
-                  fontSize: AppType.bodyCompact,
-                  fontWeight: FontWeight.w700,
-                  color: palette.textPrimary,
+              Expanded(
+                child: Text(
+                  '本机两条路径实测',
+                  style: TextStyle(
+                    fontSize: AppType.bodyCompact,
+                    fontWeight: FontWeight.w700,
+                    color: palette.textPrimary,
+                  ),
                 ),
               ),
             ],
@@ -1876,7 +1418,7 @@ class _DiagnosticsPanelState extends State<DiagnosticsPanel> {
       settings.customUnlockTargets
           .add(CustomUnlockTarget(name: name, url: url));
       // One custom site everywhere: also a probe candidate in
-      // 链路追踪 / 网络诊断 / 匹配模拟 (unless a built-in owns it).
+      // 链路追踪 / 网络诊断 (unless a built-in owns it).
       final String? domain = normalizeProbeDomain(url);
       if (domain != null &&
           siteEntryForDomain(domain) == null &&

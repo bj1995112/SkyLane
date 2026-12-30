@@ -93,8 +93,8 @@ class DnsTracePanel extends StatefulWidget {
   final EngineController engine;
   final AppController controller;
 
-  /// 「在匹配模拟中打开」：带域名跳转，由协调者接线到
-  /// 策略 → 匹配模拟（预填域名）。不给则不显示该按钮。
+  /// 「在链路追踪中打开」：带域名跳转，由协调者接线到
+  /// 策略 → 链路追踪（预填域名）。不给则不显示该按钮。
   final ValueChanged<String>? onOpenMatchSimulator;
 
   final String? initialDomain;
@@ -285,8 +285,7 @@ class _DnsTracePanelState extends State<DnsTracePanel> {
                 ),
                 onPressed: () => widget.onOpenMatchSimulator!(_result!.domain),
                 icon: const Icon(Icons.travel_explore_outlined, size: 18),
-                label:
-                    Text(context.pick('在匹配模拟中打开', 'Open in match simulator')),
+                label: Text(context.pick('在链路追踪中打开', 'Open in trace')),
               ),
             ),
           ],

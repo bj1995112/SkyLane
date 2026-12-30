@@ -7,7 +7,7 @@ import '../../app/app_theme.dart';
 import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
 import '../../core/custom_ruleset.dart';
-import '../../core/compiler.dart' show compileTags;
+import '../../core/compiler.dart' show compileTags, policyOutboundTagLabel;
 import '../../core/match_simulator.dart';
 import '../../core/models.dart';
 import '../../core/policy_diagnosis.dart';
@@ -17,11 +17,21 @@ import '../../core/ruleset_recommendation.dart';
 import '../../core/ruleset_sources.dart';
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart' show SubscriptionTemplate;
+import '../../data/net_diagnostics.dart'
+    show
+        CustomUnlockTarget,
+        HandshakeResult,
+        customTargetDomain,
+        mergedCustomProbeDomains,
+        siteEntryForDomain,
+        tcpHandshakeTimed;
+import '../../data/node_probe.dart' show isTcpProbeable;
 import '../../data/node_view.dart';
 import '../../platform/installed_apps.dart';
 import '../mock_data.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/condition_editor.dart';
 import '../widgets/diagnostics_panel.dart' show ProbeDomainField;
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
@@ -30,7 +40,7 @@ import 'settings_page.dart' show skyIosSwitch, skyOutlineInputDecoration;
 
 /// 03 策略 — four-layer routing model with sub-pages:
 /// 总览 / 出口池 / 规则集 / 流分类 / 流行为 / 流策略 / 路由链 /
-/// 命中诊断 / 匹配模拟.
+/// 命中诊断 / 链路追踪.
 ///
 /// Layout follows the measured component spec (390-wide reference):
 /// strategy tiles are a 2-column grid (~44% of screen width each,
@@ -158,8 +168,8 @@ class StrategyPage extends StatefulWidget {
   /// Optional sub-page to open first (deep links / screenshot harness).
   final String? initialSubPage;
 
-  /// Domain to prefill in 匹配模拟 when [simRequestId] changes
-  /// (洞察 → 连接详情 → 匹配模拟).
+  /// Domain to prefill in 链路追踪 when [simRequestId] changes
+  /// (洞察 → 连接详情 → 链路追踪).
   final String? simDomain;
   final int simRequestId;
 
@@ -178,22 +188,19 @@ class StrategyPage extends StatefulWidget {
 }
 
 class _StrategyPageState extends State<StrategyPage> {
-  late String _subPage = widget.initialSubPage ?? '总览';
+  // 匹配模拟已并入链路追踪：旧深链名仍落到合并后的唯一入口。
+  late String _subPage =
+      widget.initialSubPage == '匹配模拟' ? '链路追踪' : widget.initialSubPage ?? '总览';
   EngineController get _engine => widget.engine;
   RoutingProfile get _profile => _engine.profile;
 
   final ScrollController _scrollController = ScrollController();
   final TextEditingController _simController =
       TextEditingController(text: 'chat.openai.com');
-  final TextEditingController _simPortController = TextEditingController();
+  final List<ConditionRow> _simAdvancedRows = <ConditionRow>[
+    ('port', TextEditingController()),
+  ];
   final TextEditingController _simPackageController = TextEditingController();
-  final TextEditingController _simNetworkController = TextEditingController();
-  final TextEditingController _simProtocolController = TextEditingController();
-  final TextEditingController _simProcessController = TextEditingController();
-  final TextEditingController _simWifiController = TextEditingController();
-  final TextEditingController _simSourceIpController = TextEditingController();
-  final TextEditingController _simSourcePortController =
-      TextEditingController();
   final TextEditingController _ruleSetSearch = TextEditingController();
   final TextEditingController _classSearch = TextEditingController();
   final TextEditingController _policySearch = TextEditingController();
@@ -237,6 +244,8 @@ class _StrategyPageState extends State<StrategyPage> {
   String _diagFilter = '全部';
 
   bool _simWhy = false;
+  bool _simAdvancedExpanded = false;
+  InstalledApp? _simApp;
   List<SimOutcome> _simResults = const <SimOutcome>[];
   int _simSelected = 0;
   String? _simError;
@@ -259,6 +268,13 @@ class _StrategyPageState extends State<StrategyPage> {
   int _simLookupGeneration = 0;
   bool _simLookupShowUnknown = false;
   bool _simLookupShowMiss = false;
+
+  /// 真实请求对照（合并后的链路追踪）：判定出口的直连握手
+  /// 实测，与判定路径并排显示。只测选中结果，批量切换时重测。
+  String? _simProbeTarget;
+  bool _simProbeRunning = false;
+  (String, String)? _simProbeLine;
+  int _simProbeGeneration = 0;
 
   /// Expanded pool ids (view-only state).
   final Set<String> _expandedPools = <String>{};
@@ -655,14 +671,10 @@ class _StrategyPageState extends State<StrategyPage> {
     _engine.removeListener(_onEngineChanged);
     _scrollController.dispose();
     _simController.dispose();
-    _simPortController.dispose();
     _simPackageController.dispose();
-    _simNetworkController.dispose();
-    _simProtocolController.dispose();
-    _simProcessController.dispose();
-    _simWifiController.dispose();
-    _simSourceIpController.dispose();
-    _simSourcePortController.dispose();
+    for (final ConditionRow r in _simAdvancedRows) {
+      r.$2.dispose();
+    }
     _ruleSetSearch.dispose();
     _classSearch.dispose();
     _policySearch.dispose();
@@ -1099,7 +1111,7 @@ class _StrategyPageState extends State<StrategyPage> {
         return <Widget>[_routeChainCard()];
       case '命中分析':
         return <Widget>[_hitsCard()];
-      case '匹配模拟':
+      case '链路追踪':
         return <Widget>[_simulatorCard(showHeader: false)];
       default:
         // Overview: scene card, then the sub-page entries
@@ -1175,9 +1187,9 @@ class _StrategyPageState extends State<StrategyPage> {
           null,
           null
         ),
-      '匹配模拟' => (
-          context.pick(
-              '输入域名，看看它会走哪条策略', 'Enter a domain to see which policy it hits'),
+      '链路追踪' => (
+          context.pick('选条件看判定路径，并与真实请求对照',
+              'Pick conditions to see the judged path against a real request'),
           null,
           null
         ),
@@ -1331,7 +1343,7 @@ class _StrategyPageState extends State<StrategyPage> {
     if (widget.simRequestId != oldWidget.simRequestId &&
         (widget.simDomain?.isNotEmpty ?? false)) {
       _simController.text = widget.simDomain!;
-      _subPage = '匹配模拟';
+      _subPage = '链路追踪';
       if (_scrollController.hasClients) _scrollController.jumpTo(0);
     }
   }
@@ -2136,8 +2148,7 @@ class _StrategyPageState extends State<StrategyPage> {
                     context,
                     value: policy.enabled,
                     onChanged: (bool v) {
-                      final bool moved =
-                          _engine.setPolicyEnabled(policy.id, v);
+                      final bool moved = _engine.setPolicyEnabled(policy.id, v);
                       if (v && moved) {
                         showSkySnackBar(
                           context,
@@ -2239,8 +2250,8 @@ class _StrategyPageState extends State<StrategyPage> {
           children: <Widget>[
             // Single template entry lives on the scene card
             // （切换场景）; no duplicate menu row here.
-            row(Icons.travel_explore_outlined, AppColors.catCyan, '匹配模拟',
-                '输入域名，看看它会走哪条策略', () => _goTo('匹配模拟')),
+            row(Icons.route_outlined, AppColors.catCyan, '链路追踪',
+                '选条件看判定路径，并与真实请求对照', () => _goTo('链路追踪')),
           ],
         ),
       ),
@@ -5704,8 +5715,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                 child: const Text('开启记录命中'),
                               ),
                             TextButton(
-                              onPressed: () => _goTo('匹配模拟'),
-                              child: const Text('去匹配模拟验证'),
+                              onPressed: () => _goTo('链路追踪'),
+                              child: const Text('去链路追踪验证'),
                             ),
                             TextButton(
                               onPressed: () => _editPolicy(shown[i].policy),
@@ -5737,7 +5748,7 @@ class _StrategyPageState extends State<StrategyPage> {
         children: <Widget>[
           if (showHeader) ...<Widget>[
             _cardHeader(
-              '匹配模拟',
+              '链路追踪',
               trailing: Text(
                 '按实际编译规则判定',
                 style: AppText.of(context).bodySmall(
@@ -5765,80 +5776,70 @@ class _StrategyPageState extends State<StrategyPage> {
                 style: AppText.of(context).body(),
                 keyboardType: TextInputType.multiline,
                 maxLines: 4,
-                customs: _engine.customProbeDomains,
+                customs: widget.controller == null
+                    ? _engine.customProbeDomains
+                    : mergedCustomProbeDomains(
+                        customProbeDomains: _engine.customProbeDomains,
+                        customUnlockTargets:
+                            widget.controller!.settings.customUnlockTargets,
+                      ),
                 history: _engine.simHistory,
                 onClearHistory: () => setState(_engine.clearSimHistory),
                 onPick: (String domain) => _runSimulation(),
-                onAddCustom: (String domain) =>
-                    setState(() => _engine.addCustomProbeDomain(domain)),
-                onDeleteCustom: (String domain) =>
-                    setState(() => _engine.removeCustomProbeDomain(domain)),
+                onAddCustom: (String domain) => setState(() {
+                  _engine.addCustomProbeDomain(domain);
+                  // 原工具页追踪存候选会同步解锁列表占位
+                  // （默认未开启）；合并后保留此行为。
+                  widget.controller?.updateSettings((settings) {
+                    final bool represented =
+                        siteEntryForDomain(domain) != null ||
+                            settings.customUnlockTargets.any(
+                              (CustomUnlockTarget t) =>
+                                  customTargetDomain(t) == domain,
+                            );
+                    if (!represented) {
+                      settings.customUnlockTargets.add(CustomUnlockTarget(
+                        name: domain,
+                        url: 'https://$domain',
+                        enabled: false,
+                      ));
+                    }
+                  });
+                }),
+                onDeleteCustom: (String domain) => setState(() {
+                  _engine.removeCustomProbeDomain(domain);
+                  widget.controller?.updateSettings((settings) {
+                    settings.customUnlockTargets.removeWhere(
+                      (CustomUnlockTarget t) => customTargetDomain(t) == domain,
+                    );
+                  });
+                }),
               );
               final Widget testButton =
                   _blackButton(_simRunning ? '判定中…' : '测试', _runSimulation);
-              final Widget portField = TextField(
-                controller: _simPortController,
-                keyboardType: TextInputType.number,
-                autocorrect: false,
-                style: AppText.of(context).body(),
-                decoration: skyOutlineInputDecoration(
-                  context,
-                  hint: '端口',
-                  fill: context.palette.background,
-                ).copyWith(hintMaxLines: 1),
+              final Widget packageField = AppPackagePickerField(
+                selected: _simApp,
+                onChanged: (InstalledApp? app) => setState(() {
+                  _simApp = app;
+                  _simPackageController.text = app?.packageName ?? '';
+                }),
               );
-              final Widget packageField = TextField(
-                controller: _simPackageController,
-                autocorrect: false,
-                style: AppText.of(context).body(),
-                decoration: skyOutlineInputDecoration(
-                  context,
-                  hint: '应用包名',
-                  fill: context.palette.background,
-                ).copyWith(hintMaxLines: 1),
-              );
-              Widget optField(TextEditingController c, String hint) =>
-                  TextField(
-                    controller: c,
-                    autocorrect: false,
-                    style: AppText.of(context).body(),
-                    decoration: skyOutlineInputDecoration(
-                      context,
-                      hint: hint,
-                      fill: context.palette.background,
-                    ).copyWith(hintMaxLines: 1),
-                  );
-              final Widget extraFields = Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: <Widget>[
-                  const SizedBox(height: AppSpacing.sm),
-                  Row(
-                    children: <Widget>[
-                      Expanded(
-                          child: optField(_simNetworkController, 'tcp/udp')),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                          child: optField(_simProtocolController, '嗅探协议 tls')),
-                    ],
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                  Row(
-                    children: <Widget>[
-                      Expanded(child: optField(_simProcessController, '进程名')),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(child: optField(_simWifiController, 'Wi-Fi 名称')),
-                    ],
-                  ),
-                  const SizedBox(height: AppSpacing.sm),
-                  Row(
-                    children: <Widget>[
-                      Expanded(child: optField(_simSourceIpController, '源 IP')),
-                      const SizedBox(width: AppSpacing.sm),
-                      Expanded(
-                          child: optField(_simSourcePortController, '源端口')),
-                    ],
-                  ),
-                ],
+              final int advancedFilled = _simAdvancedRows
+                  .where((ConditionRow r) => r.$2.text.trim().isNotEmpty)
+                  .length;
+              final Widget extraFields = ConditionRowsEditor(
+                rows: _simAdvancedRows,
+                allowedTypes: const <String>{
+                  'port',
+                  'network',
+                  'protocol',
+                  'process_name',
+                  'wifi_ssid',
+                  'source_ip_cidr',
+                  'source_port',
+                },
+                addLabel: context.pick('添加高级条件', 'Add advanced condition'),
+                onChanged: () => setState(() {}),
               );
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -5851,10 +5852,7 @@ class _StrategyPageState extends State<StrategyPage> {
                       child: testButton,
                     ),
                     const SizedBox(height: AppSpacing.sm),
-                    portField,
-                    const SizedBox(height: AppSpacing.sm),
                     packageField,
-                    extraFields,
                   ] else ...<Widget>[
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -5865,18 +5863,55 @@ class _StrategyPageState extends State<StrategyPage> {
                       ],
                     ),
                     const SizedBox(height: AppSpacing.sm),
-                    Row(
-                      children: <Widget>[
-                        Expanded(child: portField),
-                        const SizedBox(width: AppSpacing.sm),
-                        Expanded(flex: 2, child: packageField),
-                      ],
-                    ),
-                    extraFields,
+                    packageField,
                   ],
+                  InkWell(
+                    onTap: () => setState(
+                        () => _simAdvancedExpanded = !_simAdvancedExpanded),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      alignment: Alignment.centerLeft,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              _simAdvancedExpanded
+                                  ? context.pick(
+                                      '收起高级条件', 'Hide advanced conditions')
+                                  : context.pick(
+                                      advancedFilled == 0
+                                          ? '高级条件（端口、协议、Wi-Fi 等）'
+                                          : '高级条件（已填 $advancedFilled 项）',
+                                      advancedFilled == 0
+                                          ? 'Advanced conditions (port, protocol, Wi-Fi, etc.)'
+                                          : 'Advanced conditions ($advancedFilled set)',
+                                    ),
+                              style: TextStyle(
+                                color: context.palette.primarySolid,
+                                fontSize: AppType.bodyCompact,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          Icon(
+                            _simAdvancedExpanded
+                                ? Icons.keyboard_arrow_up
+                                : Icons.keyboard_arrow_down,
+                            size: 17,
+                            color: context.palette.primarySolid,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (_simAdvancedExpanded) extraFields,
                   const SizedBox(height: AppSpacing.sm),
                   Text(
-                    '可多行批量，如 chat.openai.com；端口、应用包名与其余条件均可选，填了才能判定对应条件',
+                    context.pick(
+                      '判定路径按当前真实编译规则判定，DNS 解析与出口握手是真实发出的请求，两者对照显示。常用只填域名；测按应用分流时选择真实应用——包名只参与规则判定，无法伪造该应用的真实流量。高级条件填了才参与判定。',
+                      'The judged path uses the actual compiled rules; DNS and the exit handshake are real requests shown side by side. Choose a real app to test per-app routing — its package name only takes part in rule judging and cannot fake that app\'s traffic.',
+                    ),
                     style: AppText.of(context).caption(),
                   ),
                 ],
@@ -5906,6 +5941,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   onTap: () {
                     setState(() => _simSelected = i);
                     _loadSimLookup(_simResults[i]);
+                    _loadSimProbe(_simResults[i]);
                   },
                   child: Container(
                     constraints: const BoxConstraints(minHeight: 44),
@@ -6083,6 +6119,56 @@ class _StrategyPageState extends State<StrategyPage> {
               padding: const EdgeInsets.only(bottom: AppSpacing.xs),
               child: Text(line, style: AppText.of(context).bodySmall()),
             ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            context.pick('判定路径与真实请求对照', 'Judged path vs real request'),
+            style: AppText.of(context).body(context.palette.textPrimary),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            context.pick(
+              '判定出口：${_outboundLabel(result.outboundTag)}',
+              'Judged exit: ${_outboundLabel(result.outboundTag)}',
+            ),
+            style: AppText.of(context).bodySmall(),
+          ),
+          Text(
+            result.input.domain == null
+                ? context.pick('真实 DNS：输入为 IP，无需解析',
+                    'Real DNS: IP input, no resolution needed')
+                : result.input.resolvedIps.isNotEmpty
+                    ? context.pick(
+                        '真实 DNS：${result.input.domain} → '
+                            '${result.input.resolvedIps.take(3).join('、')}'
+                            '${result.input.dnsMs != null ? ' · ${result.input.dnsMs} ms' : ''}',
+                        'Real DNS: ${result.input.domain} → '
+                            '${result.input.resolvedIps.take(3).join(', ')}'
+                            '${result.input.dnsMs != null ? ' · ${result.input.dnsMs} ms' : ''}',
+                      )
+                    : context.pick(
+                        '真实 DNS：解析失败${result.input.dnsError == null ? '' : '（${result.input.dnsError}）'}',
+                        'Real DNS: resolution failed'
+                            '${result.input.dnsError == null ? '' : ' (${result.input.dnsError})'}',
+                      ),
+            style: AppText.of(context).bodySmall(),
+          ),
+          Text(
+            _simProbeTarget != result.input.targetLabel || _simProbeRunning
+                ? context.pick('真实握手：正在直连判定出口测建连…',
+                    'Real handshake: connecting to the judged exit…')
+                : context.pick(
+                    '真实握手：${_simProbeLine?.$1 ?? '未测'}',
+                    'Real handshake: ${_simProbeLine?.$2 ?? 'not measured'}',
+                  ),
+            style: AppText.of(context).bodySmall(),
+          ),
+          Text(
+            context.pick(
+              '握手是直连判定出口地址的 TCP 建连耗时，不代表经代理延迟；选了应用时包名只参与规则判定，无法伪造该应用的真实流量。',
+              'The handshake is a direct TCP connect to the judged exit, not proxied latency. A chosen app\'s package name only takes part in rule judging.',
+            ),
+            style: AppText.of(context).caption(),
+          ),
           for (final DisabledPolicyShadow shadow
               in result.disabledShadows) ...<Widget>[
             const SizedBox(height: AppSpacing.xs),
@@ -6333,6 +6419,9 @@ class _StrategyPageState extends State<StrategyPage> {
       setState(() {
         _simLookup = const RulesetLookupResult(<RulesetLookupEntry>[]);
         _simLookupRunning = false;
+        _simProbeTarget = null;
+        _simProbeRunning = false;
+        _simProbeLine = null;
       });
     }
   }
@@ -6518,37 +6607,180 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
+  /// 真实请求对照：直连判定出口地址测 TCP 建连（原链路追踪
+  /// 的出口握手）。判定出口解析与原追踪同一口径：策略克隆组
+  /// 先认策略、手动指定节点优先、无上报选择时成员只作样本并
+  /// 明说。结果中英文双存，渲染时按语言取。
+  Future<void> _loadSimProbe(SimOutcome outcome) async {
+    final int generation = ++_simProbeGeneration;
+    setState(() {
+      _simProbeRunning = true;
+      _simProbeTarget = outcome.input.targetLabel;
+      _simProbeLine = null;
+    });
+    (String, String) line;
+    try {
+      final String tag = outcome.outboundTag;
+      if (tag == 'reject') {
+        line = ('判定为拦截，无出口可握手', 'Judged as blocked; no exit to probe');
+      } else if (tag == 'hijack-dns') {
+        line = ('DNS 劫持由内核接管，无出口握手', 'DNS hijack is handled by the kernel');
+      } else if (tag == 'direct') {
+        final String? ip = outcome.input.effectiveIps.firstOrNull;
+        if (ip == null) {
+          line = ('直连但无解析地址，未测握手', 'Direct, but no resolved address to probe');
+        } else {
+          final int port = outcome.input.port ?? 443;
+          final HandshakeResult hs = await tcpHandshakeTimed(ip, port,
+              timeout: const Duration(seconds: 4));
+          line = hs.ok
+              ? (
+                  '直连目标 $ip:$port 建连 ${hs.ms} ms',
+                  'Direct connect to $ip:$port in ${hs.ms} ms'
+                )
+              : (
+                  '直连目标 $ip:$port 握手失败（${hs.error ?? '未知'}）',
+                  'Direct connect to $ip:$port failed (${hs.error ?? 'unknown'})'
+                );
+        }
+      } else {
+        final tags = compileTags(_profile, _engine.nodes);
+        ExitPool? pool;
+        for (final ExitPool p in _profile.pools) {
+          if (tags.poolTags[p.id] == tag) pool = p;
+        }
+        FlowPolicy? policy;
+        String strip(String t) => t.replaceFirst(RegExp(r' #\d+$'), '');
+        for (final FlowPolicy p in _profile.policies) {
+          if (!p.enabled) continue;
+          final String label = policyOutboundTagLabel(_profile, p);
+          if (label.isNotEmpty && strip(tag) == strip(label)) {
+            policy = p;
+            break;
+          }
+        }
+        pool ??=
+            policy?.poolId == null ? null : _profile.poolById(policy!.poolId);
+        if (policy == null && pool != null) {
+          for (final FlowPolicy p in _profile.policies) {
+            if (p.enabled && p.poolId == pool.id) {
+              policy = p;
+              break;
+            }
+          }
+        }
+        ProxyNode? node;
+        String howZh = '';
+        String howEn = '';
+        if (pool != null) {
+          final List<ProxyNode> members = _engine.poolMembers(pool);
+          ProxyNode? byId(String? id) {
+            if (id == null) return null;
+            for (final ProxyNode n in members) {
+              if (n.id == id) return n;
+            }
+            return null;
+          }
+
+          final bool policyManual = policy != null &&
+              policy.selectorType == SelectorType.manual &&
+              policy.selectedNodeId != null;
+          final String? kernelId = _engine.kernelSelectedNodeId(pool);
+          node = policyManual
+              ? byId(policy.selectedNodeId)
+              : byId(kernelId) ?? byId(pool.selectedNodeId);
+          if (node != null) {
+            howZh = policyManual
+                ? '策略手动指定'
+                : kernelId != null
+                    ? '组内选中（内核上报）'
+                    : '手动指定';
+            howEn = policyManual
+                ? 'manually pinned by policy'
+                : kernelId != null
+                    ? 'selected in group (kernel-reported)'
+                    : 'manually pinned';
+          } else if (members.isNotEmpty) {
+            node = members.first;
+            howZh = _engine.connected ? '成员样本，非内核已选出口' : '未连接，成员样本';
+            howEn = _engine.connected
+                ? 'member sample, not the kernel-chosen exit'
+                : 'not connected; member sample';
+          }
+        } else {
+          final String? nodeId = tags.tagToNodeId[tag];
+          if (nodeId != null) {
+            for (final ProxyNode n in _engine.nodes) {
+              if (n.id == nodeId) node = n;
+            }
+            howZh = '策略直达节点';
+            howEn = 'direct node from policy';
+          }
+        }
+        if (node == null) {
+          line = ('判定出口无可用成员，未测握手', 'Judged exit has no member to probe');
+        } else if (!isTcpProbeable(node.protocol)) {
+          line = (
+            '${node.name}（$howZh）为 UDP 类协议，无 TCP 握手',
+            '${node.name} ($howEn) is UDP-based; no TCP handshake'
+          );
+        } else {
+          final HandshakeResult hs = await tcpHandshakeTimed(
+              node.server, node.port,
+              timeout: const Duration(seconds: 4));
+          line = hs.ok
+              ? (
+                  '${node.name}（$howZh）直连建连 ${hs.ms} ms',
+                  '${node.name} ($howEn) direct connect ${hs.ms} ms'
+                )
+              : (
+                  '${node.name}（$howZh）握手失败（${hs.error ?? '未知'}）',
+                  '${node.name} ($howEn) handshake failed (${hs.error ?? 'unknown'})'
+                );
+        }
+      }
+    } catch (e) {
+      line = ('握手实测失败：$e', 'Handshake probe failed: $e');
+    }
+    if (!mounted || generation != _simProbeGeneration) return;
+    setState(() {
+      _simProbeRunning = false;
+      _simProbeLine = line;
+    });
+  }
+
   Future<void> _runSimulation() async {
     if (_simRunning) return;
-    final int? port = int.tryParse(_simPortController.text.trim());
-    final String pkg = _simPackageController.text.trim();
-    String? opt(TextEditingController c) {
-      final String v = c.text.trim();
-      return v.isEmpty ? null : v;
+    String? rowValue(String type) => conditionRowValue(_simAdvancedRows, type);
+    int? rowPort(String type) {
+      final int? v = int.tryParse(rowValue(type) ?? '');
+      return (v != null && v >= 1 && v <= 65535) ? v : null;
     }
 
-    final int? sourcePort = int.tryParse(_simSourcePortController.text.trim());
+    final String pkg = _simPackageController.text.trim();
     final List<SimInput> inputs = parseSimBatch(
       _simController.text,
-      port: (port != null && port >= 1 && port <= 65535) ? port : null,
+      port: rowPort('port'),
       packageName: pkg.isEmpty ? null : pkg,
-      network: opt(_simNetworkController)?.toLowerCase(),
-      protocol: opt(_simProtocolController)?.toLowerCase(),
-      processName: opt(_simProcessController),
-      wifiSsid: opt(_simWifiController),
-      sourceIp: opt(_simSourceIpController),
-      sourcePort: (sourcePort != null && sourcePort >= 1 && sourcePort <= 65535)
-          ? sourcePort
-          : null,
+      network: rowValue('network')?.toLowerCase(),
+      protocol: rowValue('protocol')?.toLowerCase(),
+      processName: rowValue('process_name'),
+      wifiSsid: rowValue('wifi_ssid'),
+      sourceIp: rowValue('source_ip_cidr')?.split('/').first,
+      sourcePort: rowPort('source_port'),
     );
     if (inputs.isEmpty) {
       _simLookupGeneration++;
+      _simProbeGeneration++;
       setState(() {
         _simError = '请输入完整域名或 IP，例如 api.openai.com 或 1.2.3.4:443（可多行批量）';
         _simResults = const <SimOutcome>[];
         _simLookup = null;
         _simLookupTarget = null;
         _simLookupRunning = false;
+        _simProbeTarget = null;
+        _simProbeRunning = false;
+        _simProbeLine = null;
       });
       return;
     }
@@ -6569,10 +6801,14 @@ class _StrategyPageState extends State<StrategyPage> {
         _simResults = outcomes;
         _simSelected = 0;
       });
-      if (outcomes.isNotEmpty) _loadSimLookup(outcomes.first);
+      if (outcomes.isNotEmpty) {
+        _loadSimLookup(outcomes.first);
+        _loadSimProbe(outcomes.first);
+      }
     } catch (e) {
       if (!mounted) return;
       _simLookupGeneration++;
+      _simProbeGeneration++;
       setState(() {
         _simRunning = false;
         _simError = '判定失败：$e';
@@ -6580,6 +6816,9 @@ class _StrategyPageState extends State<StrategyPage> {
         _simLookup = null;
         _simLookupTarget = null;
         _simLookupRunning = false;
+        _simProbeTarget = null;
+        _simProbeRunning = false;
+        _simProbeLine = null;
       });
     }
   }
@@ -6590,163 +6829,6 @@ class _StrategyPageState extends State<StrategyPage> {
   // ------------------------------------------------------------------
   /// Match-condition types offered by the class editor, in the same
   /// order a user would reach for them. Keys are sing-box field names.
-  static const List<(String, String, String)> _conditionTypes =
-      <(String, String, String)>[
-    ('domain_suffix', '域名后缀', 'example.com'),
-    ('domain', '域名', 'www.example.com'),
-    ('domain_keyword', '域名关键词', 'example'),
-    ('domain_regex', '域名正则', r'^.*\.example\.com$'),
-    ('ip_cidr', 'IP 段', '192.168.1.0/24'),
-    ('port', '端口', '443'),
-    ('port_range', '端口范围', '8000:9000'),
-    ('network', '网络类型', 'tcp 或 udp'),
-    ('protocol', '嗅探协议', 'tls / http / quic / bittorrent'),
-    ('process_name', '进程名', 'chrome'),
-    ('package_name', '安卓应用', 'com.example.app'),
-    ('wifi_ssid', 'Wi-Fi 名称', 'MyWiFi'),
-    ('source_ip_cidr', '源 IP 段', '192.168.1.0/24'),
-    ('source_port', '源端口', '53'),
-    ('ip_is_private', '私有 IP', '私有'),
-    ('rule_set', '规则集', ''),
-  ];
-
-  /// Expands a class into editable (type, value) condition rows.
-  List<(String, String)> _classConditions(FlowClass? c) {
-    if (c == null) return <(String, String)>[('domain_suffix', '')];
-    final rows = <(String, String)>[
-      for (final String v in c.domainSuffixes) ('domain_suffix', v),
-      for (final String v in c.domains) ('domain', v),
-      for (final String v in c.domainKeywords) ('domain_keyword', v),
-      for (final String v in c.domainRegexes) ('domain_regex', v),
-      for (final String v in c.ipCidrs) ('ip_cidr', v),
-      for (final int v in c.ports) ('port', '$v'),
-      for (final String v in c.portRanges) ('port_range', v),
-      for (final String v in c.networks) ('network', v),
-      for (final String v in c.protocols) ('protocol', v),
-      for (final String v in c.processNames) ('process_name', v),
-      for (final String v in c.packageNames) ('package_name', v),
-      for (final String v in c.wifiSsids) ('wifi_ssid', v),
-      for (final String v in c.sourceIpCidrs) ('source_ip_cidr', v),
-      for (final int v in c.sourcePorts) ('source_port', '$v'),
-      if (c.ipIsPrivate != null)
-        ('ip_is_private', c.ipIsPrivate! ? '私有' : '公网'),
-      for (final String v in c.ruleSetTags) ('rule_set', v),
-    ];
-    return rows.isEmpty ? <(String, String)>[('domain_suffix', '')] : rows;
-  }
-
-  FlowClass _classFromConditions(
-    String id,
-    String name,
-    FlowLogic logic,
-    List<(String, String)> rows,
-    FlowClass? old, {
-    bool invert = false,
-  }) {
-    List<String> of(String type) => rows
-        .where(((String, String) r) => r.$1 == type && r.$2.trim().isNotEmpty)
-        .map(((String, String) r) => r.$2.trim())
-        .toList();
-    List<int> portsOf(String type) => of(type)
-        .map((String v) => int.tryParse(v))
-        .whereType<int>()
-        .where((int v) => v > 0 && v <= 65535)
-        .toList();
-    return FlowClass(
-      id: id,
-      name: name,
-      domains: of('domain'),
-      domainSuffixes: of('domain_suffix'),
-      domainKeywords: of('domain_keyword'),
-      domainRegexes: of('domain_regex'),
-      ipCidrs: of('ip_cidr'),
-      ports: portsOf('port'),
-      portRanges: of('port_range'),
-      processNames: of('process_name'),
-      processPaths: old?.processPaths ?? const <String>[],
-      packageNames: <String>[
-        for (final String v in of('package_name')) ...splitPackageNames(v),
-      ],
-      protocols: of('protocol'),
-      networks: of('network'),
-      ruleSetTags: of('rule_set'),
-      wifiSsids: of('wifi_ssid'),
-      sourceIpCidrs: of('source_ip_cidr'),
-      sourcePorts: portsOf('source_port'),
-      ipIsPrivate: of('ip_is_private').isEmpty
-          ? null
-          : of('ip_is_private').first != '公网',
-      logic: logic,
-      invert: invert,
-    );
-  }
-
-  /// First invalid condition value, as a human-readable error.
-  /// Empty rows are ignored (they are dropped on save).
-  String? _invalidCondition(List<(String, TextEditingController)> rows) {
-    for (final (String, TextEditingController) r in rows) {
-      final String v = r.$2.text.trim();
-      if (v.isEmpty) continue;
-      switch (r.$1) {
-        case 'port':
-        case 'source_port':
-          final int? port = int.tryParse(v);
-          if (port == null || port < 1 || port > 65535) {
-            return '端口「$v」无效，应为 1–65535 的数字';
-          }
-        case 'port_range':
-          final List<String> parts = v.split(':');
-          final int? a = parts.length == 2 ? int.tryParse(parts[0]) : null;
-          final int? b = parts.length == 2 ? int.tryParse(parts[1]) : null;
-          if (a == null || b == null || a < 1 || b > 65535 || a > b) {
-            return '端口范围「$v」无效，应形如 8000:9000';
-          }
-        case 'ip_cidr':
-        case 'source_ip_cidr':
-          final List<String> parts = v.split('/');
-          final int? bits = parts.length == 2 ? int.tryParse(parts[1]) : null;
-          final bool v6 = v.contains(':');
-          if (bits == null || bits < 0 || bits > (v6 ? 128 : 32)) {
-            return 'IP 段「$v」无效，应形如 192.168.1.0/24';
-          }
-        case 'domain_regex':
-          try {
-            RegExp(v);
-          } catch (_) {
-            return '域名正则「$v」无效';
-          }
-        case 'network':
-          if (v != 'tcp' && v != 'udp') {
-            return '网络类型「$v」无效，应为 tcp 或 udp';
-          }
-        case 'package_name':
-          for (final String pkg in splitPackageNames(v)) {
-            if (!RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$')
-                .hasMatch(pkg)) {
-              return '应用包名「$pkg」无效，应形如 com.example.app';
-            }
-          }
-        case 'protocol':
-          const Set<String> known = <String>{
-            'dns',
-            'tls',
-            'http',
-            'quic',
-            'stun',
-            'bittorrent',
-            'dtls',
-            'ssh',
-            'rdp',
-            'ntp',
-          };
-          if (!known.contains(v.toLowerCase())) {
-            return '嗅探协议「$v」不在已知列表（${known.join(' / ')}），内核可能永不命中';
-          }
-      }
-    }
-    return null;
-  }
-
   Future<void> _editClass(_LayerItem? item) async {
     final FlowPolicy? policy = item == null
         ? null
@@ -6759,7 +6841,7 @@ class _StrategyPageState extends State<StrategyPage> {
     // Aggregated imported classes can hold thousands of conditions;
     // only the first chunk becomes editable rows, the rest is kept
     // verbatim and merged back on save (never truncated).
-    final List<(String, String)> allConditions = _classConditions(old);
+    final List<(String, String)> allConditions = classConditions(old);
     const int editableCap = 100;
     final List<(String, String)> hiddenConditions =
         allConditions.length > editableCap
@@ -6849,7 +6931,7 @@ class _StrategyPageState extends State<StrategyPage> {
                             child: Text(
                               context.pick(
                                 '所属策略「${policy.name}」已停用：只保存条件不会生效，'
-                                '请用「保存并启用」，或保存后到策略列表打开开关。',
+                                    '请用「保存并启用」，或保存后到策略列表打开开关。',
                                 'Policy "${policy.name}" is disabled: saving '
                                     'conditions alone has no effect. Use '
                                     '"Save and enable", or switch it on in '
@@ -6889,21 +6971,6 @@ class _StrategyPageState extends State<StrategyPage> {
                         ),
                         const SizedBox(height: AppSpacing.sm),
                         Text('匹配条件', style: AppText.of(context).caption()),
-                        if (rows.any((r) => r.$1 == 'process_name'))
-                          Text(
-                            '提醒：安卓上进程名通常识别不到，按应用分流请用「安卓应用」包名条件。',
-                            style: AppText.of(context).caption(),
-                          ),
-                        if (rows.any((r) => r.$1 == 'wifi_ssid'))
-                          Text(
-                            '提醒：Wi-Fi 名称需要精确定位权限才能读到，未授权时此条件永不命中。',
-                            style: AppText.of(context).caption(),
-                          ),
-                        if (rows.any((r) => r.$1 == 'ip_is_private'))
-                          Text(
-                            '提醒：私有 IP 流量由系统规则优先直连，此条件不能把局域网流量改走代理。',
-                            style: AppText.of(context).caption(),
-                          ),
                         if (hiddenConditions.isNotEmpty)
                           Text(
                             '共 ${allConditions.length} 条条件，此处编辑前 '
@@ -6912,192 +6979,11 @@ class _StrategyPageState extends State<StrategyPage> {
                             style: AppText.of(context).caption(),
                           ),
                         const SizedBox(height: AppSpacing.xs),
-                        for (int i = 0; i < rows.length; i++) ...<Widget>[
-                          // Type + value side by side normally;
-                          // stacked full-width at large text so
-                          // neither the type label nor the value
-                          // hint ellipsizes in a fixed 118px box.
-                          Builder(
-                            builder: (BuildContext context) {
-                              final Widget typeField =
-                                  DropdownButtonFormField<String>(
-                                initialValue: rows[i].$1,
-                                isExpanded: true,
-                                itemHeight: null,
-                                decoration:
-                                    skyInputDecoration(context, label: ''),
-                                items: <DropdownMenuItem<String>>[
-                                  for (final (String, String, String) t
-                                      in _conditionTypes)
-                                    DropdownMenuItem<String>(
-                                      value: t.$1,
-                                      child: Text(t.$2,
-                                          style: const TextStyle(
-                                              fontSize: AppType.bodyCompact)),
-                                    ),
-                                ],
-                                onChanged: (String? v) {
-                                  if (v == null) return;
-                                  setSheetState(() {
-                                    rows[i] = (v, rows[i].$2);
-                                    if (v == 'ip_is_private' &&
-                                        rows[i].$2.text != '公网') {
-                                      rows[i].$2.text = '私有';
-                                    }
-                                    if (v == 'rule_set' &&
-                                        !ruleSetTags
-                                            .contains(rows[i].$2.text) &&
-                                        ruleSetTags.isNotEmpty) {
-                                      rows[i].$2.text = ruleSetTags.first;
-                                    }
-                                  });
-                                },
-                              );
-                              final Widget valueField = rows[i].$1 == 'rule_set'
-                                  ? DropdownButtonFormField<String>(
-                                      initialValue:
-                                          ruleSetTags.contains(rows[i].$2.text)
-                                              ? rows[i].$2.text
-                                              : (ruleSetTags.isEmpty
-                                                  ? null
-                                                  : ruleSetTags.first),
-                                      isExpanded: true,
-                                      itemHeight: null,
-                                      decoration: skyInputDecoration(context,
-                                          label: ''),
-                                      items: <DropdownMenuItem<String>>[
-                                        for (final String tag in ruleSetTags)
-                                          DropdownMenuItem<String>(
-                                            value: tag,
-                                            child: Text(tag,
-                                                style: const TextStyle(
-                                                    fontSize:
-                                                        AppType.bodyCompact)),
-                                          ),
-                                      ],
-                                      onChanged: (String? v) {
-                                        if (v != null) rows[i].$2.text = v;
-                                      },
-                                    )
-                                  : rows[i].$1 == 'ip_is_private'
-                                      ? DropdownButtonFormField<String>(
-                                          initialValue: rows[i].$2.text == '公网'
-                                              ? '公网'
-                                              : '私有',
-                                          isExpanded: true,
-                                          itemHeight: null,
-                                          decoration: skyInputDecoration(
-                                              context,
-                                              label: ''),
-                                          items: const <DropdownMenuItem<
-                                              String>>[
-                                            DropdownMenuItem<String>(
-                                                value: '私有',
-                                                child: Text('私有 IP')),
-                                            DropdownMenuItem<String>(
-                                                value: '公网',
-                                                child: Text('公网 IP')),
-                                          ],
-                                          onChanged: (String? v) {
-                                            if (v != null) rows[i].$2.text = v;
-                                          },
-                                        )
-                                      : rows[i].$1 == 'package_name'
-                                          ? TextField(
-                                              controller: rows[i].$2,
-                                              readOnly: true,
-                                              onTap: () async {
-                                                final List<String>? picked =
-                                                    await showAppPickerSheet(
-                                                  context,
-                                                  initiallySelected:
-                                                      splitPackageNames(
-                                                              rows[i].$2.text)
-                                                          .toSet(),
-                                                );
-                                                if (picked != null) {
-                                                  setSheetState(() =>
-                                                      rows[i].$2.text =
-                                                          picked.join(', '));
-                                                }
-                                              },
-                                              decoration: skyInputDecoration(
-                                                context,
-                                                label: '',
-                                                hint: '点按选择应用',
-                                              ).copyWith(
-                                                suffixIcon: Icon(
-                                                  Icons.apps_outlined,
-                                                  size: 18,
-                                                  color:
-                                                      context.palette.textMuted,
-                                                ),
-                                              ),
-                                            )
-                                          : TextField(
-                                              controller: rows[i].$2,
-                                              decoration: skyInputDecoration(
-                                                context,
-                                                label: '',
-                                                hint: _conditionTypes
-                                                    .where(((
-                                                              String,
-                                                              String,
-                                                              String
-                                                            ) t) =>
-                                                        t.$1 == rows[i].$1)
-                                                    .first
-                                                    .$3,
-                                              ),
-                                            );
-                              final Widget? deleteButton = rows.length > 1
-                                  ? IconButton(
-                                      icon: const Icon(Icons.close, size: 18),
-                                      onPressed: () => setSheetState(() {
-                                        rows[i].$2.dispose();
-                                        rows.removeAt(i);
-                                      }),
-                                    )
-                                  : null;
-                              final bool stacked =
-                                  MediaQuery.textScalerOf(context).scale(1) >
-                                      1.25;
-                              if (stacked) {
-                                return Column(
-                                  crossAxisAlignment:
-                                      CrossAxisAlignment.stretch,
-                                  children: <Widget>[
-                                    Row(
-                                      children: <Widget>[
-                                        Expanded(child: typeField),
-                                        if (deleteButton != null) deleteButton,
-                                      ],
-                                    ),
-                                    const SizedBox(height: AppSpacing.sm),
-                                    valueField,
-                                  ],
-                                );
-                              }
-                              return Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  SizedBox(width: 118, child: typeField),
-                                  const SizedBox(width: AppSpacing.sm),
-                                  Expanded(child: valueField),
-                                  if (deleteButton != null) deleteButton,
-                                ],
-                              );
-                            },
-                          ),
-                          const SizedBox(height: AppSpacing.sm),
-                        ],
-                        TextButton.icon(
-                          onPressed: () => setSheetState(
-                            () => rows.add(
-                                ('domain_suffix', TextEditingController())),
-                          ),
-                          icon: const Icon(Icons.add, size: 16),
-                          label: const Text('添加匹配条件'),
+                        ConditionRowsEditor(
+                          rows: rows,
+                          ruleSetTags: ruleSetTags,
+                          logic: logic,
+                          onChanged: () => setSheetState(() {}),
                         ),
                         if (error != null) ...<Widget>[
                           Text(
@@ -7159,19 +7045,17 @@ class _StrategyPageState extends State<StrategyPage> {
                               TextButton(
                                 onPressed: () {
                                   if (nameController.text.trim().isEmpty) {
-                                    setSheetState(
-                                        () => error = '请填写流分类名称');
+                                    setSheetState(() => error = '请填写流分类名称');
                                     return;
                                   }
                                   if (!rows.any(
                                       ((String, TextEditingController) r) =>
                                           r.$2.text.trim().isNotEmpty)) {
-                                    setSheetState(
-                                        () => error = '请至少填写一条匹配条件');
+                                    setSheetState(() => error = '请至少填写一条匹配条件');
                                     return;
                                   }
                                   final String? invalid =
-                                      _invalidCondition(rows);
+                                      invalidCondition(rows);
                                   if (invalid != null) {
                                     setSheetState(() => error = invalid);
                                     return;
@@ -7179,13 +7063,11 @@ class _StrategyPageState extends State<StrategyPage> {
                                   saveAndEnable = false;
                                   Navigator.of(context).pop(true);
                                 },
-                                child: Text(context.pick(
-                                    '仅保存', 'Save only')),
+                                child: Text(context.pick('仅保存', 'Save only')),
                               ),
                             _primaryButton(
                                 policy != null && !policy.enabled
-                                    ? context.pick(
-                                        '保存并启用', 'Save and enable')
+                                    ? context.pick('保存并启用', 'Save and enable')
                                     : '保存', () {
                               if (nameController.text.trim().isEmpty) {
                                 setSheetState(() => error = '请填写流分类名称');
@@ -7199,13 +7081,12 @@ class _StrategyPageState extends State<StrategyPage> {
                                 setSheetState(() => error = '请至少填写一条匹配条件');
                                 return;
                               }
-                              final String? invalid = _invalidCondition(rows);
+                              final String? invalid = invalidCondition(rows);
                               if (invalid != null) {
                                 setSheetState(() => error = invalid);
                                 return;
                               }
-                              saveAndEnable =
-                                  policy != null && !policy.enabled;
+                              saveAndEnable = policy != null && !policy.enabled;
                               Navigator.of(context).pop(true);
                             }),
                           ],
@@ -7251,7 +7132,7 @@ class _StrategyPageState extends State<StrategyPage> {
       return;
     }
     if (item == null) {
-      _engine.addFlowClassPolicy(_classFromConditions(
+      _engine.addFlowClassPolicy(classFromConditions(
         'class-${DateTime.now().millisecondsSinceEpoch}',
         name,
         logic,
@@ -7260,28 +7141,25 @@ class _StrategyPageState extends State<StrategyPage> {
         invert: invert,
       ));
       showSkySnackBar(
-          context,
-          context.pick('流分类已保存并启用',
-              'Flow class saved and enabled'));
+          context, context.pick('流分类已保存并启用', 'Flow class saved and enabled'));
     } else {
       _engine.updateFlowClass(
         item.id,
-        flowClass: _classFromConditions(old!.id, name, logic, values, old,
+        flowClass: classFromConditions(old!.id, name, logic, values, old,
             invert: invert),
         enablePolicy: saveAndEnable,
       );
       showSkySnackBar(
         context,
         saveAndEnable
-            ? context.pick('流分类已保存，所属策略已启用',
-                'Flow class saved; its policy is now enabled')
+            ? context.pick(
+                '流分类已保存，所属策略已启用', 'Flow class saved; its policy is now enabled')
             : (policy != null && !policy.enabled
                 ? context.pick(
                     '流分类已保存，但所属策略仍停用，不会生效',
                     'Flow class saved, but its policy is still '
                         'disabled and has no effect')
-                : context.pick(
-                    '流分类已保存', 'Flow class saved')),
+                : context.pick('流分类已保存', 'Flow class saved')),
       );
     }
   }

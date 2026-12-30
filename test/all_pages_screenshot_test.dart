@@ -192,7 +192,7 @@ void main() {
       ('流策略', 'strategy_policies'),
       ('路由链', 'strategy_chain'),
       ('命中分析', 'strategy_hits'),
-      ('匹配模拟', 'strategy_simulator'),
+      ('链路追踪', 'strategy_simulator'),
     ]) {
       // Render each sub-page directly: overview tiles sit below the
       // fold and tap navigation in the harness is unreliable.

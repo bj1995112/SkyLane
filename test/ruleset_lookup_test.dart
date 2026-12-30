@@ -1,4 +1,4 @@
-// 规则集速查：并入匹配模拟，纯本地缓存判定。
+// 规则集速查：并入链路追踪，纯本地缓存判定。
 // Categories: enabled hit / disabled-but-matching / unknown
 // (cache missing) / miss, with policy references.
 import 'dart:convert';
@@ -205,7 +205,7 @@ void main() {
             textScaler: TextScaler.linear(2),
           ),
           child: Scaffold(
-            body: StrategyPage(engine: engine, initialSubPage: '匹配模拟'),
+            body: StrategyPage(engine: engine, initialSubPage: '链路追踪'),
           ),
         ),
       ),

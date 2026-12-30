@@ -8,6 +8,7 @@ import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/net_diagnostics.dart';
+import 'package:skylane/ui/pages/strategy_page.dart';
 import 'package:skylane/ui/widgets/diagnostics_panel.dart';
 
 void main() {
@@ -317,11 +318,12 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
 
-    // Trace is the default panel, mirroring the borrowed form.
-    expect(find.text('链路追踪'), findsWidgets);
-    // Panel header no longer repeats the tab label.
-    expect(find.text('TRACE'), findsNothing);
-    expect(find.text('追踪'), findsOneWidget);
+    // 链路追踪已与匹配模拟合并到策略页唯一入口，工具页只剩
+    // 泄漏 / 解锁两页签，默认泄漏。
+    expect(find.text('链路追踪'), findsNothing);
+    expect(find.text('追踪'), findsNothing);
+    expect(find.text('泄漏检测'), findsWidgets);
+    expect(find.text('解锁检测'), findsWidgets);
 
     await tester.tap(find.text('泄漏检测').first);
     await tester.pump(const Duration(milliseconds: 300));
@@ -843,7 +845,8 @@ void main() {
     controller.dispose();
   });
 
-  testWidgets('candidate saved in trace appears in unlock list, disabled',
+  testWidgets(
+      'candidate saved in merged trace appears in unlock list, disabled',
       (tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
@@ -854,13 +857,10 @@ void main() {
       MaterialApp(
         theme: AppTheme.light(),
         home: Scaffold(
-          body: ListView(
-            children: <Widget>[
-              DiagnosticsPanel(
-                engine: engine,
-                controller: controller,
-              ),
-            ],
+          body: StrategyPage(
+            engine: engine,
+            controller: controller,
+            initialSubPage: '链路追踪',
           ),
         ),
       ),
@@ -873,7 +873,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('国内'), findsOneWidget);
     expect(find.text('www.bilibili.com'), findsOneWidget);
-    // Default trace input openai.com is not a preset/custom yet.
+    await tester.enterText(find.byType(TextField).first, 'openai.com');
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.ensureVisible(find.textContaining('存为候选'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.textContaining('存为候选'));
@@ -882,6 +883,19 @@ void main() {
     expect(controller.settings.customUnlockTargets.single.name, 'openai.com');
     expect(controller.settings.customUnlockTargets.single.enabled, isFalse);
 
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: ListView(
+            children: <Widget>[
+              DiagnosticsPanel(engine: engine, controller: controller),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('解锁检测').first);
     await tester.pump(const Duration(milliseconds: 400));
     await tester.pump(const Duration(milliseconds: 400));

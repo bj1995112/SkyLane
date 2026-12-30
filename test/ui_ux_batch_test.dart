@@ -251,8 +251,10 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(_wrap(ToolsPage(engine: engine, controller: app)));
     await tester.pump(const Duration(milliseconds: 300));
-    // Diagnostics panel tabs: trace / leak / unlock only.
-    expect(find.text('链路追踪'), findsWidgets);
+    // Diagnostics panel tabs: leak / unlock only; 链路追踪已
+    // 合并到策略页唯一入口，工具页不再重复。
+    expect(find.text('链路追踪'), findsNothing);
+    expect(find.text('泄漏检测'), findsWidgets);
     expect(find.text('打开网络诊断'), findsNothing);
     // The 网络诊断 row entry remains (single entry, full page).
     expect(find.text('网络诊断'), findsOneWidget);

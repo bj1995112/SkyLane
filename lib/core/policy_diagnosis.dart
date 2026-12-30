@@ -119,7 +119,7 @@ class PolicyDiagnosis {
         hasHits ? '已停用，下方命中为停用前或旧配置流量' : '已停用，不参与匹配',
       PolicyDiagnosisKind.logHitsOff => '已关闭「记录命中」，引擎未统计；开启后重新产生流量再看',
       PolicyDiagnosisKind.unverifiable =>
-        '拦截/DNS 在连接事件里不回传出口，无法用命中统计验证；用匹配模拟确认',
+        '拦截/DNS 在连接事件里不回传出口，无法用命中统计验证；用链路追踪确认',
       PolicyDiagnosisKind.rulesetUnavailable =>
         '这条策略本次没有参与匹配：$_unavailableNote',
     };

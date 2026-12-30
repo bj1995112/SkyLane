@@ -75,7 +75,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
   EngineController get _engine => widget.engine;
   int _selectedIndex = 0;
 
-  /// 洞察 → 匹配模拟 deep link (domain + request counter).
+  /// 洞察 → 链路追踪 deep link (domain + request counter).
   String? _simDomain;
   int _simRequestId = 0;
 

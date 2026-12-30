@@ -53,7 +53,7 @@ class ToolsPage extends StatefulWidget {
   final EngineController engine;
   final AppController controller;
 
-  /// DNS 追踪 → 策略页匹配模拟（预填域名），与洞察同一接线。
+  /// DNS 追踪 → 策略页链路追踪（预填域名），与洞察同一接线。
   final ValueChanged<String>? onSimulateDomain;
 
   /// Switches to the proxy tab (shell-provided). Entries that

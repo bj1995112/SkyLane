@@ -112,7 +112,7 @@ void main() {
     _setView(tester, 320, 1400);
     final EngineController engine = EngineController(app: AppController());
     await tester.pumpWidget(_wrap(
-      StrategyPage(engine: engine, initialSubPage: '匹配模拟'),
+      StrategyPage(engine: engine, initialSubPage: '链路追踪'),
     ));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
@@ -121,18 +121,44 @@ void main() {
     // domain to two lines, hence 72 rather than one real line.
     final Size domain = tester.getSize(find.byType(ProbeDomainField));
     expect(domain.height, lessThanOrEqualTo(72));
-    // Short port placeholder instead of the truncated
-    // 「端口（可…」, with the optional note as helper copy.
-    expect(find.text('端口（可选）'), findsNothing);
-    expect(find.textContaining('端口、应用包名与其余条件均可选'), findsOneWidget);
+    // Common test conditions only: domain + real-app picker.
+    // Port/protocol/process/Wi-Fi/source fields are the shared
+    // policy condition editor folded under 高级条件.
+    expect(find.textContaining('判定路径按当前真实编译规则判定'), findsOneWidget);
+    expect(find.textContaining('选择应用（可选'), findsOneWidget);
+    expect(find.text('高级条件（端口、协议、Wi-Fi 等）'), findsOneWidget);
     final Finder portField = find.byWidgetPredicate(
-      (Widget w) => w is TextField && w.decoration?.hintText == '端口',
+      (Widget w) => w is TextField && w.decoration?.hintText == '443',
     );
+    expect(portField, findsNothing);
+    await tester.ensureVisible(find.text('高级条件（端口、协议、Wi-Fi 等）'));
+    await tester.tap(find.text('高级条件（端口、协议、Wi-Fi 等）'));
+    await tester.pump(const Duration(milliseconds: 400));
     expect(portField, findsOneWidget);
-    expect(tester.getSize(portField).height, greaterThanOrEqualTo(44));
+    expect(find.text('添加高级条件'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
-  testWidgets('match simulator at 320px + 2x text does not overflow',
+  testWidgets('merged 链路追踪 is the single entry with lookup retained',
+      (WidgetTester tester) async {
+    _setView(tester, 390, 2400);
+    final EngineController engine = EngineController(app: AppController());
+    await tester.pumpWidget(_wrap(StrategyPage(engine: engine)));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.drag(find.byType(ListView).first, const Offset(0, -1600));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('链路追踪'), findsOneWidget);
+    expect(find.text('匹配模拟'), findsNothing);
+    await tester.ensureVisible(find.text('链路追踪'));
+    await tester.tap(find.text('链路追踪'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('规则集速查：'), findsOneWidget);
+    expect(find.textContaining('DNS 解析与出口握手是真实发出的请求'), findsOneWidget);
+    expect(find.textContaining('选择应用（可选'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('legacy 匹配模拟 deep link lands on merged 链路追踪, 320px + 2x',
       (WidgetTester tester) async {
     _setView(tester, 320, 1600);
     final EngineController engine = EngineController(app: AppController());
@@ -207,7 +233,7 @@ void main() {
       textScale: 2,
     ));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(tester.takeException(), isNull, reason: 'trace');
+    expect(tester.takeException(), isNull, reason: 'leak');
     await tester.tap(find.text('解锁检测'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(tester.takeException(), isNull, reason: 'unlock');
@@ -216,7 +242,7 @@ void main() {
     expect(tester.takeException(), isNull, reason: 'unlock scrolled');
     await tester.drag(find.byType(ListView).first, const Offset(0, 900));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('泄漏检测'));
+    await tester.tap(find.text('泄漏检测').first);
     await tester.pump(const Duration(milliseconds: 500));
     expect(tester.takeException(), isNull, reason: 'leak');
   });

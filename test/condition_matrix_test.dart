@@ -12,7 +12,6 @@ import 'package:skylane/core/models.dart';
 import 'dart:convert';
 import 'dart:io';
 
-
 import 'temp_dir_cleanup.dart';
 
 ProxyNode _node(String id) => ProxyNode(
@@ -181,8 +180,7 @@ void main() {
     (
       'process_path',
       _class(processPaths: const <String>['/usr/bin/chrome']),
-      const SimInput(
-          domain: 'www.example.org', processPath: '/usr/bin/chrome'),
+      const SimInput(domain: 'www.example.org', processPath: '/usr/bin/chrome'),
     ),
     (
       'ip_is_private (system direct wins, by design)',
@@ -243,8 +241,8 @@ void main() {
     // earlier reorder/edit (the state most real users are in).
     final List<FlowPolicy> renumbered = <FlowPolicy>[
       for (int i = 0; i < engine.profile.policies.length; i++)
-        engine.profile.policies[i].copyWith(
-            priority: (engine.profile.policies.length - i) * 10),
+        engine.profile.policies[i]
+            .copyWith(priority: (engine.profile.policies.length - i) * 10),
     ];
     engine.applyProfile(engine.profile.copyWith(policies: renumbered));
 
@@ -253,8 +251,8 @@ void main() {
       name: '指定应用',
       packageNames: const <String>['com.example.fakeapp'],
     ));
-    final FlowPolicy added = engine.profile.policies
-        .firstWhere((FlowPolicy p) => p.name == '指定应用');
+    final FlowPolicy added =
+        engine.profile.policies.firstWhere((FlowPolicy p) => p.name == '指定应用');
     // Point it at a pool with a manual node, like the user did.
     engine.updatePolicy(added.id, poolId: engine.profile.pools.first.id);
 
@@ -275,8 +273,7 @@ void main() {
     expect(out.certain, isTrue,
         reason: 'no earlier rule may claim or cloud the app rule; '
             'unknownBefore=${out.unknownBefore.map((s) => s.rule)}');
-    expect(out.hit!.rule['package_name'],
-        <String>['com.example.fakeapp'],
+    expect(out.hit!.rule['package_name'], <String>['com.example.fakeapp'],
         reason: 'app rule must win over CN-direct/category rules; '
             'hit was ${out.hit!.rule}');
   });
@@ -308,5 +305,36 @@ void main() {
     expect(out.hit, isNotNull);
     expect(out.outboundTag, isNot('direct'));
     expect(out.hit!.rule['rule_set'], contains('geosite-test'));
+  });
+
+  test('AND app+suffix near miss explains why package falls to final',
+      () async {
+    final SimOutcome out = await _sim(
+      _class(
+        domainSuffixes: const <String>['example.com'],
+        packageNames: const <String>['com.example.fakeapp'],
+        logic: FlowLogic.and,
+      ),
+      const SimInput(
+        domain: 'openai.com',
+        packageName: 'com.example.fakeapp',
+      ),
+    );
+    expect(out.hit, isNull);
+    expect(out.outboundTag, isNot('AI 服务出口'));
+    expect(out.notes.join('\n'), contains('全部命中'));
+    expect(out.notes.join('\n'), contains('域名后缀 example.com'));
+    expect(out.notes.join('\n'), contains('任一命中'));
+  });
+
+  test('package with no enabled app policy explains the miss', () async {
+    final SimOutcome out = await _sim(
+      _class(domainSuffixes: const <String>['example.com']),
+      const SimInput(
+        domain: 'openai.com',
+        packageName: 'com.example.fakeapp',
+      ),
+    );
+    expect(out.notes.join('\n'), contains('没有任何已启用策略包含应用包名'));
   });
 }

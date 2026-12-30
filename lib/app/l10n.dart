@@ -196,7 +196,6 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '自定义规则': 'Custom Rules',
   '路由链': 'Routing Chain',
   '命中分析': 'Hit Analysis',
-  '匹配模拟': 'Match Simulator',
   '策略模板': 'Templates',
   '场景模板': 'Scenes',
   '我的场景': 'My Scenes',
@@ -249,6 +248,10 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '连接详情': 'Connection Details',
   // Tools / diagnostics
   '链路追踪': 'Trace',
+  '选条件看判定路径，并与真实请求对照':
+      'Pick conditions to see the judged path against a real request',
+  '测试': 'Test',
+  '判定中…': 'Judging…',
   '泄漏检测': 'Leak Check',
   '网络诊断': 'Diagnostics',
   '解锁检测': 'Unlock Check',
