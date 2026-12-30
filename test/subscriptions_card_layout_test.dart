@@ -144,19 +144,23 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
 
-    expect(_textOf(tester, _groupName).maxLines, 2);
-    expect(tester.getSize(find.text(_groupName)).width, greaterThan(180));
-    expect(find.text('Auto'), findsWidgets);
+    // Unified pool card: long pool names ellipsize on one line.
+    expect(_textOf(tester, _groupName).maxLines, 1);
+    // Name shares the header row with mode chip + latency now;
+    // it must still keep a readable width, not a stub.
+    expect(tester.getSize(find.text(_groupName)).width, greaterThan(100));
+    expect(find.text('自动'), findsWidgets);
     // Expanded-member caliber: 3 members (1 excluded), not 2 usable.
-    expect(find.text('3 节点'), findsOneWidget);
-    // Main group + all-excluded group both carry the chip.
-    expect(find.text('已排除 1'), findsNWidgets(2));
+    expect(find.textContaining('3节点'), findsOneWidget);
+    // Main group + all-excluded group both carry the chip
+    // (unified pool card folds it into the count line).
+    expect(find.textContaining('已排除 1'), findsNWidgets(2));
     expect(find.textContaining('当前 $_nodeName'), findsOneWidget);
     expect(find.text('38 ms'), findsOneWidget);
 
     // Empty group and all-excluded group: no phantom current node.
-    expect(find.text('0 节点'), findsOneWidget);
-    expect(find.text('1 节点'), findsOneWidget);
+    expect(find.textContaining('0节点'), findsOneWidget);
+    expect(find.textContaining('1节点'), findsOneWidget);
     expect(find.textContaining('当前 无'), findsNWidgets(2));
     expect(find.text('无'), findsNWidgets(2)); // latency capsules
 

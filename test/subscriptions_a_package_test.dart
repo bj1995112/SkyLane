@@ -217,10 +217,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('主池'));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('自动'), findsOneWidget);
+    // Unified pool card header chip + expanded segment both read 自动.
+    expect(find.text('自动'), findsNWidgets(2));
     expect(find.text('智能'), findsOneWidget);
     expect(find.text('手动'), findsOneWidget);
-    expect(find.textContaining('urltest 选延迟最低'), findsOneWidget);
+    expect(find.textContaining('测速选最快'), findsOneWidget);
     expect(tester.takeException(), isNull);
     engine.dispose();
     app.dispose();

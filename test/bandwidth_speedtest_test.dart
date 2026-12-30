@@ -608,13 +608,24 @@ void main() {
             await Future<void>.delayed(const Duration(milliseconds: 700));
             final List<int> chunk = List<int>.filled(64 * 1024, 3);
             final Stopwatch watch = Stopwatch()..start();
+            int sent = 0;
             while (watch.elapsed < const Duration(seconds: 4)) {
+              // Pace by elapsed time with catch-up: a fixed
+              // 20ms delay drifts badly under CI load and the
+              // nominal 3.2 MiB/s collapses, flaking the
+              // byte-count assertions below.
+              final int target =
+                  (watch.elapsedMicroseconds * 3.2 * 1024 * 1024 / 1e6)
+                      .floor();
               try {
-                ws.add(chunk);
+                while (sent < target) {
+                  ws.add(chunk);
+                  sent += chunk.length;
+                }
               } catch (_) {
                 break;
               }
-              await Future<void>.delayed(const Duration(milliseconds: 20));
+              await Future<void>.delayed(const Duration(milliseconds: 5));
             }
             try {
               await ws.close();
