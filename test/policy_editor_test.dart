@@ -168,11 +168,12 @@ void main() {
     await tester.tap(edit);
     await tester.pump(const Duration(milliseconds: 600));
     expect(find.text('编辑出口池'), findsWidgets);
-    // The shared panel's member search field is also a TextField;
-    // the editor name field is the one carrying a controller.
-    final TextField nameField = tester
-        .widgetList<TextField>(find.byType(TextField))
-        .firstWhere((TextField f) => f.controller != null);
+    // Several search fields now carry controllers too, so identify
+    // the editor name field by its stable key instead of by being
+    // the first controlled TextField in tree order.
+    final TextField nameField = tester.widget<TextField>(
+      find.byKey(const ValueKey<String>('pool-editor-name')),
+    );
     expect(nameField.controller!.text, '日本');
     // Dynamic region chips carry live counts; explicit members are
     // reported as preserved instead of a fake 全部 selection.
