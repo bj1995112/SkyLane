@@ -1121,18 +1121,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     } else if (ok.isEmpty) {
       showSkySnackBar(
         context,
-        '$scopeLabel测速完成：${results.length} 个节点均未连通'
-        '${unsupported > 0 ? '（$unsupported 个 UDP 协议不支持 TCP 测速）' : ''}',
+        '$scopeLabel测速完成：可测的 ${results.length - unsupported} 个均未连通'
+        '${unsupported > 0 ? '（$unsupported 个 UDP 协议未连接时测不了，连接后经代理测）' : ''}',
       );
     } else {
       showSkySnackBar(
         context,
-        '$scopeLabel测速完成：${ok.length}/${results.length} 连通，最快 '
+        '$scopeLabel测速完成：${ok.length}/${results.length - unsupported} 连通，最快 '
         '${_nodeById(ok.first.key).name} · ${ok.first.value.latencyMs} ms'
         '${failed > 0 ? '，$failed 个未连通' : ''}'
-        '${unsupported > 0 ? '，$unsupported 个 UDP 不支持' : ''}'
+        '${unsupported > 0 ? '，$unsupported 个 UDP 协议未连接时测不了，连接后经代理测' : ''}'
         '${unmeasured > 0 ? '，$unmeasured 个不在自动池未测' : ''}'
-        '${viaUrltest ? '（经代理 urltest 延迟）' : '（TCP 建连延迟）'}',
+        '${viaUrltest ? '（经代理 urltest 延迟）' : '（未连接 TCP 建连延迟）'}',
       );
     }
   }

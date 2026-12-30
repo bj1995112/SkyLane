@@ -36,16 +36,12 @@ void main() {
       (WidgetTester tester) async {
     final EngineController engine = EngineController(app: AppController());
     addTearDown(engine.dispose);
+    // Legacy 流策略 link lands on the merged overview rule table.
     await pumpStrategy(tester, engine, subPage: '流策略');
-    expect(find.text('搜索流策略'), findsOneWidget);
-    // Apply-status band is honest while disconnected.
-    expect(find.textContaining('连接后生效'), findsOneWidget);
-
-    final bool handled = await tester.binding.handlePopRoute();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(handled, isTrue);
     expect(find.text('当前场景'), findsOneWidget);
-    expect(find.text('策略顺序'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('搜索规则'), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('搜索规则'), findsOneWidget);
   });
 
   testWidgets('saved edit shows saved-locally band while disconnected',
@@ -68,7 +64,15 @@ void main() {
     final String victimId = engine.profile.policies.first.id;
     final String victimName = engine.profile.policies.first.name;
 
-    await tester.tap(find.textContaining(victimName).first);
+    for (int i = 0; i < 8 && find.text('搜索规则').evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    await tester.enterText(find.byType(TextField).first, victimName);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(find.text(victimName).last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text(victimName).last);
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     await tester.ensureVisible(find.text('删除这条策略'));
     await tester.tap(find.text('删除这条策略'));
@@ -97,8 +101,18 @@ void main() {
     final EngineController engine = EngineController(app: AppController());
     addTearDown(engine.dispose);
     await pumpStrategy(tester, engine, subPage: '流策略');
+    for (int i = 0; i < 8 && find.text('搜索规则').evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+      await tester.pump(const Duration(milliseconds: 300));
+    }
+    await tester.enterText(
+        find.byType(TextField).first, engine.profile.policies.first.name);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester
-        .tap(find.textContaining(engine.profile.policies.first.name).first);
+        .ensureVisible(find.text(engine.profile.policies.first.name).last);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester
+        .tap(find.text(engine.profile.policies.first.name).last);
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     // First text field in the sheet is the policy name.
     await tester.enterText(find.byType(TextField).last, '改过的名字');
@@ -129,6 +143,8 @@ void main() {
     addTearDown(engine.dispose);
     await pumpStrategy(tester, engine, subPage: '流策略');
     final String name = engine.profile.policies.first.name;
+    await tester.scrollUntilVisible(find.text('搜索规则'), 200,
+        scrollable: find.byType(Scrollable).first);
     await tester.enterText(find.byType(TextField).first, name);
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byIcon(Icons.drag_indicator), findsWidgets);
@@ -245,7 +261,9 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Current scene'), findsOneWidget);
-    expect(find.text('Policy Order'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Rule table'), 200,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Rule table'), findsWidgets);
     expect(find.textContaining('apply on connect'), findsOneWidget);
 
     await tester.pumpWidget(

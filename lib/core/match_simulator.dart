@@ -96,7 +96,7 @@ class SimInput {
         dnsError: error,
       );
 
-  String get targetLabel => domain ?? ip ?? '(无目标)';
+  String get targetLabel => domain ?? ip ?? packageName ?? '(无目标)';
 }
 
 /// Real DNS resolution for a domain input (system resolver — the
@@ -146,6 +146,7 @@ List<SimInput> parseSimBatch(
   String? wifiSsid,
   String? sourceIp,
   int? sourcePort,
+  bool useEmbeddedPort = true,
   int cap = 50,
 }) {
   final List<SimInput> out = <SimInput>[];
@@ -162,6 +163,7 @@ List<SimInput> parseSimBatch(
       wifiSsid: wifiSsid,
       sourceIp: sourceIp,
       sourcePort: sourcePort,
+      useEmbeddedPort: useEmbeddedPort,
     );
     if (input == null) continue;
     if (!seen.add(input.targetLabel)) continue;
@@ -204,6 +206,7 @@ SimInput? parseSimTarget(
   String? wifiSsid,
   String? sourceIp,
   int? sourcePort,
+  bool useEmbeddedPort = true,
 }) {
   var text = raw.trim().toLowerCase();
   text = text.replaceFirst(RegExp(r'^[a-z][a-z0-9+.-]*://'), '');
@@ -214,10 +217,12 @@ SimInput? parseSimTarget(
       RegExp(r'^\[([0-9a-f:]+)\](?::(\d+))?$').firstMatch(text);
   if (v6 != null) {
     host = v6.group(1)!;
-    parsedPort ??= int.tryParse(v6.group(2) ?? '');
+    if (useEmbeddedPort) parsedPort ??= int.tryParse(v6.group(2) ?? '');
   } else if (RegExp(r'^[^:]+:\d+$').hasMatch(text)) {
     final int at = text.lastIndexOf(':');
-    parsedPort ??= int.tryParse(text.substring(at + 1));
+    if (useEmbeddedPort) {
+      parsedPort ??= int.tryParse(text.substring(at + 1));
+    }
     host = text.substring(0, at);
   }
   host = host.replaceFirst(RegExp(r'\.$'), '');
@@ -748,6 +753,11 @@ Future<SimOutcome> simulateCompiledConfig(
     }
   }
 
+  if (effectiveInput.domain == null && effectiveInput.ip == null) {
+    notes.add('本次只按应用判定（未填域名/IP）：显示的是应用条件命中的策略与出口；'
+        '真实连接的域名若被更靠前的域名/规则集规则先命中，结果可能不同，'
+        '填上域名可得到确定结论。');
+  }
   final List<DisabledPolicyShadow> disabledShadows =
       await _disabledPolicyShadows(profile, effectiveInput, refsByTag);
   return SimOutcome(

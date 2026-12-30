@@ -55,10 +55,10 @@ void _expectTemplatePurposePools(RoutingProfile profile) {
   }
 }
 
-/// A pre-purpose-pool recommended wiring: every route policy on
+/// A pre-purpose-pool full wiring: every route policy on
 /// the single shared pool, which the user had narrowed by hand.
-RoutingProfile _legacyRecommended() {
-  final RoutingProfile fresh = recommendedProfile();
+RoutingProfile _legacyFull() {
+  final RoutingProfile fresh = fullProfile();
   return fresh.copyWith(
     pools: <ExitPool>[
       ExitPool(
@@ -99,30 +99,7 @@ void main() {
           kSocialPoolId,
           kDevPoolId,
         ],
-        'preset-streaming': <String>[
-          kFallbackPoolId,
-          kAiPoolId,
-          kStreamingPoolId,
-          kGamePoolId,
-          kSocialPoolId,
-          kDevPoolId,
-        ],
-        'preset-game': <String>[
-          kFallbackPoolId,
-          kAiPoolId,
-          kStreamingPoolId,
-          kGamePoolId,
-          kSocialPoolId,
-          kDevPoolId,
-        ],
         // Games ship disabled: no 游戏池 until the policy is on.
-        'preset-recommended': <String>[
-          kFallbackPoolId,
-          kAiPoolId,
-          kStreamingPoolId,
-          kSocialPoolId,
-          kDevPoolId,
-        ],
         'preset-privacy': <String>[
           kFallbackPoolId,
           kAiPoolId,
@@ -130,17 +107,18 @@ void main() {
           kSocialPoolId,
           kDevPoolId,
         ],
-        // Streaming / entertainment / games off; 社交池 stays for
-        // the communication policy.
-        'preset-work': <String>[
+        // 全功能模板： every policy on, every purpose pool.
+        'preset-full': <String>[
           kFallbackPoolId,
           kAiPoolId,
+          kStreamingPoolId,
+          kGamePoolId,
           kSocialPoolId,
           kDevPoolId,
         ],
       };
       for (final RoutingProfile scene in <RoutingProfile>[
-        recommendedProfile(),
+        fullProfile(),
         ...scenarioProfiles()
             .where((RoutingProfile p) => p.id != 'preset-minimal'),
       ]) {
@@ -222,7 +200,7 @@ void main() {
     test('purpose pool members are editable per pool', () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
-      engine.selectPreset('preset-recommended');
+      engine.selectPreset('preset-full');
       expect(engine.poolMembers(engine.profile.poolById(kAiPoolId)!),
           hasLength(3));
       engine.upsertPool(ExitPool(
@@ -247,7 +225,7 @@ void main() {
         () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
-      engine.selectPreset('preset-recommended');
+      engine.selectPreset('preset-full');
       engine.upsertPool(ExitPool(
           id: 'pool-1700000000000',
           name: '自建池',
@@ -322,13 +300,18 @@ void main() {
       final FlowPolicy keptCustom = _policy(engine.profile, custom.id);
       expect(keptCustom.poolId, 'pool-1700000000000');
 
-      // Final-direct scene: pools and bindings still survive, the
-      // scene's direct catch-all wins over the user final pool.
-      engine.selectPreset('preset-streaming');
+      // Final-direct scene （全部直连）: user pools and bindings
+      // still survive, the scene's direct catch-all wins over
+      // the user final pool, and the AI binding (no AI policy
+      // here) is stashed rather than dropped.
+      engine.selectPreset('preset-direct');
       expect(engine.profile.finalDirect, isTrue);
       expect(engine.profile.preservedFinalPoolId, 'pool-importedhash');
       expect(engine.profile.poolById('region-pool-HK'), isNotNull);
-      expect(_policy(engine.profile, 'policy-ai').poolId, 'region-pool-HK');
+      expect(
+        engine.profile.preservedPolicyBindings['policy-ai']?.poolId,
+        'region-pool-HK',
+      );
       expect(_policy(engine.profile, custom.id).poolId, 'pool-1700000000000');
 
       // Minimal: user pools + custom policy survive; pristine
@@ -362,7 +345,7 @@ void main() {
     test('customized purpose pool is stashed in single-pool scenes', () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
-      engine.selectPreset('preset-recommended');
+      engine.selectPreset('preset-full');
       engine.upsertPool(ExitPool(
         id: kAiPoolId,
         name: 'AI池',
@@ -380,7 +363,7 @@ void main() {
       expect(stashed.includeAll, isFalse);
       expect(stashed.selectedNodeId, 'us1');
 
-      engine.selectPreset('preset-work');
+      engine.selectPreset('preset-daily');
       expect(engine.profile.poolById(kAiPoolId)!.nodeIds, <String>['us1']);
       expect(engine.profile.poolById(kAiPoolId)!.selectedNodeId, 'us1');
       expect(engine.profile.poolById(kSocialPoolId)!.includeAll, isTrue);
@@ -391,7 +374,7 @@ void main() {
     test('custom rule-set policy and its set survive a scene switch', () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
-      engine.selectPreset('preset-recommended');
+      engine.selectPreset('preset-full');
       engine.applyProfile(engine.profile.copyWith(
         policies: <FlowPolicy>[
           ...engine.profile.policies,
@@ -428,7 +411,7 @@ void main() {
     test('user scene applies exactly as saved', () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
-      engine.selectPreset('preset-recommended');
+      engine.selectPreset('preset-full');
       final RoutingProfile saved = engine.profile.clone().copyWith(
         id: 'user-scene-1',
         name: '家里',
@@ -537,7 +520,7 @@ void main() {
       );
     });
 
-    test('global / direct manual pin -> game scene keeps template pools', () {
+    test('global / direct manual pin -> daily keeps template pools', () {
       for (final String single in <String>[
         'preset-minimal',
         'preset-global',
@@ -547,15 +530,14 @@ void main() {
         engine.selectPreset(single);
         engine.setPoolSelector(kFallbackPoolId,
             selectorType: SelectorType.manual, selectedNodeId: 'us1');
-        engine.selectPreset('preset-game');
+        engine.selectPreset('preset-daily');
         final ExitPool fallback = engine.profile.poolById(kFallbackPoolId)!;
         expect(fallback.selectorType, SelectorType.manual, reason: single);
         expect(fallback.selectedNodeId, 'us1', reason: single);
         _expectTemplatePurposePools(engine.profile);
-        // The game scene's own smart selector survives; no policy
-        // inherits the catch-all pin.
+        // No policy inherits the catch-all pin.
         final FlowPolicy games = _policy(engine.profile, 'policy-games');
-        expect(games.selectorType, SelectorType.smart, reason: single);
+        expect(games.selectorType, SelectorType.auto, reason: single);
         expect(games.selectedNodeId, isNull, reason: single);
         expect(
           engine.profile.policies
@@ -641,14 +623,13 @@ void main() {
 
   group('legacy single-pool compatibility', () {
     test('migration splits the shared pool without changing routing', () {
-      final RoutingProfile migrated =
-          migrateLegacyProfile(_legacyRecommended());
-      // 推荐 ships games disabled, so the split gains no 游戏池；
-      // enabling the games policy heals it back.
-      expect(migrated.poolById(kGamePoolId), isNull);
+      final RoutingProfile migrated = migrateLegacyProfile(_legacyFull());
+      // 全功能 ships every policy enabled, so the split gains
+      // every purpose pool, 游戏池 included.
       for (final String id in <String>[
         kAiPoolId,
         kStreamingPoolId,
+        kGamePoolId,
         kSocialPoolId,
         kDevPoolId,
       ]) {
@@ -679,7 +660,7 @@ void main() {
     });
 
     test('deleted purpose pool is not resurrected; referenced one heals', () {
-      final RoutingProfile fresh = recommendedProfile();
+      final RoutingProfile fresh = fullProfile();
       final RoutingProfile deleted = fresh.copyWith(
         pools: fresh.pools.where((ExitPool p) => p.id != kDevPoolId).toList(),
         policies: fresh.policies
@@ -700,7 +681,7 @@ void main() {
     test('switching from an unmigrated legacy wiring inherits membership', () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
-      engine.applyProfile(_legacyRecommended());
+      engine.applyProfile(_legacyFull());
       engine.selectPreset('preset-daily');
       final ExitPool ai = engine.profile.poolById(kAiPoolId)!;
       expect(ai.nodeIds, <String>['hk1', 'jp1']);
@@ -812,11 +793,12 @@ void main() {
     });
 
     test('old JSON round-trips and migrates', () {
-      final Map<String, dynamic> json = _legacyRecommended().toJson();
+      final Map<String, dynamic> json = _legacyFull().toJson();
       final RoutingProfile restored = RoutingProfile.fromJson(json);
       expect(restored.pools, hasLength(2));
       final RoutingProfile migrated = migrateLegacyProfile(restored);
-      expect(migrated.poolById(kGamePoolId), isNull);
+      expect(migrated.poolById(kGamePoolId), isNotNull);
+      expect(migrated.poolById(kGamePoolId)!.nodeIds, <String>['hk1', 'jp1']);
       expect(_policy(migrated, 'policy-games').poolId, kGamePoolId);
     });
   });
@@ -831,8 +813,7 @@ void main() {
             l.contains('新增出口池') && l.contains('AI池') && l.contains('游戏池')),
         isTrue,
       );
-      final List<String> legacyDiff =
-          profileDiffLines(_legacyRecommended(), daily);
+      final List<String> legacyDiff = profileDiffLines(_legacyFull(), daily);
       expect(
         legacyDiff.any((String l) =>
             l.contains('策略出口池变化') && l.contains('「AI 服务」Proxy → AI池')),

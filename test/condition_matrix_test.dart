@@ -231,6 +231,16 @@ void main() {
     });
   }
 
+  test('app-only input (no domain) judges the app policy exit', () async {
+    final SimOutcome out = await _sim(
+      _class(packageNames: const <String>['com.example.fakeapp']),
+      const SimInput(packageName: 'com.example.fakeapp'),
+    );
+    expect(out.hit, isNotNull);
+    expect(out.outboundTag, isNot('direct'));
+    expect(out.notes.join(), contains('只按应用判定'));
+  });
+
   test('new app class policy is not shadowed by broad preset policies',
       () async {
     final EngineController engine =

@@ -33,20 +33,18 @@ void main() {
 
     // Flow stages + secondary pills: all entries preserved.
     for (final String label in <String>[
-      '流分类',
-      '流行为',
+      '规则表',
       '出口池',
       '规则集',
-      '流策略',
-      '自定义规则',
-      '路由链',
       '命中分析',
+      '批量改行为',
+      '置顶规则 · 优先于所有策略',
     ]) {
       expect(find.text(label), findsWidgets, reason: label);
     }
 
     // Grouped policy list with per-row switches.
-    expect(find.text('策略顺序'), findsOneWidget);
+    expect(find.text('规则表'), findsWidgets);
     expect(find.byType(Switch), findsWidgets);
     final String firstId = engine.profile.policies.first.id;
     final bool wasEnabled = engine.profile.policies.first.enabled;
@@ -60,21 +58,15 @@ void main() {
       !wasEnabled,
     );
 
-    // Icon entry opens its editor sub-page; back returns.
-    await tester.scrollUntilVisible(find.text('流分类'), -200,
+    // Batch behaviour sheet lists dispositions for reassignment.
+    await tester.scrollUntilVisible(find.text('批量改行为'), -200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('流分类'));
+    await tester.tap(find.text('批量改行为'));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('按特征把连接归入用途分组'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.chevron_left).first);
+    expect(find.textContaining('条策略'), findsWidgets);
+    await tester.tapAt(const Offset(10, 10));
     await tester.pump(const Duration(milliseconds: 400));
-    // Scroll position is retained; drag back to the scene card.
-    for (int i = 0; i < 6 && find.text('当前场景').evaluate().isEmpty; i++) {
-      await tester.drag(find.byType(ListView).first, const Offset(0, 600));
-      await tester.pump(const Duration(milliseconds: 300));
-    }
-    expect(find.text('当前场景'), findsOneWidget);
   });
 
   testWidgets('applying a scene closes sheets and refreshes overview',

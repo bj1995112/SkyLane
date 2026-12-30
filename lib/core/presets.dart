@@ -85,10 +85,9 @@ String poolDisplayName(RoutingProfile profile, String? poolId,
 /// Every built-in purpose pool, in display order with the
 /// catch-all first so `pools.first` keeps meaning the primary
 /// exit. A scene presets only the subset its enabled policies
-/// bind (see [scenePurposePools]): 工作 disables the streaming /
-/// entertainment / games policies, so it presets no 流媒体池 /
-/// 游戏池 (社交池 stays for the communication policy), and 极简
-/// presets the catch-all alone. Purpose pools a
+/// bind (see [scenePurposePools]): 隐私 ships the games policy
+/// disabled, so it presets no 游戏池， and 极简 presets the
+/// catch-all alone. Purpose pools a
 /// scene does not preset are removed on switch (customized
 /// definitions are stashed on the profile and restored when a
 /// scene that presets them returns), never left behind in the
@@ -222,8 +221,7 @@ const Map<String, String> presetPolicyPoolIds = <String, String>{
 /// / 全部直连 preset only the catch-all and carry none of these
 /// policies, so switching from one of them into a multi-pool
 /// scene yields an empty set and every new purpose pool takes
-/// its template default (include-all, auto-selected; the 游戏
-/// scene's games policy keeps its smart selector) instead of
+/// its template default (include-all, auto-selected) instead of
 /// inheriting the catch-all's members, mode and pin. The check
 /// is per pool: a mixed wiring inherits only into the pools
 /// whose policy never left the catch-all.
@@ -255,8 +253,18 @@ FlowPolicy _policy({
   );
 }
 
-/// Recommended profile: AI / streaming / social / dev via proxy, CN and
-/// private traffic direct, ads rejected, everything else via proxy.
+/// The shared derivation base for 日常 / 隐私 / 全功能模板：
+/// AI / streaming / social / dev via proxy, CN and private
+/// traffic direct, ads rejected, everything else via proxy.
+/// This is NOT a selectable template any more （推荐方案 was
+/// removed from the built-in list): it only defines the policy
+/// / rule-set / pool wiring the surviving templates derive
+/// from, and the bundled rule-set targets. Its historical id
+/// stays on the object so exports/fixtures keep a stable shape,
+/// but nothing offers it for selection — a persisted profile
+/// still carrying `preset-recommended` is an unknown preset id
+/// and falls back like any other removed template (see
+/// [migrateLegacyProfile]).
 ///
 /// Policy order matters (first match wins):
 ///   ads → private → CN direct → AI/streaming/social/dev/… →
@@ -728,26 +736,25 @@ RoutingProfile directProfile() {
   );
 }
 
-/// All built-in presets, recommended first, then the scenario
-/// templates, then the two whole-traffic modes the dashboard mode
-/// switch maps onto (global / direct keep their historical ids).
+/// The five built-in templates shown in the 内置/场景模板区：
+/// the three scenario templates （极简 / 日常 / 隐私）, then the
+/// two whole-traffic modes the dashboard mode switch maps onto
+/// （全局代理 / 全部直连， historical ids kept). Nothing else is
+/// a built-in template: 流媒体 / 工作 / 游戏 / 推荐方案 were
+/// removed, and 全功能模板 lives in the 规则模板区 instead
+/// (see [fullProfile] / [selectablePresetProfiles]).
 List<RoutingProfile> presetProfiles() => <RoutingProfile>[
       ...scenarioProfiles(),
-      recommendedProfile(),
       globalProfile(),
       directProfile(),
     ];
 
-/// Scenario template ids, in display order
-/// （极简 / 日常 / 隐私 / 流媒体 / 工作 / 游戏）. Minimal is first
-/// and is the default scene for fresh installs.
+/// Scenario template ids, in display order （极简 / 日常 / 隐私）.
+/// Minimal is first and is the default scene for fresh installs.
 const List<String> scenarioPresetIds = <String>[
   'preset-minimal',
   'preset-daily',
   'preset-privacy',
-  'preset-streaming',
-  'preset-work',
-  'preset-game',
 ];
 
 /// The default scene for a fresh install / nodes-only import.
@@ -811,9 +818,8 @@ RoutingProfile _deriveScenario({
     name: name,
     description: description,
     policies: policies,
-    // Only the pools this scene's enabled policies bind: 工作
-    // must not keep 流媒体/游戏 pools whose policies it disables,
-    // 隐私 no 游戏池 while games ship off.
+    // Only the pools this scene's enabled policies bind: 隐私
+    // keeps no 游戏池 while its games policy ships disabled.
     pools: scenePurposePools(policies),
     ruleSets: ruleSets,
     dns: dns ?? base.dns,
@@ -824,24 +830,18 @@ RoutingProfile _deriveScenario({
   );
 }
 
-/// The six scenario templates shown as horizontal cards. Each is a
-/// genuinely different routing wiring, not a renamed copy:
+/// The three scenario templates, shown as horizontal cards next
+/// to 全局代理 / 全部直连 (the five built-ins, [presetProfiles]).
+/// Each is a genuinely different routing wiring, not a renamed
+/// copy:
 ///
-///  - 日常： recommended + games / P2P-direct / Apple & Microsoft
+///  - 极简： CN direct + ads only, three rule-sets (see
+///    [minimalProfile]).
+///  - 日常： base wiring + games / P2P-direct / Apple & Microsoft
 ///    direct switched on, catch-all via proxy.
 ///  - 隐私： no CN-direct carve-out at all — everything except the
 ///    LAN leaves through the proxy, ads/tracking rejected first,
 ///    quieter core logs.
-///  - 流媒体： streaming claimed before the CN-direct rule (so
-///    domestic CDNs of global platforms still exit abroad), games
-///    on, and the catch-all goes direct so only the named
-///    categories use the proxy.
-///  - 工作： dev / AI / Google / mail claimed first, social,
-///    streaming and entertainment policies off, Apple/Microsoft
-///    direct, catch-all direct.
-///  - 游戏： games claimed first with the smart selector (fast
-///    urltest), P2P direct, QUIC left alone for UDP titles,
-///    catch-all via proxy.
 List<RoutingProfile> scenarioProfiles() => <RoutingProfile>[
       minimalProfile(),
       _deriveScenario(
@@ -875,69 +875,68 @@ List<RoutingProfile> scenarioProfiles() => <RoutingProfile>[
         dns: const DnsSettings(fakeIpEnabled: true),
         blockQuic: true,
       ),
-      _deriveScenario(
-        id: 'preset-streaming',
-        name: '流媒体',
-        description: '流媒体与游戏优先走代理（排在国内直连之前），'
-            'AI/社交走代理，其余全部直连，省流量。',
-        enablePolicies: const <String>{'policy-games'},
-        policyOrder: const <String>[
-          'policy-ads',
-          'policy-streaming',
-          'policy-games',
-          'policy-private',
-        ],
-        finalDirect: true,
-        blockQuic: true,
-      ),
-      _deriveScenario(
-        id: 'preset-work',
-        name: '工作',
-        description: '开发/AI/谷歌/邮件走代理，社交、流媒体与娱乐关闭，'
-            '苹果与微软服务直连，其余直连。',
-        enablePolicies: const <String>{
-          'policy-apple',
-          'policy-microsoft',
-        },
-        disablePolicies: const <String>{
-          'policy-social',
-          'policy-streaming',
-          'policy-entertainment',
-        },
-        policyOrder: const <String>[
-          'policy-ads',
-          'policy-dev',
-          'policy-ai',
-          'policy-google',
-          'policy-mail',
-          'policy-private',
-        ],
-        finalDirect: true,
-      ),
-      _deriveScenario(
-        id: 'preset-game',
-        name: '游戏',
-        description: '游戏平台优先走智能低延迟出口，P2P 直连，'
-            '国内直连，其余走代理；不拦截 QUIC/UDP。',
-        enablePolicies: const <String>{
-          'policy-games',
-          'policy-p2p',
-        },
-        disablePolicies: const <String>{
-          'policy-entertainment',
-          'policy-crypto',
-        },
-        policyOrder: const <String>[
-          'policy-ads',
-          'policy-games',
-          'policy-private',
-        ],
-        policySelectors: const <String, SelectorType>{
-          'policy-games': SelectorType.smart,
-        },
-        blockQuic: false,
-      ),
     ];
+
+/// 全功能模板： the pre-seeded entry of the 规则模板区 (where
+/// customised templates live), NOT one of the five built-in
+/// templates — it never appears in [presetProfiles] /
+/// [scenarioProfiles]. Every policy of the base wiring is
+/// enabled (日常 plus 加密货币 / 亚马逊）, and every rule-set an
+/// enabled policy references is enabled with it. All of those
+/// tags are bundled rule-sets (the required
+/// `bundledRulesetTargets()` / `assets/rulesets/manifest.json`
+/// entries), so applying it downloads nothing. It can be
+/// applied as-is or copied into a user rule template and
+/// edited, exactly like a built-in.
+RoutingProfile fullProfile() {
+  final RoutingProfile base = recommendedProfile();
+  final List<FlowPolicy> policies =
+      base.policies.map((FlowPolicy p) => p.copyWith(enabled: true)).toList();
+  final Set<String> referenced = <String>{
+    for (final FlowPolicy p in policies) ...p.flowClass.ruleSetTags,
+  };
+  return base.copyWith(
+    id: 'preset-full',
+    name: '全功能模板',
+    description: '所有策略全部启用（AI/流媒体/社交/开发/游戏/加密货币/亚马逊'
+        '分别走专属出口池，P2P 与苹果/微软服务直连），国内与局域网直连，'
+        '拦截广告，其余走兜底代理。只引用内置规则集，零下载；可直接应用，'
+        '也可复制编辑成自己的规则模板。',
+    policies: policies,
+    pools: scenePurposePools(policies),
+    ruleSets: base.ruleSets
+        .map((RuleSetRef r) =>
+            r.copyWith(enabled: referenced.contains(r.logicalTag)))
+        .toList(),
+    // Same QUIC guard as 日常 (domestic / game traffic exempt).
+    blockQuic: true,
+  );
+}
+
+/// Every preset a user can actually select/apply: the five
+/// built-ins plus 全功能模板 from the 规则模板区. Selection
+/// channels (engine selectPreset / copy-edit / preview diff,
+/// automation switchProfile, persisted-profile recognition in
+/// [migrateLegacyProfile]) resolve ids through this list, so
+/// `preset-full` applies, copies, automates and survives
+/// restarts like a built-in, while the 内置模板区 UI only ever
+/// renders [presetProfiles] and the 规则模板区 renders
+/// [fullProfile] separately. Removed template ids
+/// (`preset-streaming` / `preset-work` / `preset-game` /
+/// `preset-recommended`) resolve to nothing here.
+List<RoutingProfile> selectablePresetProfiles() => <RoutingProfile>[
+      ...presetProfiles(),
+      fullProfile(),
+    ];
+
+/// The selectable preset with [id], or null for a removed /
+/// unknown template id.
+RoutingProfile? selectablePresetById(String id) {
+  for (final RoutingProfile preset in selectablePresetProfiles()) {
+    if (preset.id == id) return preset;
+  }
+  return null;
+}
 
 // ---------------------------------------------------------------------------
 // Scene preview diff + legacy migration
@@ -1078,14 +1077,17 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
 
 /// Migrates a persisted profile from before the scene redesign.
 ///
-/// Existing users keep their wiring: a known scene/recommended
-/// profile only gains policies and rule-sets the new templates
-/// added (appended disabled, so nothing starts matching or
+/// Existing users keep their wiring: a known selectable preset
+/// (the five built-ins plus 全功能模板， [selectablePresetProfiles])
+/// only gains policies and rule-sets the new templates added
+/// (appended disabled, so nothing starts matching or
 /// downloading unasked), and profiles saved before [RoutingProfile
 /// .blockQuic] existed keep it off (the JSON default). Unknown
-/// `preset-*` ids from older builds fall back to the minimal
-/// scene instead of a wiring nothing recognises. User/imported
-/// profiles pass through untouched.
+/// `preset-*` ids — including the removed 流媒体 / 工作 / 游戏 /
+/// 推荐方案 templates, which are deliberately not migrated —
+/// fall back to the minimal scene instead of a wiring nothing
+/// recognises (user pools / custom rules / DNS survive that
+/// fallback). User/imported profiles pass through untouched.
 ///
 /// Purpose-pool migration: a known multi-pool scene saved when
 /// every policy shared the single `pool-proxy` gains the purpose
@@ -1109,10 +1111,9 @@ List<String> profileDiffLines(RoutingProfile current, RoutingProfile target) {
 /// pristine ones drop. Pools an enabled policy or the final
 /// exit still references, and every user pool, stay.
 RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
-  RoutingProfile? fresh;
-  for (final RoutingProfile preset in presetProfiles()) {
-    if (preset.id == profile.id) fresh = preset;
-  }
+  // Selectable, not just built-in: a persisted 全功能模板
+  // (preset-full) must be recognised, not fall back to 极简.
+  final RoutingProfile? fresh = selectablePresetById(profile.id);
   if (fresh == null) {
     if (profile.id.startsWith('preset-')) {
       final RoutingProfile minimal = minimalProfile();

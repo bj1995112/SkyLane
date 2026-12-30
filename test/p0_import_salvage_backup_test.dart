@@ -410,7 +410,7 @@ void main() {
       expect(diff, contains('策略条数：本机 5 → 备份 2（-3）'));
       expect(diff, contains('出口池：本机 3 → 备份 1（-2）'));
       expect(diff, contains('订阅策略模板：本机 0 → 备份 0（0）'));
-      expect(diff, contains('我的场景：本机 0 → 备份 0（0）'));
+      expect(diff, contains('规则模板：本机 0 → 备份 0（0）'));
       expect(diff, contains('自动化规则：本机 0 → 备份 0（0）'));
     });
   });

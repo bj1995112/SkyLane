@@ -188,6 +188,9 @@ class ConditionRowsEditor extends StatefulWidget {
     this.singleApp = false,
     this.appLoader = listInstalledApps,
     this.addLabel = '添加匹配条件',
+    this.enabledTypes,
+    this.onToggleType,
+    this.typeNotes = const <String, String>{},
   });
 
   final List<ConditionRow> rows;
@@ -198,6 +201,16 @@ class ConditionRowsEditor extends StatefulWidget {
   final bool singleApp;
   final Future<List<InstalledApp>> Function() appLoader;
   final String addLabel;
+
+  /// Checkable mode （链路追踪）: when non-null, each row gets a
+  /// checkbox keyed by condition type; only checked types take
+  /// part in the test. Unchecked values stay editable/retained.
+  final Set<String>? enabledTypes;
+  final void Function(String type, bool enabled)? onToggleType;
+
+  /// Per-type honesty note shown under the row (e.g. real
+  /// request vs rule judging), already localized by caller.
+  final Map<String, String> typeNotes;
 
   @override
   State<ConditionRowsEditor> createState() => _ConditionRowsEditorState();
@@ -261,6 +274,7 @@ class _ConditionRowsEditorState extends State<ConditionRowsEditor> {
           child: TextButton.icon(
             onPressed: () {
               rows.add((_types.first.$1, TextEditingController()));
+              widget.onToggleType?.call(_types.first.$1, true);
               _changed();
             },
             icon: const Icon(Icons.add, size: 16),
@@ -291,7 +305,12 @@ class _ConditionRowsEditorState extends State<ConditionRowsEditor> {
       ],
       onChanged: (String? v) {
         if (v == null) return;
+        final bool wasEnabled =
+            widget.enabledTypes?.contains(rows[i].$1) ?? false;
         rows[i] = (v, rows[i].$2);
+        if (widget.enabledTypes != null) {
+          widget.onToggleType?.call(v, wasEnabled);
+        }
         if (v == 'ip_is_private' && rows[i].$2.text != '公网') {
           rows[i].$2.text = '私有';
         }
@@ -314,6 +333,36 @@ class _ConditionRowsEditorState extends State<ConditionRowsEditor> {
             },
           )
         : null;
+    final bool checkable = widget.enabledTypes != null;
+    final bool enabled =
+        !checkable || widget.enabledTypes!.contains(rows[i].$1);
+    final Widget? checkbox = checkable
+        ? Checkbox(
+            key: ValueKey<String>('trace-check-${rows[i].$1}'),
+            value: enabled,
+            visualDensity: VisualDensity.compact,
+            materialTapTargetSize: MaterialTapTargetSize.padded,
+            onChanged: (bool? v) =>
+                widget.onToggleType?.call(rows[i].$1, v ?? false),
+          )
+        : null;
+    final Widget fields = Opacity(
+      opacity: enabled ? 1 : 0.55,
+      child: valueField,
+    );
+    final Widget? status = checkable
+        ? Text(
+            enabled
+                ? context.pick('参与测试', 'Included')
+                : context.pick('不参与', 'Excluded'),
+            style: AppText.of(context).caption().copyWith(
+                  color: enabled
+                      ? context.palette.primarySolid
+                      : context.palette.textMuted,
+                  fontWeight: FontWeight.w600,
+                ),
+          )
+        : null;
     final bool stacked = MediaQuery.textScalerOf(context).scale(1) > 1.25;
     if (stacked) {
       return Column(
@@ -321,22 +370,50 @@ class _ConditionRowsEditorState extends State<ConditionRowsEditor> {
         children: <Widget>[
           Row(
             children: <Widget>[
+              if (checkbox != null) checkbox,
               Expanded(child: typeField),
+              if (status != null) ...<Widget>[
+                const SizedBox(width: AppSpacing.sm),
+                status,
+              ],
               if (deleteButton != null) deleteButton,
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
-          valueField,
+          fields,
+          if (widget.typeNotes[rows[i].$1] != null)
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpacing.xs),
+              child: Text(widget.typeNotes[rows[i].$1]!,
+                  style: AppText.of(context).caption()),
+            ),
         ],
       );
     }
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        SizedBox(width: 118, child: typeField),
-        const SizedBox(width: AppSpacing.sm),
-        Expanded(child: valueField),
-        if (deleteButton != null) deleteButton,
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            if (checkbox != null) checkbox,
+            SizedBox(width: 118, child: typeField),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(child: fields),
+            if (status != null)
+              Padding(
+                padding: const EdgeInsets.only(top: AppSpacing.s14),
+                child: status,
+              ),
+            if (deleteButton != null) deleteButton,
+          ],
+        ),
+        if (widget.typeNotes[rows[i].$1] != null)
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.xs),
+            child: Text(widget.typeNotes[rows[i].$1]!,
+                style: AppText.of(context).caption()),
+          ),
       ],
     );
   }

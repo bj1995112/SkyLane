@@ -96,6 +96,12 @@ void main() {
     expect(parseSimTarget('1.2.3.4:8443')!.ip, '1.2.3.4');
     expect(parseSimTarget('1.2.3.4:8443')!.port, 8443);
     expect(parseSimTarget('[2409:8c20::1]:80')!.ip, '2409:8c20::1');
+    // Unchecked port: embedded :port must not participate.
+    expect(parseSimTarget('1.2.3.4:8443', useEmbeddedPort: false)!.port,
+        isNull);
+    expect(
+        parseSimTarget('example.com:8443', useEmbeddedPort: false)!.port,
+        isNull);
     expect(parseSimTarget('localhost'), isNull);
     expect(parseSimTarget(''), isNull);
   });

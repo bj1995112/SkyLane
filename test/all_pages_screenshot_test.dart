@@ -145,8 +145,7 @@ void main() {
     const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(methods, (MethodCall call) async => null);
-    const MethodChannel events =
-        MethodChannel('com.skylane.app/kernel_events');
+    const MethodChannel events = MethodChannel('com.skylane.app/kernel_events');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(events, (MethodCall call) async => null);
   });
@@ -224,17 +223,16 @@ void main() {
     await _shot(tester, 'insights');
     await _tapText(tester, '工具');
     await _shot(tester, 'tools');
-    // Diagnostics panel pushes 设置 below the fold; scroll it in.
-    await tester.drag(find.byType(ListView).first, const Offset(0, -1400));
+    // 工具页全折叠：展开偏好与备份再进设置。
+    await tester.tap(find.byKey(const ValueKey<String>('tools-group-prefs')));
     await tester.pump(const Duration(milliseconds: 500));
     await _tapText(tester, '设置', last: false);
     await _shot(tester, 'settings');
     // Settings is a full page now: go back via the app bar.
     await tester.tap(find.byIcon(Icons.arrow_back));
     await tester.pump(const Duration(milliseconds: 500));
-    // 网络诊断 entry is the row under the diagnostics panel
-    // (the preview-only tab is gone).
-    await tester.drag(find.byType(ListView).first, const Offset(0, 1600));
+    // 展开诊断与测速再进网络诊断。
+    await tester.tap(find.byKey(const ValueKey<String>('tools-group-diag')));
     await tester.pump(const Duration(milliseconds: 500));
     await tester.ensureVisible(find.text('网络诊断').first);
     await tester.pump(const Duration(milliseconds: 300));

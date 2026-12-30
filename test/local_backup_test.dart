@@ -196,6 +196,8 @@ void main() {
       ),
     );
     await tester.pump();
+    await tester.tap(find.byKey(const ValueKey<String>('tools-group-prefs')));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.ensureVisible(find.text('账号与云备份'));
     await tester.pump();
     await tester.tap(find.text('账号与云备份'));

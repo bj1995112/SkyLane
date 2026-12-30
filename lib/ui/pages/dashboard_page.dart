@@ -75,8 +75,9 @@ class DashboardPage extends StatefulWidget {
 }
 
 /// Home-screen routing mode, mapped onto the engine's preset profiles:
-/// 直连 = preset-direct, 规则 = preset-recommended (or any customised
-/// profile), 全局 = preset-global.
+/// 直连 = preset-direct, 规则 = preset-daily （日常； any other
+/// non-direct/non-global profile also reads as 规则）, 全局 =
+/// preset-global.
 enum _Mode { direct, rules, global }
 
 class _DashboardPageState extends State<DashboardPage>
@@ -441,7 +442,7 @@ class _DashboardPageState extends State<DashboardPage>
 
   static const Map<_Mode, String> _modePresetIds = <_Mode, String>{
     _Mode.direct: 'preset-direct',
-    _Mode.rules: 'preset-recommended',
+    _Mode.rules: 'preset-daily',
     _Mode.global: 'preset-global',
   };
 
@@ -1597,8 +1598,8 @@ class _DashboardPageState extends State<DashboardPage>
         builder: (BuildContext dialogContext) => AlertDialog(
           title: Text(context.pick('有未保存的修改', 'Unsaved changes')),
           content: Text(context.pick(
-            '我的场景「${engine.profile.name}」有未保存修改。切换模式后这些修改会丢失，先更新此场景再切换吗？',
-            'My scene "${engine.profile.name}" has unsaved changes that switching would lose. Update it first?',
+            '规则模板「${engine.profile.name}」有未保存修改。切换模式后这些修改会丢失，先更新此模板再切换吗？',
+            'Rule template "${engine.profile.name}" has unsaved changes that switching would lose. Update it first?',
           )),
           actions: <Widget>[
             TextButton(

@@ -41,24 +41,43 @@ AutomationRule _rule({
 
 void main() {
   group('scenario templates', () {
-    test('six scenarios exist alongside the generic presets', () {
+    test('exactly five built-in templates, full lives outside them', () {
       final List<String> ids =
           presetProfiles().map((RoutingProfile p) => p.id).toList();
+      expect(ids, <String>[
+        'preset-minimal',
+        'preset-daily',
+        'preset-privacy',
+        'preset-global',
+        'preset-direct',
+      ]);
       expect(
-        ids,
-        containsAll(<String>[
-          'preset-recommended',
-          'preset-minimal',
-          'preset-daily',
-          'preset-privacy',
-          'preset-streaming',
-          'preset-work',
-          'preset-game',
-          'preset-global',
-          'preset-direct',
-        ]),
+        presetProfiles().map((RoutingProfile p) => p.name).toList(),
+        <String>['极简', '日常', '隐私', '全局代理', '全部直连'],
       );
-      expect(scenarioProfiles().length, 6);
+      expect(scenarioProfiles().map((RoutingProfile p) => p.id).toList(),
+          <String>['preset-minimal', 'preset-daily', 'preset-privacy']);
+      // Removed templates and 全功能模板 are not built-ins…
+      for (final String removed in <String>[
+        'preset-recommended',
+        'preset-streaming',
+        'preset-work',
+        'preset-game',
+        'preset-full',
+      ]) {
+        expect(ids, isNot(contains(removed)), reason: removed);
+      }
+      // …but 全功能模板 is selectable, the removed ones are not.
+      expect(selectablePresetById('preset-full')?.name, '全功能模板');
+      expect(selectablePresetProfiles().length, 6);
+      for (final String removed in <String>[
+        'preset-recommended',
+        'preset-streaming',
+        'preset-work',
+        'preset-game',
+      ]) {
+        expect(selectablePresetById(removed), isNull, reason: removed);
+      }
     });
 
     test('scenarios differ in real routing, not just names', () {
@@ -69,27 +88,25 @@ void main() {
           .policies
           .firstWhere((FlowPolicy p) => p.id == policy)
           .enabled;
-      // Daily turns the optional categories on.
+      // Daily turns games / P2P / Apple / Microsoft on, but not
+      // crypto / amazon; 全功能模板 turns literally everything on.
       expect(policyEnabled('preset-daily', 'policy-games'), isTrue);
-      expect(policyEnabled('preset-recommended', 'policy-games'), isFalse);
+      expect(policyEnabled('preset-daily', 'policy-crypto'), isFalse);
+      expect(policyEnabled('preset-daily', 'policy-amazon'), isFalse);
+      final RoutingProfile full = fullProfile();
+      expect(full.policies.every((FlowPolicy p) => p.enabled), isTrue);
       // Privacy has no CN-direct carve-out and still finals to proxy.
       expect(policyEnabled('preset-privacy', 'policy-cn'), isFalse);
       expect(byId['preset-privacy']!.finalDirect, isFalse);
-      // Streaming claims streaming before CN-direct, finals direct.
-      final List<String> streamingOrder = byId['preset-streaming']!
-          .policies
-          .map((FlowPolicy p) => p.id)
-          .toList();
+      // 全部直连 finals direct with only the ads policy; 全局代理
+      // finals to the proxy pool.
+      expect(byId['preset-direct']!.finalDirect, isTrue);
       expect(
-        streamingOrder.indexOf('policy-streaming'),
-        lessThan(streamingOrder.indexOf('policy-cn')),
+        byId['preset-direct']!.policies.map((FlowPolicy p) => p.id).toList(),
+        <String>['policy-ads'],
       );
-      expect(byId['preset-streaming']!.finalDirect, isTrue);
-      // Work disables social/streaming, finals direct.
-      expect(policyEnabled('preset-work', 'policy-social'), isFalse);
-      expect(policyEnabled('preset-work', 'policy-streaming'), isFalse);
-      expect(policyEnabled('preset-work', 'policy-dev'), isTrue);
-      expect(byId['preset-work']!.finalDirect, isTrue);
+      expect(byId['preset-global']!.finalDirect, isFalse);
+      expect(byId['preset-global']!.finalPoolId, kFallbackPoolId);
       // Rule-sets follow their policies (disabled = not downloaded).
       final RuleSetRef cnSet = byId['preset-privacy']!
           .ruleSets
@@ -100,8 +117,8 @@ void main() {
 
   group('template export codec', () {
     test('template-only export carries no nodes and no cache paths', () {
-      final RoutingProfile profile = recommendedProfile().copyWith(
-        ruleSets: recommendedProfile()
+      final RoutingProfile profile = fullProfile().copyWith(
+        ruleSets: fullProfile()
             .ruleSets
             .map((RuleSetRef r) => r.copyWith(path: '/data/cache/${r.tag}.srs'))
             .toList(),
@@ -113,7 +130,7 @@ void main() {
       expect(text, isNot(contains('hk.example.com')));
       expect(text, isNot(contains('/data/cache')));
       final TemplateImport parsed = parseTemplateExport(text);
-      expect(parsed.profile.id, 'preset-recommended');
+      expect(parsed.profile.id, 'preset-full');
       expect(parsed.nodes, isEmpty);
     });
 
@@ -313,15 +330,15 @@ void main() {
           _rule(
             id: 'b',
             action: 'switchProfile',
-            targetId: 'preset-work',
-            targetName: '工作',
+            targetId: 'preset-privacy',
+            targetName: '隐私',
           ),
         ],
         noon,
         home,
       );
       expect(both.action, 'connect');
-      expect(both.switchTargetId, 'preset-work');
+      expect(both.switchTargetId, 'preset-privacy');
 
       final AutomationDecision suppressed = evaluateAutomation(
         <AutomationRule>[
@@ -329,8 +346,8 @@ void main() {
           _rule(
             id: 'b',
             action: 'switchProfile',
-            targetId: 'preset-work',
-            targetName: '工作',
+            targetId: 'preset-privacy',
+            targetName: '隐私',
           ),
         ],
         noon,
@@ -343,7 +360,7 @@ void main() {
       final AutomationDecision first = evaluateAutomation(
         <AutomationRule>[
           _rule(id: 'a', action: 'switchProfile', targetId: 'preset-daily'),
-          _rule(id: 'b', action: 'switchProfile', targetId: 'preset-work'),
+          _rule(id: 'b', action: 'switchProfile', targetId: 'preset-privacy'),
         ],
         noon,
         home,
@@ -354,7 +371,7 @@ void main() {
 
     test('runner switches, connects, and records history', () async {
       var connected = false;
-      var currentProfile = 'preset-recommended';
+      var currentProfile = 'preset-daily';
       final List<AutomationHistoryEntry> recorded = <AutomationHistoryEntry>[];
       final AutomationEngine engine = AutomationEngine(
         rules: () => <AutomationRule>[
@@ -362,8 +379,8 @@ void main() {
           _rule(
             id: 'b',
             action: 'switchProfile',
-            targetId: 'preset-work',
-            targetName: '工作',
+            targetId: 'preset-privacy',
+            targetName: '隐私',
           ),
         ],
         isConnected: () => connected,
@@ -385,9 +402,9 @@ void main() {
         cooldown: Duration.zero,
       );
       await engine.check();
-      expect(currentProfile, 'preset-work');
+      expect(currentProfile, 'preset-privacy');
       expect(connected, isTrue);
-      expect(recorded.single.summary, contains('切换方案到「工作」'));
+      expect(recorded.single.summary, contains('切换方案到「隐私」'));
       expect(recorded.single.summary, contains('自动连接'));
       expect(recorded.single.success, isTrue);
       expect(engine.history.length, 1);
@@ -412,7 +429,7 @@ void main() {
         disconnect: () async {},
         log: (_, __) {},
         switchProfile: (_) async => false,
-        currentProfileId: () => 'preset-recommended',
+        currentProfileId: () => 'preset-daily',
         onHistory: recorded.add,
         deviceState: () async => home,
         clock: () => noon,
@@ -447,12 +464,12 @@ void main() {
             AutomationHistoryEntry(
               at: noon,
               ruleNames: const <String>['到公司'],
-              summary: '切换方案到「工作」',
+              summary: '切换方案到「隐私」',
             ),
           ],
         ).toJson())) as Map<String, dynamic>,
       );
-      expect(settings.automationHistory.single.summary, '切换方案到「工作」');
+      expect(settings.automationHistory.single.summary, '切换方案到「隐私」');
       expect(
         AppSettings.fromJson(const <String, dynamic>{}).automationHistory,
         isEmpty,

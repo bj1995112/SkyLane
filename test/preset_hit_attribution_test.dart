@@ -334,7 +334,8 @@ void main() {
         bundledAssetLoader: (_) async => throw StateError('no assets'),
       );
       addTearDown(engine.dispose);
-      engine.selectPreset('preset-recommended');
+      // 隐私 ships the games policy (and its sets) disabled.
+      engine.selectPreset('preset-privacy');
       // Diagnosis-fix path: flip enabled through applyProfile only.
       engine.applyProfile(engine.profile.copyWith(policies: <FlowPolicy>[
         for (final FlowPolicy p in engine.profile.policies)

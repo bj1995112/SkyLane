@@ -1319,7 +1319,13 @@ class EngineController extends ChangeNotifier {
 
   String get activePresetId => _profile.id;
 
+  /// The five built-in templates （极简 / 日常 / 隐私 / 全局代理 /
+  /// 全部直连） shown in the 内置模板区.
   List<RoutingProfile> get presets => presetProfiles();
+
+  /// Every selectable preset: the five built-ins plus 全功能模板
+  /// from the 规则模板区. Automation target pickers list these.
+  List<RoutingProfile> get selectablePresets => selectablePresetProfiles();
 
   List<ProxyNode> _nodes = <ProxyNode>[];
   List<ProxyNode> get nodes => List<ProxyNode>.unmodifiable(_nodes);
@@ -1514,22 +1520,20 @@ class EngineController extends ChangeNotifier {
   }
 
   /// Applies the scene/preset [presetId] immediately. Searches
-  /// built-in presets AND user scenes （我的场景） — the dashboard
-  /// scene chips pass both kinds through here, and a user-scene id
+  /// selectable presets (the five built-ins plus 全功能模板）
+  /// AND user rule templates （规则模板） — the dashboard scene
+  /// chips pass both kinds through here, and a user-template id
   /// previously matched nothing, so the tap silently did nothing
-  /// while the UI toasted success. Returns whether the profile
-  /// actually changed, so callers never claim a switch that did
-  /// not happen. Re-selecting the current scene re-applies it
-  /// (resetting in-place edits) instead of being swallowed.
+  /// while the UI toasted success. A removed template id
+  /// （流媒体 / 工作 / 游戏 / 推荐方案） matches nothing: returns
+  /// false and leaves the current profile untouched. Returns
+  /// whether the profile actually changed, so callers never
+  /// claim a switch that did not happen. Re-selecting the
+  /// current scene re-applies it (resetting in-place edits)
+  /// instead of being swallowed.
   bool selectPreset(String presetId) {
-    RoutingProfile? next;
-    var isBuiltin = false;
-    for (final preset in presetProfiles()) {
-      if (preset.id == presetId) {
-        next = preset;
-        isBuiltin = true;
-      }
-    }
+    RoutingProfile? next = selectablePresetById(presetId);
+    final bool isBuiltin = next != null;
     if (next == null) {
       for (final scene in userScenarios) {
         if (scene.id == presetId) next = scene.clone();
@@ -1576,7 +1580,7 @@ class EngineController extends ChangeNotifier {
   ///  - every non-built-in pool (self-made / region / chain /
   ///    subscription-imported) stays in the live pool list;
   ///  - a built-in purpose pool the target scene does not preset
-  ///    （极简's AI池， 工作's 流媒体/游戏池） leaves the live
+  ///    （极简's AI池， 隐私's 游戏池） leaves the live
   ///    list — pristine ones drop and recreate fresh later,
   ///    customized ones move to
   ///    [RoutingProfile.preservedBuiltinPools] and are restored
@@ -1883,7 +1887,7 @@ class EngineController extends ChangeNotifier {
 
     // A user-chosen final exit (user pool or built-in purpose
     // pool) stays final in scenes that can use it. In a
-    // final-direct scene （流媒体 / 工作 / 全部直连） or a scene that
+    // final-direct scene （全部直连） or a scene that
     // does not preset the purpose pool it points at （极简 with an
     // AI池 final), it is stashed and restored by the next scene
     // that can — the pool itself follows the stash rules above
@@ -2182,10 +2186,7 @@ class EngineController extends ChangeNotifier {
   /// Pair with [RulesetProfileDiff.describe] for the dialog body.
   ({RulesetProfileDiff diff, RoutingProfile target})? rulesetDiffForPreset(
       String presetId) {
-    RoutingProfile? next;
-    for (final preset in presetProfiles()) {
-      if (preset.id == presetId) next = preset;
-    }
+    final RoutingProfile? next = selectablePresetById(presetId);
     if (next == null) return null;
     final Set<String> nextTags = next.ruleSets.map((r) => r.tag).toSet();
     final RoutingProfile target = next.copyWith(
@@ -2217,7 +2218,7 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// User-saved scenes （我的场景）, newest first.
+  /// User-saved rule templates （规则模板）, newest first.
   List<RoutingProfile> get userScenarios =>
       _app?.userScenarios ?? const <RoutingProfile>[];
 
@@ -2300,7 +2301,7 @@ class EngineController extends ChangeNotifier {
 
   /// Whether another saved user scene already uses [name].
   /// Built-in template names are deliberately not reserved:
-  /// only the copy in My Scenes must be unambiguous.
+  /// only the copy in Rule Templates must be unambiguous.
   bool userSceneNameTaken(String name, {String? excludeSceneId}) {
     final String trimmed = name.trim();
     if (trimmed.isEmpty) return false;
@@ -2313,7 +2314,7 @@ class EngineController extends ChangeNotifier {
   /// Renames a saved user scene. Built-in templates cannot be
   /// renamed through this path. When the scene is active, the
   /// active profile name changes with it, so the strategy hero
-  /// and My Scenes list stay in sync without marking wiring
+  /// and Rule Templates list stay in sync without marking wiring
   /// edits saved or dirty by themselves.
   RoutingProfile? renameUserScene(String sceneId, String name) {
     final AppController? app = _app;
@@ -2332,7 +2333,7 @@ class EngineController extends ChangeNotifier {
       _profile = _profile.copyWith(name: trimmed);
       _persist();
     }
-    _log('info', '已重命名我的场景：$trimmed');
+    _log('info', '已重命名规则模板：$trimmed');
     notifyListeners();
     return renamed;
   }
@@ -2351,14 +2352,14 @@ class EngineController extends ChangeNotifier {
           id: existingId ??
               'user-scene-${DateTime.now().microsecondsSinceEpoch}',
           name: trimmed,
-          description: '我的场景',
+          description: '规则模板',
         );
     app.saveUserScenario(saved);
     if (existingId != null && existingId == _profile.id) {
-      _profile = _profile.copyWith(name: trimmed, description: '我的场景');
+      _profile = _profile.copyWith(name: trimmed, description: '规则模板');
       _persist();
     }
-    _log('info', '已保存我的场景：$trimmed');
+    _log('info', '已保存规则模板：$trimmed');
     notifyListeners();
     return saved;
   }
@@ -2385,7 +2386,7 @@ class EngineController extends ChangeNotifier {
     final RoutingProfile saved = _profile.clone().copyWith(
           id: 'user-scene-${DateTime.now().microsecondsSinceEpoch}',
           name: sceneName,
-          description: '我的场景',
+          description: '规则模板',
         );
     app.saveUserScenario(saved);
     _profile = _profile.copyWith(
@@ -2394,7 +2395,7 @@ class EngineController extends ChangeNotifier {
       description: saved.description,
     );
     _persist();
-    _log('info', '已复制为我的场景：$sceneName');
+    _log('info', '已复制为规则模板：$sceneName');
     notifyListeners();
     return saved;
   }
@@ -2406,10 +2407,8 @@ class EngineController extends ChangeNotifier {
   /// active template copies the current wiring as-is,
   /// including in-place edits, without resetting them.
   RoutingProfile? copyPresetToUserScene(String presetId, {String? name}) {
-    RoutingProfile? preset;
-    for (final RoutingProfile p in presetProfiles()) {
-      if (p.id == presetId) preset = p;
-    }
+    // Selectable, so 全功能模板 can be copied & edited too.
+    final RoutingProfile? preset = selectablePresetById(presetId);
     if (preset == null) return null;
     final String? requestedName =
         (name == null || name.trim().isEmpty) ? null : name.trim();
@@ -2519,7 +2518,7 @@ class EngineController extends ChangeNotifier {
   /// Heals built-in purpose pools an enabled policy references
   /// but the live pool list lacks — the pool was stashed (or
   /// dropped pristine) while a scene that does not preset it was
-  /// active, and enabling its policy （隐私里开游戏， 工作里开流媒体）
+  /// active, and enabling its policy （隐私里开游戏）
   /// must bring the pool back with it, stashed definition first.
   /// Disabled policies do not heal their pool: it stays out of
   /// the list until the policy is actually on.
@@ -4084,11 +4083,13 @@ class EngineController extends ChangeNotifier {
   }
 
   /// Merge newly-added preset categories/policies into a persisted
-  /// recommended profile so existing users gain them without
-  /// resetting their edits.
+  /// 全功能模板 profile so existing users gain them without
+  /// resetting their edits. (The removed 推荐方案 template is
+  /// not migrated: migrateLegacyProfile falls it back to 极简
+  /// before this ever sees it.)
   RoutingProfile _mergePresetAdditions(RoutingProfile profile) {
-    if (profile.id != 'preset-recommended') return profile;
-    final preset = recommendedProfile();
+    if (profile.id != 'preset-full') return profile;
+    final preset = fullProfile();
     final haveTags = profile.ruleSets.map((r) => r.tag).toSet();
     final havePolicies = profile.policies.map((p) => p.id).toSet();
     final newSets =
@@ -4220,16 +4221,16 @@ class EngineController extends ChangeNotifier {
         disconnect: disconnect,
         log: _log,
         // switchProfile rules ride the existing template channels:
-        // built-in/scenario presets via selectPreset, subscription
-        // templates via applySubscriptionTemplate (both keep the
-        // rollback snapshot). Unknown id = template deleted.
+        // selectable presets (five built-ins + 全功能模板） via
+        // selectPreset, user rule templates via applyUserScenario,
+        // subscription templates via applySubscriptionTemplate
+        // (all keep the rollback snapshot). Unknown id = template
+        // deleted / removed.
         switchProfile: (String targetId) async {
           if (targetId == _profile.id) return true;
-          for (final RoutingProfile preset in presetProfiles()) {
-            if (preset.id == targetId) {
-              selectPreset(targetId);
-              return true;
-            }
+          if (selectablePresetById(targetId) != null) {
+            selectPreset(targetId);
+            return true;
           }
           for (final RoutingProfile scene in userScenarios) {
             if (scene.id == targetId) {
@@ -5813,6 +5814,23 @@ class EngineController extends ChangeNotifier {
 
   void clearSimHistory() => _app
       ?.updateSettings((AppSettings settings) => settings.simHistory.clear());
+
+  /// 链路追踪勾选状态（持久化）：勾选才参与测试。
+  Set<String> get traceEnabledConditions => <String>{
+        ...?_app?.settings.traceEnabledConditions,
+        if (_app == null) ...<String>['domain', 'app'],
+      };
+
+  void setTraceConditionEnabled(String key, bool enabled) =>
+      _app?.updateSettings((AppSettings settings) {
+        if (enabled) {
+          if (!settings.traceEnabledConditions.contains(key)) {
+            settings.traceEnabledConditions.add(key);
+          }
+        } else {
+          settings.traceEnabledConditions.remove(key);
+        }
+      });
 
   Map<String, dynamic> compiledConfigForSimulation() => compileConfig(
         _profileForCompile(),
@@ -7812,9 +7830,14 @@ class EngineController extends ChangeNotifier {
         if (_app == null) {
           final profileJson = state['profile'];
           if (profileJson is Map) {
-            _profile = RoutingProfile.fromJson(
-              profileJson.map((k, v) => MapEntry(k.toString(), v)),
-            );
+            // Same recognition as the app path: 全功能模板
+            // survives, a removed template id falls back to
+            // 极简 instead of resurrecting dead wiring.
+            _profile = _healAppPolicies(migrateLegacyProfile(
+              RoutingProfile.fromJson(
+                profileJson.map((k, v) => MapEntry(k.toString(), v)),
+              ),
+            ));
           }
           final nodesJson = state['nodes'];
           if (nodesJson is List) {

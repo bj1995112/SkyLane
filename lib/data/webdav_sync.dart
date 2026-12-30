@@ -414,7 +414,7 @@ String backupRestoreDiffSummary(StoredState current, StoredState restored) {
       current.subscriptionTemplates.length,
       restored.subscriptionTemplates.length,
     ),
-    line('我的场景', current.userScenarios.length, restored.userScenarios.length),
+    line('规则模板', current.userScenarios.length, restored.userScenarios.length),
     line(
       '自动化规则',
       current.settings.automationRules.length,

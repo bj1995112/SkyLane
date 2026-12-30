@@ -88,11 +88,11 @@ class _SceneNameDialogState extends State<_SceneNameDialog> {
   Widget build(BuildContext context) {
     final String trimmed = _controller.text.trim();
     final String? error = trimmed.isEmpty
-        ? context.pick('请输入场景名称', 'Enter a scene name')
+        ? context.pick('请输入模板名称', 'Enter a template name')
         : widget.nameTaken(trimmed)
             ? context.pick(
-                '已有同名场景，请换一个名称',
-                'A scene with this name already exists',
+                '已有同名模板，请换一个名称',
+                'A template with this name already exists',
               )
             : null;
     return AlertDialog(
@@ -103,8 +103,8 @@ class _SceneNameDialogState extends State<_SceneNameDialog> {
         children: <Widget>[
           Text(
             context.pick(
-              '给这个场景起个名字，之后在「我的场景」里按这个名字找它。',
-              'Name this scene so you can find it later in My Scenes.',
+              '给这个模板起个名字，之后在「规则模板」里按这个名字找它。',
+              'Name this template so you can find it later in Rule Templates.',
             ),
           ),
           const SizedBox(height: AppSpacing.md),
@@ -119,7 +119,7 @@ class _SceneNameDialogState extends State<_SceneNameDialog> {
             },
             decoration: skyInputDecoration(
               context,
-              label: context.pick('场景名称', 'Scene name'),
+              label: context.pick('模板名称', 'Template name'),
               hint: context.pick(
                   '例如：出差 / 家里 / 游戏专用', 'e.g. Travel / Home / Gaming'),
             ).copyWith(errorText: error),
@@ -151,6 +151,8 @@ class StrategyPage extends StatefulWidget {
     this.simDomain,
     this.simRequestId = 0,
     this.onOpenInsights,
+    this.onOpenTrace,
+    this.traceOnly = false,
     this.active = true,
   });
 
@@ -176,6 +178,13 @@ class StrategyPage extends StatefulWidget {
   /// Jump to the 洞察 tab (命中诊断 → 查看会话去向).
   final VoidCallback? onOpenInsights;
 
+  /// Open 链路追踪 on the tools tab (its only home now).
+  final VoidCallback? onOpenTrace;
+
+  /// Render only the 链路追踪 surface (pushed from 工具）:
+  /// back pops the route instead of returning to 策略总览.
+  final bool traceOnly;
+
   /// False while another tab is in front (the shell keeps this
   /// page mounted in an IndexedStack). Engine notifications
   /// then only update bookkeeping; the rebuild is deferred to
@@ -189,8 +198,16 @@ class StrategyPage extends StatefulWidget {
 
 class _StrategyPageState extends State<StrategyPage> {
   // 匹配模拟已并入链路追踪：旧深链名仍落到合并后的唯一入口。
-  late String _subPage =
-      widget.initialSubPage == '匹配模拟' ? '链路追踪' : widget.initialSubPage ?? '总览';
+  // 流分类/流行为/流策略/路由链/自定义规则已合并进总览规则表，
+  // 旧深链名落到总览，不白屏。
+  late String _subPage = widget.traceOnly
+      ? '链路追踪'
+      : widget.initialSubPage == '匹配模拟'
+          ? '链路追踪'
+          : const <String>{'流分类', '流行为', '流策略', '路由链', '自定义规则'}
+                  .contains(widget.initialSubPage)
+              ? '总览'
+              : widget.initialSubPage ?? '总览';
   EngineController get _engine => widget.engine;
   RoutingProfile get _profile => _engine.profile;
 
@@ -202,7 +219,6 @@ class _StrategyPageState extends State<StrategyPage> {
   ];
   final TextEditingController _simPackageController = TextEditingController();
   final TextEditingController _ruleSetSearch = TextEditingController();
-  final TextEditingController _classSearch = TextEditingController();
   final TextEditingController _policySearch = TextEditingController();
   String _ruleSetQuery = '';
 
@@ -215,7 +231,6 @@ class _StrategyPageState extends State<StrategyPage> {
 
   /// Recommended sets currently downloading (by URL).
   final Set<String> _addingRecommended = <String>{};
-  String _classQuery = '';
   String _policyQuery = '';
 
   /// Policy/class/chain lists render at most this many rows at
@@ -223,8 +238,6 @@ class _StrategyPageState extends State<StrategyPage> {
   /// "显示更多" raises the cap in pages.
   static const int _policyPageSize = 60;
   int _policyVisibleCap = _policyPageSize;
-  int _classVisibleCap = _policyPageSize;
-  int _chainVisibleCap = _policyPageSize;
 
   Widget _showMoreRow(int shown, int total, VoidCallback onMore) {
     if (shown >= total) return const SizedBox.shrink();
@@ -245,6 +258,12 @@ class _StrategyPageState extends State<StrategyPage> {
 
   bool _simWhy = false;
   bool _simAdvancedExpanded = false;
+
+  /// 链路追踪勾选参与测试的条件（持久化于 settings）：
+  /// domain / app / port / network / protocol。未勾选保留
+  /// 填写值但不参与判定，界面明示「不参与」。
+  late Set<String> _simEnabledConditions;
+  (String, String)? _simRunSummary;
   InstalledApp? _simApp;
   List<SimOutcome> _simResults = const <SimOutcome>[];
   int _simSelected = 0;
@@ -604,21 +623,6 @@ class _StrategyPageState extends State<StrategyPage> {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
   }
 
-  /// Route chain = policies in compile order. Built per visible
-  /// row only: materialising every step (with detail strings) on
-  /// each access was O(n^2) on huge imported profiles.
-  int get _chainLength => _profile.policies.length;
-
-  RouteChainStep _chainStepAt(int index) {
-    final FlowPolicy policy = _profile.policies[index];
-    return RouteChainStep(
-      id: policy.id,
-      title: policy.name,
-      detail: _classDetail(policy.flowClass),
-      action: _actionLabel(policy.action.type),
-    );
-  }
-
   /// Last profile object seen, for the apply-status band: a new
   /// identity means an edit was saved (every engine mutation
   /// replaces the profile and persists it). [_lastChangeAt] /
@@ -643,6 +647,11 @@ class _StrategyPageState extends State<StrategyPage> {
   void initState() {
     super.initState();
     _seenProfile = _engine.profile;
+    _simEnabledConditions = _engine.traceEnabledConditions;
+    if (widget.simDomain?.isNotEmpty ?? false) {
+      _simController.text = widget.simDomain!;
+      _simEnabledConditions.add('domain');
+    }
     _engine.addListener(_onEngineChanged);
   }
 
@@ -676,7 +685,6 @@ class _StrategyPageState extends State<StrategyPage> {
       r.$2.dispose();
     }
     _ruleSetSearch.dispose();
-    _classSearch.dispose();
     _policySearch.dispose();
     super.dispose();
   }
@@ -1099,16 +1107,6 @@ class _StrategyPageState extends State<StrategyPage> {
         return <Widget>[_poolsCard()];
       case '规则集':
         return <Widget>[_ruleSetsCard()];
-      case '自定义规则':
-        return <Widget>[_customRulesCard()];
-      case '流分类':
-        return <Widget>[_classesCard()];
-      case '流行为':
-        return <Widget>[_behavioursCard()];
-      case '流策略':
-        return <Widget>[_policiesCard()];
-      case '路由链':
-        return <Widget>[_routeChainCard()];
       case '命中分析':
         return <Widget>[_hitsCard()];
       case '链路追踪':
@@ -1129,8 +1127,6 @@ class _StrategyPageState extends State<StrategyPage> {
           _trafficFlowCard(),
           const SizedBox(height: AppSpacing.xl),
           _policyCardStream(),
-          const SizedBox(height: AppSpacing.xl),
-          _bottomEntries(),
         ];
     }
   }
@@ -1147,39 +1143,11 @@ class _StrategyPageState extends State<StrategyPage> {
           context.tr('添加'),
           _showAddRuleSetsSheet
         ),
-      '流分类' => (
-          context.pick('按特征把连接归入用途分组', 'Group connections by their traits'),
-          context.pick('新建', 'New'),
-          () => _editClass(null)
-        ),
-      '流行为' => (
-          context.pick('命中分类后，对连接的五种处置方式',
-              'Five dispositions applied after a class matches'),
-          null,
-          null
-        ),
-      '流策略' => (
-          context.pick('分类与处置的绑定，靠前先匹配',
-              'Class + disposition bindings; earlier matches first'),
-          context.pick('新建', 'New'),
-          () => _editPolicy(null)
-        ),
       '出口池' => (
           context.pick('候选出口集合，选择器决定池内如何挑节点',
               'Candidate exits; the selector picks a node in the pool'),
           context.pick('新建', 'New'),
           () => _editPool(null)
-        ),
-      '自定义规则' => (
-          context.pick('优先级最高的手动规则', 'Manual rules with top priority'),
-          context.tr('添加'),
-          _addCustomRule
-        ),
-      '路由链' => (
-          context.pick('编译后的真实匹配顺序，自上而下首中即停',
-              'Compiled match order, top-down, first hit wins'),
-          null,
-          null
         ),
       '命中分析' => (
           context.pick('逐策略诊断：谁命中、谁零命中、为什么',
@@ -1200,7 +1168,9 @@ class _StrategyPageState extends State<StrategyPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         InkWell(
-          onTap: () => _goTo('总览'),
+          onTap: () => widget.traceOnly && Navigator.of(context).canPop()
+              ? Navigator.of(context).pop()
+              : _goTo('总览'),
           borderRadius: BorderRadius.circular(AppRadius.sm),
           child: Container(
             constraints: const BoxConstraints(minHeight: 44),
@@ -1212,7 +1182,7 @@ class _StrategyPageState extends State<StrategyPage> {
               children: <Widget>[
                 Icon(Icons.chevron_left, size: 20, color: blue),
                 Text(
-                  context.tr('策略'),
+                  context.tr(widget.traceOnly ? '工具' : '策略'),
                   style: TextStyle(
                     color: blue,
                     fontSize: AppType.bodyStrong,
@@ -1328,8 +1298,6 @@ class _StrategyPageState extends State<StrategyPage> {
     setState(() {
       _subPage = page;
       _policyVisibleCap = _policyPageSize;
-      _classVisibleCap = _policyPageSize;
-      _chainVisibleCap = _policyPageSize;
     });
     // Sub-pages share one ListView; without this the new page
     // inherits the overview scroll offset and its header starts
@@ -1343,6 +1311,8 @@ class _StrategyPageState extends State<StrategyPage> {
     if (widget.simRequestId != oldWidget.simRequestId &&
         (widget.simDomain?.isNotEmpty ?? false)) {
       _simController.text = widget.simDomain!;
+      _simEnabledConditions.add('domain');
+      _engine.setTraceConditionEnabled('domain', true);
       _subPage = '链路追踪';
       if (_scrollController.hasClients) _scrollController.jumpTo(0);
     }
@@ -1547,7 +1517,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
               );
               // One context action: built-in/imported profiles
-              // copy into My Scenes; a dirty user scene updates;
+              // copy into Rule Templates; a dirty user template updates;
               // a clean user scene shows no save button at all.
               final bool sceneDirty = _engine.activeSceneDirty;
               final bool isUserScene = _engine.activeIsUserScene;
@@ -1569,8 +1539,9 @@ class _StrategyPageState extends State<StrategyPage> {
                               vertical: AppSpacing.sm),
                           child: Text(
                             sceneDirty
-                                ? context.pick('更新此场景', 'Update this scene')
-                                : context.pick('复制为我的场景', 'Copy to My Scenes'),
+                                ? context.pick('更新此模板', 'Update this template')
+                                : context.pick(
+                                    '复制为规则模板', 'Copy to Rule Templates'),
                             textAlign: TextAlign.center,
                             style: const TextStyle(
                               color: AppColors.white,
@@ -1680,14 +1651,25 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// Traffic-flow layout: a connection enters at the top and is
-  /// classified, disposed of, then sent to an exit pool. Each
-  /// stage is tappable into its editor sub-page with live counts;
-  /// secondary entries sit as pills under the chain.
+  /// Traffic-flow summary: entry -> rule table -> exit pool.
+  /// Classification, disposition and binding live in the one
+  /// rule table below; this card only summarises the path.
   Widget _trafficFlowCard() {
     final int enabledRules = _profile.ruleSets.where((r) => r.enabled).length;
     final int enabledPolicies =
         _profile.policies.where((p) => p.enabled).length;
+    final int proxy = _profile.policies
+        .where((p) => p.enabled && p.action.type == FlowActionType.route)
+        .length;
+    final int direct = _profile.policies
+        .where((p) => p.enabled && p.action.type == FlowActionType.direct)
+        .length;
+    final int block = _profile.policies
+        .where((p) =>
+            p.enabled &&
+            (p.action.type == FlowActionType.block ||
+                p.action.type == FlowActionType.reject))
+        .length;
     final List<(String, String, String, IconData, Color, String?)> stages =
         <(String, String, String, IconData, Color, String?)>[
       (
@@ -1699,27 +1681,18 @@ class _StrategyPageState extends State<StrategyPage> {
         null,
       ),
       (
-        '流分类',
-        // Distinct classes, not the policy count: several
-        // policies can bind the same flow class.
-        '${_profile.policies.map((p) => p.flowClass.id).toSet().length} 个分类',
-        '引用规则集 $enabledRules/${_profile.ruleSets.length} 套 · 按特征归组',
-        Icons.hub_outlined,
+        '规则表',
+        '启用 $enabledPolicies/${_profile.policies.length} 条',
+        '置顶 ${_profile.customRules.length} 条 · 代理 $proxy · 直连 $direct · '
+            '拦截 $block · 引用规则集 $enabledRules/${_profile.ruleSets.length} 套',
+        Icons.account_tree_outlined,
         AppColors.catIndigo,
-        '流分类',
-      ),
-      (
-        '流行为',
-        '${_behaviourDefs.length} 种处置',
-        '直连 / 代理 / 拦截 / 故障转移 / 负载均衡',
-        Icons.alt_route,
-        AppColors.catAmber,
-        '流行为',
+        null,
       ),
       (
         '出口池',
         '${_profile.pools.length} 个池',
-        '兜底${_profile.finalDirect ? '直连' : '代理'} · 启用策略 $enabledPolicies/${_profile.policies.length} 条',
+        '兜底${_profile.finalDirect ? '直连' : '代理'}',
         Icons.group_work_outlined,
         AppColors.catGreen,
         '出口池',
@@ -1727,9 +1700,6 @@ class _StrategyPageState extends State<StrategyPage> {
     ];
     final List<(String, String, IconData)> pills = <(String, String, IconData)>[
       ('规则集', '${_ruleSets.length} 套', Icons.library_books_outlined),
-      ('流策略', '${_profile.policies.length} 条', Icons.account_tree_outlined),
-      ('自定义规则', '${_profile.customRules.length} 条', Icons.tune_outlined),
-      ('路由链', '匹配顺序', Icons.swap_vert),
       (
         '命中分析',
         _hitSummaryLabel(),
@@ -1927,10 +1897,24 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// v2 core: the policy list is the page. One grouped card,
-  /// divider rows, behaviour colour bar + pill, switch, drag.
+  /// The one rule table: pinned custom rules first, then every
+  /// policy in match order. Classification (conditions),
+  /// disposition (behaviour) and binding (exit pool / manual
+  /// node) are edited from the row; batch behaviour reassignment
+  /// sits in the header. No separate class/behaviour/policy/
+  /// route-chain sub-pages.
   Widget _policyCardStream() {
     final List<FlowPolicy> policies = _profile.policies;
+    final String query = _policyQuery.trim();
+    final List<int> hits = <int>[
+      for (int i = 0; i < policies.length; i++)
+        if (query.isEmpty ||
+            policies[i].name.contains(query) ||
+            policies[i].flowClass.name.contains(query))
+          i,
+    ];
+    final int shown =
+        hits.length < _policyVisibleCap ? hits.length : _policyVisibleCap;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -1942,19 +1926,25 @@ class _StrategyPageState extends State<StrategyPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Text(
-                    context.tr('策略顺序'),
+                    context.pick('规则表', 'Rule table'),
                     style: AppText.of(context).sectionTitle().copyWith(
                         fontSize: AppType.sectionLarge,
                         fontWeight: FontWeight.w800),
                   ),
                   Text(
-                    context.pick('从上往下首中即停 · 拖拽调序 · 点行编辑',
-                        'First match wins · drag to reorder · tap to edit'),
+                    context.pick(
+                        '置顶规则优先 · 从上往下首中即停 · 拖拽调序 · 点行编辑去向 · 点条件改匹配',
+                        'Pinned first · first match wins · drag to reorder · '
+                            'tap a row for exit, tap conditions to match'),
                     style: AppText.of(context)
                         .bodySmall(context.palette.textSecondary),
                   ),
                 ],
               ),
+            ),
+            TextButton(
+              onPressed: _showBehaviourBatchSheet,
+              child: Text(context.pick('批量改行为', 'Batch behaviour')),
             ),
             Material(
               color: context.palette.primarySolid,
@@ -1988,9 +1978,48 @@ class _StrategyPageState extends State<StrategyPage> {
           ],
         ),
         const SizedBox(height: AppSpacing.cardGap),
+        _searchField(
+          controller: _policySearch,
+          query: _policyQuery,
+          hint: context.pick('搜索规则', 'Search rules'),
+          onChanged: (String v) => setState(() {
+            _policyQuery = v;
+            _policyVisibleCap = _policyPageSize;
+          }),
+        ),
+        const SizedBox(height: AppSpacing.cardGap),
+        Text(
+          context.pick('置顶规则 · 优先于所有策略', 'Pinned rules · before all policies'),
+          style: AppText.of(context)
+              .caption()
+              .copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        _customRulesCard(),
+        const SizedBox(height: AppSpacing.cardGap),
         if (policies.isEmpty)
-          _emptyState(Icons.alt_route, '暂无流策略', '新建一条策略，把流分类绑定到处置方式与出口池。',
-              actionLabel: '新建流策略', onAction: () => _editPolicy(null))
+          _emptyState(Icons.alt_route, '暂无规则', '新建一条规则，把匹配条件绑定到处置方式与出口池。',
+              actionLabel: '新建规则', onAction: () => _editPolicy(null))
+        else if (hits.isEmpty)
+          _emptyState(Icons.search_off, '没有匹配的规则', '换个关键词试试。')
+        else if (query.isNotEmpty)
+          Container(
+            decoration: BoxDecoration(
+              color: context.palette.surface,
+              borderRadius: BorderRadius.circular(AppRadius.xxl),
+              border: Border.all(color: context.palette.border),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(AppRadius.xxl),
+              child: Column(
+                children: <Widget>[
+                  for (int j = 0; j < shown; j++)
+                    _policyCard(policies[hits[j]], hits[j], policies.length,
+                        draggable: false),
+                ],
+              ),
+            ),
+          )
         else
           Container(
             decoration: BoxDecoration(
@@ -2004,9 +2033,7 @@ class _StrategyPageState extends State<StrategyPage> {
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
                 buildDefaultDragHandles: false,
-                itemCount: policies.length < _policyVisibleCap
-                    ? policies.length
-                    : _policyVisibleCap,
+                itemCount: shown,
                 onReorderItem: _onPolicyReorder,
                 proxyDecorator:
                     (Widget child, int index, Animation<double> anim) {
@@ -2023,17 +2050,50 @@ class _StrategyPageState extends State<StrategyPage> {
             ),
           ),
         _showMoreRow(
-          policies.length < _policyVisibleCap
-              ? policies.length
-              : _policyVisibleCap,
-          policies.length,
+          shown,
+          hits.length,
           () => setState(() => _policyVisibleCap += _policyPageSize),
         ),
       ],
     );
   }
 
-  Widget _policyCard(FlowPolicy policy, int index, int total) {
+  /// Batch behaviour: pick a disposition, then reassign policies
+  /// in the existing behaviour editor (real reassignment).
+  Future<void> _showBehaviourBatchSheet() async {
+    final String? key = await showModalBottomSheet<String>(
+      context: context,
+      builder: (BuildContext sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.all(AppSpacing.lg),
+              child: Text(
+                sheetContext.pick('批量改行为', 'Batch behaviour'),
+                style: AppText.of(sheetContext).sectionTitle(),
+              ),
+            ),
+            for (final def in _behaviourDefs)
+              ListTile(
+                leading: Icon(def.$4, color: def.$5),
+                title: Text(def.$2),
+                subtitle: Text('${def.$3} · ${_behaviourCount(def.$1)} 条策略'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(sheetContext).pop(def.$1),
+              ),
+            const SizedBox(height: AppSpacing.md),
+          ],
+        ),
+      ),
+    );
+    if (key == null || !mounted) return;
+    await _editBehaviour(key);
+  }
+
+  Widget _policyCard(FlowPolicy policy, int index, int total,
+      {bool draggable = true}) {
     final bool catchAll = _isCatchAll(policy);
     final String behaviour = _behaviourLabelOf(policy);
     final String exitLabel = switch (policy.action.type) {
@@ -2144,6 +2204,19 @@ class _StrategyPageState extends State<StrategyPage> {
                       ),
                     ),
                   ),
+                  IconButton(
+                    tooltip: context.pick('编辑条件', 'Edit conditions'),
+                    constraints:
+                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                    onPressed: () => _editClass(_LayerItem(
+                      policy.id,
+                      policy.flowClass.name,
+                      _classDetail(policy.flowClass),
+                      1,
+                    )..enabled = policy.enabled),
+                    icon: const Icon(Icons.hub_outlined, size: 20),
+                    color: context.palette.textSecondary,
+                  ),
                   skyIosSwitch(
                     context,
                     value: policy.enabled,
@@ -2171,6 +2244,24 @@ class _StrategyPageState extends State<StrategyPage> {
                         color: context.palette.textMuted,
                       ),
                     )
+                  else if (!draggable)
+                    IconButton(
+                      tooltip: context.pick(
+                          '搜索时不可拖拽', 'Dragging is off while searching'),
+                      constraints:
+                          const BoxConstraints(minWidth: 44, minHeight: 44),
+                      onPressed: () => showSkySnackBar(
+                        context,
+                        context.pick('搜索时不可拖拽，清空搜索后恢复调序',
+                            'Clear the search to drag-reorder again'),
+                      ),
+                      icon: Icon(
+                        Icons.drag_indicator,
+                        size: 22,
+                        color:
+                            context.palette.textMuted.withValues(alpha: 0.35),
+                      ),
+                    )
                   else
                     ReorderableDragStartListener(
                       index: index,
@@ -2192,69 +2283,6 @@ class _StrategyPageState extends State<StrategyPage> {
         if (index != total - 1)
           Divider(height: 1, indent: 54, color: context.palette.border),
       ],
-    );
-  }
-
-  /// v2 bottom: templates and the simulator are entry rows, not
-  /// full cards. Both open their existing full surfaces.
-  Widget _bottomEntries() {
-    Widget row(IconData icon, Color color, String title, String sub,
-        VoidCallback onTap) {
-      return Material(
-        color: AppColors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.lg, vertical: AppSpacing.s14),
-            child: Row(
-              children: <Widget>[
-                _iconTile(icon, color, size: 38),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        context.tr(title),
-                        style: AppText.of(context)
-                            .body()
-                            .copyWith(fontWeight: FontWeight.w700),
-                      ),
-                      Text(
-                        context.tr(sub),
-                        style: AppText.of(context)
-                            .bodySmall(context.palette.textSecondary),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(Icons.chevron_right,
-                    size: 20, color: context.palette.textMuted),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      decoration: BoxDecoration(
-        color: context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.xxl),
-        border: Border.all(color: context.palette.border),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(AppRadius.xxl),
-        child: Column(
-          children: <Widget>[
-            // Single template entry lives on the scene card
-            // （切换场景）; no duplicate menu row here.
-            row(Icons.route_outlined, AppColors.catCyan, '链路追踪',
-                '选条件看判定路径，并与真实请求对照', () => _goTo('链路追踪')),
-          ],
-        ),
-      ),
     );
   }
 
@@ -2397,7 +2425,7 @@ class _StrategyPageState extends State<StrategyPage> {
           ),
           const SizedBox(height: AppSpacing.s18),
           Text(
-            '场景模板',
+            context.tr('场景模板'),
             style: AppText.of(context)
                 .bodySmall(context.palette.textSecondary)
                 .copyWith(fontWeight: FontWeight.w700),
@@ -2436,18 +2464,23 @@ class _StrategyPageState extends State<StrategyPage> {
             ],
           ),
           const SizedBox(height: AppSpacing.cardGap),
+          // 规则模板区： customised templates all live here —
+          // the pre-seeded 全功能模板， the user's own copies and
+          // subscription templates (source labelled per row).
           Text(
-            '我的场景',
+            context.tr('规则模板'),
             style: AppText.of(context)
                 .bodySmall(context.palette.textSecondary)
                 .copyWith(fontWeight: FontWeight.w700),
           ),
           const SizedBox(height: AppSpacing.s10),
+          _fullTemplateRow(),
+          const SizedBox(height: AppSpacing.cardGap),
           for (final RoutingProfile scene in _engine.userScenarios) ...<Widget>[
             _presetRow(
               scene,
               subtitleOverride:
-                  '${scene.policies.where((FlowPolicy p) => p.enabled).length} 条启用策略 · '
+                  '自定义 · ${scene.policies.where((FlowPolicy p) => p.enabled).length} 条启用策略 · '
                   '兜底${scene.finalDirect ? '直连' : '代理'}',
               onApply: () => _engine.applyUserScenario(scene),
               onRename: () => _renameUserScene(scene),
@@ -2456,12 +2489,12 @@ class _StrategyPageState extends State<StrategyPage> {
                 if (scene.id == _profile.id && _engine.activeSceneDirty) {
                   showSkySnackBar(
                       context,
-                      context.pick('当前场景有未保存修改，先更新或放弃修改再删除',
+                      context.pick('当前模板有未保存修改，先更新或放弃修改再删除',
                           'Unsaved changes: update or discard before deleting'));
                   return;
                 }
                 if (!await _confirmDelete(
-                  title: context.pick('删除我的场景', 'Delete scene'),
+                  title: context.pick('删除规则模板', 'Delete template'),
                   body: context.pick(
                     '「${scene.name}」将被删除，当前方案不受影响。此操作不可撤销。',
                     '"${scene.name}" will be deleted; the current profile is unaffected. This cannot be undone.',
@@ -2473,38 +2506,16 @@ class _StrategyPageState extends State<StrategyPage> {
                 if (mounted) {
                   showSkySnackBar(
                       context,
-                      context.pick('已删除我的场景「${scene.name}」',
-                          'Deleted scene "${scene.name}"'));
+                      context.pick('已删除规则模板「${scene.name}」',
+                          'Deleted template "${scene.name}"'));
                 }
               },
             ),
             const SizedBox(height: AppSpacing.cardGap),
           ],
-          if (_engine.subscriptionTemplates.isNotEmpty) ...<Widget>[
-            Text(
-              '订阅模板',
-              style: AppText.of(context)
-                  .bodySmall(context.palette.textSecondary)
-                  .copyWith(fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: AppSpacing.s10),
-            for (final SubscriptionTemplate template
-                in _engine.subscriptionTemplates) ...<Widget>[
-              _subscriptionTemplateRow(template),
-              const SizedBox(height: AppSpacing.cardGap),
-            ],
-          ],
-          Text(
-            '通用方案',
-            style: AppText.of(context)
-                .bodySmall(context.palette.textSecondary)
-                .copyWith(fontWeight: FontWeight.w700),
-          ),
-          const SizedBox(height: AppSpacing.s10),
-          for (final RoutingProfile preset in _engine.presets.where(
-            (RoutingProfile p) => !isScenarioPresetId(p.id),
-          )) ...<Widget>[
-            _presetRow(preset, onCopyEdit: () => _copyPresetAndEdit(preset)),
+          for (final SubscriptionTemplate template
+              in _engine.subscriptionTemplates) ...<Widget>[
+            _subscriptionTemplateRow(template),
             const SizedBox(height: AppSpacing.cardGap),
           ],
           OutlinedButton.icon(
@@ -2530,19 +2541,21 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
-  /// Horizontal scenario cards （极简 / 日常 / 隐私 / 流媒体 / 工作 /
-  /// 游戏）: each applies a genuinely different wiring via the
-  /// preset channel, after a preview-diff confirmation.
+  /// Horizontal built-in template cards （极简 / 日常 / 隐私 /
+  /// 全局代理 / 全部直连 — exactly the five built-ins, after the
+  /// custom-template card): each applies a genuinely different
+  /// wiring via the preset channel, after a preview-diff
+  /// confirmation. 全功能模板 is not here; it lives in the
+  /// 规则模板区 below.
   Widget _scenarioCards() {
     const Map<String, (IconData, Color)> visuals = <String, (IconData, Color)>{
       'preset-minimal': (Icons.bolt_outlined, AppColors.catGreenStrong),
       'preset-daily': (Icons.wb_sunny_outlined, AppColors.catAmberSoft),
       'preset-privacy': (Icons.shield_outlined, AppColors.catIndigo),
-      'preset-streaming': (Icons.play_circle_outline, AppColors.catRed),
-      'preset-work': (Icons.work_outline, AppColors.catCyan),
-      'preset-game': (Icons.sports_esports_outlined, AppColors.catViolet),
+      'preset-global': (Icons.language_outlined, AppColors.catCyan),
+      'preset-direct': (Icons.east_outlined, AppColors.catViolet),
     };
-    final List<RoutingProfile> scenarios = scenarioProfiles();
+    final List<RoutingProfile> scenarios = presetProfiles();
     final double textScale = MediaQuery.textScalerOf(context).scale(1);
     final double grow = (textScale - 1).clamp(0, 1);
     // Height fits the longest scenario description in full
@@ -2563,6 +2576,7 @@ class _StrategyPageState extends State<StrategyPage> {
               visuals[preset.id] ?? (Icons.tune_outlined, AppColors.accentBlue);
           final Color primary = context.palette.primarySolid;
           return Container(
+            key: ValueKey<String>('scenario-card-${preset.id}'),
             width: 176 + grow * 64,
             padding: const EdgeInsets.fromLTRB(
                 AppSpacing.s14, AppSpacing.s14, AppSpacing.s14, AppSpacing.md),
@@ -2824,6 +2838,23 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
+  /// 全功能模板 row, pre-seeded at the top of the 规则模板区：
+  /// every policy enabled, bundled rule-sets only (zero
+  /// download). Applies via selectPreset and copies into a
+  /// user rule template for editing, like a built-in.
+  Widget _fullTemplateRow() {
+    final RoutingProfile full = fullProfile();
+    final int enabled = full.policies.where((FlowPolicy p) => p.enabled).length;
+    final int sets =
+        full.ruleSets.map((RuleSetRef r) => r.logicalTag).toSet().length;
+    return _presetRow(
+      full,
+      subtitleOverride: '预置 · $enabled/${full.policies.length} 条策略全部启用 · '
+          '$sets 套内置规则集零下载',
+      onCopyEdit: () => _copyPresetAndEdit(full),
+    );
+  }
+
   Widget _subscriptionTemplateRow(SubscriptionTemplate template) {
     final bool deleted = _engine.templateSourceDeleted(template);
     final DateTime? at = template.updatedAt;
@@ -2833,7 +2864,7 @@ class _StrategyPageState extends State<StrategyPage> {
         : ' · 更新于 ${at.month}-${two(at.day)} ${two(at.hour)}:${two(at.minute)}';
     return _presetRow(
       template.profile,
-      subtitleOverride: '${deleted ? '来源订阅已删除' : '来源订阅'} · '
+      subtitleOverride: '订阅模板 · ${deleted ? '来源订阅已删除' : '来源订阅'} · '
           '${template.profile.policies.length} 策略$when',
       onApply: () => _engine.applySubscriptionTemplate(template),
       onDelete: () async {
@@ -2871,6 +2902,7 @@ class _StrategyPageState extends State<StrategyPage> {
     final int setCount =
         preset.ruleSets.map((RuleSetRef r) => r.logicalTag).toSet().length;
     return Container(
+      key: ValueKey<String>('preset-row-${preset.id}'),
       padding: const EdgeInsets.fromLTRB(
           AppSpacing.s18, AppSpacing.lg, AppSpacing.s18, AppSpacing.lg),
       decoration: BoxDecoration(
@@ -3413,8 +3445,8 @@ class _StrategyPageState extends State<StrategyPage> {
           Expanded(
             child: Text(
               context.pick(
-                '复制当前方案自己改策略、顺序和出口池，可做多个场景。想从其他模板起步，点它卡片上的复制编辑。',
-                'Copy the current profile and edit policies, order and pools; make as many scenes as you like. To start from another template, tap Copy & edit on its card.',
+                '复制当前方案自己改策略、顺序和出口池，保存到规则模板区，可做多个。想从其他模板起步，点它卡片上的复制编辑。',
+                'Copy the current profile and edit policies, order and pools; saved under Rule Templates, make as many as you like. To start from another template, tap Copy & edit on its card.',
               ),
               style: AppText.of(context)
                   .bodySmall(context.palette.textSecondary)
@@ -3456,8 +3488,8 @@ class _StrategyPageState extends State<StrategyPage> {
         children: <Widget>[
           Text(
             context.pick(
-              '我的场景「${_profile.name}」· 已修改未保存',
-              'My scene "${_profile.name}" · unsaved changes',
+              '规则模板「${_profile.name}」· 已修改未保存',
+              'Rule template "${_profile.name}" · unsaved changes',
             ),
             style: AppText.of(context)
                 .body()
@@ -3466,8 +3498,8 @@ class _StrategyPageState extends State<StrategyPage> {
           const SizedBox(height: AppSpacing.xs),
           Text(
             context.pick(
-              '改动已在当前方案生效，但还没写回这个场景。更新保存、另存一份，或放弃修改恢复已保存版本。',
-              'Edits are live in the current profile but not saved back to this scene yet. Update it, save as a new scene, or discard to restore the saved version.',
+              '改动已在当前方案生效，但还没写回这个模板。更新保存、另存一份，或放弃修改恢复已保存版本。',
+              'Edits are live in the current profile but not saved back to this template yet. Update it, save as a new template, or discard to restore the saved version.',
             ),
             style: AppText.of(context).bodySmall(context.palette.textSecondary),
           ),
@@ -3477,7 +3509,7 @@ class _StrategyPageState extends State<StrategyPage> {
             runSpacing: AppSpacing.sm,
             children: <Widget>[
               _primaryButton(
-                context.pick('更新此场景', 'Update this scene'),
+                context.pick('更新此模板', 'Update this template'),
                 _updateActiveScene,
               ),
               OutlinedButton(
@@ -3534,7 +3566,7 @@ class _StrategyPageState extends State<StrategyPage> {
 
   Future<void> _renameUserScene(RoutingProfile scene) async {
     final String? name = await _promptSceneName(
-      title: context.pick('重命名场景', 'Rename scene'),
+      title: context.pick('重命名模板', 'Rename template'),
       initialName: scene.name,
       confirmLabel: context.pick('保存名称', 'Save name'),
       excludeSceneId: scene.id,
@@ -3545,7 +3577,7 @@ class _StrategyPageState extends State<StrategyPage> {
     showSkySnackBar(
       context,
       renamed == null
-          ? context.pick('重命名失败，已有同名场景', 'Rename failed: name already exists')
+          ? context.pick('重命名失败，已有同名模板', 'Rename failed: name already exists')
           : context.pick(
               '已重命名为「${renamed.name}」', 'Renamed to "${renamed.name}"'),
     );
@@ -3559,7 +3591,7 @@ class _StrategyPageState extends State<StrategyPage> {
     if (!await _confirmDiscardUnsaved()) return;
     if (!mounted) return;
     final String? name = await _promptSceneName(
-      title: context.pick('给自定义场景命名', 'Name your custom scene'),
+      title: context.pick('给规则模板命名', 'Name your rule template'),
       initialName: _suggestedSceneName(context.pick(
         '${_profile.name} · 我的版',
         '${_profile.name} · my version',
@@ -3578,8 +3610,8 @@ class _StrategyPageState extends State<StrategyPage> {
     showSkySnackBar(
       context,
       context.pick(
-        '已复制为我的场景「${saved.name}」，直接改策略，改完点更新此场景',
-        'Copied to My Scenes as "${saved.name}"; edit policies, then tap Update this scene',
+        '已复制为规则模板「${saved.name}」，直接改策略，改完点更新此模板',
+        'Copied to Rule Templates as "${saved.name}"; edit policies, then tap Update this template',
       ),
     );
   }
@@ -3591,7 +3623,7 @@ class _StrategyPageState extends State<StrategyPage> {
     if (!await _confirmDiscardUnsaved()) return;
     if (!mounted) return;
     final String? name = await _promptSceneName(
-      title: context.pick('给自定义场景命名', 'Name your custom scene'),
+      title: context.pick('给规则模板命名', 'Name your rule template'),
       initialName: _suggestedSceneName(context.pick(
         '${preset.name} · 我的版',
         '${preset.name} · my version',
@@ -3617,8 +3649,8 @@ class _StrategyPageState extends State<StrategyPage> {
               'Copied and switched to "${saved.name}" for editing; rollback snapshot kept',
             )
           : context.pick(
-              '已复制为我的场景「${saved.name}」，直接改策略，改完点更新此场景',
-              'Copied to My Scenes as "${saved.name}"; edit policies, then tap Update this scene',
+              '已复制为规则模板「${saved.name}」，直接改策略，改完点更新此模板',
+              'Copied to Rule Templates as "${saved.name}"; edit policies, then tap Update this template',
             ),
     );
   }
@@ -3631,7 +3663,7 @@ class _StrategyPageState extends State<StrategyPage> {
       saved == null
           ? context.pick('保存失败', 'Save failed')
           : context.pick(
-              '已更新我的场景「${saved.name}」', 'Updated scene "${saved.name}"'),
+              '已更新规则模板「${saved.name}」', 'Updated template "${saved.name}"'),
     );
     setState(() {});
   }
@@ -3639,7 +3671,7 @@ class _StrategyPageState extends State<StrategyPage> {
   /// Explicit save-as: name prompt, new scene, adopt identity.
   Future<void> _saveAsNewScene() async {
     final String? name = await _promptSceneName(
-      title: context.pick('另存为我的场景', 'Save as new scene'),
+      title: context.pick('另存为规则模板', 'Save as new template'),
       initialName: _suggestedSceneName('${_profile.name} 2'),
       confirmLabel: context.pick('保存', 'Save'),
     );
@@ -3650,8 +3682,8 @@ class _StrategyPageState extends State<StrategyPage> {
       context,
       saved == null
           ? context.pick('保存失败', 'Save failed')
-          : context.pick(
-              '已另存为我的场景「${saved.name}」', 'Saved as new scene "${saved.name}"'),
+          : context.pick('已另存为规则模板「${saved.name}」',
+              'Saved as new template "${saved.name}"'),
     );
     setState(() {});
   }
@@ -3678,8 +3710,8 @@ class _StrategyPageState extends State<StrategyPage> {
       builder: (BuildContext dialogContext) => AlertDialog(
         title: Text(context.pick('有未保存的修改', 'Unsaved changes')),
         content: Text(context.pick(
-          '我的场景「${_profile.name}」有未保存修改。切换后这些修改会丢失，先更新此场景再切换吗？',
-          'My scene "${_profile.name}" has unsaved changes that switching would lose. Update it first?',
+          '规则模板「${_profile.name}」有未保存修改。切换后这些修改会丢失，先更新此模板再切换吗？',
+          'Rule template "${_profile.name}" has unsaved changes that switching would lose. Update it first?',
         )),
         actions: <Widget>[
           TextButton(
@@ -3716,8 +3748,8 @@ class _StrategyPageState extends State<StrategyPage> {
     showSkySnackBar(
       context,
       context.pick(
-        '正在编辑我的场景「${scene.name}」，改完点更新此场景',
-        'Editing my scene "${scene.name}"; tap Update this scene when done',
+        '正在编辑规则模板「${scene.name}」，改完点更新此模板',
+        'Editing rule template "${scene.name}"; tap Update this template when done',
       ),
     );
   }
@@ -4853,206 +4885,6 @@ class _StrategyPageState extends State<StrategyPage> {
       c.sourcePorts.length +
       (c.ipIsPrivate == null ? 0 : 1);
 
-  Widget _classesCard() {
-    const List<Color> palette = <Color>[
-      AppColors.catIndigo,
-      AppColors.catCyan,
-      AppColors.catGreen,
-      AppColors.catAmber,
-      AppColors.catVioletSoft,
-      AppColors.catRed,
-    ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        _searchField(
-          controller: _classSearch,
-          query: _classQuery,
-          hint: context.pick('搜索流分类', 'Search flow classes'),
-          onChanged: (String v) => setState(() {
-            _classQuery = v;
-            _classVisibleCap = _policyPageSize;
-          }),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Text(
-          context.pick(
-            '先把连接按域名、IP 段、应用或协议归成一类，再由流策略决定去向。'
-                '点一行可改匹配条件；无条件的分类是兜底，接住其余全部流量。',
-            'Group connections by domain, IP range, app or protocol; '
-                'policies decide where each class goes. A class with no '
-                'conditions is the catch-all.',
-          ),
-          style: AppText.of(context).caption(),
-        ),
-        const SizedBox(height: AppSpacing.cardGap),
-        if (_profile.policies.isEmpty)
-          _emptyState(Icons.hub_outlined, '暂无流分类', '新建一个分类，把连接按域名、IP 或应用归组。',
-              actionLabel: '新建流分类', onAction: () => _editClass(null))
-        else if (_profile.policies
-            .where((FlowPolicy p) =>
-                _classQuery.trim().isEmpty ||
-                p.flowClass.name.contains(_classQuery.trim()))
-            .isEmpty)
-          _emptyState(Icons.search_off, '没有匹配的流分类', '换个关键词试试。')
-        else
-          Builder(builder: (BuildContext context) {
-            final List<int> hits = <int>[
-              for (int i = 0; i < _profile.policies.length; i++)
-                if (_classQuery.trim().isEmpty ||
-                    _profile.policies[i].flowClass.name
-                        .contains(_classQuery.trim()))
-                  i,
-            ];
-            final int shown =
-                hits.length < _classVisibleCap ? hits.length : _classVisibleCap;
-            return Column(
-              children: <Widget>[
-                _rowsCard(<Widget>[
-                  for (int j = 0; j < shown; j++)
-                    _classRow(_profile.policies[hits[j]],
-                        palette[hits[j] % palette.length]),
-                ]),
-                _showMoreRow(shown, hits.length,
-                    () => setState(() => _classVisibleCap += _policyPageSize)),
-              ],
-            );
-          }),
-      ],
-    );
-  }
-
-  Widget _classRow(FlowPolicy policy, Color color) {
-    final FlowClass c = policy.flowClass;
-    final int entries = _conditionEntries(c);
-    return InkWell(
-      onTap: () => _editClass(_LayerItem(
-        policy.id,
-        c.name,
-        _classDetail(c),
-        1,
-      )..enabled = policy.enabled),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(
-            AppSpacing.s18, AppSpacing.s14, AppSpacing.s18, AppSpacing.s14),
-        child: Row(
-          children: <Widget>[
-            _iconTile(Icons.hub_outlined, color),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Wrap(
-                    spacing: AppSpacing.sm,
-                    runSpacing: AppSpacing.xs,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: <Widget>[
-                      Text(
-                        c.name,
-                        style: AppText.of(context)
-                            .body()
-                            .copyWith(fontWeight: FontWeight.w600),
-                      ),
-                      if (!policy.enabled) const TagChip(label: '已停用'),
-                    ],
-                  ),
-                  const SizedBox(height: AppSpacing.xxs),
-                  Text(
-                    entries == 0
-                        ? '兜底 · 匹配全部流量'
-                        : '$entries 条条件'
-                            '${c.ruleSetTags.isEmpty ? '' : ' · 规则集 ${c.ruleSetTags.length} 个'}'
-                            '${c.domainSuffixes.isEmpty ? '' : ' · 域名后缀 ${c.domainSuffixes.length} 条'}',
-                    style: AppText.of(context).caption(),
-                  ),
-                ],
-              ),
-            ),
-            Icon(
-              Icons.chevron_right,
-              size: 19,
-              color: context.palette.textMuted,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------------
-  // Flow behaviours: the five dispositions with live usage counts.
-  // Tap opens an editor that reassigns policies for real.
-  // ------------------------------------------------------------------
-  Widget _behavioursCard() {
-    return _rowsCard(<Widget>[
-      for (final def in _behaviourDefs)
-        InkWell(
-          onTap: () => _editBehaviour(def.$1),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(
-                AppSpacing.s18, AppSpacing.s14, AppSpacing.s18, AppSpacing.s14),
-            child: Row(
-              children: <Widget>[
-                _iconTile(def.$4, def.$5),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Wrap(
-                        spacing: AppSpacing.sm,
-                        runSpacing: AppSpacing.xs,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[
-                          Text(
-                            def.$2,
-                            style: AppText.of(context)
-                                .body()
-                                .copyWith(fontWeight: FontWeight.w600),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.s10,
-                                vertical: AppSpacing.xs),
-                            decoration: BoxDecoration(
-                              color: context.palette.primarySolid
-                                  .withValues(alpha: 0.10),
-                              borderRadius:
-                                  BorderRadius.circular(AppRadius.pill),
-                            ),
-                            child: Text(
-                              '${_behaviourCount(def.$1)} 条策略',
-                              style: TextStyle(
-                                color: context.palette.primarySolid,
-                                fontSize: AppType.labelLarge,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.xxs),
-                      Text(
-                        def.$3,
-                        style: AppText.of(context).caption(),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.s6),
-                Icon(
-                  Icons.chevron_right,
-                  size: 19,
-                  color: context.palette.textMuted,
-                ),
-              ],
-            ),
-          ),
-        ),
-    ]);
-  }
-
   // ------------------------------------------------------------------
   // Flow policies: ordered list, drag to reorder. The catch-all
   // stays pinned last. Dragging rewrites list order AND descending
@@ -5084,393 +4916,6 @@ class _StrategyPageState extends State<StrategyPage> {
     final FlowPolicy moved = ordered.removeAt(oldIndex);
     ordered.insert(newIndex, moved);
     _applyPolicyOrder(ordered);
-  }
-
-  Widget _policiesCard() {
-    final List<FlowPolicy> policies = _profile.policies;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        _searchField(
-          controller: _policySearch,
-          query: _policyQuery,
-          hint: context.pick('搜索流策略', 'Search flow policies'),
-          onChanged: (String v) => setState(() {
-            _policyQuery = v;
-            _policyVisibleCap = _policyPageSize;
-          }),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        Text(
-          context.pick(
-            '从上往下依次匹配，首个命中的策略决定去向。按住行尾拖拽柄调序，'
-                '保存后连接中自动热重载（状态见页首）；兜底固定在最后。'
-                '点一行编辑详情；搜索时不可拖拽，清空后恢复。',
-            'Matched top-down; the first hit decides. Drag the handle '
-                'to reorder — saved edits hot-reload while connected '
-                '(see the status band). Search disables dragging.',
-          ),
-          style: AppText.of(context).caption(),
-        ),
-        const SizedBox(height: AppSpacing.cardGap),
-        if (policies.isEmpty)
-          _emptyState(Icons.alt_route, '暂无流策略', '新建一条策略，把流分类绑定到处置方式与出口池。',
-              actionLabel: '新建流策略', onAction: () => _editPolicy(null))
-        else if (_policyQuery.trim().isNotEmpty &&
-            !policies.any((FlowPolicy p) =>
-                p.name.contains(_policyQuery.trim()) ||
-                p.flowClass.name.contains(_policyQuery.trim())))
-          _emptyState(Icons.search_off, '没有匹配的流策略', '换个关键词试试。')
-        else if (_policyQuery.trim().isNotEmpty)
-          Builder(builder: (BuildContext context) {
-            final List<int> hits = <int>[
-              for (int i = 0; i < policies.length; i++)
-                if (policies[i].name.contains(_policyQuery.trim()) ||
-                    policies[i].flowClass.name.contains(_policyQuery.trim()))
-                  i,
-            ];
-            final int shown = hits.length < _policyVisibleCap
-                ? hits.length
-                : _policyVisibleCap;
-            return Column(
-              children: <Widget>[
-                _rowsCard(<Widget>[
-                  for (int j = 0; j < shown; j++)
-                    _policyRow(policies[hits[j]], hits[j], policies.length,
-                        draggable: false),
-                ]),
-                _showMoreRow(shown, hits.length,
-                    () => setState(() => _policyVisibleCap += _policyPageSize)),
-              ],
-            );
-          })
-        else ...<Widget>[
-          Container(
-            decoration: BoxDecoration(
-              color: context.palette.surface,
-              borderRadius: BorderRadius.circular(AppRadius.card),
-              border: Border.all(color: context.palette.border),
-            ),
-            child: ReorderableListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              buildDefaultDragHandles: false,
-              itemCount: policies.length < _policyVisibleCap
-                  ? policies.length
-                  : _policyVisibleCap,
-              onReorderItem: _onPolicyReorder,
-              proxyDecorator:
-                  (Widget child, int index, Animation<double> anim) {
-                return Material(
-                  color: context.palette.surface,
-                  elevation: 6,
-                  borderRadius: BorderRadius.circular(AppRadius.innerCard),
-                  child: child,
-                );
-              },
-              itemBuilder: (BuildContext context, int i) =>
-                  _policyRow(policies[i], i, policies.length),
-            ),
-          ),
-          _showMoreRow(
-            policies.length < _policyVisibleCap
-                ? policies.length
-                : _policyVisibleCap,
-            policies.length,
-            () => setState(() => _policyVisibleCap += _policyPageSize),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _policyRow(FlowPolicy policy, int index, int total,
-      {bool draggable = true}) {
-    final bool catchAll = _isCatchAll(policy);
-    final String behaviour = _behaviourLabelOf(policy);
-    return Container(
-      key: ValueKey<String>(policy.id),
-      decoration: BoxDecoration(
-        border: index == total - 1
-            ? null
-            : Border(bottom: BorderSide(color: context.palette.border)),
-      ),
-      child: InkWell(
-        onTap: () => _editPolicy(policy),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-              AppSpacing.s18, AppSpacing.s14, AppSpacing.sm, AppSpacing.s14),
-          child: Row(
-            children: <Widget>[
-              Container(
-                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: context.palette.primarySolid.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                ),
-                child: Text(
-                  '${index + 1}',
-                  style: TextStyle(
-                    color: context.palette.primarySolid,
-                    fontSize: AppType.bodyCompact,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      '${policy.flowClass.name} → $behaviour',
-                      style: AppText.of(context)
-                          .body()
-                          .copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: AppSpacing.xxs),
-                    Text(
-                      <String>[
-                        policy.name,
-                        if (policy.action.type == FlowActionType.route)
-                          '出口池 ${poolDisplayName(_profile, policy.poolId, fallback: '未绑定')}',
-                        if (policy.chainPoolId != null) '链式二跳',
-                        if (catchAll) '兜底 · 固定末尾',
-                        if (!policy.enabled) '已停用',
-                      ].join(' · '),
-                      style: AppText.of(context).caption(),
-                    ),
-                  ],
-                ),
-              ),
-              if (catchAll)
-                Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-                  child: Icon(
-                    Icons.lock_outline,
-                    size: 18,
-                    color: context.palette.textMuted,
-                  ),
-                )
-              else if (!draggable)
-                // Search results are not a reorderable list: a live
-                // drag handle here would be a fake control (and
-                // ReorderableDragStartListener outside a
-                // ReorderableListView asserts). Show it disabled;
-                // tapping explains how to get dragging back.
-                IconButton(
-                  tooltip: context.pick(
-                      '搜索时不可拖拽', 'Dragging is off while searching'),
-                  onPressed: () => showSkySnackBar(
-                    context,
-                    context.pick('搜索时不可拖拽，清空搜索后恢复调序',
-                        'Clear the search to drag-reorder again'),
-                  ),
-                  icon: Icon(
-                    Icons.drag_indicator,
-                    size: 22,
-                    color: context.palette.textMuted.withValues(alpha: 0.35),
-                  ),
-                )
-              else
-                ReorderableDragStartListener(
-                  index: index,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: AppSpacing.s10, vertical: AppSpacing.sm),
-                    child: Icon(
-                      Icons.drag_indicator,
-                      size: 22,
-                      color: context.palette.textMuted,
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ------------------------------------------------------------------
-  // Route chain: compiled match order, first hit wins. Sorting is
-  // priority; the fallback step is pinned to the end.
-  // ------------------------------------------------------------------
-  void _moveStep(int index, int delta) {
-    final int target = index + delta;
-    // The fallback (last step) never moves, and nothing may move past it.
-    if (index == _chainLength - 1 || target < 0 || target >= _chainLength - 1) {
-      return;
-    }
-    final List<FlowPolicy> ordered = List<FlowPolicy>.of(_profile.policies);
-    final FlowPolicy moved = ordered.removeAt(index);
-    ordered.insert(target, moved);
-    _applyPolicyOrder(ordered);
-  }
-
-  Widget _routeChainCard() {
-    final int total = _chainLength;
-    final int shown = total < _chainVisibleCap ? total : _chainVisibleCap;
-    return _plainCard(
-      child: Column(
-        children: <Widget>[
-          for (int i = 0; i < shown; i++) ...<Widget>[
-            _chainRow(i),
-            if (i != shown - 1)
-              Padding(
-                padding: const EdgeInsets.only(left: 27),
-                child: SizedBox(
-                  height: 18,
-                  child: VerticalDivider(
-                    width: 2,
-                    thickness: 2,
-                    color: context.palette.borderStrong,
-                  ),
-                ),
-              ),
-          ],
-          _showMoreRow(shown, total,
-              () => setState(() => _chainVisibleCap += _policyPageSize)),
-        ],
-      ),
-    );
-  }
-
-  Widget _chainRow(int index) {
-    final RouteChainStep step = _chainStepAt(index);
-    final bool isFinal = index == _chainLength - 1;
-    // Two-row layout: title/detail get the full width on top,
-    // the action badge and reorder buttons sit on their own
-    // row below. The old single row (number + title + badge +
-    // two 48px arrow buttons) squeezed the third title
-    // （国内直连） into a ~32px stub at 320px and overflowed.
-    return Container(
-      padding: const EdgeInsets.fromLTRB(
-          AppSpacing.lg, AppSpacing.s14, AppSpacing.lg, AppSpacing.s14),
-      decoration: BoxDecoration(
-        color: context.palette.surfaceMuted,
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        border: Border.all(
-          color:
-              isFinal ? context.palette.borderStrong : context.palette.border,
-          width: isFinal ? 1.4 : 1,
-        ),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Container(
-                constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: AppColors.accent.withValues(alpha: 0.13),
-                  borderRadius: BorderRadius.circular(AppRadius.pill),
-                  border: Border.all(
-                    color: AppColors.accent.withValues(alpha: 0.45),
-                  ),
-                ),
-                child: Text(
-                  '${index + 1}',
-                  style: AppText.of(context).mono(
-                    size: 13,
-                    color: AppColors.accent,
-                    weight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.md),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    Text(
-                      step.title,
-                      style: AppText.of(context)
-                          .body()
-                          .copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    Text(
-                      step.detail,
-                      style: AppText.of(context).caption(),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Wrap(
-                  spacing: AppSpacing.sm,
-                  runSpacing: AppSpacing.xs,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: <Widget>[
-                    TagChip(
-                      label: step.action,
-                      color: step.action == '拦截'
-                          ? context.palette.danger
-                          : step.action == '直连'
-                              ? AppColors.neutral
-                              : context.palette.success,
-                    ),
-                    if (isFinal)
-                      TagChip(
-                        label: '兜底 · 固定末尾',
-                        color: context.palette.warning,
-                      ),
-                  ],
-                ),
-              ),
-              if (isFinal)
-                SizedBox(
-                  width: 44,
-                  height: 44,
-                  child: Icon(
-                    Icons.lock_outline,
-                    size: 17,
-                    color: context.palette.textMuted,
-                  ),
-                )
-              else ...<Widget>[
-                IconButton(
-                  tooltip: '上移（提高优先级）',
-                  constraints:
-                      const BoxConstraints(minWidth: 44, minHeight: 44),
-                  padding: EdgeInsets.zero,
-                  onPressed: index == 0 ? null : () => _moveStep(index, -1),
-                  icon: const Icon(Icons.keyboard_arrow_up, size: 20),
-                  color: context.palette.textSecondary,
-                  disabledColor:
-                      context.palette.textMuted.withValues(alpha: 0.4),
-                ),
-                IconButton(
-                  tooltip: '下移（降低优先级）',
-                  constraints:
-                      const BoxConstraints(minWidth: 44, minHeight: 44),
-                  padding: EdgeInsets.zero,
-                  onPressed: index >= _chainLength - 2
-                      ? null
-                      : () => _moveStep(index, 1),
-                  icon: const Icon(Icons.keyboard_arrow_down, size: 20),
-                  color: context.palette.textSecondary,
-                  disabledColor:
-                      context.palette.textMuted.withValues(alpha: 0.4),
-                ),
-              ],
-            ],
-          ),
-        ],
-      ),
-    );
   }
 
   // ------------------------------------------------------------------
@@ -5715,7 +5160,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                 child: const Text('开启记录命中'),
                               ),
                             TextButton(
-                              onPressed: () => _goTo('链路追踪'),
+                              onPressed:
+                                  widget.onOpenTrace ?? () => _goTo('链路追踪'),
                               child: const Text('去链路追踪验证'),
                             ),
                             TextButton(
@@ -5741,6 +5187,74 @@ class _StrategyPageState extends State<StrategyPage> {
   // overview and its own sub-page. Type a domain, see the hit
   // chain and why.
   // ------------------------------------------------------------------
+  void _toggleSimCondition(String key, bool enabled) {
+    setState(() {
+      if (enabled) {
+        _simEnabledConditions.add(key);
+      } else {
+        _simEnabledConditions.remove(key);
+      }
+    });
+    _engine.setTraceConditionEnabled(key, enabled);
+  }
+
+  /// One checkable trace condition: checkbox + label + explicit
+  /// 参与测试 / 不参与 status + honesty note (real request vs
+  /// rule judging), field below dimmed when excluded but still
+  /// editable so the value is ready when re-checked.
+  Widget _simConditionSection({
+    required String keyName,
+    required String label,
+    required String note,
+    required Widget child,
+  }) {
+    final bool enabled = _simEnabledConditions.contains(keyName);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Checkbox(
+                key: ValueKey<String>('trace-check-$keyName'),
+                value: enabled,
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.padded,
+                onChanged: (bool? v) =>
+                    _toggleSimCondition(keyName, v ?? false),
+              ),
+              Expanded(
+                child: Text(
+                  label,
+                  style: AppText.of(context).body(
+                    context.palette.textPrimary,
+                  ),
+                ),
+              ),
+              Text(
+                enabled
+                    ? context.pick('参与测试', 'Included')
+                    : context.pick('不参与', 'Excluded'),
+                style: AppText.of(context).caption().copyWith(
+                      color: enabled
+                          ? context.palette.primarySolid
+                          : context.palette.textMuted,
+                      fontWeight: FontWeight.w600,
+                    ),
+              ),
+            ],
+          ),
+          Opacity(opacity: enabled ? 1 : 0.55, child: child),
+          Padding(
+            padding: const EdgeInsets.only(top: AppSpacing.xs),
+            child: Text(note, style: AppText.of(context).caption()),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _simulatorCard({bool showHeader = true}) {
     return _plainCard(
       child: Column(
@@ -5759,164 +5273,174 @@ class _StrategyPageState extends State<StrategyPage> {
             const SizedBox(height: AppSpacing.s18),
           ],
           _simLookupPurpose(),
+          Text(
+            context.pick(
+              '勾选才参与测试；未勾选保留填写值，但不参与判定。',
+              'Only checked conditions take part; unchecked values are kept but excluded.',
+            ),
+            style: AppText.of(context).bodySmall(
+              context.palette.textSecondary,
+            ),
+          ),
           const SizedBox(height: AppSpacing.sm),
-          // Inputs stack on narrow width / large text: side by
-          // side, the 测试 button crushed the domain field (its
-          // long hint wrapped and stretched the field) and the
-          // port placeholder truncated to 「端口（可…」. Hints
-          // are short now; the explanation is one helper line.
-          LayoutBuilder(
-            builder: (BuildContext context, BoxConstraints constraints) {
-              final bool stacked =
-                  MediaQuery.textScalerOf(context).scale(1) > 1.25 ||
-                      constraints.maxWidth < 300;
-              final Widget domainField = ProbeDomainField(
-                controller: _simController,
-                hintText: '域名或 IP',
-                style: AppText.of(context).body(),
-                keyboardType: TextInputType.multiline,
-                maxLines: 4,
-                customs: widget.controller == null
-                    ? _engine.customProbeDomains
-                    : mergedCustomProbeDomains(
-                        customProbeDomains: _engine.customProbeDomains,
-                        customUnlockTargets:
-                            widget.controller!.settings.customUnlockTargets,
-                      ),
-                history: _engine.simHistory,
-                onClearHistory: () => setState(_engine.clearSimHistory),
-                onPick: (String domain) => _runSimulation(),
-                onAddCustom: (String domain) => setState(() {
-                  _engine.addCustomProbeDomain(domain);
-                  // 原工具页追踪存候选会同步解锁列表占位
-                  // （默认未开启）；合并后保留此行为。
-                  widget.controller?.updateSettings((settings) {
-                    final bool represented =
-                        siteEntryForDomain(domain) != null ||
-                            settings.customUnlockTargets.any(
-                              (CustomUnlockTarget t) =>
-                                  customTargetDomain(t) == domain,
-                            );
-                    if (!represented) {
-                      settings.customUnlockTargets.add(CustomUnlockTarget(
-                        name: domain,
-                        url: 'https://$domain',
-                        enabled: false,
-                      ));
-                    }
-                  });
-                }),
-                onDeleteCustom: (String domain) => setState(() {
-                  _engine.removeCustomProbeDomain(domain);
-                  widget.controller?.updateSettings((settings) {
-                    settings.customUnlockTargets.removeWhere(
-                      (CustomUnlockTarget t) => customTargetDomain(t) == domain,
-                    );
-                  });
-                }),
-              );
-              final Widget testButton =
-                  _blackButton(_simRunning ? '判定中…' : '测试', _runSimulation);
-              final Widget packageField = AppPackagePickerField(
-                selected: _simApp,
-                onChanged: (InstalledApp? app) => setState(() {
-                  _simApp = app;
-                  _simPackageController.text = app?.packageName ?? '';
-                }),
-              );
-              final int advancedFilled = _simAdvancedRows
-                  .where((ConditionRow r) => r.$2.text.trim().isNotEmpty)
-                  .length;
-              final Widget extraFields = ConditionRowsEditor(
-                rows: _simAdvancedRows,
-                allowedTypes: const <String>{
-                  'port',
-                  'network',
-                  'protocol',
-                  'process_name',
-                  'wifi_ssid',
-                  'source_ip_cidr',
-                  'source_port',
-                },
-                addLabel: context.pick('添加高级条件', 'Add advanced condition'),
-                onChanged: () => setState(() {}),
-              );
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
+          _simConditionSection(
+            keyName: 'domain',
+            label: context.pick('域名或 IP', 'Domain or IP'),
+            note: context.pick(
+              '真实请求 + 规则判定：DNS 解析和出口握手真实发出，分流按真实编译规则判定。',
+              'Real request + rule judging: DNS and the exit handshake are real; routing is judged by the compiled rules.',
+            ),
+            child: ProbeDomainField(
+              controller: _simController,
+              hintText: '域名或 IP',
+              style: AppText.of(context).body(),
+              keyboardType: TextInputType.multiline,
+              maxLines: 4,
+              customs: widget.controller == null
+                  ? _engine.customProbeDomains
+                  : mergedCustomProbeDomains(
+                      customProbeDomains: _engine.customProbeDomains,
+                      customUnlockTargets:
+                          widget.controller!.settings.customUnlockTargets,
+                    ),
+              history: _engine.simHistory,
+              onClearHistory: () => setState(_engine.clearSimHistory),
+              onPick: (String domain) {
+                _toggleSimCondition('domain', true);
+                _runSimulation();
+              },
+              onAddCustom: (String domain) => setState(() {
+                _engine.addCustomProbeDomain(domain);
+                // 原工具页追踪存候选会同步解锁列表占位
+                // （默认未开启）；合并后保留此行为。
+                widget.controller?.updateSettings((settings) {
+                  final bool represented = siteEntryForDomain(domain) != null ||
+                      settings.customUnlockTargets.any(
+                        (CustomUnlockTarget t) =>
+                            customTargetDomain(t) == domain,
+                      );
+                  if (!represented) {
+                    settings.customUnlockTargets.add(CustomUnlockTarget(
+                      name: domain,
+                      url: 'https://$domain',
+                      enabled: false,
+                    ));
+                  }
+                });
+              }),
+              onDeleteCustom: (String domain) => setState(() {
+                _engine.removeCustomProbeDomain(domain);
+                widget.controller?.updateSettings((settings) {
+                  settings.customUnlockTargets.removeWhere(
+                    (CustomUnlockTarget t) => customTargetDomain(t) == domain,
+                  );
+                });
+              }),
+            ),
+          ),
+          _simConditionSection(
+            keyName: 'app',
+            label: context.pick('应用', 'App'),
+            note: context.pick(
+              '规则判定：包名参与分流判定，无法伪造该应用的真实流量。',
+              'Rule judging only: the package name takes part in routing judgement and cannot fake that app\'s traffic.',
+            ),
+            child: AppPackagePickerField(
+              selected: _simApp,
+              onChanged: (InstalledApp? app) => setState(() {
+                _simApp = app;
+                _simPackageController.text = app?.packageName ?? '';
+                if (app != null) {
+                  _simEnabledConditions.add('app');
+                  _engine.setTraceConditionEnabled('app', true);
+                }
+              }),
+            ),
+          ),
+          InkWell(
+            onTap: () =>
+                setState(() => _simAdvancedExpanded = !_simAdvancedExpanded),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              alignment: Alignment.centerLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
                 children: <Widget>[
-                  if (stacked) ...<Widget>[
-                    domainField,
-                    const SizedBox(height: AppSpacing.sm),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: testButton,
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    packageField,
-                  ] else ...<Widget>[
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: <Widget>[
-                        Expanded(child: domainField),
-                        const SizedBox(width: AppSpacing.sm),
-                        testButton,
-                      ],
-                    ),
-                    const SizedBox(height: AppSpacing.sm),
-                    packageField,
-                  ],
-                  InkWell(
-                    onTap: () => setState(
-                        () => _simAdvancedExpanded = !_simAdvancedExpanded),
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 44),
-                      alignment: Alignment.centerLeft,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Flexible(
-                            child: Text(
-                              _simAdvancedExpanded
-                                  ? context.pick(
-                                      '收起高级条件', 'Hide advanced conditions')
-                                  : context.pick(
-                                      advancedFilled == 0
-                                          ? '高级条件（端口、协议、Wi-Fi 等）'
-                                          : '高级条件（已填 $advancedFilled 项）',
-                                      advancedFilled == 0
-                                          ? 'Advanced conditions (port, protocol, Wi-Fi, etc.)'
-                                          : 'Advanced conditions ($advancedFilled set)',
-                                    ),
-                              style: TextStyle(
-                                color: context.palette.primarySolid,
-                                fontSize: AppType.bodyCompact,
-                                fontWeight: FontWeight.w600,
-                              ),
+                  Flexible(
+                    child: Text(
+                      _simAdvancedExpanded
+                          ? context.pick('收起高级条件', 'Hide advanced conditions')
+                          : context.pick(
+                              '高级条件（端口、网络、嗅探协议 · 已勾选 ${_simEnabledConditions.intersection(const <String>{
+                                    'port',
+                                    'network',
+                                    'protocol'
+                                  }).length} 项）',
+                              'Advanced conditions (port, network, protocol · ${_simEnabledConditions.intersection(const <String>{
+                                    'port',
+                                    'network',
+                                    'protocol'
+                                  }).length} checked)',
                             ),
-                          ),
-                          Icon(
-                            _simAdvancedExpanded
-                                ? Icons.keyboard_arrow_up
-                                : Icons.keyboard_arrow_down,
-                            size: 17,
-                            color: context.palette.primarySolid,
-                          ),
-                        ],
+                      style: TextStyle(
+                        color: context.palette.primarySolid,
+                        fontSize: AppType.bodyCompact,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
-                  if (_simAdvancedExpanded) extraFields,
-                  const SizedBox(height: AppSpacing.sm),
-                  Text(
-                    context.pick(
-                      '判定路径按当前真实编译规则判定，DNS 解析与出口握手是真实发出的请求，两者对照显示。常用只填域名；测按应用分流时选择真实应用——包名只参与规则判定，无法伪造该应用的真实流量。高级条件填了才参与判定。',
-                      'The judged path uses the actual compiled rules; DNS and the exit handshake are real requests shown side by side. Choose a real app to test per-app routing — its package name only takes part in rule judging and cannot fake that app\'s traffic.',
-                    ),
-                    style: AppText.of(context).caption(),
+                  Icon(
+                    _simAdvancedExpanded
+                        ? Icons.keyboard_arrow_up
+                        : Icons.keyboard_arrow_down,
+                    size: 17,
+                    color: context.palette.primarySolid,
                   ),
                 ],
-              );
-            },
+              ),
+            ),
+          ),
+          if (_simAdvancedExpanded)
+            ConditionRowsEditor(
+              rows: _simAdvancedRows,
+              // Only conditions a phone connection really
+              // carries: port / tcp-udp / sniffed protocol.
+              allowedTypes: const <String>{
+                'port',
+                'network',
+                'protocol',
+              },
+              enabledTypes: _simEnabledConditions,
+              onToggleType: _toggleSimCondition,
+              typeNotes: <String, String>{
+                'port': context.pick(
+                  '真实请求 + 规则判定：端口决定真实握手的目标端口，也参与分流判定。域名里写的端口同样受此勾选控制。',
+                  'Real request + rule judging: the port sets the real handshake target port and takes part in routing judgement. A port written in the domain follows this checkbox too.',
+                ),
+                'network': context.pick(
+                  '真实请求 + 规则判定：填 udp 时不做 TCP 握手（明说无握手），网络类型参与分流判定。',
+                  'Real request + rule judging: with udp there is no TCP handshake (stated as such); the network type takes part in routing judgement.',
+                ),
+                'protocol': context.pick(
+                  '规则判定：嗅探协议按你输入的值判定，无法真实伪造内核嗅探结果，所以默认不勾。',
+                  'Rule judging only: the sniffed protocol is judged from your input; a real kernel sniff result cannot be faked, so it is unchecked by default.',
+                ),
+              },
+              addLabel: context.pick('添加高级条件', 'Add advanced condition'),
+              onChanged: () => setState(() {}),
+            ),
+          const SizedBox(height: AppSpacing.sm),
+          SizedBox(
+            width: double.infinity,
+            child: _blackButton(_simRunning ? '判定中…' : '测试', _runSimulation),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            context.pick(
+              '判定路径按当前真实编译规则判定，DNS 解析与出口握手是真实发出的请求，两者对照显示。包名只参与规则判定，无法伪造该应用的真实流量。',
+              'The judged path uses the actual compiled rules; DNS and the exit handshake are real requests shown side by side. A package name only takes part in rule judging and cannot fake that app\'s traffic.',
+            ),
+            style: AppText.of(context).caption(),
           ),
           const SizedBox(height: AppSpacing.sm),
           if (_simError != null) ...<Widget>[
@@ -5928,6 +5452,15 @@ class _StrategyPageState extends State<StrategyPage> {
           ],
           if (_simResults.isNotEmpty) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
+            if (_simRunSummary != null) ...<Widget>[
+              Text(
+                context.pick(_simRunSummary!.$1, _simRunSummary!.$2),
+                style: AppText.of(context).bodySmall(
+                  context.palette.textSecondary,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+            ],
             if (_simResults.length > 1) ...<Widget>[
               Text(
                 '批量结果 ${_simResults.length} 个：'
@@ -6398,6 +5931,15 @@ class _StrategyPageState extends State<StrategyPage> {
 
   Future<void> _loadSimLookup(SimOutcome outcome) async {
     final int generation = ++_simLookupGeneration;
+    if (outcome.input.domain == null && outcome.input.ip == null) {
+      // App-only test has no target for rule-set lookup.
+      setState(() {
+        _simLookupRunning = false;
+        _simLookup = null;
+        _simLookupTarget = null;
+      });
+      return;
+    }
     final String target = outcome.input.targetLabel;
     setState(() {
       _simLookupRunning = true;
@@ -6621,7 +6163,12 @@ class _StrategyPageState extends State<StrategyPage> {
     (String, String) line;
     try {
       final String tag = outcome.outboundTag;
-      if (tag == 'reject') {
+      if (outcome.input.network == 'udp') {
+        line = (
+          '网络类型为 UDP，无 TCP 握手可测；本次只有规则判定',
+          'Network is UDP, so there is no TCP handshake to probe; rule judging only'
+        );
+      } else if (tag == 'reject') {
         line = ('判定为拦截，无出口可握手', 'Judged as blocked; no exit to probe');
       } else if (tag == 'hijack-dns') {
         line = ('DNS 劫持由内核接管，无出口握手', 'DNS hijack is handled by the kernel');
@@ -6635,8 +6182,8 @@ class _StrategyPageState extends State<StrategyPage> {
               timeout: const Duration(seconds: 4));
           line = hs.ok
               ? (
-                  '直连目标 $ip:$port 建连 ${hs.ms} ms',
-                  'Direct connect to $ip:$port in ${hs.ms} ms'
+                  '直连目标 $ip:$port 建连 ${hs.ms} ms${outcome.input.port == null ? '（端口未勾选，握手用默认 443）' : ''}',
+                  'Direct connect to $ip:$port in ${hs.ms} ms${outcome.input.port == null ? ' (port unchecked; handshake used default 443)' : ''}'
                 )
               : (
                   '直连目标 $ip:$port 握手失败（${hs.error ?? '未知'}）',
@@ -6751,29 +6298,97 @@ class _StrategyPageState extends State<StrategyPage> {
 
   Future<void> _runSimulation() async {
     if (_simRunning) return;
-    String? rowValue(String type) => conditionRowValue(_simAdvancedRows, type);
+    // Only checked conditions take part; unchecked values are
+    // retained in the fields but excluded from judging and
+    // from the real handshake target.
+    bool on(String key) => _simEnabledConditions.contains(key);
+    String? rowValue(String type) =>
+        on(type) ? conditionRowValue(_simAdvancedRows, type) : null;
     int? rowPort(String type) {
       final int? v = int.tryParse(rowValue(type) ?? '');
       return (v != null && v >= 1 && v <= 65535) ? v : null;
     }
 
-    final String pkg = _simPackageController.text.trim();
-    final List<SimInput> inputs = parseSimBatch(
-      _simController.text,
-      port: rowPort('port'),
-      packageName: pkg.isEmpty ? null : pkg,
-      network: rowValue('network')?.toLowerCase(),
-      protocol: rowValue('protocol')?.toLowerCase(),
-      processName: rowValue('process_name'),
-      wifiSsid: rowValue('wifi_ssid'),
-      sourceIp: rowValue('source_ip_cidr')?.split('/').first,
-      sourcePort: rowPort('source_port'),
+    final String pkg = on('app') ? _simPackageController.text.trim() : '';
+    List<SimInput> inputs = on('domain')
+        ? parseSimBatch(
+            _simController.text,
+            port: rowPort('port'),
+            packageName: pkg.isEmpty ? null : pkg,
+            network: rowValue('network')?.toLowerCase(),
+            protocol: rowValue('protocol')?.toLowerCase(),
+            useEmbeddedPort: on('port'),
+          )
+        : <SimInput>[];
+    // No checked domain: judge by the checked app and/or
+    // checked advanced conditions alone. Domain-dependent
+    // rules ahead stay honestly unknown (candidate label).
+    if (inputs.isEmpty &&
+        (pkg.isNotEmpty ||
+            rowPort('port') != null ||
+            rowValue('network') != null ||
+            rowValue('protocol') != null)) {
+      inputs = <SimInput>[
+        SimInput(
+          packageName: pkg.isEmpty ? null : pkg,
+          port: rowPort('port'),
+          network: rowValue('network')?.toLowerCase(),
+          protocol: rowValue('protocol')?.toLowerCase(),
+        ),
+      ];
+    }
+    // 本次参与 / 不参与 summary, shown above the result.
+    final List<(String, String, bool, bool)> conditionStates =
+        <(String, String, bool, bool)>[
+      (
+        '域名或 IP',
+        'Domain/IP',
+        on('domain'),
+        _simController.text.trim().isNotEmpty
+      ),
+      ('应用', 'App', on('app'), _simPackageController.text.trim().isNotEmpty),
+      (
+        '端口',
+        'Port',
+        on('port'),
+        conditionRowValue(_simAdvancedRows, 'port') != null
+      ),
+      (
+        '网络类型',
+        'Network',
+        on('network'),
+        conditionRowValue(_simAdvancedRows, 'network') != null
+      ),
+      (
+        '嗅探协议',
+        'Protocol',
+        on('protocol'),
+        conditionRowValue(_simAdvancedRows, 'protocol') != null
+      ),
+    ];
+    String joinStates(bool zh, bool included) => conditionStates
+        .where(((String, String, bool, bool) c) =>
+            c.$4 && (included ? c.$3 : !c.$3))
+        .map(((String, String, bool, bool) c) => zh ? c.$1 : c.$2)
+        .join(zh ? '、' : ', ');
+    final String includedZh = joinStates(true, true);
+    final String excludedZh = joinStates(true, false);
+    final String includedEn = joinStates(false, true);
+    final String excludedEn = joinStates(false, false);
+    _simRunSummary = (
+      '本次参与：${includedZh.isEmpty ? '无' : includedZh}'
+          '${excludedZh.isEmpty ? '' : '；不参与（未勾选）：$excludedZh'}',
+      'Included: ${includedEn.isEmpty ? 'none' : includedEn}'
+          '${excludedEn.isEmpty ? '' : '; excluded (unchecked): $excludedEn'}',
     );
     if (inputs.isEmpty) {
       _simLookupGeneration++;
       _simProbeGeneration++;
       setState(() {
-        _simError = '请输入完整域名或 IP，例如 api.openai.com 或 1.2.3.4:443（可多行批量）';
+        _simError = context.pick(
+          '没有可测条件：请勾选域名或 IP 并填写，或勾选应用并选择应用；高级条件勾选并填写后也能单独测。',
+          'Nothing to test: check and fill Domain/IP, or check App and choose an app; checked advanced conditions can also be tested alone.',
+        );
         _simResults = const <SimOutcome>[];
         _simLookup = null;
         _simLookupTarget = null;
@@ -6793,8 +6408,10 @@ class _StrategyPageState extends State<StrategyPage> {
         inputs,
       );
       if (!mounted) return;
-      _engine
-          .recordSimHistory(inputs.map((SimInput i) => i.targetLabel).toList());
+      if (on('domain')) {
+        _engine.recordSimHistory(
+            inputs.map((SimInput i) => i.targetLabel).toList());
+      }
       setState(() {
         _simRunning = false;
         _simError = null;
@@ -6906,7 +6523,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         ),
                         const SizedBox(height: AppSpacing.md),
                         Text(
-                          item == null ? '新建流分类' : '编辑流分类',
+                          item == null ? '新建匹配条件' : '编辑匹配条件',
                           style: AppText.of(context).sectionTitle(),
                         ),
                         const SizedBox(height: AppSpacing.xs),
@@ -7598,7 +7215,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         ),
                         const SizedBox(height: AppSpacing.lg),
                         Text(
-                          policy == null ? '新建流策略' : '流策略详情',
+                          policy == null ? '新建规则' : '规则详情',
                           style: AppText.of(context).sectionTitle().copyWith(
                               fontSize: AppType.sectionLarge,
                               fontWeight: FontWeight.w700),
@@ -7625,7 +7242,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           // no shared mutation); keeping the current
                           // one leaves conditions untouched.
                           _dropdownField<String>(
-                            label: '流分类',
+                            label: '匹配条件',
                             value: classSourceId ?? policy.id,
                             // Cap options on huge profiles; the
                             // current class is always present.
@@ -7678,7 +7295,7 @@ class _StrategyPageState extends State<StrategyPage> {
                             ),
                         ] else
                           _dropdownField<String>(
-                            label: '流分类（复制其匹配条件）',
+                            label: '匹配条件（复制）',
                             value: classSourceId ?? _profile.policies.first.id,
                             // Cap options on huge profiles; the
                             // current class is always present.
@@ -7707,7 +7324,7 @@ class _StrategyPageState extends State<StrategyPage> {
                           ),
                         const SizedBox(height: AppSpacing.sm),
                         _dropdownField<String>(
-                          label: '流行为',
+                          label: '处置方式',
                           value: behaviour,
                           options: <(String, String)>[
                             const ('proxy', '代理'),

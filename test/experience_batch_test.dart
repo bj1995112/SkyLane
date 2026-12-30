@@ -424,7 +424,13 @@ void main() {
       );
       await tester.pump();
       expect(find.text('DNS 设置'), findsNothing);
+      // 工具页全折叠：展开后入口才出现。
+      expect(find.text('网络诊断'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey<String>('tools-group-diag')));
+      await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('网络诊断'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey<String>('tools-group-prefs')));
+      await tester.pump(const Duration(milliseconds: 300));
       // Language row offers follow-system.
       expect(find.text('语言'), findsOneWidget);
 

@@ -103,6 +103,8 @@ void main() {
       ),
     );
     await tester.pump();
+    await tester.tap(find.byKey(const ValueKey<String>('tools-group-system')));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.ensureVisible(find.text('自动化').last);
     await tester.pump();
     await tester.tap(find.text('自动化').last);

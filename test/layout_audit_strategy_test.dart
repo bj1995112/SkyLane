@@ -69,7 +69,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('route chain: third title is not squeezed by the badge',
+  testWidgets('rule table (legacy route-chain link): title not squeezed',
       (WidgetTester tester) async {
     _setView(tester, 320, 1600);
     final EngineController engine = EngineController(app: AppController());
@@ -78,20 +78,20 @@ void main() {
     ));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
-    // Default profile: 广告拦截 / 局域网直连 / 国内直连 …
+    await tester.scrollUntilVisible(find.text('国内直连'), 200,
+        scrollable: find.byType(Scrollable).first);
     final Finder title = find.text('国内直连');
     expect(title, findsOneWidget);
     // Four CJK glyphs at body size need well over the ~32px the
     // old row (badge + two 48px arrow buttons) left for it.
     expect(tester.getSize(title).width, greaterThan(56));
-    // Reorder buttons keep a 44px target.
-    final Finder up = find.byTooltip('上移（提高优先级）');
-    expect(up, findsWidgets);
-    expect(tester.getSize(up.first).height, greaterThanOrEqualTo(44));
-    expect(tester.getSize(up.first).width, greaterThanOrEqualTo(44));
+    // Condition edit buttons keep a 44px target.
+    final Finder cond = find.byTooltip('编辑条件');
+    expect(cond, findsWidgets);
+    expect(tester.getSize(cond.first).height, greaterThanOrEqualTo(44));
   });
 
-  testWidgets('route chain at 320px + 2x text does not overflow',
+  testWidgets('rule table at 320px + 2x text does not overflow',
       (WidgetTester tester) async {
     _setView(tester, 320, 1600);
     final EngineController engine = EngineController(app: AppController());
@@ -100,6 +100,8 @@ void main() {
       textScale: 2,
     ));
     await tester.pump(const Duration(milliseconds: 400));
+    await tester.scrollUntilVisible(find.text('国内直连'), 200,
+        scrollable: find.byType(Scrollable).first);
     expect(find.text('国内直连'), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.drag(find.byType(ListView).first, const Offset(0, -800));
@@ -124,36 +126,39 @@ void main() {
     // Common test conditions only: domain + real-app picker.
     // Port/protocol/process/Wi-Fi/source fields are the shared
     // policy condition editor folded under 高级条件.
-    expect(find.textContaining('判定路径按当前真实编译规则判定'), findsOneWidget);
+    expect(find.textContaining('勾选才参与测试'), findsOneWidget);
+    expect(find.byKey(const ValueKey('trace-check-domain')), findsOneWidget);
+    expect(find.byKey(const ValueKey('trace-check-app')), findsOneWidget);
+    expect(find.textContaining('真实请求 + 规则判定'), findsWidgets);
     expect(find.textContaining('选择应用（可选'), findsOneWidget);
-    expect(find.text('高级条件（端口、协议、Wi-Fi 等）'), findsOneWidget);
+    expect(find.text('高级条件（端口、网络、嗅探协议 · 已勾选 0 项）'), findsOneWidget);
     final Finder portField = find.byWidgetPredicate(
       (Widget w) => w is TextField && w.decoration?.hintText == '443',
     );
     expect(portField, findsNothing);
-    await tester.ensureVisible(find.text('高级条件（端口、协议、Wi-Fi 等）'));
-    await tester.tap(find.text('高级条件（端口、协议、Wi-Fi 等）'));
+    await tester.ensureVisible(find.text('高级条件（端口、网络、嗅探协议 · 已勾选 0 项）'));
+    await tester.tap(find.text('高级条件（端口、网络、嗅探协议 · 已勾选 0 项）'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(portField, findsOneWidget);
     expect(find.text('添加高级条件'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('merged 链路追踪 is the single entry with lookup retained',
-      (WidgetTester tester) async {
+  testWidgets('链路追踪 lives on tools, not strategy overview', (tester) async {
     _setView(tester, 390, 2400);
     final EngineController engine = EngineController(app: AppController());
     await tester.pumpWidget(_wrap(StrategyPage(engine: engine)));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.drag(find.byType(ListView).first, const Offset(0, -1600));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('链路追踪'), findsOneWidget);
+    expect(find.text('链路追踪'), findsNothing);
     expect(find.text('匹配模拟'), findsNothing);
-    await tester.ensureVisible(find.text('链路追踪'));
-    await tester.tap(find.text('链路追踪'));
+    // The tools-pushed traceOnly surface retains lookup + app pick.
+    await tester.pumpWidget(
+        _wrap(StrategyPage(key: const ValueKey('trace'), engine: engine, traceOnly: true)));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('规则集速查：'), findsOneWidget);
-    expect(find.textContaining('DNS 解析与出口握手是真实发出的请求'), findsOneWidget);
+    expect(find.textContaining('勾选才参与测试'), findsOneWidget);
     expect(find.textContaining('选择应用（可选'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -258,8 +263,16 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     if (engine.profile.customRules.isEmpty) {
+      for (int i = 0;
+          i < 10 && find.text('添加自定义规则').evaluate().isEmpty;
+          i++) {
+        await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+        await tester.pump(const Duration(milliseconds: 300));
+      }
       expect(find.textContaining('暂无自定义规则'), findsOneWidget);
       expect(find.text('添加自定义规则'), findsOneWidget);
+      await tester.ensureVisible(find.text('添加自定义规则'));
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('添加自定义规则'));
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('域名或 IP/CIDR'), findsOneWidget);

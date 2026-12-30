@@ -859,12 +859,16 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
+    // 工具页全折叠：展开诊断与测速，测速合并入口里选带宽。
+    await tester.tap(find.byKey(const ValueKey<String>('tools-group-diag')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(find.text('测速'));
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('测速'));
+    await tester.pumpAndSettle();
     expect(find.text('带宽测速'), findsOneWidget);
-    await tester.ensureVisible(find.text('带宽测速'));
-    await tester.pump();
     await tester.tap(find.text('带宽测速'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pumpAndSettle();
     // 用途三点收进右上角信息弹窗，首屏只留一行摘要。
     expect(find.textContaining('换节点对比、怀疑限速时用'), findsOneWidget);
     expect(find.textContaining('干什么：真跑数据'), findsNothing);

@@ -378,9 +378,9 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
       0 => Object.hash(display, identityHashCode(_exits), _selectedExit?.id,
           _selectedIndex == 0),
       1 => Object.hash(display, _askImportScope, _selectedIndex == 1),
-      2 => Object.hash(display, _simDomain, _simRequestId, _selectedIndex == 2),
+      2 => Object.hash(display, _selectedIndex == 2),
       3 => Object.hash(display, _selectedIndex == 3),
-      _ => Object.hash(display, _selectedIndex == 4),
+      _ => Object.hash(display, _simDomain, _simRequestId, _selectedIndex == 4),
     };
     final (int, Widget)? hit = _pageCache[index];
     if (hit != null && hit.$1 == key) return hit.$2;
@@ -419,9 +419,14 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           engine: _engine,
           controller: _controller,
           sourceNameOf: _sourceNameOf,
-          simDomain: _simDomain,
-          simRequestId: _simRequestId,
           onOpenInsights: () => _selectTab(3),
+          onOpenTrace: () {
+            setState(() {
+              _simDomain = null;
+              _simRequestId++;
+            });
+            _selectTab(4);
+          },
           active: _selectedIndex == 2,
         );
       case 3:
@@ -434,7 +439,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
               _simDomain = domain;
               _simRequestId++;
             });
-            _selectTab(2);
+            _selectTab(4);
           },
         );
       default:
@@ -449,13 +454,8 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           // proxy tab （去代理页添加 / 导入节点修复）, instead of a
           // drawer that only closes itself.
           onOpenProxy: () => _selectTab(1),
-          onSimulateDomain: (String domain) {
-            setState(() {
-              _simDomain = domain;
-              _simRequestId++;
-            });
-            _selectTab(2);
-          },
+          simDomain: _simDomain,
+          simRequestId: _simRequestId,
         );
     }
   }

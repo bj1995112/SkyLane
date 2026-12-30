@@ -201,8 +201,8 @@ void main() {
       addTearDown(engine.dispose);
       engine.setNodes(<ProxyNode>[node('hk1', 'HK 01'), node('jp1', 'JP 01')]);
       // Minimal has no route policy bound to the pool; use the
-      // recommended wiring for the policy-carry assertions.
-      engine.selectPreset('preset-recommended');
+      // full-template wiring for the policy-carry assertions.
+      engine.selectPreset('preset-full');
       engine.setPoolSelector(
         'pool-proxy',
         selectorType: SelectorType.manual,

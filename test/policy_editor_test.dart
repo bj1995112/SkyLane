@@ -31,8 +31,8 @@ Future<EngineController> _pumpStrategy(
   app.state.manualNodes.addAll(nodes);
   final EngineController engine = EngineController(app: app);
   // Default scene is minimal (no AI policy); this editor test
-  // exercises the recommended wiring.
-  engine.selectPreset('preset-recommended');
+  // exercises the full-template wiring.
+  engine.selectPreset('preset-full');
   tester.view.physicalSize = const Size(780, 1688);
   tester.view.devicePixelRatio = 2.0;
   addTearDown(tester.view.reset);
@@ -43,13 +43,16 @@ Future<EngineController> _pumpStrategy(
     ),
   );
   await tester.pump(const Duration(milliseconds: 400));
-  final Finder row = find.textContaining('AI 服务').first;
-  await tester.scrollUntilVisible(row, 200,
-      scrollable: find.byType(Scrollable).first);
+  // Rule table search locates the row in the merged overview.
+  for (int i = 0; i < 8 && find.text('搜索规则').evaluate().isEmpty; i++) {
+    await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+    await tester.pump(const Duration(milliseconds: 300));
+  }
+  await tester.enterText(find.byType(TextField).first, 'AI 服务');
   await tester.pump(const Duration(milliseconds: 300));
-  await tester.tap(row);
+  await tester.tap(find.text('AI 服务').last);
   await tester.pump(const Duration(milliseconds: 600));
-  expect(find.text('流策略详情'), findsOneWidget);
+  expect(find.text('规则详情'), findsOneWidget);
   return engine;
 }
 
@@ -67,7 +70,9 @@ void main() {
 
     await tester.ensureVisible(find.text('手动指定节点'));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.byType(Switch).first);
+    await tester.tap(find.descendant(
+        of: find.ancestor(of: find.text('手动指定节点'), matching: find.byType(Row)),
+        matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
 
     // Bound pool members are listed for single choice.
@@ -110,7 +115,9 @@ void main() {
     await _pumpStrategy(tester, const <ProxyNode>[]);
     await tester.ensureVisible(find.text('手动指定节点'));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.byType(Switch).first);
+    await tester.tap(find.descendant(
+        of: find.ancestor(of: find.text('手动指定节点'), matching: find.byType(Row)),
+        matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('还没有节点'), findsOneWidget);
     expect(find.textContaining('导入订阅'), findsWidgets);
@@ -126,14 +133,14 @@ void main() {
     ]);
     final EngineController engine = EngineController(app: app);
     // Default scene is minimal (no AI policy); this editor test
-    // exercises the recommended wiring.
-    engine.selectPreset('preset-recommended');
+    // exercises the full-template wiring.
+    engine.selectPreset('preset-full');
     // Imported strategy-group style pool: explicit nodeIds, no
     // region filter. Editing must prefill the name and must not
     // present it as 全部.
-    engine.applyProfile(recommendedProfile().copyWith(
+    engine.applyProfile(fullProfile().copyWith(
       pools: <ExitPool>[
-        ...recommendedProfile().pools,
+        ...fullProfile().pools,
         ExitPool(id: 'pool-jp', name: '日本', nodeIds: <String>['jp1', 'jp2']),
       ],
     ));
@@ -202,8 +209,8 @@ void main() {
     ]);
     final EngineController engine = EngineController(app: app);
     // Default scene is minimal (no AI policy); this editor test
-    // exercises the recommended wiring.
-    engine.selectPreset('preset-recommended');
+    // exercises the full-template wiring.
+    engine.selectPreset('preset-full');
     engine.setPoolNodeExcluded('pool-proxy', 'hk1', true);
     final ExitPool pool = engine.profile.poolById('pool-proxy')!;
     expect(engine.poolMembers(pool).map((n) => n.id), <String>['jp1']);

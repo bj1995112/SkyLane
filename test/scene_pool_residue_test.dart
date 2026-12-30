@@ -1,7 +1,7 @@
 /// Regression: switching built-in scenes left exit pools behind
 /// that the target scene does not preset (customized purpose
-/// pools rode into 极简， and 工作 kept 流媒体/游戏 pools whose
-/// policies the scene disables). Built-in purpose pools must
+/// pools rode into 极简， and scenes kept pools whose policies
+/// they disable). Built-in purpose pools must
 /// follow the scene — removed when the scene does not preset
 /// them, restored (with user edits) when a scene that presets
 /// them returns — while self-made / region / imported / chain
@@ -55,41 +55,19 @@ void main() {
           kSocialPoolId,
           kDevPoolId,
         ],
-        'preset-streaming': <String>[
+        // 全功能模板： every policy on, so every purpose pool.
+        'preset-full': <String>[
           kFallbackPoolId,
           kAiPoolId,
           kStreamingPoolId,
           kGamePoolId,
-          kSocialPoolId,
-          kDevPoolId,
-        ],
-        // Streaming / entertainment / games off in 工作； the
-        // communication policy stays on, so 社交池 stays with it.
-        'preset-work': <String>[
-          kFallbackPoolId,
-          kAiPoolId,
-          kSocialPoolId,
-          kDevPoolId
-        ],
-        'preset-game': <String>[
-          kFallbackPoolId,
-          kAiPoolId,
-          kStreamingPoolId,
-          kGamePoolId,
-          kSocialPoolId,
-          kDevPoolId,
-        ],
-        'preset-recommended': <String>[
-          kFallbackPoolId,
-          kAiPoolId,
-          kStreamingPoolId,
           kSocialPoolId,
           kDevPoolId,
         ],
         'preset-global': <String>[kFallbackPoolId],
         'preset-direct': <String>[kFallbackPoolId],
       };
-      for (final RoutingProfile scene in presetProfiles()) {
+      for (final RoutingProfile scene in selectablePresetProfiles()) {
         expect(
             scene.pools.map((ExitPool p) => p.id).toList(), expected[scene.id],
             reason: scene.id);
@@ -140,7 +118,7 @@ void main() {
       expect(engine.profile.poolById(kSocialPoolId)!.includeAll, isTrue);
     });
 
-    test('work scene drops streaming/game pools, daily restores', () {
+    test('privacy scene drops game pool, daily restores customized', () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
       engine.selectPreset('preset-daily');
@@ -152,9 +130,17 @@ void main() {
         selectedNodeId: 'us1',
       ));
 
-      engine.selectPreset('preset-work');
-      expect(_poolIds(engine),
-          <String>[kFallbackPoolId, kAiPoolId, kSocialPoolId, kDevPoolId]);
+      // 隐私 presets no 游戏池 (games policy disabled); the
+      // customized 流媒体池 stays live because 隐私 binds it.
+      engine.selectPreset('preset-privacy');
+      expect(_poolIds(engine), <String>[
+        kFallbackPoolId,
+        kAiPoolId,
+        kStreamingPoolId,
+        kSocialPoolId,
+        kDevPoolId
+      ]);
+      expect(engine.profile.poolById(kGamePoolId), isNull);
 
       engine.selectPreset('preset-daily');
       expect(
@@ -274,14 +260,14 @@ void main() {
     test('reports purpose pools the target scene removes', () {
       final RoutingProfile daily = scenarioProfiles()
           .firstWhere((RoutingProfile p) => p.id == 'preset-daily');
-      final RoutingProfile work = scenarioProfiles()
-          .firstWhere((RoutingProfile p) => p.id == 'preset-work');
-      final List<String> diff = profileDiffLines(daily, work);
+      final RoutingProfile privacy = scenarioProfiles()
+          .firstWhere((RoutingProfile p) => p.id == 'preset-privacy');
+      final List<String> diff = profileDiffLines(daily, privacy);
       expect(
         diff.any((String l) =>
             l.contains('移除出口池') &&
-            l.contains('流媒体池') &&
             l.contains('游戏池') &&
+            !l.contains('流媒体池') &&
             !l.contains('社交池')),
         isTrue,
         reason: diff.join('\n'),

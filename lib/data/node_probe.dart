@@ -101,6 +101,10 @@ Future<Map<String, ProbeResult>> probeNodes(
   void Function(int done, int total)? onProgress,
   void Function(ProxyNode node, ProbeResult result)? onResult,
   bool Function()? isCancelled,
+
+  /// Injectable connector (tests); defaults to [Socket.connect].
+  Future<Socket> Function(String host, int port, {Duration? timeout})?
+      connector,
 }) async {
   // Same-id copies (a node present in several pools / duplicated
   // by a subscription refresh) must be probed once: results are
@@ -118,7 +122,8 @@ Future<Map<String, ProbeResult>> probeNodes(
   Future<void> worker() async {
     while (index < nodes.length && !(isCancelled?.call() ?? false)) {
       final ProxyNode node = nodes[index++];
-      final ProbeResult result = await probeNode(node, timeout: timeout);
+      final ProbeResult result =
+          await probeNode(node, timeout: timeout, connector: connector);
       results[node.id] = result;
       done++;
       onResult?.call(node, result);
@@ -130,8 +135,39 @@ Future<Map<String, ProbeResult>> probeNodes(
   await Future.wait(<Future<void>>[
     for (int i = 0; i < workers; i++) worker(),
   ]);
+  // First-sweep failures are often transient: cold DNS, carrier
+  // NAT, and 8 simultaneous SYNs to the same host getting rate
+  // limited look exactly like dead nodes, yet the same nodes
+  // pass once connected (kernel urltest dials with its own
+  // resolver and pacing). Retry each failure once at low
+  // concurrency before reporting it as unreachable.
+  // UDP-unsupported is not a failure and is never retried.
+  final List<ProxyNode> retry = <ProxyNode>[
+    for (final ProxyNode node in nodes)
+      if (results[node.id] case final ProbeResult r)
+        if (!r.ok && !r.unsupported) node,
+  ];
+  if (retry.isNotEmpty && !(isCancelled?.call() ?? false)) {
+    int retryIndex = 0;
+    Future<void> retryWorker() async {
+      while (retryIndex < retry.length &&
+          !(isCancelled?.call() ?? false)) {
+        final ProxyNode node = retry[retryIndex++];
+        final ProbeResult result =
+            await probeNode(node, timeout: timeout, connector: connector);
+        results[node.id] = result;
+        onResult?.call(node, result);
+      }
+    }
+
+    await Future.wait(<Future<void>>[
+      for (int i = 0; i < (retry.length < 2 ? retry.length : 2); i++)
+        retryWorker(),
+    ]);
+  }
   return results;
 }
+
 
 /// Data-plane health probe for the local mixed inbound: TCP
 /// connect + SOCKS5 greeting offering no-auth and

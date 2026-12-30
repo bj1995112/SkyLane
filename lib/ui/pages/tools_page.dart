@@ -26,6 +26,7 @@ import '../widgets/local_ping_panel.dart';
 import '../widgets/stun_nat_panel.dart';
 import 'network_page.dart';
 import 'speedtest_page.dart';
+import 'strategy_page.dart';
 // SkyPrimaryButton also exists in common_widgets; hide the
 // settings_page copy so this file has one unambiguous definition.
 import 'settings_page.dart';
@@ -47,14 +48,21 @@ class ToolsPage extends StatefulWidget {
     required this.controller,
     this.onOpenProxy,
     this.onSimulateDomain,
+    this.simDomain,
+    this.simRequestId = 0,
     this.active = true,
   });
 
   final EngineController engine;
   final AppController controller;
 
-  /// DNS 追踪 → 策略页链路追踪（预填域名），与洞察同一接线。
+  /// Legacy callback; DNS 追踪 now opens 链路追踪 locally.
   final ValueChanged<String>? onSimulateDomain;
+
+  /// Prefill domain for 链路追踪 when [simRequestId] changes
+  /// （洞察 / 策略命中诊断 → 工具页链路追踪）.
+  final String? simDomain;
+  final int simRequestId;
 
   /// Switches to the proxy tab (shell-provided). Entries that
   /// point there （去代理页添加 / 导入节点） really navigate when
@@ -129,6 +137,27 @@ class _ToolsPageState extends State<ToolsPage> {
     return '${at.month}/${at.day} ${two(at.hour)}:${two(at.minute)}';
   }
 
+  @override
+  void didUpdateWidget(covariant ToolsPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.simRequestId != oldWidget.simRequestId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openTrace(domain: widget.simDomain);
+      });
+    }
+  }
+
+  void _openTrace({String? domain}) {
+    _pushPage(
+      StrategyPage(
+        engine: _engine,
+        controller: _controller,
+        traceOnly: true,
+        simDomain: domain,
+      ),
+    );
+  }
+
   void _pushPage(Widget page) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -157,211 +186,375 @@ class _ToolsPageState extends State<ToolsPage> {
           subtitle: '检测、诊断、系统与偏好',
         ),
         const SizedBox(height: AppSpacing.md),
-        RepaintBoundary(
-          child: DiagnosticsPanel(
-            engine: _engine,
-            controller: _controller,
+        _toolsGroup(
+          groupKey: 'diag',
+          title: '诊断与测速',
+          summary: context.pick(
+            '泄漏 · 解锁 · 全面诊断 · 测速 · 链路追踪，点开查看',
+            'Leak · unlock · diagnosis · speed · trace',
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              RepaintBoundary(
+                child: DiagnosticsPanel(
+                  engine: _engine,
+                  controller: _controller,
+                ),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              SkyGroupCard(
+                children: <Widget>[
+                  SkyRow(
+                    icon: Icons.monitor_heart_outlined,
+                    color: AppColors.catTeal,
+                    title: '网络诊断',
+                    subtitle: '一键全面诊断：连接、DNS、出口、延迟、规则与泄漏',
+                    onTap: () => _pushPage(
+                      NetworkPage(
+                        engine: _engine,
+                        controller: _controller,
+                        onOpenProxy: widget.onOpenProxy,
+                      ),
+                    ),
+                  ),
+                  SkyRow(
+                    icon: Icons.speed_outlined,
+                    color: AppColors.catOrange,
+                    title: '测速',
+                    subtitle: context.pick(
+                      '节点延迟选节点 · 带宽 Mbps 看实际快慢',
+                      'Node latency · bandwidth Mbps',
+                    ),
+                    onTap: _showSpeedChooser,
+                  ),
+                  SkyRow(
+                    icon: Icons.router_outlined,
+                    color: AppColors.catCyan,
+                    title: 'STUN / NAT 检测',
+                    subtitle: '看出口 UDP 通不通、NAT 严不严格；游戏慢、语音断时测',
+                    onTap: () => showSkyDrawer(
+                      context,
+                      title: 'STUN / NAT 检测',
+                      child: StunNatPanel(
+                        engine: _engine,
+                        controller: _controller,
+                        embedded: true,
+                      ),
+                    ),
+                  ),
+                  SkyRow(
+                    icon: Icons.account_tree_outlined,
+                    color: AppColors.catBlue,
+                    title: 'DNS 追踪',
+                    subtitle: '看域名怎么解析、最后走哪条路；网站打不开时查',
+                    onTap: () => showSkyDrawer(
+                      context,
+                      title: 'DNS 追踪',
+                      child: DnsTracePanel(
+                        engine: _engine,
+                        controller: _controller,
+                        onOpenMatchSimulator: (String domain) {
+                          Navigator.of(context).pop();
+                          _openTrace(domain: domain);
+                        },
+                      ),
+                    ),
+                  ),
+                  SkyRow(
+                    icon: Icons.route_outlined,
+                    color: AppColors.catCyan,
+                    title: '链路追踪',
+                    subtitle: '选条件看判定路径，并与真实请求对照；可只选应用测',
+                    onTap: () => _openTrace(),
+                  ),
+                  SkyRow(
+                    icon: Icons.network_ping_outlined,
+                    color: AppColors.catOrange,
+                    title: 'LocalPing 延迟检测',
+                    subtitle: '测到任意目标的延迟、抖动和丢包，含 UDP',
+                    onTap: () => _pushPage(
+                      LocalPingPage(engine: _engine, controller: _controller),
+                    ),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
-        const SkyGroupTitle('诊断与测速'),
-        SkyGroupCard(
-          children: <Widget>[
-            SkyRow(
-              icon: Icons.monitor_heart_outlined,
-              color: AppColors.catTeal,
-              title: '网络诊断',
-              subtitle: '一键全面诊断：连接、DNS、出口、延迟、规则与泄漏',
-              onTap: () => _pushPage(
-                NetworkPage(
-                  engine: _engine,
-                  controller: _controller,
-                  onOpenProxy: widget.onOpenProxy,
+        _toolsGroup(
+          groupKey: 'system',
+          title: '连接与系统',
+          summary: context.pick(
+            '自动化规则 · 内核与内存状态，点开查看',
+            'Automation · core and memory status',
+          ),
+          child: SkyGroupCard(
+            children: <Widget>[
+              SkyRow(
+                icon: Icons.auto_mode_outlined,
+                color: AppColors.catViolet,
+                title: '自动化',
+                subtitle: _settings.automationRules.isEmpty
+                    ? 'Wi-Fi / 时间 / 充电自动切换'
+                    : '${_settings.automationRules.length} 条规则'
+                        '（启用 $enabledRules）',
+                onTap: () => _pushPage(
+                  _AutomationPage(controller: _controller, engine: _engine),
                 ),
               ),
-            ),
-            SkyRow(
-              icon: Icons.speed_outlined,
-              color: AppColors.catOrange,
-              title: '立即测速全部节点',
-              subtitle: _engine.nodes.isEmpty
-                  ? '暂无节点，导入订阅后可测速'
-                  : _engine.connected
-                      ? '经代理 urltest 延迟 · 共 ${_engine.nodes.length} 个节点'
-                      : '直连 TCP 建连耗时 · 共 ${_engine.nodes.length} 个节点',
-              onTap: () => showSkyDrawer(
-                context,
-                title: '立即测速全部节点',
-                subtitle: _engine.connected
-                    ? '已连接：内核经每个节点请求测速地址的真实延迟（urltest）'
-                    : '未连接：直连每个节点地址的 TCP 建连耗时，'
-                        '不代表经代理的实际延迟',
-                child: _SpeedTestDrawer(
-                  engine: _engine,
-                  controller: _controller,
-                  onOpenProxy: widget.onOpenProxy,
-                ),
-              ),
-            ),
-            SkyRow(
-              icon: Icons.speed,
-              color: AppColors.catViolet,
-              title: '带宽测速',
-              subtitle: '真测下载 / 上传 Mbps；换节点前后对比快慢',
-              onTap: () => Navigator.of(context).push(
-                SpeedtestPage.route(engine: _engine, controller: _controller),
-              ),
-            ),
-            SkyRow(
-              icon: Icons.router_outlined,
-              color: AppColors.catCyan,
-              title: 'STUN / NAT 检测',
-              subtitle: '看出口 UDP 通不通、NAT 严不严格；游戏慢、语音断时测',
-              onTap: () => showSkyDrawer(
-                context,
-                title: 'STUN / NAT 检测',
-                child: StunNatPanel(
-                  engine: _engine,
-                  controller: _controller,
-                  embedded: true,
-                ),
-              ),
-            ),
-            SkyRow(
-              icon: Icons.account_tree_outlined,
-              color: AppColors.catBlue,
-              title: 'DNS 追踪',
-              subtitle: '看域名怎么解析、最后走哪条路；网站打不开时查',
-              onTap: () => showSkyDrawer(
-                context,
-                title: 'DNS 追踪',
-                child: DnsTracePanel(
-                  engine: _engine,
-                  controller: _controller,
-                  onOpenMatchSimulator: widget.onSimulateDomain == null
-                      ? null
-                      : (String domain) {
-                          Navigator.of(context).pop();
-                          widget.onSimulateDomain!(domain);
-                        },
-                ),
-              ),
-            ),
-            SkyRow(
-              icon: Icons.network_ping_outlined,
-              color: AppColors.catOrange,
-              title: 'LocalPing 延迟检测',
-              subtitle: '测到任意目标的延迟、抖动和丢包，含 UDP',
-              onTap: () => _pushPage(
-                LocalPingPage(engine: _engine, controller: _controller),
-              ),
-            ),
-          ],
-        ),
-        const SkyGroupTitle('连接与系统'),
-        SkyGroupCard(
-          children: <Widget>[
-            SkyRow(
-              icon: Icons.auto_mode_outlined,
-              color: AppColors.catViolet,
-              title: '自动化',
-              subtitle: _settings.automationRules.isEmpty
-                  ? 'Wi-Fi / 时间 / 充电自动切换'
-                  : '${_settings.automationRules.length} 条规则'
-                      '（启用 $enabledRules）',
-              onTap: () => _pushPage(
-                _AutomationPage(controller: _controller, engine: _engine),
-              ),
-            ),
-            SkyRow(
-              icon: Icons.memory_outlined,
-              color: AppColors.catPink,
-              title: '系统状态',
-              subtitle: '$_kernelLabel · 内存与诊断导出',
-              onTap: () => showSkyDrawer(
-                context,
+              SkyRow(
+                icon: Icons.memory_outlined,
+                color: AppColors.catPink,
                 title: '系统状态',
-                subtitle: '只显示有真实来源的数据，缺失项明确标注',
-                child: _SystemDrawer(
+                subtitle: '$_kernelLabel · 内存与诊断导出',
+                onTap: () => showSkyDrawer(
+                  context,
+                  title: '系统状态',
+                  subtitle: '只显示有真实来源的数据，缺失项明确标注',
+                  child: _SystemDrawer(
+                    engine: _engine,
+                    controller: _controller,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        _toolsGroup(
+          groupKey: 'prefs',
+          title: '偏好与备份',
+          summary: context.pick(
+            '设置 · 语言 · 外观 · 账号与云备份，点开查看',
+            'Settings · language · appearance · backup',
+          ),
+          child: SkyGroupCard(
+            children: <Widget>[
+              SkyRow(
+                icon: Icons.settings_outlined,
+                color: AppColors.catSlate,
+                title: '设置',
+                subtitle: '连接、TUN、DNS、防泄漏、TLS 与更新',
+                onTap: () => showSettingsDrawer(
+                  context,
                   engine: _engine,
                   controller: _controller,
                 ),
               ),
-            ),
-          ],
-        ),
-        const SkyGroupTitle('偏好与备份'),
-        SkyGroupCard(
-          children: <Widget>[
-            SkyRow(
-              icon: Icons.settings_outlined,
-              color: AppColors.catSlate,
-              title: '设置',
-              subtitle: '连接、TUN、DNS、防泄漏、TLS 与更新',
-              onTap: () => showSettingsDrawer(
-                context,
-                engine: _engine,
-                controller: _controller,
+              SkyDropdownRow(
+                icon: Icons.translate_outlined,
+                color: AppColors.catBlue,
+                title: '语言',
+                subtitle: 'English 为 Beta，未译文案回退中文 · 切换立即生效',
+                options: const <(String, String)>[
+                  ('system', '跟随系统'),
+                  ('zh-Hans', '简体中文'),
+                  ('en', 'English (Beta)'),
+                ],
+                value: SkyLanguage.normalize(_settings.language),
+                onChanged: (String v) => _controller.setLanguage(v),
               ),
-            ),
-            SkyDropdownRow(
-              icon: Icons.translate_outlined,
-              color: AppColors.catBlue,
-              title: '语言',
-              subtitle: 'English 为 Beta，未译文案回退中文 · 切换立即生效',
-              options: const <(String, String)>[
-                ('system', '跟随系统'),
-                ('zh-Hans', '简体中文'),
-                ('en', 'English (Beta)'),
-              ],
-              value: SkyLanguage.normalize(_settings.language),
-              onChanged: (String v) => _controller.setLanguage(v),
-            ),
-            SkyDropdownRow(
-              icon: Icons.palette_outlined,
-              color: AppColors.catOrange,
-              title: '外观',
-              subtitle: '切换立即生效',
-              options: <(String, String)>[
-                for (final SkyThemeId id in SkyThemeId.values)
-                  (id.name, id.label),
-              ],
-              value: SkyThemeId.parse(
-                _settings.themeId,
-                legacyMode: _settings.themeMode,
-              ).name,
-              onChanged: (String v) => _controller.setTheme(v),
-            ),
-            if (SkyThemeId.parse(
+              SkyDropdownRow(
+                icon: Icons.palette_outlined,
+                color: AppColors.catOrange,
+                title: '外观',
+                subtitle: '切换立即生效',
+                options: <(String, String)>[
+                  for (final SkyThemeId id in SkyThemeId.values)
+                    (id.name, id.label),
+                ],
+                value: SkyThemeId.parse(
                   _settings.themeId,
                   legacyMode: _settings.themeMode,
-                ) ==
-                SkyThemeId.custom)
+                ).name,
+                onChanged: (String v) => _controller.setTheme(v),
+              ),
+              if (SkyThemeId.parse(
+                    _settings.themeId,
+                    legacyMode: _settings.themeMode,
+                  ) ==
+                  SkyThemeId.custom)
+                SkyRow(
+                  icon: Icons.color_lens_outlined,
+                  color: Color(_settings.customThemeSeed),
+                  title: '自定义主色',
+                  subtitle: '选一个颜色，整套配色自动生成',
+                  onTap: () => _showCustomSeedSheet(context),
+                ),
               SkyRow(
-                icon: Icons.color_lens_outlined,
-                color: Color(_settings.customThemeSeed),
-                title: '自定义主色',
-                subtitle: '选一个颜色，整套配色自动生成',
-                onTap: () => _showCustomSeedSheet(context),
-              ),
-            SkyRow(
-              icon: Icons.cloud_outlined,
-              color: AppColors.catBlue,
-              title: '账号与云备份',
-              subtitle: _settings.webdavUrl.isEmpty
-                  ? '本地优先 · 本地备份文件 / WebDAV 可选'
-                  : _settings.webdavLastSyncAt.isEmpty
-                      ? 'WebDAV 已配置 · 尚未备份'
-                      : 'WebDAV · 上次同步 ${_shortSyncTime(_settings.webdavLastSyncAt)}',
-              onTap: () => showSkyDrawer(
-                context,
+                icon: Icons.cloud_outlined,
+                color: AppColors.catBlue,
                 title: '账号与云备份',
-                subtitle: 'SkyLane 本地优先，不需要注册账号',
-                child: _AccountDrawer(controller: _controller),
+                subtitle: _settings.webdavUrl.isEmpty
+                    ? '本地优先 · 本地备份文件 / WebDAV 可选'
+                    : _settings.webdavLastSyncAt.isEmpty
+                        ? 'WebDAV 已配置 · 尚未备份'
+                        : 'WebDAV · 上次同步 ${_shortSyncTime(_settings.webdavLastSyncAt)}',
+                onTap: () => showSkyDrawer(
+                  context,
+                  title: '账号与云备份',
+                  subtitle: 'SkyLane 本地优先，不需要注册账号',
+                  child: _AccountDrawer(controller: _controller),
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ],
+    );
+  }
+
+  /// Collapsible tools group: header + summary always visible,
+  /// entries only when expanded. All groups start collapsed;
+  /// the expanded set persists in settings.
+  Widget _toolsGroup({
+    required String groupKey,
+    required String title,
+    required String summary,
+    required Widget child,
+  }) {
+    final bool expanded = _settings.toolsExpandedGroups.contains(groupKey);
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Semantics(
+            button: true,
+            expanded: expanded,
+            label: context.tr(title),
+            child: Material(
+              color: context.palette.surface,
+              borderRadius: BorderRadius.circular(AppRadius.card),
+              child: InkWell(
+                key: ValueKey<String>('tools-group-$groupKey'),
+                borderRadius: BorderRadius.circular(AppRadius.card),
+                onTap: () => _controller.updateSettings(
+                  (AppSettings settings) {
+                    if (expanded) {
+                      settings.toolsExpandedGroups.remove(groupKey);
+                    } else {
+                      settings.toolsExpandedGroups.add(groupKey);
+                    }
+                  },
+                ),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 56),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.cardPadding,
+                    vertical: AppSpacing.md,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(AppRadius.card),
+                    border: Border.all(color: context.palette.border),
+                  ),
+                  child: Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              context.tr(title),
+                              style: AppText.of(context)
+                                  .body()
+                                  .copyWith(fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: AppSpacing.xxs),
+                            Text(
+                              summary,
+                              style: AppText.of(context).bodySmall().copyWith(
+                                    fontSize: AppType.bodyCompact,
+                                    height: 1.35,
+                                  ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      AnimatedRotation(
+                        turns: expanded ? 0.5 : 0,
+                        duration: const Duration(milliseconds: 180),
+                        child: Icon(
+                          Icons.expand_more,
+                          size: 22,
+                          color: context.palette.textMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (expanded) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            child,
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Merged speed entry: node latency and bandwidth share one
+  /// row; the drawer offers both real tools.
+  void _showSpeedChooser() {
+    showSkyDrawer(
+      context,
+      title: '测速',
+      subtitle: context.pick(
+        '节点延迟看选哪个节点，带宽看实际快慢',
+        'Node latency for picking, bandwidth for real speed',
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          SkyRow(
+            icon: Icons.speed_outlined,
+            color: AppColors.catOrange,
+            title: '立即测速全部节点',
+            subtitle: _engine.nodes.isEmpty
+                ? '暂无节点，导入订阅后可测速'
+                : _engine.connected
+                    ? '经代理 urltest 延迟 · 共 ${_engine.nodes.length} 个节点'
+                    : '直连 TCP 建连耗时 · 共 ${_engine.nodes.length} 个节点',
+            onTap: () {
+              Navigator.of(context).pop();
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) return;
+                showSkyDrawer(
+                  context,
+                  title: '立即测速全部节点',
+                  subtitle: _engine.connected
+                      ? '已连接：内核经每个节点请求测速地址的真实延迟（urltest）'
+                      : '未连接：直连每个节点地址的 TCP 建连耗时，'
+                          '不代表经代理的实际延迟',
+                  child: _SpeedTestDrawer(
+                    engine: _engine,
+                    controller: _controller,
+                    onOpenProxy: widget.onOpenProxy,
+                  ),
+                );
+              });
+            },
+          ),
+          SkyRow(
+            icon: Icons.speed,
+            color: AppColors.catViolet,
+            title: '带宽测速',
+            subtitle: '真测下载 / 上传 Mbps；换节点前后对比快慢',
+            onTap: () {
+              Navigator.of(context).pop();
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (!mounted) return;
+                Navigator.of(context).push(
+                  SpeedtestPage.route(engine: _engine, controller: _controller),
+                );
+              });
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -983,10 +1176,11 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
     });
   }
 
-  /// Switch targets: built-in/scenario presets plus subscription
-  /// templates, as (id, display name) pairs.
+  /// Switch targets: selectable presets (five built-ins plus
+  /// 全功能模板） plus subscription templates, as (id, display
+  /// name) pairs.
   List<(String, String)> get _targetOptions => <(String, String)>[
-        for (final RoutingProfile preset in widget.engine.presets)
+        for (final RoutingProfile preset in widget.engine.selectablePresets)
           (preset.id, preset.name),
         for (final SubscriptionTemplate template
             in widget.engine.subscriptionTemplates)
@@ -1287,7 +1481,7 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
         if (!mounted) return;
         setState(() {
           _results[node.id] = result;
-          _done++;
+          _done = _results.length;
         });
       },
     );

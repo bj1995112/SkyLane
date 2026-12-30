@@ -1,11 +1,14 @@
-/// Scene template redesign: minimal default, six scenes, preview
-/// diff, QUIC guard placement, legacy migration, user scenes.
+/// Template slimming: five built-ins （极简/日常/隐私/全局代理/
+/// 全部直连）, 全功能模板 in the rule-template area, preview
+/// diff, QUIC guard placement, removed-template fallback,
+/// user rule templates.
 library;
 
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/bundled_rulesets.dart';
 import 'package:skylane/core/compiler.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/core/presets.dart';
@@ -83,21 +86,25 @@ void main() {
       expect(quicAt, greaterThan(cnAt));
     });
 
-    test('QUIC guard off emits no quic reject (game scene)', () {
-      final RoutingProfile game = scenarioProfiles()
-          .firstWhere((RoutingProfile p) => p.id == 'preset-game');
-      expect(game.blockQuic, isFalse);
+    test('QUIC guard off emits no quic reject', () {
+      final RoutingProfile noQuicGuard =
+          fullProfile().copyWith(blockQuic: false);
+      expect(noQuicGuard.blockQuic, isFalse);
       expect(
-        _rules(game).any((Map<String, dynamic> r) =>
+        _rules(noQuicGuard).any((Map<String, dynamic> r) =>
             (r['protocol'] as List?)?.contains('quic') == true),
         isFalse,
       );
-      final FlowPolicy games =
-          game.policies.firstWhere((FlowPolicy p) => p.id == 'policy-games');
+      final FlowPolicy games = noQuicGuard.policies
+          .firstWhere((FlowPolicy p) => p.id == 'policy-games');
       expect(games.enabled, isTrue);
-      expect(games.selectorType, SelectorType.smart);
-      expect(game.policies.first.id, 'policy-ads');
-      expect(game.policies[1].id, 'policy-games');
+      // Guard on (the shipped full template) does emit it.
+      expect(
+        _rules(fullProfile()).any((Map<String, dynamic> r) =>
+            (r['protocol'] as List?)?.contains('quic') == true &&
+            r['action'] == 'reject'),
+        isTrue,
+      );
     });
   });
 
@@ -112,15 +119,96 @@ void main() {
     });
 
     test('final exit and QUIC changes are reported', () {
-      final RoutingProfile streaming = scenarioProfiles()
-          .firstWhere((RoutingProfile p) => p.id == 'preset-streaming');
-      final List<String> diff = profileDiffLines(minimalProfile(), streaming);
+      final List<String> diff =
+          profileDiffLines(minimalProfile(), directProfile());
       expect(diff.any((String l) => l.contains('兜底出口')), isTrue);
       final List<String> quicDiff = profileDiffLines(
         minimalProfile(),
         minimalProfile().copyWith(blockQuic: false),
       );
       expect(quicDiff.single, contains('QUIC 拦截'));
+    });
+  });
+
+  group('full template （规则模板区预置）', () {
+    test('all policies enabled, referenced sets enabled, tags bundled', () {
+      final RoutingProfile full = fullProfile();
+      expect(full.id, 'preset-full');
+      expect(full.name, '全功能模板');
+      expect(full.policies, isNotEmpty);
+      expect(full.policies.every((FlowPolicy p) => p.enabled), isTrue,
+          reason: full.policies
+              .where((FlowPolicy p) => !p.enabled)
+              .map((FlowPolicy p) => p.id)
+              .join(','));
+      final Set<String> referenced = <String>{
+        for (final FlowPolicy p in full.policies) ...p.flowClass.ruleSetTags,
+      };
+      final Map<String, bool> enabledByTag = <String, bool>{
+        for (final RuleSetRef r in full.ruleSets) r.logicalTag: r.enabled,
+      };
+      // Every referenced set is present and enabled…
+      for (final String tag in referenced) {
+        expect(enabledByTag[tag], isTrue, reason: tag);
+      }
+      // …and every tag is a bundled rule-set (the required
+      // bundled targets that assets/rulesets/manifest.json is
+      // generated from), so applying it downloads nothing.
+      final Set<String> bundled = bundledRulesetTargets()
+          .where((BundledRulesetTarget t) => t.required)
+          .map((BundledRulesetTarget t) => t.tag)
+          .toSet();
+      expect(
+        full.ruleSets.map((RuleSetRef r) => r.logicalTag).toSet(),
+        bundled,
+      );
+      expect(full.ruleSets.every((RuleSetRef r) => r.enabled), isTrue);
+      // All purpose pools preset, catch-all final via proxy.
+      expect(full.pools.map((ExitPool p) => p.id).toList(), <String>[
+        kFallbackPoolId,
+        kAiPoolId,
+        kStreamingPoolId,
+        kGamePoolId,
+        kSocialPoolId,
+        kDevPoolId,
+      ]);
+      expect(full.finalDirect, isFalse);
+      // Not a built-in, but selectable.
+      expect(presetProfiles().map((RoutingProfile p) => p.id),
+          isNot(contains('preset-full')));
+      expect(selectablePresetById('preset-full')?.id, 'preset-full');
+    });
+
+    test('selectable via engine, copyable, survives migration', () {
+      final EngineController engine = EngineController(app: AppController());
+      addTearDown(engine.dispose);
+      expect(engine.selectPreset('preset-full'), isTrue);
+      expect(engine.profile.id, 'preset-full');
+      expect(
+          engine.profile.policies.every((FlowPolicy p) => p.enabled), isTrue);
+      // Persisted full profile is recognised, not reset to 极简.
+      expect(migrateLegacyProfile(engine.profile.clone()).id, 'preset-full');
+      expect(engine.rulesetDiffForPreset('preset-full'), isNotNull);
+      // Copy & edit into a user rule template.
+      final RoutingProfile? copy =
+          engine.copyPresetToUserScene('preset-full', name: '我的全功能');
+      expect(copy, isNotNull);
+      expect(engine.profile.id, copy!.id);
+      expect(engine.userScenarios.single.name, '我的全功能');
+      expect(
+          engine.profile.policies.every((FlowPolicy p) => p.enabled), isTrue);
+      // Removed templates: honest false, current profile kept.
+      for (final String removed in <String>[
+        'preset-streaming',
+        'preset-work',
+        'preset-game',
+        'preset-recommended',
+      ]) {
+        expect(engine.selectPreset(removed), isFalse, reason: removed);
+        expect(engine.profile.id, copy.id, reason: removed);
+        expect(engine.copyPresetToUserScene(removed), isNull, reason: removed);
+        expect(engine.rulesetDiffForPreset(removed), isNull, reason: removed);
+      }
     });
   });
 
@@ -139,6 +227,19 @@ void main() {
       final RoutingProfile migrated = migrateLegacyProfile(old);
       expect(migrated.id, 'preset-minimal');
       expect(migrated.customRules.single.value, 'example.org');
+      // Removed templates are not migrated either: same fallback,
+      // no crash, custom rules kept.
+      for (final String removed in <String>[
+        'preset-streaming',
+        'preset-work',
+        'preset-game',
+        'preset-recommended',
+      ]) {
+        final RoutingProfile gone = migrateLegacyProfile(recommendedProfile()
+            .copyWith(id: removed, customRules: old.customRules));
+        expect(gone.id, 'preset-minimal', reason: removed);
+        expect(gone.customRules.single.value, 'example.org', reason: removed);
+      }
     });
 
     test('known scene gains missing policies disabled, wiring kept', () {
@@ -197,8 +298,7 @@ void main() {
       app.dispose();
     });
 
-    test('selectPreset applies user scenes and reports honestly',
-        () async {
+    test('selectPreset applies user scenes and reports honestly', () async {
       final Directory dir =
           await Directory.systemTemp.createTemp('skylane_scene_test2');
       addTearDown(() => dir.deleteTemp());

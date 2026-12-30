@@ -253,6 +253,8 @@ class AppSettings {
     List<String>? extraEnabledUnlockTargets,
     List<String>? customProbeDomains,
     List<String>? simHistory,
+    List<String>? traceEnabledConditions,
+    List<String>? toolsExpandedGroups,
     List<CustomUnlockTarget>? customUnlockTargets,
   })  : automationRules = automationRules ?? <AutomationRule>[],
         automationHistory = automationHistory ?? <AutomationHistoryEntry>[],
@@ -260,6 +262,9 @@ class AppSettings {
         extraEnabledUnlockTargets = extraEnabledUnlockTargets ?? <String>[],
         customProbeDomains = customProbeDomains ?? <String>[],
         simHistory = simHistory ?? <String>[],
+        traceEnabledConditions =
+            traceEnabledConditions ?? <String>['domain', 'app'],
+        toolsExpandedGroups = toolsExpandedGroups ?? <String>[],
         customUnlockTargets = customUnlockTargets ?? <CustomUnlockTarget>[],
         perAppPackages = perAppPackages ?? <String>[];
 
@@ -555,6 +560,14 @@ class AppSettings {
   /// Recent match-simulator targets, newest first (capped 20).
   final List<String> simHistory;
 
+  /// 链路追踪勾选参与测试的条件键：domain / app / port /
+  /// network / protocol。未勾选的值保留填写但不参与判定。
+  final List<String> traceEnabledConditions;
+
+  /// 工具页已展开的分组键：diag / system / prefs。
+  /// 默认空 = 全部折叠，只露组头与摘要。
+  final List<String> toolsExpandedGroups;
+
   /// User-added unlock targets (name + URL + own switch).
   final List<CustomUnlockTarget> customUnlockTargets;
 
@@ -649,6 +662,8 @@ class AppSettings {
         'extraEnabledUnlockTargets': extraEnabledUnlockTargets,
         'customProbeDomains': customProbeDomains,
         'simHistory': simHistory,
+        'traceEnabledConditions': traceEnabledConditions,
+        'toolsExpandedGroups': toolsExpandedGroups,
         'customUnlockTargets': customUnlockTargets
             .map((CustomUnlockTarget t) => t.toJson())
             .toList(),
@@ -809,6 +824,30 @@ class AppSettings {
                 .map((Object? v) => v.toString())
                 .where((String v) => v.isNotEmpty)
                 .take(20)
+                .toList()
+            : <String>[],
+        traceEnabledConditions: json['traceEnabledConditions'] is List
+            ? (json['traceEnabledConditions'] as List)
+                .map((Object? v) => v.toString())
+                .where((String v) => const <String>{
+                      'domain',
+                      'app',
+                      'port',
+                      'network',
+                      'protocol',
+                    }.contains(v))
+                .toSet()
+                .toList()
+            : <String>['domain', 'app'],
+        toolsExpandedGroups: json['toolsExpandedGroups'] is List
+            ? (json['toolsExpandedGroups'] as List)
+                .map((Object? v) => v.toString())
+                .where((String v) => const <String>{
+                      'diag',
+                      'system',
+                      'prefs',
+                    }.contains(v))
+                .toSet()
                 .toList()
             : <String>[],
         customUnlockTargets: json['customUnlockTargets'] is List
@@ -1490,7 +1529,7 @@ class StoredState {
   /// first; one per source subscription.
   final List<SubscriptionTemplate> subscriptionTemplates;
 
-  /// User-saved scenes （我的场景）: full routing profiles captured
+  /// User-saved rule templates （规则模板）: full routing profiles captured
   /// from the strategy page, newest first.
   final List<RoutingProfile> userScenarios;
 
@@ -2173,6 +2212,8 @@ List<String> _damagedStoredStateSections(
           'extraEnabledUnlockTargets',
           'customProbeDomains',
           'simHistory',
+          'traceEnabledConditions',
+          'toolsExpandedGroups',
         ],
         mapLists: const <String>[
           'customUnlockTargets',
@@ -2547,7 +2588,7 @@ class AppStore {
     'activeProfile': '当前策略',
     'subscriptionTemplates': '订阅策略模板',
     'importedProfileBases': '策略合并快照',
-    'userScenarios': '我的场景',
+    'userScenarios': '规则模板',
     'nodeLatencies': '测速记录',
     'groupSelections': '分组选择',
     'nodeDetours': '链式代理',

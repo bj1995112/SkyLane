@@ -232,12 +232,11 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(_wrap(StrategyPage(engine: engine)));
     await tester.pump(const Duration(milliseconds: 300));
-    // 3 policies bind 2 distinct classes; the stage must say 2.
-    expect(find.text('2 个分类'), findsOneWidget);
-    expect(find.text('3 个分类'), findsNothing);
+    // Merged rule table summary counts enabled policies.
+    expect(find.textContaining('启用 3/3 条'), findsOneWidget);
     // Sub-page entries （流量走向） sit above the policy list.
     final double flowY = tester.getTopLeft(find.text('流量走向')).dy;
-    final double policyY = tester.getTopLeft(find.text('策略顺序')).dy;
+    final double policyY = tester.getTopLeft(find.text('规则表').last).dy;
     expect(flowY, lessThan(policyY));
     expect(tester.takeException(), isNull);
   });
@@ -251,20 +250,28 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(_wrap(ToolsPage(engine: engine, controller: app)));
     await tester.pump(const Duration(milliseconds: 300));
-    // Diagnostics panel tabs: leak / unlock only; 链路追踪已
-    // 合并到策略页唯一入口，工具页不再重复。
-    expect(find.text('链路追踪'), findsNothing);
-    expect(find.text('泄漏检测'), findsWidgets);
-    expect(find.text('打开网络诊断'), findsNothing);
-    // The 网络诊断 row entry remains (single entry, full page).
-    expect(find.text('网络诊断'), findsOneWidget);
-    expect(find.text('立即测速全部节点'), findsOneWidget);
-    expect(find.text('节点测速'), findsNothing);
-    expect(find.textContaining('English 为 Beta'), findsOneWidget);
-    // Grouping converged to three cards; singleton groups gone.
+    // 工具页全部折叠：只露三组组头，入口展开才出现。
     expect(find.text('诊断与测速'), findsOneWidget);
     expect(find.text('连接与系统'), findsOneWidget);
     expect(find.text('偏好与备份'), findsOneWidget);
+    expect(find.text('泄漏检测'), findsNothing);
+    expect(find.text('网络诊断'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('tools-group-diag')));
+    await tester.pump(const Duration(milliseconds: 300));
+    // 泄漏/解锁检测区并入诊断组折叠。
+    expect(find.text('泄漏检测'), findsWidgets);
+    expect(find.text('解锁检测'), findsWidgets);
+    expect(find.text('打开网络诊断'), findsNothing);
+    // The 网络诊断 row entry remains (single entry, full page).
+    expect(find.text('网络诊断'), findsOneWidget);
+    expect(find.text('链路追踪'), findsOneWidget);
+    // Node latency + bandwidth merged into one 测速 entry.
+    expect(find.text('测速'), findsOneWidget);
+    expect(find.text('立即测速全部节点'), findsNothing);
+    expect(find.text('带宽测速'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('tools-group-prefs')));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('English 为 Beta'), findsOneWidget);
     expect(find.text('账号与云'), findsNothing);
     expect(find.text('解析与系统'), findsNothing);
     expect(tester.takeException(), isNull);

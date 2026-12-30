@@ -222,7 +222,7 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
-  /// User-saved scenes （我的场景）, newest first.
+  /// User-saved rule templates （规则模板）, newest first.
   List<RoutingProfile> get userScenarios =>
       List<RoutingProfile>.unmodifiable(_state.userScenarios);
 

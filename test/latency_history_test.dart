@@ -219,6 +219,35 @@ void main() {
       expect(results['hy1']!.failureLabel, LatencyLabels.udpUnsupported);
     });
 
+    test('first-sweep failure is retried once and can recover', () async {
+      final ServerSocket server =
+          await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      server.listen((Socket socket) => socket.destroy());
+      int attempts = 0;
+      final ProxyNode node = ProxyNode(
+        id: 'hk1',
+        name: '香港 01',
+        protocol: ProxyProtocol.vless,
+        server: '127.0.0.1',
+        port: server.port,
+        uuid: 'bf000d23-0752-40b4-affe-68f7707a9661',
+      );
+      final Map<String, ProbeResult> results = await probeNodes(
+        <ProxyNode>[node],
+        connector: (String host, int port, {Duration? timeout}) {
+          attempts++;
+          if (attempts == 1) {
+            return Future<Socket>.error(
+                const SocketException('Connection timed out'));
+          }
+          return Socket.connect(host, port, timeout: timeout);
+        },
+      );
+      expect(attempts, 2);
+      expect(results['hk1']!.ok, isTrue);
+    });
+
     test('cancelled before start probes nothing', () async {
       final Map<String, ProbeResult> results = await probeNodes(
         <ProxyNode>[_node('hk1', '香港 01')],
@@ -267,11 +296,15 @@ void main() {
       ),
     );
     await tester.pump(const Duration(milliseconds: 300));
-    // 立即测速全部节点 row sits below the diagnostics panel; scroll it in.
-    await tester.ensureVisible(find.text('立即测速全部节点').first);
+    // 工具页全折叠：展开诊断与测速，测速合并入口里选节点测速。
+    await tester.tap(find.byKey(const ValueKey<String>('tools-group-diag')));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(find.text('测速').first);
     await tester.pump(const Duration(milliseconds: 500));
+    await tester.tap(find.text('测速').first);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('立即测速全部节点').first);
-    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
 
     // Stored value + freshness + history summary, no run needed.
     expect(find.text('50 ms'), findsOneWidget);
