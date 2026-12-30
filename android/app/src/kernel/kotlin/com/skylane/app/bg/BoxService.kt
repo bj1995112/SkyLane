@@ -44,7 +44,12 @@ class BoxService(
 ) : CommandServerHandler {
 
     interface Host {
-        fun stageLog(message: String, level: String = "info")
+        // No default for level here: SkyLaneVpnService implements
+        // both this and PlatformInterfaceWrapper, and Kotlin
+        // rejects an override whose two supertypes both declare
+        // a default for the same parameter. The single default
+        // lives in PlatformInterfaceWrapper.stageLog.
+        fun stageLog(message: String, level: String)
         fun onServiceStop()
         fun onServiceReload()
         fun systemProxyStatus(): SystemProxyStatus
@@ -79,10 +84,10 @@ class BoxService(
             idleExecutor.execute {
                 try {
                     if (idle) {
-                        host.stageLog("device idle: commandServer.pause()")
+                        host.stageLog("device idle: commandServer.pause()", "info")
                         commandServer?.pause()
                     } else {
-                        host.stageLog("device wake: commandServer.wake()")
+                        host.stageLog("device wake: commandServer.wake()", "info")
                         commandServer?.wake()
                     }
                 } catch (e: Throwable) {
