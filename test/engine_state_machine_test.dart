@@ -189,7 +189,10 @@ void main() {
       expect(startCalls, 1);
       block = true;
       e.setNodes(<ProxyNode>[node('hk1', port: 8443)]);
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await waitFor(
+          () =>
+              e.lastReloadReceipt.state == ReloadReceiptState.preflightFailed,
+          'preflight failure receipt');
       expect(startCalls, 1, reason: 'bad config must not reach kernel');
       expect(e.connected, isTrue);
       expect(e.lastReloadReceipt.state, ReloadReceiptState.preflightFailed);
@@ -215,18 +218,20 @@ void main() {
     });
 
     test('rolled-back marker and ack timeout are distinct receipts', () async {
-      final e = engine(reloadAckTimeout: const Duration(milliseconds: 60));
+      final e = engine(reloadAckTimeout: const Duration(milliseconds: 500));
       e.setNodes(<ProxyNode>[node('hk1')]);
       await connectRunning(e);
       e.setNodes(<ProxyNode>[node('hk1', port: 8443)]);
-      await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(e.lastReloadReceipt.state, ReloadReceiptState.accepted);
+      await waitFor(
+          () => e.lastReloadReceipt.state == ReloadReceiptState.accepted,
+          'reload accepted');
       e.debugIngestKernelEvent(const KernelLogEvent('error', '配置已回滚到上一配置', 0));
       expect(e.lastReloadReceipt.state, ReloadReceiptState.rolledBack);
       // Next reload gets no marker: ack timeout, not fake success.
       e.setNodes(<ProxyNode>[node('hk1', port: 9443)]);
-      await Future<void>.delayed(const Duration(milliseconds: 150));
-      expect(e.lastReloadReceipt.state, ReloadReceiptState.timedOut);
+      await waitFor(
+          () => e.lastReloadReceipt.state == ReloadReceiptState.timedOut,
+          'ack timeout receipt');
     });
 
     test('preset switch while connected: requested -> accepted -> applied',
@@ -301,8 +306,7 @@ void main() {
       expect(startCalls, 1);
       e.debugIngestKernelEvent(
           const KernelStateEvent(KernelState.running, null));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(startCalls, 2, reason: 'one coalesced flush reload');
+      await waitFor(() => startCalls == 2, 'one coalesced flush reload');
       expect(e.pendingReloadAfterStart, isFalse);
     });
 
@@ -316,8 +320,10 @@ void main() {
       await connectRunning(e);
       final before = startCalls;
       app.setNodeDetour('hk1', 'jp1');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(startCalls, before + 1);
+      // Reload dispatch is async (sanitize/compile first); a
+      // fixed 50ms wait flakes under CI load, poll instead.
+      await waitFor(
+          () => startCalls == before + 1, 'detour reload dispatched');
     });
   });
 

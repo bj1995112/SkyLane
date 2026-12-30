@@ -880,14 +880,19 @@ class _InsightsPageState extends State<InsightsPage> {
                     .copyWith(fontWeight: FontWeight.w700),
               ),
             ),
-            TextButton(
-              style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
-              onPressed: visibleEligible == 0 ? null : onToggleSelectAllVisible,
-              child: Text(
-                allVisibleSelected
-                    ? context.pick('取消全选当前可见', 'Deselect visible')
-                    : context.pick('全选当前可见', 'Select visible'),
-                textAlign: TextAlign.center,
+            Flexible(
+              child: TextButton(
+                style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                onPressed:
+                    visibleEligible == 0 ? null : onToggleSelectAllVisible,
+                child: Text(
+                  allVisibleSelected
+                      ? context.pick('取消全选当前可见', 'Deselect visible')
+                      : context.pick('全选当前可见', 'Select visible'),
+                  textAlign: TextAlign.center,
+                  softWrap: true,
+                  maxLines: 2,
+                ),
               ),
             ),
           ],
@@ -942,10 +947,17 @@ class _InsightsPageState extends State<InsightsPage> {
               ),
             ),
             const SizedBox(width: AppSpacing.xs),
-            TextButton(
-              style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
-              onPressed: () => setState(_exitMultiSelect),
-              child: Text(context.pick('取消', 'Cancel')),
+            Flexible(
+              child: TextButton(
+                style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                onPressed: () => setState(_exitMultiSelect),
+                child: Text(
+                  context.pick('取消', 'Cancel'),
+                  textAlign: TextAlign.center,
+                  softWrap: true,
+                  maxLines: 2,
+                ),
+              ),
             ),
             const SizedBox(width: AppSpacing.xs),
             Flexible(

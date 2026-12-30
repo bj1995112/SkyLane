@@ -643,6 +643,12 @@ void main() {
     expect(find.textContaining('recorded hits only'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
+    // CI has no local CJK font, so rows render much taller and
+    // this row starts below the fold; scroll it into view first
+    // or the long-press misses and multi-select never opens.
+    await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('dest-video.example.com')));
+    await tester.pump();
     await tester.longPress(
         find.byKey(const ValueKey<String>('dest-video.example.com')));
     await tester.pump();
@@ -685,9 +691,13 @@ void main() {
     await tester
         .tap(find.byKey(const ValueKey<String>('dest-video.example.com')));
     await pumpSteps(tester, 5);
-    await expectLater(
-      find.byType(MaterialApp),
-      matchesGoldenFile('goldens/insights_ratio_multi.png'),
-    );
+    // Golden PNGs are local-only (never pushed); CI has no
+    // file to compare against, same guard as probe_rules.
+    if (Platform.environment['CI'] != 'true') {
+      await expectLater(
+        find.byType(MaterialApp),
+        matchesGoldenFile('goldens/insights_ratio_multi.png'),
+      );
+    }
   });
 }
