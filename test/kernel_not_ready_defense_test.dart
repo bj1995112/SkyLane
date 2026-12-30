@@ -363,8 +363,9 @@ void main() {
       )));
       await tester.pump();
       expect(engine.insights.trafficReported, isTrue);
-      expect(find.textContaining('本次 0 B'), findsOneWidget);
-      expect(find.textContaining('暂无去向数据'), findsOneWidget);
+      expect(find.textContaining('暂无活动连接'), findsOneWidget);
+      expect(find.textContaining('本次 0 B'), findsNothing);
+      expect(find.textContaining('暂无去向数据'), findsNothing);
       expect(find.textContaining('等待内核上报'), findsNothing);
 
       // Reconnect: lastTraffic is stale from the old session,
@@ -386,7 +387,7 @@ void main() {
       engine.debugIngestKernelEvent(
           const KernelStateEvent(KernelState.running, null));
       await pumpPage(tester, engine, language: SkyLanguage.english);
-      expect(find.textContaining('waiting for core traffic report'),
+      expect(find.textContaining('Waiting for core traffic report'),
           findsOneWidget);
       expect(find.textContaining('Stats subscription not connected'),
           findsWidgets);

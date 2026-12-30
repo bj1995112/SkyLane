@@ -883,7 +883,7 @@ class _InsightsPageState extends State<InsightsPage> {
         context,
         icon: Icons.public_outlined,
         title: _awaitingTrafficReport
-            ? context.pick('等待内核上报', 'Waiting for core report')
+            ? context.pick('等待内核上报流量', 'Waiting for core traffic report')
             : engine.connected
                 ? context.pick('暂无活动连接', 'No live connections')
                 : context.pick('暂无目的地数据', 'No destination data'),
@@ -1034,7 +1034,7 @@ class _InsightsPageState extends State<InsightsPage> {
         context,
         icon: Icons.apps_outlined,
         title: _awaitingTrafficReport
-            ? context.pick('等待内核上报', 'Waiting for core report')
+            ? context.pick('等待内核上报流量', 'Waiting for core traffic report')
             : engine.connected
                 ? context.pick('暂无来源应用数据', 'No source-app data yet')
                 : context.pick('暂无按应用数据', 'No per-app data'),
@@ -1603,7 +1603,7 @@ class _InsightsPageState extends State<InsightsPage> {
               context,
               icon: Icons.cable_outlined,
               title: _awaitingTrafficReport
-                  ? context.pick('等待内核上报', 'Waiting for core report')
+                  ? context.pick('等待内核上报流量', 'Waiting for core traffic report')
                   : engine.connected
                       ? context.pick('暂无活动连接', 'No live connections')
                       : context.pick('暂无连接明细', 'No connection details'),
