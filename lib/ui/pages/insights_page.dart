@@ -924,6 +924,34 @@ class _InsightsPageState extends State<InsightsPage> {
     );
   }
 
+  /// Right-hand metrics for the three insight row kinds. Flexible
+  /// + ellipsis so 320dp at 2x text cannot overflow: the left
+  /// title keeps the larger share, metrics shrink first.
+  Widget _rowMetrics(BuildContext context, String primary, String secondary) {
+    return Flexible(
+      flex: 2,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: <Widget>[
+          Text(
+            primary,
+            style: AppText.of(context).mono(size: 13),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.right,
+          ),
+          Text(
+            secondary,
+            style: AppText.of(context).caption(),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.right,
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _destinationRow(
     BuildContext context,
     SessionDestination dest,
@@ -939,6 +967,7 @@ class _InsightsPageState extends State<InsightsPage> {
       child: Row(
         children: <Widget>[
           Expanded(
+            flex: 3,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -970,21 +999,13 @@ class _InsightsPageState extends State<InsightsPage> {
             ),
           ),
           const SizedBox(width: AppSpacing.sm),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              Text(
-                '${formatBytes(dest.totalBytes)}'
-                '${totalBytes > 0 ? ' · ${(dest.totalBytes / totalBytes * 100).toStringAsFixed(0)}%' : ''}',
-                style: AppText.of(context).mono(size: 13),
-              ),
-              Text(
-                context.pick(
-                    '${dest.connections} 连接 · ${two(dest.lastActiveAt.hour)}:${two(dest.lastActiveAt.minute)}',
-                    '${dest.connections} conns · ${two(dest.lastActiveAt.hour)}:${two(dest.lastActiveAt.minute)}'),
-                style: AppText.of(context).caption(),
-              ),
-            ],
+          _rowMetrics(
+            context,
+            '${formatBytes(dest.totalBytes)}'
+            '${totalBytes > 0 ? ' · ${(dest.totalBytes / totalBytes * 100).toStringAsFixed(0)}%' : ''}',
+            context.pick(
+                '${dest.connections} 连接 · ${two(dest.lastActiveAt.hour)}:${two(dest.lastActiveAt.minute)}',
+                '${dest.connections} conns · ${two(dest.lastActiveAt.hour)}:${two(dest.lastActiveAt.minute)}'),
           ),
         ],
       ),
@@ -1094,6 +1115,7 @@ class _InsightsPageState extends State<InsightsPage> {
       child: Row(
         children: <Widget>[
           Expanded(
+            flex: 3,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -1123,21 +1145,13 @@ class _InsightsPageState extends State<InsightsPage> {
             ),
           ),
           const SizedBox(width: AppSpacing.sm),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              Text(
-                '${formatBytes(app.totalBytes)}'
-                '${totalBytes > 0 ? ' · ${(app.totalBytes / totalBytes * 100).toStringAsFixed(0)}%' : ''}',
-                style: AppText.of(context).mono(size: 13),
-              ),
-              Text(
-                context.pick(
-                    '${app.connections} 连接 · ${two(app.lastActiveAt.hour)}:${two(app.lastActiveAt.minute)}',
-                    '${app.connections} conns · ${two(app.lastActiveAt.hour)}:${two(app.lastActiveAt.minute)}'),
-                style: AppText.of(context).caption(),
-              ),
-            ],
+          _rowMetrics(
+            context,
+            '${formatBytes(app.totalBytes)}'
+            '${totalBytes > 0 ? ' · ${(app.totalBytes / totalBytes * 100).toStringAsFixed(0)}%' : ''}',
+            context.pick(
+                '${app.connections} 连接 · ${two(app.lastActiveAt.hour)}:${two(app.lastActiveAt.minute)}',
+                '${app.connections} conns · ${two(app.lastActiveAt.hour)}:${two(app.lastActiveAt.minute)}'),
           ),
         ],
       ),
@@ -1216,56 +1230,92 @@ class _InsightsPageState extends State<InsightsPage> {
     required String copyLabel,
     required String? traceDomain,
   }) {
+    // Three equal-width actions whose labels must always read
+    // in full. The theme's primary-button padding (24dp each
+    // side) plus icon+gap left ~30dp for the label inside a
+    // ~104dp third of a 360dp sheet, so 加入规则 / 复制域名 /
+    // 链路追踪 ellipsised. These buttons therefore use compact
+    // horizontal padding, and the label soft-wraps onto a
+    // second line on narrow screens / large text instead of
+    // truncating; IntrinsicHeight + stretch keeps all three
+    // the same height when one wraps.
+    final ButtonStyle compactStyle = ButtonStyle(
+      padding: const WidgetStatePropertyAll<EdgeInsets>(
+        EdgeInsets.symmetric(
+            horizontal: AppSpacing.xs, vertical: AppSpacing.sm),
+      ),
+      minimumSize: const WidgetStatePropertyAll<Size>(Size(0, 50)),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      // Same corner as the filled theme button; the outlined
+      // default stadium turns into an oval once a label wraps
+      // to two lines and the row grows taller.
+      shape: WidgetStatePropertyAll<OutlinedBorder>(
+        RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(AppRadius.button),
+        ),
+      ),
+    );
+    Widget label(String text) => Text(
+          text,
+          textAlign: TextAlign.center,
+          softWrap: true,
+          maxLines: 2,
+          overflow: TextOverflow.visible,
+        );
     return Padding(
       padding: const EdgeInsets.only(top: AppSpacing.md),
-      child: Row(
-        children: <Widget>[
-          Expanded(
-            child: FilledButton.icon(
-              onPressed: widget.onAddRule == null || prefill == null
-                  ? null
-                  : () {
-                      Navigator.of(context).pop();
-                      widget.onAddRule!(prefill);
-                    },
-              icon: const Icon(Icons.playlist_add_outlined, size: 18),
-              label: Text(context.pick('加入规则', 'Add rule'),
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Expanded(
+              child: FilledButton.icon(
+                style: compactStyle,
+                onPressed: widget.onAddRule == null || prefill == null
+                    ? null
+                    : () {
+                        Navigator.of(context).pop();
+                        widget.onAddRule!(prefill);
+                      },
+                icon: const Icon(Icons.playlist_add_outlined, size: 18),
+                label: label(context.pick('加入规则', 'Add rule')),
+              ),
             ),
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: copyText == null || copyText.isEmpty
-                  ? null
-                  : () async {
-                      await Clipboard.setData(ClipboardData(text: copyText));
-                      if (context.mounted) {
-                        showSkySnackBar(context, context.pick('已复制', 'Copied'));
-                      }
-                    },
-              icon: const Icon(Icons.content_copy_outlined, size: 18),
-              label:
-                  Text(copyLabel, maxLines: 1, overflow: TextOverflow.ellipsis),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: OutlinedButton.icon(
+                style: compactStyle,
+                onPressed: copyText == null || copyText.isEmpty
+                    ? null
+                    : () async {
+                        await Clipboard.setData(ClipboardData(text: copyText));
+                        if (context.mounted) {
+                          showSkySnackBar(
+                              context, context.pick('已复制', 'Copied'));
+                        }
+                      },
+                icon: const Icon(Icons.content_copy_outlined, size: 18),
+                label: label(copyLabel),
+              ),
             ),
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          Expanded(
-            child: OutlinedButton.icon(
-              onPressed: widget.onSimulateDomain == null ||
-                      traceDomain == null ||
-                      traceDomain.isEmpty
-                  ? null
-                  : () {
-                      Navigator.of(context).pop();
-                      widget.onSimulateDomain!(traceDomain);
-                    },
-              icon: const Icon(Icons.travel_explore_outlined, size: 18),
-              label: Text(context.pick('链路追踪', 'Trace'),
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: OutlinedButton.icon(
+                style: compactStyle,
+                onPressed: widget.onSimulateDomain == null ||
+                        traceDomain == null ||
+                        traceDomain.isEmpty
+                    ? null
+                    : () {
+                        Navigator.of(context).pop();
+                        widget.onSimulateDomain!(traceDomain);
+                      },
+                icon: const Icon(Icons.travel_explore_outlined, size: 18),
+                label: label(context.pick('链路追踪', 'Trace')),
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1830,6 +1880,7 @@ class _InsightsPageState extends State<InsightsPage> {
       child: Row(
         children: <Widget>[
           Expanded(
+            flex: 3,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
@@ -1864,16 +1915,10 @@ class _InsightsPageState extends State<InsightsPage> {
             ),
           ),
           const SizedBox(width: AppSpacing.sm),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: <Widget>[
-              Text(formatBytes(conn.totalBytes),
-                  style: AppText.of(context).mono(size: 13)),
-              Text(
-                '↓ ${formatBytes(conn.downlinkBytes)} ↑ ${formatBytes(conn.uplinkBytes)}',
-                style: AppText.of(context).caption(),
-              ),
-            ],
+          _rowMetrics(
+            context,
+            formatBytes(conn.totalBytes),
+            '↓ ${formatBytes(conn.downlinkBytes)} ↑ ${formatBytes(conn.uplinkBytes)}',
           ),
         ],
       ),

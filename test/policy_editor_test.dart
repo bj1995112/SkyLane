@@ -72,22 +72,35 @@ void main() {
       <ProxyNode>[_node('hk1', 'HK 01', 'HK'), _node('jp1', 'JP 01', 'JP')],
     );
 
-    // Automatic mode explains itself instead of listing nodes.
-    expect(find.textContaining('定期测速'), findsOneWidget);
+    // Manual-specified off = follow the exit pool mode; the old
+    // automatic periodic-probing sentence is deleted, not shown.
+    expect(find.textContaining('只管本规则：关则跟随出口池模式'), findsOneWidget);
+    expect(find.textContaining('保存本规则后生效'), findsOneWidget);
+    expect(find.textContaining('自动：定期测速'), findsNothing);
     expect(find.text('HK 01'), findsNothing);
 
-    await tester.ensureVisible(find.text('手动指定节点'));
+    await tester.ensureVisible(find.text('本规则手动指定节点'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.descendant(
-        of: find.ancestor(of: find.text('手动指定节点'), matching: find.byType(Row)),
+        of: find.ancestor(
+            of: find.text('本规则手动指定节点'), matching: find.byType(Row)),
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
 
-    // Bound pool members are listed for single choice.
+    // Bound pool members are listed for single choice; the top
+    // banner names the current designation (effective first
+    // member HK 01) with the shared ◎ 定位已选 button.
     expect(find.textContaining('选择节点（AI池 · 2 个）'), findsOneWidget);
-    expect(find.text('HK 01'), findsOneWidget);
+    expect(find.text('全局手动故障切换'), findsOneWidget);
+    expect(find.textContaining('全局开关：改动立即生效'), findsOneWidget);
+    expect(find.textContaining('不用等保存本规则'), findsOneWidget);
+    expect(find.text('当前指定'), findsOneWidget);
+    expect(find.text('定位已选'), findsOneWidget);
+    expect(find.text('HK 01'), findsNWidgets(2)); // banner + row
     expect(find.text('JP 01'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('JP 01'));
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('JP 01'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.ensureVisible(find.text('保存'));
@@ -122,10 +135,11 @@ void main() {
   testWidgets('manual selector with no nodes shows an empty state',
       (WidgetTester tester) async {
     await _pumpStrategy(tester, const <ProxyNode>[]);
-    await tester.ensureVisible(find.text('手动指定节点'));
+    await tester.ensureVisible(find.text('本规则手动指定节点'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.descendant(
-        of: find.ancestor(of: find.text('手动指定节点'), matching: find.byType(Row)),
+        of: find.ancestor(
+            of: find.text('本规则手动指定节点'), matching: find.byType(Row)),
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('还没有节点'), findsOneWidget);

@@ -29,6 +29,7 @@ import 'package:flutter/services.dart';
 import '../core/bundled_rulesets.dart';
 import '../core/compiler.dart';
 import '../core/custom_ruleset.dart';
+import '../core/local_proxy_client.dart' show applyLocalProxy;
 import '../core/models.dart';
 import '../core/presets.dart';
 import '../core/probe_auth.dart'
@@ -38,6 +39,9 @@ import '../core/probe_auth.dart'
         clearRunningMixedAuth,
         isProbeUsername,
         kLocalProxyUsername,
+        lanSharesMixedPort,
+        probeUsernameForPolicy,
+        probeUsernameForPool,
         registerMixedAuthFromSettings,
         registerRunningMixedAuth,
         rotateLocalProxyCredentials;
@@ -842,6 +846,21 @@ typedef ConfigPreflight = List<String> Function(Map<String, dynamic> config);
 /// greeting probe against the mixed inbound.
 typedef DataPlaneProbe = Future<bool> Function(int mixedPort);
 
+/// Injectable directed probe for manual fault switching
+/// (tests). [policy] is the rule pinning [node] (null for a pool
+/// pin); [candidate] marks a would-be replacement member, which
+/// must be probed directly (TCP) — the pool probe user exits via
+/// the currently pinned node, never via a candidate. The real
+/// implementation probes a pinned node through the mixed inbound
+/// as its probe user (pool / policy), falling back to a direct
+/// TCP connect probe when no exact through-proxy path exists.
+typedef ManualFailoverProbe = Future<ProbeResult> Function(
+  ProxyNode node,
+  ExitPool pool,
+  FlowPolicy? policy, {
+  required bool candidate,
+});
+
 // ---------------------------------------------------------------------------
 // Controller
 // ---------------------------------------------------------------------------
@@ -939,12 +958,16 @@ class EngineController extends ChangeNotifier {
     this.healthFailureThreshold = 3,
     ConfigPreflight? configPreflight,
     DataPlaneProbe? dataPlaneProbe,
+    ManualFailoverProbe? manualFailoverProbe,
+    this.manualFailoverCooldown = const Duration(minutes: 5),
+    this.manualFailoverAttemptDebounce = const Duration(seconds: 60),
   })  : _app = app,
         _store = store ?? MemoryEngineStateStore(),
         _clock = clock ?? DateTime.now,
         _deviceStateFetcher = deviceStateFetcher,
         _configPreflight = configPreflight,
         _dataPlaneProbe = dataPlaneProbe,
+        _manualFailoverProbe = manualFailoverProbe,
         _bundledAssetLoader = bundledAssetLoader ?? _rootBundleLoader {
     _profile = _healAppPolicies(migrateLegacyProfile(
         _app?.state.activeProfile?.clone() ?? defaultProfile()));
@@ -977,6 +1000,16 @@ class EngineController extends ChangeNotifier {
 
   final ConfigPreflight? _configPreflight;
   final DataPlaneProbe? _dataPlaneProbe;
+  final ManualFailoverProbe? _manualFailoverProbe;
+
+  /// After a confirmed fault switch, the same pin does not
+  /// switch again inside this window (the persisted event time
+  /// carries the cooldown across restarts).
+  final Duration manualFailoverCooldown;
+
+  /// Directed fault probes for the same pin are debounced by
+  /// this much, so a burst of failure reports probes once.
+  final Duration manualFailoverAttemptDebounce;
 
   final AppController? _app;
   final EngineStateStore _store;
@@ -2007,6 +2040,28 @@ class EngineController extends ChangeNotifier {
     String poolId, {
     required SelectorType selectorType,
     String? selectedNodeId,
+  }) =>
+      _setPoolSelector(
+        poolId,
+        selectorType: selectorType,
+        selectedNodeId: selectedNodeId,
+        userInitiated: true,
+        syncAllPolicies: true,
+      );
+
+  /// [userInitiated] edits clear the pool's (and synced rules')
+  /// manual-failover explanation — the user moved the pin, so
+  /// the old fault note no longer describes the current node.
+  /// A fault switch passes false and [syncAllPolicies] false:
+  /// only rules mirroring the pool pin follow it, a rule pinning
+  /// its own node keeps that node (its own fault handling
+  /// applies) instead of being silently overwritten.
+  void _setPoolSelector(
+    String poolId, {
+    required SelectorType selectorType,
+    String? selectedNodeId,
+    required bool userInitiated,
+    required bool syncAllPolicies,
   }) {
     final ExitPool? oldPool = _profile.poolById(poolId);
     ({String groupTag, String outboundTag})? liveSwitch;
@@ -2055,6 +2110,12 @@ class EngineController extends ChangeNotifier {
           .toList(),
       policies: _profile.policies.map((policy) {
         if (policy.poolId != poolId) return policy;
+        if (!syncAllPolicies &&
+            !(policy.selectorType == SelectorType.manual &&
+                (policy.selectedNodeId == null ||
+                    policy.selectedNodeId == oldPool?.selectedNodeId))) {
+          return policy;
+        }
         return policy.copyWith(
           selectorType: selectorType,
           selectedNodeId: selectedNodeId,
@@ -2062,6 +2123,18 @@ class EngineController extends ChangeNotifier {
         );
       }).toList(),
     );
+    if (userInitiated &&
+        oldPool != null &&
+        (oldPool.selectorType != selectorType ||
+            oldPool.selectedNodeId != selectedNodeId)) {
+      _clearManualFailoverEvents(
+        poolIds: <String>{poolId},
+        policyIds: <String>{
+          for (final FlowPolicy p in _profile.policies)
+            if (p.poolId == poolId) p.id,
+        },
+      );
+    }
     notifyListeners();
     _persist();
     final ({String groupTag, String outboundTag})? live = liveSwitch;
@@ -2101,6 +2174,461 @@ class EngineController extends ChangeNotifier {
       _log('warn', '活切换出口失败，改走配置热重载');
       _reloadIfRunning();
     }());
+  }
+
+  // -- manual fault switching （手动故障切换） -------------------------------
+  //
+  // One global switch (AppSettings.manualFailoverEnabled, default
+  // on) governs every manual pin: pool pins and rule-specified
+  // nodes alike. A manual pin is never probed on a timer and
+  // never moves for latency. It moves only on a confirmed fault:
+  //   * evidence trigger — a fresh kernel urltest report (the
+  //     node also sits in an auto pool / policy clone group, so
+  //     the kernel measured it) shows the pinned node failed;
+  //     one directed retest must fail again to confirm;
+  //   * health trigger — the data-plane health probe failed
+  //     repeatedly; a directed retest of each manual pin must
+  //     fail twice to confirm.
+  // Manual pools compile to selectors and never enter the
+  // urltest sweep, so the directed retest uses a real path: an
+  // HTTP probe through the mixed inbound as the pool's / rule's
+  // probe user (compiler pins that user to exactly the pinned
+  // exit), falling back to a direct TCP connect probe
+  // (node_probe) when no exact through-proxy path exists (LAN
+  // sharing occupies the mixed port, username collision, health
+  // trigger where a wedged kernel would confound the result).
+  // UDP nodes with no through-proxy path cannot be confirmed and
+  // are left pinned — never switched on a guess. The replacement
+  // is the fastest available member of the same pool (direct TCP
+  // probe, or a recorded urltest latency for UDP members); with
+  // no available member nothing switches and no success is
+  // claimed. Mode stays manual: only selectedNodeId changes.
+
+  bool _manualFailoverEnabledLocal = true;
+  final List<ManualFailoverEvent> _manualFailoverEventsLocal =
+      <ManualFailoverEvent>[];
+  final Map<String, DateTime> _manualFailoverAttemptAt = <String, DateTime>{};
+  Future<List<ManualFailoverEvent>>? _manualFailoverInFlight;
+
+  /// The one global manual-fault-switching switch. All four
+  /// editing surfaces （首页出口卡 / 代理池展开面板 / 规则编辑 /
+  /// 设置测速区） read and write this same settings field.
+  bool get manualFailoverEnabled =>
+      _app?.settings.manualFailoverEnabled ?? _manualFailoverEnabledLocal;
+
+  void setManualFailoverEnabled(bool enabled) {
+    if (_app != null) {
+      _app.updateSettings((AppSettings s) => s.manualFailoverEnabled = enabled);
+    } else {
+      _manualFailoverEnabledLocal = enabled;
+    }
+    notifyListeners();
+  }
+
+  /// Recent confirmed fault switches, newest first.
+  List<ManualFailoverEvent> get manualFailoverEvents =>
+      List<ManualFailoverEvent>.unmodifiable(
+        _app?.settings.manualFailoverEvents ?? _manualFailoverEventsLocal,
+      );
+
+  /// Latest fault switch explaining [poolId]'s current pin, or
+  /// null when the pin was moved by the user since (the event is
+  /// cleared then) or never fault-switched.
+  ManualFailoverEvent? latestManualFailoverForPool(String poolId) {
+    for (final ManualFailoverEvent e in manualFailoverEvents) {
+      if (e.scope == 'pool' && e.poolId == poolId) return e;
+    }
+    return null;
+  }
+
+  /// Latest fault switch for rule [policyId]'s pinned node. A
+  /// rule mirroring its pool pin follows the pool switch, so the
+  /// pool event explains its row too.
+  ManualFailoverEvent? latestManualFailoverForPolicy(String policyId) {
+    for (final ManualFailoverEvent e in manualFailoverEvents) {
+      if (e.scope == 'policy' && e.policyId == policyId) return e;
+    }
+    FlowPolicy? policy;
+    for (final FlowPolicy p in _profile.policies) {
+      if (p.id == policyId) policy = p;
+    }
+    if (policy == null || policy.poolId == null) return null;
+    final ManualFailoverEvent? poolEvent =
+        latestManualFailoverForPool(policy.poolId!);
+    if (poolEvent != null && poolEvent.toNodeId == policy.selectedNodeId) {
+      return poolEvent;
+    }
+    return null;
+  }
+
+  void _recordManualFailoverEvent(ManualFailoverEvent event) {
+    void apply(List<ManualFailoverEvent> events) {
+      events.removeWhere((ManualFailoverEvent e) => e.key == event.key);
+      events.insert(0, event);
+      if (events.length > 20) events.removeRange(20, events.length);
+    }
+
+    if (_app != null) {
+      _app.updateSettings((AppSettings s) => apply(s.manualFailoverEvents));
+    } else {
+      apply(_manualFailoverEventsLocal);
+    }
+  }
+
+  /// Forget fault-switch explanations for pins the user just
+  /// moved by hand; the note must never describe a node the user
+  /// has since replaced.
+  void _clearManualFailoverEvents({
+    Set<String> poolIds = const <String>{},
+    Set<String> policyIds = const <String>{},
+  }) {
+    if (poolIds.isEmpty && policyIds.isEmpty) return;
+    bool matches(ManualFailoverEvent e) =>
+        (e.scope == 'pool' && poolIds.contains(e.poolId)) ||
+        (e.scope == 'policy' && policyIds.contains(e.policyId));
+    if (!manualFailoverEvents.any(matches)) return;
+    if (_app != null) {
+      _app.updateSettings(
+          (AppSettings s) => s.manualFailoverEvents.removeWhere(matches));
+    } else {
+      _manualFailoverEventsLocal.removeWhere(matches);
+    }
+  }
+
+  /// Every manual pin that can fault-switch: manual pools and
+  /// rule-specified nodes, sentinels （直连 / 拦截） excluded, a
+  /// rule mirroring its pool pin covered by the pool pin alone.
+  List<({ExitPool pool, FlowPolicy? policy, ProxyNode node, String key})>
+      _manualPins() {
+    final List<
+            ({ExitPool pool, FlowPolicy? policy, ProxyNode node, String key})>
+        pins = [];
+    ProxyNode? memberOf(ExitPool pool, String? nodeId) {
+      if (nodeId == null ||
+          nodeId == kDirectMemberId ||
+          nodeId == kRejectMemberId) {
+        return null;
+      }
+      for (final ProxyNode n in poolMembers(pool)) {
+        if (n.id == nodeId) return n;
+      }
+      return null;
+    }
+
+    for (final ExitPool pool in _profile.pools) {
+      if (pool.selectorType != SelectorType.manual || pool.isChain) {
+        continue;
+      }
+      final ProxyNode? node = memberOf(pool, pool.selectedNodeId);
+      if (node != null) {
+        pins.add(
+            (pool: pool, policy: null, node: node, key: 'pool:${pool.id}'));
+      }
+    }
+    for (final FlowPolicy policy in _profile.policies) {
+      if (!policy.enabled ||
+          policy.action.type != FlowActionType.route ||
+          policy.selectorType != SelectorType.manual) {
+        continue;
+      }
+      final ExitPool? pool = _profile.poolById(policy.poolId);
+      if (pool == null || pool.isChain) continue;
+      // Mirroring the pool pin: the pool pin above covers it and
+      // its switch syncs this rule.
+      if (pool.selectorType == SelectorType.manual &&
+          (policy.selectedNodeId == null ||
+              policy.selectedNodeId == pool.selectedNodeId)) {
+        continue;
+      }
+      final ProxyNode? node = memberOf(pool, policy.selectedNodeId);
+      if (node != null) {
+        pins.add((
+          pool: pool,
+          policy: policy,
+          node: node,
+          key: 'policy:${policy.id}',
+        ));
+      }
+    }
+    return pins;
+  }
+
+  Future<ProbeResult> _probeManualPin(
+    ProxyNode node,
+    ExitPool pool,
+    FlowPolicy? policy, {
+    required bool candidate,
+    required bool tcpOnly,
+  }) async {
+    final ManualFailoverProbe? injected = _manualFailoverProbe;
+    if (injected != null) {
+      try {
+        return await injected(node, pool, policy, candidate: candidate);
+      } catch (e) {
+        return ProbeResult(error: '$e');
+      }
+    }
+    if (candidate || tcpOnly) return probeNode(node);
+    // Exact through-proxy path: the probe user the compiler
+    // pinned to this pin's outbound. Unavailable when the mixed
+    // port is off, LAN sharing occupies it (probe users are not
+    // issued there), or a pool id claimed the rule's username.
+    String? username;
+    if (policy != null) {
+      final bool collision =
+          _profile.pools.any((ExitPool p) => p.id == 'policy-${policy.id}');
+      if (!collision) username = probeUsernameForPolicy(policy.id);
+    } else if (pool.selectorType == SelectorType.manual &&
+        pool.selectedNodeId == node.id) {
+      username = probeUsernameForPool(pool.id);
+    }
+    final int port = _profile.mixedPort;
+    if (username == null || port <= 0 || lanSharesMixedPort(port)) {
+      return probeNode(node);
+    }
+    final String? rawUrl = pool.urltestUrl?.trim();
+    final Uri? parsed = rawUrl == null ? null : Uri.tryParse(rawUrl);
+    final String url = (parsed != null &&
+            (parsed.scheme == 'http' || parsed.scheme == 'https') &&
+            parsed.host.isNotEmpty)
+        ? rawUrl!
+        : 'https://www.gstatic.com/generate_204';
+    final HttpClient client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 8);
+    applyLocalProxy(client, port: port, username: username);
+    final Stopwatch watch = Stopwatch()..start();
+    try {
+      final HttpClientRequest request = await client
+          .getUrl(Uri.parse(url))
+          .timeout(const Duration(seconds: 8));
+      request.followRedirects = false;
+      final HttpClientResponse response =
+          await request.close().timeout(const Duration(seconds: 8));
+      await response.drain<void>().timeout(const Duration(seconds: 8));
+      watch.stop();
+      if (response.statusCode >= 200 && response.statusCode < 400) {
+        final int ms = watch.elapsedMilliseconds;
+        return ProbeResult(latencyMs: ms < 1 ? 1 : ms);
+      }
+      return ProbeResult(error: '经代理未连通（HTTP ${response.statusCode}）');
+    } on TimeoutException {
+      return const ProbeResult(error: '连接超时');
+    } catch (e) {
+      final String raw = '$e'.toLowerCase();
+      return ProbeResult(
+        error: raw.contains('timed out') || raw.contains('timeout')
+            ? '连接超时'
+            : '经代理未连通',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Fastest available replacement member of [pool] for [pin]:
+  /// candidates are verified, never guessed — direct TCP probe
+  /// (recorded to the shared latency store), or a recorded
+  /// urltest latency for UDP members TCP cannot measure. At most
+  /// the 24 best-known candidates are probed so a huge pool does
+  /// not turn one fault into a full sweep. Null = none available.
+  Future<ProxyNode?> _pickManualCandidate(
+    ExitPool pool,
+    ProxyNode current,
+    FlowPolicy? policy,
+  ) async {
+    final List<ProxyNode> members =
+        poolMembers(pool).where((ProxyNode n) => n.id != current.id).toList();
+    if (members.isEmpty) return null;
+    int knownMs(ProxyNode n) {
+      final NodeLatency? latency = _app?.latencyOf(n.id);
+      return (latency != null && latency.ok) ? latency.latencyMs! : 1 << 30;
+    }
+
+    final List<ProxyNode> ordered = List<ProxyNode>.of(members)
+      ..sort((ProxyNode a, ProxyNode b) => knownMs(a).compareTo(knownMs(b)));
+    final List<ProxyNode> targets = ordered.take(24).toList();
+    final Map<String, ProbeResult> results = <String, ProbeResult>{};
+    for (int i = 0; i < targets.length; i += 8) {
+      final List<ProxyNode> batch = targets.skip(i).take(8).toList();
+      final List<ProbeResult> batchResults = await Future.wait(
+        batch.map((ProxyNode n) async {
+          if (!isTcpProbeable(n.protocol)) {
+            final NodeLatency? latency = _app?.latencyOf(n.id);
+            if (latency != null && latency.ok) {
+              return ProbeResult(latencyMs: latency.latencyMs);
+            }
+            return const ProbeResult(
+                unsupported: true, error: 'UDP 协议不支持 TCP 测速');
+          }
+          return _probeManualPin(n, pool, policy,
+              candidate: true, tcpOnly: true);
+        }),
+      );
+      for (int j = 0; j < batch.length; j++) {
+        results[batch[j].id] = batchResults[j];
+      }
+    }
+    if (_manualFailoverProbe == null) {
+      _app?.recordProbeResults(results, source: 'tcp');
+    }
+    ProxyNode? best;
+    int bestMs = 1 << 30;
+    for (final ProxyNode n in targets) {
+      final ProbeResult? r = results[n.id];
+      if (r != null && r.ok && r.latencyMs! < bestMs) {
+        best = n;
+        bestMs = r.latencyMs!;
+      }
+    }
+    return best;
+  }
+
+  /// Run one manual-fault check. [evidenceNodeIds] non-null =
+  /// evidence trigger: only pins on those nodes are retested,
+  /// once, and a second failure confirms. Null = directed
+  /// trigger (data-plane health failure): every manual pin is
+  /// probed and must fail twice. Returns the switches made.
+  /// No-op while disconnected or with the global switch off;
+  /// concurrent calls coalesce.
+  Future<List<ManualFailoverEvent>> checkManualFailover({
+    required String trigger,
+    Set<String>? evidenceNodeIds,
+  }) {
+    if (!manualFailoverEnabled || !connected) {
+      return Future<List<ManualFailoverEvent>>.value(
+          const <ManualFailoverEvent>[]);
+    }
+    final Future<List<ManualFailoverEvent>>? inFlight = _manualFailoverInFlight;
+    if (inFlight != null) return inFlight;
+    late final Future<List<ManualFailoverEvent>> run;
+    run = () async {
+      try {
+        return await _checkManualFailover(
+          trigger: trigger,
+          evidenceNodeIds: evidenceNodeIds,
+        );
+      } finally {
+        if (identical(_manualFailoverInFlight, run)) {
+          _manualFailoverInFlight = null;
+        }
+      }
+    }();
+    _manualFailoverInFlight = run;
+    return run;
+  }
+
+  Future<List<ManualFailoverEvent>> _checkManualFailover({
+    required String trigger,
+    Set<String>? evidenceNodeIds,
+  }) async {
+    final List<ManualFailoverEvent> switched = <ManualFailoverEvent>[];
+    final bool evidence = evidenceNodeIds != null;
+    for (final pin in _manualPins()) {
+      if (!connected || !manualFailoverEnabled) break;
+      if (evidence && !evidenceNodeIds.contains(pin.node.id)) continue;
+      final DateTime now = _clock();
+      // Cooldown after a switch (persisted event carries it
+      // across restarts) + attempt debounce against report bursts.
+      final ManualFailoverEvent? last = pin.policy == null
+          ? latestManualFailoverForPool(pin.pool.id)
+          : latestManualFailoverForPolicy(pin.policy!.id);
+      if (last != null && now.difference(last.at) < manualFailoverCooldown) {
+        continue;
+      }
+      final DateTime? lastAttempt = _manualFailoverAttemptAt[pin.key];
+      if (lastAttempt != null &&
+          now.difference(lastAttempt) < manualFailoverAttemptDebounce) {
+        continue;
+      }
+      _manualFailoverAttemptAt[pin.key] = now;
+      final bool tcpOnly = !evidence;
+      ProbeResult result = await _probeManualPin(
+        pin.node,
+        pin.pool,
+        pin.policy,
+        candidate: false,
+        tcpOnly: tcpOnly,
+      );
+      if (result.ok) continue;
+      if (result.unsupported) {
+        _log('info', '手动故障切换：${pin.node.name} 无可用探针路径确认故障，保持手动固定');
+        continue;
+      }
+      if (!evidence) {
+        // Directed trigger has no prior evidence: a second
+        // consecutive failure is the confirmation.
+        result = await _probeManualPin(
+          pin.node,
+          pin.pool,
+          pin.policy,
+          candidate: false,
+          tcpOnly: tcpOnly,
+        );
+        if (result.ok || result.unsupported) continue;
+      }
+      // The pin may have moved while probing (user edit, scene
+      // switch): never switch a pin that no longer points at
+      // the node that just failed.
+      final bool stillPinned = _manualPins()
+          .any((p) => p.key == pin.key && p.node.id == pin.node.id);
+      if (!stillPinned || !connected) continue;
+      final ProxyNode? replacement =
+          await _pickManualCandidate(pin.pool, pin.node, pin.policy);
+      if (replacement == null) {
+        _log(
+            'warn',
+            '手动故障切换：${pin.node.name} 已确认故障，但「${pin.pool.name}」'
+                '暂无可用节点，保持手动固定，未切换');
+        continue;
+      }
+      if (!_manualPins()
+          .any((p) => p.key == pin.key && p.node.id == pin.node.id)) {
+        continue;
+      }
+      final String reason = result.failureLabel ?? '未连通';
+      final ManualFailoverEvent event = ManualFailoverEvent(
+        at: _clock(),
+        scope: pin.policy == null ? 'pool' : 'policy',
+        poolId: pin.pool.id,
+        policyId: pin.policy?.id,
+        fromNodeId: pin.node.id,
+        fromNodeName: pin.node.name,
+        toNodeId: replacement.id,
+        toNodeName: replacement.name,
+        reason: reason,
+      );
+      if (pin.policy == null) {
+        _setPoolSelector(
+          pin.pool.id,
+          selectorType: SelectorType.manual,
+          selectedNodeId: replacement.id,
+          userInitiated: false,
+          syncAllPolicies: false,
+        );
+      } else {
+        _profile = _profile.copyWith(
+          policies: _profile.policies
+              .map((FlowPolicy p) => p.id == pin.policy!.id
+                  ? p.copyWith(
+                      selectorType: SelectorType.manual,
+                      selectedNodeId: replacement.id,
+                    )
+                  : p)
+              .toList(),
+        );
+        notifyListeners();
+        _persist();
+        _reloadIfRunning();
+      }
+      _recordManualFailoverEvent(event);
+      switched.add(event);
+      _log(
+          'warn',
+          '手动故障切换（$trigger）：${event.describe()}'
+              '（「${pin.pool.name}」${pin.policy == null ? '' : ' · 规则「${pin.policy!.name}」'}）');
+      notifyListeners();
+    }
+    return switched;
   }
 
   /// Enables/disables every policy bound to [poolId] (代理页分组
@@ -2590,7 +3118,33 @@ class EngineController extends ChangeNotifier {
             .where((String t) => !old.flowClass.ruleSetTags.contains(t)));
       }
     }
+    final RoutingProfile oldProfile = _profile;
     _profile = _withBuiltinPoolsHealed(_withRuleSetsEnabled(profile, pullOn));
+    // A user edit that moves a manual pin clears its fault
+    // explanation; unrelated edits keep it.
+    final Map<String, ExitPool> oldPools = <String, ExitPool>{
+      for (final ExitPool p in oldProfile.pools) p.id: p,
+    };
+    final Map<String, FlowPolicy> oldPolicies = <String, FlowPolicy>{
+      for (final FlowPolicy p in oldProfile.policies) p.id: p,
+    };
+    _clearManualFailoverEvents(
+      poolIds: <String>{
+        for (final ExitPool p in _profile.pools)
+          if (oldPools[p.id] case final ExitPool old)
+            if (old.selectorType != p.selectorType ||
+                old.selectedNodeId != p.selectedNodeId)
+              p.id,
+      },
+      policyIds: <String>{
+        for (final FlowPolicy p in _profile.policies)
+          if (oldPolicies[p.id] case final FlowPolicy old)
+            if (old.selectorType != p.selectorType ||
+                old.selectedNodeId != p.selectedNodeId ||
+                old.poolId != p.poolId)
+              p.id,
+      },
+    );
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -2729,6 +3283,11 @@ class EngineController extends ChangeNotifier {
   void upsertPool(ExitPool pool) {
     final pools = List<ExitPool>.of(_profile.pools);
     final int index = pools.indexWhere((p) => p.id == pool.id);
+    if (index >= 0 &&
+        (pools[index].selectorType != pool.selectorType ||
+            pools[index].selectedNodeId != pool.selectedNodeId)) {
+      _clearManualFailoverEvents(poolIds: <String>{pool.id});
+    }
     if (index >= 0) {
       pools[index] = pool;
     } else {
@@ -4665,8 +5224,13 @@ class EngineController extends ChangeNotifier {
     if (!_healthSwitchAttempted) {
       // First remedy: force a urltest sweep so auto pools switch
       // away from a dead exit before blaming the kernel itself.
+      // Manual pins never enter that sweep, so they get a
+      // directed fault retest instead (TCP probe of the pinned
+      // node, twice — a wedged kernel must not be read as a dead
+      // node through the very inbound that just failed).
       _healthSwitchAttempted = true;
       unawaited(_probeCurrentExit(force: true));
+      unawaited(checkManualFailover(trigger: '数据面健康探针失败'));
     } else if (_healthConsecutiveFailures >= healthFailureThreshold * 2 &&
         _wantConnected) {
       // Still dead after a switch attempt: treat as a wedged
@@ -5859,6 +6423,48 @@ class EngineController extends ChangeNotifier {
         }
       });
 
+  /// 链路追踪测过的应用（持久化，最新在前）：应用选择处以
+  /// 历史 chips 展示，点按填入。空 = 还没测过任何应用。
+  List<TraceAppHistoryEntry> get traceAppHistory =>
+      _app?.settings.traceAppHistory ?? const <TraceAppHistoryEntry>[];
+
+  /// Record one app that actually took part in a trace run:
+  /// newest first, deduped by package name (the display name is
+  /// refreshed), capped at 12 like the persisted parse.
+  void recordTraceAppHistory({
+    required String name,
+    required String packageName,
+  }) {
+    final String pkg = packageName.trim();
+    if (pkg.isEmpty) return;
+    _app?.updateSettings((AppSettings settings) {
+      settings.traceAppHistory.removeWhere(
+        (TraceAppHistoryEntry e) => e.packageName == pkg,
+      );
+      settings.traceAppHistory.insert(
+        0,
+        TraceAppHistoryEntry(
+          name: name.trim().isEmpty ? pkg : name.trim(),
+          packageName: pkg,
+        ),
+      );
+      if (settings.traceAppHistory.length > 12) {
+        settings.traceAppHistory
+            .removeRange(12, settings.traceAppHistory.length);
+      }
+    });
+  }
+
+  /// Delete one history chip (by package name). The currently
+  /// selected app in the picker is untouched — this only forgets
+  /// the history entry.
+  void removeTraceAppHistory(String packageName) =>
+      _app?.updateSettings((AppSettings settings) {
+        settings.traceAppHistory.removeWhere(
+          (TraceAppHistoryEntry e) => e.packageName == packageName,
+        );
+      });
+
   Map<String, dynamic> compiledConfigForSimulation() => compileConfig(
         _profileForCompile(),
         _nodes,
@@ -5998,6 +6604,14 @@ class EngineController extends ChangeNotifier {
       for (final MapEntry<String, String> e in tags.poolTags.entries)
         e.value: e.key,
     };
+    // Fresh urltest failures: evidence for manual fault
+    // switching. A manual pin's node measured dead by a kernel
+    // urltest group it also belongs to gets one directed retest;
+    // only a second failure switches it. Repeated reports of the
+    // same measurement (same stamp) and stale history do not
+    // re-trigger.
+    final Set<String> freshFailures = <String>{};
+    final int nowSec = _clock().millisecondsSinceEpoch ~/ 1000;
     for (final KernelGroup group in groups) {
       // Kernel periodic urltest is a real probe: stamp the ledger
       // so app-side schedules due-check against it instead of
@@ -6032,6 +6646,13 @@ class EngineController extends ChangeNotifier {
       for (final KernelGroupItem item in group.items) {
         final String? nodeId = nodeIdByTag[item.tag];
         if (nodeId == null || item.urlTestTimeSec <= 0) continue;
+        final int? previousSec = _urlTestTimes[nodeId];
+        if (item.urlTestDelayMs <= 0 &&
+            (previousSec == null || item.urlTestTimeSec > previousSec) &&
+            item.urlTestTimeSec >= nowSec - 1800 &&
+            item.urlTestTimeSec <= nowSec + 300) {
+          freshFailures.add(nodeId);
+        }
         _urlTestTimes[nodeId] = item.urlTestTimeSec;
         final int? delay = item.urlTestDelayMs > 0 ? item.urlTestDelayMs : null;
         if (delay != null && _urlTestDelays[nodeId] != delay) {
@@ -6063,6 +6684,12 @@ class EngineController extends ChangeNotifier {
     // another selection change (the exit card visibly flapped
     // between near-equal nodes). Delays for the new selection
     // already arrive with this group report.
+    if (freshFailures.isNotEmpty && connected) {
+      unawaited(checkManualFailover(
+        trigger: 'urltest 报告失败',
+        evidenceNodeIds: freshFailures,
+      ));
+    }
   }
 
   /// Manual 测速全部： force-sweeps every urltest pool group and

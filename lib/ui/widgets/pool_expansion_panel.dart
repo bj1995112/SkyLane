@@ -7,10 +7,12 @@ import '../../app/engine_controller.dart';
 import '../../app/l10n.dart';
 import '../../core/models.dart' as core;
 import '../../data/app_controller.dart';
+import '../../data/app_store.dart' show AppSettings;
 import '../../data/node_probe.dart';
 import '../mock_data.dart';
 import 'common_widgets.dart';
 import 'locate_current.dart';
+import 'manual_failover_switch.dart';
 import 'node_picker.dart';
 
 /// Selector mode label shown on pool cards / in the shared panel:
@@ -192,6 +194,28 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   Timer? _highlightTimer;
 
   @override
+  void initState() {
+    super.initState();
+    // Opening the panel auto-locates only when the current node
+    // is beyond the first paging page (invisible and not even
+    // built): expanding cap + scrolling then is the only way to
+    // see it. Within the first page the top banner names the
+    // current node and the ◎ button locates on demand, without
+    // yanking the whole page away from the mode controls.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final List<String> memberIds = _group.allCandidateIds.isEmpty
+          ? _group.candidateIds
+          : _group.allCandidateIds;
+      final String? nodeId = _currentExit.node?.id;
+      if (nodeId == null || memberIds.isEmpty) return;
+      final int index =
+          _sortedMembers(memberIds).indexWhere((ExitNode n) => n.id == nodeId);
+      if (index >= _pageSize) _locateCurrent(memberIds);
+    });
+  }
+
+  @override
   void dispose() {
     _highlightTimer?.cancel();
     _queryController.dispose();
@@ -352,11 +376,29 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             '${widget.connected ? '，连接中将热重载' : ''}',
         '智能选择' => '智能：urltest 测速间隔减半、容差至少 100ms，'
             '不频繁切换${widget.connected ? '；连接中切换将热重载，沿用最近测速结果' : ''}',
-        '手动选择' => '手动：固定使用所选节点，可点「$_restoreLabel」'
-            '回到之前的自动模式',
+        '手动选择' =>
+          '${manualModeNote(context, failoverEnabled: _manualFailoverEnabled)}'
+              '可点「$_restoreLabel」回到之前的自动模式',
         _ => '自动：内核 urltest 选延迟最低的节点'
             '${widget.connected ? '；连接中切换将热重载，沿用最近测速结果' : ''}',
       };
+
+  /// The one global manual-fault-switching switch (same settings
+  /// field as 首页出口卡 / 规则编辑 / 设置测速区）.
+  bool get _manualFailoverEnabled =>
+      _controller?.settings.manualFailoverEnabled ??
+      widget.engine?.manualFailoverEnabled ??
+      true;
+
+  void _setManualFailoverEnabled(bool value) {
+    if (_controller != null) {
+      _controller!
+          .updateSettings((AppSettings s) => s.manualFailoverEnabled = value);
+    } else {
+      widget.engine?.setManualFailoverEnabled(value);
+    }
+    if (mounted) setState(() {});
+  }
 
   Widget _modeControl() {
     return Column(
@@ -370,6 +412,18 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         const SizedBox(height: AppSpacing.sm),
         Text(_modeNote, style: AppText.of(context).caption()),
         if (_group.mode == '手动选择') ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          ManualFailoverSwitchRow(
+            subtitle: context.pick(
+              '全局开关：改动立即生效，影响所有手动池和手动指定规则。',
+              'Global switch: applies immediately to every manual pool and pinned rule.',
+            ),
+            value: _manualFailoverEnabled,
+            onChanged: _setManualFailoverEnabled,
+            event: widget.isPool
+                ? widget.engine?.latestManualFailoverForPool(_group.id)
+                : null,
+          ),
           const SizedBox(height: AppSpacing.sm),
           _capsuleAction(
             Icons.autorenew_outlined,
@@ -640,7 +694,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                         _applyMode('手动选择', pinNodeId: node.id);
                         if (wasAuto) {
                           _showActionSnackBar(
-                            '已手动指定 ${node.name}，自动选择暂停',
+                            '已手动指定 ${node.name}，固定使用'
+                            '${_manualFailoverEnabled ? '（确认故障才切换）' : '（故障也不自动切换）'}',
                             actionLabel: restoreLabel,
                             onAction: _restoreAuto,
                           );
@@ -745,6 +800,47 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     );
   }
 
+  /// Top banner above the member list: current node name +
+  /// basis （手动固定 / 内核当前选择 / 预计 …) + protocol/latency,
+  /// with the shared ◎ 定位当前 button — the same design as the
+  /// rule editor's 手动指定节点 picker, so opening a long pool
+  /// never hides which node is current. Direct / reject / empty
+  /// pools say so in the banner and the button explains on tap.
+  Widget _currentNodeBanner(List<String> memberIds) {
+    final CurrentExit current = _currentExit;
+    final String? nodeId = current.node?.id;
+    ExitNode? node;
+    if (nodeId != null && nodeId.isNotEmpty) {
+      final ExitNode resolved = _nodeById(nodeId);
+      if (resolved.id == nodeId) node = resolved;
+    }
+    final String basis = switch (current.basis) {
+      CurrentExitBasis.manual => context.pick('手动固定', 'Manual pin'),
+      CurrentExitBasis.kernel => context.pick('内核当前选择', 'Kernel selection'),
+      CurrentExitBasis.lastKernel =>
+        context.pick('上次内核选择', 'Last kernel selection'),
+      CurrentExitBasis.predicted => context.pick('预计', 'Predicted'),
+      CurrentExitBasis.direct => context.pick('直连', 'Direct'),
+      CurrentExitBasis.reject => context.pick('拦截', 'Reject'),
+      CurrentExitBasis.chainLastHop => context.pick('代理链末跳', 'Chain last hop'),
+      CurrentExitBasis.none => context.pick('暂无成员', 'No members'),
+    };
+    return CurrentNodeBanner(
+      title: context.pick('当前节点', 'Current node'),
+      node: node,
+      emptyText: current.isDirect
+          ? context.pick('直连（无当前节点）', 'Direct (no current node)')
+          : current.isReject
+              ? context.pick('拦截（无当前节点）', 'Reject (no current node)')
+              : context.pick('暂无当前节点', 'No current node yet'),
+      subtitle: node != null
+          ? '$basis · ${node.protocol} · ${node.latencyLabel}'
+          : (current.isDirect || current.isReject ? basis : null),
+      locateLabel: context.pick('定位当前', 'Locate current'),
+      onLocate: () => _locateCurrent(memberIds),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ExitGroup group = _group;
@@ -812,6 +908,10 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
             style: AppText.of(context).caption(),
           )
         else ...<Widget>[
+          // Current-node banner first (with the one ◎ 定位当前
+          // button — no second locate entry in the header row).
+          _currentNodeBanner(memberIds),
+          const SizedBox(height: AppSpacing.sm),
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             spacing: AppSpacing.sm,
@@ -825,23 +925,11 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                 ),
                 style: AppText.of(context).caption(),
               ),
-              Wrap(
-                spacing: AppSpacing.sm,
-                runSpacing: AppSpacing.xs,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  SummaryCapsule(
-                    label: '${context.tr(_sortMode)} ★',
-                    icon: Icons.swap_vert,
-                    emphasised: _sortMode != '延迟',
-                    onTap: _openSortDrawer,
-                  ),
-                  _capsuleAction(
-                    Icons.my_location_outlined,
-                    '定位当前',
-                    () => _locateCurrent(memberIds),
-                  ),
-                ],
+              SummaryCapsule(
+                label: '${context.tr(_sortMode)} ★',
+                icon: Icons.swap_vert,
+                emphasised: _sortMode != '延迟',
+                onTap: _openSortDrawer,
               ),
             ],
           ),

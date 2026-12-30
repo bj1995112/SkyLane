@@ -11,6 +11,7 @@ import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/app/l10n.dart';
 import 'package:skylane/core/models.dart';
+import 'package:skylane/platform/kernel_channel.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/pages/insights_page.dart';
@@ -111,6 +112,50 @@ void main() {
     await tester.drag(find.byType(ListView), const Offset(0, -700));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('insights populated rows EN 320px 2x: no overflow',
+      (WidgetTester tester) async {
+    _setView(tester);
+    final EngineController engine =
+        EngineController(store: MemoryEngineStateStore());
+    addTearDown(engine.dispose);
+    final String poolName = engine.profile.pools.first.name;
+    engine.debugIngestKernelEvent(
+      KernelConnectionsEvent(<KernelConnectionEvent>[
+        KernelConnectionEvent(
+          type: 0,
+          id: 'long-1',
+          uplinkDelta: 123456789,
+          downlinkDelta: 987654321,
+          outbound: poolName,
+          outboundType: 'selector',
+          rule: 'a-very-long-rule-name-that-keeps-going',
+          domain: 'a-very-long-destination-hostname.example.com',
+          destination: '203.0.113.10:443',
+          network: 'tcp',
+          processInfo: const KernelProcessInfo(
+            packageNames: <String>['com.example.verylongpackagename'],
+            appNames: <String>['A Very Long Application Name'],
+            processPath: '/data/app/com.example.verylongpackagename/base.apk',
+          ),
+        ),
+      ]),
+    );
+    await tester.pumpWidget(_probe(InsightsPage(engine: engine)));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    for (final String tab in <String>[
+      'By app',
+      'Connections',
+      'Destinations'
+    ]) {
+      final Finder tabFinder = find.textContaining(tab).first;
+      await tester.ensureVisible(tabFinder);
+      await tester.tap(tabFinder);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(tester.takeException(), isNull, reason: tab);
+    }
   });
 
   testWidgets('subscriptions empty EN 320px 2x: no overflow, clearance',

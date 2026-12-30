@@ -55,10 +55,15 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 300));
 
+    // Top banner names the designated node （当前指定 JP 01) with
+    // the shared ◎ 定位已选 button.
+    expect(find.text('当前指定'), findsOneWidget);
+    expect(find.text('定位已选'), findsOneWidget);
+    expect(find.text('JP 01'), findsNWidgets(2)); // banner + row
     // Favorite pins above the faster node; latency capsules show.
     expect(
       tester.getTopLeft(find.text('HK 01')).dy,
-      lessThan(tester.getTopLeft(find.text('JP 01')).dy),
+      lessThan(tester.getTopLeft(find.text('JP 01').last).dy),
     );
     expect(find.text('全局收藏'), findsOneWidget);
     expect(find.text('40 ms'), findsOneWidget);
@@ -67,7 +72,7 @@ void main() {
 
     // Selected row carries the violet highlight.
     final Finder selectedRow = find.ancestor(
-      of: find.text('JP 01'),
+      of: find.text('JP 01').last,
       matching: find.byType(NodePickerRow),
     );
     expect(tester.widget<NodePickerRow>(selectedRow).selected, isTrue);

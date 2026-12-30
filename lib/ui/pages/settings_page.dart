@@ -22,6 +22,7 @@ import '../../platform/kernel_channel.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/log_center.dart';
+import '../widgets/manual_failover_switch.dart';
 
 /// 设置抽屉 + 工具页共用的行/卡片/抽屉原语（clean-room 自写文案）。
 ///
@@ -419,6 +420,12 @@ const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
     zh: '测速预设',
     en: 'Speed test preset',
     keywords: 'probe preset 省电 均衡 灵敏 power saver balanced'
+  ),
+  (
+    group: '测速与省电',
+    zh: '手动故障切换',
+    en: 'Manual fault switching',
+    keywords: 'manual failover fault switch 手动 故障 固定节点'
   ),
   (
     group: '测速与省电',
@@ -3390,6 +3397,21 @@ class _SettingsContentState extends State<_SettingsContent>
     // 徽标，恰一勾）+ 次级「自定义…」编辑器（数值项）。
     final List<Widget> items = <Widget>[
       _probePresetRow(st.probePreset),
+      // Same global switch as 首页出口卡 / 代理池面板 / 规则编辑：
+      // one settings field, flipping anywhere flips everywhere.
+      // Not part of the ten-item probe presets.
+      _anchoredRow(
+        context,
+        '手动故障切换',
+        Padding(
+          padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+          child: ManualFailoverSwitchRow(
+            value: st.manualFailoverEnabled,
+            onChanged: (bool v) =>
+                _save((AppSettings s) => s.manualFailoverEnabled = v),
+          ),
+        ),
+      ),
       _powerRow(
         title: '当前出口定时测速',
         valueLabel: _exitProbeLabel(st.exitProbeTiming),

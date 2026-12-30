@@ -140,13 +140,25 @@ Future<FetchResult> fetchText(
   final HttpClient client = HttpClient()..connectionTimeout = timeout;
   applyLocalProxy(client, port: proxyPort);
   final Stopwatch watch = Stopwatch()..start();
+  // [timeout] is the whole-request budget, not a per-stage one:
+  // DNS/connect, response headers and body share it, so one
+  // attempt can never stretch to ~3x the stated timeout on a
+  // slow-drip path (which is what made multi-source probe
+  // rounds unpredictable). Each stage gets only what is left.
+  Duration remaining() {
+    final Duration left = timeout - watch.elapsed;
+    if (left <= Duration.zero) throw TimeoutException('请求超时');
+    return left;
+  }
+
   try {
     final HttpClientRequest request =
-        await client.getUrl(Uri.parse(url)).timeout(timeout);
+        await client.getUrl(Uri.parse(url)).timeout(remaining());
     request.headers.set(HttpHeaders.userAgentHeader, 'SkyLane diagnostics');
-    final HttpClientResponse response = await request.close().timeout(timeout);
+    final HttpClientResponse response =
+        await request.close().timeout(remaining());
     final String body =
-        await response.transform(utf8.decoder).join().timeout(timeout);
+        await response.transform(utf8.decoder).join().timeout(remaining());
     watch.stop();
     return FetchResult(
       statusCode: response.statusCode,
@@ -193,12 +205,50 @@ const String kPublicIpCloudflareTraceUrl =
 const String kPublicIp6Url = 'https://api6.ipify.org?format=json';
 const String kPublicIp6GeoJsUrl = 'https://ipv6.geojs.io/v1/ip/geo.json';
 
+/// More AAAA-only IPv6 echo hosts (plain-text body, parsed by
+/// [parseIpifyIp]). Two sources were not enough for the direct
+/// baseline: on networks where api6.ipify.org and
+/// ipv6.geojs.io are both slow/filtered directly, both timed
+/// out and the whole IPv6 verdict collapsed to 无法判定 even
+/// though the host had a working IPv6 exit. icanhazip is
+/// Cloudflare-run, 6.ipw.cn is a domestic (CN) echo that stays
+/// reachable where foreign hosts time out on the direct path,
+/// and ident.me is an independent long-running echo. All are
+/// family-locked hostnames (AAAA-only), never dual-stack, so
+/// an answer can only have arrived over IPv6.
+const String kPublicIp6IcanhazipUrl = 'https://ipv6.icanhazip.com/';
+const String kPublicIp6IpwUrl = 'https://6.ipw.cn/';
+const String kPublicIp6IdentMeUrl = 'https://v6.ident.me/';
+
 /// Ordered IPv6-exit sources: first success wins, failure or a
-/// slow first source auto-switches to the next.
+/// slow first source auto-switches to the next. The two
+/// historically-timing-out foreign hosts no longer gate the
+/// round alone: Cloudflare-run icanhazip and domestic ipw.cn
+/// sit ahead of geojs so a direct baseline usually lands
+/// before the slowest sources are even tried.
 const List<String> kPublicIp6Urls = <String>[
   kPublicIp6Url,
+  kPublicIp6IcanhazipUrl,
+  kPublicIp6IpwUrl,
   kPublicIp6GeoJsUrl,
+  kPublicIp6IdentMeUrl,
 ];
+
+/// Hard cap for one whole IPv6 [fetchPublicIp] round (all
+/// sources plus the timeout retry pass). Five sources at the
+/// default 6s first-pass timeout already need 30s when every
+/// dial is filtered; the budget leaves room for one longer
+/// retry of the earliest timed-out source instead of letting
+/// the round run unbounded, and any source the budget cuts
+/// off is reported as such, never silently dropped.
+const Duration kPublicIp6ProbeBudget = Duration(seconds: 36);
+
+/// Per-source timeout for the IPv6 retry pass: longer than the
+/// first pass, because a source that merely needed a few more
+/// seconds (slow AAAA dial through TUN / filtered path) is
+/// exactly the case the retry exists for. Still bounded by
+/// [kPublicIp6ProbeBudget].
+const Duration kPublicIp6RetryTimeout = Duration(seconds: 10);
 
 /// One EDNS probe URL. Per ip-api's DNS-JSON documentation the
 /// probe must use a fresh `[32 random alphanumeric].edns.ip-api.com`
@@ -275,11 +325,23 @@ String? parseCloudflareTraceIp(String body) {
 /// succeeds), the direct baseline stayed 未测到 forever and
 /// every comparison collapsed to 无法判定. Sources now fall
 /// back serially — ipify → GeoJS IP-only → Cloudflare trace
-/// for IPv4, api6.ipify → ipv6.geojs for IPv6 — the same chain
-/// the home card's direct baseline already uses, so the real
-/// address reaches a second provider only when the first
-/// actually failed. The address family is validated: an IPv4
-/// answer never counts as an IPv6 exit or vice versa.
+/// for IPv4, and the five AAAA-only hosts in [kPublicIp6Urls]
+/// for IPv6 — so the real address reaches a second provider
+/// only when the first actually failed. The address family is
+/// validated: an IPv4 answer never counts as an IPv6 exit or
+/// vice versa.
+///
+/// IPv6 rounds additionally retry: a source that timed out
+/// (the observed direct-baseline failure — api6 and geojs both
+/// 请求超时 at 6s) is tried once more with the longer
+/// [kPublicIp6RetryTimeout], in source order, while the whole
+/// round stays inside [kPublicIp6ProbeBudget]. Fast failures
+/// (HTTP error, wrong family, refused) are not retried: they
+/// already answered. When nothing succeeds, [PublicIpProbe.error]
+/// names every source with its own reason — including a retry
+/// outcome, or 未尝试 when the budget cut a source off — so the
+/// UI never collapses five distinct failures into a bare
+/// 无法判定.
 Future<PublicIpProbe> fetchPublicIp({
   int proxyPort = 0,
   bool ipv6 = false,
@@ -294,7 +356,10 @@ Future<PublicIpProbe> fetchPublicIp({
   final List<(String, String, String? Function(String))> sources = ipv6
       ? <(String, String, String? Function(String))>[
           ('api6.ipify.org', kPublicIp6Url, parseIpifyIp),
+          ('ipv6.icanhazip.com', kPublicIp6IcanhazipUrl, parseIpifyIp),
+          ('6.ipw.cn', kPublicIp6IpwUrl, parseIpifyIp),
           ('ipv6.geojs.io', kPublicIp6GeoJsUrl, parseIpifyIp),
+          ('v6.ident.me', kPublicIp6IdentMeUrl, parseIpifyIp),
         ]
       : <(String, String, String? Function(String))>[
           ('api.ipify.org', kPublicIpUrl, parseIpifyIp),
@@ -305,23 +370,77 @@ Future<PublicIpProbe> fetchPublicIp({
             parseCloudflareTraceIp
           ),
         ];
-  final List<String> failures = <String>[];
-  for (final (String source, String url, String? Function(String) parse)
-      in sources) {
+
+  String reasonOf(String source, FetchResult result) => result.error != null
+      ? '$source ${result.error}'
+      : (result.statusCode ?? 0) >= 400
+          ? '$source HTTP ${result.statusCode}'
+          : '$source 无有效${ipv6 ? ' IPv6' : ' IPv4'} 结果';
+  bool isTimeout(FetchResult result) {
+    final String error = result.error?.toLowerCase() ?? '';
+    return error.contains('超时') || error.contains('timeout');
+  }
+
+  final Stopwatch watch = Stopwatch()..start();
+  Duration budgetLeft() => kPublicIp6ProbeBudget - watch.elapsed;
+
+  // Per-source failure reasons, indexed like [sources]; a
+  // retry overwrites its source's entry with the combined
+  // outcome so each source appears exactly once.
+  final List<String?> failures = List<String?>.filled(sources.length, null);
+  final List<int> timedOut = <int>[];
+
+  Future<PublicIpProbe?> attempt(int index, Duration attemptTimeout,
+      {required bool retry}) async {
+    final (String source, String url, String? Function(String) parse) =
+        sources[index];
     final FetchResult result =
-        await fetch(url, proxyPort: proxyPort, timeout: timeout);
+        await fetch(url, proxyPort: proxyPort, timeout: attemptTimeout);
     final String? ip =
         result.ok && (result.statusCode ?? 0) < 400 ? parse(result.body) : null;
     if (ip != null && ip.contains(':') == ipv6) {
       return PublicIpProbe(ip: ip, source: source);
     }
-    failures.add(result.error != null
-        ? '$source ${result.error}'
-        : (result.statusCode ?? 0) >= 400
-            ? '$source HTTP ${result.statusCode}'
-            : '$source 无有效${ipv6 ? ' IPv6' : ' IPv4'} 结果');
+    final String reason = reasonOf(source, result);
+    failures[index] = retry ? '$reason（重试 1 次仍未测到）' : reason;
+    if (!retry && isTimeout(result)) timedOut.add(index);
+    return null;
   }
-  return PublicIpProbe(error: failures.join('；'));
+
+  for (int i = 0; i < sources.length; i++) {
+    Duration attemptTimeout = timeout;
+    if (ipv6) {
+      final Duration left = budgetLeft();
+      if (left < const Duration(seconds: 2)) {
+        failures[i] =
+            '${sources[i].$1} 未尝试（总时限 ${kPublicIp6ProbeBudget.inSeconds}s 已用完）';
+        continue;
+      }
+      if (attemptTimeout > left) attemptTimeout = left;
+    }
+    final PublicIpProbe? probe = await attempt(i, attemptTimeout, retry: false);
+    if (probe != null) return probe;
+  }
+
+  // IPv6 timeout retry pass: longer per-source wait, earliest
+  // source first, hard-capped by the remaining budget. A
+  // retry the budget cannot fund keeps its first-pass reason
+  // (already recorded above) instead of vanishing.
+  if (ipv6) {
+    for (final int i in timedOut) {
+      final Duration left = budgetLeft();
+      if (left < const Duration(seconds: 3)) break;
+      final Duration wanted =
+          timeout > kPublicIp6RetryTimeout ? timeout : kPublicIp6RetryTimeout;
+      final Duration retryTimeout = wanted > left ? left : wanted;
+      final PublicIpProbe? probe = await attempt(i, retryTimeout, retry: true);
+      if (probe != null) return probe;
+    }
+  }
+
+  return PublicIpProbe(
+    error: failures.whereType<String>().join('；'),
+  );
 }
 
 /// Resolver egress from an EDNS response body: (ip, geo label).

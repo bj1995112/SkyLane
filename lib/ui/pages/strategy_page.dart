@@ -16,7 +16,8 @@ import '../../core/ruleset_match.dart';
 import '../../core/ruleset_recommendation.dart';
 import '../../core/ruleset_sources.dart';
 import '../../data/app_controller.dart';
-import '../../data/app_store.dart' show SubscriptionTemplate;
+import '../../data/app_store.dart'
+    show AppSettings, SubscriptionTemplate, TraceAppHistoryEntry;
 import '../../data/net_diagnostics.dart'
     show
         CustomUnlockTarget,
@@ -33,6 +34,7 @@ import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/condition_editor.dart';
 import '../widgets/diagnostics_panel.dart' show ProbeDomainField;
+import '../widgets/manual_failover_switch.dart';
 import '../widgets/node_picker.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
@@ -5279,6 +5281,125 @@ class _StrategyPageState extends State<StrategyPage> {
     );
   }
 
+  /// Fill the trace app field from a history chip: same effect
+  /// as picking the app (package set, 应用 condition checked),
+  /// minus the icon — history persists name + package only, and
+  /// re-opening the picker highlights the real installed app.
+  void _fillTraceAppFromHistory(TraceAppHistoryEntry entry) {
+    setState(() {
+      _simApp = InstalledApp(
+        name: entry.name,
+        packageName: entry.packageName,
+        isSystem: false,
+      );
+      _simPackageController.text = entry.packageName;
+      _simEnabledConditions.add('app');
+    });
+    _engine.setTraceConditionEnabled('app', true);
+  }
+
+  /// 最近测过的应用 history chips under the app picker: tap fills
+  /// the app in, × deletes that single entry (persisted via the
+  /// engine; deleting the currently filled app's chip keeps the
+  /// current selection, it only forgets the history).
+  Widget _traceAppHistoryChips() {
+    final List<TraceAppHistoryEntry> history = _engine.traceAppHistory;
+    if (history.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpacing.sm),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            context.pick('最近测过（点按填入，× 删除单条）',
+                'Recently tested (tap to fill, × deletes one)'),
+            style: AppText.of(context).caption(),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Wrap(
+            spacing: AppSpacing.sm,
+            runSpacing: AppSpacing.sm,
+            children: <Widget>[
+              for (final TraceAppHistoryEntry entry in history)
+                _traceAppHistoryChip(entry),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _traceAppHistoryChip(TraceAppHistoryEntry entry) {
+    final bool selected = _simApp?.packageName == entry.packageName;
+    final Color fg =
+        selected ? AppColors.accentViolet : context.palette.textPrimary;
+    return Tooltip(
+      message: entry.packageName,
+      child: Material(
+        color: selected
+            ? AppColors.accentViolet.withValues(alpha: 0.12)
+            : context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: InkWell(
+          key: ValueKey<String>('trace-app-history-${entry.packageName}'),
+          onTap: () => _fillTraceAppFromHistory(entry),
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44, maxWidth: 300),
+            padding: const EdgeInsets.only(left: AppSpacing.md),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              border: Border.all(
+                color: selected
+                    ? AppColors.accentViolet.withValues(alpha: 0.55)
+                    : context.palette.border,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  selected ? Icons.check_circle : Icons.history,
+                  size: 15,
+                  color: selected
+                      ? AppColors.accentViolet
+                      : context.palette.textMuted,
+                ),
+                const SizedBox(width: AppSpacing.xs),
+                Flexible(
+                  child: Text(
+                    entry.name,
+                    style: AppText.of(context).bodySmall(fg).copyWith(
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w500,
+                        ),
+                  ),
+                ),
+                IconButton(
+                  key: ValueKey<String>(
+                      'trace-app-history-delete-${entry.packageName}'),
+                  tooltip: context.pick('删除这条应用历史：${entry.name}',
+                      'Delete history entry: ${entry.name}'),
+                  constraints:
+                      const BoxConstraints(minWidth: 44, minHeight: 44),
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    Icons.close,
+                    size: 16,
+                    color: context.palette.textMuted,
+                  ),
+                  onPressed: () => setState(
+                    () => _engine.removeTraceAppHistory(entry.packageName),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _simulatorCard({bool showHeader = true}) {
     return _plainCard(
       child: Column(
@@ -5369,16 +5490,22 @@ class _StrategyPageState extends State<StrategyPage> {
               '规则判定：包名参与分流判定，无法伪造该应用的真实流量。',
               'Rule judging only: the package name takes part in routing judgement and cannot fake that app\'s traffic.',
             ),
-            child: AppPackagePickerField(
-              selected: _simApp,
-              onChanged: (InstalledApp? app) => setState(() {
-                _simApp = app;
-                _simPackageController.text = app?.packageName ?? '';
-                if (app != null) {
-                  _simEnabledConditions.add('app');
-                  _engine.setTraceConditionEnabled('app', true);
-                }
-              }),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                AppPackagePickerField(
+                  selected: _simApp,
+                  onChanged: (InstalledApp? app) => setState(() {
+                    _simApp = app;
+                    _simPackageController.text = app?.packageName ?? '';
+                    if (app != null) {
+                      _simEnabledConditions.add('app');
+                      _engine.setTraceConditionEnabled('app', true);
+                    }
+                  }),
+                ),
+                _traceAppHistoryChips(),
+              ],
             ),
           ),
           InkWell(
@@ -6436,6 +6563,14 @@ class _StrategyPageState extends State<StrategyPage> {
         _engine.recordSimHistory(
             inputs.map((SimInput i) => i.targetLabel).toList());
       }
+      // An app that actually took part in this run joins the
+      // 最近测过 history chips (persisted, newest first).
+      if (on('app') && pkg.isNotEmpty) {
+        _engine.recordTraceAppHistory(
+          name: _simApp?.packageName == pkg ? _simApp!.name : pkg,
+          packageName: pkg,
+        );
+      }
       setState(() {
         _simRunning = false;
         _simError = null;
@@ -6862,8 +6997,13 @@ class _StrategyPageState extends State<StrategyPage> {
         : (_profile.pools.isEmpty ? '' : _profile.pools.first.id);
     SelectorType selector =
         policy == null ? SelectorType.auto : _selectorOfPolicy(policy);
-    String? nodeId =
-        _profile.poolById(poolId)?.selectedNodeId ?? policy?.selectedNodeId;
+    // A rule pinning its own node keeps that node as the picker
+    // selection; only a following rule starts from the pool pin.
+    String? nodeId = (policy != null &&
+            policy.selectorType == SelectorType.manual &&
+            policy.selectedNodeId != null)
+        ? policy.selectedNodeId
+        : _profile.poolById(poolId)?.selectedNodeId ?? policy?.selectedNodeId;
     bool enabled = policy?.enabled ?? true;
     bool chainOn = policy?.chainPoolId != null;
     String chainPoolId = policy?.chainPoolId ?? '';
@@ -6873,7 +7013,15 @@ class _StrategyPageState extends State<StrategyPage> {
         : (_profile.poolById(policy?.fallbackPoolId) != null
             ? policy!.fallbackPoolId!
             : 'global');
-    bool manualNode = selector == SelectorType.manual;
+    // 手动指定节点 on = this rule pins its own node. A manual
+    // policy mirroring its manual pool is following the pool
+    // (switch off), not pinning separately.
+    final ExitPool? initialPool = _profile.poolById(poolId);
+    bool manualNode = selector == SelectorType.manual &&
+        !(initialPool != null &&
+            initialPool.selectorType == SelectorType.manual &&
+            (policy?.selectedNodeId == null ||
+                policy?.selectedNodeId == initialPool.selectedNodeId));
     String? error;
     String snapshot() => <Object?>[
           nameController.text,
@@ -7134,7 +7282,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                 selector == SelectorType.loadBalance) {
                               selector = manualNode
                                   ? SelectorType.manual
-                                  : SelectorType.auto;
+                                  : _profile.poolById(poolId)?.selectorType ??
+                                      SelectorType.auto;
                             }
                           }),
                         ),
@@ -7153,6 +7302,10 @@ class _StrategyPageState extends State<StrategyPage> {
                             onChanged: (String v) => setSheetState(() {
                               poolId = v;
                               nodeId = _profile.poolById(v)?.selectedNodeId;
+                              if (!manualNode && behaviour == 'proxy') {
+                                selector = _profile.poolById(v)?.selectorType ??
+                                    SelectorType.auto;
+                              }
                             }),
                           ),
                           Align(
@@ -7178,16 +7331,63 @@ class _StrategyPageState extends State<StrategyPage> {
                           ),
                           if (behaviour == 'proxy') ...<Widget>[
                             _switchRow(
-                              title: '手动指定节点',
-                              subtitle: '关则自动选最快；故障转移 / 负载均衡'
-                                  '在上方流行为里选',
+                              title: '本规则手动指定节点',
+                              subtitle: manualNode
+                                  ? context.pick(
+                                      '只管本规则：固定下面选的节点。'
+                                          '保存本规则后生效；故障时是否换，'
+                                          '看下方全局开关。',
+                                      'This rule only: pins the node '
+                                          'picked below. Applies when this '
+                                          'rule is saved; whether a fault '
+                                          'switches it is the global switch '
+                                          'below.',
+                                    )
+                                  : context.pick(
+                                      '只管本规则：关则跟随出口池模式，'
+                                          '本规则不单独固定节点。'
+                                          '保存本规则后生效。',
+                                      'This rule only: off follows the '
+                                          'exit pool mode and does not pin '
+                                          'its own node. Applies when this '
+                                          'rule is saved.',
+                                    ),
                               value: manualNode,
                               onChanged: (bool v) => setSheetState(() {
                                 manualNode = v;
-                                selector =
-                                    v ? SelectorType.manual : SelectorType.auto;
+                                selector = v
+                                    ? SelectorType.manual
+                                    : pool?.selectorType ?? SelectorType.auto;
+                                if (!v) nodeId = pool?.selectedNodeId;
                               }),
                             ),
+                            if (manualNode)
+                              ManualFailoverSwitchRow(
+                                subtitle: context.pick(
+                                  '全局开关：改动立即生效，影响所有手动池'
+                                      '和手动指定规则，不用等保存本规则。',
+                                  'Global switch: applies immediately '
+                                      'to every manual pool and pinned '
+                                      'rule; no need to save this rule.',
+                                ),
+                                value: widget.controller?.settings
+                                        .manualFailoverEnabled ??
+                                    _engine.manualFailoverEnabled,
+                                onChanged: (bool v) => setSheetState(() {
+                                  if (widget.controller != null) {
+                                    widget.controller!.updateSettings(
+                                      (AppSettings settings) =>
+                                          settings.manualFailoverEnabled = v,
+                                    );
+                                  } else {
+                                    _engine.setManualFailoverEnabled(v);
+                                  }
+                                }),
+                                event: policy == null
+                                    ? null
+                                    : _engine.latestManualFailoverForPolicy(
+                                        policy.id),
+                              ),
                             if (manualNode) ...<Widget>[
                               Text(
                                 pool == null
@@ -7229,11 +7429,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                   onSelected: (String id) =>
                                       setSheetState(() => nodeId = id),
                                 ),
-                            ] else
-                              Text(
-                                '自动：定期测速，始终使用延迟最低的节点。',
-                                style: AppText.of(context).caption(),
-                              ),
+                            ],
                           ] else
                             Text(
                               behaviour == 'failover'
@@ -7429,6 +7625,15 @@ class _StrategyPageState extends State<StrategyPage> {
     final ExitPool? pool = _profile.poolById(poolId);
     final List<ProxyNode> members =
         pool == null ? <ProxyNode>[] : _engine.poolMembers(pool);
+    // 手动指定关 = follow the exit pool mode: mirror the pool's
+    // selector (and its pin, when the pool itself is manual) so
+    // the compiler routes this rule exactly like the pool, and
+    // later pool mode changes keep syncing it. On = this rule's
+    // own manual pin, fault-switching under the global switch.
+    if (behaviour == 'proxy' && !manualNode && pool != null) {
+      selector = pool.selectorType;
+      nodeId = pool.selectedNodeId;
+    }
     final String? pickedNodeId = members.any((ProxyNode n) => n.id == nodeId)
         ? nodeId
         : (members.isEmpty ? null : members.first.id);

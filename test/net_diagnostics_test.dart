@@ -79,21 +79,116 @@ void main() {
     });
 
     test('IPv6 probe rejects IPv4 answers and falls back', () async {
+      final List<String> seen = <String>[];
       final PublicIpProbe probe = await fetchPublicIp(
         ipv6: true,
         fetcher: (String url,
             {int proxyPort = 0,
             Duration timeout = const Duration(seconds: 10)}) async {
+          seen.add(url);
           if (url == kPublicIp6Url) {
             return const FetchResult(
                 statusCode: 200, body: '{"ip":"192.0.2.1"}');
           }
-          return const FetchResult(
-              statusCode: 200, body: '{"ip":"2001:db8::7"}');
+          // Plain-text echo body (icanhazip / ipw / ident.me).
+          return const FetchResult(statusCode: 200, body: '2001:db8::7\n');
         },
       );
       expect(probe.ip, '2001:db8::7');
-      expect(probe.source, 'ipv6.geojs.io');
+      expect(probe.source, 'ipv6.icanhazip.com');
+      expect(seen, <String>[kPublicIp6Url, kPublicIp6IcanhazipUrl]);
+      // Five AAAA-only sources, in probe order.
+      expect(kPublicIp6Urls, <String>[
+        kPublicIp6Url,
+        kPublicIp6IcanhazipUrl,
+        kPublicIp6IpwUrl,
+        kPublicIp6GeoJsUrl,
+        kPublicIp6IdentMeUrl,
+      ]);
+    });
+
+    test('IPv6 api6+icanhazip timeout still lands via 6.ipw.cn', () async {
+      // The screenshot case: the old two foreign sources both
+      // timed out on the direct baseline. The domestic echo
+      // now answers before geojs is even tried.
+      final List<String> seen = <String>[];
+      final PublicIpProbe probe = await fetchPublicIp(
+        ipv6: true,
+        fetcher: (String url,
+            {int proxyPort = 0,
+            Duration timeout = const Duration(seconds: 10)}) async {
+          seen.add(url);
+          if (url == kPublicIp6IpwUrl) {
+            return const FetchResult(statusCode: 200, body: '2001:db8::8');
+          }
+          return const FetchResult(error: '请求超时');
+        },
+      );
+      expect(probe.ip, '2001:db8::8');
+      expect(probe.source, '6.ipw.cn');
+      expect(seen, <String>[
+        kPublicIp6Url,
+        kPublicIp6IcanhazipUrl,
+        kPublicIp6IpwUrl,
+      ]);
+    });
+
+    test('IPv6 timed-out source retries once with longer timeout', () async {
+      final List<(String, Duration)> calls = <(String, Duration)>[];
+      int api6Calls = 0;
+      final PublicIpProbe probe = await fetchPublicIp(
+        ipv6: true,
+        fetcher: (String url,
+            {int proxyPort = 0,
+            Duration timeout = const Duration(seconds: 10)}) async {
+          calls.add((url, timeout));
+          if (url == kPublicIp6Url) {
+            api6Calls++;
+            return api6Calls == 1
+                ? const FetchResult(error: '请求超时')
+                : const FetchResult(
+                    statusCode: 200, body: '{"ip":"2001:db8::9"}');
+          }
+          // Fast failures are not retried.
+          return const FetchResult(statusCode: 503, body: 'busy');
+        },
+      );
+      expect(probe.ip, '2001:db8::9');
+      expect(probe.source, 'api6.ipify.org');
+      expect(calls.length, 6);
+      expect(calls.first.$2, const Duration(seconds: 6));
+      expect(calls.last.$1, kPublicIp6Url);
+      expect(calls.last.$2, kPublicIp6RetryTimeout);
+      expect(kPublicIp6RetryTimeout, greaterThan(const Duration(seconds: 6)));
+    });
+
+    test('IPv6 all sources fail: every source reason is named', () async {
+      final List<String> seen = <String>[];
+      final PublicIpProbe probe = await fetchPublicIp(
+        ipv6: true,
+        fetcher: (String url,
+            {int proxyPort = 0,
+            Duration timeout = const Duration(seconds: 10)}) async {
+          seen.add(url);
+          return const FetchResult(error: '请求超时');
+        },
+      );
+      expect(probe.ip, isNull);
+      // First pass over all five, then one retry of each
+      // timed-out source (instant failures leave budget).
+      expect(seen.length, 10);
+      for (final String source in <String>[
+        'api6.ipify.org',
+        'ipv6.icanhazip.com',
+        '6.ipw.cn',
+        'ipv6.geojs.io',
+        'v6.ident.me',
+      ]) {
+        expect(probe.error, contains('$source 请求超时'), reason: source);
+      }
+      expect(probe.error, contains('重试 1 次仍未测到'));
+      // Each source named exactly once despite the retry.
+      expect('api6.ipify.org'.allMatches(probe.error!).length, 1);
     });
 
     test('missing baseline verdict carries the probe reason', () {

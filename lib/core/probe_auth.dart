@@ -85,6 +85,17 @@ const String kProbeDirectUsername = 'probe-__direct__';
 /// Measurement username pinned to exit pool [poolId].
 String probeUsernameForPool(String poolId) => '$kProbeUsernamePrefix$poolId';
 
+/// Measurement username pinned to one rule's manual exit
+/// （规则手动指定节点）: the compiler routes it to that policy's
+/// own selector outbound, so a directed fault probe measures
+/// exactly the node the rule pins — not whatever the shared pool
+/// currently selects. A pool literally id'd `policy-<policyId>`
+/// would collide with this name; the compiler de-duplicates
+/// usernames (pool first) and the engine then falls back to a
+/// direct TCP probe for that rule instead of measuring the pool.
+String probeUsernameForPolicy(String policyId) =>
+    '${kProbeUsernamePrefix}policy-$policyId';
+
 /// Whether [username] is a reserved measurement username
 /// (per-pool probe or the direct probe). The match simulator
 /// uses this: simulated app traffic is never authenticated as a

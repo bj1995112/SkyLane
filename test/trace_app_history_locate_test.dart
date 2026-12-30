@@ -1,0 +1,367 @@
+// 链路追踪应用测试历史 + 指定节点定位统一设计：
+// - traceAppHistory persists (name + package, newest first,
+//   deduped, capped), engine record/remove, chips fill + delete.
+// - NodePickerList （规则编辑手动指定节点） opens with a
+//   当前指定 banner, the bounded list already scrolled to the
+//   designated row, and the shared ◎ 定位已选 button (clearing a
+//   search that hides the pick).
+// - PoolExpansionPanel shows the same banner design （当前节点 +
+//   basis) with the one ◎ 定位当前 button.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/app_store.dart';
+import 'package:skylane/ui/mock_data.dart';
+import 'package:skylane/ui/pages/strategy_page.dart';
+import 'package:skylane/ui/widgets/node_picker.dart';
+import 'package:skylane/ui/widgets/pool_expansion_panel.dart';
+
+ExitNode _exitNode(int i) => ExitNode(
+      id: 'n$i',
+      name: '节点 ${i.toString().padLeft(2, '0')}',
+      regionCode: 'JP',
+      regionName: '日本',
+      city: '',
+      protocol: 'VLESS',
+      // Latency rises with i so the default 延迟 sort keeps the
+      // numeric order and n35 really is deep in the list.
+      latencyMs: 40 + i,
+      jitterMs: 0,
+      lossPercent: 0,
+      score: 80,
+      loadPercent: 0,
+      uptimePercent: 0,
+      downloadMbps: 0,
+      uploadMbps: 0,
+      exitIp: '',
+      sourceName: '手动添加',
+      latencyLabel: '${40 + i} ms',
+    );
+
+void main() {
+  setUpAll(() {
+    const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methods, (MethodCall call) async => null);
+    const MethodChannel events = MethodChannel('com.skylane.app/kernel_events');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(events, (MethodCall call) async => null);
+  });
+
+  group('traceAppHistory persistence', () {
+    test('round-trips; old state without the key loads empty', () {
+      final AppSettings restored = AppSettings.fromJson(
+        AppSettings(traceAppHistory: const <TraceAppHistoryEntry>[
+          TraceAppHistoryEntry(name: '微信', packageName: 'com.tencent.mm'),
+          TraceAppHistoryEntry(name: '哔哩哔哩', packageName: 'tv.danmaku.bili'),
+        ]).toJson(),
+      );
+      expect(
+        restored.traceAppHistory.map((TraceAppHistoryEntry e) => e.packageName),
+        <String>['com.tencent.mm', 'tv.danmaku.bili'],
+      );
+      expect(restored.traceAppHistory.first.name, '微信');
+      expect(
+          AppSettings.fromJson(<String, dynamic>{}).traceAppHistory, isEmpty);
+    });
+
+    test('parse drops junk, dedupes by package, caps at 12', () {
+      final AppSettings restored = AppSettings.fromJson(<String, dynamic>{
+        'traceAppHistory': <Object?>[
+          <String, dynamic>{'name': '', 'packageName': 'com.a'},
+          <String, dynamic>{'name': '重复', 'packageName': 'com.a'},
+          <String, dynamic>{'name': '无包名', 'packageName': ''},
+          'junk',
+          for (int i = 0; i < 15; i++)
+            <String, dynamic>{'name': '应用$i', 'packageName': 'com.app$i'},
+        ],
+      });
+      expect(restored.traceAppHistory, hasLength(12));
+      // Missing display name falls back to the package name; the
+      // newest (first) duplicate wins.
+      expect(restored.traceAppHistory.first.name, 'com.a');
+      expect(
+        restored.traceAppHistory
+            .where((TraceAppHistoryEntry e) => e.packageName == 'com.a'),
+        hasLength(1),
+      );
+    });
+
+    test('engine records newest-first, dedupes, caps, deletes one', () {
+      final AppController app = AppController();
+      final EngineController engine = EngineController(app: app);
+      addTearDown(engine.dispose);
+      addTearDown(app.dispose);
+      engine.recordTraceAppHistory(name: '微信', packageName: 'com.tencent.mm');
+      engine.recordTraceAppHistory(
+          name: '哔哩哔哩', packageName: 'tv.danmaku.bili');
+      // Re-testing refreshes the name and moves it back to front.
+      engine.recordTraceAppHistory(name: '微信新版', packageName: 'com.tencent.mm');
+      expect(
+        engine.traceAppHistory.map((TraceAppHistoryEntry e) => e.packageName),
+        <String>['com.tencent.mm', 'tv.danmaku.bili'],
+      );
+      expect(engine.traceAppHistory.first.name, '微信新版');
+      engine.removeTraceAppHistory('com.tencent.mm');
+      expect(
+        engine.traceAppHistory.map((TraceAppHistoryEntry e) => e.packageName),
+        <String>['tv.danmaku.bili'],
+      );
+      for (int i = 0; i < 15; i++) {
+        engine.recordTraceAppHistory(name: '应用$i', packageName: 'com.app$i');
+      }
+      expect(engine.traceAppHistory, hasLength(12));
+      expect(engine.traceAppHistory.first.packageName, 'com.app14');
+      // Blank package never records.
+      engine.recordTraceAppHistory(name: '空', packageName: '  ');
+      expect(engine.traceAppHistory, hasLength(12));
+    });
+  });
+
+  testWidgets('picker opens on the designated row with banner + ◎ button',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(16),
+            child: NodePickerList(
+              nodes: <ExitNode>[for (int i = 1; i <= 40; i++) _exitNode(i)],
+              selectedId: 'n35',
+              onSelected: (_) {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+    // Auto-locate refinement runs over a few frames.
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+
+    // Banner names the pick before any scrolling; one ◎ button.
+    expect(find.byKey(const ValueKey<String>('node-picker-current-banner')),
+        findsOneWidget);
+    expect(find.text('当前指定'), findsOneWidget);
+    expect(find.text('定位已选'), findsOneWidget);
+    expect(find.byIcon(Icons.my_location_outlined), findsWidgets);
+    // Banner + the located row both show the designated node.
+    expect(find.text('节点 35'), findsNWidgets(2));
+    expect(find.textContaining('日本 · VLESS · 75 ms'), findsOneWidget);
+
+    // The selected row is inside the bounded list viewport on
+    // open (auto-located), and the list head is scrolled away.
+    final Rect listRect = tester.getRect(find.byType(ListView));
+    final Rect rowRect = tester.getRect(
+      find.ancestor(
+        of: find.text('节点 35').last,
+        matching: find.byType(NodePickerRow),
+      ),
+    );
+    expect(rowRect.top, greaterThanOrEqualTo(listRect.top));
+    expect(rowRect.bottom, lessThanOrEqualTo(listRect.bottom + 1));
+    expect(find.text('节点 01'), findsNothing);
+
+    // A search hiding the pick + ◎ tap clears it and re-locates.
+    await tester.enterText(find.byType(TextField).first, '节点 01');
+    await tester.pump(const Duration(milliseconds: 300));
+    // Row + the search field's own text.
+    expect(find.text('节点 01'), findsNWidgets(2));
+    expect(find.text('节点 35'), findsOneWidget); // banner only
+    await tester.tap(find.byKey(const ValueKey<String>('node-picker-locate')));
+    await tester.pump(const Duration(milliseconds: 600));
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      isEmpty,
+    );
+    final Rect relocated = tester.getRect(
+      find.ancestor(
+        of: find.text('节点 35').last,
+        matching: find.byType(NodePickerRow),
+      ),
+    );
+    expect(relocated.top, greaterThanOrEqualTo(listRect.top));
+    expect(relocated.bottom, lessThanOrEqualTo(listRect.bottom + 1));
+    // Let the locate glow timer finish.
+    await tester.pump(const Duration(seconds: 3));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('picker with no pick says so in the banner',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: NodePickerList(
+            nodes: <ExitNode>[_exitNode(1), _exitNode(2)],
+            selectedId: null,
+            onSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('当前指定'), findsOneWidget);
+    expect(find.text('尚未指定节点'), findsOneWidget);
+    expect(find.text('定位已选'), findsOneWidget);
+    await tester.tap(find.text('定位已选'));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.textContaining('尚未指定节点，先在下方列表里选一个'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('banner survives 320px + 2x text with a long node name',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(320, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        builder: (BuildContext context, Widget? child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: const TextScaler.linear(2)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: NodePickerList(
+            nodes: <ExitNode>[_exitNode(1), _exitNode(2)],
+            selectedId: 'n1',
+            onSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('当前指定'), findsOneWidget);
+    expect(find.text('定位已选'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('pool panel banner: current node + basis + one ◎ button',
+      (WidgetTester tester) async {
+    final AppController app = AppController();
+    addTearDown(app.dispose);
+    app.state.manualNodes.addAll(<ProxyNode>[
+      for (int i = 1; i <= 3; i++)
+        ProxyNode(
+          id: 'n$i',
+          name: '节点 ${i.toString().padLeft(2, '0')}',
+          protocol: ProxyProtocol.vless,
+          server: 'n$i.example.com',
+          port: 443,
+          uuid: '00000000-0000-4000-8000-000000000001',
+          region: 'JP',
+        ),
+    ]);
+    tester.view.physicalSize = const Size(390, 1200);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: PoolExpansionPanel(
+              group: const ExitGroup(
+                id: 'pool-main',
+                name: 'Proxy',
+                purpose: '',
+                mode: '手动选择',
+                candidateIds: <String>['n1', 'n2', 'n3'],
+                selectedExitId: 'n2',
+                ruleCount: 0,
+                description: '',
+              ),
+              nodes: <ExitNode>[_exitNode(1), _exitNode(2), _exitNode(3)],
+              isPool: false,
+              connected: false,
+              controller: app,
+              onEditPool: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(CurrentNodeBanner), findsOneWidget);
+    expect(find.text('当前节点'), findsOneWidget);
+    // Banner + member row both name the current node.
+    expect(find.text('节点 02'), findsNWidgets(2));
+    expect(find.textContaining('手动固定 · VLESS'), findsOneWidget);
+    // Exactly one locate entry (the banner button).
+    expect(find.text('定位当前'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('trace app history chips fill and delete single entries',
+      (WidgetTester tester) async {
+    final AppController app = AppController();
+    final EngineController engine = EngineController(app: app);
+    addTearDown(engine.dispose);
+    addTearDown(app.dispose);
+    app.state.settings.traceAppHistory.addAll(const <TraceAppHistoryEntry>[
+      TraceAppHistoryEntry(name: '微信', packageName: 'com.tencent.mm'),
+      TraceAppHistoryEntry(name: '哔哩哔哩', packageName: 'tv.danmaku.bili'),
+    ]);
+    tester.view.physicalSize = const Size(390, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: StrategyPage(engine: engine, controller: app, traceOnly: true),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 500));
+
+    expect(find.textContaining('最近测过'), findsOneWidget);
+    final Finder wechatChip =
+        find.byKey(const ValueKey<String>('trace-app-history-com.tencent.mm'));
+    final Finder biliChip =
+        find.byKey(const ValueKey<String>('trace-app-history-tv.danmaku.bili'));
+    expect(wechatChip, findsOneWidget);
+    expect(biliChip, findsOneWidget);
+
+    // Tap the chip body (not its ×) fills the app + checks 应用.
+    await tester.tapAt(tester.getTopLeft(biliChip) + const Offset(36, 22));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('tv.danmaku.bili'), findsOneWidget);
+    final Checkbox appCheck = tester.widget<Checkbox>(
+      find.byKey(const ValueKey<String>('trace-check-app')),
+    );
+    expect(appCheck.value, isTrue);
+
+    // × deletes only that entry; the filled selection stays.
+    await tester.tap(
+      find.byKey(
+          const ValueKey<String>('trace-app-history-delete-com.tencent.mm')),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(wechatChip, findsNothing);
+    expect(biliChip, findsOneWidget);
+    expect(
+      engine.traceAppHistory.map((TraceAppHistoryEntry e) => e.packageName),
+      <String>['tv.danmaku.bili'],
+    );
+    expect(find.text('tv.danmaku.bili'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+}

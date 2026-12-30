@@ -182,7 +182,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(pool().selectorType, SelectorType.manual);
     expect(pool().selectedNodeId, '2');
-    expect(find.textContaining('手动：固定当前节点'), findsOneWidget);
+    expect(find.textContaining('手动：固定所选节点，不定期测速'), findsOneWidget);
+    expect(find.textContaining('确认故障后切同池最快可用节点'), findsWidgets);
+    expect(find.byKey(const ValueKey<String>('manual-failover-switch')),
+        findsOneWidget);
     expect(find.text('香港 01'), findsNothing);
     expect(find.text('恢复自动选择'), findsNothing);
 
@@ -324,6 +327,179 @@ void main() {
     await tester.enterText(find.byType(TextField).last, '节点08');
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('节点08'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'exit card: other pools are mini-cards, rule-pinned node shows '
+      'and re-picks without touching the pool', (WidgetTester tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    const String longNode = '🇺🇸 美国超长指定节点名称用于测试规则行两行省略不溢出 ✨✨✨ 专线';
+    final List<ProxyNode> nodes = <ProxyNode>[
+      _node('1', '香港 01', 'HK'),
+      _node('2', '日本 01', 'JP'),
+      _node('3', longNode, 'US'),
+    ];
+    controller.recordLatencyOutcomes(
+      <String, ({int? ms, String? error})>{
+        '1': (ms: 90, error: null),
+        '2': (ms: 60, error: null),
+        '3': (ms: 180, error: null),
+      },
+      source: 'urltest',
+    );
+    controller.setHomeCards(<String>[HomeCards.exit]);
+    FlowPolicy policy(
+      String id,
+      String name, {
+      String poolId = 'pool-proxy',
+      SelectorType selector = SelectorType.auto,
+      String? selected,
+      bool enabled = true,
+    }) =>
+        FlowPolicy(
+          id: id,
+          name: name,
+          flowClass: FlowClass(id: 'class-$id', name: name),
+          poolId: poolId,
+          selectorType: selector,
+          selectedNodeId: selected,
+          enabled: enabled,
+        );
+    engine.applyProfile(
+      engine.profile.copyWith(
+        finalPoolId: 'pool-proxy',
+        finalDirect: false,
+        pools: <ExitPool>[
+          ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+          ExitPool(id: 'pool-stream', name: '流媒体池', includeAll: true),
+          ExitPool(id: 'pool-idle', name: '闲置池', includeAll: true),
+        ],
+        policies: <FlowPolicy>[
+          policy('rule-1', '我的自定义规则',
+              selector: SelectorType.manual, selected: '3'),
+          policy('rule-stream', '流媒体', poolId: 'pool-stream'),
+          // Disabled pin and a stale pick on an auto rule are
+          // ignored by the compiler, so neither shows a row.
+          policy('rule-off', '已停用规则',
+              selector: SelectorType.manual, selected: '1', enabled: false),
+          policy('rule-stale', '自动规则残留指定', selected: '1'),
+        ],
+      ),
+    );
+    // Seed engine nodes last (controller writes sync from the
+    // empty data layer in this harness).
+    engine.setNodes(nodes);
+
+    tester.view.physicalSize = const Size(720, 3600);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: DashboardPage(
+            engine: engine,
+            controller: controller,
+            exits: <ExitNode>[
+              for (final ProxyNode node in nodes)
+                exitNodeOf(
+                  node,
+                  sourceName: '测试订阅',
+                  latency: controller.latencyOf(node.id),
+                ),
+            ],
+            selectedExit: exitNodeOf(
+              nodes[1],
+              sourceName: '测试订阅',
+              latency: controller.latencyOf(nodes[1].id),
+            ),
+            onToggleConnection: () async {},
+            onExitSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+
+    Finder inRow(String key, Finder matching) => find.descendant(
+          of: find.byKey(ValueKey<String>(key)),
+          matching: matching,
+        );
+
+    // Other pool: tinted mini-card, pool + mode badge, current
+    // node, basis/probe detail and latency all in one row.
+    expect(find.text('其他路线'), findsOneWidget);
+    expect(inRow('exit-route-pool-pool-stream', find.text('流媒体池')),
+        findsOneWidget);
+    expect(
+        inRow('exit-route-pool-pool-stream', find.text('自动')), findsOneWidget);
+    expect(inRow('exit-route-pool-pool-stream', find.text('日本 01')),
+        findsOneWidget);
+    expect(inRow('exit-route-pool-pool-stream', find.text('60 ms')),
+        findsOneWidget);
+    // Basis + last probe time ride the caption line.
+    expect(
+      inRow('exit-route-pool-pool-stream', find.textContaining('预计 · ')),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-stream', find.textContaining('已测速')),
+      findsOneWidget,
+    );
+
+    // Rule-pinned exit: rule name · pinned node · latency ·
+    // 规则指定， long node name capped at two lines.
+    expect(
+        inRow('exit-route-rule-rule-1', find.text('我的自定义规则')), findsOneWidget);
+    expect(inRow('exit-route-rule-rule-1', find.text('规则指定')), findsOneWidget);
+    final Finder pinnedName =
+        inRow('exit-route-rule-rule-1', find.text(longNode));
+    expect(pinnedName, findsOneWidget);
+    expect(tester.widget<Text>(pinnedName).maxLines, 2);
+    expect(tester.widget<Text>(pinnedName).overflow, TextOverflow.ellipsis);
+    expect(
+        inRow('exit-route-rule-rule-1', find.text('180 ms')), findsOneWidget);
+    expect(
+      inRow('exit-route-rule-rule-1', find.textContaining('经「Proxy」池')),
+      findsOneWidget,
+    );
+    expect(find.text('已停用规则'), findsNothing);
+    expect(find.text('自动规则残留指定'), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Idle pools stay folded until expanded.
+    expect(find.text('闲置路线 1'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
+        findsNothing);
+    await tester.ensureVisible(find.text('闲置路线 1'));
+    await tester.tap(find.text('闲置路线 1'));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
+        findsOneWidget);
+
+    // Tap the rule row: node picker scoped to the rule; picking
+    // rewrites only this rule, never the pool selector.
+    await tester.ensureVisible(
+        find.byKey(const ValueKey<String>('exit-route-rule-rule-1')));
+    await tester
+        .tap(find.byKey(const ValueKey<String>('exit-route-rule-rule-1')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('规则指定节点：点按节点改为该规则的固定出口'), findsOneWidget);
+    await tester.tap(find.text('香港 01').last);
+    await tester.pump(const Duration(milliseconds: 400));
+    final FlowPolicy rule =
+        engine.profile.policies.firstWhere((FlowPolicy p) => p.id == 'rule-1');
+    expect(rule.selectedNodeId, '1');
+    expect(rule.selectorType, SelectorType.manual);
+    final ExitPool proxy =
+        engine.profile.pools.firstWhere((ExitPool p) => p.id == 'pool-proxy');
+    expect(proxy.selectorType, SelectorType.auto);
+    expect(proxy.selectedNodeId, isNull);
+    expect(inRow('exit-route-rule-rule-1', find.text('香港 01')), findsOneWidget);
+    expect(inRow('exit-route-rule-rule-1', find.text('90 ms')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

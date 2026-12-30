@@ -161,6 +161,177 @@ String _exitProbeTimingFromJson(Object? raw) {
   return '${seconds.clamp(10, 86400)}';
 }
 
+/// Parse persisted 链路追踪 app history: entries without a package
+/// name drop out, a missing display name falls back to the package
+/// name, duplicates keep the newest (first) occurrence, capped at
+/// 12 so a hand-edited state file cannot flood the chips row.
+List<TraceAppHistoryEntry> _traceAppHistoryFromJson(Object? raw) {
+  if (raw is! List) return <TraceAppHistoryEntry>[];
+  final Set<String> seen = <String>{};
+  final List<TraceAppHistoryEntry> entries = <TraceAppHistoryEntry>[];
+  for (final Object? item in raw) {
+    if (item is! Map) continue;
+    final TraceAppHistoryEntry entry = TraceAppHistoryEntry.fromJson(
+      item.map(
+        (dynamic k, dynamic v) => MapEntry<String, dynamic>(k.toString(), v),
+      ),
+    );
+    final String packageName = entry.packageName.trim();
+    if (packageName.isEmpty || !seen.add(packageName)) continue;
+    entries.add(TraceAppHistoryEntry(
+      name: entry.name.trim().isEmpty ? packageName : entry.name.trim(),
+      packageName: packageName,
+    ));
+    if (entries.length >= 12) break;
+  }
+  return entries;
+}
+
+/// One app previously tested in 链路追踪 (newest first in
+/// [AppSettings.traceAppHistory], capped by the engine). Only the
+/// display name + package name persist — no icon bytes — so a
+/// history chip can refill the picker field even after a restart;
+/// the package name is the match key, the name is just the label.
+class TraceAppHistoryEntry {
+  const TraceAppHistoryEntry({required this.name, required this.packageName});
+
+  final String name;
+  final String packageName;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'name': name,
+        'packageName': packageName,
+      };
+
+  factory TraceAppHistoryEntry.fromJson(Map<String, dynamic> json) =>
+      TraceAppHistoryEntry(
+        name: json['name']?.toString() ?? '',
+        packageName: json['packageName']?.toString() ?? '',
+      );
+}
+
+/// One confirmed manual-node fault switch （手动故障切换）: the
+/// pinned node failed a real probe twice (evidence + directed
+/// retest, or two directed probes after a data-plane health
+/// failure) and the pin moved to the fastest available member of
+/// the same pool, staying in manual mode. Persisted in
+/// [AppSettings.manualFailoverEvents] (newest first, capped) so
+/// the exit card / pool row / rule row can still explain the
+/// switch after a restart; a user-initiated node change clears
+/// the matching event instead of leaving a stale explanation.
+class ManualFailoverEvent {
+  const ManualFailoverEvent({
+    required this.at,
+    required this.scope,
+    required this.poolId,
+    this.policyId,
+    required this.fromNodeId,
+    required this.fromNodeName,
+    required this.toNodeId,
+    required this.toNodeName,
+    required this.reason,
+  });
+
+  final DateTime at;
+
+  /// `pool` （出口池手动） or `policy` （规则手动指定节点）.
+  final String scope;
+  final String poolId;
+  final String? policyId;
+  final String fromNodeId;
+  final String fromNodeName;
+  final String toNodeId;
+  final String toNodeName;
+
+  /// Failure wording of the confirming probe （超时 / 未连通）.
+  final String reason;
+
+  /// Identity of the pin this event explains; one live event per
+  /// key (a newer switch for the same pin replaces the older).
+  String get key => scope == 'policy' ? 'policy:$policyId' : 'pool:$poolId';
+
+  static String _clock(DateTime at, DateTime now) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    final bool sameDay =
+        at.year == now.year && at.month == now.month && at.day == now.day;
+    return sameDay
+        ? '${two(at.hour)}:${two(at.minute)}'
+        : '${at.month}/${at.day} ${two(at.hour)}:${two(at.minute)}';
+  }
+
+  /// One-line explanation for the exit card / pool row / rule
+  /// row: when, why, from where to where, and that the mode is
+  /// still manual (the switch never flips the pool to auto).
+  String describe({bool english = false, DateTime? now}) {
+    final String clock = _clock(at, now ?? DateTime.now());
+    if (english) {
+      final String why = reason == '超时' ? 'timed out' : 'unreachable';
+      return '$clock switched after a confirmed fault: '
+          '$fromNodeName $why → $toNodeName, still manual';
+    }
+    return '$clock 因故障已切换：原$fromNodeName$reason→现$toNodeName，仍为手动';
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'at': at.toIso8601String(),
+        'scope': scope,
+        'poolId': poolId,
+        if (policyId != null) 'policyId': policyId,
+        'fromNodeId': fromNodeId,
+        'fromNodeName': fromNodeName,
+        'toNodeId': toNodeId,
+        'toNodeName': toNodeName,
+        'reason': reason,
+      };
+
+  static ManualFailoverEvent? fromJson(Map<String, dynamic> json) {
+    final DateTime? at = DateTime.tryParse(json['at']?.toString() ?? '');
+    final String scope = json['scope']?.toString() ?? '';
+    final String poolId = json['poolId']?.toString() ?? '';
+    final String fromNodeId = json['fromNodeId']?.toString() ?? '';
+    final String toNodeId = json['toNodeId']?.toString() ?? '';
+    if (at == null ||
+        (scope != 'pool' && scope != 'policy') ||
+        poolId.isEmpty ||
+        fromNodeId.isEmpty ||
+        toNodeId.isEmpty ||
+        (scope == 'policy' && (json['policyId']?.toString() ?? '').isEmpty)) {
+      return null;
+    }
+    return ManualFailoverEvent(
+      at: at,
+      scope: scope,
+      poolId: poolId,
+      policyId: json['policyId']?.toString(),
+      fromNodeId: fromNodeId,
+      fromNodeName: json['fromNodeName']?.toString() ?? fromNodeId,
+      toNodeId: toNodeId,
+      toNodeName: json['toNodeName']?.toString() ?? toNodeId,
+      reason: json['reason']?.toString() ?? '未连通',
+    );
+  }
+}
+
+/// Parse persisted manual-failover events: malformed entries drop
+/// out, one event per pin key (newest first wins), capped at 20.
+List<ManualFailoverEvent> _manualFailoverEventsFromJson(Object? raw) {
+  if (raw is! List) return <ManualFailoverEvent>[];
+  final Set<String> seen = <String>{};
+  final List<ManualFailoverEvent> events = <ManualFailoverEvent>[];
+  for (final Object? item in raw) {
+    if (item is! Map) continue;
+    final ManualFailoverEvent? event = ManualFailoverEvent.fromJson(
+      item.map(
+        (dynamic k, dynamic v) => MapEntry<String, dynamic>(k.toString(), v),
+      ),
+    );
+    if (event == null || !seen.add(event.key)) continue;
+    events.add(event);
+    if (events.length >= 20) break;
+  }
+  return events;
+}
+
 /// Fields added for the tools/settings redraw (2026-12-28) are all
 /// optional in JSON: [AppSettings.fromJson] falls back to the defaults
 /// below when a key is absent, so state files written by older builds
@@ -208,6 +379,7 @@ class AppSettings {
     this.homeAnimationDefaultMigrated = true,
     this.urltestIntervalMinutes = 15,
     this.urltestToleranceMs = 50,
+    this.manualFailoverEnabled = true,
     this.interruptExistConnections = false,
     this.dnsEcsSubnet = '',
     this.dnsCacheCapacity = 0,
@@ -254,6 +426,8 @@ class AppSettings {
     List<String>? customProbeDomains,
     List<String>? simHistory,
     List<String>? traceEnabledConditions,
+    List<TraceAppHistoryEntry>? traceAppHistory,
+    List<ManualFailoverEvent>? manualFailoverEvents,
     List<String>? toolsExpandedGroups,
     List<CustomUnlockTarget>? customUnlockTargets,
   })  : automationRules = automationRules ?? <AutomationRule>[],
@@ -264,6 +438,8 @@ class AppSettings {
         simHistory = simHistory ?? <String>[],
         traceEnabledConditions =
             traceEnabledConditions ?? <String>['domain', 'app'],
+        traceAppHistory = traceAppHistory ?? <TraceAppHistoryEntry>[],
+        manualFailoverEvents = manualFailoverEvents ?? <ManualFailoverEvent>[],
         toolsExpandedGroups = toolsExpandedGroups ?? <String>[],
         customUnlockTargets = customUnlockTargets ?? <CustomUnlockTarget>[],
         perAppPackages = perAppPackages ?? <String>[];
@@ -508,6 +684,22 @@ class AppSettings {
   /// Recommended 50.
   int urltestToleranceMs;
 
+  /// Manual fault switching （手动故障切换）, default on: a manual
+  /// pin (pool or rule-specified node) is never probed on a timer
+  /// and never moves for latency, but when a real probe confirms
+  /// the pinned node is dead (evidence + directed retest, or a
+  /// directed retest after a data-plane health failure) the pin
+  /// moves to the fastest available member of the same pool and
+  /// stays manual. One global switch, edited from the home exit
+  /// card, the pool panel, the rule editor and settings 测速区 —
+  /// all four read/write this one field. Off: a dead manual node
+  /// stays pinned until the user moves it.
+  bool manualFailoverEnabled;
+
+  /// Recent confirmed manual fault switches, newest first
+  /// (capped at 20, one per pin). See [ManualFailoverEvent].
+  final List<ManualFailoverEvent> manualFailoverEvents;
+
   /// Interrupt existing connections when a group's selected
   /// outbound changes (manual live switch / urltest re-pick),
   /// compiled to `interrupt_exist_connections`. Off keeps
@@ -564,6 +756,10 @@ class AppSettings {
   /// network / protocol。未勾选的值保留填写但不参与判定。
   final List<String> traceEnabledConditions;
 
+  /// 链路追踪测过的应用（最新在前，引擎封顶 12 条、按包名去重）：
+  /// 应用选择处以历史 chips 展示，点按填入、可单条删除。
+  final List<TraceAppHistoryEntry> traceAppHistory;
+
   /// 工具页已展开的分组键：diag / system / prefs。
   /// 默认空 = 全部折叠，只露组头与摘要。
   final List<String> toolsExpandedGroups;
@@ -617,6 +813,10 @@ class AppSettings {
         'homeAnimationDefaultMigrated': homeAnimationDefaultMigrated,
         'urltestIntervalMinutes': urltestIntervalMinutes,
         'urltestToleranceMs': urltestToleranceMs,
+        'manualFailoverEnabled': manualFailoverEnabled,
+        'manualFailoverEvents': manualFailoverEvents
+            .map((ManualFailoverEvent e) => e.toJson())
+            .toList(),
         'interruptExistConnections': interruptExistConnections,
         'dnsEcsSubnet': dnsEcsSubnet,
         'dnsCacheCapacity': dnsCacheCapacity,
@@ -663,6 +863,9 @@ class AppSettings {
         'customProbeDomains': customProbeDomains,
         'simHistory': simHistory,
         'traceEnabledConditions': traceEnabledConditions,
+        'traceAppHistory': traceAppHistory
+            .map((TraceAppHistoryEntry e) => e.toJson())
+            .toList(),
         'toolsExpandedGroups': toolsExpandedGroups,
         'customUnlockTargets': customUnlockTargets
             .map((CustomUnlockTarget t) => t.toJson())
@@ -745,6 +948,11 @@ class AppSettings {
             ((json['urltestToleranceMs'] as num?)?.toInt() ?? 50)
                 .clamp(0, 1000)
                 .toInt(),
+        // Absent (older state) defaults to on, matching the
+        // constructor; only an explicit false turns it off.
+        manualFailoverEnabled: json['manualFailoverEnabled'] != false,
+        manualFailoverEvents:
+            _manualFailoverEventsFromJson(json['manualFailoverEvents']),
         interruptExistConnections: json['interruptExistConnections'] == true,
         dnsEcsSubnet: json['dnsEcsSubnet']?.toString() ?? '',
         dnsCacheCapacity: (json['dnsCacheCapacity'] as num?)?.toInt() ?? 0,
@@ -839,6 +1047,7 @@ class AppSettings {
                 .toSet()
                 .toList()
             : <String>['domain', 'app'],
+        traceAppHistory: _traceAppHistoryFromJson(json['traceAppHistory']),
         toolsExpandedGroups: json['toolsExpandedGroups'] is List
             ? (json['toolsExpandedGroups'] as List)
                 .map((Object? v) => v.toString())
@@ -2180,6 +2389,7 @@ List<String> _damagedStoredStateSections(
           'rulesetAutoUpdate',
           'rulesetDownloadViaProxy',
           'homeAnimationDefaultMigrated',
+          'manualFailoverEnabled',
           'interruptExistConnections',
           'dnsDisableCache',
           'dnsDisableExpire',
@@ -2208,8 +2418,35 @@ List<String> _damagedStoredStateSections(
           'customUnlockTargets',
           'automationRules',
           'automationHistory',
+          'traceAppHistory',
+          'manualFailoverEvents',
         ],
       ) &&
+      (s['manualFailoverEvents'] is! List ||
+          (s['manualFailoverEvents'] as List).every(
+            (Object? e) =>
+                e is Map &&
+                fieldsOk(
+                  e,
+                  strings: const <String>[
+                    'at',
+                    'scope',
+                    'poolId',
+                    'policyId',
+                    'fromNodeId',
+                    'fromNodeName',
+                    'toNodeId',
+                    'toNodeName',
+                    'reason',
+                  ],
+                ),
+          )) &&
+      (s['traceAppHistory'] is! List ||
+          (s['traceAppHistory'] as List).every(
+            (Object? e) =>
+                e is Map &&
+                fieldsOk(e, strings: const <String>['name', 'packageName']),
+          )) &&
       (s['customUnlockTargets'] is! List ||
           (s['customUnlockTargets'] as List).every(
             (Object? e) =>

@@ -442,6 +442,7 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '自动检查更新': 'Auto-check for updates',
   '导入时询问范围': 'Ask import scope',
   '测速预设': 'Speed-test preset',
+  '手动故障切换': 'Manual fault switching',
   '省电': 'Power saver',
   '均衡': 'Balanced',
   '灵敏': 'Sensitive',

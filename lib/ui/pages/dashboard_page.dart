@@ -12,7 +12,8 @@ import '../../data/app_controller.dart';
 import '../../data/daily_traffic.dart';
 import '../../data/home_cards.dart';
 import '../../data/node_probe.dart';
-import '../../data/app_store.dart' show NodeLatency;
+import '../../data/app_store.dart'
+    show AppSettings, ManualFailoverEvent, NodeLatency;
 import '../../data/node_view.dart'
     show exitNodeOf, protocolLabelOf, regionNameOf;
 import '../../platform/kernel_channel.dart';
@@ -20,6 +21,7 @@ import '../mock_data.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/exit_node_tile.dart';
 import '../widgets/log_center.dart';
+import '../widgets/manual_failover_switch.dart';
 import '../widgets/network_card.dart';
 import '../widgets/node_picker.dart';
 import '../widgets/section_card.dart';
@@ -727,6 +729,8 @@ class _DashboardPageState extends State<DashboardPage>
           policy.action.type,
           policy.poolId,
           policy.name,
+          policy.selectorType,
+          policy.selectedNodeId,
           policy.flowClass.packageNames.length,
         ),
       )),
@@ -2050,7 +2054,7 @@ class _DashboardPageState extends State<DashboardPage>
         : '${at.month}/${at.day} ${two(at.hour)}:${two(at.minute)}';
   }
 
-  String _modeNote(ExitPool pool) {
+  String _modeNote(BuildContext context, ExitPool pool) {
     final timing = engine.poolProbeTiming(pool);
     final String interval = _formatInterval(timing.interval);
     return switch (pool.selectorType) {
@@ -2058,7 +2062,10 @@ class _DashboardPageState extends State<DashboardPage>
         '自动：每 $interval 测速选最快，延迟差超过 ${timing.toleranceMs}ms 或故障时切换。',
       SelectorType.smart =>
         '智能：每 $interval 按延迟、失败率和抖动评分，延迟差超过 ${timing.toleranceMs}ms 才切换。',
-      SelectorType.manual => '手动：固定当前节点，不自动测速或切换。',
+      SelectorType.manual => manualModeNote(
+          context,
+          failoverEnabled: widget.controller.settings.manualFailoverEnabled,
+        ),
       SelectorType.failover => '故障转移：每 $interval 检查，当前节点不可用时切换。',
       SelectorType.loadBalance => '负载均衡：每 $interval 测速，在可用节点间分担流量。',
     };
@@ -2137,11 +2144,27 @@ class _DashboardPageState extends State<DashboardPage>
           ),
           child: Text(
             otherMode
-                ? '当前为${_selectorLabel(pool.selectorType)}模式（策略页设置）。${_modeNote(pool)}'
-                : _modeNote(pool),
+                ? '当前为${_selectorLabel(pool.selectorType)}模式（策略页设置）。${_modeNote(context, pool)}'
+                : _modeNote(context, pool),
             style: AppText.of(context).bodySmall(),
           ),
         ),
+        if (pool.selectorType == SelectorType.manual) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          // Same global switch as 代理池面板 / 规则编辑 / 设置测速区：
+          // one settings field, flipping here flips everywhere.
+          ManualFailoverSwitchRow(
+            subtitle: context.pick(
+              '全局开关：改动立即生效，影响所有手动池和手动指定规则。',
+              'Global switch: applies immediately to every manual pool and pinned rule.',
+            ),
+            value: widget.controller.settings.manualFailoverEnabled,
+            onChanged: (bool v) => widget.controller.updateSettings(
+              (AppSettings s) => s.manualFailoverEnabled = v,
+            ),
+            event: engine.latestManualFailoverForPool(pool.id),
+          ),
+        ],
       ],
     );
   }
@@ -2318,9 +2341,25 @@ class _DashboardPageState extends State<DashboardPage>
             policy.enabled && policy.action.type == FlowActionType.direct,
       );
 
-  /// Other pools in one simplified line each. Pools bound to an
-  /// enabled policy (or the final pool) show directly; idle
-  /// pools fold behind one row so the card stays one screen.
+  /// Policies whose rule pins one node by hand （规则指定）:
+  /// enabled, routing, manual selector with a picked node.
+  /// A stale [FlowPolicy.selectedNodeId] left behind by an
+  /// auto/smart rule is ignored by the compiler, so it is not
+  /// shown here either.
+  List<FlowPolicy> get _rulePinnedPolicies => <FlowPolicy>[
+        for (final FlowPolicy policy in engine.profile.policies)
+          if (policy.enabled &&
+              policy.action.type == FlowActionType.route &&
+              policy.selectorType == SelectorType.manual &&
+              policy.selectedNodeId != null)
+            policy,
+      ];
+
+  /// Other pools, rule-pinned exits and the direct route, one
+  /// tinted mini-card each. Pools bound to an enabled policy
+  /// (or the final pool) and rule-pinned exits show directly;
+  /// idle pools fold behind one row so the card stays one
+  /// screen.
   Widget _otherRoutes(BuildContext context, {required ExitPool? primary}) {
     final List<ExitPool> others = <ExitPool>[
       for (final ExitPool pool in engine.profile.pools)
@@ -2329,15 +2368,31 @@ class _DashboardPageState extends State<DashboardPage>
     final List<ExitPool> active = others.where(_poolInUse).toList();
     final List<ExitPool> idle =
         others.where((ExitPool pool) => !_poolInUse(pool)).toList();
-    if (active.isEmpty && idle.isEmpty && !_directRouteInUse) {
+    final List<FlowPolicy> pinned = _rulePinnedPolicies;
+    if (active.isEmpty &&
+        idle.isEmpty &&
+        pinned.isEmpty &&
+        !_directRouteInUse) {
       return const SizedBox.shrink();
     }
+    final bool onlyPinned =
+        active.isEmpty && idle.isEmpty && !_directRouteInUse;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         const SizedBox(height: AppSpacing.md),
-        Divider(height: 1, color: context.palette.border),
+        Padding(
+          padding: const EdgeInsets.only(left: AppSpacing.xxs),
+          child: Text(
+            onlyPinned ? '规则指定路线' : '其他路线',
+            style: AppText.of(context)
+                .caption(context.palette.textSecondary)
+                .copyWith(fontWeight: FontWeight.w700),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.sm),
         for (final ExitPool pool in active) _routeRow(context, pool),
+        for (final FlowPolicy policy in pinned) _ruleRouteRow(context, policy),
         if (_directRouteInUse) _directRouteRow(context),
         if (idle.isNotEmpty) ...<Widget>[
           InkWell(
@@ -2346,24 +2401,27 @@ class _DashboardPageState extends State<DashboardPage>
             borderRadius: BorderRadius.circular(AppRadius.innerCard),
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 44),
-              child: Row(
-                children: <Widget>[
-                  Expanded(
-                    child: Text(
-                      '闲置路线 ${idle.length}',
-                      style: AppText.of(context).bodySmall(),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxs),
+                child: Row(
+                  children: <Widget>[
+                    Expanded(
+                      child: Text(
+                        '闲置路线 ${idle.length}',
+                        style: AppText.of(context).bodySmall(),
+                      ),
                     ),
-                  ),
-                  AnimatedRotation(
-                    turns: _idleRoutesExpanded ? 0.5 : 0,
-                    duration: AppMotion.effective(context, AppMotion.quick),
-                    child: Icon(
-                      Icons.expand_more,
-                      size: 18,
-                      color: context.palette.textMuted,
+                    AnimatedRotation(
+                      turns: _idleRoutesExpanded ? 0.5 : 0,
+                      duration: AppMotion.effective(context, AppMotion.quick),
+                      child: Icon(
+                        Icons.expand_more,
+                        size: 18,
+                        color: context.palette.textMuted,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -2374,98 +2432,359 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  Widget _directRouteRow(BuildContext context) {
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 48),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(
-                '直连',
-                style: AppText.of(context)
-                    .body(context.palette.textPrimary)
-                    .copyWith(fontWeight: FontWeight.w700),
-              ),
-            ),
-            Text(
-              engine.profile.finalDirect ? '本机网络 · 默认出口' : '本机网络',
-              style: AppText.of(context).bodySmall(),
-            ),
-          ],
+  /// Latency wording + colour for one node, shared by the
+  /// route mini-cards: measured value, failure reason, or
+  /// 未测速 when never measured.
+  ({String text, Color color}) _latencyOf(
+    BuildContext context,
+    ProxyNode? node,
+  ) {
+    if (node == null) {
+      return (text: '—', color: context.palette.textMuted);
+    }
+    final Map<String, int?> latencies = _latencyMs;
+    if (!latencies.containsKey(node.id)) {
+      return (text: '未测速', color: context.palette.textMuted);
+    }
+    final int? ms = latencies[node.id];
+    if (ms == null) {
+      return (
+        text: _latencyFailureLabel(node.id) ?? '未连通',
+        color: context.palette.danger,
+      );
+    }
+    return (text: '$ms ms', color: context.palette.latencyColor(ms));
+  }
+
+  /// One tinted, rounded route mini-card: title + mode badge on
+  /// the first line, the (possibly long) node name wrapping to
+  /// at most two lines under it, probe/basis detail as a
+  /// caption, and the latency pinned to the right so long node
+  /// names can never push it off-card.
+  Widget _routeTile(
+    BuildContext context, {
+    required Key key,
+    required IconData icon,
+    required String title,
+    required String badge,
+    required String nodeLabel,
+    required String detail,
+    required String latencyText,
+    required Color latencyColor,
+    VoidCallback? onTap,
+    bool badgeAccent = false,
+    int detailMaxLines = 1,
+  }) {
+    final Color badgeColor =
+        badgeAccent ? context.palette.accentCyan : context.palette.primarySolid;
+    final Widget card = Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.s10,
+      ),
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        border: Border.all(
+          color: context.palette.border.withValues(alpha: 0.45),
         ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: <Widget>[
+          Container(
+            width: AppSpacing.iconTile,
+            height: AppSpacing.iconTile,
+            decoration: BoxDecoration(
+              color: badgeColor.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(AppRadius.iconTile),
+            ),
+            child: Icon(icon, size: 18, color: badgeColor),
+          ),
+          const SizedBox(width: AppSpacing.md),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Flexible(
+                      child: Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(context)
+                            .body(context.palette.textPrimary)
+                            .copyWith(
+                              fontWeight: FontWeight.w700,
+                              fontSize: AppType.bodyCompact,
+                              height: 1.3,
+                            ),
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.s6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: AppSpacing.s6,
+                        vertical: AppSpacing.xxs,
+                      ),
+                      decoration: BoxDecoration(
+                        color: badgeColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(AppRadius.pill),
+                      ),
+                      child: Text(
+                        badge,
+                        maxLines: 1,
+                        style: AppText.of(context).caption(badgeColor).copyWith(
+                              fontSize: AppType.label,
+                              fontWeight: FontWeight.w700,
+                              height: 1.25,
+                            ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.xxs),
+                Text(
+                  nodeLabel,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textPrimary)
+                      .copyWith(height: 1.35),
+                ),
+                Text(
+                  detail,
+                  maxLines: detailMaxLines,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.of(context).caption(),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: <Widget>[
+              Text(
+                latencyText,
+                maxLines: 1,
+                style: AppText.of(context).mono(
+                  size: AppType.bodyCompact,
+                  color: latencyColor,
+                  weight: FontWeight.w700,
+                ),
+              ),
+              if (onTap != null)
+                Icon(
+                  Icons.chevron_right,
+                  size: 18,
+                  color: context.palette.textMuted,
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+    return Padding(
+      key: key,
+      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+      child: Semantics(
+        button: onTap != null,
+        label: '$title，$badge，$nodeLabel，$latencyText，$detail'
+            '${onTap == null ? '' : '，点按换节点'}',
+        child: onTap == null
+            ? card
+            : Material(
+                color: AppColors.transparent,
+                borderRadius: BorderRadius.circular(AppRadius.innerCard),
+                child: InkWell(
+                  onTap: onTap,
+                  borderRadius: BorderRadius.circular(AppRadius.innerCard),
+                  child: card,
+                ),
+              ),
       ),
     );
   }
 
-  /// One simplified route line: pool · mode on the left, current
-  /// node · latency · last probe time on the right. Tap opens
-  /// the shared node picker for that pool.
+  Widget _directRouteRow(BuildContext context) {
+    return _routeTile(
+      context,
+      key: const ValueKey<String>('exit-route-direct'),
+      icon: Icons.lan_outlined,
+      title: '直连',
+      badge: engine.profile.finalDirect ? '默认出口' : '本机网络',
+      nodeLabel: '本机网络直接出站',
+      detail: engine.profile.finalDirect ? '未命中规则的流量走直连' : '命中直连规则的流量走本机网络',
+      latencyText: '—',
+      latencyColor: context.palette.textMuted,
+    );
+  }
+
+  /// One other-pool mini-card: pool name + selector mode badge,
+  /// current node, basis + last probe time, latency on the
+  /// right. Tap opens the shared node picker for that pool.
   Widget _routeRow(BuildContext context, ExitPool pool) {
     final List<ProxyNode> members = engine.poolMembers(pool);
     final CurrentExit current = engine.currentExitOf(pool);
     final ProxyNode? node = current.node;
     final String nodeLabel = switch (current.basis) {
       CurrentExitBasis.direct => '直连',
-      CurrentExitBasis.reject => '拦截',
+      CurrentExitBasis.reject => '拦截（REJECT）',
       CurrentExitBasis.chainLastHop => '链末跳 ${node?.name ?? '暂无'}',
       _ => node?.name ?? (members.isEmpty ? '暂无成员' : '由内核自动选择'),
     };
-    final Map<String, int?> latencies = _latencyMs;
-    final int? ms = node == null ? null : latencies[node.id];
-    final bool probed = node != null && latencies.containsKey(node.id);
-    final String latencyText = node == null
-        ? '—'
-        : !probed
-            ? '未测速'
-            : ms == null
-                ? (_latencyFailureLabel(node.id) ?? '未连通')
-                : '$ms ms';
+    final ({String text, Color color}) latency = _latencyOf(context, node);
     final timing = engine.poolProbeTiming(pool);
     final String probeText = pool.selectorType == SelectorType.manual
-        ? '固定'
+        ? '不定期测速'
         : timing.lastProbeAt == null
-            ? '未测速'
-            : '${_formatClock(timing.lastProbeAt!)}测';
-    return InkWell(
+            ? (connected ? '等待首次测速' : '连接后首次测速')
+            : '${_formatClock(timing.lastProbeAt!)} 已测速';
+    final ManualFailoverEvent? failoverEvent =
+        pool.selectorType == SelectorType.manual
+            ? engine.latestManualFailoverForPool(pool.id)
+            : null;
+    final String detail = members.isEmpty
+        ? '到「代理」页编辑这个出口池的成员'
+        : '${current.basisLabel} · $probeText'
+            '${failoverEvent == null ? '' : '\n${failoverEvent.describe(english: context.l10n.isEnglish)}'}';
+    return _routeTile(
+      context,
+      key: ValueKey<String>('exit-route-pool-${pool.id}'),
+      icon: pool.isChain ? Icons.link_outlined : Icons.route_outlined,
+      title: pool.name,
+      badge: pool.isChain ? '代理链' : _selectorLabel(pool.selectorType),
+      nodeLabel: nodeLabel,
+      detail: detail,
+      detailMaxLines: failoverEvent == null ? 1 : 3,
+      latencyText: latency.text,
+      latencyColor: latency.color,
       onTap:
           members.isEmpty ? null : () => _showPoolMemberPicker(context, pool),
-      borderRadius: BorderRadius.circular(AppRadius.innerCard),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 48),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: <Widget>[
-              Expanded(
-                flex: 2,
-                child: Text(
-                  '${pool.name} · ${pool.isChain ? '代理链' : _selectorLabel(pool.selectorType)}',
-                  style: AppText.of(context)
-                      .body(context.palette.textPrimary)
-                      .copyWith(fontWeight: FontWeight.w700),
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              Expanded(
-                flex: 3,
-                child: Text(
-                  '$nodeLabel · $latencyText · $probeText',
-                  textAlign: TextAlign.right,
-                  style: AppText.of(context).bodySmall(),
-                ),
-              ),
-              Icon(
-                Icons.chevron_right,
-                size: 18,
-                color: context.palette.textMuted,
-              ),
+    );
+  }
+
+  /// One rule-pinned exit mini-card: rule name + 规则指定 badge,
+  /// the node the rule pins, its latency, and the pool it
+  /// routes through. Tap opens the node picker scoped to that
+  /// pool and rewrites only this rule's pinned node.
+  Widget _ruleRouteRow(BuildContext context, FlowPolicy policy) {
+    final String selectedId = policy.selectedNodeId!;
+    final ExitPool? pool = engine.profile.poolById(policy.poolId);
+    ProxyNode? node;
+    for (final ProxyNode candidate in engine.nodes) {
+      if (candidate.id == selectedId) node = candidate;
+    }
+    final bool inPool = pool != null &&
+        engine
+            .poolMembers(pool)
+            .any((ProxyNode member) => member.id == selectedId);
+    final String nodeLabel = switch (selectedId) {
+      kDirectMemberId => '直连',
+      kRejectMemberId => '拦截（REJECT）',
+      _ => node?.name ?? '指定节点已失效',
+    };
+    final ({String text, Color color}) latency = _latencyOf(
+      context,
+      selectedId == kDirectMemberId || selectedId == kRejectMemberId
+          ? null
+          : node,
+    );
+    final ManualFailoverEvent? failoverEvent =
+        engine.latestManualFailoverForPolicy(policy.id);
+    final String detail = pool == null
+        ? '规则的出口池已不存在，点按重新选择'
+        : !inPool &&
+                selectedId != kDirectMemberId &&
+                selectedId != kRejectMemberId
+            ? '指定节点不在「${pool.name}」成员中，点按重新选择'
+            : '经「${pool.name}」池 · 手动固定，不定期测速'
+                '${failoverEvent == null ? '' : '\n${failoverEvent.describe(english: context.l10n.isEnglish)}'}';
+    return _routeTile(
+      context,
+      key: ValueKey<String>('exit-route-rule-${policy.id}'),
+      icon: Icons.push_pin_outlined,
+      title: policy.name,
+      badge: '规则指定',
+      badgeAccent: true,
+      nodeLabel: nodeLabel,
+      detail: detail,
+      detailMaxLines: failoverEvent == null ? 1 : 3,
+      latencyText: latency.text,
+      latencyColor: latency.color,
+      onTap: pool == null ? null : () => _showRuleNodePicker(context, policy),
+    );
+  }
+
+  /// Node picker for one rule-pinned exit. Picking rewrites
+  /// only this policy's pinned node (the pool's own selector
+  /// and other rules sharing the pool are untouched, matching
+  /// the compiler's per-policy selector isolation).
+  void _showRuleNodePicker(BuildContext context, FlowPolicy policy) {
+    final ExitPool? pool = engine.profile.poolById(policy.poolId);
+    if (pool == null) return;
+    final List<ProxyNode> members = engine.poolMembers(pool);
+    final Map<String, ExitNode> exitById = <String, ExitNode>{
+      for (final ExitNode exit in widget.exits) exit.id: exit,
+    };
+    _showSheet(
+      context,
+      title: policy.name,
+      subtitle: '规则指定节点：点按节点改为该规则的固定出口，'
+          '不影响「${pool.name}」池本身的选择',
+      children: <Widget>[
+        if (members.isEmpty)
+          const _SheetEmpty(
+            icon: Icons.hub_outlined,
+            title: '该池暂无成员',
+            detail: '到「代理」页编辑这个出口池的成员后，再回来选择指定节点。',
+          )
+        else
+          NodePickerList(
+            nodes: <ExitNode>[
+              for (final ProxyNode member in members)
+                exitById[member.id] ??
+                    exitNodeOf(
+                      member,
+                      sourceName:
+                          member.subscriptionId == null ? '手动添加' : '订阅节点',
+                      latency: widget.controller.latencyOf(member.id),
+                    ),
             ],
+            selectedId: policy.selectedNodeId,
+            controller: widget.controller,
+            poolId: pool.id,
+            poolName: pool.name,
+            maxHeight: 420,
+            onSelected: (String nodeId) {
+              ProxyNode? picked;
+              for (final ProxyNode member in members) {
+                if (member.id == nodeId) picked = member;
+              }
+              if (picked == null) return;
+              engine.applyProfile(
+                engine.profile.copyWith(
+                  policies: <FlowPolicy>[
+                    for (final FlowPolicy p in engine.profile.policies)
+                      p.id == policy.id
+                          ? p.copyWith(
+                              selectorType: SelectorType.manual,
+                              selectedNodeId: nodeId,
+                            )
+                          : p,
+                  ],
+                ),
+              );
+              Navigator.of(context).pop();
+              showSkySnackBar(
+                context,
+                '规则「${policy.name}」指定节点已改为 ${picked.name}',
+              );
+            },
           ),
-        ),
-      ),
+      ],
     );
   }
 

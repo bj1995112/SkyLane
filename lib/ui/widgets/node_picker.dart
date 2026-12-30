@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
@@ -384,6 +386,15 @@ class NodePickerRow extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: AppSpacing.sm),
+                if (selected && node.isSelectableExit)
+                  const Padding(
+                    padding: EdgeInsets.only(right: AppSpacing.xs),
+                    child: Icon(
+                      Icons.check_circle,
+                      size: 20,
+                      color: AppColors.accentViolet,
+                    ),
+                  ),
                 if (!node.isInfo && onNodeMenu != null)
                   IconButton(
                     tooltip: context.tr('节点操作'),
@@ -488,10 +499,182 @@ class NodePickerRow extends StatelessWidget {
   }
 }
 
+/// The one ◎ locate button shared by every node list （代理池展开
+/// 面板 / 规则编辑手动指定节点）: crosshair icon + short label in a
+/// violet-tinted capsule, 44dp tall, label wraps instead of
+/// shrinking at large text scales. [label] arrives already
+/// localised （定位当前 / 定位已选）.
+class LocateCurrentButton extends StatelessWidget {
+  const LocateCurrentButton({
+    super.key,
+    required this.label,
+    required this.onTap,
+  });
+
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final bool enabled = onTap != null;
+    final Color fg =
+        enabled ? AppColors.accentViolet : context.palette.textMuted;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: label,
+      child: Material(
+        color: AppColors.accentViolet.withValues(alpha: enabled ? 0.12 : 0.05),
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 44, maxWidth: 168),
+            padding: const EdgeInsets.symmetric(
+              horizontal: AppSpacing.md,
+              vertical: AppSpacing.sm,
+            ),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              border: Border.all(
+                color: AppColors.accentViolet
+                    .withValues(alpha: enabled ? 0.55 : 0.25),
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(Icons.my_location_outlined, size: 17, color: fg),
+                const SizedBox(width: AppSpacing.s5),
+                Flexible(
+                  child: Text(
+                    label,
+                    style: AppText.of(context)
+                        .bodySmall(fg)
+                        .copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Top banner naming the currently designated / current node, so
+/// opening a long node list never hides which node is already
+/// chosen: ◎ badge + [title] + node name (wraps in full) +
+/// [subtitle] （地区 · 协议 · 延迟 / 当前依据）, with the shared
+/// [LocateCurrentButton] on the right. A null [node] shows
+/// [emptyText] instead （尚未指定 / 直连 / 拦截 / 暂无成员） and the
+/// button stays tappable so the caller can explain why there is
+/// nothing to locate. All copy arrives already localised.
+class CurrentNodeBanner extends StatelessWidget {
+  const CurrentNodeBanner({
+    super.key,
+    required this.title,
+    required this.node,
+    required this.emptyText,
+    required this.locateLabel,
+    required this.onLocate,
+    this.subtitle,
+    this.locateButtonKey,
+  });
+
+  final String title;
+  final ExitNode? node;
+  final String emptyText;
+  final String? subtitle;
+  final String locateLabel;
+  final VoidCallback? onLocate;
+  final Key? locateButtonKey;
+
+  @override
+  Widget build(BuildContext context) {
+    final ExitNode? current = node;
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: AppColors.accentViolet.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        border: Border.all(
+          color: AppColors.accentViolet.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: AppColors.accentViolet.withValues(alpha: 0.14),
+              shape: BoxShape.circle,
+            ),
+            child: const Icon(
+              Icons.my_location_outlined,
+              size: 18,
+              color: AppColors.accentViolet,
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: AppText.of(context).caption().copyWith(
+                        color: AppColors.accentViolet,
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                Text(
+                  current?.name ?? emptyText,
+                  style: AppText.of(context).body().copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                if (subtitle != null && subtitle!.isNotEmpty)
+                  Text(
+                    subtitle!,
+                    style: AppText.of(context)
+                        .bodySmall()
+                        .copyWith(fontSize: AppType.bodyCompact),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          LocateCurrentButton(
+            key: locateButtonKey,
+            label: locateLabel,
+            onTap: onLocate,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Single-choice node picker with the same search / sort /
 /// favorite pinning / rich rows as the pool expansion panel.
 /// Used by the rule editor's 手动指定节点； selection is reported
 /// through [onSelected] and never writes the pool itself.
+///
+/// Opening it never hides the existing pick in a long list: a
+/// [CurrentNodeBanner] at the top names the designated node, the
+/// bounded list opens already scrolled to the selected row (only
+/// the inner list moves — the surrounding sheet stays put), and
+/// the shared ◎ button re-locates it on demand, clearing a search
+/// that hides it. Same banner + button design as the pool
+/// expansion panel.
 class NodePickerList extends StatefulWidget {
   const NodePickerList({
     super.key,
@@ -502,6 +685,8 @@ class NodePickerList extends StatefulWidget {
     this.poolId,
     this.poolName = '',
     this.maxHeight = 320,
+    this.currentTitle,
+    this.locateLabel,
   });
 
   final List<ExitNode> nodes;
@@ -517,21 +702,225 @@ class NodePickerList extends StatefulWidget {
   final String poolName;
   final double maxHeight;
 
+  /// Banner title / locate label overrides (already localised);
+  /// default 当前指定 / 定位已选.
+  final String? currentTitle;
+  final String? locateLabel;
+
   @override
   State<NodePickerList> createState() => _NodePickerListState();
 }
 
 class _NodePickerListState extends State<NodePickerList> {
   static const int _pageSize = 60;
+
+  /// Selected rows above this index are already visible in the
+  /// bounded viewport on open, so auto-locate leaves the list at
+  /// the top instead of jumping for nothing.
+  static const int _autoLocateThreshold = 4;
+
+  /// Rough row extent (row + spacing) used only to land near a
+  /// deep selected row before the exact refinement pass measures
+  /// the built row.
+  static const double _rowExtentEstimate = 78;
+
   String _query = '';
   int _cap = _pageSize;
   String _localSortMode = '延迟';
   final TextEditingController _queryController = TextEditingController();
+  late final ScrollController _scrollController;
+  final Map<String, GlobalKey> _rowKeys = <String, GlobalKey>{};
+  final GlobalKey _listKey = GlobalKey();
+  String? _highlightId;
+  Timer? _highlightTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    // Open already scrolled to the designated row: seed the
+    // inner list's offset from its sorted index (expanding the
+    // paging cap so the row exists), then refine exactly after
+    // the first frame. No outer sheet scroll is touched.
+    final int index = _sortedMembers('').indexWhere(
+      (ExitNode n) => n.id == widget.selectedId,
+    );
+    double initialOffset = 0;
+    if (index >= _autoLocateThreshold) {
+      if (_cap <= index) _cap = index + 1;
+      initialOffset = (index * _rowExtentEstimate - widget.maxHeight * 0.33)
+          .clamp(0, double.infinity)
+          .toDouble();
+      _highlightId = widget.selectedId;
+      _armHighlightTimer();
+    }
+    _scrollController = ScrollController(initialScrollOffset: initialOffset);
+    if (index >= _autoLocateThreshold) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _locateSelected(automatic: true, instant: true);
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(NodePickerList oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Switching the bound pool in the rule editor re-designates
+    // that pool's node: reset the search and locate the new pick.
+    // A plain selection change (the user just tapped a row) never
+    // scrolls — they are already looking at it.
+    if (widget.poolId != oldWidget.poolId) {
+      _query = '';
+      _queryController.clear();
+      _cap = _pageSize;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _locateSelected(automatic: true, instant: true);
+      });
+    }
+  }
 
   @override
   void dispose() {
+    _highlightTimer?.cancel();
+    _scrollController.dispose();
     _queryController.dispose();
     super.dispose();
+  }
+
+  GlobalKey _rowKey(String nodeId) =>
+      _rowKeys.putIfAbsent(nodeId, () => GlobalKey());
+
+  ExitNode? get _selectedNode {
+    for (final ExitNode node in widget.nodes) {
+      if (node.id == widget.selectedId) return node;
+    }
+    return null;
+  }
+
+  List<ExitNode> _sortedMembers(String query) => filterSortPickerNodes(
+        widget.nodes,
+        query: query,
+        sortMode: _sortMode,
+        favoriteScopeOf: widget.controller == null
+            ? null
+            : (ExitNode n) => _scopeOf(n) ?? FavoriteScope.none,
+      );
+
+  void _armHighlightTimer() {
+    _highlightTimer?.cancel();
+    _highlightTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => _highlightId = null);
+    });
+  }
+
+  /// ◎ 定位已选 (and the open-time auto-locate): expand paging to
+  /// the selected row, scroll only the inner list so the row sits
+  /// in its upper third, and glow it. A search hiding the row is
+  /// cleared (and said so on a manual tap); no pick / a pick
+  /// outside this list explains instead of locating a stand-in.
+  Future<void> _locateSelected({
+    bool automatic = false,
+    bool instant = false,
+  }) async {
+    final String? selectedId = widget.selectedId;
+    if (selectedId == null || selectedId.isEmpty) {
+      if (!automatic) {
+        showSkySnackBar(
+          context,
+          context.pick('尚未指定节点，先在下方列表里选一个',
+              'No node designated yet; pick one below first'),
+        );
+      }
+      return;
+    }
+    List<ExitNode> members = _sortedMembers(_query);
+    int index = members.indexWhere((ExitNode n) => n.id == selectedId);
+    bool clearedSearch = false;
+    if (index < 0 && _query.isNotEmpty) {
+      _query = '';
+      _queryController.clear();
+      clearedSearch = true;
+      members = _sortedMembers('');
+      index = members.indexWhere((ExitNode n) => n.id == selectedId);
+    }
+    if (index < 0) {
+      if (clearedSearch && mounted) setState(() {});
+      if (!automatic && mounted) {
+        showSkySnackBar(
+          context,
+          context.pick('已选节点不在本列表中（可能已被移出出口池）',
+              'The designated node is not in this list'),
+        );
+      }
+      return;
+    }
+    if (automatic && index < _autoLocateThreshold) {
+      if (clearedSearch && mounted) setState(() {});
+      return;
+    }
+    setState(() {
+      if (_cap <= index) _cap = index + 1;
+      _highlightId = selectedId;
+    });
+    _armHighlightTimer();
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted) return;
+    await _scrollListToRow(selectedId, index, instant: instant);
+    if (!mounted) return;
+    if (clearedSearch && !automatic) {
+      showSkySnackBar(
+        context,
+        context.pick('已清除搜索并定位已选节点',
+            'Cleared the search and located the designated node'),
+      );
+    }
+  }
+
+  /// Scroll the inner list (never an ancestor sheet/page) so the
+  /// row at [index] sits in the upper third of the list viewport.
+  /// Deep rows are not built yet, so first land near the estimated
+  /// offset, then measure the built row and refine.
+  Future<void> _scrollListToRow(
+    String nodeId,
+    int index, {
+    required bool instant,
+  }) async {
+    if (!_scrollController.hasClients) return;
+    final ScrollPosition position = _scrollController.position;
+    double clampOffset(double value) =>
+        value.clamp(0, position.maxScrollExtent).toDouble();
+    Future<void> moveTo(double target) async {
+      final double clamped = clampOffset(target);
+      if (instant || context.reduceMotion) {
+        _scrollController.jumpTo(clamped);
+      } else {
+        await _scrollController.animateTo(
+          clamped,
+          duration: const Duration(milliseconds: 350),
+          curve: Curves.easeOutCubic,
+        );
+      }
+    }
+
+    if (_rowKey(nodeId).currentContext == null) {
+      await moveTo(index * _rowExtentEstimate - widget.maxHeight * 0.33);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
+    for (int attempt = 0; attempt < 3; attempt++) {
+      final BuildContext? rowContext = _rowKey(nodeId).currentContext;
+      final BuildContext? listContext = _listKey.currentContext;
+      if (rowContext == null || listContext == null) return;
+      final RenderObject? rowObject = rowContext.findRenderObject();
+      final RenderObject? listObject = listContext.findRenderObject();
+      if (rowObject is! RenderBox || listObject is! RenderBox) return;
+      final double delta = (rowObject.localToGlobal(Offset.zero).dy -
+              listObject.localToGlobal(Offset.zero).dy) -
+          listObject.size.height * 0.33;
+      if (delta.abs() < 1) return;
+      await moveTo(_scrollController.offset + delta);
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return;
+    }
   }
 
   String get _sortMode => (widget.controller != null && widget.poolId != null)
@@ -616,18 +1005,34 @@ class _NodePickerListState extends State<NodePickerList> {
 
   @override
   Widget build(BuildContext context) {
-    final List<ExitNode> members = filterSortPickerNodes(
-      widget.nodes,
-      query: _query,
-      sortMode: _sortMode,
-      favoriteScopeOf: widget.controller == null
-          ? null
-          : (ExitNode n) => _scopeOf(n) ?? FavoriteScope.none,
-    );
+    final List<ExitNode> members = _sortedMembers(_query);
     final int shown = members.length < _cap ? members.length : _cap;
+    final ExitNode? selected = _selectedNode;
+    final bool hasPick =
+        widget.selectedId != null && widget.selectedId!.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
+        // Top banner: the designated node is readable before
+        // scrolling anywhere, with the shared ◎ locate button.
+        CurrentNodeBanner(
+          key: const ValueKey<String>('node-picker-current-banner'),
+          title: widget.currentTitle ??
+              context.pick('当前指定', 'Currently designated'),
+          node: selected,
+          emptyText: hasPick
+              ? context.pick('已选节点不在本列表中', 'Designated node not in this list')
+              : context.pick('尚未指定节点', 'No node designated yet'),
+          subtitle: selected == null
+              ? null
+              : '${selected.regionName} · ${selected.protocol} · '
+                  '${selected.latencyLabel}',
+          locateLabel:
+              widget.locateLabel ?? context.pick('定位已选', 'Locate pick'),
+          locateButtonKey: const ValueKey<String>('node-picker-locate'),
+          onLocate: () => _locateSelected(),
+        ),
+        const SizedBox(height: AppSpacing.sm),
         Row(
           children: <Widget>[
             Expanded(
@@ -665,7 +1070,12 @@ class _NodePickerListState extends State<NodePickerList> {
           ConstrainedBox(
             constraints: BoxConstraints(maxHeight: widget.maxHeight),
             child: ListView.builder(
+              key: _listKey,
+              controller: _scrollController,
               shrinkWrap: true,
+              // Wider cache so a deep selected row is built (and
+              // measurable) right after the estimate jump.
+              scrollCacheExtent: const ScrollCacheExtent.pixels(600),
               // Room for the favorite star overlay at row corners.
               padding: const EdgeInsets.fromLTRB(
                   AppSpacing.md, AppSpacing.md, AppSpacing.xs, AppSpacing.xs),
@@ -689,12 +1099,16 @@ class _NodePickerListState extends State<NodePickerList> {
                 return Padding(
                   padding: EdgeInsets.only(
                       bottom: i == shown - 1 ? 0 : AppSpacing.sm),
-                  child: NodePickerRow(
-                    node: node,
-                    selected: node.id == widget.selectedId,
-                    favoriteScope: _scopeOf(node),
-                    onFavoriteTap: () => _onFavoriteTap(node),
-                    onTap: () => widget.onSelected(node.id),
+                  child: LocateGlow(
+                    key: _rowKey(node.id),
+                    highlighted: _highlightId == node.id,
+                    child: NodePickerRow(
+                      node: node,
+                      selected: node.id == widget.selectedId,
+                      favoriteScope: _scopeOf(node),
+                      onFavoriteTap: () => _onFavoriteTap(node),
+                      onTap: () => widget.onSelected(node.id),
+                    ),
                   ),
                 );
               },

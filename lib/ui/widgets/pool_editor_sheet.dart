@@ -21,6 +21,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/l10n.dart';
 import '../../core/models.dart';
 import '../../data/node_view.dart' show regionNameOf;
 import 'common_widgets.dart';
@@ -78,7 +79,12 @@ class PoolEditorResult {
 /// Selector modes offered by the editor, in display order.
 const List<(SelectorType, String, String)> poolSelectorModes =
     <(SelectorType, String, String)>[
-  (SelectorType.manual, '手动', '固定使用下方指定的节点'),
+  (
+    SelectorType.manual,
+    '手动',
+    '固定使用下方指定的节点，不定期测速、不因延迟切换；'
+        '确认故障后按全局「手动故障切换」开关切同池最快可用节点，仍为手动'
+  ),
   (SelectorType.auto, '自动', '定期测速，选延迟最低的节点'),
   (SelectorType.smart, '智能', '更频繁测速，延迟接近时不频繁切换'),
   // sing-box has no ordered-failover or load-balancing outbound:
@@ -640,7 +646,18 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                               }),
                             ),
                             const SizedBox(height: AppSpacing.xs),
-                            Text(modeHint,
+                            Text(
+                                _selector == SelectorType.manual
+                                    ? context.pick(
+                                        modeHint,
+                                        'Pinned to the node chosen below, '
+                                        'no periodic probing and no '
+                                        'latency switching; a confirmed '
+                                        'fault switches per the global '
+                                        'manual fault switching switch, '
+                                        'still manual',
+                                      )
+                                    : modeHint,
                                 style: AppText.of(context).caption()),
                             const SizedBox(height: AppSpacing.md),
                             Text('动态纳入（新节点自动加入）',

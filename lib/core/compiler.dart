@@ -3189,7 +3189,43 @@ class _Compiler {
       for (final ExitPool pool in profile.pools)
         if (seen.add(probeUsernameForPool(pool.id)))
           user(probeUsernameForPool(pool.id), probePassword),
+      // One measurement user per rule-pinned manual exit, so a
+      // directed fault probe can measure exactly the node that
+      // rule pins (see _policyProbeTag). Pool usernames claim
+      // first: a pool id'd `policy-<policyId>` wins the name and
+      // that rule simply gets no probe user.
+      for (final FlowPolicy policy in profile.policies)
+        if (_policyProbeTag(policy) != null &&
+            seen.add(probeUsernameForPolicy(policy.id)))
+          user(probeUsernameForPolicy(policy.id), probePassword),
     ];
+  }
+
+  /// Outbound tag a rule-pinned manual exit's probe user routes
+  /// to: the policy's own selector clone (or chain clone, or the
+  /// pool outbound when the policy mirrors the pool), mirroring
+  /// [_applyAction]. Null when the policy is not an enabled
+  /// route rule pinning a real node in a usable, non-REJECT pool
+  /// — DIRECT / REJECT sentinels never fault-switch, so they get
+  /// no probe user either.
+  String? _policyProbeTag(FlowPolicy policy) {
+    if (!policy.enabled ||
+        policy.action.type != FlowActionType.route ||
+        policy.selectorType != SelectorType.manual ||
+        policy.selectedNodeId == null ||
+        policy.selectedNodeId == kDirectMemberId ||
+        policy.selectedNodeId == kRejectMemberId) {
+      return null;
+    }
+    final ExitPool? pool = profile.poolById(policy.poolId);
+    if (pool == null || !_poolUsable(pool) || _poolRejects(pool)) {
+      return null;
+    }
+    final bool chainRequested =
+        policy.chainPoolId != null && policy.chainPoolId != policy.poolId;
+    final String? chainTag = _policyChainTag(policy);
+    if (chainRequested && chainTag == null) return null;
+    return chainTag ?? _policySelectorTag(policy) ?? _poolTags[pool.id];
   }
 
   /// Top route rules pinning each probe user to its pool's
@@ -3202,6 +3238,13 @@ class _Compiler {
   List<Map<String, dynamic>> _probeRules() {
     if (!_probeAuthEnabled) return const <Map<String, dynamic>>[];
     final Set<String> seen = <String>{};
+    // Usernames already claimed by the direct / pool rules: a
+    // rule probe user whose name a pool claimed gets no rule
+    // (its probe would measure that pool, not the rule's node).
+    final Set<String> claimedUsers = <String>{
+      kProbeDirectUsername,
+      for (final ExitPool pool in profile.pools) probeUsernameForPool(pool.id),
+    };
     return <Map<String, dynamic>>[
       <String, dynamic>{
         'inbound': <String>[kMixedInTag],
@@ -3228,6 +3271,18 @@ class _Compiler {
               'auth_user': <String>[probeUsernameForPool(pool.id)],
               'action': 'reject',
               'method': 'default',
+            },
+      // Rule-pinned manual exits: pin each policy probe user to
+      // that policy's own outbound, so the directed fault probe
+      // exits via exactly the node the rule pins.
+      for (final FlowPolicy policy in profile.policies)
+        if (_policyProbeTag(policy) case final String tag)
+          if (claimedUsers.add(probeUsernameForPolicy(policy.id)))
+            <String, dynamic>{
+              'inbound': <String>[kMixedInTag],
+              'auth_user': <String>[probeUsernameForPolicy(policy.id)],
+              'action': 'route',
+              'outbound': tag,
             },
     ];
   }
