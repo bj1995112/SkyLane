@@ -398,7 +398,11 @@ void main() {
         uplinkBps: 0,
         downlinkBps: 0,
       )));
-      await tester.pump();
+      // Insights card signature checks are throttled (150ms);
+      // advance past the trailing-check window so the result
+      // does not depend on host speed (CI runs fast enough
+      // that all events land inside one throttle window).
+      await tester.pump(const Duration(milliseconds: 200));
       expect(engine.insights.trafficReported, isTrue);
       expect(find.textContaining('暂无活动连接'), findsOneWidget);
       expect(find.textContaining('本次 0 B'), findsNothing);
@@ -411,7 +415,7 @@ void main() {
           const KernelStateEvent(KernelState.stopped, null));
       engine.debugIngestKernelEvent(
           const KernelStateEvent(KernelState.running, null));
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
       expect(engine.lastTraffic, isNotNull);
       expect(engine.insights.trafficReported, isFalse);
       expect(find.textContaining('等待内核上报流量'), findsOneWidget);

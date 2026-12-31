@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
@@ -10,6 +9,7 @@ import '../../data/node_view.dart' show protocolLabelOf, regionNameOf;
 import '../mock_data.dart';
 import 'common_widgets.dart';
 import 'exit_node_tile.dart' show RegionBadge;
+import 'selfbuilt_node_editor.dart';
 
 /// Node detail + node edit, shared by every node entrance.
 ///
@@ -23,11 +23,15 @@ import 'exit_node_tile.dart' show RegionBadge;
 /// this sheet without disturbing tap-to-select, and this sheet is
 /// also where editing lives:
 ///
-/// * Manual nodes （手动添加 / 协议地址导入 / 网页代理 / 端点 — all
-///   stored in [AppController.manualNodes]) can be edited for real:
-///   saving goes through [AppController.addManualNode] (same id,
+/// * Manual nodes （自建节点 / 协议地址导入 / 端点 — all stored in
+///   [AppController.manualNodes]; the old 网页代理 socks/http form is
+///   merged into the self-built editor, which covers those
+///   protocols too) can be edited for real through the same
+///   [SelfBuiltNodeEditorSheet] form used to create them: saving
+///   goes through [AppController.addManualNode] (same id,
 ///   persisted), the engine's node fingerprint changes and a
 ///   running kernel hot-reloads, so the edit truly takes effect.
+
 /// * Subscription nodes must NOT be edited in place: a subscription
 ///   update replaces that subscription's nodes wholesale, so any
 ///   in-place edit would silently vanish on the next update. The
@@ -714,6 +718,227 @@ core.ProxyNode copyNodeAsManual(
   return copy;
 }
 
+
+// ---------------------------------------------------------------------------
+// Self-built node save glue (C 路)
+//
+// The editor form itself lives in selfbuilt_node_editor.dart
+// (A 路: SelfBuiltNodeEditorSheet.show(context, initial: ...,
+// existingNames: ...) -> Future<ProxyNode?>). This layer owns what
+// happens to the node it returns, for every entrance (add drawer,
+// single-link import, manual edit, copy-as-manual edit):
+//   * it always lands in AppController.manualNodes as a plain
+//     manual node (subscriptionId dropped, same ProxyNode model);
+//   * a duplicate name/id is NEVER silently overwritten —
+//     addManualNode replaces a same-id node in place, so callers
+//     must run resolveSelfBuiltManualSave first and let the user
+//     choose 覆盖已有 / 另存为副本 / 返回修改.
+// ---------------------------------------------------------------------------
+
+core.ProxyNode _rebuildSelfBuilt(
+  core.ProxyNode candidate, {
+  String? id,
+  String? name,
+  List<String>? fallbackTags,
+}) {
+  final String trimmedName = (name ?? candidate.name).trim();
+  return core.ProxyNode(
+    id: id ?? candidate.id,
+    name: trimmedName.isEmpty ? candidate.server.trim() : trimmedName,
+    protocol: candidate.protocol,
+    server: candidate.server.trim(),
+    port: candidate.port,
+    password: candidate.password,
+    uuid: candidate.uuid,
+    method: candidate.method,
+    region: candidate.region,
+    tags: candidate.tags.isEmpty && fallbackTags != null
+        ? List<String>.of(fallbackTags)
+        : List<String>.of(candidate.tags),
+    // subscriptionId deliberately dropped: a self-built/manual
+    // node is owned by the user, never by a subscription update.
+    options: _cloneOptions(candidate.options),
+  );
+}
+
+/// Normalises a node returned by the self-built editor before it
+/// is saved into manualNodes. [forceId] pins the id when editing
+/// an existing manual node (pool pins / favorites / latency keep
+/// pointing at it even if the form minted a fresh id);
+/// [fallbackTags] keeps the original tags when the form does not
+/// edit tags and returned none.
+core.ProxyNode normalizeSelfBuiltManualNode(
+  core.ProxyNode candidate, {
+  String? forceId,
+  List<String>? fallbackTags,
+}) =>
+    _rebuildSelfBuilt(candidate, id: forceId, fallbackTags: fallbackTags);
+
+/// The existing manual node [candidate] would collide with (same
+/// id, or same trimmed name), or null. The node being edited
+/// ([editingId]) never counts as its own duplicate.
+core.ProxyNode? selfBuiltManualDuplicate({
+  required List<core.ProxyNode> manualNodes,
+  required core.ProxyNode candidate,
+  String? editingId,
+}) {
+  for (final core.ProxyNode n in manualNodes) {
+    if (n.id == editingId) continue;
+    if (n.id == candidate.id || n.name.trim() == candidate.name.trim()) {
+      return n;
+    }
+  }
+  return null;
+}
+
+/// A copy of [candidate] whose id and name collide with nothing in
+/// [usedIds] / [usedNames] （副本 suffixes, same convention as
+/// copyNodeAsManual and the batch importer). Used for the explicit
+/// 另存为副本 choice and for id-only collisions with subscription
+/// nodes, where nothing would be overwritten but id-keyed stores
+/// must not merge two nodes.
+core.ProxyNode uniquifySelfBuiltManualNode(
+  core.ProxyNode candidate, {
+  required Set<String> usedIds,
+  required Set<String> usedNames,
+}) {
+  String id = candidate.id;
+  int idSuffix = 2;
+  while (usedIds.contains(id)) {
+    id = '${candidate.id}-${idSuffix++}';
+  }
+  String name = candidate.name;
+  if (usedNames.contains(name.trim())) {
+    name = '${candidate.name} 副本';
+    int nameSuffix = 2;
+    while (usedNames.contains(name.trim())) {
+      name = '${candidate.name} 副本 ${nameSuffix++}';
+    }
+  }
+  return _rebuildSelfBuilt(candidate, id: id, name: name);
+}
+
+/// Resolves [candidate] against the manual list before saving.
+/// Returns the node to pass to addManualNode, or
+/// `(node: null, backToForm: true)` when the user chose 返回修改
+/// (reopen the editor with [candidate] as initial), or
+/// `(node: null, backToForm: false)` when they cancelled outright.
+/// [editingId] is set when editing an existing manual node: then
+/// 覆盖已有 is not offered (renaming onto another node must not
+/// delete either node) — only 另存为新节点 / 返回修改.
+Future<({core.ProxyNode? node, bool backToForm})>
+    resolveSelfBuiltManualSave(
+  BuildContext context,
+  AppController controller,
+  core.ProxyNode candidate, {
+  String? editingId,
+}) async {
+  final core.ProxyNode? duplicate = selfBuiltManualDuplicate(
+    manualNodes: controller.manualNodes,
+    candidate: candidate,
+    editingId: editingId,
+  );
+  if (duplicate == null) {
+    // No manual duplicate. An id that still collides with a
+    // subscription node (e.g. re-importing the same share link)
+    // gets a fresh id only — name and parameters are untouched
+    // and nothing is overwritten.
+    if (editingId == null &&
+        controller.allNodes.any((core.ProxyNode n) => n.id == candidate.id)) {
+      return (
+        node: uniquifySelfBuiltManualNode(
+          candidate,
+          usedIds: <String>{
+            for (final core.ProxyNode n in controller.allNodes) n.id,
+          },
+          usedNames: const <String>{},
+        ),
+        backToForm: false,
+      );
+    }
+    return (node: candidate, backToForm: false);
+  }
+  final bool editing = editingId != null;
+  final String? choice = await showDialog<String>(
+    context: context,
+    builder: (BuildContext dialogContext) => AlertDialog(
+      key: const ValueKey<String>('selfbuilt-duplicate-dialog'),
+      title: Text(
+        dialogContext.pick(
+            '已有重复的手动节点', 'A manual node like this already exists'),
+      ),
+      content: Text(
+        dialogContext.pick(
+          '手动节点里已经有「${duplicate.name}」'
+              '（${duplicate.server}:${duplicate.port}）。'
+              '保存「${candidate.name}」不会静默覆盖它，请选择：\n\n'
+              '${editing ? '' : '· 覆盖已有：旧节点被新参数替换，池里引用它的位置改指新参数。\n'}'
+              '· ${editing ? '另存为新节点' : '另存为副本'}：两个都保留，'
+              '新节点自动改名${editing ? '，正在编辑的原节点不动' : ''}。\n'
+              '· 返回修改：回表单改名称后再保存。',
+          'A manual node "${duplicate.name}" '
+              '(${duplicate.server}:${duplicate.port}) already exists. '
+              'Saving "${candidate.name}" will not silently overwrite '
+              'it. Choose:\n\n'
+              '${editing ? '' : '· Overwrite: the old node is replaced; pool references follow.\n'}'
+              '· Save as a copy: both are kept, the new one is renamed'
+              '${editing ? ', the node being edited is untouched' : ''}.\n'
+              '· Back to edit: rename it in the form first.',
+        ),
+      ),
+      actionsOverflowButtonSpacing: 8,
+      actions: <Widget>[
+        TextButton(
+          key: const ValueKey<String>('selfbuilt-duplicate-back'),
+          onPressed: () => Navigator.of(dialogContext).pop('back'),
+          child: Text(dialogContext.pick('返回修改', 'Back to edit')),
+        ),
+        TextButton(
+          key: const ValueKey<String>('selfbuilt-duplicate-copy'),
+          onPressed: () => Navigator.of(dialogContext).pop('copy'),
+          child: Text(dialogContext.pick(
+              editing ? '另存为新节点' : '另存为副本', 'Save as a copy')),
+        ),
+        if (!editing)
+          FilledButton(
+            key: const ValueKey<String>('selfbuilt-duplicate-overwrite'),
+            style: FilledButton.styleFrom(
+              backgroundColor: dialogContext.palette.danger,
+            ),
+            onPressed: () => Navigator.of(dialogContext).pop('overwrite'),
+            child: Text(dialogContext.pick('覆盖已有', 'Overwrite')),
+          ),
+      ],
+    ),
+  );
+  switch (choice) {
+    case 'overwrite':
+      // Same id as the duplicate: addManualNode replaces exactly
+      // that node, and references to it keep working.
+      return (
+        node: _rebuildSelfBuilt(candidate, id: duplicate.id),
+        backToForm: false,
+      );
+    case 'copy':
+      return (
+        node: uniquifySelfBuiltManualNode(
+          candidate,
+          usedIds: <String>{
+            for (final core.ProxyNode n in controller.allNodes) n.id,
+          },
+          usedNames: <String>{
+            for (final core.ProxyNode n in controller.manualNodes) n.name,
+          },
+        ),
+        backToForm: false,
+      );
+    case 'back':
+      return (node: null, backToForm: true);
+    default:
+      return (node: null, backToForm: false);
+  }
+}
+
 /// Opens the detail sheet for [node]. [onConfigChanged] lets the
 /// caller nudge the engine after an edit/copy (the controller
 /// notify already triggers the engine's fingerprint reload; this
@@ -786,22 +1011,81 @@ Future<bool> showNodeEditSheet(
   );
 }
 
+/// Manual edit through the one self-built editor form (the same
+/// form the add drawer and single-link import use — no second,
+/// drifting edit form). The returned node is normalised back onto
+/// [stored]'s id and saved into manualNodes; a rename onto another
+/// manual node goes through [resolveSelfBuiltManualSave] instead
+/// of silently overwriting it. Returns true when a node was saved
+/// (in place, or explicitly saved as a new node).
 Future<bool> _showManualEditForm(
   BuildContext context, {
   required AppController controller,
   required core.ProxyNode stored,
   VoidCallback? onConfigChanged,
 }) async {
-  final bool? saved = await showModalBottomSheet<bool>(
-    context: context,
-    isScrollControlled: true,
-    builder: (BuildContext sheetContext) => _NodeEditSheet(
-      controller: controller,
-      stored: stored,
-      onConfigChanged: onConfigChanged,
-    ),
-  );
-  return saved ?? false;
+  core.ProxyNode initial = stored;
+  while (true) {
+    final core.ProxyNode? result = await SelfBuiltNodeEditorSheet.show(
+      context,
+      initial: initial,
+      existingNames: <String>{
+        for (final core.ProxyNode n in controller.manualNodes)
+          if (n.id != stored.id) n.name,
+      },
+    );
+    if (result == null || !context.mounted) return false;
+    final core.ProxyNode candidate = normalizeSelfBuiltManualNode(
+      result,
+      forceId: stored.id,
+      fallbackTags: stored.tags,
+    );
+    final ({core.ProxyNode? node, bool backToForm}) resolution =
+        await resolveSelfBuiltManualSave(
+      context,
+      controller,
+      candidate,
+      editingId: stored.id,
+    );
+    if (!context.mounted) return false;
+    if (resolution.backToForm) {
+      initial = candidate;
+      continue;
+    }
+    final core.ProxyNode? node = resolution.node;
+    if (node == null) return false;
+    // Same id replaces in place and persists; the engine sees the
+    // node fingerprint change and hot-reloads when connected.
+    controller.addManualNode(node);
+    if (node.id == stored.id) {
+      // A local alias would keep masking the name just edited;
+      // drop only the alias, keep region/hidden/force-usable.
+      final core.NodeOverride? override =
+          controller.nodeOverrideOf(node.id);
+      if (override != null &&
+          override.alias != null &&
+          override.alias!.trim().isNotEmpty) {
+        controller.setNodeOverride(
+          node.id,
+          core.NodeOverride(
+            region: override.region,
+            forceUsable: override.forceUsable,
+            hidden: override.hidden,
+          ),
+        );
+      }
+    }
+    onConfigChanged?.call();
+    showSkySnackBar(
+      context,
+      node.id == stored.id
+          ? context.pick('已保存「${node.name}」，连接中会自动重载生效',
+              'Saved "${node.name}"; it applies immediately (hot-reload while connected)')
+          : context.pick('已另存为手动节点「${node.name}」，原节点保留',
+              'Saved as a new manual node "${node.name}"; the original is kept'),
+    );
+    return true;
+  }
 }
 
 class _SheetFrame extends StatelessWidget {
@@ -1031,7 +1315,7 @@ class _NodeDetailSheetState extends State<_NodeDetailSheet> {
         if (detail.isManual) ...<Widget>[
           Text(
             context.pick(
-              '这是手动节点，编辑对它有用：改服务器、端口、密码等保存后立即生效'
+              '这是手动（自建）节点，编辑对它有用：改服务器、端口、密码等保存后立即生效'
                   '（连接中会自动重载），也不会被任何订阅更新冲掉。',
               'This is a manual node, so editing works: changes apply '
                   'immediately (hot-reload while connected) and no '
@@ -1226,443 +1510,3 @@ class _SubscriptionEditBlockedSheet extends StatelessWidget {
   }
 }
 
-class _NodeEditSheet extends StatefulWidget {
-  const _NodeEditSheet({
-    required this.controller,
-    required this.stored,
-    this.onConfigChanged,
-  });
-
-  final AppController controller;
-  final core.ProxyNode stored;
-  final VoidCallback? onConfigChanged;
-
-  @override
-  State<_NodeEditSheet> createState() => _NodeEditSheetState();
-}
-
-class _NodeEditSheetState extends State<_NodeEditSheet> {
-  late final NodeEditDraft _initial = NodeEditDraft.of(widget.stored);
-  late final TextEditingController _name =
-      TextEditingController(text: _initial.name);
-  late final TextEditingController _server =
-      TextEditingController(text: _initial.server);
-  late final TextEditingController _port =
-      TextEditingController(text: _initial.portText);
-  late final TextEditingController _region =
-      TextEditingController(text: _initial.region);
-  late final TextEditingController _method =
-      TextEditingController(text: _initial.method);
-  late final TextEditingController _username =
-      TextEditingController(text: _initial.username);
-  late final TextEditingController _password =
-      TextEditingController(text: _initial.password);
-  late final TextEditingController _uuid =
-      TextEditingController(text: _initial.uuid);
-  late final TextEditingController _sni =
-      TextEditingController(text: _initial.sni);
-  late final TextEditingController _wsPath =
-      TextEditingController(text: _initial.wsPath);
-  late final TextEditingController _wsHost =
-      TextEditingController(text: _initial.wsHost);
-  late final TextEditingController _grpcService =
-      TextEditingController(text: _initial.grpcServiceName);
-  late final TextEditingController _flow =
-      TextEditingController(text: _initial.flow);
-  late String _transport = _initial.transportType;
-  late bool _insecure = _initial.insecure;
-  bool _showSecrets = false;
-  String? _error;
-
-  core.ProxyProtocol get _protocol => widget.stored.protocol;
-
-  bool get _needsPassword => switch (_protocol) {
-        core.ProxyProtocol.shadowsocks ||
-        core.ProxyProtocol.trojan ||
-        core.ProxyProtocol.hysteria2 ||
-        core.ProxyProtocol.hysteria ||
-        core.ProxyProtocol.anytls ||
-        core.ProxyProtocol.tuic ||
-        core.ProxyProtocol.socks ||
-        core.ProxyProtocol.http =>
-          true,
-        _ => false,
-      };
-
-  bool get _needsUuid => switch (_protocol) {
-        core.ProxyProtocol.vmess ||
-        core.ProxyProtocol.vless ||
-        core.ProxyProtocol.tuic =>
-          true,
-        _ => false,
-      };
-
-  bool get _transportEditable => switch (_protocol) {
-        core.ProxyProtocol.vmess ||
-        core.ProxyProtocol.vless ||
-        core.ProxyProtocol.trojan =>
-          true,
-        _ => _initial.transportType.isNotEmpty,
-      };
-
-  bool get _tlsEditable => switch (_protocol) {
-        core.ProxyProtocol.vmess ||
-        core.ProxyProtocol.vless ||
-        core.ProxyProtocol.trojan ||
-        core.ProxyProtocol.hysteria2 ||
-        core.ProxyProtocol.hysteria ||
-        core.ProxyProtocol.anytls ||
-        core.ProxyProtocol.tuic =>
-          true,
-        _ => _initial.sni.isNotEmpty || _initial.insecure,
-      };
-
-  @override
-  void dispose() {
-    for (final TextEditingController c in <TextEditingController>[
-      _name,
-      _server,
-      _port,
-      _region,
-      _method,
-      _username,
-      _password,
-      _uuid,
-      _sni,
-      _wsPath,
-      _wsHost,
-      _grpcService,
-      _flow,
-    ]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  NodeEditDraft _draft() => NodeEditDraft(
-        name: _name.text,
-        server: _server.text,
-        portText: _port.text,
-        region: _region.text,
-        method: _method.text,
-        username: _username.text,
-        password: _password.text,
-        uuid: _uuid.text,
-        sni: _sni.text,
-        transportType: _transport,
-        wsPath: _wsPath.text,
-        wsHost: _wsHost.text,
-        grpcServiceName: _grpcService.text,
-        flow: _flow.text,
-        insecure: _insecure,
-      );
-
-  void _save() {
-    final NodeEditDraft draft = _draft();
-    final String? error = validateNodeEdit(
-      _protocol,
-      draft,
-      english: context.l10n.isEnglish,
-    );
-    if (error != null) {
-      setState(() => _error = error);
-      return;
-    }
-    final core.ProxyNode edited = buildEditedManualNode(widget.stored, draft);
-    // Same id replaces in place and persists; the engine sees the
-    // node fingerprint change and hot-reloads when connected.
-    widget.controller.addManualNode(edited);
-    // A local alias would keep masking the name just edited; drop
-    // only the alias, keep region/hidden/force-usable overrides.
-    final core.NodeOverride? override =
-        widget.controller.nodeOverrideOf(edited.id);
-    if (override != null &&
-        override.alias != null &&
-        override.alias!.trim().isNotEmpty) {
-      widget.controller.setNodeOverride(
-        edited.id,
-        core.NodeOverride(
-          region: override.region,
-          forceUsable: override.forceUsable,
-          hidden: override.hidden,
-        ),
-      );
-    }
-    widget.onConfigChanged?.call();
-    showSkySnackBar(
-      context,
-      context.pick('已保存「${edited.name}」，连接中会自动重载生效',
-          'Saved "${edited.name}"; it applies immediately (hot-reload while connected)'),
-    );
-    Navigator.of(context).pop(true);
-  }
-
-  Widget _field(
-    String key,
-    TextEditingController controller,
-    String label, {
-    String? hint,
-    IconData? icon,
-    TextInputType? keyboardType,
-    bool obscure = false,
-    List<TextInputFormatter>? formatters,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: TextField(
-        key: ValueKey<String>(key),
-        controller: controller,
-        keyboardType: keyboardType,
-        obscureText: obscure && !_showSecrets,
-        inputFormatters: formatters,
-        style: AppText.of(context).body(),
-        decoration: skyInputDecoration(
-          context,
-          label: label,
-          hint: hint,
-          icon: icon,
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final core.NodeOverride? override =
-        widget.controller.nodeOverrideOf(widget.stored.id);
-    final bool hasAlias =
-        override?.alias != null && override!.alias!.trim().isNotEmpty;
-    return _SheetFrame(
-      child: Column(
-        key: const ValueKey<String>('node-edit-sheet'),
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            context.pick('编辑节点', 'Edit node'),
-            style: AppText.of(context)
-                .pageTitle()
-                .copyWith(fontSize: AppType.metricLarge),
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            context.pick(
-              '手动节点改完保存立即生效（连接中自动重载），不会被订阅更新冲掉。'
-                  '协议不能直接改（改协议等于换一种节点，凭据全对不上），'
-                  '要换协议请重新添加一个节点。',
-              'Manual node edits apply on save (hot-reload while '
-                  'connected) and survive subscription updates. The '
-                  'protocol itself cannot change here; add a new node '
-                  'for a different protocol.',
-            ),
-            style: AppText.of(context).bodySmall(),
-          ),
-          if (hasAlias) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              context.pick(
-                '提醒：这个节点有本地别名「${override.alias}」，保存后会清掉别名，'
-                    '列表里显示你在这里填的名称。',
-                'Note: this node has a local alias "${override.alias}"; '
-                    'saving clears it so the name below is what lists show.',
-              ),
-              style: AppText.of(context)
-                  .bodySmall()
-                  .copyWith(color: context.palette.warning),
-            ),
-          ],
-          const SizedBox(height: AppSpacing.lg),
-          _field('node-edit-name', _name, context.pick('名称 *', 'Name *'),
-              icon: Icons.label_outline),
-          Padding(
-            padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-            child: InputDecorator(
-              key: const ValueKey<String>('node-edit-protocol'),
-              decoration: skyInputDecoration(
-                context,
-                label: context.pick('协议（不可改）', 'Protocol (fixed)'),
-                icon: Icons.lock_outline,
-              ),
-              child: Text(
-                protocolLabelOf(_protocol),
-                style: AppText.of(context).body(),
-              ),
-            ),
-          ),
-          _field('node-edit-server', _server, context.pick('服务器 *', 'Server *'),
-              hint: context.pick('域名或 IP', 'Domain or IP'),
-              icon: Icons.dns_outlined,
-              keyboardType: TextInputType.url),
-          _field(
-            'node-edit-port',
-            _port,
-            context.pick('端口 *', 'Port *'),
-            hint: '1–65535',
-            icon: Icons.numbers_outlined,
-            keyboardType: TextInputType.number,
-            formatters: <TextInputFormatter>[
-              FilteringTextInputFormatter.digitsOnly,
-            ],
-          ),
-          _field(
-              'node-edit-region', _region, context.pick('地区代码', 'Region code'),
-              hint: context.pick('如 HK / JP，留空为未知', 'e.g. HK / JP, or empty'),
-              icon: Icons.public_outlined),
-          if (_protocol == core.ProxyProtocol.shadowsocks)
-            _field(
-                'node-edit-method', _method, context.pick('加密方法 *', 'Cipher *'),
-                hint: 'aes-256-gcm', icon: Icons.enhanced_encryption_outlined),
-          if (_protocol == core.ProxyProtocol.socks ||
-              _protocol == core.ProxyProtocol.http)
-            _field('node-edit-username', _username,
-                context.pick('用户名', 'Username'),
-                hint: context.pick('没有就留空', 'Leave empty if none'),
-                icon: Icons.person_outline),
-          if (_needsUuid)
-            _field('node-edit-uuid', _uuid, 'UUID *',
-                icon: Icons.key_outlined, obscure: true),
-          if (_needsPassword)
-            _field(
-              'node-edit-password',
-              _password,
-              context.pick(
-                _protocol == core.ProxyProtocol.socks ||
-                        _protocol == core.ProxyProtocol.http
-                    ? '密码'
-                    : '密码 *',
-                _protocol == core.ProxyProtocol.socks ||
-                        _protocol == core.ProxyProtocol.http
-                    ? 'Password'
-                    : 'Password *',
-              ),
-              icon: Icons.password_outlined,
-              obscure: true,
-            ),
-          if (_needsUuid || _needsPassword)
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                key: const ValueKey<String>('node-edit-toggle-secrets'),
-                style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
-                onPressed: () => setState(() => _showSecrets = !_showSecrets),
-                icon: Icon(
-                  _showSecrets
-                      ? Icons.visibility_off_outlined
-                      : Icons.visibility_outlined,
-                  size: 17,
-                ),
-                label: Text(_showSecrets
-                    ? context.pick('隐藏凭据', 'Hide secrets')
-                    : context.pick('显示凭据', 'Show secrets')),
-              ),
-            ),
-          if (_transportEditable) ...<Widget>[
-            Text(context.pick('传输方式', 'Transport'),
-                style: AppText.of(context).caption()),
-            const SizedBox(height: AppSpacing.xs),
-            ChoiceChips(
-              options: const <String>[
-                'TCP',
-                'ws',
-                'grpc',
-                'http',
-                'httpupgrade',
-                'quic',
-              ],
-              selected: _transport.isEmpty ? 'TCP' : _transport,
-              onSelected: (String t) =>
-                  setState(() => _transport = t == 'TCP' ? '' : t),
-            ),
-            if (_transport.isNotEmpty &&
-                !const <String>{'ws', 'grpc', 'http', 'httpupgrade', 'quic'}
-                    .contains(_transport))
-              Padding(
-                padding: const EdgeInsets.only(top: AppSpacing.xs),
-                child: Text(
-                  context.pick(
-                    '当前传输是 $_transport，上面没选中任何一项就是保持原样；'
-                        '点一项才会换传输。',
-                    'Current transport is $_transport; with nothing '
-                        'selected above it stays as-is.',
-                  ),
-                  style: AppText.of(context).caption(),
-                ),
-              ),
-            const SizedBox(height: AppSpacing.sm),
-            if (_transport == 'ws') ...<Widget>[
-              _field('node-edit-ws-path', _wsPath, 'WebSocket Path',
-                  hint: '/', icon: Icons.route_outlined),
-              _field('node-edit-ws-host', _wsHost, 'WebSocket Host',
-                  icon: Icons.dns_outlined),
-            ],
-            if (_transport == 'grpc')
-              _field('node-edit-grpc-service', _grpcService, 'gRPC Service',
-                  icon: Icons.route_outlined),
-          ],
-          if (_tlsEditable) ...<Widget>[
-            _field('node-edit-sni', _sni, 'SNI',
-                hint: context.pick('留空用服务器域名', 'Empty = server domain'),
-                icon: Icons.verified_user_outlined),
-            if (_protocol == core.ProxyProtocol.vless)
-              _field('node-edit-flow', _flow, 'Flow',
-                  hint: 'xtls-rprx-vision', icon: Icons.route_outlined),
-            SwitchListTile(
-              key: const ValueKey<String>('node-edit-insecure'),
-              contentPadding: EdgeInsets.zero,
-              title: Text(context.pick(
-                  '跳过证书校验（insecure）', 'Skip certificate check (insecure)')),
-              subtitle: Text(context.pick(
-                '只在服务器证书对不上时才开，开了更容易被中间人冒充。',
-                'Only when the server certificate does not match; '
-                    'it weakens identity checks.',
-              )),
-              value: _insecure,
-              onChanged: (bool v) => setState(() => _insecure = v),
-            ),
-          ],
-          if (_protocol == core.ProxyProtocol.wireguard)
-            Text(
-              context.pick(
-                'WireGuard 的私钥/对端公钥不在这里改（打错一位就连不上），'
-                    '要换密钥请重新添加端点；名称、服务器、端口、地区可以改。',
-                'WireGuard keys are not edited here (one wrong character '
-                    'breaks the tunnel); re-add the endpoint to change '
-                    'keys. Name, server, port and region are editable.',
-              ),
-              style: AppText.of(context).bodySmall(),
-            ),
-          if (_error != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              _error!,
-              key: const ValueKey<String>('node-edit-error'),
-              style: AppText.of(context)
-                  .bodySmall()
-                  .copyWith(color: context.palette.danger),
-            ),
-          ],
-          const SizedBox(height: AppSpacing.lg),
-          SizedBox(
-            width: double.infinity,
-            child: FilledButton(
-              key: const ValueKey<String>('node-edit-save'),
-              style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
-              onPressed: _save,
-              child: Text(context.pick('保存并生效', 'Save and apply')),
-            ),
-          ),
-          const SizedBox(height: AppSpacing.sm),
-          Center(
-            child: TextButton(
-              style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
-              onPressed: () => Navigator.of(context).pop(false),
-              child: Text(
-                context.tr('取消'),
-                style: AppText.of(context).body(context.palette.textSecondary),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}

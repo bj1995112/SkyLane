@@ -28,6 +28,7 @@ import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
 import '../widgets/probe_url_diff_dialog.dart';
 import '../widgets/qr_share.dart';
+import '../widgets/selfbuilt_node_editor.dart';
 import '../widgets/status_dot.dart';
 import 'qr_scan_page.dart';
 
@@ -83,12 +84,69 @@ int proxyPageSyncSignature({
       Object.hashAll(poolTimings),
       minuteBucket,
     );
+/// Share-link schemes that count as ONE node link for the
+/// link <-> self-built-form conversion. http/https are excluded on
+/// purpose: a single http(s) URL in the protocol-address entry has
+/// always meant a subscription URL to fetch, and hijacking it into
+/// an http-proxy form would break that. (An http/socks 网页代理
+/// node is created from the 自建节点 form instead.)
+const Set<String> _singleShareLinkSchemes = <String>{
+  'ss',
+  'vmess',
+  'vless',
+  'trojan',
+  'hysteria2',
+  'hy2',
+  'hysteria',
+  'tuic',
+  'anytls',
+  'socks5',
+  'socks',
+};
+
+/// Parses [raw] as exactly one share link (reusing the parsers'
+/// [parseShareLink]) for the 协议地址 -> 自建节点表单 conversion:
+/// the parsed node pre-fills the self-built editor so the user
+/// check / rename it before saving, instead of it landing
+/// in manualNodes unseen.
+/// Returns null for anything that is not a single recognised link
+/// (multi-line batch, config payload, subscription URL, forced
+/// non-link format, unparseable link) — those keep the existing
+/// batch import flow and its error reporting.
+core.ProxyNode? singleShareLinkNodeForSelfBuilt(
+  String raw, {
+  core.ImportFormatChoice format = core.ImportFormatChoice.auto,
+}) {
+  if (format != core.ImportFormatChoice.auto &&
+      format != core.ImportFormatChoice.shareLinks) {
+    return null;
+  }
+  final List<String> lines = raw
+      .split(RegExp(r'\r?\n'))
+      .map((String l) => l.trim())
+      .where((String l) => l.isNotEmpty)
+      .toList();
+  if (lines.length != 1) return null;
+  final String link = lines.single;
+  final int schemeEnd = link.indexOf('://');
+  if (schemeEnd <= 0) return null;
+  final String scheme = link.substring(0, schemeEnd).toLowerCase();
+  if (!_singleShareLinkSchemes.contains(scheme)) return null;
+  try {
+    return parseShareLink(link);
+  } catch (_) {
+    // Malformed single link: fall through to the batch importer,
+    // which reports the parse error in its usual wording. The
+    // link itself (credentials) is never logged or toasted here.
+    return null;
+  }
+}
 
 /// 代理 — large title with speed-test / search actions and a black
 /// circular add button, segmented 订阅·N / 分组·N / 全部·N capsule,
 /// subscription cards, purpose groups and the flat node list.
 /// Adding goes through a drawer: six dashed cards in a 2x3 grid
-/// （链接 / 扫码 / 协议地址 / 网页代理 / 端点 / 局域网）, with 本地文件 /
+/// （链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, with 本地文件 /
 /// 粘贴配置 kept as secondary entries at the drawer bottom.
 /// Importing a
 /// subscription that also carries strategy data asks for the import
@@ -1416,7 +1474,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   /// Add drawer: six dashed cards (2 columns x 3 rows: 链接 / 扫码 /
-  /// 协议地址 / 网页代理 / 端点 / 局域网）, same in the empty and
+  /// 协议地址 / 自建节点 / 端点 / 局域网）, same in the empty and
   /// populated states; 本地文件 / 粘贴配置 stay reachable as secondary
   /// entries at the bottom so no import path is lost.
   Future<void> _openAddSheet() async {
@@ -1439,8 +1497,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         await _startPasteConfigImport();
       case 'protocol':
         await _startProtocolImport();
-      case 'manual':
-        await _startManualProxy();
+      case 'selfbuilt':
+        await _startSelfBuiltNode();
       case 'endpoint':
         await _startEndpoint();
       case 'lan':
@@ -1513,7 +1571,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   /// 协议地址导入： prefill from the clipboard, then import.
   /// Nodes only — pasted YAML's strategy groups/rules are dropped
-  /// with a toast, never the choice sheet.
+  /// with a toast, never the choice sheet. One single share link
+  /// is converted instead: parsed, then opened in the self-built
+  /// editor to check before saving (link <-> form); cancelling
+  /// returns to this sheet with the link still in place.
   Future<void> _startProtocolImport() async {
     final ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
     if (!mounted) return;
@@ -1527,45 +1588,73 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           onSaveTemplate: widget.controller.saveCustomImportTemplate,
           onImport: (String raw,
                   {required core.ImportFormatChoice format,
-                  core.CustomImportTemplate? customTemplate}) =>
-              _importFromRaw(
-            raw,
-            sheetContext: sheetContext,
-            forceNodesOnly: true,
-            format: format,
-            customTemplate: customTemplate,
-          ),
+                  core.CustomImportTemplate? customTemplate}) async {
+            final core.ProxyNode? single =
+                singleShareLinkNodeForSelfBuilt(raw, format: format);
+            if (single != null) {
+              return _startSelfBuiltNode(initial: single, fromLink: true);
+            }
+            return _importFromRaw(
+              raw,
+              sheetContext: sheetContext,
+              forceNodesOnly: true,
+              format: format,
+              customTemplate: customTemplate,
+            );
+          },
         );
       },
     );
   }
 
-  Future<void> _startManualProxy() async {
-    final Map<String, String>? result =
-        await showModalBottomSheet<Map<String, String>>(
-      context: context,
-      isScrollControlled: true,
-      builder: (BuildContext sheetContext) {
-        return const _ManualProxySheet();
-      },
-    );
-    if (result == null || !mounted) return;
-    final int? port = int.tryParse(result['port'] ?? '');
-    if (port == null || port <= 0 || port > 65535) {
-      showSkySnackBar(context, '端口无效');
-      return;
+  /// 自建节点： the one manual-node form (SelfBuiltNodeEditorSheet,
+  /// A 路) — every protocol, including the socks/http nodes the old
+  /// 网页代理 entry used to create, so that entry is merged into
+  /// this one instead of two overlapping manual forms. The result
+  /// is saved into manualNodes as a plain ProxyNode; a duplicate
+  /// name/id is resolved explicitly (覆盖 / 另存副本 / 返回修改）,
+  /// never silently overwritten. [initial] pre-fills the form
+  /// (single share link parsed by the protocol-address entry);
+  /// returns true when a node was saved.
+  Future<bool> _startSelfBuiltNode({
+    core.ProxyNode? initial,
+    bool fromLink = false,
+  }) async {
+    core.ProxyNode? formInitial = initial;
+    while (true) {
+      final core.ProxyNode? result = await SelfBuiltNodeEditorSheet.show(
+        context,
+        initial: formInitial,
+        existingNames: <String>{
+          for (final core.ProxyNode n in widget.controller.manualNodes) n.name,
+        },
+      );
+      if (result == null || !mounted) return false;
+      final core.ProxyNode candidate =
+          normalizeSelfBuiltManualNode(result);
+      final ({core.ProxyNode? node, bool backToForm}) resolution =
+          await resolveSelfBuiltManualSave(
+        context,
+        widget.controller,
+        candidate,
+      );
+      if (!mounted) return false;
+      if (resolution.backToForm) {
+        formInitial = candidate;
+        continue;
+      }
+      final core.ProxyNode? node = resolution.node;
+      if (node == null) return false;
+      widget.controller.addManualNode(node);
+      widget.engine?.notifyExternalConfigChange();
+      showSkySnackBar(
+        context,
+        fromLink
+            ? '已保存自建节点「${node.name}」，可在「全部」中查看'
+            : '已添加自建节点「${node.name}」，可在「全部」中查看',
+      );
+      return true;
     }
-    widget.controller.addManualNode(
-      manualProxyNode(
-        name: result['name'] ?? '',
-        protocol: core.ProxyProtocol.fromWire(result['protocol']),
-        server: result['server'] ?? '',
-        port: port,
-        username: result['username'],
-        password: result['password'],
-      ),
-    );
-    showSkySnackBar(context, '已添加手动节点，可在「全部」中查看');
   }
 
   Future<void> _startEndpoint() async {
@@ -1991,7 +2080,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               '编辑节点',
               'edit',
               subtitle: isManual
-                  ? '手动节点：改服务器/端口/密码，保存立即生效'
+                  ? '自建/手动节点：用自建表单改参数，保存立即生效'
                   : '订阅节点不能直接改（更新会冲掉），点开可复制为手动节点再编辑',
             ),
             if (!node.isUnsupported) ...<Widget>[
@@ -2054,15 +2143,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           showSkySnackBar(context, '节点数据不存在，无法生成分享链接');
           return;
         }
+        final ShareExport export = shareExportOf(coreNode);
         await showQrShareSheet(
           context,
           title: '分享节点',
           subtitle: node.name,
-          data: shareLinkOf(coreNode),
-          copyLabel: '复制节点链接',
-          copiedMessage: '节点分享链接已复制（含凭据，勿公开传播）',
-          warning: '对方扫码或在任意客户端粘贴链接即可导入此节点。'
-              '链接内含节点凭据，请勿公开传播。',
+          data: export.text,
+          copyLabel: export.isJsonFallback ? '复制节点 JSON' : '复制节点链接',
+          copiedMessage: export.isJsonFallback
+              ? '节点 JSON 已复制（含凭据，勿公开传播）'
+              : '节点分享链接已复制（含凭据，勿公开传播）',
+          warning: export.isJsonFallback
+              ? '此节点有标准链接装不下的参数，已改用 SkyLane 节点 JSON 分享，'
+                  '在 SkyLane 粘贴即可导入。内含节点凭据，请勿公开传播。'
+              : '对方扫码或在任意客户端粘贴链接即可导入此节点。'
+                  '链接内含节点凭据，请勿公开传播。',
         );
       case 'delete':
         final bool isManual = widget.controller.manualNodes.any(
@@ -4646,7 +4741,7 @@ class _AddEntry {
 }
 
 /// Add drawer: six dashed cards in a 2-column x 3-row grid
-/// （链接 / 扫码 / 协议地址 / 网页代理 / 端点 / 局域网）, shown the same
+/// （链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, shown the same
 /// whether or not any subscription exists yet. 本地文件 / 粘贴配置 are
 /// kept as secondary entries at the bottom. Pops with the chosen
 /// action name.
@@ -4681,9 +4776,9 @@ class _AddSheet extends StatelessWidget {
       ),
       const _AddEntry(
         Icons.add_circle_outline,
-        '网页代理',
-        '手动填写节点信息',
-        'manual',
+        '自建节点',
+        '手动填写，含网页代理',
+        'selfbuilt',
         AppColors.accentMint,
       ),
       const _AddEntry(
@@ -4720,7 +4815,9 @@ class _AddSheet extends StatelessWidget {
     return _SheetScaffold(
       title: '添加订阅',
       subtitle: '支持主流订阅格式，节点全部保留（不去重）；'
-          '带策略的订阅导入前会询问范围。',
+          '带策略的订阅导入前会询问范围。'
+          '自建节点手动填写各协议参数（含 socks/http 网页代理），'
+          '保存到「手动添加」。',
       children: <Widget>[
         for (int row = 0; row < 3; row++) ...<Widget>[
           // IntrinsicHeight + stretch: when a label/subtitle
@@ -5870,8 +5967,10 @@ class _ProtocolImportSheetState extends State<_ProtocolImportSheet> {
     return _SheetScaffold(
       title: '协议地址导入',
       subtitle: widget.initialText.trim().isEmpty
-          ? '粘贴分享链接或协议地址内容，可一行一条批量导入'
-          : '剪贴板内容已自动填入，确认后导入',
+          ? '粘贴一条分享链接会先打开自建节点表单核对，确认后再保存；'
+              '多条可一行一条批量导入'
+          : '剪贴板内容已自动填入；一条分享链接会先进自建节点表单核对，'
+              '多条批量导入',
       children: <Widget>[
         _sheetField(
           context,
@@ -6491,100 +6590,6 @@ class _SearchSheetState extends State<_SearchSheet> {
         ).caption().copyWith(
             fontSize: AppType.bodyCompact, fontWeight: FontWeight.w700),
       ),
-    );
-  }
-}
-
-/// 网页代理 sheet: manual socks/http node form.
-class _ManualProxySheet extends StatefulWidget {
-  const _ManualProxySheet();
-
-  @override
-  State<_ManualProxySheet> createState() => _ManualProxySheetState();
-}
-
-class _ManualProxySheetState extends State<_ManualProxySheet> {
-  String _protocol = 'socks';
-  final TextEditingController _name = TextEditingController();
-  final TextEditingController _server = TextEditingController();
-  final TextEditingController _port = TextEditingController(text: '1080');
-  final TextEditingController _username = TextEditingController();
-  final TextEditingController _password = TextEditingController();
-
-  @override
-  void dispose() {
-    _name.dispose();
-    _server.dispose();
-    _port.dispose();
-    _username.dispose();
-    _password.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    if (_server.text.trim().isEmpty || _port.text.trim().isEmpty) {
-      showSkySnackBar(context, '请填写服务器地址与端口');
-      return;
-    }
-    Navigator.of(context).pop(<String, String>{
-      'protocol': _protocol,
-      'name': _name.text.trim(),
-      'server': _server.text.trim(),
-      'port': _port.text.trim(),
-      'username': _username.text.trim(),
-      'password': _password.text,
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return _SheetScaffold(
-      title: '网页代理',
-      subtitle: '手动添加一个 socks 或 http 代理节点',
-      children: <Widget>[
-        ChoiceChips(
-          options: const <String>['socks', 'http'],
-          selected: _protocol,
-          onSelected: (String value) => setState(() => _protocol = value),
-        ),
-        const SizedBox(height: AppSpacing.lg),
-        _sheetField(
-          context,
-          controller: _name,
-          label: '名称（可选）',
-          hint: '例如：办公室跳板',
-          icon: Icons.label_outline,
-        ),
-        _sheetField(
-          context,
-          controller: _server,
-          label: '服务器地址',
-          hint: 'host.example.net',
-          icon: Icons.dns_outlined,
-        ),
-        _sheetField(
-          context,
-          controller: _port,
-          label: '端口',
-          hint: '1080',
-          icon: Icons.numbers_outlined,
-          keyboardType: TextInputType.number,
-        ),
-        _sheetField(
-          context,
-          controller: _username,
-          label: '用户名（可选）',
-          icon: Icons.person_outline,
-        ),
-        _sheetField(
-          context,
-          controller: _password,
-          label: '密码（可选）',
-          icon: Icons.lock_outline,
-          obscure: true,
-        ),
-        _GradientButton(label: '添加节点', onTap: _submit),
-      ],
     );
   }
 }

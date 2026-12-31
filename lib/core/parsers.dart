@@ -291,6 +291,7 @@ bool _isUsable(ParseResult result) =>
 String _formatName(String format) => switch (format) {
       'clash-yaml' => 'Clash YAML',
       'singbox-json' => 'sing-box JSON',
+      'skylane-json' => 'SkyLane 节点 JSON',
       'base64-links' => 'Base64',
       'links' => '分享链接',
       'surge-text' => 'Surge/Quantumult X',
@@ -392,6 +393,11 @@ ParseResult _parseCascade(
         );
       });
 
+  if (jsonLike && RegExp(r'"skylaneNodeVersion"\s*:').hasMatch(text)) {
+    // SkyLane's own lossless node JSON (the share fallback for
+    // WireGuard / lossy-link nodes).
+    queue('skylane-json', () => parseSkyLaneNodeJson(text));
+  }
   if (jsonLike) {
     if (clashHint && !singBoxHint) {
       queueClash();
@@ -466,6 +472,9 @@ ParseResult _parseForced(
     case ImportFormatChoice.clashYaml:
       return parseClashYaml(text, onProgress: onProgress);
     case ImportFormatChoice.singBoxJson:
+      if (RegExp(r'"skylaneNodeVersion"\s*:').hasMatch(text)) {
+        return parseSkyLaneNodeJson(text);
+      }
       if (text.startsWith('{') || text.startsWith('[')) {
         return parseSingBoxJson(text);
       }
@@ -930,6 +939,8 @@ ProxyNode parseShareLink(String link) {
     case 'hysteria':
       return _parseHysteria(trimmed);
     case 'socks5':
+    case 'socks4a':
+    case 'socks4':
     case 'socks':
     case 'http':
     case 'https':
@@ -996,9 +1007,25 @@ ProxyNode _parseShadowsocks(String link) {
     // plugin value looks like "obfs-local;obfs=http;obfs-host=..." or
     // "v2ray-plugin;mode=websocket;host=...;path=...".
     final parts = plugin.split(';');
-    options['plugin'] = parts.first;
-    if (parts.length > 1) options['pluginOpts'] = parts.skip(1).join(';');
+    if (parts.first == 'shadow-tls') {
+      // ShadowTLS is a detour layer under the ss outbound in
+      // sing-box, not an ss plugin (same mapping as the Clash
+      // importer): keep structured options for the compiler.
+      final Map<String, String> kv = <String, String>{
+        for (final String part in parts.skip(1))
+          if (part.contains('='))
+            part.substring(0, part.indexOf('=')):
+                part.substring(part.indexOf('=') + 1),
+      };
+      options['shadowTlsHost'] = kv['host'] ?? '';
+      options['shadowTlsPassword'] = kv['password'] ?? '';
+      options['shadowTlsVersion'] = int.tryParse(kv['version'] ?? '3') ?? 3;
+    } else {
+      options['plugin'] = parts.first;
+      if (parts.length > 1) options['pluginOpts'] = parts.skip(1).join(';');
+    }
   }
+  _applyCommonLinkOptions(options, query, tlsOptions: false);
 
   return _node(
     link: link,
@@ -1034,12 +1061,29 @@ ProxyNode _parseVmess(String link) {
     'security': s('scy').isEmpty ? 'auto' : s('scy'),
     'alterId': int.tryParse(s('aid')) ?? 0,
   };
+  // Extension keys SkyLane's own share export writes into the
+  // vmess JSON payload (headers/mode/extra ride the transport);
+  // other clients ignore unknown keys.
+  final Object? rawHeaders = m['headers'];
+  final Object? rawExtra = m['extra'];
   _applyTransportOptions(
     options,
     type: s('net'),
     host: s('host'),
     path: s('path'),
     headerType: s('type'),
+    mode: s('mode'),
+    extra: rawExtra == null
+        ? ''
+        : rawExtra is String
+            ? rawExtra
+            : jsonEncode(rawExtra),
+    headers: rawHeaders is Map
+        ? <String, String>{
+            for (final MapEntry<dynamic, dynamic> e in rawHeaders.entries)
+              e.key.toString(): e.value.toString(),
+          }
+        : _parseHeaderParam(rawHeaders?.toString()),
   );
   if (s('tls') == 'tls' || _truthy(s('tls'))) options['tls'] = true;
   if (s('sni').isNotEmpty) options['sni'] = s('sni');
@@ -1047,10 +1091,28 @@ ProxyNode _parseVmess(String link) {
   if (s('alpn').isNotEmpty) {
     options['alpn'] = s('alpn').split(',').map((e) => e.trim()).toList();
   }
-  if (_truthy(s('allowInsecure')) || _truthy(s('insecure'))) {
-    options['insecure'] = true;
+  // Explicit allowInsecure/insecure (including 0/false, which
+  // overrides the global skip-verify default) is preserved.
+  if (m.containsKey('allowInsecure') || m.containsKey('insecure')) {
+    options['insecure'] = _truthy(s('allowInsecure')) || _truthy(s('insecure'));
   }
   if (s('pinSHA256').isNotEmpty) options['certPinSha256'] = s('pinSHA256');
+  if (_truthy(s('disableSNI')) ||
+      _truthy(s('disable_sni')) ||
+      _truthy(s('disableSni'))) {
+    options['disableSni'] = true;
+  }
+  if (s('ech').isNotEmpty) options['echConfig'] = s('ech');
+  final String dialer =
+      s('dialer-proxy').isNotEmpty ? s('dialer-proxy') : s('dialerProxy');
+  if (dialer.isNotEmpty) options['dialerProxy'] = dialer;
+  if (s('packetEncoding').isNotEmpty) {
+    options['packetEncoding'] = s('packetEncoding');
+  }
+  if (_truthy(s('globalPadding'))) options['globalPadding'] = true;
+  if (_truthy(s('authenticatedLength'))) {
+    options['authenticatedLength'] = true;
+  }
 
   return _node(
     link: link,
@@ -1094,32 +1156,15 @@ ProxyNode _parseVlessOrTrojan(String link, ProxyProtocol protocol) {
   if ((q['pbk'] ?? '').isNotEmpty) {
     options['realityPublicKey'] = q['pbk'];
     options['realityShortId'] = q['sid'] ?? '';
-  }
-  if (security == 'reality') {
-    if ((q['pbk'] ?? '').isNotEmpty) {
-      options['realityPublicKey'] = q['pbk'];
-    }
+  } else if (security == 'reality') {
     options['realityShortId'] = q['sid'] ?? '';
-    if ((q['spx'] ?? '').isNotEmpty) {
-      options['realitySpiderX'] = q['spx'];
-    }
+  } else if ((q['sid'] ?? '').isNotEmpty) {
+    options['realityShortId'] = q['sid'];
   }
-  if ((q['pinSHA256'] ?? '').isNotEmpty) {
-    options['certPinSha256'] = q['pinSHA256'];
+  if ((q['spx'] ?? '').isNotEmpty) {
+    options['realitySpiderX'] = q['spx'];
   }
-  if ((q['ech'] ?? '').isNotEmpty) options['echConfig'] = q['ech'];
-  if ((q['dialer-proxy'] ?? q['dialerProxy'] ?? '').isNotEmpty) {
-    options['dialerProxy'] = q['dialer-proxy'] ?? q['dialerProxy'];
-  }
-  final sni = q['sni'] ?? q['peer'];
-  if (sni != null && sni.isNotEmpty) options['sni'] = sni;
-  if ((q['fp'] ?? '').isNotEmpty) options['fingerprint'] = q['fp'];
-  if ((q['alpn'] ?? '').isNotEmpty) {
-    options['alpn'] = q['alpn']!.split(',').map((e) => e.trim()).toList();
-  }
-  if (_truthy(q['allowInsecure']) || _truthy(q['insecure'])) {
-    options['insecure'] = true;
-  }
+  _applyCommonLinkOptions(options, q);
   if ((q['flow'] ?? '').isNotEmpty) options['flow'] = q['flow'];
   if ((q['packetEncoding'] ?? '').isNotEmpty) {
     options['packetEncoding'] = q['packetEncoding'];
@@ -1227,25 +1272,19 @@ ProxyNode _parseHysteria2(String link) {
     port = pair.$2;
   }
 
-  if ((query['sni'] ?? '').isNotEmpty) options['sni'] = query['sni'];
-  if (_truthy(query['insecure'])) options['insecure'] = true;
+  _applyCommonLinkOptions(options, query);
   if ((query['obfs'] ?? '').isNotEmpty) {
     options['obfsType'] = query['obfs'];
-    options['obfsPassword'] = query['obfs-password'] ?? '';
+  }
+  // obfs-password without an obfs type is still stored (a node
+  // exported that way must not lose the password on re-import).
+  if ((query['obfs-password'] ?? '').isNotEmpty) {
+    options['obfsPassword'] = query['obfs-password'];
   }
   final up = int.tryParse(query['up'] ?? '');
   final down = int.tryParse(query['down'] ?? '');
   if (up != null) options['upMbps'] = up;
   if (down != null) options['downMbps'] = down;
-  if ((query['alpn'] ?? '').isNotEmpty) {
-    options['alpn'] = query['alpn']!.split(',').map((e) => e.trim()).toList();
-  }
-  if ((query['pinSHA256'] ?? '').isNotEmpty) {
-    options['certPinSha256'] = query['pinSHA256'];
-  }
-  if ((query['dialer-proxy'] ?? '').isNotEmpty) {
-    options['dialerProxy'] = query['dialer-proxy'];
-  }
   // Official hysteria2 URI form carries hopping ports as
   // ?mport=20000-30000 (or a comma list) instead of in the host.
   final String mport = query['mport'] ?? query['ports'] ?? '';
@@ -1273,16 +1312,7 @@ ProxyNode _parseAnyTls(String link) {
   }
   final q = uri.queryParameters;
   final options = <String, dynamic>{'tls': true};
-  if ((q['sni'] ?? '').isNotEmpty) options['sni'] = q['sni'];
-  if (_truthy(q['insecure']) || _truthy(q['allowInsecure'])) {
-    options['insecure'] = true;
-  }
-  if ((q['alpn'] ?? '').isNotEmpty) {
-    options['alpn'] = q['alpn']!.split(',').map((e) => e.trim()).toList();
-  }
-  if ((q['pinSHA256'] ?? '').isNotEmpty) {
-    options['certPinSha256'] = q['pinSHA256'];
-  }
+  _applyCommonLinkOptions(options, q);
   return _node(
     link: link,
     name: _decodeComponent(uri.fragment),
@@ -1302,9 +1332,9 @@ ProxyNode _parseHysteria(String link) {
   }
   final q = uri.queryParameters;
   final options = <String, dynamic>{'tls': true};
-  final String peer = q['peer'] ?? q['sni'] ?? '';
+  _applyCommonLinkOptions(options, q);
+  final String peer = q['peer'] ?? '';
   if (peer.isNotEmpty) options['sni'] = peer;
-  if (_truthy(q['insecure'])) options['insecure'] = true;
   final up = int.tryParse(q['upmbps'] ?? '');
   final down = int.tryParse(q['downmbps'] ?? '');
   if (up != null) options['upMbps'] = up;
@@ -1337,16 +1367,7 @@ ProxyNode _parseTuic(String link) {
     'congestionControl': q['congestion_control'] ?? 'bbr',
     'udpRelayMode': q['udp_relay_mode'] ?? 'native',
   };
-  if ((q['sni'] ?? '').isNotEmpty) options['sni'] = q['sni'];
-  if (_truthy(q['allow_insecure']) || _truthy(q['insecure'])) {
-    options['insecure'] = true;
-  }
-  if ((q['alpn'] ?? '').isNotEmpty) {
-    options['alpn'] = q['alpn']!.split(',').map((e) => e.trim()).toList();
-  }
-  if ((q['pinSHA256'] ?? '').isNotEmpty) {
-    options['certPinSha256'] = q['pinSHA256'];
-  }
+  _applyCommonLinkOptions(options, q);
 
   return _node(
     link: link,
@@ -1507,10 +1528,22 @@ ProxyNode _parseSocksOrHttp(String link, String scheme) {
   final Map<String, dynamic> options = <String, dynamic>{};
   if (colon > 0) {
     options['username'] = userInfo.substring(0, colon);
-  } else if (userInfo.isNotEmpty) {
+  } else if (colon < 0 && userInfo.isNotEmpty) {
     options['username'] = userInfo;
   }
+  // colon == 0 is a password-only userinfo (`:pass@host`): the
+  // password below still applies, there is just no username.
+  if (scheme == 'socks4') options['version'] = '4';
+  if (scheme == 'socks4a') options['version'] = '4a';
   if (scheme == 'https') options['tls'] = true;
+  // An https proxy carries its TLS parameters in the query
+  // (sni/insecure/alpn/fp/pinSHA256/disableSNI/ech); socks links
+  // only carry the dialer.
+  _applyCommonLinkOptions(
+    options,
+    uri.queryParameters,
+    tlsOptions: !scheme.startsWith('socks'),
+  );
   return _node(
     link: link,
     name: _decodeComponent(uri.fragment),
@@ -2770,6 +2803,55 @@ ProxyNode _nodeFromClashProxy(Map<String, dynamic> m) {
 /// Parses a sing-box config JSON, converting node `outbounds:` (and
 /// WireGuard `endpoints:`). Selector/urltest/direct/block/dns entries
 /// are structural and skipped silently.
+/// Parses SkyLane node JSON (`{"skylaneNodeVersion":1,"node":{...}}`),
+/// the lossless share fallback `shareNodeJson` in
+/// lib/data/share_link.dart produces for nodes a standard link
+/// cannot carry. Options are restored verbatim; the node id is
+/// regenerated from the content and any subscription owner in the
+/// payload is dropped, so a shared node imports as a fresh
+/// manual node instead of colliding with the sender's bookkeeping.
+ParseResult parseSkyLaneNodeJson(String content) {
+  ParseResult fail(String message) => ParseResult(
+        nodes: const [],
+        errors: <String>[message],
+        format: 'skylane-json',
+      );
+  final Object? doc;
+  try {
+    doc = jsonDecode(content);
+  } catch (_) {
+    return fail('SkyLane 节点 JSON 解析失败，请检查格式');
+  }
+  if (doc is! Map || doc['skylaneNodeVersion'] != 1 || doc['node'] is! Map) {
+    return fail('不是 SkyLane 节点 JSON（缺少 skylaneNodeVersion/node）');
+  }
+  final Map<String, dynamic> body = _plainMap(doc['node'] as Map);
+  final ProxyNode parsed = ProxyNode.fromJson(body);
+  if (parsed.server.trim().isEmpty || parsed.port < 1 || parsed.port > 65535) {
+    return fail('SkyLane 节点 JSON 缺少有效的服务器/端口');
+  }
+  final ProxyNode node = ProxyNode(
+    id: stableNodeId('skylane-json|${jsonEncode(body)}'),
+    name: parsed.name,
+    protocol: parsed.protocol,
+    server: parsed.server,
+    port: parsed.port,
+    password: parsed.password,
+    uuid: parsed.uuid,
+    method: parsed.method,
+    region: parsed.region,
+    tags: parsed.tags,
+    options: parsed.options,
+  );
+  final String? credentialError = nodeCredentialError(node);
+  if (credentialError != null) return fail(credentialError);
+  return ParseResult(
+    nodes: <ProxyNode>[node],
+    errors: const [],
+    format: 'skylane-json',
+  );
+}
+
 ParseResult parseSingBoxJson(String content) {
   final Object? doc;
   try {
@@ -3339,6 +3421,53 @@ String _decodeComponent(String value) {
 bool _truthy(String? value) {
   final v = (value ?? '').toLowerCase();
   return v == '1' || v == 'true' || v == 'yes';
+}
+
+/// First present boolean query parameter among [keys], or null
+/// when none is present. Presence matters for `insecure`: an
+/// explicit `0` overrides the global skip-verify default, while
+/// an absent parameter inherits it.
+bool? _boolParam(Map<String, String> q, List<String> keys) {
+  for (final String key in keys) {
+    if (q.containsKey(key)) return _truthy(q[key]);
+  }
+  return null;
+}
+
+/// TLS-ish share-link query parameters shared by the query-form
+/// protocols, under every alias clients use for them: sni/peer,
+/// allowInsecure/allow_insecure/insecure (explicit false kept),
+/// alpn, fp, pinSHA256, disableSNI/disable_sni/disable-sni, ech
+/// and dialer-proxy. With [tlsOptions] false only the dialer is
+/// read (ss/socks links carry no TLS layer of their own).
+void _applyCommonLinkOptions(
+  Map<String, dynamic> options,
+  Map<String, String> q, {
+  bool tlsOptions = true,
+}) {
+  final String dialer = q['dialer-proxy'] ?? q['dialerProxy'] ?? '';
+  if (dialer.isNotEmpty) options['dialerProxy'] = dialer;
+  if (!tlsOptions) return;
+  final String sni = q['sni'] ?? q['peer'] ?? '';
+  if (sni.isNotEmpty) options['sni'] = sni;
+  final bool? insecure = _boolParam(
+    q,
+    const <String>['allowInsecure', 'allow_insecure', 'insecure'],
+  );
+  if (insecure != null) options['insecure'] = insecure;
+  if ((q['alpn'] ?? '').isNotEmpty) {
+    options['alpn'] = q['alpn']!.split(',').map((e) => e.trim()).toList();
+  }
+  if ((q['fp'] ?? '').isNotEmpty) options['fingerprint'] = q['fp'];
+  if ((q['pinSHA256'] ?? '').isNotEmpty) {
+    options['certPinSha256'] = q['pinSHA256'];
+  }
+  final bool? disableSni = _boolParam(
+    q,
+    const <String>['disableSNI', 'disable_sni', 'disable-sni', 'disableSni'],
+  );
+  if (disableSni == true) options['disableSni'] = true;
+  if ((q['ech'] ?? '').isNotEmpty) options['echConfig'] = q['ech'];
 }
 
 /// Base64 (std or url-safe) -> lowercase hex, null when invalid.

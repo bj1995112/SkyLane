@@ -169,6 +169,7 @@ const Map<String, String> skyEnglishLabels = <String, String>{
   '链接': 'Link',
   '协议地址': 'Share Links',
   '网页代理': 'Web Proxy',
+  '自建节点': 'Self-built Node',
   '端点': 'Endpoint',
   '局域网': 'LAN',
   '收藏': 'Favorites',

@@ -137,6 +137,15 @@ Future<void> _settleSheet(WidgetTester tester) async {
   await tester.pump();
 }
 
+/// Closes the top route (the self-built editor form, whose exact
+/// widgets/keys belong to A 路) without saving, then settles.
+/// If no editor route had been pushed this would pop the detail
+/// sheet instead, which the callers' assertions would catch.
+Future<void> _closeTopRoute(WidgetTester tester) async {
+  tester.state<NavigatorState>(find.byType(Navigator)).pop();
+  await _settleSheet(tester);
+}
+
 Future<void> _scrollTo(WidgetTester tester, Finder finder) async {
   // Sheets are SingleChildScrollViews (every child built), so
   // ensureVisible can scroll either direction to the target.
@@ -349,7 +358,7 @@ void main() {
     expect(picked, 'sub-1');
   });
 
-  testWidgets('manual node: edit saves for real, bad port is blocked',
+  testWidgets('manual node: edit opens the self-built form, cancel saves nothing',
       (WidgetTester tester) async {
     final AppController controller = _controller();
     await tester.pumpWidget(_app(
@@ -371,44 +380,21 @@ void main() {
     expect(find.textContaining('编辑对它有用'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey<String>('node-detail-edit')));
     await _settleSheet(tester);
+    // The one self-built editor form (A 路) is now the top route;
+    // closing it without saving must leave the stored node and
+    // the detail sheet underneath untouched. Saving through the
+    // form is covered by the form's own tests plus the save-glue
+    // tests in selfbuilt_node_entry_test.dart.
+    await _closeTopRoute(tester);
     expect(
-        find.byKey(const ValueKey<String>('node-edit-sheet')), findsOneWidget);
-
-    // Invalid port: blocked inline, nothing saved.
-    await _scrollTo(
-        tester, find.byKey(const ValueKey<String>('node-edit-port')));
-    await tester.enterText(
-        find.byKey(const ValueKey<String>('node-edit-port')), '70000');
-    await _tapInSheet(
-        tester, find.byKey(const ValueKey<String>('node-edit-save')));
-    await tester.pump(const Duration(milliseconds: 300));
-    await tester.pump();
-    expect(
-        find.byKey(const ValueKey<String>('node-edit-error')), findsOneWidget);
-    expect(controller.manualNodes.single.port, 443);
-
-    // Fix port + server, save: store really changes, same id.
-    await _scrollTo(
-        tester, find.byKey(const ValueKey<String>('node-edit-port')));
-    await tester.enterText(
-        find.byKey(const ValueKey<String>('node-edit-port')), '2053');
-    await _scrollTo(
-        tester, find.byKey(const ValueKey<String>('node-edit-server')));
-    await tester.enterText(
-        find.byKey(const ValueKey<String>('node-edit-server')),
-        'new-manual.example.com');
-    await _tapInSheet(
-        tester, find.byKey(const ValueKey<String>('node-edit-save')));
-    await _settleSheet(tester);
-    expect(find.byKey(const ValueKey<String>('node-edit-sheet')), findsNothing);
+        find.byKey(const ValueKey<String>('node-detail-sheet')),
+        findsOneWidget);
     final ProxyNode saved = controller.manualNodes.single;
     expect(saved.id, 'manual-1');
-    expect(saved.port, 2053);
-    expect(saved.server, 'new-manual.example.com');
+    expect(saved.port, 443);
+    expect(saved.server, 'manual.example.com');
     expect(saved.uuid, _secretUuid);
     expect(saved.options['customKeep'], 'keep-me');
-    // Detail sheet underneath re-reads the fresh values.
-    expect(find.text('new-manual.example.com'), findsOneWidget);
     await _expireSnackBar(tester);
   });
 
@@ -439,24 +425,16 @@ void main() {
     await tester
         .tap(find.byKey(const ValueKey<String>('node-detail-copy-manual')));
     await _settleSheet(tester);
-    // Copy created and its editor opens straight away.
-    expect(
-        find.byKey(const ValueKey<String>('node-edit-sheet')), findsOneWidget);
+    // Copy created and the self-built editor opens on it straight
+    // away (top route); closing it keeps the copy as-is.
     expect(controller.manualNodes.length, 2);
     final ProxyNode copy =
         controller.manualNodes.firstWhere((ProxyNode n) => n.id != 'manual-1');
     expect(copy.subscriptionId, isNull);
-
-    await _scrollTo(
-        tester, find.byKey(const ValueKey<String>('node-edit-port')));
-    await tester.enterText(
-        find.byKey(const ValueKey<String>('node-edit-port')), '9443');
-    await _tapInSheet(
-        tester, find.byKey(const ValueKey<String>('node-edit-save')));
-    await _settleSheet(tester);
-    final ProxyNode savedCopy =
-        controller.manualNodes.firstWhere((ProxyNode n) => n.id == copy.id);
-    expect(savedCopy.port, 9443);
+    await _closeTopRoute(tester);
+    expect(
+        find.byKey(const ValueKey<String>('node-detail-sheet')),
+        findsOneWidget);
     // Subscription original untouched (update-safe).
     expect(controller.subscriptions.single.nodes.single.port, 8443);
     await _expireSnackBar(tester);
@@ -482,13 +460,12 @@ void main() {
     expect(find.byKey(const ValueKey<String>('node-edit-blocked-sheet')),
         findsOneWidget);
     expect(find.textContaining('订阅节点不能直接编辑'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('node-edit-sheet')), findsNothing);
     await _tapInSheet(
         tester, find.byKey(const ValueKey<String>('node-edit-blocked-copy')));
     await _settleSheet(tester);
-    expect(
-        find.byKey(const ValueKey<String>('node-edit-sheet')), findsOneWidget);
+    // Copy created, self-built editor opened on it (top route).
     expect(controller.manualNodes.length, 2);
+    await _closeTopRoute(tester);
     await _expireSnackBar(tester);
   });
 
@@ -544,16 +521,12 @@ void main() {
     expect(find.text('Copy as manual node to edit'), findsOneWidget);
     await tester.tap(copyButton);
     await _settleSheet(tester);
-    expect(
-        find.byKey(const ValueKey<String>('node-edit-sheet')), findsOneWidget);
+    // Self-built editor opened on the copy without layout errors
+    // at 320px / 2x text / English; its own tests drive the form.
     expect(tester.takeException(), isNull);
-    // Save is reachable by scrolling the form too.
-    final Finder saveButton =
-        find.byKey(const ValueKey<String>('node-edit-save'));
-    await _tapInSheet(tester, saveButton);
-    await _settleSheet(tester);
-    expect(find.byKey(const ValueKey<String>('node-edit-sheet')), findsNothing);
     expect(controller.manualNodes.length, 2);
+    await _closeTopRoute(tester);
+    expect(tester.takeException(), isNull);
     await _expireSnackBar(tester);
   });
 }
