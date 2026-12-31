@@ -4406,6 +4406,13 @@ class _DashboardPageState extends State<DashboardPage>
       otherPoolNames: <String>[
         for (final ExitPool p in engine.profile.pools)
           if (p.id != pool.id) p.name,
+        // Stashed template / dedicated pools keep their names
+        // （暂存保留名）: a rename onto one would collide when
+        // its scene returns.
+        for (final ExitPool p in engine.profile.preservedBuiltinPools.values)
+          if (p.id != pool.id && engine.profile.poolById(p.id) == null) p.name,
+        for (final ExitPool p in engine.profile.preservedScenePools.values)
+          if (p.id != pool.id && engine.profile.poolById(p.id) == null) p.name,
       ],
       globalProbeUrl: engine.globalProbeUrl,
       probeUrlTester: (String url) =>
@@ -4416,10 +4423,76 @@ class _DashboardPageState extends State<DashboardPage>
     );
     if (result == null || !mounted) return;
     if (result.deleteRequested) {
+      // A disabled dedicated pool deletes through the plan
+      // that synchronises rule bindings, with the impact
+      // stated before confirming; the plain engine delete
+      // refuses it because the closed rule retains the
+      // binding.
+      final plan = inactiveDedicatedPoolDeletePlan(
+        profile: engine.profile,
+        poolId: pool.id,
+      );
+      if (plan != null) {
+        final bool confirmed = await showDialog<bool>(
+              context: context,
+              builder: (BuildContext dialogContext) => AlertDialog(
+                title: Text('删除停用池「${pool.name}」？'),
+                content: Text(
+                  '${plan.impacts.map((String i) => '· $i').join('\n')}\n'
+                  '规则本身不删除，当前流量不受影响（规则已关闭或不走该池）。',
+                ),
+                actions: <Widget>[
+                  TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(false),
+                    child: const Text('取消'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(true),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: context.palette.danger,
+                    ),
+                    child: const Text('删除'),
+                  ),
+                ],
+              ),
+            ) ??
+            false;
+        if (!confirmed || !mounted) return;
+        engine.applyProfile(plan.profile);
+        showSkySnackBar(context, '停用池「${pool.name}」已删除，规则绑定已同步解除');
+        return;
+      }
       final bool ok = engine.deletePool(pool.id);
       showSkySnackBar(
         context,
         ok ? '「${pool.name}」已删除' : '删除失败：仍被流策略或全局兜底引用，先到策略页改绑',
+      );
+      return;
+    }
+    // Renaming a built-in template pool directly here copies
+    // it: a same-name rule and its dedicated pool are added
+    // together and the original template is untouched. A
+    // save that keeps the name edits in place below. The
+    // editor carries customName / showOnHome over either way.
+    if (isBuiltinTemplatePoolRename(pool, result.pool!)) {
+      final copy = copyBuiltinTemplatePoolRename(
+        profile: engine.profile,
+        original: pool,
+        edited: result.pool!,
+        newPolicyId: 'pol-${DateTime.now().millisecondsSinceEpoch}',
+      );
+      if (copy == null) {
+        showSkySnackBar(
+          context,
+          '名称与已有或暂存的出口池重复，未保存，原模板「${pool.name}」未改动',
+        );
+        return;
+      }
+      engine.applyProfile(copy.profile);
+      showSkySnackBar(
+        context,
+        '已复制新增规则「${copy.policy.name}」和专属池「${copy.pool.name}」，'
+        '原模板「${pool.name}」未改动',
       );
       return;
     }

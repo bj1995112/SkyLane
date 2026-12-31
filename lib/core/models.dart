@@ -3206,6 +3206,33 @@ class RoutingProfile {
 
   bool isPoolReferenced(String poolId) => referencedPoolIds.contains(poolId);
 
+  /// Pool ids stashed wiring references: every preserved
+  /// policy binding's pool / fallback / chain hops, plus the
+  /// stashed final exit. These are not live references (see
+  /// [referencedPoolIds] — they never keep a template pool in
+  /// the live list), but they are retention references: a
+  /// pool named here must survive deletion and must not be
+  /// treated as an unreferenced orphan while the scene that
+  /// restores the binding is away.
+  Set<String> get preservedReferencedPoolIds => <String>{
+        if (preservedFinalPoolId != null) preservedFinalPoolId!,
+        for (final PolicyPoolBinding binding in preservedPolicyBindings.values)
+          ...<String?>[
+            binding.poolId,
+            binding.fallbackPoolId,
+            for (final ChainHop hop in binding.chainHops) hop.poolId,
+          ].whereType<String>(),
+      };
+
+  /// Every pool id any wiring references, live or stashed:
+  /// the retention set deletion / conversion checks must use
+  /// so a stashed binding or final exit is never silently
+  /// dropped or rebound by an edit to the live list.
+  Set<String> get allReferencedPoolIds => <String>{
+        ...referencedPoolIds,
+        ...preservedReferencedPoolIds,
+      };
+
   /// Policies whose exit is [poolId] (pool-bound, not a direct
   /// single-node pin retained pool reference alone is still the
   /// rule's exit definition, so it counts for display).
@@ -3222,25 +3249,33 @@ class RoutingProfile {
         policies.where((FlowPolicy p) => p.id == pool.originRuleId).firstOrNull;
     return owner != null &&
         owner.hasDirectPin &&
+        owner.poolId == pool.id &&
         !_activeReferencePoolIds.contains(pool.id);
   }
 
-  /// Pool ids kept active by live wiring other than a disabled
-  /// dedicated pool's own rule: enabled rules' fallback / chain
-  /// hops, another enabled rule binding the same pool, and the
-  /// final exit. A disabled rule's own binding does not keep
-  /// its dedicated pool compiling or probing.
+  /// Pool ids kept active by wiring other than a dedicated
+  /// pool's own rule actually using it: enabled route rules'
+  /// fallback / chain hops, another enabled route rule binding
+  /// the same pool as its exit, the live final exit, and every
+  /// stashed reference ([preservedReferencedPoolIds] — a
+  /// preserved binding / final exit naming the pool keeps it
+  /// from reading as an unreferenced orphan). A disabled,
+  /// direct/block-action or direct-pin rule's own binding is
+  /// retention only and keeps nothing compiling or probing.
   Set<String> get _activeReferencePoolIds {
-    final Set<String> out = <String>{};
+    final Set<String> out = <String>{...preservedReferencedPoolIds};
     for (final FlowPolicy policy in policies) {
-      if (!policy.enabled) continue;
+      if (!policy.enabled || policy.action.type != FlowActionType.route) {
+        continue;
+      }
       if (policy.fallbackPoolId != null) out.add(policy.fallbackPoolId!);
       out.addAll(policy.hopPoolIds);
       final String? bound = policy.poolId;
-      if (bound != null) {
+      if (bound != null && !policy.hasDirectPin) {
         final ExitPool? pool = poolById(bound);
         // Another enabled rule sharing a pool keeps it active;
-        // the owning rule itself is handled by enabled state.
+        // the owning rule itself is handled by whether it
+        // actually uses the pool (see inactiveDedicatedPoolIds).
         if (pool == null || pool.originRuleId != policy.id) out.add(bound);
       }
     }
@@ -3248,22 +3283,36 @@ class RoutingProfile {
     return out;
   }
 
-  /// Dedicated pools whose owning rule is disabled and which no
-  /// other live wiring references. Derived, never stored:
-  /// closing a rule stops its pool compiling/probing/showing on
-  /// home; reopening restores the same pool in place.
+  /// Dedicated pools no live wiring actually uses and no other
+  /// reference keeps: the owning rule is gone (orphan, incl. a
+  /// generated pool whose origin rule was never stamped),
+  /// disabled, on a direct/block (or any non-route) action, on
+  /// a direct single-node pin, or rebound to a different exit
+  /// leaving this pool behind. Derived, never stored: closing
+  /// / rebinding a rule stops its old pool compiling/probing/
+  /// showing on home; reopening / rebinding back restores the
+  /// same pool in place. A pool another enabled route rule
+  /// binds, a fallback / chain hop / the final exit names, or
+  /// stashed wiring ([preservedReferencedPoolIds]) references
+  /// stays active.
   Set<String> get inactiveDedicatedPoolIds {
     final Set<String> keep = _activeReferencePoolIds;
     final Map<String, FlowPolicy> byId = <String, FlowPolicy>{
       for (final FlowPolicy policy in policies) policy.id: policy,
     };
+    bool ownerUses(ExitPool pool) {
+      final FlowPolicy? owner =
+          pool.originRuleId == null ? null : byId[pool.originRuleId];
+      return owner != null &&
+          owner.enabled &&
+          owner.action.type == FlowActionType.route &&
+          !owner.hasDirectPin &&
+          owner.poolId == pool.id;
+    }
+
     return <String>{
       for (final ExitPool pool in pools)
-        if (pool.isDedicatedPool &&
-            pool.originRuleId != null &&
-            (byId[pool.originRuleId]?.enabled == false ||
-                (byId[pool.originRuleId]?.hasDirectPin ?? false)) &&
-            !keep.contains(pool.id))
+        if (pool.isDedicatedPool && !ownerUses(pool) && !keep.contains(pool.id))
           pool.id,
     };
   }
@@ -3847,7 +3896,17 @@ RoutingProfile removePolicyWithDedicatedPool(
       !source.hasDirectPin &&
       !sourcePool.isChain &&
       !sourcePool.generatedByRule;
-  final ExitPool? clone = sourcePool == null || source.sharedExit
+  // Exit-kind invariant: only a route rule bound to a
+  // non-dedicated pool without a direct pin may truly share
+  // it. A sharedExit flag on a dedicated pool, a pin rule or
+  // a non-route rule is stale data, never a licence for the
+  // copy to share the source's dedicated pool.
+  final bool trulyShared = sourcePool != null &&
+      !sourcePool.isDedicatedPool &&
+      source.sharedExit &&
+      !source.hasDirectPin &&
+      source.action.type == FlowActionType.route;
+  final ExitPool? clone = sourcePool == null || trulyShared
       ? null
       : clonePoolForRule(
           template: sourcePool,
@@ -3859,6 +3918,7 @@ RoutingProfile removePolicyWithDedicatedPool(
           // a user rule even when its source was a template.
           existingPools: <ExitPool>[
             ...profile.pools,
+            ...profile.preservedBuiltinPools.values,
             ...profile.preservedScenePools.values,
           ],
           selectorType: foldLegacyMode ? source.selectorType : null,
@@ -3890,7 +3950,7 @@ RoutingProfile removePolicyWithDedicatedPool(
     logHits: source.logHits,
     fallbackPoolId: source.fallbackPoolId,
     fallbackDirect: source.fallbackDirect,
-    sharedExit: source.sharedExit,
+    sharedExit: trulyShared,
   );
   final List<FlowPolicy> policies = List<FlowPolicy>.of(profile.policies)
     ..insert(index + 1, copy);
@@ -3960,6 +4020,8 @@ RoutingProfile removePolicyWithDedicatedPool(
   Set<String> missingSelectorPolicyIds = const <String>{},
   String? finalPoolId,
   Map<String, ExitPool> preservedPools = const <String, ExitPool>{},
+  Set<String> preservedReferencedPoolIds = const <String>{},
+  Iterable<ExitPool> reservedNamePools = const <ExitPool>[],
 }) {
   // A rule bound to a stashed preset template (it exited the
   // live list as a clone source) still clones that template:
@@ -3976,16 +4038,27 @@ RoutingProfile removePolicyWithDedicatedPool(
   // duplicated rule id) splits off its own clone instead.
   final Set<String> claimedDedicated = <String>{};
   // References that would make overwriting a dedicated pool
-  // in place move something besides its rule (a fallback /
-  // hop, the final exit): such a pool is not reused.
+  // in place move something besides its rule (another rule's
+  // binding / retained pin reference, a fallback / hop, the
+  // final exit, or any stashed binding / final exit): such a
+  // pool is not reused.
   final Set<String> otherReferences = <String>{
     if (finalPoolId != null) finalPoolId,
+    ...preservedReferencedPoolIds,
     for (final FlowPolicy p in policies)
       ...<String?>[
+        p.poolId,
         p.fallbackPoolId,
         ...p.hopPoolIds,
       ].whereType<String>(),
   };
+  // Stashed pool names stay reserved: a clone / rename must
+  // not take a name a scene switch later restores live.
+  List<ExitPool> namingPools() => <ExitPool>[
+        ...outPools,
+        ...preservedPools.values,
+        ...reservedNamePools,
+      ];
   bool changed = false;
 
   // A dedicated pool is named after its rule: converge a
@@ -3994,8 +4067,8 @@ RoutingProfile removePolicyWithDedicatedPool(
   // Stable once converged, so migration stays idempotent.
   void syncDedicatedName(ExitPool pool, String ruleName) {
     if (pool.customName) return;
-    final String name =
-        uniqueDedicatedPoolName(ruleName, outPools, excludePoolId: pool.id);
+    final String name = uniqueDedicatedPoolName(ruleName, namingPools(),
+        excludePoolId: pool.id);
     if (name == pool.name) return;
     final int index =
         outPools.indexWhere((ExitPool candidate) => candidate.id == pool.id);
@@ -4004,10 +4077,15 @@ RoutingProfile removePolicyWithDedicatedPool(
     changed = true;
   }
 
-  FlowPolicy poolBound(FlowPolicy policy, String poolId) {
+  // Exit-kind invariant, enforced on every migrated binding:
+  // sharedExit is true only for a route rule truly sharing a
+  // non-dedicated pool; a dedicated binding always clears it.
+  FlowPolicy poolBound(FlowPolicy policy, String poolId,
+      {bool sharedExit = false}) {
     if (policy.poolId == poolId &&
         policy.selectorType == SelectorType.auto &&
-        policy.selectedNodeId == null) {
+        policy.selectedNodeId == null &&
+        policy.sharedExit == sharedExit) {
       return policy;
     }
     changed = true;
@@ -4015,14 +4093,23 @@ RoutingProfile removePolicyWithDedicatedPool(
       poolId: poolId,
       selectorType: SelectorType.auto,
       clearSelectedNodeId: true,
+      sharedExit: sharedExit,
     );
+  }
+
+  // A direct pin / non-route / dangling-pool rule never
+  // carries sharedExit; its poolId is retention only.
+  FlowPolicy notShared(FlowPolicy policy) {
+    if (!policy.sharedExit) return policy;
+    changed = true;
+    return policy.copyWith(sharedExit: false);
   }
 
   final List<FlowPolicy> outPolicies = <FlowPolicy>[];
   for (final FlowPolicy policy in policies) {
     final ExitPool? pool = poolById[policy.poolId];
     if (policy.action.type != FlowActionType.route || pool == null) {
-      outPolicies.add(policy);
+      outPolicies.add(notShared(policy));
       continue;
     }
     final String? pin = policy.directNodeId;
@@ -4039,12 +4126,14 @@ RoutingProfile removePolicyWithDedicatedPool(
           claimedDedicated.add(pool.id);
           syncDedicatedName(pool, policy.name);
         }
-        outPolicies.add(policy);
+        // Single node: the pin and its retained pool reference
+        // stay exactly as stored, sharedExit never does.
+        outPolicies.add(notShared(policy));
         continue;
       }
     }
     if (policy.sharedExit && !pool.isDedicatedPool) {
-      outPolicies.add(poolBound(policy, pool.id));
+      outPolicies.add(poolBound(policy, pool.id, sharedExit: true));
       continue;
     }
     if (isDedicatedPoolForRule(pool, policy.id) &&
@@ -4060,7 +4149,7 @@ RoutingProfile removePolicyWithDedicatedPool(
       template: pool,
       ruleId: policy.id,
       ruleName: policy.name,
-      existingPools: outPools,
+      existingPools: namingPools(),
       sourceTemplateId: policy.sourceTemplateId,
       sourceModified: policy.sourceModified,
       selectorType: foldLegacyMode ? policy.selectorType : null,
@@ -4081,11 +4170,15 @@ RoutingProfile removePolicyWithDedicatedPool(
             !otherReferences.contains(candidate.id))
         .firstOrNull;
     if (existingDedicated != null) {
-      clone = clone.copyWithIdentity(
-        id: existingDedicated.id,
-        name: uniqueDedicatedPoolName(policy.name, outPools,
-            excludePoolId: existingDedicated.id),
-      );
+      clone = clone
+          .copyWithIdentity(
+            id: existingDedicated.id,
+            name: existingDedicated.customName
+                ? existingDedicated.name
+                : uniqueDedicatedPoolName(policy.name, namingPools(),
+                    excludePoolId: existingDedicated.id),
+          )
+          .copyWith(customName: existingDedicated.customName);
       outPools[outPools.indexWhere(
               (ExitPool candidate) => candidate.id == existingDedicated.id)] =
           clone;
@@ -4359,13 +4452,28 @@ RoutingProfile markSourceModifications(
     final ExitPool? old = beforePools[pool.id];
     if (old == null) return pool;
     ExitPool out = pool;
-    // Intentional dedicated -> shared conversion clears ownership;
-    // do not restore it as a dropped marker.
-    final bool convertedToShared = old.originRuleId != null &&
-        after.policies.any((FlowPolicy policy) =>
-            policy.id == old.originRuleId &&
-            policy.poolId == pool.id &&
-            policy.sharedExit);
+    // Intentional dedicated -> shared conversion clears
+    // ownership; do not restore it as a dropped marker. The
+    // conversion is recognisable when a route rule now truly
+    // shares the pool, or when the old owner no longer binds
+    // it at all (orphan / rebound old dedicated pool — no
+    // editor save drops markers on a pool its rule has left).
+    // An owner still bound with sharedExit=false is the
+    // dropped-marker case and keeps being repaired below.
+    final FlowPolicy? oldOwner = old.originRuleId == null
+        ? null
+        : after.policies
+            .where((FlowPolicy policy) => policy.id == old.originRuleId)
+            .firstOrNull;
+    final bool convertedToShared = old.isDedicatedPool &&
+        !pool.isDedicatedPool &&
+        (after.policies.any((FlowPolicy policy) =>
+                policy.poolId == pool.id &&
+                policy.sharedExit &&
+                !policy.hasDirectPin &&
+                policy.action.type == FlowActionType.route) ||
+            oldOwner == null ||
+            oldOwner.poolId != pool.id);
     if (!convertedToShared &&
         out.originRuleId == null &&
         old.originRuleId != null) {
@@ -4375,7 +4483,20 @@ RoutingProfile markSourceModifications(
         generatedByRule: true,
       );
     }
+    // Intentional shared -> dedicated conversion likewise
+    // clears the pool's source marking; do not restore it
+    // over the new owner's dedicated pool.
+    final bool convertedToDedicated = !old.isDedicatedPool &&
+        pool.isDedicatedPool &&
+        pool.originRuleId != null &&
+        after.policies.any((FlowPolicy policy) =>
+            policy.id == pool.originRuleId &&
+            policy.poolId == pool.id &&
+            !policy.sharedExit &&
+            !policy.hasDirectPin &&
+            policy.action.type == FlowActionType.route);
     if (!convertedToShared &&
+        !convertedToDedicated &&
         out.sourceTemplateId == null &&
         old.sourceTemplateId != null) {
       out = out.copyWith(
@@ -4431,6 +4552,8 @@ RoutingProfile migrateProfileSimpleGroups(
     missingSelectorPolicyIds: missingSelectorPolicyIds,
     finalPoolId: profile.finalPoolId,
     preservedPools: profile.preservedBuiltinPools,
+    preservedReferencedPoolIds: profile.preservedReferencedPoolIds,
+    reservedNamePools: profile.preservedScenePools.values,
   );
   final RoutingProfile out = identical(migrated.policies, profile.policies) &&
           identical(migrated.pools, profile.pools)

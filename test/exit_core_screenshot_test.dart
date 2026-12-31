@@ -9,10 +9,15 @@ import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/ui/pages/subscriptions_page.dart';
 
 Future<void> _fonts() async {
-  final Uint8List cjk = await File(
-          '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc')
-      .readAsBytes();
-  for (final String f in <String>['Inter', 'Roboto', 'PingFang SC', 'sans-serif']) {
+  final Uint8List cjk =
+      await File('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc')
+          .readAsBytes();
+  for (final String f in <String>[
+    'Inter',
+    'Roboto',
+    'PingFang SC',
+    'sans-serif'
+  ]) {
     final FontLoader l = FontLoader(f)
       ..addFont(Future<ByteData>.value(ByteData.sublistView(cjk)));
     await l.load();
@@ -53,7 +58,8 @@ void main() {
   setUpAll(_fonts);
   testWidgets('exit kinds', (tester) async {
     final AppController app = AppController();
-    app.state.manualNodes.addAll(<ProxyNode>[_n('n1', '香港 01'), _n('n2', '日本 01')]);
+    app.state.manualNodes
+        .addAll(<ProxyNode>[_n('n1', '香港 01'), _n('n2', '日本 01')]);
     app.state.activeProfile = RoutingProfile(
       id: 'p',
       name: '测试',
@@ -98,7 +104,12 @@ void main() {
     await tester.tap(find.textContaining('分组'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.textContaining('预置模板'), findsNothing);
-    expect(find.textContaining('规则已关闭'), findsWidgets);
+    // Disabled dedicated pool hidden by default; the
+    // 显示已停用 switch reveals it greyed.
+    expect(find.textContaining('规则已关闭 · 不测速'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey<String>('show-disabled-pools')));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('规则已关闭 · 不测速'), findsWidgets);
     await expectLater(find.byType(MaterialApp),
         matchesGoldenFile('goldens/exit_core_proxy.png'));
   });

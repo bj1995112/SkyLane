@@ -339,6 +339,26 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// pools in the main list.
   /// Exit-kind filter: 全部 / 专属 / 共用 / 单一.
   String _exitKindFilter = '全部';
+
+  /// Disabled dedicated pools （规则已关闭的专属池） are hidden
+  /// from 代理 → 分组 by default; the 显示已停用 switch at the
+  /// top of the tab reveals them so they can be inspected
+  /// and deleted.
+  bool _showDisabledPools = false;
+
+  /// Disabled dedicated pool ids in the current profile
+  /// (owning rule closed / non-route / pinned, nothing live
+  /// keeping them active).
+  Set<String> get _disabledPoolIds =>
+      (widget.engine?.profile ?? widget.controller.state.activeProfile)
+          ?.inactiveDedicatedPoolIds ??
+      const <String>{};
+
+  /// Group count as shown: disabled dedicated pools count
+  /// only while 显示已停用 is on.
+  int get _shownGroupCount => _showDisabledPools
+      ? _groups.length
+      : _groups.where((ExitGroup g) => !_disabledPoolIds.contains(g.id)).length;
   final Set<String> _updatingIds = <String>{};
 
   @override
@@ -2278,6 +2298,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                       : (BuildContext ctx) async {
                           final Set<String> taken = <String>{
                             for (final core.ExitPool pool in pools) pool.name,
+                            // Stashed pools keep their names too.
+                            for (final core.ExitPool pool
+                                in engine.profile.preservedBuiltinPools.values)
+                              if (engine.profile.poolById(pool.id) == null)
+                                pool.name,
+                            for (final core.ExitPool pool
+                                in engine.profile.preservedScenePools.values)
+                              if (engine.profile.poolById(pool.id) == null)
+                                pool.name,
                           };
                           String initialName = '前置池';
                           int suffix = 2;
@@ -2654,6 +2683,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           _segment = '分组';
           _expandedGroups.add(result['id']!);
           _exitKindFilter = '全部';
+          // A searched disabled pool is hidden by default;
+          // reveal it or the jump lands on a list without it.
+          if (_disabledPoolIds.contains(result['id'])) {
+            _showDisabledPools = true;
+          }
         });
       case 'source':
         setState(() => _segment = '订阅');
@@ -2733,7 +2767,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         SegmentedCapsule(
                           options: <String>[
                             '订阅 · ${_sources.length}',
-                            '分组 · ${_groups.length}',
+                            '分组 · $_shownGroupCount',
                             '全部 · ${_visibleNodes.length}',
                           ],
                           selected: _segmentLabel(),
@@ -2805,7 +2839,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   String _segmentLabel() {
     switch (_segment) {
       case '分组':
-        return '分组 · ${_groups.length}';
+        return '分组 · $_shownGroupCount';
       case '全部':
         return '全部 · ${_visibleNodes.length}';
       default:
@@ -3409,7 +3443,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   List<Widget> _groupsTabSlivers(BuildContext context) {
-    if (_visibleNodes.isEmpty) {
+    // Pools stay manageable (incl. deleting a disabled
+    // dedicated pool) even with no visible nodes; the empty
+    // state is only for a profile with no pools at all.
+    if (_visibleNodes.isEmpty && _groups.isEmpty) {
       return <Widget>[
         SliverToBoxAdapter(
           child: _emptyState(
@@ -3432,9 +3469,23 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             policy.hasDirectPin)
           policy,
     ];
-    final int dedicatedCount = _groups.where(isDedicated).length;
-    final int sharedCount = _groups.length - dedicatedCount;
-    final List<ExitGroup> visibleGroups = _groups.where((ExitGroup g) {
+    // Disabled dedicated pools (owning rule closed) hide by
+    // default: closing a rule must not leave its pool sitting
+    // in the proxy list. The 显示已停用 switch at the top
+    // reveals them for inspection / deletion. Counts follow
+    // what is shown; _ungroupedNodes still reads every group
+    // so a hidden pool's members do not resurface as 未分组.
+    final Set<String> disabledPoolIds = _disabledPoolIds;
+    final int disabledCount =
+        _groups.where((ExitGroup g) => disabledPoolIds.contains(g.id)).length;
+    final List<ExitGroup> shownGroups = _showDisabledPools
+        ? _groups
+        : _groups
+            .where((ExitGroup g) => !disabledPoolIds.contains(g.id))
+            .toList();
+    final int dedicatedCount = shownGroups.where(isDedicated).length;
+    final int sharedCount = shownGroups.length - dedicatedCount;
+    final List<ExitGroup> visibleGroups = shownGroups.where((ExitGroup g) {
       return switch (_exitKindFilter) {
         '专属' => isDedicated(g),
         '共用' => !isDedicated(g),
@@ -3478,12 +3529,48 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
               ],
             ),
+            if (disabledCount > 0) ...<Widget>[
+              const SizedBox(height: AppSpacing.md),
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          context.pick('显示已停用', 'Show disabled'),
+                          style: AppText.of(context)
+                              .bodySmall(context.palette.textPrimary)
+                              .copyWith(fontWeight: FontWeight.w600),
+                        ),
+                        Text(
+                          context.pick(
+                            '已停用专属池 $disabledCount 个（规则已关闭，默认隐藏；'
+                                '打开可查看并删除）',
+                            '$disabledCount disabled dedicated pool(s) '
+                                '(rule off, hidden by default; '
+                                'turn on to view and delete)',
+                          ),
+                          style: AppText.of(context).caption(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Switch(
+                    key: const ValueKey<String>('show-disabled-pools'),
+                    value: _showDisabledPools,
+                    onChanged: (bool value) =>
+                        setState(() => _showDisabledPools = value),
+                  ),
+                ],
+              ),
+            ],
             const SizedBox(height: AppSpacing.md),
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: <Widget>[
-                  filterChip('全部', _groups.length + singlePolicies.length),
+                  filterChip('全部', shownGroups.length + singlePolicies.length),
                   const SizedBox(width: AppSpacing.sm),
                   filterChip('专属', dedicatedCount),
                   const SizedBox(width: AppSpacing.sm),
@@ -3522,7 +3609,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           child: _emptyState(
             icon: Icons.alt_route_outlined,
             title: '暂无$_exitKindFilter出口',
-            subtitle: '切换筛选查看其他出口。',
+            subtitle: !_showDisabledPools && disabledCount > 0
+                ? '有 $disabledCount 个已停用专属池被隐藏，'
+                    '打开顶部「显示已停用」开关查看。'
+                : '切换筛选查看其他出口。',
           ),
         ),
     ];
@@ -3900,8 +3990,132 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
     controller.dispose();
     if (name == null || name.isEmpty || !mounted) return;
+    // The engine rename only checks live pool names; a name
+    // held by a stashed template / dedicated pool （暂存保留名）
+    // or reserved for a built-in pool must also block here,
+    // or a scene switch restoring the stash would land two
+    // pools answering to one name.
+    final core.RoutingProfile? profile = widget.engine?.profile;
+    final String? conflict = profile == null
+        ? null
+        : core.poolNameConflict(
+            name,
+            poolId: pool.id,
+            otherPoolNames: <String>[
+              for (final core.ExitPool p in profile.pools)
+                if (p.id != pool.id) p.name,
+              for (final core.ExitPool p
+                  in profile.preservedBuiltinPools.values)
+                if (p.id != pool.id && profile.poolById(p.id) == null) p.name,
+              for (final core.ExitPool p in profile.preservedScenePools.values)
+                if (p.id != pool.id && profile.poolById(p.id) == null) p.name,
+            ],
+          );
+    if (conflict != null) {
+      showSkySnackBar(context, '$conflict，未保存');
+      return;
+    }
     final bool ok = widget.engine?.renameDedicatedPool(pool.id, name) ?? false;
     showSkySnackBar(context, ok ? '专属出口已重命名' : '名称重复或不合法，未保存');
+  }
+
+  /// Deletes a disabled dedicated pool, synchronising rule
+  /// bindings in the same write. The confirmation states
+  /// every binding impact up front (rule unbound / fallback
+  /// follows global / chain hop removed); the rule itself
+  /// stays. Returns true when the pool was deleted.
+  Future<bool> _deleteInactivePool(core.ExitPool pool) async {
+    final EngineController? engine = widget.engine;
+    if (engine == null) return false;
+    // A retained final-exit reference (final direct, pool kept
+    // for switching back) still names this pool: the delete
+    // plan does not rewrite the global final, so refuse here
+    // instead of leaving a dangling finalPoolId behind.
+    if (engine.profile.finalPoolId == pool.id) {
+      showSkySnackBar(
+        context,
+        '删除失败：该池仍是全局兜底保留引用，先到策略页改兜底，未改动',
+      );
+      return false;
+    }
+    final plan = inactiveDedicatedPoolDeletePlan(
+      profile: engine.profile,
+      poolId: pool.id,
+    );
+    if (plan == null) {
+      showSkySnackBar(
+        context,
+        '删除失败：该池仍被启用规则、全局兜底或暂存场景绑定引用，未改动',
+      );
+      return false;
+    }
+    final bool confirmed = await showDialog<bool>(
+          context: context,
+          builder: (BuildContext dialogContext) => AlertDialog(
+            title: Text('删除停用池「${pool.name}」？'),
+            content: Text(
+              '${plan.impacts.map((String i) => '· $i').join('\n')}\n'
+              '规则本身不删除，当前流量不受影响（规则已关闭或不走该池）。',
+            ),
+            actions: <Widget>[
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                style: FilledButton.styleFrom(
+                  backgroundColor: context.palette.danger,
+                ),
+                child: const Text('删除'),
+              ),
+            ],
+          ),
+        ) ??
+        false;
+    if (!confirmed || !mounted) return false;
+    // Re-plan against the profile as it stands now: wiring
+    // may have changed while the dialog was up, and applying
+    // the stale plan would silently drop that change.
+    final core.RoutingProfile before = engine.profile;
+    final freshPlan = before.finalPoolId == pool.id
+        ? null
+        : inactiveDedicatedPoolDeletePlan(
+            profile: before,
+            poolId: pool.id,
+          );
+    if (freshPlan == null) {
+      showSkySnackBar(
+        context,
+        '删除失败：该池状态已变化（可能已被重新启用或引用），未改动',
+      );
+      return false;
+    }
+    engine.applyProfile(freshPlan.profile);
+    // Never report success on faith: applyProfile migrates /
+    // heals, so confirm the pool and every live reference to
+    // it are really gone before saying so.
+    final core.RoutingProfile after = engine.profile;
+    final bool gone = after.poolById(pool.id) == null &&
+        after.policies.every((core.FlowPolicy p) =>
+            p.poolId != pool.id &&
+            p.fallbackPoolId != pool.id &&
+            !p.hopPoolIds.contains(pool.id));
+    if (!gone) {
+      showSkySnackBar(
+        context,
+        '删除失败：池「${pool.name}」仍存在或仍被规则引用，请刷新后重试',
+      );
+      return false;
+    }
+    _showActionSnackBar(
+      '停用池「${pool.name}」已删除，规则绑定已同步解除',
+      actionLabel: '撤销',
+      // Undo restores the whole pre-delete profile so the
+      // pool and its rule binding come back together.
+      onAction: () => engine.applyProfile(before),
+    );
+    return true;
   }
 
   Widget _exitKindActions(ExitGroup group) {
@@ -3917,14 +4131,20 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         if (pool.isDedicatedPool) ...<Widget>[
           _capsuleAction(
               Icons.edit_outlined, '重命名', () => _renameDedicated(pool)),
+          if (engine.profile.isPoolInactive(pool))
+            _capsuleAction(
+                Icons.delete_outline, '删除停用池', () => _deleteInactivePool(pool)),
           _capsuleAction(Icons.group_outlined, '改共用', () async {
             final bool ok = await _confirmExitConvert(
               '改成共用出口？',
               '当前共用规则：${bound.isEmpty ? '无' : bound.map((p) => p.name).join('、')}。\n改后其他规则可共用它，改节点/模式一起变。',
             );
             if (ok && mounted) {
-              engine.convertPoolToShared(pool.id);
-              showSkySnackBar(context, '已改成共用出口');
+              final bool done = engine.convertPoolToShared(pool.id);
+              showSkySnackBar(
+                context,
+                done ? '已改成共用出口' : '改共用失败：它已不是专属出口，未改动',
+              );
             }
           }),
         ] else ...<Widget>[
@@ -4252,6 +4472,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           if (pool.id != oldPool?.id &&
               widget.engine!.profile.poolById(pool.id) == null)
             pool.name,
+        // Stashed dedicated pools keep their names too: a
+        // rename onto one would collide when its scene returns.
+        for (final core.ExitPool pool
+            in widget.engine!.profile.preservedScenePools.values)
+          if (pool.id != oldPool?.id &&
+              widget.engine!.profile.poolById(pool.id) == null)
+            pool.name,
       ],
       globalProbeUrl: widget.engine!.globalProbeUrl,
       probeUrlTester: (String url) =>
@@ -4264,7 +4491,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
     if (result == null || !mounted) return;
     if (result.deleteRequested) {
-      final bool ok = widget.engine!.deletePool(oldPool!.id);
+      // A disabled dedicated pool deletes through the plan
+      // that synchronises rule bindings (with the impact
+      // confirmation); the plain engine delete refuses it
+      // because the closed rule still retains the binding.
+      if (widget.engine!.profile.isPoolInactive(oldPool!)) {
+        await _deleteInactivePool(oldPool);
+        return;
+      }
+      final bool ok = widget.engine!.deletePool(oldPool.id);
       if (ok) {
         _showActionSnackBar(
           '「${oldPool.name}」已删除',
@@ -4290,11 +4525,38 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       }
       return;
     }
-    // The editor sheet does not carry showOnHome; an edit must
-    // not silently re-show a pool the user hid from home.
+    // The editor sheet carries showOnHome / customName over
+    // from the stored pool; keep the explicit carry as a belt
+    // so a hidden pool is never silently re-shown.
     final core.ExitPool pool = oldPool == null
         ? result.pool!
         : result.pool!.copyWith(showOnHome: oldPool.showOnHome);
+    // Renaming a built-in template pool directly here copies
+    // it: a same-name rule and its dedicated pool are added
+    // together and the original template is untouched. A
+    // save that keeps the name edits in place below.
+    if (oldPool != null && isBuiltinTemplatePoolRename(oldPool, pool)) {
+      final copy = copyBuiltinTemplatePoolRename(
+        profile: widget.engine!.profile,
+        original: oldPool,
+        edited: pool,
+        newPolicyId: 'pol-${DateTime.now().millisecondsSinceEpoch}',
+      );
+      if (copy == null) {
+        showSkySnackBar(
+          context,
+          '名称与已有或暂存的出口池重复，未保存，原模板「${oldPool.name}」未改动',
+        );
+        return;
+      }
+      widget.engine!.applyProfile(copy.profile);
+      showSkySnackBar(
+        context,
+        '已复制新增规则「${copy.policy.name}」和专属池「${copy.pool.name}」，'
+        '原模板「${oldPool.name}」未改动',
+      );
+      return;
+    }
     final int boundRules = widget.engine!.profile.policies
         .where((core.FlowPolicy pol) => pol.poolId == pool.id)
         .length;
@@ -4505,25 +4767,80 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final core.ExitPool? oldPool = existing == null
         ? null
         : widget.engine!.profile.poolOrPreservedById(existing.id);
-    widget.engine!.upsertPool(
-      oldPool == null
-          ? core.ExitPool(
-              id: existing?.id ??
-                  'chain-${DateTime.now().millisecondsSinceEpoch}',
-              name: name,
-              nodeIds: List<String>.of(hops),
-              selectorType: core.SelectorType.manual,
-              selectedNodeId: hops.last,
-              chainNodeIds: List<String>.of(hops),
-            )
-          : oldPool.copyWith(
-              name: name,
-              nodeIds: List<String>.of(hops),
-              selectorType: core.SelectorType.manual,
-              selectedNodeId: hops.last,
-              chainNodeIds: List<String>.of(hops),
-            ),
-    );
+    final core.ExitPool edited = oldPool == null
+        ? core.ExitPool(
+            id: existing?.id ??
+                'chain-${DateTime.now().millisecondsSinceEpoch}',
+            name: name,
+            nodeIds: List<String>.of(hops),
+            selectorType: core.SelectorType.manual,
+            selectedNodeId: hops.last,
+            chainNodeIds: List<String>.of(hops),
+          )
+        : oldPool.copyWith(
+            name: name,
+            nodeIds: List<String>.of(hops),
+            selectorType: core.SelectorType.manual,
+            selectedNodeId: hops.last,
+            chainNodeIds: List<String>.of(hops),
+            // A chain rename is a user-chosen name, like a
+            // pool-editor rename; keeping the name keeps the
+            // stored customName / showOnHome flags.
+            customName: core.normalizedPoolName(name) !=
+                    core.normalizedPoolName(oldPool.name)
+                ? true
+                : oldPool.customName,
+          );
+    // A new / renamed chain must not take a live, stashed
+    // （暂存保留名） or reserved built-in pool name.
+    if (oldPool == null ||
+        core.normalizedPoolName(name) !=
+            core.normalizedPoolName(oldPool.name)) {
+      final core.RoutingProfile profile = widget.engine!.profile;
+      final String? conflict = core.poolNameConflict(
+        name,
+        poolId: oldPool?.id,
+        otherPoolNames: <String>[
+          for (final core.ExitPool p in profile.pools)
+            if (p.id != oldPool?.id) p.name,
+          for (final core.ExitPool p in profile.preservedBuiltinPools.values)
+            if (p.id != oldPool?.id && profile.poolById(p.id) == null) p.name,
+          for (final core.ExitPool p in profile.preservedScenePools.values)
+            if (p.id != oldPool?.id && profile.poolById(p.id) == null) p.name,
+        ],
+      );
+      if (conflict != null) {
+        showSkySnackBar(context, '$conflict，未保存');
+        return;
+      }
+    }
+    // Same copy-add as the pool editor: renaming a
+    // template-sourced chain directly adds a same-name rule
+    // and dedicated pool, original untouched; no rename
+    // edits in place.
+    if (oldPool != null && isBuiltinTemplatePoolRename(oldPool, edited)) {
+      final copy = copyBuiltinTemplatePoolRename(
+        profile: widget.engine!.profile,
+        original: oldPool,
+        edited: edited,
+        newPolicyId: 'pol-${DateTime.now().millisecondsSinceEpoch}',
+      );
+      if (copy == null) {
+        showSkySnackBar(
+          context,
+          '名称与已有或暂存的出口池重复，未保存，原模板「${oldPool.name}」未改动',
+        );
+        return;
+      }
+      widget.engine!.applyProfile(copy.profile);
+      showSkySnackBar(
+        context,
+        '已复制新增规则「${copy.policy.name}」和专属池「${copy.pool.name}」，'
+        '原模板「${oldPool.name}」未改动',
+      );
+      return;
+    }
+    widget.engine!.upsertPool(edited);
     showSkySnackBar(context, '代理链「$name」已保存（${hops.length} 跳）');
   }
 

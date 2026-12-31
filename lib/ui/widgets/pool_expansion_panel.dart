@@ -280,9 +280,14 @@ class PoolExpansionPanel extends StatefulWidget {
   /// [onSelectionOverride] is a direct pin — the node itself
   /// is the target and no pool is created.
   ///
-  /// In the rule editor, 排除 / 启用策略 likewise report to the
-  /// draft copy ([draftPool]) instead of any stored pool;
-  /// cancelling discards the draft.
+  /// In the rule editor, 排除 reports to the draft copy
+  /// ([draftPool]) instead of any stored pool; cancelling
+  /// discards the draft. 启用策略 is not a second truth there:
+  /// the caller feeds this rule's own enabled flag through
+  /// [ExitGroup.policiesEnabled] and receives toggles through
+  /// [onDraftPoliciesEnabledChanged] into that same flag, so
+  /// the panel switch and the editor's 启用 switch always
+  /// agree and only this rule is affected.
   ///
   /// All null = normal pool panel: the mode segment edits the
   /// pool itself — a template pool (affects only the template
@@ -507,7 +512,6 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     return !engine.profile.finalDirect &&
         engine.profile.finalPoolId == _group.id;
   }
-
 
   /// What editing this pool in place affects, for snackbars.
   /// The default-exit consequence is always spelled out, so
@@ -1433,6 +1437,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                     child: Text('启用策略', style: AppText.of(context).caption()),
                   ),
                   Switch(
+                    key: const ValueKey<String>('pool-panel-policies-enabled'),
                     value: group.policiesEnabled!,
                     onChanged: (bool v) {
                       if (_isDraft) {
@@ -1496,10 +1501,10 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           Text(
             _isDraft
                 ? context.pick(
-                    '草稿：「启用策略」保存规则时只作用于本规则，其他规则不受影响',
-                    'Draft: the enable-policies change applies to '
-                        'this rule only on save; other rules are '
-                        'unaffected',
+                    '「启用策略」与规则编辑器下方「启用」是同一开关，只作用于本规则，其他规则不受影响',
+                    'Enable policies is the same switch as Enabled '
+                        'in the rule editor, for this rule only; '
+                        'other rules are unaffected',
                   )
                 : '关闭「启用策略」后，引用本池的 ${group.ruleCount} 条策略'
                     '不参与匹配（出口池保留）',

@@ -7753,21 +7753,30 @@ class _StrategyPageState extends State<StrategyPage> {
     // that template pool into its own exclusive pool on first
     // save and afterwards only ever edits that exclusive pool
     // in place; selecting one node is a direct pin on the rule
-    // and creates no pool. [ownPool] is this rule's exclusive
-    // pool when it already has one. The dropdown preselects
-    // it (a pin rule's panel shows its exclusive pool's
-    // members), else the stored bound / remembered template
-    // pool, else — for a new rule — the fallback template
-    // pool Proxy (pool-proxy) explicitly, never merely "the
-    // first pool", whose identity shifts with scene presets.
+    // and creates no pool. Initialisation follows the rule's
+    // *current bound exit* ([boundPool] / [FlowPolicy.poolId])
+    // exactly: a residual exclusive pool ([ownPool]) left over
+    // from an earlier dedicated phase never outranks the bound
+    // shared / template / single-node exit, and opening (or
+    // saving untouched) never silently switches to it. The
+    // residual pool is only reused when the user explicitly
+    // chooses 专属出口 again, or when single-node member edits
+    // need a dedicated draft holder (see the save below).
+    // Only a new rule (or a pool-less pin, for its candidate
+    // list) preselects the fallback pool Proxy explicitly,
+    // never merely "the first pool", whose identity shifts
+    // with scene presets. A dangling bound id stays selected
+    // as-is instead of being silently replaced.
     final ExitPool? ownPool = ruleExclusivePool(
       pools: _profile.pools,
       ruleId: policy?.id,
       boundPoolId: policy?.poolId,
     );
-    String poolId = ownPool?.id ??
-        (_profile.poolOrPreservedById(policy?.poolId)?.id ??
-            _profile.poolById(kFallbackPoolId)?.id ??
+    final ExitPool? boundPool = _profile.poolOrPreservedById(policy?.poolId);
+    final bool boundIsOwnPool =
+        boundPool != null && ownPool != null && boundPool.id == ownPool.id;
+    String poolId = policy?.poolId ??
+        (_profile.poolById(kFallbackPoolId)?.id ??
             () {
               for (final ExitPool pool in _profile.sharedPools) {
                 return pool.id;
@@ -7775,38 +7784,41 @@ class _StrategyPageState extends State<StrategyPage> {
               return '';
             }());
     // [selector] is the draft pool mode shown in the panel —
-    // it starts as the selected pool's mode, and changing it
+    // it starts as the bound pool's mode, and changing it
     // edits the draft copy below. The one exception is a
     // direct single-node pin ([directPin]): designating one
     // node pins it straight onto the rule, no pool created.
+    // A brand-new dedicated exit is the only auto/all-nodes
+    // start; an existing rule bound to a template / shared
+    // pool keeps that pool's members and mode as the draft
+    // base it clones from, so a condition-only save cannot
+    // silently widen the exit to all nodes.
     bool directPin = policy?.hasDirectPin ?? false;
     String exitKind = directPin
         ? 'single'
         : (policy?.sharedExit == true &&
-                _profile.poolById(policy?.poolId) != null &&
-                !_profile.poolById(policy!.poolId)!.isBuiltinTemplatePool)
+                    !(boundPool?.isBuiltinTemplatePool ?? false)) ||
+                (boundPool != null &&
+                    boundPool.isDedicatedPool &&
+                    !boundIsOwnPool)
             ? 'shared'
             : 'dedicated';
     bool dedicatedNameTouched = false;
-    bool showDedicatedPools = exitKind == 'shared' &&
-        (_profile.poolById(policy?.poolId)?.isDedicatedPool ?? false) &&
-        ownPool == null;
+    bool showDedicatedPools =
+        exitKind == 'shared' && (boundPool?.isDedicatedPool ?? false);
     final TextEditingController dedicatedNameController = TextEditingController(
-        text: ownPool?.name ?? policy?.name ?? trimmedPrefillName);
+        text:
+            boundIsOwnPool ? ownPool.name : policy?.name ?? trimmedPrefillName);
     SelectorType selector = directPin
         ? SelectorType.manual
-        : ownPool != null
-            ? ownPool.selectorType
-            : exitKind == 'shared'
-                ? (_profile.poolById(poolId)?.selectorType ?? SelectorType.auto)
-                : SelectorType.auto;
+        : policy == null
+            ? SelectorType.auto
+            : boundPool?.selectorType ?? SelectorType.auto;
     String? nodeId = directPin
         ? policy!.selectedNodeId
-        : ownPool != null
-            ? ownPool.selectedNodeId
-            : exitKind == 'shared'
-                ? _profile.poolById(poolId)?.selectedNodeId
-                : null;
+        : policy == null
+            ? null
+            : boundPool?.selectedNodeId;
     bool enabled = policy?.enabled ?? true;
     // 链式多跳：one switch + hop list (shared ChainHopsEditor).
     // Stored hops win; chain off shows the real state in the
@@ -7852,7 +7864,6 @@ class _StrategyPageState extends State<StrategyPage> {
     // A single-node pin is direct and creates no pool.
     ExitPool? draftPool;
     String? draftBasePoolId;
-    bool? draftPoliciesEnabled;
     // Member-definition edits only (exclusion / pool-editor
     // picks), as opposed to a mode-segment flip: a pin save
     // with member edits and no exclusive pool yet clones the
@@ -7867,26 +7878,28 @@ class _StrategyPageState extends State<StrategyPage> {
     // covers an existing rule's stored selection, for the
     // default-pool hint wording.
     bool explicitPoolPick = false;
-    String activePoolId() =>
-        (exitKind != 'shared' && ownPool == null) ? '__new_exit__' : poolId;
-    ExitPool? activeBasePool() => (exitKind != 'shared' && ownPool == null)
+    // Only a brand-new rule's dedicated exit starts from the
+    // synthetic all-nodes draft. Every other kind — an
+    // existing dedicated conversion, a shared exit, and a
+    // single-node pin — drafts from the currently selected
+    // bound pool definition (stashed templates included), so
+    // members / mode / exclusions shown are the bound exit's
+    // own, never a residual own pool's and never all-nodes.
+    bool syntheticDedicated() =>
+        exitKind == 'dedicated' &&
+        ownPool == null &&
+        (policy == null || policy.poolId == null);
+    String activePoolId() => syntheticDedicated() ? '__new_exit__' : poolId;
+    ExitPool? activeBasePool() => syntheticDedicated()
         ? ExitPool(
             id: '__new_exit__',
             name: dedicatedNameController.text.trim(),
             includeAll: true,
             selectorType: SelectorType.auto,
           )
-        : _profile.poolById(poolId);
+        : _profile.poolOrPreservedById(poolId);
     bool draftEdited() =>
         draftPool != null && draftBasePoolId == activePoolId();
-
-    bool draftPoliciesChanged() {
-      if (draftPoliciesEnabled == null) return false;
-      final bool current = _profile.policies
-          .where((FlowPolicy p) => p.poolId == poolId)
-          .any((FlowPolicy p) => p.enabled);
-      return draftPoliciesEnabled != current;
-    }
 
     /// True once the user touches the exit in this edit (mode
     /// segment, node pin, pool re-pick, panel close). An
@@ -7909,7 +7922,12 @@ class _StrategyPageState extends State<StrategyPage> {
       directPin = false;
       final ExitPool? base = activeBasePool();
       if (base == null) return;
-      final ExitPool draft = draftEdited() ? draftPool! : base;
+      // A member draft made under another exit kind (single →
+      // dedicated) is rebased, never dropped for the base.
+      final ExitPool draft =
+          draftPool != null && (draftEdited() || draftMembersEdited)
+              ? draftPool!
+              : base;
       draftPool = draft.copyWith(selectorType: type);
       draftBasePoolId = activePoolId();
     }
@@ -7923,29 +7941,36 @@ class _StrategyPageState extends State<StrategyPage> {
       nodeId = id;
       directPin = true;
       final ExitPool? base = activeBasePool();
-      if (base != null && draftEdited()) {
+      if (base != null &&
+          draftPool != null &&
+          (draftEdited() || draftMembersEdited)) {
         draftPool = draftPool!.copyWith(
           selectorType: base.selectorType,
           selectedNodeId: base.selectedNodeId,
           clearSelectedNodeId: base.selectedNodeId == null,
         );
+        draftBasePoolId = activePoolId();
       }
     }
 
     /// Drop a direct pin / draft mode back to the bound pool's
     /// own mode and pin (panel switch off, pool re-picked).
+    /// Member edits in the draft survive the mode reset.
     void resetToPoolMode() {
       exitTouched = true;
       final ExitPool? base = activeBasePool();
       selector = base?.selectorType ?? SelectorType.auto;
       nodeId = base?.selectedNodeId;
       directPin = false;
-      if (base != null && draftEdited()) {
+      if (base != null &&
+          draftPool != null &&
+          (draftEdited() || draftMembersEdited)) {
         draftPool = draftPool!.copyWith(
           selectorType: base.selectorType,
           selectedNodeId: base.selectedNodeId,
           clearSelectedNodeId: base.selectedNodeId == null,
         );
+        draftBasePoolId = activePoolId();
       }
     }
 
@@ -7969,7 +7994,6 @@ class _StrategyPageState extends State<StrategyPage> {
           panelOpen,
           draftPool?.toJson().toString(),
           draftBasePoolId,
-          draftPoliciesEnabled,
           directPin,
           exitTouched,
           exitKind,
@@ -8003,7 +8027,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   }
                 });
               }
-              final ExitPool? pool = (exitKind != 'shared' && ownPool == null)
+              final ExitPool? pool = syntheticDedicated()
                   ? ExitPool(
                       id: '__new_exit__',
                       name: dedicatedNameController.text.trim().isEmpty
@@ -8016,13 +8040,7 @@ class _StrategyPageState extends State<StrategyPage> {
               // The draft copy is what the panel / editor show and
               // edit; nothing stored changes until save writes
               // the draft into the exclusive pool in place.
-              final ExitPool? effectivePool = (draftPool != null &&
-                      draftBasePoolId ==
-                          ((exitKind != 'shared' && ownPool == null)
-                              ? '__new_exit__'
-                              : poolId))
-                  ? draftPool
-                  : pool;
+              final ExitPool? effectivePool = draftEdited() ? draftPool : pool;
               final List<ProxyNode> members = effectivePool == null
                   ? <ProxyNode>[]
                   : _engine.poolMembers(effectivePool);
@@ -8302,48 +8320,65 @@ class _StrategyPageState extends State<StrategyPage> {
                                 _ => 'dedicated',
                               };
                               exitTouched = true;
-                              if (oldKind != exitKind &&
-                                  (oldKind == 'shared' ||
-                                      exitKind == 'shared')) {
-                                draftPool = null;
-                                draftBasePoolId = null;
-                                draftMembersEdited = false;
-                              }
-                              if (exitKind == 'dedicated' && ownPool == null) {
-                                selector = SelectorType.auto;
-                                nodeId = null;
-                              }
-                              if (exitKind == 'single') {
-                                directPin = true;
-                                selector = SelectorType.manual;
-                                panelOpen = true;
-                                nodeId ??= _profile
-                                    .poolOrPreservedById(poolId)
-                                    ?.selectedNodeId;
-                              } else {
-                                if (directPin) resetToPoolMode();
-                                directPin = false;
-                                if (exitKind == 'shared' &&
-                                    (_profile
-                                            .poolOrPreservedById(poolId)
-                                            ?.isDedicatedPool ??
-                                        false)) {
-                                  final ExitPool? firstShared =
-                                      _profile.sharedPools.firstOrNull;
-                                  if (firstShared != null) {
-                                    poolId = firstShared.id;
-                                    draftPool = null;
-                                    draftBasePoolId = null;
-                                    resetToPoolMode();
-                                  }
+                              if (oldKind == exitKind) return;
+                              // Explicit kind switch is the one
+                              // moment a residual own pool may
+                              // become the exit again （专属出口）;
+                              // returning to 共用出口 goes back to
+                              // the originally bound pool when it
+                              // is a shared / other-dedicated exit,
+                              // never silently to the first pool.
+                              if (exitKind == 'dedicated' && ownPool != null) {
+                                poolId = ownPool.id;
+                                if (!dedicatedNameTouched) {
+                                  dedicatedNameController.text = ownPool.name;
                                 }
-                                if (exitKind == 'dedicated' &&
-                                    ownPool != null) {
-                                  poolId = ownPool.id;
+                              } else if (exitKind == 'shared' &&
+                                  (_profile
+                                          .poolOrPreservedById(poolId)
+                                          ?.isDedicatedPool ??
+                                      false)) {
+                                if (boundPool != null &&
+                                    !boundIsOwnPool &&
+                                    !boundPool.isBuiltinTemplatePool) {
+                                  poolId = boundPool.id;
+                                } else {
+                                  poolId =
+                                      _profile.sharedPools.firstOrNull?.id ??
+                                          '';
+                                }
+                              }
+                              if (exitKind == 'shared' &&
+                                  (_profile
+                                          .poolOrPreservedById(poolId)
+                                          ?.isDedicatedPool ??
+                                      false)) {
+                                showDedicatedPools = true;
+                              }
+                              // Member draft survives kind switches
+                              // （共用→单节点、专属→单节点、单节点→专属）:
+                              // rebase it onto the new active exit
+                              // instead of discarding it. The one
+                              // exception is landing on a *different*
+                              // shared pool, where applying another
+                              // pool's member draft would silently
+                              // rewrite that shared pool.
+                              if (draftPool != null) {
+                                if (exitKind == 'shared' &&
+                                    draftBasePoolId != poolId) {
                                   draftPool = null;
                                   draftBasePoolId = null;
-                                  resetToPoolMode();
+                                  draftMembersEdited = false;
+                                } else {
+                                  draftBasePoolId = activePoolId();
                                 }
+                              }
+                              if (exitKind == 'single') {
+                                panelOpen = true;
+                                applyDirectPin(
+                                    nodeId ?? activeBasePool()?.selectedNodeId);
+                              } else {
+                                resetToPoolMode();
                               }
                             }),
                           ),
@@ -8363,9 +8398,15 @@ class _StrategyPageState extends State<StrategyPage> {
                           ],
                           if (exitKind == 'dedicated')
                             Text(
-                              ownPool == null
-                                  ? '全部节点 · 自动起步，下面可改节点和模式。只影响这条规则。'
-                                  : '只影响这条规则。',
+                              ownPool != null
+                                  ? '只影响这条规则。'
+                                  : policy == null || policy.poolId == null
+                                      ? '全部节点 · 自动起步，下面可改节点和模式。只影响这条规则。'
+                                      : boundPool == null
+                                          ? exitTouched
+                                              ? '原绑定出口已失效；保存将按全部节点新建专属出口，只影响这条规则。'
+                                              : '原绑定出口已失效；不改出口保存会保留原绑定，不会静默换池。'
+                                          : '按当前绑定出口「${boundPool.name}」的成员和模式复制成专属池，只影响这条规则。',
                               style: AppText.of(context).caption(),
                             ),
                           if (exitKind == 'shared') ...<Widget>[
@@ -8417,13 +8458,23 @@ class _StrategyPageState extends State<StrategyPage> {
                                         '${p.name}（专属 · 选后改共用）',
                                       ),
                                 if (poolId.isNotEmpty &&
-                                    _profile.poolById(poolId) != null &&
                                     !_profile.sharedPools
                                         .any((ExitPool p) => p.id == poolId) &&
-                                    !showDedicatedPools)
+                                    !(showDedicatedPools &&
+                                        (_profile
+                                                .poolById(poolId)
+                                                ?.isDedicatedPool ??
+                                            false) &&
+                                        _profile
+                                                .poolById(poolId)
+                                                ?.originRuleId !=
+                                            policy?.id))
                                   (
                                     poolId,
-                                    _profile.poolById(poolId)!.name,
+                                    _profile
+                                            .poolOrPreservedById(poolId)
+                                            ?.name ??
+                                        '失效出口（原绑定）',
                                   ),
                               ],
                               onChanged: (String v) => setSheetState(() {
@@ -8431,7 +8482,6 @@ class _StrategyPageState extends State<StrategyPage> {
                                 explicitPoolPick = true;
                                 draftPool = null;
                                 draftBasePoolId = null;
-                                draftPoliciesEnabled = null;
                                 draftMembersEdited = false;
                                 resetToPoolMode();
                                 panelOpen = selector == SelectorType.manual;
@@ -8544,13 +8594,13 @@ class _StrategyPageState extends State<StrategyPage> {
                                           _engine.poolCandidates(draftBase),
                                       selectedNodeId: effectiveNodeId,
                                       ruleCount: refCount,
-                                      policiesEnabled: refCount == 0
-                                          ? null
-                                          : draftPoliciesEnabled ??
-                                              _profile.policies
-                                                  .where((p) =>
-                                                      p.poolId == pool.id)
-                                                  .any((p) => p.enabled),
+                                      // One enabled truth for this
+                                      // rule: the panel switch and
+                                      // the editor's bottom 启用
+                                      // switch read/write the same
+                                      // [enabled], never "any rule
+                                      // bound to this pool".
+                                      policiesEnabled: enabled,
                                       purpose: '策略出口池',
                                     ).copyWith(
                                       mode: poolModeLabelOf(selector),
@@ -8622,13 +8672,15 @@ class _StrategyPageState extends State<StrategyPage> {
                                           // draft members: the pin
                                           // cannot stand.
                                           directPin = false;
+                                          if (exitKind == 'single') {
+                                            exitKind = 'dedicated';
+                                          }
                                           selector = draftPool!.selectorType;
                                           nodeId = draftPool!.selectedNodeId;
                                         }
                                       }),
                                       onDraftPoliciesEnabledChanged: (bool v) =>
-                                          setSheetState(
-                                              () => draftPoliciesEnabled = v),
+                                          setSheetState(() => enabled = v),
                                       onEditPool: () async {
                                         // The unified pool editor,
                                         // seeded with the draft copy
@@ -8701,9 +8753,23 @@ class _StrategyPageState extends State<StrategyPage> {
                                             !context.mounted) {
                                           return;
                                         }
+                                        // The pool editor sheet does
+                                        // not carry customName /
+                                        // showOnHome: the draft keeps
+                                        // the base pool's own flags.
                                         final ExitPool resultPool =
-                                            edited!.pool!;
+                                            edited!.pool!.copyWith(
+                                          showOnHome: draftBase.showOnHome,
+                                          customName: draftBase.customName,
+                                        );
                                         setSheetState(() {
+                                          if (exitKind != 'shared' &&
+                                              resultPool.name !=
+                                                  draftBase.name) {
+                                            dedicatedNameController.text =
+                                                resultPool.name;
+                                            dedicatedNameTouched = true;
+                                          }
                                           if (resultPool.selectorType ==
                                               SelectorType.manual) {
                                             // 指定单个节点 in the editor
@@ -8733,7 +8799,6 @@ class _StrategyPageState extends State<StrategyPage> {
                                             // (or clones the template
                                             // once when none exists).
                                             draftPool = resultPool;
-                                            draftBasePoolId = pool.id;
                                             draftMembersEdited = true;
                                             selector = resultPool.selectorType;
                                             nodeId = resultPool.selectedNodeId;
@@ -8741,6 +8806,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                             if (exitKind == 'single') {
                                               exitKind = 'dedicated';
                                             }
+                                            draftBasePoolId = activePoolId();
                                           }
                                         });
                                       },
@@ -8893,7 +8959,7 @@ class _StrategyPageState extends State<StrategyPage> {
                         const SizedBox(height: AppSpacing.sm),
                         _switchRow(
                           title: '启用',
-                          subtitle: '关掉不匹配，专属出口一起停用',
+                          subtitle: '只作用于本规则，与池面板「启用策略」是同一开关；关掉不匹配',
                           value: enabled,
                           onChanged: (bool v) =>
                               setSheetState(() => enabled = v),
@@ -9080,7 +9146,17 @@ class _StrategyPageState extends State<StrategyPage> {
       _ => const FlowAction.route(),
     };
     final bool routeBehaviour = behaviour == 'proxy';
-    final ExitPool? storedPool = (exitKind != 'shared' && ownPool == null)
+    // A dangling bound exit the user did not replace stays
+    // dangling on save (poolId preserved below) instead of
+    // silently becoming the fallback / a fresh all-nodes pool.
+    // Only an explicit 专属出口 choice over it creates the
+    // synthetic dedicated draft.
+    final ExitPool? storedPool = syntheticDedicated() ||
+            (exitKind == 'dedicated' &&
+                ownPool == null &&
+                boundPool == null &&
+                policy != null &&
+                exitTouched)
         ? ExitPool(
             id: '__new_exit__',
             name: dedicatedNameController.text.trim(),
@@ -9109,29 +9185,36 @@ class _StrategyPageState extends State<StrategyPage> {
     //    membership / mode / parameters / pin copied in
     //    full, sourceSubscriptionId not copied) and bind the
     //    clone. The template pool is never written.
-    //  - Direct single-node pin: no pool is created; an
-    //    existing exclusive pool stays referenced
-    //    (poolId keeps pointing at the exclusive pool) so
-    //    switching back to a pool mode binds straight back
-    //    to it. Member edits made while pinning are written
-    //    into the exclusive pool in place, or — with no
-    //    exclusive pool yet — cloned once to hold them.
-    //  - Non-route behaviours keep the exclusive-pool
+    //  - Direct single-node pin: a pure pin creates no pool
+    //    and preserves the current bound pool reference
+    //    exactly (shared / template / exclusive / dangling /
+    //    pool-less), never rebinding to a residual exclusive
+    //    pool. Member edits made while pinning are preserved
+    //    too: written into the exclusive pool in place when
+    //    one exists, or cloned once into a new exclusive
+    //    pool that the pin then references, so the draft is
+    //    not lost and the original shared / template pool is
+    //    not rewritten.
+    //  - Non-route behaviours keep the current bound pool
     //    reference untouched for a later switch back.
     // The exclusive pool is named after the rule: renaming
     // the rule renames its pool on save (suffix on collision,
     // no dialog, no interception). Own current name excluded
     // from the collision check so an unchanged name stays.
     final String dedicatedDesiredName = !dedicatedNameTouched
-        ? (ownPool?.customName == true ? ownPool!.name : name)
+        ? (ownPool?.customName == true &&
+                (boundIsOwnPool || exitKind == 'dedicated')
+            ? ownPool!.name
+            : name)
         : dedicatedNameController.text.trim().isEmpty
             ? name
             : dedicatedNameController.text.trim();
     final bool dedicatedCustomName =
-        exitKind == 'dedicated' && dedicatedDesiredName != name;
+        (exitKind == 'dedicated' || dedicatedNameTouched) &&
+            dedicatedDesiredName != name;
     final String? syncedOwnName = ownPool == null
         ? null
-        : exitKind == 'dedicated'
+        : exitKind == 'dedicated' && routeBehaviour
             ? autoRulePoolName(
                 ruleName: dedicatedDesiredName,
                 existingNames: <String>[
@@ -9142,9 +9225,7 @@ class _StrategyPageState extends State<StrategyPage> {
             : ownPool.name;
     if (routeBehaviour && storedPool != null) {
       final bool draftForSelected = draftPool != null &&
-          (draftBasePoolId == poolId || draftBasePoolId == '__new_exit__');
-      final bool rebasedOnTemplate =
-          explicitPoolPick && storedPool.id != ownPool?.id;
+          (draftBasePoolId == activePoolId() || draftMembersEdited);
       ExitPool cloneOnce(ExitPool source) {
         String newId = 'pool-${DateTime.now().millisecondsSinceEpoch}';
         int suffix = 2;
@@ -9161,15 +9242,25 @@ class _StrategyPageState extends State<StrategyPage> {
             ],
           ),
           originRuleId: savedPolicyId,
+          originPoolId: source.id == '__new_exit__' ? null : source.id,
+          showOnHome: source.showOnHome,
           customName: dedicatedCustomName,
         );
       }
 
       if (exitKind == 'shared') {
         directPin = false;
-        final ExitPool base = draftForSelected
+        final ExitPool draftBase = draftForSelected
             ? draftPool!
             : storedPool.copyWith(selectorType: selector);
+        // The shared pool keeps its identity and its own
+        // customName / showOnHome flags; only the edited
+        // definition (members / mode / pin / name) is written.
+        final ExitPool base =
+            draftBase.copyWithIdentity(id: storedPool.id).copyWith(
+                  showOnHome: storedPool.showOnHome,
+                  customName: storedPool.customName,
+                );
         // Picking another rule's dedicated pool (shown only via
         // 显示专属池) converts it to a shared pool.
         pool = base.isDedicatedPool
@@ -9181,28 +9272,42 @@ class _StrategyPageState extends State<StrategyPage> {
             : base;
         updatedSharedPool = pool;
       } else if (directPin) {
-        if (ownPool != null) {
-          if (draftMembersEdited || rebasedOnTemplate) {
+        if (draftMembersEdited && draftPool != null) {
+          // Member draft + single-node pin: preserve both.
+          // The draft lands in this rule's exclusive pool
+          // (in place, or cloned once) and the pin references
+          // that pool; the bound shared / template pool the
+          // draft was edited from stays untouched.
+          final ExitPool source = draftPool!;
+          if (ownPool != null) {
             updatedOwnPool = exitPoolWithNewIdentity(
-              draftForSelected ? draftPool! : storedPool,
+              source,
               id: ownPool.id,
-              name: syncedOwnName!,
+              name: ownPool.name,
               originRuleId: savedPolicyId,
               originPoolId:
-                  rebasedOnTemplate ? storedPool.id : ownPool.originPoolId,
+                  source.id == ownPool.id || source.id == '__new_exit__'
+                      ? ownPool.originPoolId
+                      : source.id,
               showOnHome: ownPool.showOnHome,
               customName: ownPool.customName,
             );
             pool = updatedOwnPool;
           } else {
-            pool = ownPool;
+            clonedPool = cloneOnce(source);
+            pool = clonedPool;
           }
+        } else if (policy == null || policy.poolId == null) {
+          // Pure pin with no stored reference: pool-less,
+          // unless the user explicitly picked a shared pool
+          // first — that picked reference is kept.
+          pool = explicitPoolPick ? storedPool : null;
         } else {
-          pool = null;
+          // Pure pin: preserve the current bound reference
+          // exactly. A residual exclusive pool is not
+          // substituted for a bound shared / template pool.
+          pool = poolId == policy.poolId ? boundPool : storedPool;
         }
-        // Otherwise a pure pin: pool stays the selected
-        // template pool as the switch-back clone source, and
-        // no pool is created.
       } else {
         final ExitPool source = draftForSelected
             ? draftPool!
@@ -9213,8 +9318,9 @@ class _StrategyPageState extends State<StrategyPage> {
             id: ownPool.id,
             name: syncedOwnName!,
             originRuleId: savedPolicyId,
-            originPoolId:
-                rebasedOnTemplate ? storedPool.id : ownPool.originPoolId,
+            originPoolId: source.id == ownPool.id || source.id == '__new_exit__'
+                ? ownPool.originPoolId
+                : source.id,
             showOnHome: ownPool.showOnHome,
             customName: dedicatedCustomName,
           );
@@ -9224,23 +9330,22 @@ class _StrategyPageState extends State<StrategyPage> {
           pool = clonedPool;
         }
       }
-    } else if (ownPool != null) {
-      // Non-route behaviour (or no pool selected): keep the
-      // exclusive-pool reference so switching back to a proxy
-      // behaviour reuses the same exclusive pool.
-      pool = ownPool;
+    } else {
+      // Non-route behaviour, or a dangling bound exit the user
+      // did not replace: keep the current bound reference
+      // (possibly null / dangling, preserved below) and leave
+      // any residual exclusive pool untouched.
+      pool = boundPool;
     }
-    if (routeBehaviour && draftPoliciesChanged()) {
-      // 启用策略 draft scopes to this rule only.
-      enabled = draftPoliciesEnabled ?? enabled;
-    }
-    // Existing direct pin with no bound pool, exit untouched
-    // (condition-only edit): keep it pool-less exactly as
+    // Existing direct pin with no bound pool and no explicit
+    // pool pick / member draft: keep it pool-less exactly as
     // stored instead of silently binding the preselected
-    // pool and dropping the pin. Its exclusive-pool
-    // reference (poolId) is preserved below.
-    final bool keepPoolLessPin =
-        directPin && !exitTouched && policy != null && policy.poolId == null;
+    // candidate pool.
+    final bool keepPoolLessPin = directPin &&
+        policy != null &&
+        policy.poolId == null &&
+        !explicitPoolPick &&
+        !draftMembersEdited;
     if (keepPoolLessPin) pool = null;
     final List<ProxyNode> members =
         pool == null ? <ProxyNode>[] : _engine.poolMembers(pool);
@@ -9265,17 +9370,26 @@ class _StrategyPageState extends State<StrategyPage> {
                         _engine.nodes.any((ProxyNode n) => n.id == nodeId)))
             ? nodeId
             : (members.isEmpty ? null : members.first.id);
+    final bool savedSharedExit = routeBehaviour
+        ? (exitKind == 'shared' && !directPin) ||
+            (directPin &&
+                clonedPool == null &&
+                updatedOwnPool == null &&
+                policy?.sharedExit == true &&
+                pool?.id == policy?.poolId)
+        : (policy?.sharedExit ?? false);
     final FlowPolicy saved = FlowPolicy(
       id: savedPolicyId,
       name: name,
       flowClass: flowClass,
       action: action,
-      // poolId keeps pointing at the exclusive pool even for
-      // a direct pin, so switching back to a pool mode binds
-      // straight back to the same exclusive pool; a pool-less
-      // pin kept exactly as stored keeps its stored reference
-      // instead of dropping it on a condition edit.
-      poolId: pool?.id ?? (keepPoolLessPin ? policy.poolId : null),
+      // The bound reference is preserved exactly when no new
+      // pool took over: a pure pin keeps pointing at its
+      // bound pool, and a dangling bound id the user did not
+      // replace is kept instead of being silently dropped or
+      // swapped for the fallback.
+      poolId: pool?.id ??
+          (policy != null && poolId == policy.poolId ? policy.poolId : null),
       selectorType: directPin ? SelectorType.manual : SelectorType.auto,
       selectedNodeId: directPin ? pickedNodeId : null,
       enabled: enabled,
@@ -9291,12 +9405,13 @@ class _StrategyPageState extends State<StrategyPage> {
       fallbackDirect: fallback == 'direct',
       sourceTemplateId: policy?.sourceTemplateId,
       sourceModified: policy?.sourceModified ?? false,
-      sharedExit: routeBehaviour && exitKind == 'shared' && !directPin,
+      sharedExit: savedSharedExit,
     );
-    if (ownPool != null &&
+    if (routeBehaviour &&
+        exitKind == 'dedicated' &&
+        boundIsOwnPool &&
         updatedOwnPool == null &&
         clonedPool == null &&
-        syncedOwnName != null &&
         syncedOwnName != ownPool.name) {
       updatedOwnPool = ownPool.copyWith(
           name: syncedOwnName, customName: dedicatedCustomName);
@@ -9319,29 +9434,14 @@ class _StrategyPageState extends State<StrategyPage> {
       if (index < 0) return;
       policies[index] = saved;
     }
-    final Set<String> ownRefs = <String>{
-      if (_profile.finalPoolId != null) _profile.finalPoolId!,
-      for (final FlowPolicy p in _profile.policies)
-        if (p.id != savedPolicyId)
-          ...<String?>[
-            p.poolId,
-            p.fallbackPoolId,
-            ...p.hopPoolIds,
-          ].whereType<String>(),
-      for (final FlowPolicy p in _profile.policies)
-        ...<String?>[p.fallbackPoolId, ...p.hopPoolIds].whereType<String>(),
-    };
-    final bool dropOwnPool = exitKind == 'shared' &&
-        ownPool != null &&
-        updatedSharedPool?.id != ownPool.id &&
-        !ownRefs.contains(ownPool.id);
+    // A residual exclusive pool is never dropped by a shared /
+    // single-node save: it stays for an explicit switch back
+    // to 专属出口， exactly as it was.
     _engine.applyProfile(_profile.copyWith(
       policies: policies,
       pools: <ExitPool>[
         for (final ExitPool p in _profile.pools)
-          if (dropOwnPool && p.id == ownPool.id)
-            ...const <ExitPool>[]
-          else if (updatedOwnPool != null && p.id == updatedOwnPool.id)
+          if (updatedOwnPool != null && p.id == updatedOwnPool.id)
             updatedOwnPool
           else if (updatedSharedPool != null && p.id == updatedSharedPool.id)
             updatedSharedPool
@@ -9438,12 +9538,138 @@ class _StrategyPageState extends State<StrategyPage> {
       );
       return;
     }
-    // The editor sheet does not carry showOnHome; an edit must
-    // not silently re-show a pool the user hid from home. A
+    // The editor sheet does not carry customName / showOnHome;
+    // an edit must neither silently re-show a pool the user
+    // hid from home nor drop its custom-name marker. A
     // stashed template saves back into the stash.
     final ExitPool saved = model == null
         ? result.pool!
-        : result.pool!.copyWith(showOnHome: model.showOnHome);
+        : result.pool!.copyWith(
+            showOnHome: model.showOnHome,
+            customName: model.customName,
+          );
+    // Renaming a built-in template pool or a rule's dedicated
+    // pool does not rename the original in place: it copies.
+    // The rule table gains a new rule carrying the new name
+    // (conditions copied from the owning / bound rule) and
+    // the proxy pools gain its new exclusive pool with the
+    // edited definition; the original rule and pool — live or
+    // stashed — stay exactly as they were. Saving without a
+    // rename edits the original pool in place, as does
+    // renaming an ordinary shared pool.
+    final bool renamed =
+        model != null && saved.name.trim() != model.name.trim();
+    if (model != null &&
+        renamed &&
+        (model.isBuiltinTemplatePool ||
+            model.isDedicatedPool ||
+            model.isTemplateSourced)) {
+      final int stamp = DateTime.now().millisecondsSinceEpoch;
+      String newRuleId = 'pol-$stamp';
+      int ruleSuffix = 2;
+      while (_profile.policies.any((FlowPolicy p) => p.id == newRuleId)) {
+        newRuleId = 'pol-$stamp-${ruleSuffix++}';
+      }
+      String newPoolId = 'pool-$stamp';
+      int poolSuffix = 2;
+      while (_profile.poolOrPreservedById(newPoolId) != null) {
+        newPoolId = 'pool-$stamp-${poolSuffix++}';
+      }
+      final ExitPool copiedPool = exitPoolWithNewIdentity(
+        saved,
+        id: newPoolId,
+        name: saved.name.trim(),
+        originRuleId: newRuleId,
+        originPoolId: model.id,
+        showOnHome: model.showOnHome,
+        customName: model.customName,
+      );
+      FlowPolicy? sourceRule;
+      for (final FlowPolicy p in _profile.policies) {
+        if (p.id == model.originRuleId) sourceRule = p;
+      }
+      if (sourceRule == null) {
+        final List<FlowPolicy> bound = <FlowPolicy>[
+          for (final FlowPolicy p in _profile.policies)
+            if (p.poolId == model.id) p,
+        ]..sort((FlowPolicy a, FlowPolicy b) =>
+            (a.enabled ? 0 : 1) - (b.enabled ? 0 : 1));
+        sourceRule = bound.firstOrNull;
+      }
+      final String newClassId = 'class-$stamp';
+      final FlowPolicy copiedRule = sourceRule == null
+          ? FlowPolicy(
+              id: newRuleId,
+              name: copiedPool.name,
+              flowClass: FlowClass(id: newClassId, name: copiedPool.name),
+              poolId: copiedPool.id,
+              // No source rule to copy conditions from: start
+              // disabled so an empty catch-all cannot hijack
+              // traffic before the user fills conditions in.
+              enabled: false,
+            )
+          : FlowPolicy(
+              id: newRuleId,
+              name: copiedPool.name,
+              flowClass: sourceRule.flowClass.copyWith(
+                id: newClassId,
+                name: copiedPool.name,
+                domains: List<String>.of(sourceRule.flowClass.domains),
+                domainSuffixes:
+                    List<String>.of(sourceRule.flowClass.domainSuffixes),
+                domainKeywords:
+                    List<String>.of(sourceRule.flowClass.domainKeywords),
+                domainRegexes:
+                    List<String>.of(sourceRule.flowClass.domainRegexes),
+                ipCidrs: List<String>.of(sourceRule.flowClass.ipCidrs),
+                ports: List<int>.of(sourceRule.flowClass.ports),
+                portRanges: List<String>.of(sourceRule.flowClass.portRanges),
+                processNames:
+                    List<String>.of(sourceRule.flowClass.processNames),
+                processPaths:
+                    List<String>.of(sourceRule.flowClass.processPaths),
+                packageNames:
+                    List<String>.of(sourceRule.flowClass.packageNames),
+                protocols: List<String>.of(sourceRule.flowClass.protocols),
+                networks: List<String>.of(sourceRule.flowClass.networks),
+                ruleSetTags: List<String>.of(sourceRule.flowClass.ruleSetTags),
+                wifiSsids: List<String>.of(sourceRule.flowClass.wifiSsids),
+                sourceIpCidrs:
+                    List<String>.of(sourceRule.flowClass.sourceIpCidrs),
+                sourcePorts: List<int>.of(sourceRule.flowClass.sourcePorts),
+              ),
+              action: const FlowAction.route(),
+              poolId: copiedPool.id,
+              enabled: sourceRule.enabled,
+              priority: sourceRule.priority,
+              chainHops: List<ChainHop>.of(sourceRule.chainHops),
+              logHits: sourceRule.logHits,
+              fallbackPoolId: sourceRule.fallbackPoolId,
+              fallbackDirect: sourceRule.fallbackDirect,
+            );
+      final List<FlowPolicy> policies = List<FlowPolicy>.of(_profile.policies);
+      final int sourceIndex = sourceRule == null
+          ? -1
+          : policies.indexWhere((FlowPolicy p) => p.id == sourceRule!.id);
+      policies.insert(
+        sourceIndex >= 0
+            ? sourceIndex + 1
+            : newRulePlacementIndex(policies, NewRulePlacement.end),
+        copiedRule,
+      );
+      _engine.applyProfile(_profile.copyWith(
+        policies: policies,
+        pools: <ExitPool>[..._profile.pools, copiedPool],
+      ));
+      _applyPolicyOrder(_profile.policies);
+      final int members = _engine.poolMembers(copiedPool).length;
+      showSkySnackBar(
+        context,
+        '已复制新增规则「${copiedRule.name}」和专属池「${copiedPool.name}」'
+        '（$members 个成员）；原「${model.name}」保持不变',
+      );
+      return;
+    }
     if (stashedTemplate) {
       _engine.applyProfile(_profile.copyWith(
         preservedBuiltinPools: <String, ExitPool>{

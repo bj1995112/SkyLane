@@ -225,6 +225,7 @@ void main() {
       final RoutingProfile profile = stashUnreferencedTemplatePools(_profile(
         policies: <FlowPolicy>[
           _policy('pol-x', poolId: 'pool-mine', fallbackPoolId: kAiPoolId),
+          _policy('pol-1', poolId: 'pool-rule-1'),
         ],
         pools: <ExitPool>[
           ExitPool(

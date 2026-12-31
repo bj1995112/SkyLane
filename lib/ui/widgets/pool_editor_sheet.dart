@@ -79,6 +79,261 @@ class PoolEditorResult {
   final bool deleteRequested;
 }
 
+/// Whether saving [edited] over [original] is a rename of a
+/// built-in template pool — a preset purpose template
+/// （AI池 / 流媒体池 / …) or a template-sourced dedicated pool —
+/// rather than an in-place edit. The catch-all （兜底 Proxy)
+/// is excluded: it is the final exit, not a template, and
+/// renaming it stays an in-place edit. A save that keeps the
+/// name (member / mode / pin edits only) is always in place.
+bool isBuiltinTemplatePoolRename(ExitPool original, ExitPool edited) =>
+    original.id != kReservedFallbackPoolId &&
+    (original.isBuiltinTemplatePool || original.isTemplateSourced) &&
+    edited.name.trim().isNotEmpty &&
+    normalizedPoolName(edited.name) != normalizedPoolName(original.name);
+
+/// Copy-add for a renamed built-in template pool: the
+/// original template (live or stashed) and its rule stay
+/// exactly as they were, and a new user rule plus its
+/// dedicated pool — both carrying the new name, the edited
+/// pool definition landing on the dedicated pool — appear
+/// together in one profile write, so the rule table and the
+/// proxy pool list gain the copy at the same time.
+///
+/// The new rule copies the conditions of the rule the
+/// template belongs to (the dedicated pool's owning rule, a
+/// rule still bound straight to the template, or the first
+/// rule whose dedicated pool was cloned from it) and sits
+/// right after it, like a duplicated rule; with no such rule
+/// it starts empty and disabled, never as an enabled
+/// catch-all. The copy is a user asset (no template source
+/// marking), so scene switches keep it. Returns null when
+/// this is not a template rename, when [newPolicyId] is
+/// taken, or when the new name collides with a live or
+/// stashed （暂存） pool name or a reserved built-in name —
+/// callers must then report failure, not success.
+({RoutingProfile profile, FlowPolicy policy, ExitPool pool})?
+    copyBuiltinTemplatePoolRename({
+  required RoutingProfile profile,
+  required ExitPool original,
+  required ExitPool edited,
+  required String newPolicyId,
+}) {
+  if (!isBuiltinTemplatePoolRename(original, edited)) return null;
+  if (profile.policies.any((FlowPolicy p) => p.id == newPolicyId)) {
+    return null;
+  }
+  final String name = edited.name.trim();
+  final String? conflict = poolNameConflict(
+    name,
+    otherPoolNames: <String>[
+      for (final ExitPool pool in profile.pools)
+        if (pool.id != original.id) pool.name,
+      for (final ExitPool pool in profile.preservedBuiltinPools.values)
+        if (pool.id != original.id && profile.poolById(pool.id) == null)
+          pool.name,
+      for (final ExitPool pool in profile.preservedScenePools.values)
+        if (pool.id != original.id && profile.poolById(pool.id) == null)
+          pool.name,
+    ],
+  );
+  if (conflict != null) return null;
+
+  FlowPolicy? source;
+  if (original.originRuleId != null) {
+    for (final FlowPolicy policy in profile.policies) {
+      if (policy.id == original.originRuleId) source = policy;
+    }
+  }
+  if (source == null) {
+    for (final FlowPolicy policy in profile.policies) {
+      if (policy.poolId == original.id) {
+        source = policy;
+        break;
+      }
+    }
+  }
+  if (source == null) {
+    for (final FlowPolicy policy in profile.policies) {
+      final ExitPool? bound = profile.poolOrPreservedById(policy.poolId);
+      if (bound != null && bound.originPoolId == original.id) {
+        source = policy;
+        break;
+      }
+    }
+  }
+
+  final Set<String> takenIds = <String>{
+    for (final ExitPool pool in profile.pools) pool.id,
+    ...profile.preservedBuiltinPools.keys,
+    ...profile.preservedScenePools.keys,
+  };
+  final String safePolicyId =
+      newPolicyId.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-');
+  String poolId = 'pool-rule-$safePolicyId';
+  int idSuffix = 2;
+  while (!takenIds.add(poolId)) {
+    poolId = 'pool-rule-$safePolicyId-${idSuffix++}';
+  }
+  final ExitPool pool =
+      edited.copyWithIdentity(id: poolId, name: name).copyWith(
+            originRuleId: newPolicyId,
+            originPoolId: original.id,
+            generatedByRule: true,
+            clearSourceSubscriptionId: true,
+            clearSourceTemplateId: true,
+            // The new rule carries the same name, so rule renames
+            // sync onto this pool like any dedicated pool.
+            customName: false,
+            showOnHome: edited.showOnHome,
+          );
+
+  final FlowClass flowClass = source == null
+      ? FlowClass(id: 'class-$newPolicyId', name: name)
+      : FlowClass.fromJson(source.flowClass.toJson()
+        ..['id'] = 'class-$newPolicyId'
+        ..['name'] = name);
+  final FlowPolicy policy = FlowPolicy(
+    id: newPolicyId,
+    name: name,
+    flowClass: flowClass,
+    action: const FlowAction.route(),
+    poolId: pool.id,
+    selectorType: SelectorType.auto,
+    // No source rule = no conditions to copy: start disabled
+    // so the empty rule never catches all traffic before the
+    // user gives it conditions.
+    enabled: source?.enabled ?? false,
+    chainHops: <ChainHop>[
+      for (final ChainHop hop in source?.chainHops ?? const <ChainHop>[])
+        hop.poolId == original.id ? ChainHop.pool(pool.id) : hop,
+    ],
+    logHits: source?.logHits ?? true,
+    fallbackPoolId: source?.fallbackPoolId == original.id
+        ? pool.id
+        : source?.fallbackPoolId,
+    fallbackDirect: source?.fallbackDirect ?? false,
+    sharedExit: false,
+  );
+  final List<FlowPolicy> policies = List<FlowPolicy>.of(profile.policies);
+  final int sourceIndex =
+      source == null ? -1 : policies.indexWhere((p) => p.id == source!.id);
+  policies.insert(
+    sourceIndex >= 0 ? sourceIndex + 1 : newPolicyInsertionIndex(policies),
+    policy,
+  );
+  final List<FlowPolicy> renumbered = renumberPolicyPriorities(policies);
+  return (
+    profile: profile.copyWith(
+      policies: renumbered,
+      pools: <ExitPool>[...profile.pools, pool],
+    ),
+    policy: renumbered.firstWhere((FlowPolicy p) => p.id == newPolicyId),
+    pool: pool,
+  );
+}
+
+/// Deletion plan for a disabled （停用） dedicated pool: its
+/// owning rule is disabled / non-route / direct-pinned (or
+/// gone) and no live or stashed wiring keeps it active
+/// ([RoutingProfile.isPoolInactive]). Such a pool used to be
+/// undeletable — the disabled rule's retained binding made
+/// the engine refuse — so it sat in the proxy list forever
+/// after its rule was closed.
+///
+/// The plan removes the pool and synchronises every rule
+/// reference to it in the same profile write: a bound rule
+/// becomes unbound （未绑定出口， its direct pin, if any, is
+/// kept), a fallback reference returns to following the
+/// global final, and a chain hop naming the pool becomes a
+/// no-front hop. [impacts] states each of those effects in
+/// plain words for the confirmation dialog — the rule
+/// itself is never deleted. Returns null when the pool is
+/// not a deletable disabled dedicated pool (still active,
+/// shared, the final exit, or referenced by stashed wiring).
+({RoutingProfile profile, List<String> impacts})?
+    inactiveDedicatedPoolDeletePlan({
+  required RoutingProfile profile,
+  required String poolId,
+}) {
+  final ExitPool? pool = profile.poolById(poolId);
+  if (pool == null || !pool.isDedicatedPool || !profile.isPoolInactive(pool)) {
+    return null;
+  }
+  final List<String> impacts = <String>[];
+  final List<FlowPolicy> policies = <FlowPolicy>[];
+  for (final FlowPolicy policy in profile.policies) {
+    final bool bound = policy.poolId == poolId;
+    final bool fallback = policy.fallbackPoolId == poolId;
+    final bool hop = policy.hopPoolIds.contains(poolId);
+    if (!bound && !fallback && !hop) {
+      policies.add(policy);
+      continue;
+    }
+    if (bound) {
+      impacts.add(
+        policy.hasDirectPin
+            ? '规则「${policy.name}」的单节点指定保留，但其专属池被删除，'
+                '之后切回池模式需在规则里重新选出口'
+            : '规则「${policy.name}」${policy.enabled ? '' : '（已关闭）'}'
+                '将解除与该池的绑定，变为未绑定出口；'
+                '重新启用前需在规则里重新选出口',
+      );
+    }
+    if (fallback) {
+      impacts.add('规则「${policy.name}」的兜底出口将改为跟随全局兜底');
+    }
+    if (hop) {
+      impacts.add('规则「${policy.name}」链式代理中指向该池的一跳'
+          '将改为无前置（直连拨号）');
+    }
+    policies.add(FlowPolicy(
+      id: policy.id,
+      name: policy.name,
+      flowClass: policy.flowClass,
+      action: policy.action,
+      poolId: bound ? null : policy.poolId,
+      selectorType: bound && !policy.hasDirectPin
+          ? SelectorType.auto
+          : policy.selectorType,
+      selectedNodeId:
+          bound && !policy.hasDirectPin ? null : policy.selectedNodeId,
+      enabled: policy.enabled,
+      priority: policy.priority,
+      chainHops: <ChainHop>[
+        for (final ChainHop h in policy.chainHops)
+          h.poolId == poolId ? const ChainHop.none() : h,
+      ],
+      logHits: policy.logHits,
+      fallbackPoolId: fallback ? null : policy.fallbackPoolId,
+      fallbackDirect: fallback ? false : policy.fallbackDirect,
+      sourceTemplateId: policy.sourceTemplateId,
+      sourceModified: policy.sourceModified,
+      sharedExit: bound ? false : policy.sharedExit,
+    ));
+  }
+  if (impacts.isEmpty) {
+    impacts.add('没有规则绑定它，删除不影响现有规则');
+  }
+  return (
+    profile: profile.copyWith(
+      policies: policies,
+      pools: profile.pools.where((ExitPool p) => p.id != poolId).toList(),
+      preservedBuiltinPools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in profile.preservedBuiltinPools.entries)
+          if (e.key != poolId) e.key: e.value,
+      },
+      preservedScenePools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in profile.preservedScenePools.entries)
+          if (e.key != poolId) e.key: e.value,
+      },
+    ),
+    impacts: impacts,
+  );
+}
+
 /// Selector modes offered by the editor, in display order.
 const List<(SelectorType, String, String)> poolSelectorModes =
     <(SelectorType, String, String)>[
@@ -604,6 +859,26 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           // URL; chain pools edit it here too (their clones
           // probe it), membership stays with the chain editor.
           urltestUrl: probeUrl,
+          // The sheet has no home-visibility switch: an edit
+          // must not silently re-show a pool hidden from home.
+          showOnHome: old?.showOnHome ?? true,
+          // A rename here is a user-chosen name: mark it so a
+          // later rule rename does not overwrite it. Keeping
+          // the name keeps the stored flag as it was.
+          customName: old == null
+              ? false
+              : normalizedPoolName(_nameController.text) !=
+                      normalizedPoolName(old.name)
+                  ? true
+                  : old.customName,
+          // Template provenance survives an in-place edit.
+          // In rule-draft context the result only seeds the
+          // rule's exclusive-pool draft, whose source marking
+          // follows the rule, not this pool — keep dropping
+          // it there as before.
+          sourceTemplateId: widget.draftContext ? null : old?.sourceTemplateId,
+          sourceModified:
+              widget.draftContext ? false : (old?.sourceModified ?? false),
         ),
       ),
     );
@@ -614,7 +889,11 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
       context: context,
       builder: (BuildContext dialogContext) => AlertDialog(
         title: const Text('删除出口池'),
-        content: Text('确定删除「${widget.existing!.name}」？被策略引用的池会被拒绝删除。'),
+        content: Text(
+          '确定删除「${widget.existing!.name}」？'
+          '停用专属池可删除，规则绑定会同步解除并明示影响；'
+          '仍被启用规则或全局兜底引用的池会被拒绝删除。',
+        ),
         actions: <Widget>[
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
