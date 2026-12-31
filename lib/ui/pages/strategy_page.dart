@@ -279,6 +279,7 @@ ExitPool exitPoolWithNewIdentity(
   required String name,
   String? originRuleId,
   String? originPoolId,
+  bool showOnHome = true,
 }) {
   return ExitPool(
     id: id,
@@ -301,6 +302,11 @@ ExitPool exitPoolWithNewIdentity(
     originPoolId: originRuleId == null ? null : (originPoolId ?? source.id),
     generatedByRule: originRuleId != null,
     urltestUrl: source.urltestUrl,
+    // A freshly cloned dedicated pool defaults to shown on
+    // home; an in-place update of an existing dedicated pool
+    // passes that pool's own flag so an edit never re-shows a
+    // pool the user hid.
+    showOnHome: showOnHome,
   );
 }
 
@@ -516,6 +522,11 @@ class _StrategyPageState extends State<StrategyPage> {
   /// Expanded pool ids (view-only state).
   final Set<String> _expandedPools = <String>{};
 
+  /// 预置模板池 fold on 出口池： preset templates (stashed clone
+  /// sources, plus a referenced one still live) fold below the
+  /// live pools, mirroring 代理 → 分组.
+  bool _templatePoolsExpanded = false;
+
   bool _poolSpeedTesting = false;
   int _poolSpeedDone = 0;
   int _poolSpeedTotal = 0;
@@ -673,7 +684,7 @@ class _StrategyPageState extends State<StrategyPage> {
   /// never creates a pool.
   SelectorType _selectorOfPolicy(FlowPolicy policy) {
     if (policy.hasDirectPin) return SelectorType.manual;
-    return _profile.poolById(policy.poolId)?.selectorType ??
+    return _profile.poolOrPreservedById(policy.poolId)?.selectorType ??
         policy.selectorType;
   }
 
@@ -689,7 +700,13 @@ class _StrategyPageState extends State<StrategyPage> {
   int _behaviourCount(String key) =>
       _profile.policies.where((p) => _policyHasBehaviour(p, key)).length;
 
-  List<_Pool> get _pools => _profile.pools.map((ExitPool pool) {
+  List<_Pool> get _pools => <ExitPool>[
+        ..._profile.pools,
+        for (final String id in kReservedBuiltinPoolNames.keys)
+          if (_profile.poolById(id) == null &&
+              _profile.preservedBuiltinPools[id] != null)
+            _profile.preservedBuiltinPools[id]!,
+      ].map((ExitPool pool) {
         final List<FlowPolicy> bound =
             _profile.policies.where((p) => p.poolId == pool.id).toList();
         return _Pool(
@@ -4234,8 +4251,14 @@ class _StrategyPageState extends State<StrategyPage> {
           Icons.group_work_outlined, '暂无出口池', '新建一个出口池，圈定候选节点与挑选方式。',
           actionLabel: '新建出口池', onAction: () => _editPool(null));
     }
+    bool isTemplate(_Pool pool) =>
+        _profile.poolOrPreservedById(pool.id)?.isBuiltinTemplatePool ?? false;
+    final List<_Pool> livePools =
+        pools.where((_Pool pool) => !isTemplate(pool)).toList();
+    final List<_Pool> templatePools = pools.where(isTemplate).toList();
     return _plainCard(
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
           if (_engine.nodes.isEmpty)
             Padding(
@@ -4245,10 +4268,62 @@ class _StrategyPageState extends State<StrategyPage> {
                 style: AppText.of(context).bodySmall(),
               ),
             ),
-          for (int i = 0; i < pools.length; i++) ...<Widget>[
-            _poolRow(pools[i]),
-            if (i != pools.length - 1)
+          for (int i = 0; i < livePools.length; i++) ...<Widget>[
+            _poolRow(livePools[i]),
+            if (i != livePools.length - 1)
               const SizedBox(height: AppSpacing.cardGap),
+          ],
+          if (templatePools.isNotEmpty) ...<Widget>[
+            if (livePools.isNotEmpty)
+              const SizedBox(height: AppSpacing.cardGap),
+            InkWell(
+              key: const ValueKey<String>('strategy-template-pools-toggle'),
+              onTap: () => setState(
+                  () => _templatePoolsExpanded = !_templatePoolsExpanded),
+              child: Row(
+                children: <Widget>[
+                  Icon(Icons.copy_all_outlined,
+                      size: 18, color: context.palette.textSecondary),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          context.pick(
+                            '预置模板池 · ${templatePools.length}',
+                            'Preset template pools · ${templatePools.length}',
+                          ),
+                          style: AppText.of(context).sectionTitle().copyWith(
+                                fontSize: AppType.subtitle,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                        Text(
+                          context.pick(
+                            '只作克隆来源：新建规则选它时克隆成规则专属池；改模板只影响之后克隆。',
+                            'Clone sources only: a new rule picking one '
+                                'clones it into its own pool.',
+                          ),
+                          style: AppText.of(context).caption(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    _templatePoolsExpanded
+                        ? Icons.expand_less
+                        : Icons.expand_more,
+                    color: context.palette.textMuted,
+                  ),
+                ],
+              ),
+            ),
+            if (_templatePoolsExpanded)
+              for (int i = 0; i < templatePools.length; i++) ...<Widget>[
+                const SizedBox(height: AppSpacing.cardGap),
+                _poolRow(templatePools[i]),
+              ],
           ],
         ],
       ),
@@ -4256,7 +4331,8 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   Widget _poolRow(_Pool pool) {
-    final ExitPool? model = _profile.poolById(pool.id);
+    final ExitPool? model = _profile.poolOrPreservedById(pool.id);
+    final bool stashedTemplate = _profile.isPreservedTemplatePool(pool.id);
     final List<ProxyNode> members =
         model == null ? <ProxyNode>[] : _engine.poolMembers(model);
     final List<ProxyNode> candidates =
@@ -4269,14 +4345,19 @@ class _StrategyPageState extends State<StrategyPage> {
     // Current node from the engine resolver — same truth as
     // home and the proxy page, never the stored pin alone.
     final CurrentExit? current =
-        model == null ? null : _engine.currentExitOf(model);
+        model == null || stashedTemplate ? null : _engine.currentExitOf(model);
     final String? selectedNodeId = current?.node?.id;
-    final String currentLabel = switch (current?.basis) {
-      CurrentExitBasis.direct => '当前 直连',
-      CurrentExitBasis.reject => '当前 拦截',
-      CurrentExitBasis.none || null => members.isEmpty ? '暂无节点' : '未选',
-      _ => '当前 ${current!.node!.name}',
-    };
+    final String currentLabel = stashedTemplate
+        ? context.pick(
+            '克隆来源 · 新建规则时克隆',
+            'Clone source · cloned by new rules',
+          )
+        : switch (current?.basis) {
+            CurrentExitBasis.direct => '当前 直连',
+            CurrentExitBasis.reject => '当前 拦截',
+            CurrentExitBasis.none || null => members.isEmpty ? '暂无节点' : '未选',
+            _ => '当前 ${current!.node!.name}',
+          };
     return Container(
       padding: const EdgeInsets.fromLTRB(
           AppSpacing.lg, AppSpacing.s14, AppSpacing.lg, AppSpacing.s14),
@@ -4301,8 +4382,8 @@ class _StrategyPageState extends State<StrategyPage> {
             metaLine: '${members.length}节点'
                 '${excludedIds.isEmpty ? '' : ' · 已排除 ${excludedIds.length}'}'
                 '${model == null ? '' : ' · ${poolScopeLabel(context, model)}'}'
-                '${model != null && poolIsRuleExclusive(model) ? '' : ' · ${refCount == 0 ? '未被引用' : '被 $refCount 条策略引用'}'}',
-            timingLine: model == null
+                '${stashedTemplate ? ' · 模板池·克隆来源' : model != null && model.isBuiltinTemplatePool ? ' · 模板池·被引用保留' : model != null && poolIsRuleExclusive(model) ? '' : ' · ${refCount == 0 ? '未被引用' : '被 $refCount 条策略引用'}'}',
+            timingLine: model == null || stashedTemplate
                 ? ''
                 : () {
                     // One ledger snapshot: never recompute the
@@ -4321,16 +4402,20 @@ class _StrategyPageState extends State<StrategyPage> {
                       probing: _poolSpeedTesting,
                     );
                   }(),
-            latencyText: () {
-              final int? ms = current?.node == null
-                  ? null
-                  : widget.controller?.latencyOf(current!.node!.id)?.latencyMs;
-              return current?.node == null
-                  ? '无'
-                  : (ms != null && ms > 0)
-                      ? '$ms ms'
-                      : '未测速';
-            }(),
+            latencyText: stashedTemplate
+                ? '—'
+                : () {
+                    final int? ms = current?.node == null
+                        ? null
+                        : widget.controller
+                            ?.latencyOf(current!.node!.id)
+                            ?.latencyMs;
+                    return current?.node == null
+                        ? '无'
+                        : (ms != null && ms > 0)
+                            ? '$ms ms'
+                            : '未测速';
+                  }(),
             latencyColor: () {
               final int? ms = current?.node == null
                   ? null
@@ -4348,7 +4433,30 @@ class _StrategyPageState extends State<StrategyPage> {
               }
             }),
           ),
-          if (pool.expanded && model != null) ...<Widget>[
+          if (pool.expanded && model != null && stashedTemplate) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              context.pick(
+                '模板池只作克隆来源，不直接出流量：新建规则选它时克隆成规则专属池。'
+                    '改模板只影响之后克隆的专属池，已克隆的不会跟着变。'
+                    '池模式与显示在首页在「代理 → 分组 → 预置模板池」里改。',
+                'Template pool: clone source only. Edit its mode and '
+                    'home visibility under Proxy → Groups → Preset '
+                    'template pools.',
+              ),
+              style: AppText.of(context).caption(),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: () => _editPool(pool),
+                icon: const Icon(Icons.edit_outlined, size: 16),
+                label: Text(context.pick('编辑模板池', 'Edit template pool')),
+              ),
+            ),
+          ],
+          if (pool.expanded && model != null && !stashedTemplate) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
             Text(
               poolScopeNote(context, model),
@@ -7160,7 +7268,9 @@ class _StrategyPageState extends State<StrategyPage> {
                                 if ((b == 'proxy' ||
                                         b == 'failover' ||
                                         b == 'loadBalance') &&
-                                    _profile.poolById(policy.poolId) == null &&
+                                    _profile.poolOrPreservedById(
+                                            policy.poolId) ==
+                                        null &&
                                     !policy.hasDirectPin) {
                                   setSheetState(() =>
                                       error = '「${policy.name}」是代理类行为但没有出口池，'
@@ -7225,7 +7335,8 @@ class _StrategyPageState extends State<StrategyPage> {
             ruleId: policy.id,
             boundPoolId: policy.poolId,
           );
-          final ExitPool? pool = own ?? _profile.poolById(policy.poolId);
+          final ExitPool? pool =
+              own ?? _profile.poolOrPreservedById(policy.poolId);
           if (pool == null || pool.isChain) {
             return policy.copyWith(action: action);
           }
@@ -7271,6 +7382,7 @@ class _StrategyPageState extends State<StrategyPage> {
               name: own.name,
               originRuleId: policy.id,
               originPoolId: own.originPoolId,
+              showOnHome: own.showOnHome,
             );
             pools[pools.indexWhere((ExitPool p) => p.id == own.id)] = target;
             updated++;
@@ -7336,12 +7448,12 @@ class _StrategyPageState extends State<StrategyPage> {
     String label(ChainHop h) => chainHopLabel(
           h,
           nodeNameOf: (String? id) => _nodeById(id)?.name,
-          poolNameOf: (String? id) => _profile.poolById(id)?.name,
+          poolNameOf: (String? id) => _profile.poolOrPreservedById(id)?.name,
         );
     if (hops.length == 1) {
       final ChainHop hop = hops.single;
       return hop.mode == ChainFrontMode.pool
-          ? ' · 经「${_profile.poolById(hop.poolId)?.name ?? '失效池'}」池中转'
+          ? ' · 经「${_profile.poolOrPreservedById(hop.poolId)?.name ?? '失效池'}」池中转'
           : ' · 经「${_nodeById(hop.nodeId)?.name ?? '失效节点'}」中转';
     }
     return ' · 链式${hops.length}跳：${hops.map(label).join('→')}';
@@ -7683,11 +7795,11 @@ class _StrategyPageState extends State<StrategyPage> {
       boundPoolId: policy?.poolId,
     );
     String poolId = ownPool?.id ??
-        (_profile.poolById(policy?.poolId)?.id ??
+        (_profile.poolOrPreservedById(policy?.poolId)?.id ??
             _profile.poolById(kFallbackPoolId)?.id ??
             () {
-              for (final ExitPool pool in _profile.pools) {
-                if (!poolIsRuleExclusive(pool)) return pool.id;
+              for (final ExitPool pool in _profile.cloneSourcePools) {
+                return pool.id;
               }
               return _profile.pools.isEmpty ? '' : _profile.pools.first.id;
             }());
@@ -7699,10 +7811,11 @@ class _StrategyPageState extends State<StrategyPage> {
     bool directPin = policy?.hasDirectPin ?? false;
     SelectorType selector = directPin
         ? SelectorType.manual
-        : (_profile.poolById(poolId)?.selectorType ?? SelectorType.auto);
+        : (_profile.poolOrPreservedById(poolId)?.selectorType ??
+            SelectorType.auto);
     String? nodeId = directPin
         ? policy!.selectedNodeId
-        : _profile.poolById(poolId)?.selectedNodeId;
+        : _profile.poolOrPreservedById(poolId)?.selectedNodeId;
     bool enabled = policy?.enabled ?? true;
     // 链式多跳：one switch + hop list (shared ChainHopsEditor).
     // Stored hops win; chain off shows the real state in the
@@ -7713,7 +7826,7 @@ class _StrategyPageState extends State<StrategyPage> {
     bool chainOn = policy?.chainEnabled ?? false;
     final ({List<ChainHop> hops, String? notice}) sanitized = sanitizeChainHops(
       policy?.chainHops ?? const <ChainHop>[],
-      pools: _profile.pools,
+      pools: _profile.cloneSourcePools,
       exitPoolId: poolId,
       membersOf: _engine.poolMembers,
       nodeById: _nodeById,
@@ -7793,7 +7906,7 @@ class _StrategyPageState extends State<StrategyPage> {
       exitTouched = true;
       selector = type;
       directPin = false;
-      final ExitPool? base = _profile.poolById(poolId);
+      final ExitPool? base = _profile.poolOrPreservedById(poolId);
       if (base == null) return;
       final ExitPool draft =
           (draftPool != null && draftBasePoolId == poolId) ? draftPool! : base;
@@ -7809,7 +7922,7 @@ class _StrategyPageState extends State<StrategyPage> {
       selector = SelectorType.manual;
       nodeId = id;
       directPin = true;
-      final ExitPool? base = _profile.poolById(poolId);
+      final ExitPool? base = _profile.poolOrPreservedById(poolId);
       if (base != null && draftPool != null && draftBasePoolId == poolId) {
         draftPool = draftPool!.copyWith(
           selectorType: base.selectorType,
@@ -7823,7 +7936,7 @@ class _StrategyPageState extends State<StrategyPage> {
     /// own mode and pin (panel switch off, pool re-picked).
     void resetToPoolMode() {
       exitTouched = true;
-      final ExitPool? base = _profile.poolById(poolId);
+      final ExitPool? base = _profile.poolOrPreservedById(poolId);
       selector = base?.selectorType ?? SelectorType.auto;
       nodeId = base?.selectedNodeId;
       directPin = false;
@@ -7888,7 +8001,7 @@ class _StrategyPageState extends State<StrategyPage> {
                   }
                 });
               }
-              final ExitPool? pool = _profile.poolById(poolId);
+              final ExitPool? pool = _profile.poolOrPreservedById(poolId);
               // The draft copy is what the panel / editor show and
               // edit; nothing stored changes until save writes
               // the draft into the exclusive pool in place.
@@ -8153,9 +8266,10 @@ class _StrategyPageState extends State<StrategyPage> {
                             } else if (v == 'proxy' &&
                                 (selector == SelectorType.failover ||
                                     selector == SelectorType.loadBalance)) {
-                              final SelectorType poolMode =
-                                  _profile.poolById(poolId)?.selectorType ??
-                                      SelectorType.auto;
+                              final SelectorType poolMode = _profile
+                                      .poolOrPreservedById(poolId)
+                                      ?.selectorType ??
+                                  SelectorType.auto;
                               if (poolMode == SelectorType.failover ||
                                   poolMode == SelectorType.loadBalance) {
                                 applyDraftMode(SelectorType.auto);
@@ -8172,23 +8286,37 @@ class _StrategyPageState extends State<StrategyPage> {
                           _dropdownField<String>(
                             label: '出口池',
                             value: poolId,
-                            // Template pools are the clone source;
-                            // this rule's own exclusive pool is
-                            // listed as itself. Another rule's
-                            // exclusive pool is never offered —
-                            // rules do not share exclusive pools.
+                            // Template pools are the clone source
+                            // (stashed preset templates included,
+                            // labelled as such); this rule's own
+                            // exclusive pool is listed as itself.
+                            // Another rule's exclusive pool is
+                            // never offered — rules do not share
+                            // exclusive pools.
                             options: <(String, String)>[
                               ('', '（无出口池）'),
-                              for (final ExitPool p in _profile.pools)
-                                if (!poolIsRuleExclusive(p) ||
-                                    p.id == ownPool?.id ||
-                                    p.id == poolId)
-                                  (
-                                    p.id,
-                                    poolIsExclusiveForRule(p, policy?.id)
-                                        ? '${p.name}（本规则专属池）'
-                                        : p.name,
-                                  ),
+                              for (final ExitPool p
+                                  in _profile.cloneSourcePools)
+                                (
+                                  p.id,
+                                  p.isBuiltinTemplatePool
+                                      ? '${p.name}（模板池·保存时克隆）'
+                                      : p.name,
+                                ),
+                              if (ownPool != null &&
+                                  !_profile.cloneSourcePools
+                                      .any((ExitPool p) => p.id == ownPool.id))
+                                (ownPool.id, '${ownPool.name}（本规则专属池）'),
+                              if (poolId.isNotEmpty &&
+                                  poolId != ownPool?.id &&
+                                  _profile.poolOrPreservedById(poolId) !=
+                                      null &&
+                                  !_profile.cloneSourcePools
+                                      .any((ExitPool p) => p.id == poolId))
+                                (
+                                  poolId,
+                                  _profile.poolOrPreservedById(poolId)!.name,
+                                ),
                             ],
                             onChanged: (String v) => setSheetState(() {
                               poolId = v;
@@ -8219,7 +8347,7 @@ class _StrategyPageState extends State<StrategyPage> {
                                 String? notice
                               }) fixedResult = sanitizeChainHops(
                                 chainHops,
-                                pools: _profile.pools,
+                                pools: _profile.cloneSourcePools,
                                 exitPoolId: v,
                                 membersOf: _engine.poolMembers,
                                 nodeById: _nodeById,
@@ -8693,14 +8821,19 @@ class _StrategyPageState extends State<StrategyPage> {
                             // preselection picks a real front pool
                             // first; it remains selectable by hand.
                             pools: <ExitPool>[
-                              for (final ExitPool p in _profile.pools)
-                                if ((!poolIsRuleExclusive(p) ||
-                                        p.id == ownPool?.id ||
-                                        chainHops.any((ChainHop h) =>
-                                            h.poolId == p.id)) &&
-                                    p.id != exitOriginPoolId)
-                                  p,
-                              for (final ExitPool p in _profile.pools)
+                              for (final ExitPool p in <String, ExitPool>{
+                                for (final ExitPool p
+                                    in _profile.cloneSourcePools)
+                                  p.id: p,
+                                if (ownPool != null) ownPool.id: ownPool,
+                                for (final ExitPool p in _profile.pools)
+                                  if (chainHops
+                                      .any((ChainHop h) => h.poolId == p.id))
+                                    p.id: p,
+                              }.values)
+                                if (p.id != exitOriginPoolId) p,
+                              for (final ExitPool p
+                                  in _profile.cloneSourcePools)
                                 if (p.id == exitOriginPoolId) p,
                             ],
                             membersOf: _engine.poolMembers,
@@ -8735,15 +8868,26 @@ class _StrategyPageState extends State<StrategyPage> {
                             ('direct', '直连'),
                             if (fallback != 'global' &&
                                 fallback != 'direct' &&
-                                _profile.poolById(fallback) == null)
+                                _profile.poolOrPreservedById(fallback) == null)
                               (fallback, '指定兜底池（已失效）'),
-                            // Fallback pools are template pools;
-                            // another rule's exclusive pool is
-                            // not offered (an already-stored one
-                            // stays listed so it can be changed).
-                            for (final ExitPool p in _profile.pools)
-                              if (!poolIsRuleExclusive(p) || p.id == fallback)
-                                (p.id, '出口池 · ${p.name}'),
+                            // Fallback pools are template pools
+                            // (stashed presets included; picking
+                            // one references it and it returns to
+                            // the live list on save); another
+                            // rule's exclusive pool is not offered
+                            // (an already-stored one stays listed
+                            // so it can be changed).
+                            for (final ExitPool p in _profile.cloneSourcePools)
+                              (p.id, '出口池 · ${p.name}'),
+                            if (fallback != 'global' &&
+                                fallback != 'direct' &&
+                                _profile.poolById(fallback) != null &&
+                                !_profile.cloneSourcePools
+                                    .any((ExitPool p) => p.id == fallback))
+                              (
+                                fallback,
+                                '出口池 · ${_profile.poolById(fallback)!.name}',
+                              ),
                           ],
                           onChanged: (String v) =>
                               setSheetState(() => fallback = v),
@@ -8756,7 +8900,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                   '全局也不可用则拒绝，不会直连）。'
                               : fallback == 'direct'
                                   ? '指定直连：本条出口不可用时直连。'
-                                  : _profile.poolById(fallback) == null
+                                  : _profile.poolOrPreservedById(fallback) ==
+                                          null
                                       ? '指定兜底池已失效：本条出口不可用时将拒绝，'
                                           '不会改走全局兜底或直连；请重新选择兜底。'
                                       : '指定兜底池：本条出口不可用时走该池；'
@@ -8851,7 +8996,7 @@ class _StrategyPageState extends State<StrategyPage> {
                               if (routeBehaviour && chainOn) {
                                 final String? chainError = chainHopsError(
                                   chainHops,
-                                  pools: _profile.pools,
+                                  pools: _profile.cloneSourcePools,
                                   exitPoolId: poolId,
                                   membersOf: _engine.poolMembers,
                                   nodeById: _nodeById,
@@ -8943,7 +9088,7 @@ class _StrategyPageState extends State<StrategyPage> {
     final bool routeBehaviour = behaviour == 'proxy' ||
         behaviour == 'failover' ||
         behaviour == 'loadBalance';
-    final ExitPool? storedPool = _profile.poolById(poolId);
+    final ExitPool? storedPool = _profile.poolOrPreservedById(poolId);
     ExitPool? pool = storedPool;
     ExitPool? clonedPool;
     ExitPool? updatedOwnPool;
@@ -9021,6 +9166,7 @@ class _StrategyPageState extends State<StrategyPage> {
               originRuleId: savedPolicyId,
               originPoolId:
                   rebasedOnTemplate ? storedPool.id : ownPool.originPoolId,
+              showOnHome: ownPool.showOnHome,
             );
             pool = updatedOwnPool;
           } else {
@@ -9168,7 +9314,10 @@ class _StrategyPageState extends State<StrategyPage> {
   /// node individually selectable). Always prefill from the stored
   /// model, never from view state.
   Future<void> _editPool(_Pool? pool) async {
-    final ExitPool? model = pool == null ? null : _profile.poolById(pool.id);
+    final ExitPool? model =
+        pool == null ? null : _profile.poolOrPreservedById(pool.id);
+    final bool stashedTemplate =
+        model != null && _profile.isPreservedTemplatePool(model.id);
     final PoolEditorResult? result = await showPoolEditorSheet(
       context,
       nodes: <PoolEditorNode>[
@@ -9191,6 +9340,8 @@ class _StrategyPageState extends State<StrategyPage> {
       otherPoolNames: <String>[
         for (final ExitPool p in _profile.pools)
           if (p.id != model?.id) p.name,
+        for (final ExitPool p in _profile.preservedBuiltinPools.values)
+          if (p.id != model?.id && _profile.poolById(p.id) == null) p.name,
       ],
       globalProbeUrl: _engine.globalProbeUrl,
       probeUrlTester: (String url) =>
@@ -9216,15 +9367,39 @@ class _StrategyPageState extends State<StrategyPage> {
       _showUndoSnackBar(
         context.pick('出口池「${model.name}」已删除', 'Deleted pool "${model.name}"'),
         () {
-          if (_profile.poolById(model.id) == null) {
+          if (_profile.poolOrPreservedById(model.id) != null) return;
+          // Undo restores a stashed template to the stash, not
+          // into the live list.
+          if (stashedTemplate) {
+            _engine.applyProfile(_profile.copyWith(
+              preservedBuiltinPools: <String, ExitPool>{
+                ..._profile.preservedBuiltinPools,
+                model.id: model,
+              },
+            ));
+          } else {
             _engine.upsertPool(model);
           }
         },
       );
       return;
     }
-    final ExitPool saved = result.pool!;
-    _engine.upsertPool(saved);
+    // The editor sheet does not carry showOnHome; an edit must
+    // not silently re-show a pool the user hid from home. A
+    // stashed template saves back into the stash.
+    final ExitPool saved = model == null
+        ? result.pool!
+        : result.pool!.copyWith(showOnHome: model.showOnHome);
+    if (stashedTemplate) {
+      _engine.applyProfile(_profile.copyWith(
+        preservedBuiltinPools: <String, ExitPool>{
+          ..._profile.preservedBuiltinPools,
+          saved.id: saved,
+        },
+      ));
+    } else {
+      _engine.upsertPool(saved);
+    }
     final int members = _engine.poolMembers(saved).length;
     showSkySnackBar(
       context,

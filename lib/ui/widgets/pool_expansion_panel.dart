@@ -481,21 +481,135 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
 
   core.ExitPool? get _pool =>
       widget.draftPool ??
-      (widget.isPool ? widget.engine?.profile.poolById(_group.id) : null);
+      (widget.isPool
+          ? widget.engine?.profile.poolOrPreservedById(_group.id)
+          : null);
 
-  /// What editing this pool in place affects, for snackbars:
-  /// an exclusive pool only its owning rule, a template pool
-  /// only itself and the fallback exit (cloned exclusive
-  /// pools never follow template edits).
+  /// True for a stashed preset template (clone source kept out
+  /// of the live pool list and off home): it has no live
+  /// wiring, so selector / exclusion writes go through
+  /// upsertPool, which writes the edit back into the stash
+  /// without resurrecting the template live. (The engine
+  /// setters handle the stash too; this path carries the
+  /// panel's whole edited definition.)
+  bool get _isStashedTemplate =>
+      widget.isPool &&
+      widget.draftPool == null &&
+      (widget.engine?.profile.isPreservedTemplatePool(_group.id) ?? false);
+
+  /// True when this stored pool is the profile's default exit
+  /// pool (`finalPoolId`, not overridden by final-direct):
+  /// unmatched traffic exits through it, and the home 默认出口
+  /// card / orb / network card all name it.
+  bool get _isDefaultPool {
+    final EngineController? engine = widget.engine;
+    if (engine == null || !widget.isPool) return false;
+    return !engine.profile.finalDirect &&
+        engine.profile.finalPoolId == _group.id;
+  }
+
+  /// Name of the current default exit pool, for honest
+  /// non-default edit notices; null when the default exit is
+  /// direct or no pool is bound.
+  String? get _defaultPoolName {
+    final EngineController? engine = widget.engine;
+    if (engine == null || engine.profile.finalDirect) return null;
+    return engine.profile.poolById(engine.profile.finalPoolId)?.name;
+  }
+
+  /// What editing this pool in place affects, for snackbars.
+  /// The default-exit consequence is always spelled out, so
+  /// editing a non-default pool never reads as moving the
+  /// default exit (and editing the default pool never hides
+  /// that unmatched traffic follows it): an exclusive pool
+  /// only its owning rule, a non-default template pool only
+  /// itself, the default pool itself plus the default exit.
+  /// Cloned exclusive pools never follow template edits.
   String get _scopePhrase {
     final core.ExitPool? pool = _pool;
     if (pool != null && poolIsRuleExclusivePool(pool)) {
-      return '只影响它所属的那条规则';
+      return '只影响它所属的那条规则，不影响默认出口';
     }
     if (widget.isPool) {
-      return '只影响模板池本身与兜底出口，已克隆的规则专属池不跟着变';
+      if (_isDefaultPool) {
+        return '这是默认出口池，未命中规则的流量跟着变；'
+            '已克隆的规则专属池不跟着变';
+      }
+      final String? defaultName = _defaultPoolName;
+      return '只影响本池，不影响默认出口'
+          '${defaultName == null ? '（直连）' : '「$defaultName」'}'
+          '；已克隆的规则专属池不跟着变';
     }
     return '影响使用本分组的 ${_group.ruleCount} 条规则';
+  }
+
+  /// 设为默认出口 is offered only for a stored, non-exclusive
+  /// pool edited in place: a rule's exclusive pool serves
+  /// that one rule and must never silently become the
+  /// unmatched-traffic exit (the panel says so instead), and
+  /// draft / rule-designated panels write to a draft or a
+  /// direct pin, never to the profile's final exit.
+  bool get _canSetDefaultExit {
+    if (!widget.isPool || widget.engine == null) return false;
+    if (_isDraft || _isDraftMode || widget.onSelectionOverride != null) {
+      return false;
+    }
+    final core.ExitPool? pool = _pool;
+    return pool != null && !poolIsRuleExclusivePool(pool);
+  }
+
+  bool get _isExclusivePool {
+    final core.ExitPool? pool = _pool;
+    return widget.isPool &&
+        widget.engine != null &&
+        !_isDraft &&
+        !_isDraftMode &&
+        widget.onSelectionOverride == null &&
+        pool != null &&
+        poolIsRuleExclusivePool(pool);
+  }
+
+  /// Point the profile's final exit at this pool and clear
+  /// final-direct. Goes through [EngineController.applyProfile]
+  /// — the one profile-write path — so it persists, notifies
+  /// (home 默认出口 card, connection orb and network-exit card
+  /// all re-derive from `finalPoolId` / the primary pool) and
+  /// hot-reloads the kernel while connected (a final-exit
+  /// change is never a live selector switch).
+  void _setAsDefaultExit() {
+    final EngineController? engine = widget.engine;
+    final core.ExitPool? pool = _pool;
+    if (engine == null || pool == null || _isDefaultPool) return;
+    final profile = engine.profile;
+    engine.applyProfile(
+      profile.copyWith(
+        finalPoolId: pool.id,
+        finalDirect: false,
+        // A stashed template becomes live as the default exit;
+        // the live definition supersedes the stash entry.
+        pools: profile.poolById(pool.id) == null
+            ? <core.ExitPool>[...profile.pools, pool]
+            : profile.pools,
+        preservedBuiltinPools: <String, core.ExitPool>{
+          for (final MapEntry<String, core.ExitPool> e
+              in profile.preservedBuiltinPools.entries)
+            if (e.key != pool.id) e.key: e.value,
+        },
+      ),
+    );
+    if (!mounted) return;
+    setState(() {});
+    showSkySnackBar(
+      context,
+      context.pick(
+        '已设为默认出口：「${pool.name}」池，未命中规则的流量走它；'
+            '首页默认出口、圆环与网络出口卡已同步'
+            '${widget.connected ? '，配置热重载中' : '，下次连接生效'}',
+        'Default exit is now the "${pool.name}" pool; unmatched '
+            'traffic uses it and home / orb / network card follow'
+            '${widget.connected ? ', hot-reloading' : ', applies on next connect'}',
+      ),
+    );
   }
 
   void _applyMode(String mode, {String? pinNodeId}) {
@@ -557,11 +671,18 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       return;
     }
     if (widget.isPool && widget.engine != null) {
-      widget.engine!.setPoolSelector(
-        _group.id,
-        selectorType: poolSelectorOfMode(mode),
-        selectedNodeId: selectedId.isEmpty ? null : selectedId,
-      );
+      if (_isStashedTemplate && _pool != null) {
+        widget.engine!.upsertPool(_pool!.copyWith(
+          selectorType: poolSelectorOfMode(mode),
+          selectedNodeId: selectedId.isEmpty ? null : selectedId,
+        ));
+      } else {
+        widget.engine!.setPoolSelector(
+          _group.id,
+          selectorType: poolSelectorOfMode(mode),
+          selectedNodeId: selectedId.isEmpty ? null : selectedId,
+        );
+      }
     }
     if (selectedId.isNotEmpty) {
       _controller?.setGroupSelection(_group.id, selectedId);
@@ -1079,11 +1200,26 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                     );
                     return;
                   }
-                  widget.engine!.setPoolNodeExcluded(
-                    _group.id,
-                    node.id,
-                    !excluded,
-                  );
+                  if (_isStashedTemplate && _pool != null) {
+                    final List<String> ids =
+                        List<String>.of(_pool!.excludedNodeIds);
+                    if (excluded) {
+                      ids.remove(node.id);
+                    } else if (!ids.contains(node.id)) {
+                      ids.add(node.id);
+                    }
+                    widget.engine!.upsertPool(_pool!.copyWith(
+                      excludedNodeIds: ids,
+                      clearSelectedNodeId:
+                          !excluded && _pool!.selectedNodeId == node.id,
+                    ));
+                  } else {
+                    widget.engine!.setPoolNodeExcluded(
+                      _group.id,
+                      node.id,
+                      !excluded,
+                    );
+                  }
                   showSkySnackBar(
                     context,
                     excluded
@@ -1240,13 +1376,13 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       CurrentExitBasis.none => context.pick('暂无成员', 'No members'),
     };
     return CurrentNodeBanner(
-      title: context.pick('当前节点', 'Current node'),
+      title: context.pick('本池当前节点', 'This pool\'s current node'),
       node: node,
       emptyText: current.isDirect
-          ? context.pick('直连（无当前节点）', 'Direct (no current node)')
+          ? context.pick('直连（本池无当前节点）', 'Direct (no current node)')
           : current.isReject
-              ? context.pick('拦截（无当前节点）', 'Reject (no current node)')
-              : context.pick('暂无当前节点', 'No current node yet'),
+              ? context.pick('拦截（本池无当前节点）', 'Reject (no current node)')
+              : context.pick('本池暂无当前节点', 'No current node yet'),
       subtitle: node != null
           ? '$basis · ${node.protocol} · ${node.latencyLabel}'
           : (current.isDirect || current.isReject ? basis : null),
@@ -1292,6 +1428,14 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                 widget.speedTesting ? (widget.speedLabel ?? '测速中') : '测速本池',
                 widget.speedTesting ? null : widget.onSpeedTestGroup,
               ),
+            if (_canSetDefaultExit)
+              _capsuleAction(
+                _isDefaultPool
+                    ? Icons.check_circle_outline
+                    : Icons.outlined_flag_outlined,
+                _isDefaultPool ? '已是默认出口' : '设为默认出口',
+                _isDefaultPool ? null : _setAsDefaultExit,
+              ),
             if (widget.isPool &&
                 (widget.engine != null ||
                     widget.onDraftPoliciesEnabledChanged != null) &&
@@ -1316,6 +1460,18 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
               ),
           ],
         ),
+        if (_isExclusivePool) ...<Widget>[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            context.pick(
+              '专属池只服务所属规则，不能设为默认出口；'
+                  '要改默认出口，请在模板池里点「设为默认出口」。',
+              'A rule pool serves only its rule and cannot become '
+                  'the default exit; set that on a template pool.',
+            ),
+            style: AppText.of(context).caption(),
+          ),
+        ],
         if (widget.isPool &&
             widget.onEditPool != null &&
             !group.isChain) ...<Widget>[

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:ui' as ui show PathMetric;
 
 import 'package:flutter/material.dart';
 
@@ -89,47 +90,58 @@ class ConnectionOrb extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: <Widget>[
-          CustomPaint(
-            size: Size.square(size),
-            painter: _ConnectionOrbPainter(
-              palette: palette,
-              style: normalized,
-              seedColor: seedColor,
-              particlesEnabled: particlesEnabled,
-              active: active,
-              busy: busy,
-              animation: animation,
+          // Isolated raster: the rotating painter repaints only
+          // its own layer each frame, never the centre disc /
+          // label / shadow below, and scrolling composites the
+          // cached disc instead of re-rasterising its shadow.
+          RepaintBoundary(
+            child: CustomPaint(
+              size: Size.square(size),
+              painter: _ConnectionOrbPainter(
+                palette: palette,
+                style: normalized,
+                seedColor: seedColor,
+                particlesEnabled: particlesEnabled,
+                active: active,
+                busy: busy,
+                animation: animation,
+              ),
             ),
           ),
-          Container(
-            width: size * 0.58,
-            height: size * 0.58,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: centreColor,
-              border: Border.all(
-                color: palette.borderStrong.withValues(alpha: 0.55),
-              ),
-              boxShadow: <BoxShadow>[
-                BoxShadow(
-                  color: palette.shadowColor,
-                  blurRadius: 24,
-                  offset: const Offset(0, 10),
-                  spreadRadius: -12,
+          RepaintBoundary(
+            child: Container(
+              width: size * 0.58,
+              height: size * 0.58,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: centreColor,
+                border: Border.all(
+                  color: palette.borderStrong.withValues(alpha: 0.55),
                 ),
-              ],
-            ),
-            alignment: Alignment.center,
-            padding: EdgeInsets.symmetric(horizontal: size * 0.055),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                label,
-                maxLines: 1,
-                textAlign: TextAlign.center,
-                style: AppText.of(context).numeric(
-                  size: math.max(15, size * 0.098),
-                  color: labelColor,
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: palette.shadowColor,
+                    // Blur downgraded 24 → 14 (same colour /
+                    // offset / spread): the soft edge reads the
+                    // same at orb size, the raster is cheaper.
+                    blurRadius: 14,
+                    offset: const Offset(0, 10),
+                    spreadRadius: -12,
+                  ),
+                ],
+              ),
+              alignment: Alignment.center,
+              padding: EdgeInsets.symmetric(horizontal: size * 0.055),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  textAlign: TextAlign.center,
+                  style: AppText.of(context).numeric(
+                    size: math.max(15, size * 0.098),
+                    color: labelColor,
+                  ),
                 ),
               ),
             ),
@@ -153,6 +165,7 @@ class ConnectionOrbPreview extends StatefulWidget {
     required this.particlesEnabled,
     required this.label,
     this.size = 176,
+    this.active = true,
   });
 
   final String style;
@@ -161,6 +174,12 @@ class ConnectionOrbPreview extends StatefulWidget {
   final bool particlesEnabled;
   final String label;
   final double size;
+
+  /// False while its page is not in front: the preview ticker
+  /// stops instead of spinning off-screen. (The shell also
+  /// mutes off-tab tickers via TickerMode; this covers hosts
+  /// that keep the preview mounted some other way.)
+  final bool active;
 
   @override
   State<ConnectionOrbPreview> createState() => _ConnectionOrbPreviewState();
@@ -198,7 +217,9 @@ class _ConnectionOrbPreviewState extends State<ConnectionOrbPreview>
         ..stop()
         ..duration = connectionOrbDuration(widget.speedPercent)
         ..value = phase;
-      if (wasAnimating && !_reduceMotion) _controller.repeat();
+      if (wasAnimating && !_reduceMotion && widget.active) {
+        _controller.repeat();
+      }
     }
     _syncAnimation();
   }
@@ -207,6 +228,9 @@ class _ConnectionOrbPreviewState extends State<ConnectionOrbPreview>
     if (_reduceMotion) {
       if (_controller.isAnimating) _controller.stop();
       _controller.value = 0.16;
+    } else if (!widget.active) {
+      // Off-front page: freeze where it is, resume on return.
+      if (_controller.isAnimating) _controller.stop();
     } else if (!_controller.isAnimating) {
       _controller.repeat();
     }
@@ -379,10 +403,37 @@ class _ConnectionOrbPainter extends CustomPainter {
 
   bool get _lit => active || busy;
 
+  /// Seed hue, converted once per painter instead of once per
+  /// _hue call (a frame calls _hue a dozen-plus times).
+  late final double _seedHue = HSLColor.fromColor(seedColor).hue;
+
+  /// Dashed-path metric cache: the particle-river / route-arc
+  /// path depends only on centre + radius, so across animation
+  /// frames (same painter, repaint listenable) its metrics are
+  /// computed once, not per frame. Rebuilt when the geometry
+  /// key changes.
+  (Offset, double, bool)? _dashKey;
+  Path? _dashPath;
+  List<ui.PathMetric>? _dashMetrics;
+
+  Path _cachedDashPath(
+    Offset center,
+    double radius,
+    bool arc,
+    Path Function() build,
+  ) {
+    final (Offset, double, bool) key = (center, radius, arc);
+    if (_dashKey != key || _dashPath == null) {
+      _dashKey = key;
+      _dashPath = build();
+      _dashMetrics = null;
+    }
+    return _dashPath!;
+  }
+
   Color _hue(double offset, double saturation, double lightness,
       {double alpha = 1}) {
-    final HSLColor seed = HSLColor.fromColor(seedColor);
-    final double hue = (seed.hue + offset) % 360;
+    final double hue = (_seedHue + offset) % 360;
     final Color color = HSLColor.fromAHSL(
       1,
       hue < 0 ? hue + 360 : hue,
@@ -779,24 +830,26 @@ class _ConnectionOrbPainter extends CustomPainter {
     double phase,
     Color color,
   ) {
-    final Path path = Path()
-      ..moveTo(center.dx - radius * 0.78, center.dy + radius * 0.34)
-      ..cubicTo(
-        center.dx - radius * 0.42,
-        center.dy - radius * 0.18,
-        center.dx - radius * 0.08,
-        center.dy + radius * 0.52,
-        center.dx + radius * 0.28,
-        center.dy + radius * 0.08,
-      )
-      ..cubicTo(
-        center.dx + radius * 0.48,
-        center.dy - radius * 0.18,
-        center.dx + radius * 0.62,
-        center.dy - radius * 0.04,
-        center.dx + radius * 0.78,
-        center.dy - radius * 0.20,
-      );
+    final Path path = _cachedDashPath(center, radius, false, () {
+      return Path()
+        ..moveTo(center.dx - radius * 0.78, center.dy + radius * 0.34)
+        ..cubicTo(
+          center.dx - radius * 0.42,
+          center.dy - radius * 0.18,
+          center.dx - radius * 0.08,
+          center.dy + radius * 0.52,
+          center.dx + radius * 0.28,
+          center.dy + radius * 0.08,
+        )
+        ..cubicTo(
+          center.dx + radius * 0.48,
+          center.dy - radius * 0.18,
+          center.dx + radius * 0.62,
+          center.dy - radius * 0.04,
+          center.dx + radius * 0.78,
+          center.dy - radius * 0.20,
+        );
+    });
     _dashedPath(
       canvas,
       path,
@@ -815,14 +868,16 @@ class _ConnectionOrbPainter extends CustomPainter {
     double phase, {
     required bool dashed,
   }) {
-    final Path path = Path()
-      ..moveTo(center.dx - radius * 0.72, center.dy + radius * 0.30)
-      ..quadraticBezierTo(
-        center.dx - radius * 0.08,
-        center.dy - radius * 0.92,
-        center.dx + radius * 0.72,
-        center.dy - radius * 0.42,
-      );
+    final Path path = _cachedDashPath(center, radius, true, () {
+      return Path()
+        ..moveTo(center.dx - radius * 0.72, center.dy + radius * 0.30)
+        ..quadraticBezierTo(
+          center.dx - radius * 0.08,
+          center.dy - radius * 0.92,
+          center.dx + radius * 0.72,
+          center.dy - radius * 0.42,
+        );
+    });
     if (dashed) {
       _dashedPath(
         canvas,
@@ -874,7 +929,14 @@ class _ConnectionOrbPainter extends CustomPainter {
       ..style = PaintingStyle.stroke
       ..strokeWidth = width
       ..strokeCap = StrokeCap.round;
-    for (final metric in path.computeMetrics()) {
+    // Metrics for the cached dash path are computed once per
+    // geometry; a different path object recomputes them.
+    if (!identical(_dashPath, path)) {
+      _dashPath = path;
+      _dashMetrics = null;
+    }
+    _dashMetrics ??= path.computeMetrics().toList();
+    for (final metric in _dashMetrics!) {
       double distance = -(offset % (dash + gap));
       while (distance < metric.length) {
         final double start = math.max(0, distance);

@@ -182,13 +182,77 @@ void main() {
     expect(find.text('10.0.0.3'), findsOneWidget);
   });
 
+  testWidgets(
+      '设为默认出口 swaps the pool behind 默认出口: re-measures and '
+      'never keeps the old pool exit under the new name', (tester) async {
+    final List<String?> measuredPools = <String?>[];
+    bool failNext = false;
+    Widget card({required bool streamIsDefault}) => MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: NetworkCard(
+              connected: true,
+              proxyPort: 7890,
+              refreshKey: streamIsDefault ? 'pool-stream' : 'pool-proxy',
+              pools: <NetworkProbeOption>[
+                NetworkProbeOption(
+                  name: streamIsDefault ? '默认出口 · 流媒体池' : '默认出口 · Proxy',
+                  poolId: streamIsDefault ? 'pool-stream' : 'pool-proxy',
+                  isDefault: true,
+                ),
+                NetworkProbeOption(
+                  name: streamIsDefault ? 'Proxy' : '流媒体池',
+                  poolId: streamIsDefault ? 'pool-proxy' : 'pool-stream',
+                ),
+              ],
+              fetcher: (NetworkProbeOption? selected) async {
+                measuredPools.add(selected?.poolId);
+                if (failNext) {
+                  return const NetworkSnapshot(error: '探针失败');
+                }
+                return NetworkSnapshot(
+                  exit: ExitIpDetail(
+                    ip: selected?.poolId == 'pool-stream'
+                        ? '10.0.0.2'
+                        : '10.0.0.1',
+                    source: 'test',
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+    await tester.pumpWidget(card(streamIsDefault: false));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('默认出口 · Proxy'), findsOneWidget);
+    expect(find.text('10.0.0.1'), findsOneWidget);
+
+    // Default exit moves to 流媒体池 and that round fails: the
+    // selector follows the new default pool, measurement is
+    // re-issued for it, and Proxy's exit is cleared rather
+    // than shown under 流媒体池's name.
+    failNext = true;
+    await tester.pumpWidget(card(streamIsDefault: true));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('默认出口 · 流媒体池'), findsOneWidget);
+    expect(measuredPools.last, 'pool-stream');
+    expect(find.text('10.0.0.1'), findsNothing);
+    // Flush the delayed hot-reload retest.
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('10.0.0.1'), findsNothing);
+  });
+
   test('ipVersion labels v4 / v6, unparseable stays unlabelled', () {
     expect(const ExitIpDetail(ip: '1.2.3.4').ipVersion, 'IPv4');
     expect(const ExitIpDetail(ip: '2001:db8::1').ipVersion, 'IPv6');
     expect(const ExitIpDetail(ip: 'not-an-ip').ipVersion, isNull);
   });
 
-  // Per-pool exits are listed once, on the 当前出口 card's route
+  // Per-pool exits are listed once, on the 默认出口 card's route
   // list; the network card must not repeat that list (user
   // feedback: two 6-pool lists on one screen). It shows the
   // measured IP for the selected pool (selector chips only).

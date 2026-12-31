@@ -156,9 +156,9 @@ void main() {
     // Auto by default: simplified card, predicted fastest,
     // mode note reads interval/tolerance from settings.
     expect(pool().selectorType, SelectorType.auto);
-    expect(find.text('当前出口'), findsOneWidget);
+    expect(find.text('默认出口'), findsOneWidget);
     expect(find.text('日本 01'), findsOneWidget);
-    expect(find.textContaining('Proxy · 兜底池'), findsOneWidget);
+    expect(find.textContaining('Proxy · 默认出口'), findsOneWidget);
     expect(find.textContaining('自动：每 15 分钟'), findsOneWidget);
     expect(find.textContaining('50ms'), findsOneWidget);
     expect(find.textContaining('预计 · 延迟最低'), findsOneWidget);
@@ -383,9 +383,8 @@ void main() {
           ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
           ExitPool(id: 'pool-stream', name: '流媒体池', includeAll: true),
           ExitPool(id: 'pool-idle', name: '闲置池', includeAll: true),
-          // Rule-generated pool: bound by an enabled rule but
-          // must not sync into 首页其他路线 (proxy page folded
-          // section only).
+          // Rule-exclusive pool: showOnHome defaults on, so
+          // it shows in 首页其他路线 like every other pool.
           ExitPool(
             id: 'pool-auto-gen',
             name: '我的规则·智能选择',
@@ -442,7 +441,7 @@ void main() {
       ),
     ]));
 
-    tester.view.physicalSize = const Size(720, 3600);
+    tester.view.physicalSize = const Size(720, 6400);
     tester.view.devicePixelRatio = 2.0;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -479,13 +478,21 @@ void main() {
           matching: matching,
         );
 
-    // v2: the 流媒体 rule owns a dedicated clone (hidden from
-    // home), so the 流媒体池 template is idle and folds with
-    // 闲置池； expanding shows its mini-card with mode badge,
-    // current node, latency and probe timing.
+    // 其他路线按 showOnHome 多池展示（默认全开）：模板池、
+    // 闲置池、规则专属池与规则克隆出的专属池有几个展示几个，
+    // 不再折叠闲置池、也不再藏专属池。
     expect(find.text('其他路线'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-        findsNothing);
+    expect(find.textContaining('闲置路线'), findsNothing);
+    for (final String poolId in <String>[
+      'pool-stream',
+      'pool-idle',
+      'pool-auto-gen',
+      'pool-rule-rule-stream',
+    ]) {
+      expect(find.byKey(ValueKey<String>('exit-route-pool-$poolId')),
+          findsOneWidget,
+          reason: poolId);
+    }
 
     // Rule-pinned exit: rule name · pinned node · latency ·
     // 规则指定， long node name capped at two lines.
@@ -504,28 +511,26 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('已停用规则'), findsNothing);
-    // Rule-generated pool stays off the home route list even
-    // though its rule is enabled; hand-built pools above sync.
-    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-auto-gen')),
+    // The rule-exclusive pool shows (named after its rule).
+    expect(inRow('exit-route-pool-pool-auto-gen', find.text('自动生成规则')),
+        findsOneWidget);
+    // The stale-pick auto rule shows as its dedicated pool
+    // card (showOnHome default), never as a rule-pinned row.
+    expect(
+        find.byKey(
+            const ValueKey<String>('exit-route-pool-pool-rule-rule-stale')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-rule-rule-stale')),
         findsNothing);
-    expect(find.text('我的规则·智能选择'), findsNothing);
-    expect(find.text('自动规则残留指定'), findsNothing);
     expect(tester.takeException(), isNull);
 
-    // Idle pools stay folded until expanded.
-    expect(find.text('闲置路线 2'), findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
-        findsNothing);
-    await tester.ensureVisible(find.text('闲置路线 2'));
-    await tester.tap(find.text('闲置路线 2'));
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
-        findsOneWidget);
+    // Pool card: name, mode badge, 本池当前 node, latency,
+    // member/health and probe timing.
     expect(inRow('exit-route-pool-pool-stream', find.text('流媒体池')),
         findsOneWidget);
     expect(
         inRow('exit-route-pool-pool-stream', find.text('自动')), findsOneWidget);
-    expect(inRow('exit-route-pool-pool-stream', find.textContaining('日本 01')),
+    expect(inRow('exit-route-pool-pool-stream', find.text('本池当前 日本 01')),
         findsOneWidget);
     expect(inRow('exit-route-pool-pool-stream', find.text('60 ms')),
         findsOneWidget);
@@ -553,7 +558,7 @@ void main() {
     // segments, edit capsule and current-node banner.
     expect(find.text('故障转移'), findsWidgets);
     expect(find.text('编辑出口池'), findsOneWidget);
-    expect(find.text('当前节点'), findsOneWidget);
+    expect(find.text('本池当前节点'), findsOneWidget);
     await tester.ensureVisible(find.text('香港 01').last);
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('香港 01').last);
@@ -568,6 +573,172 @@ void main() {
     expect(proxy.selectedNodeId, isNull);
     expect(inRow('exit-route-rule-rule-1', find.text('香港 01')), findsOneWidget);
     expect(inRow('exit-route-rule-rule-1', find.text('90 ms')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'default exit: 设为默认出口 moves finalPoolId and the home card; '
+      'showOnHome off hides a pool; exclusive pool cannot be default',
+      (WidgetTester tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    final List<ProxyNode> nodes = <ProxyNode>[
+      _node('1', '香港 01', 'HK'),
+      _node('2', '日本 01', 'JP'),
+    ];
+    controller.state.manualNodes.addAll(nodes);
+    controller.recordLatencyOutcomes(
+      <String, ({int? ms, String? error})>{
+        '1': (ms: 90, error: null),
+        '2': (ms: 60, error: null),
+      },
+      source: 'urltest',
+    );
+    controller.setHomeCards(<String>[HomeCards.exit]);
+    engine.applyProfile(
+      engine.profile.copyWith(
+        finalPoolId: 'pool-proxy',
+        finalDirect: false,
+        pools: <ExitPool>[
+          ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+          ExitPool(id: 'pool-stream', name: '流媒体池', includeAll: true),
+          ExitPool(
+            id: 'pool-hidden',
+            name: '隐藏池',
+            includeAll: true,
+            showOnHome: false,
+          ),
+          ExitPool(
+            id: 'pool-excl',
+            name: '规则专属池甲',
+            includeAll: true,
+            generatedByRule: true,
+            originRuleId: 'rule-excl',
+          ),
+        ],
+        // Preset template that left the live list (clone
+        // source only): never shows on home, showOnHome or not.
+        preservedBuiltinPools: <String, ExitPool>{
+          'pool-ai': ExitPool(id: 'pool-ai', name: 'AI池', includeAll: true),
+        },
+        policies: <FlowPolicy>[
+          FlowPolicy(
+            id: 'rule-excl',
+            name: '专属规则',
+            flowClass: FlowClass(id: 'class-excl', name: '专属规则'),
+            poolId: 'pool-excl',
+          ),
+        ],
+      ),
+    );
+    engine.setNodes(nodes);
+
+    tester.view.physicalSize = const Size(720, 6400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: DashboardPage(
+            engine: engine,
+            controller: controller,
+            exits: <ExitNode>[
+              for (final ProxyNode node in nodes)
+                exitNodeOf(
+                  node,
+                  sourceName: '测试订阅',
+                  latency: controller.latencyOf(node.id),
+                ),
+            ],
+            selectedExit: exitNodeOf(
+              nodes[1],
+              sourceName: '测试订阅',
+              latency: controller.latencyOf(nodes[1].id),
+            ),
+            onToggleConnection: () async {},
+            onExitSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+
+    // Default exit card heads with the default pool's name;
+    // other routes show every showOnHome pool (exclusive
+    // included) and never the switched-off one.
+    expect(find.text('默认出口'), findsOneWidget);
+    expect(find.textContaining('Proxy · 默认出口'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-excl')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-hidden')),
+        findsNothing);
+    expect(find.text('隐藏池'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-ai')),
+        findsNothing);
+    expect(find.text('AI池'), findsNothing);
+    // Live manual pool and exclusive pool display together;
+    // the scope badge distinguishes them.
+    expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+          matching: find.text('规则模板池'),
+        ),
+        findsOneWidget);
+    expect(
+        find.descendant(
+          of: find.byKey(const ValueKey<String>('exit-route-pool-pool-excl')),
+          matching: find.text('规则专属池'),
+        ),
+        findsOneWidget);
+
+    // Exclusive pool: no 设为默认出口 button, explicit reason.
+    // (Dedicated pools are named after their rule: 专属规则.)
+    final Finder exclHeader = find.descendant(
+      of: find.byKey(const ValueKey<String>('exit-route-pool-pool-excl')),
+      matching: find.text('专属规则'),
+    );
+    await tester.ensureVisible(exclHeader);
+    await tester.tap(exclHeader);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('设为默认出口'), findsNothing);
+    expect(find.textContaining('专属池只服务所属规则，不能设为默认出口'), findsOneWidget);
+    await tester.tap(exclHeader);
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // Non-default pool edit says the default exit is untouched.
+    await tester.ensureVisible(find.text('流媒体池'));
+    await tester.tap(find.text('流媒体池'));
+    await tester.pump(const Duration(milliseconds: 400));
+    final Finder panel =
+        find.byKey(const ValueKey<String>('pool-panel-pool-stream'));
+    expect(panel, findsOneWidget);
+    await tester
+        .ensureVisible(find.descendant(of: panel, matching: find.text('手动')));
+    await tester.tap(find.descendant(of: panel, matching: find.text('手动')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('不影响默认出口「Proxy」'), findsOneWidget);
+    expect(engine.profile.finalPoolId, 'pool-proxy');
+
+    // 设为默认出口： finalPoolId moves, home card re-heads with
+    // the new default pool, the old default joins 其他路线.
+    await tester.ensureVisible(
+        find.descendant(of: panel, matching: find.text('设为默认出口')));
+    await tester.tap(find.descendant(of: panel, matching: find.text('设为默认出口')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(engine.profile.finalPoolId, 'pool-stream');
+    expect(engine.profile.finalDirect, isFalse);
+    expect(find.textContaining('已设为默认出口：「流媒体池」池'), findsOneWidget);
+    expect(find.textContaining('流媒体池 · 默认出口'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+        findsNothing);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-proxy')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-hidden')),
+        findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

@@ -11,7 +11,7 @@
 /// 编译器把该用户置顶路由到对应出口池（见
 /// core/probe_auth.dart），所以测到的就是所选池的出口，
 /// 而不是检测域名被分流规则命中的那条路线。选择器默认
-/// 「默认出口」（兜底池 / 直连），点开底部抽屉可切换到
+/// 「默认出口」（默认出口池 / 直连），点开底部抽屉可切换到
 /// 任意出口池，抽屉内标注当前节点与判定依据（内核当前
 /// 选择 / 手动固定 / 预计），预计不冒充真实当前节点。
 ///
@@ -39,7 +39,7 @@ import '../../data/network_info.dart';
 import 'section_card.dart';
 
 /// One selectable measurement exit on the network card: the
-/// default exit （兜底池 or direct) or one exit pool.
+/// default exit (default pool or direct) or one exit pool.
 class NetworkProbeOption {
   const NetworkProbeOption({
     required this.name,
@@ -223,7 +223,8 @@ class _NetworkCardState extends State<NetworkCard> {
 
   String _contextOf(NetworkProbeOption? selected) =>
       '${widget.connected}:${widget.proxyPort}:$_probeUsable:'
-      '${selected?.key}:${selected?.expectsDirect}:'
+      '${selected?.key}:${selected?.poolId}:'
+      '${selected?.expectsDirect}:'
       '${selected?.effectiveExpectsBlock}';
 
   @override
@@ -814,7 +815,7 @@ class _NetworkCardState extends State<NetworkCard> {
                     subtitle: option.nodeLabel.isEmpty
                         ? null
                         : Text(
-                            '${sheetContext.pick('当前节点', 'Current node')} '
+                            '${sheetContext.pick('本池当前节点', 'This pool\'s current node')} '
                             '${option.nodeLabel}'
                             '${option.basisLabel.isEmpty ? '' : '（${option.basisLabel}）'}',
                           ),
@@ -1344,7 +1345,7 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
       _detailRow(context, context.pick('所选池', 'Selected pool'), poolValue),
       _detailRow(
         context,
-        context.pick('当前节点', 'Current node'),
+        context.pick('本池当前节点', 'This pool\'s current node'),
         nodeKnown ? selected!.nodeLabel : unknown,
       ),
       _detailRow(

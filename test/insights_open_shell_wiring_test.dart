@@ -79,7 +79,7 @@ void main() {
     // 代理 count → 连接 + 代理 filter.
     await goHome();
     await tapFlow('traffic-flow-proxy');
-    expect(find.text('筛选：走代理'), findsOneWidget);
+    expect(find.textContaining('筛选：走代理 · 显示 0/0'), findsOneWidget);
     expect(find.text('暂无连接明细'), findsOneWidget);
     expect(find.text('暂无目的地数据'), findsNothing);
     expect(find.text('暂无按应用数据'), findsNothing);
@@ -88,7 +88,7 @@ void main() {
     await moveInsightsToDestinations();
     await goHome();
     await tapFlow('traffic-flow-direct');
-    expect(find.text('筛选：直连'), findsOneWidget);
+    expect(find.textContaining('筛选：直连 · 显示 0/0'), findsOneWidget);
     expect(find.text('暂无连接明细'), findsOneWidget);
     expect(find.text('暂无目的地数据'), findsNothing);
 
@@ -96,7 +96,7 @@ void main() {
     await moveInsightsToDestinations();
     await goHome();
     await tapFlow('traffic-flow-unknown');
-    expect(find.text('筛选：未知'), findsOneWidget);
+    expect(find.textContaining('筛选：未知 · 显示 0/0'), findsOneWidget);
     expect(find.text('暂无连接明细'), findsOneWidget);
     expect(find.text('暂无目的地数据'), findsNothing);
     expect(find.text('暂无按应用数据'), findsNothing);

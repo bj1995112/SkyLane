@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -102,6 +104,19 @@ enum _Detail { destinations, apps, connections }
 
 enum _SortKind { traffic, time, connections, name }
 
+/// 通用筛选：流量区间（会话累计 / 单连接总流量）。
+enum _TrafficRange { small, medium, large }
+
+/// 通用筛选：活跃状态。目的地 / 按应用看 liveConnections，
+/// 连接看活跃列表 vs 已关闭列表。
+enum _ActivityFilter { live, ended }
+
+/// 通用筛选：最近活跃窗口（相对现在；活跃连接视为刚刚活跃）。
+enum _RecencyFilter { minute1, minute5, minute30, older }
+
+/// 目的地专属筛选：目的地类型。
+enum _DestKindFilter { domain, publicIp, lanIp, internalName }
+
 class _InsightsPageState extends State<InsightsPage> {
   EngineController get engine => widget.engine;
 
@@ -135,6 +150,39 @@ class _InsightsPageState extends State<InsightsPage> {
   /// filter chips — one value, every tab honours it.
   DecisionKind? _connDecisionFilter;
   String _connProtocolFilter = '';
+
+  // Unified filter panel state (one entry under the tab
+  // capsule for all three tabs). Generic group applies to
+  // every tab; the per-tab group is remembered per tab so
+  // switching away and back keeps that tab's own filters.
+  _TrafficRange? _trafficRange;
+  _ActivityFilter? _activityFilter;
+  _RecencyFilter? _recencyFilter;
+  _DestKindFilter? _destKindFilter;
+  String? _destSourceAppKey;
+  String? _destPoolFilter;
+  ConnectionSourceKind? _appSourceKindFilter;
+  String? _appPoolFilter;
+
+  /// null = no rule filter; '' = connections with no rule
+  /// recorded. Same convention for [_connExitFilter] ('' =
+  /// unknown exit).
+  String? _connRuleFilter;
+  String? _connExitFilter;
+
+  // Per-build snapshot + filter/sort caches: the engine
+  // getters rebuild and re-sort their lists on every access,
+  // so one build reads each list once and the summary row,
+  // tab counts and tab content share the same filtered /
+  // sorted results instead of recomputing them.
+  int _buildGen = 0;
+  int _snapGen = -1;
+  List<SessionDestination> _snapDestinations = const <SessionDestination>[];
+  List<SessionAppTraffic> _snapApps = const <SessionAppTraffic>[];
+  List<ActiveConnection> _snapLive = const <ActiveConnection>[];
+  List<ClosedConnection> _snapClosed = const <ClosedConnection>[];
+  final Map<String, (String, Object)> _filterCache =
+      <String, (String, Object)>{};
 
   /// Multi-select （目的地 / 按应用 long-press): selections from
   /// both tabs accumulate into one batch. Keys are destination
@@ -180,6 +228,21 @@ class _InsightsPageState extends State<InsightsPage> {
       InsightsOpenTarget.connections => _Detail.connections,
     };
     _connDecisionFilter = request.decision;
+    // A jump lands on exactly the requested view: stale panel
+    // filters from an earlier visit must not hide the rows
+    // the jump promised.
+    _connProtocolFilter = '';
+    _trafficRange = null;
+    _activityFilter = null;
+    _recencyFilter = null;
+    _destKindFilter = null;
+    _destSourceAppKey = null;
+    _destPoolFilter = null;
+    _appSourceKindFilter = null;
+    _appPoolFilter = null;
+    _connRuleFilter = null;
+    _connExitFilter = null;
+    _connFiltersExpanded = false;
     _exitMultiSelect();
     _destCap = _destPage;
     _appCap = _destPage;
@@ -322,31 +385,171 @@ class _InsightsPageState extends State<InsightsPage> {
     );
   }
 
+  /// Every panel filter + search + sort in one string: the
+  /// filter/sort cache key and part of the rebuild signature,
+  /// so a filter change can never serve a stale cached list.
+  String _filterStateKey() => <Object?>[
+        _connDecisionFilter,
+        _connProtocolFilter,
+        _trafficRange,
+        _activityFilter,
+        _recencyFilter,
+        _destKindFilter,
+        _destSourceAppKey,
+        _destPoolFilter,
+        _appSourceKindFilter,
+        _appPoolFilter,
+        _connRuleFilter,
+        _connExitFilter,
+        _connQuery,
+        _sort,
+        _sortAscending,
+      ].join('|');
+
+  bool get _genericFilterActive =>
+      _connDecisionFilter != null ||
+      _connProtocolFilter.isNotEmpty ||
+      _trafficRange != null ||
+      _activityFilter != null ||
+      _recencyFilter != null;
+
+  /// Filters that can hide rows on the current tab (generic +
+  /// this tab's own group). Other tabs' remembered filters do
+  /// not count here.
+  bool get _currentTabFilterActive =>
+      _genericFilterActive ||
+      switch (_detail) {
+        _Detail.destinations => _destKindFilter != null ||
+            _destSourceAppKey != null ||
+            _destPoolFilter != null,
+        _Detail.apps => _appSourceKindFilter != null || _appPoolFilter != null,
+        _Detail.connections =>
+          _connRuleFilter != null || _connExitFilter != null,
+      };
+
+  /// One filter mutation: reset paging and drop multi-select
+  /// entries the new filters hide, so 批量加入规则 only ever
+  /// contains rows visible under the current filter/search.
+  void _applyFilterChange(VoidCallback mutate) {
+    setState(() {
+      mutate();
+      _destCap = _destPage;
+      _appCap = _destPage;
+      _connCap = _connPage;
+      _closedCap = _connPage;
+      _pruneSelectionToVisible();
+    });
+  }
+
+  void _clearAllFilters({bool clearSearch = false}) {
+    _applyFilterChange(() {
+      _connDecisionFilter = null;
+      _connProtocolFilter = '';
+      _trafficRange = null;
+      _activityFilter = null;
+      _recencyFilter = null;
+      _destKindFilter = null;
+      _destSourceAppKey = null;
+      _destPoolFilter = null;
+      _appSourceKindFilter = null;
+      _appPoolFilter = null;
+      _connRuleFilter = null;
+      _connExitFilter = null;
+      _closedExpanded = false;
+      if (clearSearch) {
+        _connQuery = '';
+        _connSearch.clear();
+      }
+    });
+  }
+
+  /// Drops selected destinations/apps that the current
+  /// filter/search no longer shows. "Visible" is the filtered
+  /// result set; paging （显示更多/收起） never prunes a pick.
+  void _pruneSelectionToVisible() {
+    if (_selectedDestHosts.isNotEmpty) {
+      final Set<String> visible =
+          _filterDestinations(engine.sessionDestinations)
+              .map((SessionDestination d) => d.host)
+              .toSet();
+      _selectedDestHosts.removeWhere((String h) => !visible.contains(h));
+    }
+    if (_selectedAppKeys.isNotEmpty) {
+      final Set<String> visible = _filterApps(engine.sessionAppTraffic)
+          .map((SessionAppTraffic a) => a.origin.key)
+          .toSet();
+      _selectedAppKeys.removeWhere((String k) => !visible.contains(k));
+    }
+  }
+
+  /// Reads each engine list once per build generation; the
+  /// getters rebuild + re-sort on every access, so tab counts,
+  /// the filter summary and the tab content must share one
+  /// snapshot instead of each paying for its own.
+  void _ensureSnapshot() {
+    if (_snapGen == _buildGen) return;
+    _snapGen = _buildGen;
+    _snapDestinations = engine.sessionDestinations;
+    _snapApps = engine.sessionAppTraffic;
+    _snapLive = engine.activeConnectionList;
+    _snapClosed = engine.recentClosedConnections;
+  }
+
+  /// Filtered+sorted list cache for one build generation:
+  /// the summary row (X/Y) and the tab content ask for the
+  /// same list, so it is computed once. A new build (engine
+  /// tick or filter change) bumps the generation / state key
+  /// and recomputes.
+  T _cachedList<T>(String slot, T Function() compute) {
+    final String key = '$_buildGen|${_filterStateKey()}';
+    final (String, Object)? hit = _filterCache[slot];
+    if (hit != null && hit.$1 == key) return hit.$2 as T;
+    final T value = compute();
+    _filterCache[slot] = (key, value as Object);
+    return value;
+  }
+
   // Cheap change signatures so an engine tick only rebuilds the
   // cards whose data actually moved (see _EngineCard).
+  /// Byte totals are quantized to 8 KB buckets: a traffic
+  /// tick that only moves bytes inside one bucket does not
+  /// repaint the card (row figures are rounded for display
+  /// anyway), while structural changes — row counts, live
+  /// counts, connection counts, identities — always do.
+  static int _quantizedBytes(int bytes) => bytes >> 13;
+
   String _connSignature() {
+    // Each getter rebuilds + re-sorts its list: read each once.
+    final List<ActiveConnection> live = engine.activeConnectionList;
+    final List<SessionDestination> destinations = engine.sessionDestinations;
+    final List<SessionAppTraffic> apps = engine.sessionAppTraffic;
+    final int closedCount = engine.recentClosedConnections.length;
     int bytes = 0;
     int hash = 0;
-    for (final ActiveConnection c in engine.activeConnectionList) {
+    for (final ActiveConnection c in live) {
       bytes += c.totalBytes;
-      hash = Object.hash(hash, c.id, c.host, c.totalBytes, c.origin.key);
+      hash = Object.hash(
+          hash, c.id, c.host, _quantizedBytes(c.totalBytes), c.origin.key);
     }
     int destBytes = 0;
-    for (final SessionDestination d in engine.sessionDestinations) {
+    for (final SessionDestination d in destinations) {
       destBytes += d.totalBytes;
-      hash = Object.hash(hash, d.host, d.totalBytes, d.liveConnections);
+      hash = Object.hash(hash, d.host, _quantizedBytes(d.totalBytes),
+          d.liveConnections, d.connections);
     }
     int appBytes = 0;
-    for (final SessionAppTraffic a in engine.sessionAppTraffic) {
+    for (final SessionAppTraffic a in apps) {
       appBytes += a.totalBytes;
-      hash = Object.hash(hash, a.origin.key, a.totalBytes, a.liveConnections);
+      hash = Object.hash(hash, a.origin.key, _quantizedBytes(a.totalBytes),
+          a.liveConnections, a.connections);
     }
     int hitBytes = 0;
     int hitConns = 0;
     for (final OutboundHits h in engine.outboundHits) {
       hitBytes += h.totalBytes;
       hitConns += h.connections;
-      hash = Object.hash(hash, h.outbound, h.outboundType, h.totalBytes);
+      hash = Object.hash(
+          hash, h.outbound, h.outboundType, _quantizedBytes(h.totalBytes));
     }
     // 已加规则 marks derive from the current profile's policy
     // conditions: a profile edit must repaint even when no
@@ -367,15 +570,19 @@ class _InsightsPageState extends State<InsightsPage> {
         Object.hashAll(fc.packageNames),
       );
     }
-    return '${engine.activeConnectionList.length}|$bytes|'
-        '${engine.sessionDestinations.length}|$destBytes|'
-        '${engine.sessionAppTraffic.length}|$appBytes|'
-        '${engine.recentClosedConnections.length}|$hash|'
-        '$hitBytes|$hitConns|$profileHash|'
-        '${engine.connected}|$_awaitingTrafficReport|$_detail|$_connQuery|'
+    // Minute bucket: 最近活跃 windows re-evaluate as time
+    // passes even when no traffic moves.
+    final int minuteBucket =
+        DateTime.now().millisecondsSinceEpoch ~/ Duration.millisecondsPerMinute;
+    return '${live.length}|${_quantizedBytes(bytes)}|'
+        '${destinations.length}|${_quantizedBytes(destBytes)}|'
+        '${apps.length}|${_quantizedBytes(appBytes)}|'
+        '$closedCount|$hash|'
+        '${_quantizedBytes(hitBytes)}|$hitConns|$profileHash|'
+        '${engine.connected}|$_awaitingTrafficReport|$_detail|'
         '$_destCap|$_appCap|$_connCap|$_closedCap|'
-        '$_connDecisionFilter|$_connProtocolFilter|$_sort|$_sortAscending|$_closedExpanded|'
-        '$_multiSelect|$_selectedCount';
+        '${_filterStateKey()}|$_closedExpanded|$_connFiltersExpanded|'
+        '$_multiSelect|$_selectedCount|$minuteBucket';
   }
 
   @override
@@ -426,11 +633,15 @@ class _InsightsPageState extends State<InsightsPage> {
   // segments, shared search + sort, colour-coded route rows.
   // ------------------------------------------------------------------
   Widget _nowCard(BuildContext context) {
+    // One snapshot per build: tab counts stay session totals
+    // (never filtered counts) and share the lists the filter
+    // summary and tab content read.
+    _buildGen++;
+    _ensureSnapshot();
     final List<String> options = <String>[
-      context.pick('目的地 ${engine.sessionDestinations.length}',
-          'Destinations ${engine.sessionDestinations.length}'),
-      context.pick('按应用 ${engine.sessionAppTraffic.length}',
-          'By app ${engine.sessionAppTraffic.length}'),
+      context.pick('目的地 ${_snapDestinations.length}',
+          'Destinations ${_snapDestinations.length}'),
+      context.pick('按应用 ${_snapApps.length}', 'By app ${_snapApps.length}'),
       context.pick('连接 ${engine.activeConnections}',
           'Connections ${engine.activeConnections}'),
     ];
@@ -472,7 +683,13 @@ class _InsightsPageState extends State<InsightsPage> {
               _detail = _Detail.values[options.indexOf(label)];
             }),
           ),
-          const SizedBox(height: AppSpacing.md),
+          const SizedBox(height: AppSpacing.sm),
+          // The one filter entry for all three tabs, directly
+          // under the capsule: collapsed summary (active
+          // filters + 显示 X/Y) expanding into the generic
+          // group plus this tab's own group.
+          _unifiedFilters(context),
+          const SizedBox(height: AppSpacing.sm),
           Row(
             children: <Widget>[
               Expanded(
@@ -480,13 +697,8 @@ class _InsightsPageState extends State<InsightsPage> {
                   controller: _connSearch,
                   query: _connQuery,
                   hint: context.pick('搜索域名、应用、出口', 'Search host, app, exit'),
-                  onChanged: (String v) => setState(() {
-                    _connQuery = v;
-                    _destCap = _destPage;
-                    _appCap = _destPage;
-                    _connCap = _connPage;
-                    _closedCap = _connPage;
-                  }),
+                  onChanged: (String v) =>
+                      _applyFilterChange(() => _connQuery = v),
                 ),
               ),
               const SizedBox(width: AppSpacing.sm),
@@ -541,15 +753,11 @@ class _InsightsPageState extends State<InsightsPage> {
   // legend) sets the one shared route filter honoured by all
   // three tabs; tapping it again clears.
   // ------------------------------------------------------------------
-  void _setDecisionFilter(DecisionKind? kind) {
-    setState(() {
-      _connDecisionFilter = kind;
-      _destCap = _destPage;
-      _appCap = _destPage;
-      _connCap = _connPage;
-      _closedCap = _connPage;
-    });
-  }
+  /// The one route-filter state behind both the share bar
+  /// and the filter panel's 去向 group: tapping either side
+  /// updates the other, because both read/write this field.
+  void _setDecisionFilter(DecisionKind? kind) =>
+      _applyFilterChange(() => _connDecisionFilter = kind);
 
   void _toggleDecisionFilter(DecisionKind kind) =>
       _setDecisionFilter(_connDecisionFilter == kind ? null : kind);
@@ -1039,6 +1247,10 @@ class _InsightsPageState extends State<InsightsPage> {
   /// IPs ride in `domains`, exactly like the single-add
   /// prefill; the strategy side classifies them.
   void _batchAddRules() {
+    // Only rows visible under the current filter/search may
+    // enter the batch, even if they were picked before the
+    // filter changed.
+    _pruneSelectionToVisible();
     final _RuleCoverage coverage = _RuleCoverage(engine.profile);
     final List<String> domains = <String>[];
     final List<String> packageNames = <String>[];
@@ -1579,12 +1791,184 @@ class _InsightsPageState extends State<InsightsPage> {
     return names.isEmpty ? head : names.join(context.pick('、', ', '));
   }
 
-  Widget _destinationsContent(BuildContext context) {
-    final List<SessionDestination> destinations = engine.sessionDestinations;
+  // ------------------------------------------------------------------
+  // Unified filters: one collapsed summary row under the tab
+  // capsule for all three tabs. Generic group （去向 / 流量区间 /
+  // 活跃 / 最近活跃 / 协议） applies everywhere; the per-tab group
+  // follows the tab （目的地： 类型 + 来源应用 + 出口池；按应用：
+  // 来源类型 + 出口池；连接： 规则 + 出口）. The 去向 group and the
+  // 会话去向占比条 share _connDecisionFilter, so tapping either
+  // side updates the other.
+  // ------------------------------------------------------------------
+  String _routeFilterLabel(BuildContext context) =>
+      switch (_connDecisionFilter) {
+        null => context.pick('全部去向', 'All routes'),
+        DecisionKind.proxy => context.pick('走代理', 'Proxy'),
+        DecisionKind.direct => context.tr('直连'),
+        DecisionKind.block => context.tr('拦截'),
+        DecisionKind.dns => 'DNS',
+        DecisionKind.unknown => context.pick('未知', 'Unknown'),
+      };
+
+  String _trafficRangeLabel(BuildContext context, _TrafficRange range) =>
+      switch (range) {
+        _TrafficRange.small => context.pick('小流量 <100 KB', 'Small <100 KB'),
+        _TrafficRange.medium =>
+          context.pick('中流量 100 KB–10 MB', 'Medium 100 KB–10 MB'),
+        _TrafficRange.large => context.pick('大流量 ≥10 MB', 'Large ≥10 MB'),
+      };
+
+  String _activityLabel(BuildContext context, _ActivityFilter activity) =>
+      switch (activity) {
+        _ActivityFilter.live => context.pick('活跃中', 'Live'),
+        _ActivityFilter.ended => context.pick('已结束', 'Ended'),
+      };
+
+  String _recencyLabel(BuildContext context, _RecencyFilter recency) =>
+      switch (recency) {
+        _RecencyFilter.minute1 => context.pick('近1分钟', 'Last 1 min'),
+        _RecencyFilter.minute5 => context.pick('近5分钟', 'Last 5 min'),
+        _RecencyFilter.minute30 => context.pick('近30分钟', 'Last 30 min'),
+        _RecencyFilter.older => context.pick('30分钟前', 'Over 30 min ago'),
+      };
+
+  String _destKindLabel(BuildContext context, _DestKindFilter kind) =>
+      switch (kind) {
+        _DestKindFilter.domain => context.pick('域名', 'Domain'),
+        _DestKindFilter.publicIp => context.pick('公网 IP', 'Public IP'),
+        _DestKindFilter.lanIp => context.pick('局域网 IP', 'LAN IP'),
+        _DestKindFilter.internalName =>
+          context.pick('内部/未知名称', 'Internal/unknown name'),
+      };
+
+  String _sourceKindLabel(BuildContext context, ConnectionSourceKind kind) =>
+      switch (kind) {
+        ConnectionSourceKind.app => context.pick('应用', 'App'),
+        ConnectionSourceKind.internal =>
+          context.pick('SkyLane 内部', 'SkyLane internal'),
+        ConnectionSourceKind.lanDevice => context.pick('局域网设备', 'LAN device'),
+        ConnectionSourceKind.unidentified =>
+          context.pick('未识别', 'Unidentified'),
+      };
+
+  String _poolLabel(BuildContext context, String head) =>
+      head == 'direct' ? context.tr('直连') : head;
+
+  bool get _hasAnyFilter =>
+      _genericFilterActive ||
+      _destKindFilter != null ||
+      _destSourceAppKey != null ||
+      _destPoolFilter != null ||
+      _appSourceKindFilter != null ||
+      _appPoolFilter != null ||
+      _connRuleFilter != null ||
+      _connExitFilter != null;
+
+  bool _matchesTrafficRange(int totalBytes) => switch (_trafficRange) {
+        null => true,
+        _TrafficRange.small => totalBytes < 100 * 1024,
+        _TrafficRange.medium =>
+          totalBytes >= 100 * 1024 && totalBytes < 10 * 1024 * 1024,
+        _TrafficRange.large => totalBytes >= 10 * 1024 * 1024,
+      };
+
+  bool _matchesActivity(bool isLive) =>
+      _activityFilter == null ||
+      (_activityFilter == _ActivityFilter.live) == isLive;
+
+  /// Recency reference: now, or the latest session activity
+  /// when that is ahead of the wall clock (clock skew must
+  /// not make every row "30分钟前"). One reference across all
+  /// three tabs, so a closed connection is judged against
+  /// the same "now" as the live rows beside it.
+  DateTime _recencyReference() {
+    DateTime reference = DateTime.now();
+    for (final SessionDestination d in _snapDestinations) {
+      if (d.lastActiveAt.isAfter(reference)) reference = d.lastActiveAt;
+    }
+    for (final SessionAppTraffic a in _snapApps) {
+      if (a.lastActiveAt.isAfter(reference)) reference = a.lastActiveAt;
+    }
+    for (final ClosedConnection c in _snapClosed) {
+      if (c.closedAt.isAfter(reference)) reference = c.closedAt;
+    }
+    return reference;
+  }
+
+  bool _matchesRecency(DateTime lastActive, DateTime reference) {
+    if (_recencyFilter == null) return true;
+    Duration age = reference.difference(lastActive);
+    if (age.isNegative) age = Duration.zero;
+    return switch (_recencyFilter!) {
+      _RecencyFilter.minute1 => age <= const Duration(minutes: 1),
+      _RecencyFilter.minute5 => age <= const Duration(minutes: 5),
+      _RecencyFilter.minute30 => age <= const Duration(minutes: 30),
+      _RecencyFilter.older => age > const Duration(minutes: 30),
+    };
+  }
+
+  /// Protocol match for the session aggregates, from the
+  /// per-protocol connection/byte counters the engine keeps
+  /// alongside the totals.
+  bool _matchesProtocolCounts({
+    required int tcpConnections,
+    required int udpConnections,
+    required int tcpBytes,
+    required int udpBytes,
+  }) =>
+      switch (_connProtocolFilter) {
+        'tcp' => tcpConnections > 0 || tcpBytes > 0,
+        'udp' => udpConnections > 0 || udpBytes > 0,
+        _ => true,
+      };
+
+  bool _matchesPool(
+          List<String> routeOutbounds, List<String> outbounds, String? head) =>
+      head == null ||
+      routeOutbounds.contains(head) ||
+      (routeOutbounds.isEmpty && outbounds.contains(head));
+
+  _DestKindFilter _destKindOf(String host) {
+    final String h = _normalizeHost(host);
+    if (_isIpHost(h)) {
+      return _isPrivateIp(h) ? _DestKindFilter.lanIp : _DestKindFilter.publicIp;
+    }
+    if (h.isEmpty ||
+        h == '未知目标' ||
+        h == 'localhost' ||
+        !h.contains('.') ||
+        h.endsWith('.local') ||
+        h.endsWith('.lan') ||
+        h.endsWith('.home') ||
+        h.endsWith('.internal') ||
+        h.endsWith('.intranet')) {
+      return _DestKindFilter.internalName;
+    }
+    return _DestKindFilter.domain;
+  }
+
+  List<SessionDestination> _filterDestinations(
+      List<SessionDestination> destinations) {
     final String query = _connQuery.trim().toLowerCase();
-    final List<SessionDestination> filtered = destinations
+    final DateTime reference = _recencyReference();
+    return destinations
         .where((SessionDestination d) =>
             _matchesDecisionFilter(d.outbounds) &&
+            _matchesTrafficRange(d.totalBytes) &&
+            _matchesActivity(d.liveConnections > 0) &&
+            _matchesRecency(d.lastActiveAt, reference) &&
+            _matchesProtocolCounts(
+              tcpConnections: d.tcpConnections,
+              udpConnections: d.udpConnections,
+              tcpBytes: d.tcpBytes,
+              udpBytes: d.udpBytes,
+            ) &&
+            (_destKindFilter == null ||
+                _destKindOf(d.host) == _destKindFilter) &&
+            (_destSourceAppKey == null ||
+                d.sourceApps
+                    .any((ConnectionOrigin o) => o.key == _destSourceAppKey)) &&
+            _matchesPool(d.routeOutbounds, d.outbounds, _destPoolFilter) &&
             (query.isEmpty ||
                 d.host.toLowerCase().contains(query) ||
                 d.outbounds
@@ -1595,18 +1979,567 @@ class _InsightsPageState extends State<InsightsPage> {
                     _originMatches(o, query) ||
                     _originTitle(context, o).toLowerCase().contains(query))))
         .toList();
-    final List<SessionDestination> sorted =
-        List<SessionDestination>.of(filtered)
-          ..sort((SessionDestination a, SessionDestination b) => _compareSort(
-                trafficA: a.totalBytes,
-                trafficB: b.totalBytes,
-                timeA: a.lastActiveAt,
-                timeB: b.lastActiveAt,
-                connsA: a.connections,
-                connsB: b.connections,
-                nameA: a.host,
-                nameB: b.host,
-              ));
+  }
+
+  List<SessionAppTraffic> _filterApps(List<SessionAppTraffic> apps) {
+    final String query = _connQuery.trim().toLowerCase();
+    final DateTime reference = _recencyReference();
+    return apps
+        .where((SessionAppTraffic a) =>
+            _matchesDecisionFilter(a.outbounds) &&
+            _matchesTrafficRange(a.totalBytes) &&
+            _matchesActivity(a.liveConnections > 0) &&
+            _matchesRecency(a.lastActiveAt, reference) &&
+            _matchesProtocolCounts(
+              tcpConnections: a.tcpConnections,
+              udpConnections: a.udpConnections,
+              tcpBytes: a.tcpBytes,
+              udpBytes: a.udpBytes,
+            ) &&
+            (_appSourceKindFilter == null ||
+                a.origin.kind == _appSourceKindFilter) &&
+            _matchesPool(a.routeOutbounds, a.outbounds, _appPoolFilter) &&
+            (query.isEmpty ||
+                _originMatches(a.origin, query) ||
+                _originTitle(context, a.origin).toLowerCase().contains(query) ||
+                a.outbounds
+                    .any((String o) => o.toLowerCase().contains(query)) ||
+                a.routeOutbounds
+                    .any((String o) => o.toLowerCase().contains(query)) ||
+                a.destinations
+                    .any((String d) => d.toLowerCase().contains(query))))
+        .toList();
+  }
+
+  List<ActiveConnection> _filterLive(List<ActiveConnection> connections) {
+    final String query = _connQuery.trim().toLowerCase();
+    // A live connection is active now, whatever its start
+    // time: recency windows include it, 30分钟前 excludes it.
+    final DateTime reference = _recencyReference();
+    return connections
+        .where((ActiveConnection c) =>
+            (_connDecisionFilter == null ||
+                _decisionKindOf(c.outbound, c.outboundType) ==
+                    _connDecisionFilter) &&
+            (_connProtocolFilter.isEmpty ||
+                c.network.toLowerCase() == _connProtocolFilter) &&
+            _matchesTrafficRange(c.totalBytes) &&
+            _matchesActivity(true) &&
+            _matchesRecency(reference, reference) &&
+            (_connRuleFilter == null || c.rule == _connRuleFilter) &&
+            (_connExitFilter == null || c.outbound == _connExitFilter) &&
+            (query.isEmpty ||
+                c.host.toLowerCase().contains(query) ||
+                c.domain.toLowerCase().contains(query) ||
+                c.destination.toLowerCase().contains(query) ||
+                c.outbound.toLowerCase().contains(query) ||
+                c.rule.toLowerCase().contains(query) ||
+                c.network.toLowerCase().contains(query) ||
+                _originMatches(c.origin, query) ||
+                _originTitle(context, c.origin).toLowerCase().contains(query)))
+        .toList();
+  }
+
+  List<ClosedConnection> _filterClosed(List<ClosedConnection> closed) {
+    final String query = _connQuery.trim().toLowerCase();
+    final DateTime reference = _recencyReference();
+    return closed
+        .where((ClosedConnection c) =>
+            (_connDecisionFilter == null ||
+                _decisionKindOf(c.outbound, c.outboundType) ==
+                    _connDecisionFilter) &&
+            (_connProtocolFilter.isEmpty ||
+                c.network.toLowerCase() == _connProtocolFilter) &&
+            _matchesTrafficRange(c.totalBytes) &&
+            _matchesActivity(false) &&
+            _matchesRecency(c.closedAt, reference) &&
+            (_connRuleFilter == null || c.rule == _connRuleFilter) &&
+            (_connExitFilter == null || c.outbound == _connExitFilter) &&
+            (query.isEmpty ||
+                c.host.toLowerCase().contains(query) ||
+                c.domain.toLowerCase().contains(query) ||
+                c.destination.toLowerCase().contains(query) ||
+                c.outbound.toLowerCase().contains(query) ||
+                c.rule.toLowerCase().contains(query) ||
+                _originMatches(c.origin, query) ||
+                _originTitle(context, c.origin).toLowerCase().contains(query)))
+        .toList();
+  }
+
+  /// Filtered + sorted destinations for this build (cached;
+  /// the summary X/Y and the tab content share it).
+  List<SessionDestination> _visibleDestinations() =>
+      _cachedList<List<SessionDestination>>('dest', () {
+        final List<SessionDestination> filtered =
+            _filterDestinations(_snapDestinations);
+        filtered
+            .sort((SessionDestination a, SessionDestination b) => _compareSort(
+                  trafficA: a.totalBytes,
+                  trafficB: b.totalBytes,
+                  timeA: a.lastActiveAt,
+                  timeB: b.lastActiveAt,
+                  connsA: a.connections,
+                  connsB: b.connections,
+                  nameA: a.host,
+                  nameB: b.host,
+                ));
+        return filtered;
+      });
+
+  List<SessionAppTraffic> _visibleApps() =>
+      _cachedList<List<SessionAppTraffic>>('apps', () {
+        final List<SessionAppTraffic> filtered = _filterApps(_snapApps);
+        filtered
+            .sort((SessionAppTraffic a, SessionAppTraffic b) => _compareSort(
+                  trafficA: a.totalBytes,
+                  trafficB: b.totalBytes,
+                  timeA: a.lastActiveAt,
+                  timeB: b.lastActiveAt,
+                  connsA: a.connections,
+                  connsB: b.connections,
+                  nameA: _originTitle(context, a.origin),
+                  nameB: _originTitle(context, b.origin),
+                ));
+        return filtered;
+      });
+
+  List<ActiveConnection> _visibleLive() =>
+      _cachedList<List<ActiveConnection>>('live', () {
+        final Map<String, int> hostCounts = <String, int>{};
+        for (final ActiveConnection c in _snapLive) {
+          hostCounts[c.host] = (hostCounts[c.host] ?? 0) + 1;
+        }
+        final List<ActiveConnection> filtered = _filterLive(_snapLive);
+        filtered.sort((ActiveConnection a, ActiveConnection b) => _compareSort(
+              trafficA: a.totalBytes,
+              trafficB: b.totalBytes,
+              timeA: a.since,
+              timeB: b.since,
+              connsA: hostCounts[a.host] ?? 1,
+              connsB: hostCounts[b.host] ?? 1,
+              nameA: a.host,
+              nameB: b.host,
+            ));
+        return filtered;
+      });
+
+  List<ClosedConnection> _visibleClosed() =>
+      _cachedList<List<ClosedConnection>>('closed', () {
+        final List<ClosedConnection> filtered = _filterClosed(_snapClosed);
+        final Map<String, int> hostCounts = <String, int>{};
+        for (final ClosedConnection c in filtered) {
+          hostCounts[c.host] = (hostCounts[c.host] ?? 0) + 1;
+        }
+        filtered.sort((ClosedConnection a, ClosedConnection b) => _compareSort(
+              trafficA: a.totalBytes,
+              trafficB: b.totalBytes,
+              timeA: a.closedAt,
+              timeB: b.closedAt,
+              connsA: hostCounts[a.host] ?? 1,
+              connsB: hostCounts[b.host] ?? 1,
+              nameA: a.host,
+              nameB: b.host,
+            ));
+        return filtered;
+      });
+
+  /// Empty filtered result with a one-tap way back: clearing
+  /// also drops the search text, since that may be what hid
+  /// every row.
+  Widget _emptyFilterResult(BuildContext context, String message) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(message, style: AppText.of(context).bodySmall()),
+          if (_currentTabFilterActive || _connQuery.trim().isNotEmpty)
+            TextButton.icon(
+              key: const ValueKey<String>('insights-empty-clear'),
+              style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+              onPressed: () => _clearAllFilters(clearSearch: true),
+              icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
+              label: Text(context.pick('一键清除筛选', 'Clear all filters')),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _filterGroup(BuildContext context, String title, List<Widget> chips) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(title, style: AppText.of(context).caption()),
+        const SizedBox(height: AppSpacing.xs),
+        if (chips.isEmpty)
+          Text(context.pick('暂无可选', 'Nothing to pick yet'),
+              style: AppText.of(context).caption())
+        else
+          Wrap(
+            spacing: AppSpacing.xs,
+            runSpacing: AppSpacing.xs,
+            children: chips,
+          ),
+      ],
+    );
+  }
+
+  /// Distinct values with counts, busiest first, capped so a
+  /// long tail cannot fill the panel; the current selection
+  /// is always present so it can be tapped off again.
+  List<(String, int)> _countedValues(
+    Iterable<String> values, {
+    String? selected,
+    int cap = 16,
+  }) {
+    final Map<String, int> counts = <String, int>{};
+    for (final String v in values) {
+      counts[v] = (counts[v] ?? 0) + 1;
+    }
+    final List<(String, int)> sorted = counts.entries
+        .map((MapEntry<String, int> e) => (e.key, e.value))
+        .toList()
+      ..sort(((String, int) a, (String, int) b) {
+        final int byCount = b.$2.compareTo(a.$2);
+        return byCount != 0 ? byCount : a.$1.compareTo(b.$1);
+      });
+    final List<(String, int)> capped = sorted.take(cap).toList();
+    if (selected != null &&
+        !capped.any(((String, int) e) => e.$1 == selected)) {
+      capped.add((selected, counts[selected] ?? 0));
+    }
+    return capped;
+  }
+
+  /// The unified filter entry: collapsed summary row (active
+  /// filters + 显示 X/Y, X = rows passing filter/search on
+  /// this tab, Y = this tab's session total) expanding into
+  /// the generic group plus this tab's own group.
+  Widget _unifiedFilters(BuildContext context) {
+    _ensureSnapshot();
+    final (int shownCount, int totalCount) = switch (_detail) {
+      _Detail.destinations => (
+          _visibleDestinations().length,
+          _snapDestinations.length
+        ),
+      _Detail.apps => (_visibleApps().length, _snapApps.length),
+      _Detail.connections => (
+          _visibleLive().length + _visibleClosed().length,
+          _snapLive.length + _snapClosed.length
+        ),
+    };
+    final List<String> summaryParts = <String>[
+      _routeFilterLabel(context),
+      if (_trafficRange != null) _trafficRangeLabel(context, _trafficRange!),
+      if (_activityFilter != null) _activityLabel(context, _activityFilter!),
+      if (_recencyFilter != null) _recencyLabel(context, _recencyFilter!),
+      if (_connProtocolFilter.isNotEmpty) _connProtocolFilter.toUpperCase(),
+      ..._specificSummaryParts(context),
+    ];
+    final String summaryLabel =
+        '${context.pick('筛选', 'Filters')}${context.pick('：', ': ')}'
+        '${summaryParts.join(' · ')} · '
+        '${context.pick('显示 $shownCount/$totalCount', 'showing $shownCount/$totalCount')}';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Semantics(
+          button: true,
+          expanded: _connFiltersExpanded,
+          label: summaryLabel,
+          onTap: () =>
+              setState(() => _connFiltersExpanded = !_connFiltersExpanded),
+          child: ExcludeSemantics(
+            child: Material(
+              color: context.palette.surfaceMuted,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: InkWell(
+                key: const ValueKey<String>('insights-filter-summary'),
+                onTap: () => setState(
+                    () => _connFiltersExpanded = !_connFiltersExpanded),
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.tune_outlined, size: 18),
+                      const SizedBox(width: AppSpacing.xs),
+                      Expanded(
+                        child: Text(
+                          summaryLabel,
+                          style: AppText.of(context).bodySmall().copyWith(
+                                fontWeight: FontWeight.w600,
+                              ),
+                        ),
+                      ),
+                      Icon(
+                        _connFiltersExpanded
+                            ? Icons.expand_less
+                            : Icons.expand_more,
+                        size: 20,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        if (_connFiltersExpanded) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          _filterGroup(context, context.pick('去向', 'Route'), <Widget>[
+            _filterChip(context,
+                label: context.pick('全部去向', 'All routes'),
+                selected: _connDecisionFilter == null,
+                onTap: () => _setDecisionFilter(null)),
+            _filterChip(context,
+                label: context.pick('走代理', 'Proxy'),
+                selected: _connDecisionFilter == DecisionKind.proxy,
+                onTap: () => _setDecisionFilter(DecisionKind.proxy)),
+            _filterChip(context,
+                label: context.tr('直连'),
+                selected: _connDecisionFilter == DecisionKind.direct,
+                onTap: () => _setDecisionFilter(DecisionKind.direct)),
+            _filterChip(context,
+                label: context.tr('拦截'),
+                selected: _connDecisionFilter == DecisionKind.block,
+                onTap: () => _setDecisionFilter(DecisionKind.block)),
+            // DNS / 未知 are reachable here too, so a filter set
+            // from the share bar (or an external jump) can always
+            // be switched by hand in the panel.
+            _filterChip(context,
+                label: 'DNS',
+                selected: _connDecisionFilter == DecisionKind.dns,
+                onTap: () => _setDecisionFilter(DecisionKind.dns)),
+            _filterChip(context,
+                label: context.pick('未知去向', 'Unknown route'),
+                selected: _connDecisionFilter == DecisionKind.unknown,
+                onTap: () => _setDecisionFilter(DecisionKind.unknown)),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          _filterGroup(context, context.pick('流量区间', 'Traffic range'), <Widget>[
+            for (final _TrafficRange range in _TrafficRange.values)
+              _filterChip(context,
+                  label: _trafficRangeLabel(context, range),
+                  selected: _trafficRange == range,
+                  onTap: () => _applyFilterChange(() =>
+                      _trafficRange = _trafficRange == range ? null : range)),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          _filterGroup(context, context.pick('活跃', 'Activity'), <Widget>[
+            for (final _ActivityFilter activity in _ActivityFilter.values)
+              _filterChip(context,
+                  label: _activityLabel(context, activity),
+                  selected: _activityFilter == activity,
+                  onTap: () => _applyFilterChange(() {
+                        _activityFilter =
+                            _activityFilter == activity ? null : activity;
+                        // 已结束 on 连接 means the closed list:
+                        // unfold it so the rows are right there.
+                        if (_activityFilter == _ActivityFilter.ended &&
+                            _detail == _Detail.connections) {
+                          _closedExpanded = true;
+                        }
+                      })),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          _filterGroup(
+              context, context.pick('最近活跃', 'Recently active'), <Widget>[
+            for (final _RecencyFilter recency in _RecencyFilter.values)
+              _filterChip(context,
+                  label: _recencyLabel(context, recency),
+                  selected: _recencyFilter == recency,
+                  onTap: () => _applyFilterChange(() => _recencyFilter =
+                      _recencyFilter == recency ? null : recency)),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          _filterGroup(context, context.pick('协议', 'Protocol'), <Widget>[
+            _filterChip(context,
+                label: 'TCP',
+                selected: _connProtocolFilter == 'tcp',
+                onTap: () => _applyFilterChange(() => _connProtocolFilter =
+                    _connProtocolFilter == 'tcp' ? '' : 'tcp')),
+            _filterChip(context,
+                label: 'UDP',
+                selected: _connProtocolFilter == 'udp',
+                onTap: () => _applyFilterChange(() => _connProtocolFilter =
+                    _connProtocolFilter == 'udp' ? '' : 'udp')),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          const Divider(height: 1),
+          const SizedBox(height: AppSpacing.sm),
+          ..._specificFilterGroups(context),
+          if (_hasAnyFilter) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const ValueKey<String>('insights-filter-clear'),
+                style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+                onPressed: () => _clearAllFilters(),
+                icon: const Icon(Icons.filter_alt_off_outlined, size: 16),
+                label: Text(context.pick('清除全部筛选', 'Clear all filters')),
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+  }
+
+  List<String> _specificSummaryParts(BuildContext context) {
+    return switch (_detail) {
+      _Detail.destinations => <String>[
+          if (_destKindFilter != null)
+            _destKindLabel(context, _destKindFilter!),
+          if (_destSourceAppKey != null) _destSourceAppLabel(context),
+          if (_destPoolFilter != null) _poolLabel(context, _destPoolFilter!),
+        ],
+      _Detail.apps => <String>[
+          if (_appSourceKindFilter != null)
+            _sourceKindLabel(context, _appSourceKindFilter!),
+          if (_appPoolFilter != null) _poolLabel(context, _appPoolFilter!),
+        ],
+      _Detail.connections => <String>[
+          if (_connRuleFilter != null)
+            _connRuleFilter!.isEmpty
+                ? context.pick('无规则记录', 'No rule recorded')
+                : _connRuleFilter!,
+          if (_connExitFilter != null)
+            _connExitFilter!.isEmpty
+                ? context.pick('未知出口', 'Unknown exit')
+                : _connExitFilter!,
+        ],
+    };
+  }
+
+  String _destSourceAppLabel(BuildContext context) {
+    for (final SessionDestination d in _snapDestinations) {
+      for (final ConnectionOrigin o in d.sourceApps) {
+        if (o.key == _destSourceAppKey) return _originLabel(context, o);
+      }
+    }
+    return _destSourceAppKey ?? '';
+  }
+
+  List<Widget> _specificFilterGroups(BuildContext context) {
+    switch (_detail) {
+      case _Detail.destinations:
+        final Map<String, ConnectionOrigin> origins =
+            <String, ConnectionOrigin>{};
+        for (final SessionDestination d in _snapDestinations) {
+          for (final ConnectionOrigin o in d.sourceApps) {
+            origins[o.key] = o;
+          }
+        }
+        return <Widget>[
+          _filterGroup(
+              context, context.pick('目的地类型', 'Destination type'), <Widget>[
+            for (final _DestKindFilter kind in _DestKindFilter.values)
+              _filterChip(context,
+                  label: _destKindLabel(context, kind),
+                  selected: _destKindFilter == kind,
+                  onTap: () => _applyFilterChange(() =>
+                      _destKindFilter = _destKindFilter == kind ? null : kind)),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          _filterGroup(context, context.pick('来源应用', 'Source app'), <Widget>[
+            for (final (String key, int _) in _countedValues(
+              _snapDestinations.expand((SessionDestination d) =>
+                  d.sourceApps.map((ConnectionOrigin o) => o.key)),
+              selected: _destSourceAppKey,
+            ))
+              _filterChip(context,
+                  label: origins[key] == null
+                      ? key
+                      : _originLabel(context, origins[key]!),
+                  selected: _destSourceAppKey == key,
+                  onTap: () => _applyFilterChange(() => _destSourceAppKey =
+                      _destSourceAppKey == key ? null : key)),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          _filterGroup(context, context.pick('出口池', 'Exit pool'), <Widget>[
+            for (final (String head, int _) in _countedValues(
+              _snapDestinations
+                  .expand((SessionDestination d) => d.routeOutbounds),
+              selected: _destPoolFilter,
+            ))
+              _filterChip(context,
+                  label: _poolLabel(context, head),
+                  selected: _destPoolFilter == head,
+                  onTap: () => _applyFilterChange(() =>
+                      _destPoolFilter = _destPoolFilter == head ? null : head)),
+          ]),
+        ];
+      case _Detail.apps:
+        return <Widget>[
+          _filterGroup(context, context.pick('来源类型', 'Source type'), <Widget>[
+            for (final ConnectionSourceKind kind in ConnectionSourceKind.values)
+              _filterChip(context,
+                  label: _sourceKindLabel(context, kind),
+                  selected: _appSourceKindFilter == kind,
+                  onTap: () => _applyFilterChange(() => _appSourceKindFilter =
+                      _appSourceKindFilter == kind ? null : kind)),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          _filterGroup(context, context.pick('出口池', 'Exit pool'), <Widget>[
+            for (final (String head, int _) in _countedValues(
+              _snapApps.expand((SessionAppTraffic a) => a.routeOutbounds),
+              selected: _appPoolFilter,
+            ))
+              _filterChip(context,
+                  label: _poolLabel(context, head),
+                  selected: _appPoolFilter == head,
+                  onTap: () => _applyFilterChange(() =>
+                      _appPoolFilter = _appPoolFilter == head ? null : head)),
+          ]),
+        ];
+      case _Detail.connections:
+        return <Widget>[
+          _filterGroup(context, context.pick('规则', 'Rule'), <Widget>[
+            for (final (String rule, int _) in _countedValues(
+              <String>[
+                for (final ActiveConnection c in _snapLive) c.rule,
+                for (final ClosedConnection c in _snapClosed) c.rule,
+              ],
+              selected: _connRuleFilter,
+            ))
+              _filterChip(context,
+                  label: rule.isEmpty
+                      ? context.pick('无规则记录', 'No rule recorded')
+                      : rule,
+                  selected: _connRuleFilter == rule,
+                  onTap: () => _applyFilterChange(() =>
+                      _connRuleFilter = _connRuleFilter == rule ? null : rule)),
+          ]),
+          const SizedBox(height: AppSpacing.sm),
+          _filterGroup(context, context.pick('出口', 'Exit'), <Widget>[
+            for (final (String exit, int _) in _countedValues(
+              <String>[
+                for (final ActiveConnection c in _snapLive) c.outbound,
+                for (final ClosedConnection c in _snapClosed) c.outbound,
+              ],
+              selected: _connExitFilter,
+            ))
+              _filterChip(context,
+                  label: exit.isEmpty
+                      ? context.pick('未知出口', 'Unknown exit')
+                      : exit,
+                  selected: _connExitFilter == exit,
+                  onTap: () => _applyFilterChange(() =>
+                      _connExitFilter = _connExitFilter == exit ? null : exit)),
+          ]),
+        ];
+    }
+  }
+
+  Widget _destinationsContent(BuildContext context) {
+    _ensureSnapshot();
+    final List<SessionDestination> destinations = _snapDestinations;
+    final List<SessionDestination> sorted = _visibleDestinations();
     final bool stale =
         _orderStale('dest', sorted, (SessionDestination d) => d.host);
     final List<SessionDestination> ordered =
@@ -1663,18 +2596,10 @@ class _InsightsPageState extends State<InsightsPage> {
         ),
         if (ordered.length > 1) _stableOrderRow(context, 'dest', stale),
         if (ordered.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-            child: Text(
-              _connDecisionFilter != null && query.isEmpty
-                  ? context.pick(
-                      '没有走「${_kindLabel(context, _connDecisionFilter!)}」的目的地',
-                      'No destination goes via '
-                          '"${_kindLabel(context, _connDecisionFilter!)}"')
-                  : context.pick('没有匹配「$_connQuery」的目的地',
-                      'No destination matches "$_connQuery"'),
-              style: AppText.of(context).bodySmall(),
-            ),
+          _emptyFilterResult(
+            context,
+            context.pick('没有匹配当前筛选/搜索的目的地',
+                'No destination matches the current filters/search'),
           )
         else
           for (final SessionDestination d in shown)
@@ -1812,33 +2737,10 @@ class _InsightsPageState extends State<InsightsPage> {
   // exits and policy走向 so "which app sent this where" is one tap.
   // ------------------------------------------------------------------
   Widget _appsContent(BuildContext context) {
-    final List<SessionAppTraffic> apps = engine.sessionAppTraffic;
-    final String query = _connQuery.trim().toLowerCase();
-    final List<SessionAppTraffic> filtered = apps
-        .where((SessionAppTraffic a) =>
-            _matchesDecisionFilter(a.outbounds) &&
-            (query.isEmpty ||
-                _originMatches(a.origin, query) ||
-                _originTitle(context, a.origin).toLowerCase().contains(query) ||
-                a.outbounds
-                    .any((String o) => o.toLowerCase().contains(query)) ||
-                a.routeOutbounds
-                    .any((String o) => o.toLowerCase().contains(query)) ||
-                a.destinations
-                    .any((String d) => d.toLowerCase().contains(query))))
-        .toList();
+    _ensureSnapshot();
+    final List<SessionAppTraffic> apps = _snapApps;
     String keyOf(SessionAppTraffic a) => a.origin.key;
-    final List<SessionAppTraffic> sorted = List<SessionAppTraffic>.of(filtered)
-      ..sort((SessionAppTraffic a, SessionAppTraffic b) => _compareSort(
-            trafficA: a.totalBytes,
-            trafficB: b.totalBytes,
-            timeA: a.lastActiveAt,
-            timeB: b.lastActiveAt,
-            connsA: a.connections,
-            connsB: b.connections,
-            nameA: _originTitle(context, a.origin),
-            nameB: _originTitle(context, b.origin),
-          ));
+    final List<SessionAppTraffic> sorted = _visibleApps();
     final bool stale = _orderStale('apps', sorted, keyOf);
     final List<SessionAppTraffic> ordered = _stabilize('apps', sorted, keyOf);
     final List<SessionAppTraffic> shown = ordered.take(_appCap).toList();
@@ -1894,18 +2796,10 @@ class _InsightsPageState extends State<InsightsPage> {
         ),
         if (ordered.length > 1) _stableOrderRow(context, 'apps', stale),
         if (ordered.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-            child: Text(
-              _connDecisionFilter != null && query.isEmpty
-                  ? context.pick(
-                      '没有走「${_kindLabel(context, _connDecisionFilter!)}」的来源应用',
-                      'No source app goes via '
-                          '"${_kindLabel(context, _connDecisionFilter!)}"')
-                  : context.pick('没有匹配「$_connQuery」的来源应用',
-                      'No source app matches "$_connQuery"'),
-              style: AppText.of(context).bodySmall(),
-            ),
+          _emptyFilterResult(
+            context,
+            context.pick('没有匹配当前筛选/搜索的来源应用',
+                'No source app matches the current filters/search'),
           )
         else
           for (final SessionAppTraffic a in shown)
@@ -2327,186 +3221,27 @@ class _InsightsPageState extends State<InsightsPage> {
     );
   }
 
-  /// Connection filters, collapsed by default: one summary row
-  /// (current route / protocol / sort always visible, so an active
-  /// filter is never forgotten) that expands into the three chip
-  /// groups. Nine always-visible chips used to fill a whole screen
-  /// and push the connection list below the fold.
-  Widget _connectionFilters(BuildContext context) {
-    final String routeLabel = switch (_connDecisionFilter) {
-      null => context.pick('全部去向', 'All routes'),
-      DecisionKind.proxy => context.pick('走代理', 'Proxy'),
-      DecisionKind.direct => context.tr('直连'),
-      DecisionKind.block => context.tr('拦截'),
-      DecisionKind.dns => 'DNS',
-      DecisionKind.unknown => context.pick('未知', 'Unknown'),
-    };
-    final String summary = <String>[
-      routeLabel,
-      if (_connProtocolFilter.isNotEmpty) _connProtocolFilter.toUpperCase(),
-    ].join(' · ');
-    final String summaryLabel =
-        '${context.pick('筛选', 'Filters')}${context.pick('：', ': ')}$summary';
-    Widget group(String title, List<Widget> chips) => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(title, style: AppText.of(context).caption()),
-            const SizedBox(height: AppSpacing.xs),
-            Wrap(
-              spacing: AppSpacing.xs,
-              runSpacing: AppSpacing.xs,
-              children: chips,
-            ),
-          ],
-        );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Semantics(
-          button: true,
-          expanded: _connFiltersExpanded,
-          label: summaryLabel,
-          onTap: () =>
-              setState(() => _connFiltersExpanded = !_connFiltersExpanded),
-          child: ExcludeSemantics(
-            child: Material(
-              color: context.palette.surfaceMuted,
-              borderRadius: BorderRadius.circular(AppRadius.pill),
-              child: InkWell(
-                onTap: () => setState(
-                    () => _connFiltersExpanded = !_connFiltersExpanded),
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-                child: Container(
-                  constraints: const BoxConstraints(minHeight: 44),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-                  child: Row(
-                    children: <Widget>[
-                      const Icon(Icons.tune_outlined, size: 18),
-                      const SizedBox(width: AppSpacing.xs),
-                      Expanded(
-                        child: Text(
-                          summaryLabel,
-                          style: AppText.of(context).bodySmall().copyWith(
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                      ),
-                      Icon(
-                        _connFiltersExpanded
-                            ? Icons.expand_less
-                            : Icons.expand_more,
-                        size: 20,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        if (_connFiltersExpanded) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          group(context.pick('去向', 'Route'), <Widget>[
-            _filterChip(context,
-                label: context.pick('全部去向', 'All routes'),
-                selected: _connDecisionFilter == null,
-                onTap: () => _setDecisionFilter(null)),
-            _filterChip(context,
-                label: context.pick('走代理', 'Proxy'),
-                selected: _connDecisionFilter == DecisionKind.proxy,
-                onTap: () => _setDecisionFilter(DecisionKind.proxy)),
-            _filterChip(context,
-                label: context.tr('直连'),
-                selected: _connDecisionFilter == DecisionKind.direct,
-                onTap: () => _setDecisionFilter(DecisionKind.direct)),
-            _filterChip(context,
-                label: context.tr('拦截'),
-                selected: _connDecisionFilter == DecisionKind.block,
-                onTap: () => _setDecisionFilter(DecisionKind.block)),
-            // DNS / 未知 are reachable here too, so a filter set
-            // from the share bar (or an external jump) can always
-            // be switched by hand inside the connections tab.
-            _filterChip(context,
-                label: 'DNS',
-                selected: _connDecisionFilter == DecisionKind.dns,
-                onTap: () => _setDecisionFilter(DecisionKind.dns)),
-            _filterChip(context,
-                label: context.pick('未知去向', 'Unknown route'),
-                selected: _connDecisionFilter == DecisionKind.unknown,
-                onTap: () => _setDecisionFilter(DecisionKind.unknown)),
-          ]),
-          const SizedBox(height: AppSpacing.sm),
-          group(context.pick('协议', 'Protocol'), <Widget>[
-            _filterChip(context,
-                label: 'TCP',
-                selected: _connProtocolFilter == 'tcp',
-                onTap: () => setState(() => _connProtocolFilter =
-                    _connProtocolFilter == 'tcp' ? '' : 'tcp')),
-            _filterChip(context,
-                label: 'UDP',
-                selected: _connProtocolFilter == 'udp',
-                onTap: () => setState(() => _connProtocolFilter =
-                    _connProtocolFilter == 'udp' ? '' : 'udp')),
-          ]),
-        ],
-      ],
-    );
-  }
-
   Widget _connectionsContent(BuildContext context) {
-    final List<ActiveConnection> connections =
-        List<ActiveConnection>.of(engine.activeConnectionList);
-    final Map<String, int> hostCounts = <String, int>{};
-    for (final ActiveConnection c in connections) {
-      hostCounts[c.host] = (hostCounts[c.host] ?? 0) + 1;
-    }
-    connections.sort((ActiveConnection a, ActiveConnection b) => _compareSort(
-          trafficA: a.totalBytes,
-          trafficB: b.totalBytes,
-          timeA: a.since,
-          timeB: b.since,
-          connsA: hostCounts[a.host] ?? 1,
-          connsB: hostCounts[b.host] ?? 1,
-          nameA: a.host,
-          nameB: b.host,
-        ));
-    final String query = _connQuery.trim().toLowerCase();
-    bool matches(ActiveConnection c) {
-      if (_connDecisionFilter != null &&
-          _decisionKindOf(c.outbound, c.outboundType) != _connDecisionFilter) {
-        return false;
-      }
-      if (_connProtocolFilter.isNotEmpty &&
-          c.network.toLowerCase() != _connProtocolFilter) {
-        return false;
-      }
-      return query.isEmpty ||
-          c.host.toLowerCase().contains(query) ||
-          c.domain.toLowerCase().contains(query) ||
-          c.destination.toLowerCase().contains(query) ||
-          c.outbound.toLowerCase().contains(query) ||
-          c.rule.toLowerCase().contains(query) ||
-          c.network.toLowerCase().contains(query) ||
-          _originMatches(c.origin, query) ||
-          _originTitle(context, c.origin).toLowerCase().contains(query);
-    }
-
-    final List<ActiveConnection> filtered = connections.where(matches).toList();
+    _ensureSnapshot();
+    final List<ActiveConnection> connections = _snapLive;
+    final List<ActiveConnection> filtered = _visibleLive();
     String keyOf(ActiveConnection c) =>
         c.id.isNotEmpty ? c.id : '${c.host}@${c.since}';
-    final String scope =
-        'conn-$_sort-$_sortAscending-$_connDecisionFilter-$_connProtocolFilter';
+    final String scope = 'conn-${_filterStateKey()}';
     final bool stale = _orderStale(scope, filtered, keyOf);
     final List<ActiveConnection> ordered = _stabilize(scope, filtered, keyOf);
     final List<ActiveConnection> shown = ordered.take(_connCap).toList();
-    // Search + filters always render (even with no live rows) so
-    // the 状态 filter can still reach 已关闭.
+    // 通用「活跃」 drives the two halves: 活跃中 hides the
+    // closed fold, 已结束 shows only the closed list (unfolded),
+    // 全部 keeps live rows first with 已关闭 folded below.
+    final bool showLive = _activityFilter != _ActivityFilter.ended;
+    final bool showClosed = _activityFilter != _ActivityFilter.live;
+    final bool closedOpen =
+        _activityFilter == _ActivityFilter.ended || _closedExpanded;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        _connectionFilters(context),
-        ...<Widget>[
+        if (showLive) ...<Widget>[
           if (ordered.length > 1) _stableOrderRow(context, scope, stale),
           if (connections.isEmpty)
             _emptyRow(
@@ -2520,17 +3255,14 @@ class _InsightsPageState extends State<InsightsPage> {
               detail: _awaitingTrafficReport
                   ? context.pick('统计订阅未接通：暂不能判断连接明细，不代表没有流量。',
                       'Stats subscription not connected: connection details unknown, not zero traffic.')
-                  : context.pick('产生连接后逐条显示；刚关闭的在筛选「已关闭」里回看。',
-                      'Live rows appear here; just-closed ones are under the Closed filter.'),
+                  : context.pick('产生连接后逐条显示；刚关闭的在下方「已关闭」里回看。',
+                      'Live rows appear here; just-closed ones are under Closed below.'),
             )
           else if (ordered.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-              child: Text(
-                context.pick('没有匹配当前搜索/筛选的活动连接',
-                    'No live connection matches the search/filters'),
-                style: AppText.of(context).bodySmall(),
-              ),
+            _emptyFilterResult(
+              context,
+              context.pick('没有匹配当前筛选/搜索的活动连接',
+                  'No live connection matches the filters/search'),
             )
           else
             for (final ActiveConnection c in shown) _connectionRow(context, c),
@@ -2542,90 +3274,61 @@ class _InsightsPageState extends State<InsightsPage> {
             onCollapse: () => setState(() => _connCap = _connPage),
           ),
         ],
-        const SizedBox(height: AppSpacing.sm),
-        // 已关闭默认折叠：活跃是第一眼答案，关闭记录点开回看。
-        Semantics(
-          button: true,
-          expanded: _closedExpanded,
-          label: context.pick('已关闭 ${engine.recentClosedConnections.length}',
-              'Closed ${engine.recentClosedConnections.length}'),
-          child: Material(
-            color: context.palette.surfaceMuted,
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-            child: InkWell(
-              onTap: () => setState(() => _closedExpanded = !_closedExpanded),
+        if (showClosed) ...<Widget>[
+          if (showLive) const SizedBox(height: AppSpacing.sm),
+          // 已关闭默认折叠：活跃是第一眼答案，关闭记录点开回看。
+          Semantics(
+            button: true,
+            expanded: closedOpen,
+            label: context.pick(
+                '已关闭 ${_snapClosed.length}', 'Closed ${_snapClosed.length}'),
+            child: Material(
+              color: context.palette.surfaceMuted,
               borderRadius: BorderRadius.circular(AppRadius.pill),
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 44),
-                padding: const EdgeInsets.symmetric(
-                    horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
-                child: Row(
-                  children: <Widget>[
-                    const Icon(Icons.history_outlined, size: 18),
-                    const SizedBox(width: AppSpacing.xs),
-                    Expanded(
-                      child: Text(
-                        context.pick(
-                            '已关闭 ${engine.recentClosedConnections.length}',
-                            'Closed ${engine.recentClosedConnections.length}'),
-                        style: AppText.of(context)
-                            .bodySmall()
-                            .copyWith(fontWeight: FontWeight.w600),
+              child: InkWell(
+                onTap: () => setState(() => _closedExpanded = !_closedExpanded),
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                  child: Row(
+                    children: <Widget>[
+                      const Icon(Icons.history_outlined, size: 18),
+                      const SizedBox(width: AppSpacing.xs),
+                      Expanded(
+                        child: Text(
+                          context.pick('已关闭 ${_snapClosed.length}',
+                              'Closed ${_snapClosed.length}'),
+                          style: AppText.of(context)
+                              .bodySmall()
+                              .copyWith(fontWeight: FontWeight.w600),
+                        ),
                       ),
-                    ),
-                    Icon(
-                        _closedExpanded ? Icons.expand_less : Icons.expand_more,
-                        size: 20),
-                  ],
+                      Icon(closedOpen ? Icons.expand_less : Icons.expand_more,
+                          size: 20),
+                    ],
+                  ),
                 ),
               ),
             ),
           ),
-        ),
-        if (_closedExpanded) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          _closedList(context),
+          if (closedOpen) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            _closedList(context),
+          ],
         ],
       ],
     );
   }
 
   /// Recently closed (ring buffer, newest first), shown inside
-  /// the 连接 tab under the 状态 filter. Shares the unified
-  /// search and the route/protocol filters with live rows.
+  /// the 连接 tab. Shares the unified search and the whole
+  /// filter panel (generic + 规则/出口） with live rows.
   Widget _closedList(BuildContext context) {
-    final List<ClosedConnection> closed = engine.recentClosedConnections;
-    final String query = _connQuery.trim().toLowerCase();
-    final List<ClosedConnection> filtered = closed
-        .where((ClosedConnection c) =>
-            (_connDecisionFilter == null ||
-                _decisionKindOf(c.outbound, c.outboundType) ==
-                    _connDecisionFilter) &&
-            (_connProtocolFilter.isEmpty ||
-                c.network.toLowerCase() == _connProtocolFilter) &&
-            (query.isEmpty ||
-                c.host.toLowerCase().contains(query) ||
-                c.domain.toLowerCase().contains(query) ||
-                c.destination.toLowerCase().contains(query) ||
-                c.outbound.toLowerCase().contains(query) ||
-                c.rule.toLowerCase().contains(query) ||
-                _originMatches(c.origin, query) ||
-                _originTitle(context, c.origin).toLowerCase().contains(query)))
-        .toList();
-    final Map<String, int> hostCounts = <String, int>{};
-    for (final ClosedConnection c in filtered) {
-      hostCounts[c.host] = (hostCounts[c.host] ?? 0) + 1;
-    }
-    filtered.sort((ClosedConnection a, ClosedConnection b) => _compareSort(
-          trafficA: a.totalBytes,
-          trafficB: b.totalBytes,
-          timeA: a.closedAt,
-          timeB: b.closedAt,
-          connsA: hostCounts[a.host] ?? 1,
-          connsB: hostCounts[b.host] ?? 1,
-          nameA: a.host,
-          nameB: b.host,
-        ));
+    _ensureSnapshot();
+    final List<ClosedConnection> closed = _snapClosed;
+    final List<ClosedConnection> filtered = _visibleClosed();
     final List<ClosedConnection> shown = filtered.take(_closedCap).toList();
     if (closed.isEmpty) {
       return _emptyRow(
@@ -2641,13 +3344,10 @@ class _InsightsPageState extends State<InsightsPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         if (filtered.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.md),
-            child: Text(
-              context.pick('没有匹配当前搜索/筛选的已关闭连接',
-                  'No closed connection matches the search/filters'),
-              style: AppText.of(context).bodySmall(),
-            ),
+          _emptyFilterResult(
+            context,
+            context.pick('没有匹配当前筛选/搜索的已关闭连接',
+                'No closed connection matches the filters/search'),
           )
         else
           for (final ClosedConnection c in shown)
@@ -3247,6 +3947,18 @@ class _EngineCard extends StatefulWidget {
 class _EngineCardState extends State<_EngineCard> {
   late String _signature;
 
+  /// Signature checks are throttled: the first engine tick
+  /// after a quiet period checks immediately, bursts inside
+  /// the window coalesce into one trailing check, so a fast
+  /// traffic stream cannot make the card re-walk every list
+  /// (and rebuild) on every frame. Combined with the
+  /// quantized byte buckets in the signature itself, small
+  /// byte-only movements neither check nor repaint often.
+  static const int _minCheckIntervalMs = 150;
+  final Stopwatch _checkClock = Stopwatch()..start();
+  int _lastCheckMs = -_minCheckIntervalMs;
+  Timer? _trailingCheck;
+
   @override
   void initState() {
     super.initState();
@@ -3265,11 +3977,36 @@ class _EngineCardState extends State<_EngineCard> {
       oldWidget.engine.removeListener(_onEngineChanged);
       widget.engine.addListener(_onEngineChanged);
     }
+    // The parent rebuild already paints the latest data, so a
+    // pending trailing check is redundant. The throttle clock
+    // is deliberately not reset here: the next engine tick
+    // still checks immediately.
+    _trailingCheck?.cancel();
+    _trailingCheck = null;
     _signature = widget.signature();
   }
 
   void _onEngineChanged() {
     if (!widget.active) return;
+    final int elapsed = _checkClock.elapsedMilliseconds;
+    final int sinceLast = elapsed - _lastCheckMs;
+    if (sinceLast >= _minCheckIntervalMs) {
+      _lastCheckMs = elapsed;
+      _checkSignature();
+      return;
+    }
+    _trailingCheck ??= Timer(
+      Duration(milliseconds: _minCheckIntervalMs - sinceLast),
+      () {
+        _trailingCheck = null;
+        if (!mounted || !widget.active) return;
+        _lastCheckMs = _checkClock.elapsedMilliseconds;
+        _checkSignature();
+      },
+    );
+  }
+
+  void _checkSignature() {
     final String next = widget.signature();
     if (next == _signature) return;
     _signature = next;
@@ -3278,6 +4015,7 @@ class _EngineCardState extends State<_EngineCard> {
 
   @override
   void dispose() {
+    _trailingCheck?.cancel();
     widget.engine.removeListener(_onEngineChanged);
     super.dispose();
   }

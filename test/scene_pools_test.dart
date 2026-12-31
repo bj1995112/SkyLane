@@ -71,10 +71,15 @@ ExitPool _dedicated(RoutingProfile profile, String policyId) =>
     profile.pools.singleWhere(
         (ExitPool p) => p.generatedByRule && p.originRuleId == policyId);
 
-/// Every live purpose pool is the pristine template definition:
-/// include-all, auto-selected, no inherited members or pin.
+/// Every purpose template definition (live only when live
+/// wiring references it, otherwise stashed as a clone source)
+/// is pristine: include-all, auto-selected, no inherited
+/// members or pin.
 void _expectTemplatePurposePools(RoutingProfile profile) {
-  for (final ExitPool pool in profile.pools) {
+  for (final ExitPool pool in <ExitPool>[
+    ...profile.pools,
+    ...profile.preservedBuiltinPools.values,
+  ]) {
     if (!isBuiltinPoolId(pool.id) || pool.id == kFallbackPoolId) continue;
     expect(pool.includeAll, isTrue, reason: pool.id);
     expect(pool.selectorType, SelectorType.auto, reason: pool.id);
@@ -230,21 +235,35 @@ void main() {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
       engine.selectPreset('preset-full');
-      expect(engine.poolMembers(engine.profile.poolById(kAiPoolId)!),
+      // Templates exited the live list: definitions live in the
+      // stash as clone sources, edited there (the proxy page
+      // template fold writes the stash, never revives them).
+      expect(engine.profile.poolById(kAiPoolId), isNull);
+      expect(
+          engine.poolMembers(
+              engine.profile.preservedBuiltinPools[kAiPoolId]!),
           hasLength(3));
-      engine.upsertPool(ExitPool(
-        id: kAiPoolId,
-        name: 'AI池',
-        regionFilter: const <String>['US'],
+      engine.applyProfile(engine.profile.copyWith(
+        preservedBuiltinPools: <String, ExitPool>{
+          ...engine.profile.preservedBuiltinPools,
+          kAiPoolId: ExitPool(
+            id: kAiPoolId,
+            name: 'AI池',
+            regionFilter: const <String>['US'],
+          ),
+        },
       ));
+      expect(engine.profile.poolById(kAiPoolId), isNull);
       expect(
         engine
-            .poolMembers(engine.profile.poolById(kAiPoolId)!)
+            .poolMembers(engine.profile.preservedBuiltinPools[kAiPoolId]!)
             .map((ProxyNode n) => n.id),
         <String>['us1'],
       );
-      // Other pools are untouched.
-      expect(engine.poolMembers(engine.profile.poolById(kStreamingPoolId)!),
+      // Other templates are untouched.
+      expect(
+          engine.poolMembers(
+              engine.profile.preservedBuiltinPools[kStreamingPoolId]!),
           hasLength(3));
     });
   });
@@ -320,11 +339,16 @@ void main() {
         'region-pool-HK',
         'pool-importedhash',
         'chain-1700000000000',
-        kAiPoolId,
-        kStreamingPoolId,
         kFallbackPoolId,
       ]) {
         expect(engine.profile.poolById(id), isNotNull, reason: id);
+      }
+      // Purpose templates are clone sources in the stash, not
+      // live pools alongside the dedicated clones.
+      for (final String id in <String>[kAiPoolId, kStreamingPoolId]) {
+        expect(engine.profile.poolById(id), isNull, reason: id);
+        expect(engine.profile.preservedBuiltinPools[id], isNotNull,
+            reason: id);
       }
       // 隐私 ships the games policy disabled: no 游戏池 template,
       // but the games rule's dedicated pool stays with the rule.
@@ -388,7 +412,9 @@ void main() {
       expect(restored.pools.length, engine.profile.pools.length);
 
       engine.selectPreset('preset-daily');
-      expect(engine.profile.poolById(kAiPoolId)!.includeAll, isTrue);
+      expect(engine.profile.poolById(kAiPoolId), isNull);
+      expect(engine.profile.preservedBuiltinPools[kAiPoolId]!.includeAll,
+          isTrue);
       expect(_policy(engine.profile, 'policy-ai').poolId, aiDedicated.id);
       expect(_dedicated(engine.profile, 'policy-ai').originPoolId,
           'region-pool-HK');
@@ -427,11 +453,17 @@ void main() {
       expect(stashed.selectedNodeId, 'us1');
 
       engine.selectPreset('preset-daily');
-      expect(engine.profile.poolById(kAiPoolId)!.nodeIds, <String>['us1']);
-      expect(engine.profile.poolById(kAiPoolId)!.selectedNodeId, 'us1');
-      expect(engine.profile.poolById(kSocialPoolId)!.includeAll, isTrue);
-      expect(
-          engine.profile.preservedBuiltinPools.containsKey(kAiPoolId), isFalse);
+      // Back in a multi-pool scene the customized template is
+      // still a stashed clone source (not a live pool next to
+      // the dedicated clones), definition intact.
+      expect(engine.profile.poolById(kAiPoolId), isNull);
+      expect(engine.profile.preservedBuiltinPools[kAiPoolId]!.nodeIds,
+          <String>['us1']);
+      expect(engine.profile.preservedBuiltinPools[kAiPoolId]!.selectedNodeId,
+          'us1');
+      expect(engine.profile.poolById(kSocialPoolId), isNull);
+      expect(engine.profile.preservedBuiltinPools[kSocialPoolId]!.includeAll,
+          isTrue);
     });
 
     test('custom rule-set policy and its set survive a scene switch', () {
@@ -634,20 +666,22 @@ void main() {
         engine.selectPreset('preset-daily');
         _expectTemplatePurposePools(engine.profile);
         expect(engine.profile.poolById(kFallbackPoolId)!.selectedNodeId, 'hk1');
-        // The pool set is identical every round: 6 templates +
-        // 11 dedicated, no clone accumulation.
+        // The live pool set is identical every round: fallback +
+        // 11 dedicated (templates stashed as clone sources), no
+        // clone accumulation.
         final List<String> ids =
             engine.profile.pools.map((ExitPool p) => p.id).toList();
-        expect(ids.toSet(), hasLength(17));
+        expect(ids.toSet(), hasLength(12));
+        expect(engine.profile.preservedBuiltinPools, hasLength(5));
         dailyPoolIds ??= ids;
         expect(ids.toSet(), dailyPoolIds.toSet());
-        // Pristine purpose templates drop in 极简 instead of being
-        // stashed; the dedicated pools stay with their stashed
+        // Purpose templates stay stashed clone sources in 极简
+        // too; the dedicated pools stay with their stashed
         // bindings, so nothing accumulates across the round trip.
         engine.selectPreset('preset-minimal');
         expect(engine.profile.pools.map((ExitPool p) => p.id).toList(),
             <String>[kFallbackPoolId, ..._dedicatedPoolIds]);
-        expect(engine.profile.preservedBuiltinPools, isEmpty);
+        expect(engine.profile.preservedBuiltinPools, hasLength(5));
         expect(engine.profile.poolById(kFallbackPoolId)!.selectorType,
             SelectorType.manual);
       }
@@ -656,24 +690,32 @@ void main() {
       // defaults, and the AI rule's dedicated pool is untouched
       // by the template edit.
       engine.selectPreset('preset-daily');
-      engine.setPoolSelector(kAiPoolId,
-          selectorType: SelectorType.manual, selectedNodeId: 'us1');
+      engine.applyProfile(engine.profile.copyWith(
+        preservedBuiltinPools: <String, ExitPool>{
+          ...engine.profile.preservedBuiltinPools,
+          kAiPoolId: engine.profile.preservedBuiltinPools[kAiPoolId]!
+              .copyWith(
+                  selectorType: SelectorType.manual, selectedNodeId: 'us1'),
+        },
+      ));
       engine.selectPreset('preset-minimal');
       engine.selectPreset('preset-daily');
-      expect(engine.profile.poolById(kAiPoolId)!.selectorType,
+      expect(engine.profile.poolById(kAiPoolId), isNull);
+      expect(engine.profile.preservedBuiltinPools[kAiPoolId]!.selectorType,
           SelectorType.manual);
-      expect(engine.profile.poolById(kAiPoolId)!.selectedNodeId, 'us1');
+      expect(engine.profile.preservedBuiltinPools[kAiPoolId]!.selectedNodeId,
+          'us1');
       expect(_dedicated(engine.profile, 'policy-ai').selectorType,
           SelectorType.auto);
       expect(_dedicated(engine.profile, 'policy-ai').selectedNodeId, isNull);
-      expect(engine.profile.pools, hasLength(17));
+      expect(engine.profile.pools, hasLength(12));
       for (final String id in <String>[
         kStreamingPoolId,
         kGamePoolId,
         kSocialPoolId,
         kDevPoolId,
       ]) {
-        final ExitPool pool = engine.profile.poolById(id)!;
+        final ExitPool pool = engine.profile.preservedBuiltinPools[id]!;
         expect(pool.selectorType, SelectorType.auto, reason: id);
         expect(pool.selectedNodeId, isNull, reason: id);
         expect(pool.includeAll, isTrue, reason: id);
@@ -694,6 +736,12 @@ void main() {
                 : pool.copyWith(
                     selectorType: SelectorType.manual, selectedNodeId: 'hk1'))
             .toList(),
+        preservedBuiltinPools: <String, ExitPool>{
+          for (final MapEntry<String, ExitPool> e
+              in engine.profile.preservedBuiltinPools.entries)
+            e.key: e.value.copyWith(
+                selectorType: SelectorType.manual, selectedNodeId: 'hk1'),
+        },
       ));
       engine.selectPreset('preset-minimal');
       engine.selectPreset('preset-daily');
@@ -704,9 +752,13 @@ void main() {
         kSocialPoolId,
         kDevPoolId,
       ]) {
-        expect(engine.profile.poolById(id)!.selectorType, SelectorType.manual,
+        expect(engine.profile.poolById(id), isNull, reason: id);
+        expect(engine.profile.preservedBuiltinPools[id]!.selectorType,
+            SelectorType.manual,
             reason: id);
-        expect(engine.profile.poolById(id)!.selectedNodeId, 'hk1', reason: id);
+        expect(engine.profile.preservedBuiltinPools[id]!.selectedNodeId,
+            'hk1',
+            reason: id);
       }
     });
   });
@@ -784,9 +836,12 @@ void main() {
       expect(aiDedicated.originPoolId, kFallbackPoolId);
       expect(aiDedicated.name, 'AI 服务');
       expect(_policy(engine.profile, 'policy-ai').poolId, aiDedicated.id);
-      // The AI池 template the scene presets is a fresh template,
-      // not the inheriting pool — inheritance lives in the clone.
-      final ExitPool aiTemplate = engine.profile.poolById(kAiPoolId)!;
+      // The AI池 template the scene presets is a fresh stashed
+      // clone source, not the inheriting pool — inheritance
+      // lives in the clone.
+      expect(engine.profile.poolById(kAiPoolId), isNull);
+      final ExitPool aiTemplate =
+          engine.profile.preservedBuiltinPools[kAiPoolId]!;
       expect(aiTemplate.includeAll, isTrue);
       expect(aiTemplate.nodeIds, isEmpty);
       // A binding to the user's own pool clones that pool too;
@@ -798,10 +853,12 @@ void main() {
       expect(
           _policy(engine.profile, 'policy-social').poolId, socialDedicated.id);
       expect(engine.profile.poolById('pool-mine'), isNotNull);
-      // 6 templates + pool-mine + 11 dedicated, no duplicates.
-      expect(engine.profile.pools, hasLength(18));
+      // Live: fallback + pool-mine + 11 dedicated; the 5 purpose
+      // templates are stashed clone sources, no duplicates.
+      expect(engine.profile.pools, hasLength(13));
       expect(engine.profile.pools.map((ExitPool p) => p.id).toSet(),
-          hasLength(18));
+          hasLength(13));
+      expect(engine.profile.preservedBuiltinPools, hasLength(5));
     });
 
     test('only policies still on the catch-all inherit on switch', () {
@@ -851,8 +908,11 @@ void main() {
       expect(
           _policy(engine.profile, 'policy-ai').selectorType, SelectorType.auto);
       expect(_policy(engine.profile, 'policy-ai').selectedNodeId, isNull);
-      // The AI池 template is fresh — inheritance is in the clone.
-      final ExitPool aiTemplate = engine.profile.poolById(kAiPoolId)!;
+      // The AI池 template is fresh (stashed clone source) —
+      // inheritance is in the clone.
+      expect(engine.profile.poolById(kAiPoolId), isNull);
+      final ExitPool aiTemplate =
+          engine.profile.preservedBuiltinPools[kAiPoolId]!;
       expect(aiTemplate.includeAll, isTrue);
       expect(aiTemplate.nodeIds, isEmpty);
       expect(_policy(engine.profile, 'policy-streaming').selectorType,
@@ -864,7 +924,10 @@ void main() {
         (kSocialPoolId, 'policy-social'),
         (kDevPoolId, 'policy-dev'),
       ]) {
-        final ExitPool template = engine.profile.poolById(templateId)!;
+        expect(engine.profile.poolById(templateId), isNull,
+            reason: templateId);
+        final ExitPool template =
+            engine.profile.preservedBuiltinPools[templateId]!;
         expect(template.includeAll, isTrue, reason: templateId);
         expect(template.selectorType, SelectorType.auto, reason: templateId);
         expect(template.selectedNodeId, isNull, reason: templateId);
@@ -945,22 +1008,25 @@ void main() {
       expect(_dedicated(restored, 'policy-social').originPoolId, 'pool-mine');
 
       // The scene-template migration then only adds the missing
-      // purpose templates (fresh); bindings stay on the clones.
+      // purpose templates (fresh, stashed as clone sources);
+      // bindings stay on the clones, live list unchanged.
       final RoutingProfile migrated = migrateLegacyProfile(restored);
-      expect(migrated.pools, hasLength(18));
-      expect(migrated.poolById(kGamePoolId), isNotNull);
-      expect(migrated.poolById(kGamePoolId)!.includeAll, isTrue);
-      expect(migrated.poolById(kGamePoolId)!.nodeIds, isEmpty);
+      expect(migrated.pools, hasLength(13));
+      expect(migrated.poolById(kGamePoolId), isNull);
+      expect(migrated.preservedBuiltinPools, hasLength(5));
+      expect(migrated.preservedBuiltinPools[kGamePoolId]!.includeAll, isTrue);
+      expect(migrated.preservedBuiltinPools[kGamePoolId]!.nodeIds, isEmpty);
       expect(_policy(migrated, 'policy-games').poolId, gamesDedicated.id);
       expect(
           _dedicated(migrated, 'policy-games').nodeIds, <String>['hk1', 'jp1']);
 
       // Idempotent both ways: re-migrating and a JSON round-trip
       // clone nothing new.
-      expect(migrateLegacyProfile(migrated).pools, hasLength(18));
+      expect(migrateLegacyProfile(migrated).pools, hasLength(13));
       final RoutingProfile roundTripped =
           RoutingProfile.fromJson(migrated.toJson());
-      expect(roundTripped.pools, hasLength(18));
+      expect(roundTripped.pools, hasLength(13));
+      expect(roundTripped.preservedBuiltinPools, hasLength(5));
       expect(
         roundTripped.pools.where((ExitPool p) => p.generatedByRule),
         hasLength(11),

@@ -57,8 +57,11 @@ ProxyNode _node(String id, String name, String region) => ProxyNode(
         includeDirect: includeDirect,
         includeReject: includeReject,
       ),
+      // A live user pool, not the reserved AI template id:
+      // an unreferenced pool-ai template is stashed as a clone
+      // source and carries no current exit / chip by design.
       ExitPool(
-        id: 'pool-ai',
+        id: 'pool-extra',
         name: 'AI',
         nodeIds: <String>['n3'],
         selectorType: SelectorType.manual,
@@ -335,7 +338,14 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.byIcon(Icons.swap_horiz_outlined));
-    await tester.pump(const Duration(milliseconds: 500));
+    // Let the tab entrance (350ms fade+rise) actually tick to
+    // completion: one big pump is a single frame, whose ticker
+    // timestamp only starts the animation — the page would
+    // still sit translated down by the rise offset and the
+    // capsule would measure under the nav.
+    for (int i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     await tester.tap(find.textContaining('全部 ·'));
     await tester.pump(const Duration(milliseconds: 500));
 
@@ -357,9 +367,11 @@ void main() {
 
     // Deep in the list the capsule stays put and its centre is
     // really hit-testable (not covered by the nav).
-    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.drag(
+        find.byType(CustomScrollView).first, const Offset(0, -700));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.drag(find.byType(ListView).first, const Offset(0, -700));
+    await tester.drag(
+        find.byType(CustomScrollView).first, const Offset(0, -700));
     await tester.pump(const Duration(milliseconds: 500));
     capsuleRect = tester.getRect(capsule);
     expect(capsuleRect.bottom, lessThanOrEqualTo(navRect.top - 8));

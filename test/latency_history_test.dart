@@ -113,6 +113,23 @@ void main() {
       );
       expect(NodeLatency().failureLabel, LatencyLabels.unreachable);
       expect(NodeLatency(latencyMs: 10).failureLabel, isNull);
+      // Detailed reasons pass through the persisted label
+      // instead of collapsing to 未连通 (same wording as the
+      // live ProbeResult label, so restart changes nothing).
+      for (final String reason in const <String>[
+        'DNS 解析失败',
+        '连接被拒绝',
+        '网络不可达',
+        '连接被重置',
+        '代理认证失败',
+        '节点地址不完整',
+      ]) {
+        expect(NodeLatency(error: reason).failureLabel, reason);
+        expect(ProbeResult(error: reason).failureLabel, reason);
+      }
+      expect(NodeLatency(error: 'HTTP 407').failureLabel, 'HTTP 407');
+      expect(NodeLatency(error: 'UDP 协议不支持 TCP 测速').failureLabel,
+          LatencyLabels.udpUnsupported);
       expect(
         const ProbeResult(unsupported: true, error: 'UDP 协议不支持 TCP 测速')
             .failureLabel,
@@ -173,14 +190,43 @@ void main() {
       app.recordLatencies(<String, int?>{'hk1': 40});
       expect(app.latencyOf('hk1')!.history, hasLength(1));
       app.recordLatencies(<String, int?>{'hk1': 55});
-      app.recordLatencies(<String, int?>{'hk1': null}, source: 'urltest');
+      // A single failure does not overwrite the fresh success;
+      // a second consecutive failure confirms it.
+      final DateTime t0 = DateTime.now();
+      app.recordLatencyOutcomes(
+        <String, ({int? ms, String? error})>{
+          'hk1': (ms: null, error: '经代理未连通'),
+        },
+        source: 'urltest',
+        checkedAts: <String, DateTime>{
+          'hk1': t0.add(const Duration(seconds: 1)),
+        },
+      );
+      expect(app.latencyOf('hk1')!.latencyMs, 55);
+      app.recordLatencyOutcomes(
+        <String, ({int? ms, String? error})>{
+          'hk1': (ms: null, error: '经代理未连通'),
+        },
+        source: 'urltest',
+        checkedAts: <String, DateTime>{
+          'hk1': t0.add(const Duration(seconds: 4)),
+        },
+      );
       final NodeLatency latency = app.latencyOf('hk1')!;
-      expect(latency.history, hasLength(3));
+      expect(latency.history, hasLength(4));
       expect(latency.latencyMs, isNull);
       expect(latency.source, 'urltest');
       // Stats follow the latest source; no urltest success yet.
       expect(latency.averageMs, isNull);
-      app.recordLatencies(<String, int?>{'hk1': 70}, source: 'urltest');
+      app.recordLatencyOutcomes(
+        <String, ({int? ms, String? error})>{
+          'hk1': (ms: 70, error: null),
+        },
+        source: 'urltest',
+        checkedAts: <String, DateTime>{
+          'hk1': t0.add(const Duration(seconds: 5)),
+        },
+      );
       expect(app.latencyOf('hk1')!.averageMs, 70);
     });
 

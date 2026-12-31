@@ -300,7 +300,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(CurrentNodeBanner), findsOneWidget);
-    expect(find.text('当前节点'), findsOneWidget);
+    expect(find.text('本池当前节点'), findsOneWidget);
     // Banner + member row both name the current node.
     expect(find.text('节点 02'), findsNWidgets(2));
     expect(find.textContaining('手动固定 · VLESS'), findsOneWidget);

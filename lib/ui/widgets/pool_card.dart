@@ -43,7 +43,10 @@ bool poolIsRuleExclusivePool(core.ExitPool pool) =>
 
 /// Short scope label for a pool card: 规则专属池 for a rule's
 /// own cloned pool, 预置模板池 for a built-in template,
-/// 模板池 for a manually created one.
+/// 规则模板池 for a manually created one. The label is the
+/// template-vs-exclusive distinction wherever both kinds
+/// appear; a preset template that left the live list is a
+/// clone source only and does not show on home.
 String poolScopeLabel(BuildContext context, core.ExitPool pool) {
   if (poolIsRuleExclusivePool(pool)) {
     return context.pick('规则专属池', 'Rule pool');
@@ -51,7 +54,7 @@ String poolScopeLabel(BuildContext context, core.ExitPool pool) {
   if (core.isReservedBuiltinPoolId(pool.id)) {
     return context.pick('预置模板池', 'Preset template pool');
   }
-  return context.pick('模板池', 'Template pool');
+  return context.pick('规则模板池', 'Rule template pool');
 }
 
 /// What editing this pool actually affects, stated on the
@@ -64,17 +67,21 @@ String poolScopeNote(BuildContext context, core.ExitPool pool) {
   if (poolIsRuleExclusivePool(pool)) {
     return context.pick(
       '这是某条规则的专属池：改它只影响那条规则，'
-          '原模板池与其他规则都不受影响。',
+          '原模板池、其他规则和默认出口都不受影响。',
       'This is one rule\'s own pool: editing it affects only '
-          'that rule, never the template pool or other rules.',
+          'that rule, never the template pool, other rules or '
+          'the default exit.',
     );
   }
   return context.pick(
-    '这是模板池：改它只影响模板本身、兜底出口和之后新建规则时克隆的来源，'
+    '这是模板池：改它只影响模板本身和之后新建规则时克隆的来源；'
+        '只有它正是默认出口池时，未命中规则的流量才跟着变，'
         '已经克隆出的规则专属池不会跟着变。',
     'This is a template pool: editing it affects only the '
-        'template itself, the fallback exit and what new rules '
-        'clone from — rule pools cloned earlier do not change.',
+        'template itself and what new rules clone from; '
+        'unmatched traffic follows only when this pool is the '
+        'default exit pool, and rule pools cloned earlier do '
+        'not change.',
   );
 }
 
@@ -193,37 +200,47 @@ String poolTimingLine({
       '${attemptIsLatest ? ' · 全部失败' : ''}$next';
 }
 
-/// [label] with a leading flag emoji removed from the node
-/// name, for when the region badge already shows that flag:
-/// `当前 🇯🇵 日本高速02…` reads `当前 日本高速02…`, and a
-/// chain label loses only its first hop's flag (later hops keep
-/// theirs — the badge does not show them). Callers keep
-/// assembling `当前 ${node.name}` untouched; the de-duplication
-/// lives here so every surface gets it. Without a flag badge
-/// (no/invalid region code) the label is returned as-is, since
-/// the emoji is then the only region cue.
+/// Pool-card current-node label, normalised in this one place
+/// for every surface （代理 / 策略 / 首页）:
+///
+///  * the scope is always spelled out — a bare `当前 X` reads
+///    as the global/default exit, so it becomes `本池当前 X`
+///    (this pool's current node only; the default exit is
+///    named as such on the home card). Labels already carrying
+///    `本池当前` and chain-hop labels pass through;
+///  * a leading flag emoji is removed from the node name when
+///    the region badge already shows that flag:
+///    `当前 🇯🇵 日本高速02…` reads `本池当前 日本高速02…`, and
+///    a chain label loses only its first hop's flag (later
+///    hops keep theirs — the badge does not show them).
+///    Without a flag badge (no/invalid region code) the emoji
+///    stays, since it is then the only region cue.
 String _currentLabelForDisplay(String label, String regionCode) {
-  if (RegionBadge.flagOf(regionCode) == null) return label;
   String prefix = '';
   String rest = label;
-  if (rest.startsWith('当前')) {
-    prefix = '当前 ';
+  if (rest.startsWith('本池当前')) {
+    prefix = '本池当前 ';
+    rest = rest.substring(4).trimLeft();
+  } else if (rest.startsWith('当前')) {
+    prefix = '本池当前 ';
     rest = rest.substring(2).trimLeft();
   } else {
     final RegExpMatch? match =
         RegExp(r'^Current[:：]?\s+', caseSensitive: false).firstMatch(rest);
     if (match != null) {
-      prefix = match.group(0)!;
+      prefix = 'Pool: ';
       rest = rest.substring(match.end);
     }
   }
-  final String stripped = _stripLeadingFlag(rest.trimLeft());
-  if (stripped == rest.trimLeft()) return label;
-  final String name = stripped.trimLeft();
-  // A name that is only a flag keeps its original label rather
-  // than collapsing to a bare 当前.
-  if (name.isEmpty) return label;
-  return '$prefix$name';
+  final String name = rest.trimLeft();
+  if (RegionBadge.flagOf(regionCode) == null) {
+    return prefix.isEmpty ? label : '$prefix$name';
+  }
+  final String stripped = _stripLeadingFlag(name).trimLeft();
+  // A name that is only a flag keeps its (scope-prefixed)
+  // label rather than collapsing to a bare 本池当前.
+  if (stripped.isEmpty) return prefix.isEmpty ? label : '$prefix$name';
+  return '$prefix$stripped';
 }
 
 /// [text] without a flag emoji at its very start: a regional

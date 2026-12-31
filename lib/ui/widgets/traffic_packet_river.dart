@@ -251,6 +251,9 @@ double packetRiverSpeed(num bytesPerSecond) {
 /// Motion rules, same contract as the home ring:
 /// * disconnected / off-tab ([active] false): ticker stopped,
 ///   lanes drawn dimmed and still;
+/// * while the home list is scrolling: ticker stopped, lanes
+///   frozen (only the connection orb keeps animating), resuming
+///   with no phase jump when scrolling ends;
 /// * system reduced motion wins over everything: still frame;
 /// * `homeAnimation == 'stopAfter'`: flows for a few seconds
 ///   after connecting (or after the card appears connected),
@@ -287,68 +290,54 @@ class TrafficPacketRiver extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // One merged ticker drives both lanes (animation budget):
+    // a frame rebuilds this card's painter once, not once per
+    // lane. Per-lane rest / wake semantics are kept inside
+    // _PacketPhase, so the graphic and motion are unchanged.
     return _PacketPhase(
       connected: connected,
       homeAnimation: homeAnimation,
       active: active,
-      targetBps: connected ? downloadBps.toDouble() : 0,
-      speedForBps: packetRiverSpeed,
-      initialPhase: 0.18,
+      lanes: <_PacketLane>[
+        _PacketLane(
+          targetBps: connected ? downloadBps.toDouble() : 0,
+          speedForBps: packetRiverSpeed,
+          initialPhase: 0.18,
+        ),
+        _PacketLane(
+          targetBps: connected ? uploadBps.toDouble() : 0,
+          speedForBps: packetRiverSpeed,
+          initialPhase: 0.62,
+        ),
+      ],
       builder:
-          (BuildContext context, double downloadPhase, double smoothedDown) =>
-              _PacketPhase(
-        connected: connected,
-        homeAnimation: homeAnimation,
-        active: active,
-        targetBps: connected ? uploadBps.toDouble() : 0,
-        speedForBps: packetRiverSpeed,
-        initialPhase: 0.62,
-        builder:
-            (BuildContext context, double uploadPhase, double smoothedUp) =>
-                RepaintBoundary(
-          child: CustomPaint(
-            painter: TrafficPacketRiverPainter(
-              points: points,
-              downloadBps: connected ? smoothedDown : 0,
-              uploadBps: connected ? smoothedUp : 0,
-              downloadPhase: downloadPhase,
-              uploadPhase: uploadPhase,
-              dimmed: !connected,
-            ),
-            size: Size.infinite,
+          (BuildContext context, List<double> phases, List<double> smoothed) =>
+              RepaintBoundary(
+        child: CustomPaint(
+          painter: TrafficPacketRiverPainter(
+            points: points,
+            downloadBps: connected ? smoothed[0] : 0,
+            uploadBps: connected ? smoothed[1] : 0,
+            downloadPhase: phases[0],
+            uploadPhase: phases[1],
+            dimmed: !connected,
           ),
+          size: Size.infinite,
         ),
       ),
     );
   }
 }
 
-/// One integrated packet phase + exponentially smoothed rate,
-/// with the shared home motion contract: disconnected /
-/// off-tab / reduced-motion / rested (`stopAfter` window
-/// elapsed) all freeze the phase where it is; otherwise the
-/// smoothed rate chases [targetBps] with a ≈ 0.7 s time
-/// constant and the phase advances at `speedForBps(smoothed)`,
-/// so a live rate change — including an instantaneous 0
-/// sample — eases density and speed instead of stopping the
-/// stream dead or making packets jump. A rested `stopAfter`
-/// stream wakes for another window when the real rate moves
-/// markedly (norm shift ≥ 0.15, roughly a ×3 rate change);
-/// small sample jitter never keeps it awake.
-class _PacketPhase extends StatefulWidget {
-  const _PacketPhase({
-    required this.connected,
-    required this.homeAnimation,
-    required this.active,
+/// One lane of a [_PacketPhase]: its latest real rate sample,
+/// the phase speed that sample maps to, and where its phase
+/// starts.
+class _PacketLane {
+  const _PacketLane({
     required this.targetBps,
     required this.speedForBps,
     required this.initialPhase,
-    required this.builder,
   });
-
-  final bool connected;
-  final String homeAnimation;
-  final bool active;
 
   /// Latest real rate sample (bytes/s); 0 while disconnected.
   final double targetBps;
@@ -358,10 +347,50 @@ class _PacketPhase extends StatefulWidget {
   /// connections but no bytes), 0 freezes the stream.
   final double Function(double smoothedBps) speedForBps;
   final double initialPhase;
+}
+
+/// Integrated packet phases + exponentially smoothed rates for
+/// one or more lanes, driven by a single merged ticker (the
+/// river's download + upload lanes share it, so a frame costs
+/// one setState / painter rebuild, not one per lane), with the
+/// shared home motion contract: disconnected / off-tab /
+/// reduced-motion / rested (`stopAfter` window elapsed) all
+/// freeze a lane's phase where it is; otherwise the smoothed
+/// rate chases the lane's target with a ≈ 0.7 s time constant
+/// and the phase advances at `speedForBps(smoothed)`, so a
+/// live rate change — including an instantaneous 0 sample —
+/// eases density and speed instead of stopping the stream
+/// dead or making packets jump. A rested `stopAfter` lane
+/// wakes for another window when its real rate moves markedly
+/// (norm shift ≥ 0.15, roughly a ×3 rate change); small sample
+/// jitter never keeps it awake. Rest / wake stay per lane,
+/// exactly as when each lane had its own ticker.
+///
+/// Scroll budget: while the nearest enclosing [Scrollable] is
+/// scrolling (drag or ballistic), the ticker stops and every
+/// lane freezes — home scrolling then only animates the
+/// connection orb, which is driven elsewhere. The `stopAfter`
+/// rest window is also paused while scrolling, so a long
+/// scroll cannot silently rest the stream; scrolling end
+/// resumes flow (and re-arms the window) with no phase jump,
+/// because the tick clock restarts on resume.
+class _PacketPhase extends StatefulWidget {
+  const _PacketPhase({
+    required this.connected,
+    required this.homeAnimation,
+    required this.active,
+    required this.lanes,
+    required this.builder,
+  });
+
+  final bool connected;
+  final String homeAnimation;
+  final bool active;
+  final List<_PacketLane> lanes;
   final Widget Function(
     BuildContext context,
-    double phase,
-    double smoothedBps,
+    List<double> phases,
+    List<double> smoothedBps,
   ) builder;
 
   @override
@@ -383,38 +412,58 @@ class _PacketPhaseState extends State<_PacketPhase>
   static const double _wakeNormShift = 0.15;
 
   late final Ticker _ticker;
-  Timer? _stopTimer;
+  final List<Timer?> _stopTimers = <Timer?>[];
   Duration? _lastTick;
   bool _reduceMotion = false;
-  bool _rested = false;
 
-  /// Rate when the stream rested; wake compares against it, so
+  /// Nearest enclosing scroll position, for the scroll pause.
+  ScrollPosition? _scrollPosition;
+  bool _scrolling = false;
+
+  final List<bool> _rested = <bool>[];
+
+  /// Rate when each lane rested; wake compares against it, so
   /// slow drift across many samples still wakes eventually.
-  double _restedBps = 0;
-  late double _phase = widget.initialPhase;
+  final List<double> _restedBps = <double>[];
+  final List<double> _phases = <double>[];
 
   /// Starts at the first real sample: a card that appears
   /// already connected shows its real density at once, only
   /// later changes are smoothed.
-  late double _smoothedBps = widget.targetBps;
-
-  bool get _hasMotion =>
-      widget.targetBps > 0 ||
-      _smoothedBps > _restBps ||
-      widget.speedForBps(_smoothedBps) > 0;
-
-  bool get _shouldFlow =>
-      widget.connected &&
-      widget.active &&
-      !_reduceMotion &&
-      !_rested &&
-      _hasMotion;
+  final List<double> _smoothedBps = <double>[];
 
   @override
   void initState() {
     super.initState();
+    for (final _PacketLane lane in widget.lanes) {
+      _stopTimers.add(null);
+      _rested.add(false);
+      _restedBps.add(0);
+      _phases.add(lane.initialPhase);
+      _smoothedBps.add(lane.targetBps);
+    }
     _ticker = createTicker(_onTick);
     _syncMotion(restartRestWindow: true);
+  }
+
+  bool _laneHasMotion(int i) =>
+      widget.lanes[i].targetBps > 0 ||
+      _smoothedBps[i] > _restBps ||
+      widget.lanes[i].speedForBps(_smoothedBps[i]) > 0;
+
+  bool _laneShouldFlow(int i) =>
+      widget.connected &&
+      widget.active &&
+      !_reduceMotion &&
+      !_scrolling &&
+      !_rested[i] &&
+      _laneHasMotion(i);
+
+  bool get _shouldFlow {
+    for (int i = 0; i < widget.lanes.length; i++) {
+      if (_laneShouldFlow(i)) return true;
+    }
+    return false;
   }
 
   @override
@@ -426,10 +475,34 @@ class _PacketPhaseState extends State<_PacketPhase>
       if (reduce) {
         // Still frame, but a representative one: density from
         // the real current rate, not a half-decayed tail.
-        _smoothedBps = widget.targetBps;
+        for (int i = 0; i < widget.lanes.length; i++) {
+          _smoothedBps[i] = widget.lanes[i].targetBps;
+        }
       }
       _syncMotion(restartRestWindow: false);
     }
+    // Scroll pause: follow the nearest enclosing scrollable.
+    // maybeOf registers a dependency, so a reparent into a
+    // different scrollable re-attaches here.
+    final ScrollPosition? position = Scrollable.maybeOf(context)?.position;
+    if (!identical(position, _scrollPosition)) {
+      _scrollPosition?.isScrollingNotifier.removeListener(_onScrollChanged);
+      _scrollPosition = position;
+      _scrolling = position?.isScrollingNotifier.value ?? false;
+      position?.isScrollingNotifier.addListener(_onScrollChanged);
+      _syncMotion(restartRestWindow: false);
+    }
+  }
+
+  void _onScrollChanged() {
+    if (!mounted) return;
+    final bool scrolling = _scrollPosition?.isScrollingNotifier.value ?? false;
+    if (scrolling == _scrolling) return;
+    _scrolling = scrolling;
+    // Freeze on scroll start, resume (and re-arm the stopAfter
+    // window) on scroll end. No setState: the frozen frame is
+    // already painted, and the resume tick repaints.
+    _syncMotion(restartRestWindow: false);
   }
 
   @override
@@ -441,31 +514,48 @@ class _PacketPhaseState extends State<_PacketPhase>
     if (!widget.connected) {
       // No stale tail across a disconnect: the dimmed still
       // frame and the next session both start clean.
-      _smoothedBps = 0;
-      _rested = false;
+      for (int i = 0; i < widget.lanes.length; i++) {
+        _smoothedBps[i] = 0;
+        _rested[i] = false;
+      }
     } else if (reconnected) {
-      _smoothedBps = widget.targetBps;
-      _rested = false;
+      for (int i = 0; i < widget.lanes.length; i++) {
+        _smoothedBps[i] = widget.lanes[i].targetBps;
+        _rested[i] = false;
+      }
     }
     if (reactivated || modeChanged) {
-      _rested = false;
+      for (int i = 0; i < _rested.length; i++) {
+        _rested[i] = false;
+      }
     }
-    if (_rested &&
-        widget.active &&
-        !_reduceMotion &&
-        (trafficRateNormForBps(widget.targetBps) -
-                    trafficRateNormForBps(_restedBps))
-                .abs() >=
-            _wakeNormShift) {
-      // Marked real-rate change wakes a rested stopAfter
-      // stream for one more window; reduced motion and
-      // disconnected still win over the wake.
-      _rested = false;
-      _syncMotion(restartRestWindow: true);
+    bool woke = false;
+    if (widget.active && !_reduceMotion) {
+      for (int i = 0; i < widget.lanes.length; i++) {
+        if (_rested[i] &&
+            (trafficRateNormForBps(widget.lanes[i].targetBps) -
+                        trafficRateNormForBps(_restedBps[i]))
+                    .abs() >=
+                _wakeNormShift) {
+          // Marked real-rate change wakes a rested stopAfter
+          // lane for one more window; reduced motion and
+          // disconnected still win over the wake. While
+          // scrolling the lane stays frozen until scroll end.
+          _rested[i] = false;
+          _stopTimers[i]?.cancel();
+          _stopTimers[i] = null;
+          woke = true;
+        }
+      }
+    }
+    if (woke) {
+      _syncMotion(restartRestWindow: false);
       return;
     }
     if (_reduceMotion) {
-      _smoothedBps = widget.targetBps;
+      for (int i = 0; i < widget.lanes.length; i++) {
+        _smoothedBps[i] = widget.lanes[i].targetBps;
+      }
     }
     _syncMotion(
       restartRestWindow: reconnected || reactivated || modeChanged,
@@ -473,30 +563,35 @@ class _PacketPhaseState extends State<_PacketPhase>
   }
 
   void _syncMotion({required bool restartRestWindow}) {
-    if (restartRestWindow) {
-      _stopTimer?.cancel();
-      _stopTimer = null;
-    }
-    if (widget.connected &&
-        widget.active &&
-        !_reduceMotion &&
-        widget.homeAnimation != 'always' &&
-        !_rested) {
-      // stopAfter: same few-seconds window as the home ring.
-      // Only arm once per window — rate samples rebuild this
-      // widget every couple of seconds and must not keep
-      // pushing the rest moment out.
-      _stopTimer ??= Timer(const Duration(seconds: 8), () {
-        if (!mounted) return;
-        setState(() {
-          _rested = true;
-          _restedBps = widget.targetBps;
+    for (int i = 0; i < widget.lanes.length; i++) {
+      if (restartRestWindow) {
+        _stopTimers[i]?.cancel();
+        _stopTimers[i] = null;
+      }
+      if (widget.connected &&
+          widget.active &&
+          !_reduceMotion &&
+          !_scrolling &&
+          widget.homeAnimation != 'always' &&
+          !_rested[i]) {
+        // stopAfter: same few-seconds window as the home ring.
+        // Only arm once per window — rate samples rebuild this
+        // widget every couple of seconds and must not keep
+        // pushing the rest moment out. Scrolling pauses the
+        // window (timer cancelled above by the else branch on
+        // the scroll-start sync, re-armed on scroll end).
+        _stopTimers[i] ??= Timer(const Duration(seconds: 8), () {
+          if (!mounted) return;
+          setState(() {
+            _rested[i] = true;
+            _restedBps[i] = widget.lanes[i].targetBps;
+          });
+          _syncMotion(restartRestWindow: false);
         });
-        _syncMotion(restartRestWindow: false);
-      });
-    } else {
-      _stopTimer?.cancel();
-      _stopTimer = null;
+      } else {
+        _stopTimers[i]?.cancel();
+        _stopTimers[i] = null;
+      }
     }
     if (_shouldFlow) {
       if (!_ticker.isActive) {
@@ -520,32 +615,40 @@ class _PacketPhaseState extends State<_PacketPhase>
     final double dt = math.min(rawDt, 2);
     setState(() {
       final double k = 1 - math.exp(-dt / _tauSeconds);
-      _smoothedBps += (widget.targetBps - _smoothedBps) * k;
-      if (widget.targetBps <= 0 && _smoothedBps <= _restBps) {
-        _smoothedBps = 0;
-      }
-      final double speed = widget.speedForBps(_smoothedBps);
-      if (speed > 0) {
-        _phase = (_phase + dt * speed) % 1;
+      for (int i = 0; i < widget.lanes.length; i++) {
+        if (!_laneShouldFlow(i)) continue;
+        final _PacketLane lane = widget.lanes[i];
+        _smoothedBps[i] += (lane.targetBps - _smoothedBps[i]) * k;
+        if (lane.targetBps <= 0 && _smoothedBps[i] <= _restBps) {
+          _smoothedBps[i] = 0;
+        }
+        final double speed = lane.speedForBps(_smoothedBps[i]);
+        if (speed > 0) {
+          _phases[i] = (_phases[i] + dt * speed) % 1;
+        }
       }
     });
-    if (!_hasMotion) {
-      // Decayed to a true rest (or idle drift ended): stop
-      // ticking until a new sample rebuilds with motion.
+    if (!_shouldFlow) {
+      // Every lane decayed to a true rest (or idle drift
+      // ended): stop ticking until a new sample rebuilds with
+      // motion.
       _syncMotion(restartRestWindow: false);
     }
   }
 
   @override
   void dispose() {
-    _stopTimer?.cancel();
+    _scrollPosition?.isScrollingNotifier.removeListener(_onScrollChanged);
+    for (final Timer? timer in _stopTimers) {
+      timer?.cancel();
+    }
     _ticker.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) =>
-      widget.builder(context, _phase, _smoothedBps);
+      widget.builder(context, _phases, _smoothedBps);
 }
 
 /// Particle density for the 实时进出 stream (both lanes):
@@ -672,20 +775,25 @@ class TrafficFlowParticles extends StatelessWidget {
       connected: connected,
       homeAnimation: homeAnimation,
       active: active,
-      targetBps: connected ? totalBps.toDouble() : 0,
-      speedForBps: (double smoothedBps) => flowParticleSpeed(
-        appTotal: flow.appTotal,
-        totalBps: smoothedBps,
-        connected: connected,
-      ),
-      initialPhase: 0.08,
-      builder: (BuildContext context, double phase, double smoothedBps) =>
-          RepaintBoundary(
+      lanes: <_PacketLane>[
+        _PacketLane(
+          targetBps: connected ? totalBps.toDouble() : 0,
+          speedForBps: (double smoothedBps) => flowParticleSpeed(
+            appTotal: flow.appTotal,
+            totalBps: smoothedBps,
+            connected: connected,
+          ),
+          initialPhase: 0.08,
+        ),
+      ],
+      builder:
+          (BuildContext context, List<double> phases, List<double> smoothed) =>
+              RepaintBoundary(
         child: CustomPaint(
           painter: TrafficFlowParticlesPainter(
             flow: flow,
-            totalBps: connected ? smoothedBps : 0,
-            phase: phase,
+            totalBps: connected ? smoothed[0] : 0,
+            phase: phases[0],
             dimmed: !connected,
           ),
           size: Size.infinite,
@@ -751,6 +859,13 @@ class TrafficFlowParticlesPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round,
     );
     final int count = kinds.length;
+    // Paints are hoisted out of the particle loop and recoloured
+    // in place: a frame allocates three Paints per lane, not
+    // three per particle. Colours / radii are unchanged.
+    final Paint glowPaint = Paint();
+    final Paint corePaint = Paint();
+    final Paint highlightPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.9 * alpha);
     for (int i = 0; i < count; i++) {
       final double slot = (i + 0.5) / count;
       final double moving = top ? slot + phase : slot - phase;
@@ -758,21 +873,11 @@ class TrafficFlowParticlesPainter extends CustomPainter {
       final Offset point = _lanePoint(size, t, top: top);
       final Color color = trafficDecisionColor(kinds[i]);
       final double radius = 1.4 + ((i * 23) % 10) / 10 * 0.9;
-      canvas.drawCircle(
-        point,
-        radius * 1.8,
-        Paint()..color = color.withValues(alpha: 0.12 * alpha),
-      );
-      canvas.drawCircle(
-        point,
-        radius,
-        Paint()..color = color.withValues(alpha: 0.95 * alpha),
-      );
-      canvas.drawCircle(
-        point,
-        radius * 0.42,
-        Paint()..color = Colors.white.withValues(alpha: 0.9 * alpha),
-      );
+      glowPaint.color = color.withValues(alpha: 0.12 * alpha);
+      canvas.drawCircle(point, radius * 1.8, glowPaint);
+      corePaint.color = color.withValues(alpha: 0.95 * alpha);
+      canvas.drawCircle(point, radius, corePaint);
+      canvas.drawCircle(point, radius * 0.42, highlightPaint);
     }
   }
 
@@ -791,13 +896,16 @@ class TrafficFlowParticlesPainter extends CustomPainter {
       final int laneCount = count == 0
           ? 0
           : math.min(flowLaneParticleCap(size.width), (count + 1) ~/ 2);
+      // Both lanes carry the same decision-kind split; allocate
+      // it once per paint, not once per lane.
+      final List<DecisionKind> kinds = flowParticleKinds(flow, laneCount);
       _paintLane(
         canvas,
         size,
         top: true,
         guideColor: _cyan,
         alpha: alpha,
-        kinds: flowParticleKinds(flow, laneCount),
+        kinds: kinds,
       );
       _paintLane(
         canvas,
@@ -805,7 +913,7 @@ class TrafficFlowParticlesPainter extends CustomPainter {
         top: false,
         guideColor: _pink,
         alpha: alpha,
-        kinds: flowParticleKinds(flow, laneCount),
+        kinds: kinds,
       );
       // Yellow core: size, pulse depth and glow all follow the
       // rate norm, so a trickle barely breathes and a fast
@@ -991,6 +1099,15 @@ class TrafficPacketRiverPainter extends CustomPainter {
     if (metrics.isEmpty) return;
     final ui.PathMetric metric = metrics.first;
     if (metric.length <= 0) return;
+    // Hoisted paints, recoloured never (one colour per lane):
+    // three Paints per lane per frame instead of three per
+    // packet. Colours / radii are unchanged.
+    final Paint glowPaint = Paint()
+      ..color = color.withValues(alpha: 0.12 * alpha);
+    final Paint corePaint = Paint()
+      ..color = color.withValues(alpha: 0.95 * alpha);
+    final Paint highlightPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.9 * alpha);
     for (int i = 0; i < count; i++) {
       // Deterministic pseudo-random spread: stable per packet,
       // no flicker between frames. Download packets travel
@@ -1004,21 +1121,9 @@ class TrafficPacketRiverPainter extends CustomPainter {
       final double wobble = math.sin((i * 2.39) + phase * math.pi * 4) * 2.4;
       final Offset centre = tangent.position + Offset(0, wobble);
       final double radius = 1.2 + ((i * 29) % 10) / 10 * 1.4;
-      canvas.drawCircle(
-        centre,
-        radius * 2,
-        Paint()..color = color.withValues(alpha: 0.12 * alpha),
-      );
-      canvas.drawCircle(
-        centre,
-        radius,
-        Paint()..color = color.withValues(alpha: 0.95 * alpha),
-      );
-      canvas.drawCircle(
-        centre,
-        radius * 0.45,
-        Paint()..color = Colors.white.withValues(alpha: 0.9 * alpha),
-      );
+      canvas.drawCircle(centre, radius * 2, glowPaint);
+      canvas.drawCircle(centre, radius, corePaint);
+      canvas.drawCircle(centre, radius * 0.45, highlightPaint);
     }
   }
 

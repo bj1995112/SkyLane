@@ -26,13 +26,47 @@ class ProbeResult {
 
   /// Unified failure wording （超时 / 未连通 / UDP 不支持）; null
   /// when [ok]. Unsupported is its own category, not a failure.
-  String? get failureLabel => ok
-      ? null
-      : unsupported
-          ? LatencyLabels.udpUnsupported
-          : (error?.contains('超时') ?? false)
-              ? LatencyLabels.timeout
-              : LatencyLabels.unreachable;
+  String? get failureLabel {
+    if (ok) return null;
+    if (unsupported) return LatencyLabels.udpUnsupported;
+    // Detailed reasons stay detailed instead of collapsing
+    // every failure into 未连通 (DNS / refused / auth / HTTP);
+    // shared with the persisted NodeLatency label.
+    return detailedLatencyFailureLabel(error);
+  }
+}
+
+/// Classify a dial/HTTP failure into a user-readable reason.
+/// Shared by the TCP probe and the engine's through-proxy
+/// per-node probe so both surfaces word failures the same.
+String probeFailureReason(Object error) {
+  final String raw = '$error';
+  final String lower = raw.toLowerCase();
+  if (lower.contains('timed out') || lower.contains('timeout')) {
+    return '连接超时';
+  }
+  if (lower.contains('failed host lookup') ||
+      lower.contains('no address associated') ||
+      lower.contains('name or service not known') ||
+      lower.contains('nodename nor servname') ||
+      lower.contains('temporary failure in name resolution')) {
+    return 'DNS 解析失败';
+  }
+  if (lower.contains('connection refused')) return '连接被拒绝';
+  if (lower.contains('network is unreachable') ||
+      lower.contains('no route to host') ||
+      lower.contains('host is unreachable')) {
+    return '网络不可达';
+  }
+  if (lower.contains('connection reset') ||
+      lower.contains('broken pipe') ||
+      lower.contains('connection closed')) {
+    return '连接被重置';
+  }
+  if (lower.contains('407') || lower.contains('proxy authentication')) {
+    return '代理认证失败';
+  }
+  return raw;
 }
 
 bool isTcpProbeable(ProxyProtocol protocol) => switch (protocol) {
@@ -72,31 +106,57 @@ Future<ProbeResult> probeNode(
     // ("Connection timed out"), not a TimeoutException; normalise
     // it so the UI labels the node 超时 instead of 未连通/未测速.
     final String raw = e.osError?.message ?? e.message;
-    final String lower = raw.toLowerCase();
-    if (lower.contains('timed out') ||
-        lower.contains('timeout') ||
-        watch.elapsed >= timeout) {
+    if (watch.elapsed >= timeout && !raw.toLowerCase().contains('refused')) {
       return const ProbeResult(error: '连接超时');
     }
-    return ProbeResult(error: raw);
+    return ProbeResult(error: probeFailureReason(raw));
   } on TimeoutException {
     return const ProbeResult(error: '连接超时');
   } catch (e) {
-    return ProbeResult(error: e.toString());
+    return ProbeResult(error: probeFailureReason(e));
   } finally {
     socket?.destroy();
   }
 }
 
-/// Probes [nodes] with bounded concurrency (default 8 workers,
+/// Probes [nodes] with bounded concurrency (default 4 workers,
 /// 5 s per-node timeout), reporting progress and each result as
 /// it lands. [isCancelled] is checked before starting each node;
 /// probes already in flight finish (bounded by [timeout]) and
 /// their results are still returned. Returns node id -> result
 /// for every node actually probed.
+/// In-flight TCP probes shared across concurrent [probeNodes]
+/// calls (template pool + dedicated pool sweeps over the same
+/// members must not dial a node twice at once). Keyed by node
+/// identity + endpoint + connector identity (tests injecting
+/// different connectors never share).
+final Map<String, Future<ProbeResult>> _tcpProbeInFlight =
+    <String, Future<ProbeResult>>{};
+
+Future<ProbeResult> _probeNodeShared(
+  ProxyNode node, {
+  required Duration timeout,
+  Future<Socket> Function(String host, int port, {Duration? timeout})?
+      connector,
+}) {
+  final String key = '${node.id}\u0000${node.protocol.name}\u0000'
+      '${node.server}\u0000${node.port}\u0000${connector?.hashCode ?? 0}';
+  final Future<ProbeResult>? existing = _tcpProbeInFlight[key];
+  if (existing != null) return existing;
+  late final Future<ProbeResult> run;
+  run =
+      probeNode(node, timeout: timeout, connector: connector).whenComplete(() {
+    if (identical(_tcpProbeInFlight[key], run)) {
+      _tcpProbeInFlight.remove(key);
+    }
+  });
+  _tcpProbeInFlight[key] = run;
+  return run;
+}
+
 Future<Map<String, ProbeResult>> probeNodes(
   List<ProxyNode> input, {
-  int concurrency = 8,
+  int concurrency = 4,
   Duration timeout = const Duration(seconds: 5),
   void Function(int done, int total)? onProgress,
   void Function(ProxyNode node, ProbeResult result)? onResult,
@@ -123,7 +183,7 @@ Future<Map<String, ProbeResult>> probeNodes(
     while (index < nodes.length && !(isCancelled?.call() ?? false)) {
       final ProxyNode node = nodes[index++];
       final ProbeResult result =
-          await probeNode(node, timeout: timeout, connector: connector);
+          await _probeNodeShared(node, timeout: timeout, connector: connector);
       results[node.id] = result;
       done++;
       onResult?.call(node, result);
@@ -136,7 +196,7 @@ Future<Map<String, ProbeResult>> probeNodes(
     for (int i = 0; i < workers; i++) worker(),
   ]);
   // First-sweep failures are often transient: cold DNS, carrier
-  // NAT, and 8 simultaneous SYNs to the same host getting rate
+  // NAT, and simultaneous SYNs to the same host getting rate
   // limited look exactly like dead nodes, yet the same nodes
   // pass once connected (kernel urltest dials with its own
   // resolver and pacing). Retry each failure once at low
@@ -150,11 +210,10 @@ Future<Map<String, ProbeResult>> probeNodes(
   if (retry.isNotEmpty && !(isCancelled?.call() ?? false)) {
     int retryIndex = 0;
     Future<void> retryWorker() async {
-      while (retryIndex < retry.length &&
-          !(isCancelled?.call() ?? false)) {
+      while (retryIndex < retry.length && !(isCancelled?.call() ?? false)) {
         final ProxyNode node = retry[retryIndex++];
-        final ProbeResult result =
-            await probeNode(node, timeout: timeout, connector: connector);
+        final ProbeResult result = await _probeNodeShared(node,
+            timeout: timeout, connector: connector);
         results[node.id] = result;
         onResult?.call(node, result);
       }
@@ -167,7 +226,6 @@ Future<Map<String, ProbeResult>> probeNodes(
   }
   return results;
 }
-
 
 /// Data-plane health probe for the local mixed inbound: TCP
 /// connect + SOCKS5 greeting offering no-auth and

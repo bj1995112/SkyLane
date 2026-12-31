@@ -130,8 +130,9 @@ void main() {
       (WidgetTester tester) async {
     await _pumpPoolCard(tester);
     // The badge shows 🇯🇵, so the node name does not repeat it;
-    // the 当前 prefix semantics stay.
-    const String shown = '当前 日本高速02|BGP|流媒体';
+    // the scope prefix is spelled out: 本池当前, never a bare
+    // 当前 that could read as the default exit.
+    const String shown = '本池当前 日本高速02|BGP|流媒体';
     expect(find.text(shown), findsOneWidget);
     expect(find.text('🇯🇵'), findsOneWidget);
     final Text current = tester.widget<Text>(find.text(shown));
@@ -157,8 +158,8 @@ void main() {
     final double longHeight =
         tester.getSize(find.byType(PoolCardHeader)).height;
     await _pumpPoolCard(tester, currentLabel: '当前 🇯🇵 日本01');
-    expect(find.text('当前 日本01'), findsOneWidget);
-    expect(_exceeded(tester, '当前 日本01'), isFalse);
+    expect(find.text('本池当前 日本01'), findsOneWidget);
+    expect(_exceeded(tester, '本池当前 日本01'), isFalse);
     final double shortHeight =
         tester.getSize(find.byType(PoolCardHeader)).height;
     // Wrapping is a cap, not a floor: the short card is exactly
@@ -177,7 +178,7 @@ void main() {
       (WidgetTester tester) async {
     // No space between flag and name.
     await _pumpPoolCard(tester, currentLabel: '当前 🇯🇵日本高速02|BGP|流媒体');
-    expect(find.text('当前 日本高速02|BGP|流媒体'), findsOneWidget);
+    expect(find.text('本池当前 日本高速02|BGP|流媒体'), findsOneWidget);
     expect(find.text('🇯🇵'), findsOneWidget);
 
     // Chain label: only the first hop's flag is de-duplicated,
@@ -196,11 +197,12 @@ void main() {
       currentLabel: '当前 \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}'
           '\u{E006E}\u{E0067}\u{E007F} 伦敦01',
     );
-    expect(find.text('当前 伦敦01'), findsOneWidget);
+    expect(find.text('本池当前 伦敦01'), findsOneWidget);
 
-    // No flag badge: the emoji is the only region cue, keep it.
+    // No flag badge: the emoji is the only region cue, keep
+    // it — the 本池当前 scope prefix still applies.
     await _pumpPoolCard(tester, regionCode: '');
-    expect(find.text('当前 🇯🇵 日本高速02|BGP|流媒体'), findsOneWidget);
+    expect(find.text('本池当前 🇯🇵 日本高速02|BGP|流媒体'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -208,7 +210,7 @@ void main() {
       (WidgetTester tester) async {
     for (final double scale in <double>[1.3, 2]) {
       await _pumpPoolCard(tester, width: 320, textScale: scale);
-      const String shown = '当前 日本高速02|BGP|流媒体';
+      const String shown = '本池当前 日本高速02|BGP|流媒体';
       expect(find.text(shown), findsOneWidget, reason: 'scale $scale');
       expect(
         tester.widget<Text>(find.text(shown)).maxLines,
@@ -237,7 +239,7 @@ void main() {
       metaLine: '45 nodes · 40 healthy',
       timingLine: '02:18 tested · next 02:33',
     );
-    const String shown = 'Current Japan 02|BGP|Media';
+    const String shown = 'Pool: Japan 02|BGP|Media';
     expect(find.text(shown), findsOneWidget);
     expect(find.text('🇯🇵'), findsOneWidget);
     expect(_exceeded(tester, shown), isFalse);

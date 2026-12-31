@@ -624,8 +624,11 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    _disposed = true;
     _autoUpdateTimer?.cancel();
     super.dispose();
   }
@@ -635,6 +638,7 @@ class AppController extends ChangeNotifier {
   bool _saveScheduled = false;
 
   void _persist() {
+    if (_disposed) return; // late async callbacks after dispose
     _stateRevision++;
     if (!identical(_state.activeProfile, _lastPersistedProfile)) {
       _lastPersistedProfile = _state.activeProfile;
@@ -874,11 +878,19 @@ class AppController extends ChangeNotifier {
   /// [NodeLatency.history] (capped, oldest dropped) for the
   /// average/min/jitter summary. Info pseudo-nodes are never
   /// recorded.
-  void recordLatencies(Map<String, int?> results, {String source = 'tcp'}) {
-    _recordLatencies(<String, ({int? ms, String? error})>{
-      for (final MapEntry<String, int?> e in results.entries)
-        e.key: (ms: e.value, error: null),
-    }, source: source);
+  void recordLatencies(
+    Map<String, int?> results, {
+    String source = 'tcp',
+    Map<String, DateTime>? checkedAts,
+  }) {
+    _recordLatencies(
+      <String, ({int? ms, String? error})>{
+        for (final MapEntry<String, int?> e in results.entries)
+          e.key: (ms: e.value, error: null),
+      },
+      source: source,
+      checkedAts: checkedAts,
+    );
   }
 
   /// [recordLatencies] for full [ProbeResult]s: keeps the failure
@@ -889,25 +901,35 @@ class AppController extends ChangeNotifier {
   void recordProbeResults(
     Map<String, ProbeResult> results, {
     String source = 'tcp',
+    Map<String, DateTime>? checkedAts,
   }) {
-    _recordLatencies(<String, ({int? ms, String? error})>{
-      for (final MapEntry<String, ProbeResult> e in results.entries)
-        if (!e.value.unsupported)
-          e.key: (ms: e.value.latencyMs, error: e.value.error),
-    }, source: source);
+    _recordLatencies(
+      <String, ({int? ms, String? error})>{
+        for (final MapEntry<String, ProbeResult> e in results.entries)
+          if (!e.value.unsupported)
+            e.key: (ms: e.value.latencyMs, error: e.value.error),
+      },
+      source: source,
+      checkedAts: checkedAts,
+    );
   }
 
   /// [recordLatencies] with explicit failure reasons, for callers
   /// that know why a probe failed (kernel urltest timeouts).
+  /// [checkedAts] carries each result's real measurement time
+  /// when the caller knows it (kernel group reports): a stale
+  /// report must never overwrite a newer measurement.
   void recordLatencyOutcomes(
     Map<String, ({int? ms, String? error})> results, {
     required String source,
+    Map<String, DateTime>? checkedAts,
   }) =>
-      _recordLatencies(results, source: source);
+      _recordLatencies(results, source: source, checkedAts: checkedAts);
 
   void _recordLatencies(
     Map<String, ({int? ms, String? error})> results, {
     required String source,
+    Map<String, DateTime>? checkedAts,
   }) {
     if (results.isEmpty) return;
     // Info + xhttp nodes never record latency: a stale probe
@@ -920,9 +942,27 @@ class AppController extends ChangeNotifier {
           n.id,
     };
     final DateTime now = DateTime.now();
+    bool changedAny = false;
     results.forEach((String id, ({int? ms, String? error}) r) {
       if (infoIds.contains(id)) return;
       final NodeLatency? previous = _state.nodeLatencies[id];
+      DateTime at = checkedAts?[id] ?? now;
+      // Second-granular kernel stamps: a stored record inside
+      // the report's second is not definitely newer; keep the
+      // headline clock monotonic instead of dropping the write.
+      if (previous?.checkedAt != null &&
+          at.isBefore(previous!.checkedAt!) &&
+          previous.checkedAt!.difference(at) < const Duration(seconds: 1)) {
+        at = previous.checkedAt!;
+      }
+      // Stale report guard: an older measurement (e.g. a kernel
+      // group report stamped before a per-node success landed)
+      // never overwrites the newer headline, success or failure.
+      // Equal stamps are the same round's double-report and the
+      // duplicate check below handles them.
+      if (previous?.checkedAt != null && at.isBefore(previous!.checkedAt!)) {
+        return;
+      }
       final List<NodeLatencySample> history = <NodeLatencySample>[
         ...?previous?.history,
       ];
@@ -933,30 +973,40 @@ class AppController extends ChangeNotifier {
       final bool duplicate = last != null &&
           last.latencyMs == r.ms &&
           last.source == source &&
-          now.difference(last.checkedAt) < const Duration(seconds: 2);
+          at.difference(last.checkedAt).abs() < const Duration(seconds: 2);
       if (!duplicate) {
         history.add(NodeLatencySample(
-          checkedAt: now,
+          checkedAt: at,
           latencyMs: r.ms,
           source: source,
           error: r.error,
         ));
       }
-      // A timeout is absence of evidence, not evidence of death:
-      // it must not overwrite a still-fresh good measurement
-      // (one congested sweep used to blank every node's latency).
-      // The timeout still lands in history; the headline value
-      // keeps its original checkedAt so its age stays honest.
-      // Non-timeout failures (refused / unreachable) are real
-      // evidence and do overwrite, as does a timeout once the
-      // good value is over an hour old.
-      final bool timeoutFailure =
-          r.ms == null && (r.error?.contains('超时') ?? false);
-      if (timeoutFailure &&
+      // A single failure is not yet evidence of death: it must
+      // not overwrite a still-fresh good measurement (one
+      // congested sweep used to blank every node's latency).
+      // The failure lands in history; only a second consecutive
+      // failure (a failure sample already recorded after the
+      // good headline) confirms it and takes the headline over,
+      // as does any failure once the good value is over an hour
+      // old. Probe paths also retest once before reporting, so
+      // a confirmed failure normally arrives as the second one.
+      final bool priorFailureSinceSuccess = previous != null &&
+          previous.checkedAt != null &&
+          history.any((NodeLatencySample sample) =>
+              sample.latencyMs == null &&
+              sample.checkedAt.isAfter(previous.checkedAt!) &&
+              // The same round's double-report (group event +
+              // round result, <2 s apart) is one measurement,
+              // not a confirmation.
+              (at.difference(sample.checkedAt) >= const Duration(seconds: 2) ||
+                  sample.error != r.error));
+      if (r.ms == null &&
           previous != null &&
           previous.ok &&
           previous.checkedAt != null &&
-          now.difference(previous.checkedAt!) < const Duration(hours: 1)) {
+          at.difference(previous.checkedAt!) < const Duration(hours: 1) &&
+          !priorFailureSinceSuccess) {
         _state.nodeLatencies[id] = NodeLatency(
           latencyMs: previous.latencyMs,
           checkedAt: previous.checkedAt,
@@ -967,13 +1017,18 @@ class AppController extends ChangeNotifier {
       } else {
         _state.nodeLatencies[id] = NodeLatency(
           latencyMs: r.ms,
-          checkedAt: now,
+          checkedAt: at,
           source: source,
           error: r.error,
           history: history,
         );
       }
+      changedAny = true;
     });
+    // Batch落账一次通知： a whole sweep lands with one persist /
+    // notify, and a batch that changed nothing (all stale /
+    // info nodes) notifies nobody.
+    if (!changedAny) return;
     _latencyRevision++;
     _persist();
   }

@@ -1128,6 +1128,7 @@ class ExitPool {
     this.originRuleId,
     this.originPoolId,
     this.generatedByRule = false,
+    this.showOnHome = true,
   })  : urltestUrl = _normalizedUrltestUrl(urltestUrl),
         nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[],
@@ -1265,6 +1266,35 @@ class ExitPool {
   /// marker loads as false and migration re-clones.
   final bool generatedByRule;
 
+  /// Whether this pool is shown in the home multi-pool area.
+  /// A per-pool display attribute (not an AppSettings item, so
+  /// it does not join the settings 一键推荐 registry): preset
+  /// template pools, manually created pools and rule-dedicated
+  /// pools all default to shown, and the user can hide any of
+  /// them from the proxy page pool card. Old JSON without the
+  /// key loads as shown; only an explicit false is serialised,
+  /// so untouched pools keep their previous JSON shape. A
+  /// stashed preset template (see
+  /// [RoutingProfile.preservedBuiltinPools]) keeps its flag in
+  /// the stash and still counts for home display through
+  /// [RoutingProfile.homePools] — hiding it there is the same
+  /// switch, not a second setting.
+  final bool showOnHome;
+
+  /// True when this pool is one rule's dedicated pool （专属池）:
+  /// the generatedByRule flag, or an origin rule left by an
+  /// older build that only stamped [originRuleId].
+  bool get isDedicatedPool => generatedByRule || originRuleId != null;
+
+  /// True for a built-in purpose template pool (AI / 流媒体 /
+  /// 游戏 / 社交 / 开发）: a clone source for new rules, never
+  /// the catch-all. Unreferenced ones leave the live pool list
+  /// for [RoutingProfile.preservedBuiltinPools] (see
+  /// [stashUnreferencedTemplatePools]); referenced ones stay
+  /// live and are labelled as such.
+  bool get isBuiltinTemplatePool =>
+      isReservedBuiltinPoolId(id) && id != kReservedFallbackPoolId;
+
   static String? _normalizedUrltestUrl(String? raw) {
     final String trimmed = (raw ?? '').trim();
     return trimmed.isEmpty ? null : trimmed;
@@ -1315,6 +1345,7 @@ class ExitPool {
     String? originPoolId,
     bool clearOriginPoolId = false,
     bool? generatedByRule,
+    bool? showOnHome,
   }) {
     return ExitPool(
       id: id,
@@ -1349,6 +1380,7 @@ class ExitPool {
       originPoolId:
           clearOriginPoolId ? null : (originPoolId ?? this.originPoolId),
       generatedByRule: generatedByRule ?? this.generatedByRule,
+      showOnHome: showOnHome ?? this.showOnHome,
     );
   }
 
@@ -1379,6 +1411,7 @@ class ExitPool {
         originRuleId: originRuleId,
         originPoolId: originPoolId,
         generatedByRule: generatedByRule,
+        showOnHome: showOnHome,
       );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -1412,6 +1445,9 @@ class ExitPool {
         if (originRuleId != null) 'originRuleId': originRuleId,
         if (originPoolId != null) 'originPoolId': originPoolId,
         if (generatedByRule) 'generatedByRule': true,
+        // Omitted when shown (the default), so pools the user
+        // never hid serialise exactly as before showOnHome.
+        if (!showOnHome) 'showOnHome': false,
       };
 
   factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
@@ -1442,6 +1478,9 @@ class ExitPool {
         originRuleId: _strOrNull(json['originRuleId']),
         originPoolId: _strOrNull(json['originPoolId']),
         generatedByRule: _bool(json['generatedByRule']),
+        // Old JSON has no key: shown, matching the preset /
+        // manual / dedicated default.
+        showOnHome: _bool(json['showOnHome'], true),
       );
 }
 
@@ -2940,14 +2979,18 @@ class RoutingProfile {
   /// switch that can.
   final String? preservedFinalPoolId;
 
-  /// Customized built-in purpose pools (AI / 流媒体 / …) stashed
-  /// while the active scene does not preset them, keyed by pool
-  /// id. Scene switches remove purpose pools the target scene
-  /// does not own instead of leaving them in the pool list, but
-  /// the user's edits (members, selector, pick) are kept here
-  /// and restored when a scene that presets the pool returns.
-  /// Pristine pools are not stashed — they recreate fresh.
-  /// Empty in profiles saved before scene pool pruning existed.
+  /// Built-in purpose template pools (AI / 流媒体 / …) kept out
+  /// of the live pool list, keyed by pool id. Template pools
+  /// are clone sources only: a template no live wiring
+  /// references (no policy binding / fallback / chain hop, not
+  /// the final exit) lives here instead of in [pools] — see
+  /// [stashUnreferencedTemplatePools] — whether it is pristine
+  /// or carries user edits (members, selector, pick,
+  /// showOnHome), so the proxy page template fold and the rule
+  /// editor clone-source picker read one definition. A
+  /// referenced template stays in [pools] and has no entry
+  /// here (the live definition supersedes any stash copy).
+  /// Empty in profiles saved before template pools converged.
   final Map<String, ExitPool> preservedBuiltinPools;
 
   /// Pool-id repairs [RoutingProfile.fromJson] had to make
@@ -2967,6 +3010,90 @@ class RoutingProfile {
       if (p.id == id) return p;
     }
     return null;
+  }
+
+  /// The pool definition for [id] wherever it lives: the live
+  /// pool first, else the stashed preset template. Clone-source
+  /// pickers and template displays resolve through this, never
+  /// [poolById] alone — an unreferenced template is stashed by
+  /// design and must still be selectable / editable.
+  ExitPool? poolOrPreservedById(String? id) =>
+      poolById(id) ?? (id == null ? null : preservedBuiltinPools[id]);
+
+  /// Whether [poolId] is a stashed preset template (not live).
+  bool isPreservedTemplatePool(String? poolId) =>
+      poolId != null &&
+      poolById(poolId) == null &&
+      preservedBuiltinPools.containsKey(poolId);
+
+  /// Pool ids live wiring references: every policy's binding,
+  /// fallback pool and chain-hop pools, plus the final exit.
+  /// Provenance ([ExitPool.originPoolId]), stashed scene
+  /// bindings and the stashed final exit are NOT references —
+  /// those definitions live in the stash by design. This is
+  /// the set that keeps a preset template in the live list.
+  Set<String> get referencedPoolIds => <String>{
+        for (final FlowPolicy policy in policies)
+          ...<String?>[
+            policy.poolId,
+            policy.fallbackPoolId,
+            ...policy.hopPoolIds,
+          ].whereType<String>(),
+        if (finalPoolId != null) finalPoolId!,
+      };
+
+  bool isPoolReferenced(String poolId) => referencedPoolIds.contains(poolId);
+
+  /// Clone sources a new rule may pick: every live
+  /// non-dedicated pool (fallback / manual / imported / chain,
+  /// plus a referenced preset template) and every stashed
+  /// preset template not already live, templates in reserved
+  /// order after the live pools. Another rule's dedicated pool
+  /// is never a clone source.
+  List<ExitPool> get cloneSourcePools => <ExitPool>[
+        for (final ExitPool pool in pools)
+          if (!pool.isDedicatedPool) pool,
+        for (final String id in kReservedBuiltinPoolNames.keys)
+          if (id != kReservedFallbackPoolId &&
+              poolById(id) == null &&
+              preservedBuiltinPools[id] != null)
+            preservedBuiltinPools[id]!,
+      ];
+
+  /// Pools the home multi-pool area shows, in display order:
+  /// the fallback pool, live preset templates (in reserved
+  /// order), manual / imported / chain pools, then
+  /// rule-dedicated pools — each only while its
+  /// [ExitPool.showOnHome] is on (the default for every kind).
+  /// However many are on, that many show. A stashed preset
+  /// template ([preservedBuiltinPools], clone source only)
+  /// never shows here — same live-pool口径 as the dashboard,
+  /// which iterates [pools]: template + its exclusive clones
+  /// side by side would be duplicates, and the exclusive pool
+  /// is the live one. A template returns to this list only
+  /// when it becomes live again (referenced / default exit).
+  List<ExitPool> get homePools {
+    final List<ExitPool> out = <ExitPool>[];
+    final ExitPool? fallback = poolById(kReservedFallbackPoolId);
+    if (fallback != null && fallback.showOnHome) out.add(fallback);
+    for (final String id in kReservedBuiltinPoolNames.keys) {
+      if (id == kReservedFallbackPoolId) continue;
+      final ExitPool? template = poolById(id);
+      if (template != null && template.showOnHome) out.add(template);
+    }
+    for (final ExitPool pool in pools) {
+      if (!pool.showOnHome ||
+          pool.id == kReservedFallbackPoolId ||
+          pool.isBuiltinTemplatePool ||
+          pool.isDedicatedPool) {
+        continue;
+      }
+      out.add(pool);
+    }
+    for (final ExitPool pool in pools) {
+      if (pool.showOnHome && pool.isDedicatedPool) out.add(pool);
+    }
+    return out;
   }
 
   CustomRulesetSource? customRulesetSourceById(String? id) {
@@ -3184,8 +3311,9 @@ class RoutingProfile {
       pools,
       missingSelectorPolicyIds: missingSelectorIds,
       finalPoolId: _strOrNull(json['finalPoolId']),
+      preservedPools: preservedBuiltinPools,
     );
-    return RoutingProfile(
+    final RoutingProfile loaded = RoutingProfile(
       id: _str(json['id']),
       name: _str(json['name']),
       description: _str(json['description']),
@@ -3244,6 +3372,12 @@ class RoutingProfile {
       preservedBuiltinPools: preservedBuiltinPools,
       loadPoolIdRepairs: poolIdRepairs,
     );
+    // Stock convergence: templates migration just unreferenced
+    // (and any already unreferenced in the saved document)
+    // exit the live list for the stash on load, so a profile
+    // saved by an older build lands in the same shape a scene
+    // switch produces. Referenced templates stay live.
+    return stashUnreferencedTemplatePools(loaded);
   }
 }
 
@@ -3376,6 +3510,10 @@ ExitPool clonePoolForRule({
     originRuleId: ruleId,
     originPoolId: template.id,
     generatedByRule: true,
+    // A new dedicated pool defaults to shown on home even
+    // when its template was hidden: hiding the template hides
+    // the template card, not every rule cloned from it.
+    showOnHome: true,
   );
 }
 
@@ -3449,7 +3587,7 @@ RoutingProfile removePolicyWithDedicatedPool(
     name = '${source.name} 副本 ${suffix++}';
   }
   final ExitPool? sourcePool = source.action.type == FlowActionType.route
-      ? profile.poolById(source.poolId)
+      ? profile.poolOrPreservedById(source.poolId)
       : null;
   // Legacy fold, mirroring migrateSimpleGroupPolicies: only a
   // template-bound, non-chain, non-direct-pin rule carries a
@@ -3562,8 +3700,15 @@ RoutingProfile removePolicyWithDedicatedPool(
   List<ExitPool> pools, {
   Set<String> missingSelectorPolicyIds = const <String>{},
   String? finalPoolId,
+  Map<String, ExitPool> preservedPools = const <String, ExitPool>{},
 }) {
+  // A rule bound to a stashed preset template (it exited the
+  // live list as a clone source) still clones that template:
+  // the stash is a definition source here, never an output
+  // pool — the clone lands in [pools], the template stays
+  // stashed.
   final Map<String, ExitPool> poolById = <String, ExitPool>{
+    ...preservedPools,
     for (final ExitPool pool in pools) pool.id: pool,
   };
   final List<ExitPool> outPools = List<ExitPool>.of(pools);
@@ -3689,12 +3834,76 @@ RoutingProfile removePolicyWithDedicatedPool(
   return (policies: outPolicies, pools: outPools);
 }
 
+/// Moves preset template pools out of the live pool list:
+/// a built-in purpose template (AI / 流媒体 / 游戏 / 社交 /
+/// 开发） that no live wiring references — no policy binding,
+/// fallback pool or chain hop, and not the final exit (see
+/// [RoutingProfile.referencedPoolIds]) — moves to
+/// [RoutingProfile.preservedBuiltinPools], where it remains
+/// available purely as a clone source for new rules and as a
+/// home-display card. Stock profiles saved while templates
+/// sat in the live list converge on load / apply / scene
+/// landing through here; pristine and customized templates
+/// stash alike (the definition, showOnHome included, is kept
+/// exactly, never recreated fresh over user edits). A
+/// referenced template stays live — the UI labels it as
+/// referenced — and any stale stash copy of a live pool is
+/// dropped so one id never carries two definitions. The
+/// fallback pool, manual / imported / chain pools and
+/// rule-dedicated pools never move. Returns [profile] itself
+/// when nothing needed moving, so callers can identity-check.
+RoutingProfile stashUnreferencedTemplatePools(RoutingProfile profile) {
+  final Set<String> referenced = profile.referencedPoolIds;
+  final List<ExitPool> live = <ExitPool>[];
+  final Map<String, ExitPool> stash =
+      Map<String, ExitPool>.of(profile.preservedBuiltinPools);
+  var changed = false;
+  for (final ExitPool pool in profile.pools) {
+    if (pool.isBuiltinTemplatePool && !referenced.contains(pool.id)) {
+      // The live definition is the newest one; it supersedes
+      // any older stash copy of the same template.
+      stash[pool.id] = pool;
+      changed = true;
+    } else {
+      live.add(pool);
+    }
+  }
+  final Set<String> liveIds = <String>{
+    for (final ExitPool pool in live) pool.id,
+  };
+  final int stashBefore = stash.length;
+  stash.removeWhere((String id, ExitPool pool) => liveIds.contains(id));
+  if (stash.length != stashBefore) changed = true;
+  // The reverse direction: a stashed template live wiring now
+  // references (a rule bound straight to it before migration
+  // could clone, a fallback / hop / final exit naming it)
+  // returns to the live list — referenced templates are live
+  // and labelled, never dangling references into the stash.
+  for (final String id in kReservedBuiltinPoolNames.keys) {
+    final ExitPool? stashed = stash[id];
+    if (stashed != null && referenced.contains(id)) {
+      live.add(stashed);
+      stash.remove(id);
+      changed = true;
+    }
+  }
+  if (!changed) return profile;
+  return profile.copyWith(pools: live, preservedBuiltinPools: stash);
+}
+
 /// [migrateSimpleGroupPolicies] over a whole profile; returns
 /// the profile itself when nothing needed rewriting. The
 /// engine applies this at its profile-entry points (load via
 /// [RoutingProfile.fromJson], applyProfile, import, scene /
 /// preset merge) so every pool-bound rule lands on its own
-/// dedicated pool however the profile arrived.
+/// dedicated pool however the profile arrived. Template-pool
+/// convergence ([stashUnreferencedTemplatePools]) runs last:
+/// migration rebinds template-bound rules onto dedicated
+/// clones, and the templates they left behind — now
+/// unreferenced — exit the live list for the stash, while a
+/// template live wiring still references (a direct pin's
+/// retained clone source, a fallback / hop / final exit)
+/// stays live.
 RoutingProfile migrateProfileSimpleGroups(
   RoutingProfile profile, {
   Set<String> missingSelectorPolicyIds = const <String>{},
@@ -3705,11 +3914,13 @@ RoutingProfile migrateProfileSimpleGroups(
     profile.pools,
     missingSelectorPolicyIds: missingSelectorPolicyIds,
     finalPoolId: profile.finalPoolId,
+    preservedPools: profile.preservedBuiltinPools,
   );
-  return identical(migrated.policies, profile.policies) &&
+  final RoutingProfile out = identical(migrated.policies, profile.policies) &&
           identical(migrated.pools, profile.pools)
       ? profile
       : profile.copyWith(policies: migrated.policies, pools: migrated.pools);
+  return stashUnreferencedTemplatePools(out);
 }
 
 /// Re-keys duplicate/empty pool ids in a loaded pool list:

@@ -48,6 +48,42 @@ enum ImportScope {
   nodesAndTemplate,
 }
 
+/// Signature of everything the proxy page actually renders,
+/// used to short-circuit controller/engine notifications that
+/// change none of it — above all kernel traffic frames, which
+/// notify the engine about once a second while connected and
+/// used to re-sync and rebuild this whole page every time
+/// even though no traffic number is shown here. Controller
+/// mutations (subscriptions, nodes, favorites, settings,
+/// profile writes) move [stateRevision]; latency landings
+/// move [latencyRevision]; engine profile edits replace the
+/// profile object ([profileIdentity]); kernel re-picks move
+/// a pool's current node/basis; probe rounds move the timing
+/// stamps. [minuteBucket] lets relative probe-timing text
+/// refresh at most once a minute instead of per traffic
+/// frame. Anything not in here is not rendered by this page.
+@visibleForTesting
+int proxyPageSyncSignature({
+  required int stateRevision,
+  required int latencyRevision,
+  required int profileIdentity,
+  required bool connected,
+  required String? primaryPoolId,
+  required Iterable<Object?> poolCurrents,
+  required Iterable<Object?> poolTimings,
+  required int minuteBucket,
+}) =>
+    Object.hash(
+      stateRevision,
+      latencyRevision,
+      profileIdentity,
+      connected,
+      primaryPoolId,
+      Object.hashAll(poolCurrents),
+      Object.hashAll(poolTimings),
+      minuteBucket,
+    );
+
 /// 代理 — large title with speed-test / search actions and a black
 /// circular add button, segmented 订阅·N / 分组·N / 全部·N capsule,
 /// subscription cards, purpose groups and the flat node list.
@@ -201,7 +237,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           h,
           nodeNameOf: (String? id) =>
               id == null ? null : _coreNodeById(id)?.name,
-          poolNameOf: (String? id) => widget.engine?.profile.poolById(id)?.name,
+          poolNameOf: (String? id) =>
+              widget.engine?.profile.poolOrPreservedById(id)?.name,
         );
     if (hops.length == 1) return '经 ${label(hops.single)} 中转';
     return '链式${hops.length}跳：${hops.map(label).join('→')} 中转';
@@ -238,14 +275,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// Group cards expanded inline (pool id / 'ungrouped').
   final Set<String> _expandedGroups = <String>{};
 
-  /// 规则生成的池 fold on 代理 → 分组： collapsed by default so
-  /// rule-cloned pools never mix with manually created pools.
+  /// 规则专属池 fold on 代理 → 分组： collapsed by default so
+  /// rule-dedicated pools never mix with the fallback / manual
+  /// pools in the main list.
   bool _rulePoolsExpanded = false;
+
+  /// 预置模板池 fold: preset templates (stashed clone sources,
+  /// plus any referenced one still live) fold separately from
+  /// both the main list and the dedicated pools.
+  bool _templatePoolsExpanded = false;
   final Set<String> _updatingIds = <String>{};
 
   @override
   void initState() {
     super.initState();
+    _lastSyncSignature = _syncSignature();
     _syncFromController();
     widget.controller.addListener(_onControllerChanged);
     widget.engine?.addListener(_onControllerChanged);
@@ -263,12 +307,57 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   bool _dirtyWhileInactive = false;
 
+  /// Last rendered [proxyPageSyncSignature]; a notification
+  /// whose signature matches it (traffic frames, log lines,
+  /// insights counters — nothing this page renders) skips the
+  /// re-sync and the rebuild entirely.
+  int? _lastSyncSignature;
+
+  int _syncSignature() {
+    final EngineController? engine = widget.engine;
+    final core.RoutingProfile? profile =
+        engine?.profile ?? widget.controller.state.activeProfile;
+    return proxyPageSyncSignature(
+      stateRevision: widget.controller.stateRevision,
+      latencyRevision: widget.controller.latencyRevision,
+      profileIdentity: profile == null ? 0 : identityHashCode(profile),
+      connected: engine?.connected ?? false,
+      primaryPoolId: engine?.primaryPool?.id,
+      poolCurrents: <Object?>[
+        if (engine != null && profile != null)
+          for (final core.ExitPool pool in profile.pools)
+            () {
+              final CurrentExit current = engine.currentExitOf(pool);
+              return Object.hash(pool.id, current.node?.id, current.basis);
+            }(),
+      ],
+      poolTimings: <Object?>[
+        if (engine != null && profile != null)
+          for (final core.ExitPool pool in profile.pools)
+            () {
+              final timing = engine.poolProbeTiming(pool);
+              return Object.hash(
+                pool.id,
+                timing.lastProbeAt?.millisecondsSinceEpoch,
+                timing.lastAttemptAt?.millisecondsSinceEpoch,
+                timing.lastAttemptAllFailed,
+                timing.interval.inSeconds,
+              );
+            }(),
+      ],
+      minuteBucket: DateTime.now().millisecondsSinceEpoch ~/ 60000,
+    );
+  }
+
   void _onControllerChanged() {
     if (!mounted) return;
     if (!widget.active) {
       _dirtyWhileInactive = true;
       return;
     }
+    final int signature = _syncSignature();
+    if (signature == _lastSyncSignature) return;
+    _lastSyncSignature = signature;
     setState(_syncFromController);
   }
 
@@ -277,6 +366,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     super.didUpdateWidget(oldWidget);
     if (widget.active && !oldWidget.active && _dirtyWhileInactive) {
       _dirtyWhileInactive = false;
+      _lastSyncSignature = _syncSignature();
       // Re-sync before the activation build reads the lists.
       _syncFromController();
     }
@@ -346,10 +436,24 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     };
     final core.RoutingProfile? profile =
         widget.engine?.profile ?? c.state.activeProfile;
-    if (profile != null && profile.pools.isNotEmpty) {
+    if (profile != null &&
+        (profile.pools.isNotEmpty ||
+            profile.preservedBuiltinPools.isNotEmpty)) {
+      // Live pools plus stashed preset templates: templates
+      // exit the live list but stay visible/editable in their
+      // own fold as clone sources, so the group list carries
+      // both and the 分组 count includes them.
+      final List<core.ExitPool> displayPools = <core.ExitPool>[
+        ...profile.pools,
+        for (final String id in core.kReservedBuiltinPoolNames.keys)
+          if (profile.poolById(id) == null &&
+              profile.preservedBuiltinPools[id] != null)
+            profile.preservedBuiltinPools[id]!,
+      ];
       _groups = <ExitGroup>[
-        for (final core.ExitPool pool in profile.pools)
+        for (final core.ExitPool pool in displayPools)
           () {
+            final bool stashed = profile.isPreservedTemplatePool(pool.id);
             // Same membership rules as the compiler / strategy page.
             final List<String> candidateIds = widget.engine != null
                 ? widget.engine!
@@ -366,16 +470,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             // Current node from the engine resolver (manual pin /
             // kernel / predicted / direct / reject / chain), the
             // same source as home — never the stored pin alone,
-            // which froze auto pools on a stale member.
-            final CurrentExit? current = widget.engine?.currentExitOf(pool);
+            // which froze auto pools on a stale member. A stashed
+            // template is not compiled and carries no current
+            // exit; its card says 克隆来源 instead.
+            final CurrentExit? current =
+                stashed ? null : widget.engine?.currentExitOf(pool);
             if (current != null) _currentByPoolId[pool.id] = current;
             // With an engine the resolver is authoritative even
             // when it returns no node (direct / reject / empty):
             // falling back to the stored pin would resurrect a
             // phantom 当前 on the group card.
-            final String? stored = current != null
-                ? current.node?.id
-                : (pool.selectedNodeId ?? c.state.groupSelections[pool.id]);
+            final String? stored = stashed
+                ? pool.selectedNodeId
+                : current != null
+                    ? current.node?.id
+                    : (pool.selectedNodeId ?? c.state.groupSelections[pool.id]);
             final List<String> allIds = widget.engine != null
                 ? widget.engine!
                     .poolCandidates(pool)
@@ -2464,13 +2573,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         setState(() {
           _segment = '分组';
           _expandedGroups.add(result['id']!);
-          // A rule-generated pool lives in the folded section:
-          // unfold it so the searched pool is actually visible.
+          // Dedicated / template pools live in folded sections:
+          // unfold the right one so the searched pool is
+          // actually visible.
           final core.ExitPool? searched =
-              widget.engine?.profile.poolById(result['id']!);
-          if ((searched?.generatedByRule ?? false) ||
-              searched?.originRuleId != null) {
+              widget.engine?.profile.poolOrPreservedById(result['id']!);
+          if (searched?.isDedicatedPool ?? false) {
             _rulePoolsExpanded = true;
+          }
+          if (searched?.isBuiltinTemplatePool ?? false) {
+            _templatePoolsExpanded = true;
           }
         });
       case 'source':
@@ -2507,47 +2619,68 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         : listBottomFloor;
     return Stack(
       children: <Widget>[
-        ListView(
+        // Lazy slivers, not one eager ListView child list:
+        // group cards and node rows build only as they near
+        // the viewport, so a profile with dozens of dedicated
+        // pools (or thousands of nodes) no longer constructs
+        // every card widget on each rebuild.
+        CustomScrollView(
           controller: _scrollController,
-          padding: EdgeInsets.fromLTRB(
-            AppSpacing.page,
-            AppSpacing.page,
-            AppSpacing.page,
-            listBottomPadding,
-          ),
-          children: <Widget>[
-            _header(context),
-            if (_importFraction != null) ...<Widget>[
-              const SizedBox(height: AppSpacing.md),
-              // Stage text gets its own full-width line under the
-              // bar: beside the bar it was squeezed and capped at
-              // two lines, cutting long stage descriptions off.
-              LinearProgressIndicator(
-                value: _importFraction,
-                minHeight: 6,
-                borderRadius: BorderRadius.circular(AppRadius.pill),
+          slivers: <Widget>[
+            SliverPadding(
+              padding: EdgeInsets.fromLTRB(
+                AppSpacing.page,
+                AppSpacing.page,
+                AppSpacing.page,
+                listBottomPadding,
               ),
-              if (_importStage.isNotEmpty) ...<Widget>[
-                const SizedBox(height: AppSpacing.xs),
-                Text(_importStage, style: AppText.of(context).caption()),
-              ],
-            ],
-            const SizedBox(height: AppSpacing.s18),
-            SegmentedCapsule(
-              options: <String>[
-                '订阅 · ${_sources.length}',
-                '分组 · ${_groups.length}',
-                '全部 · ${_visibleNodes.length}',
-              ],
-              selected: _segmentLabel(),
-              onSelected: (String value) {
-                setState(() => _segment = value.split(' ·').first);
-              },
+              sliver: SliverMainAxisGroup(
+                slivers: <Widget>[
+                  SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        _header(context),
+                        if (_importFraction != null) ...<Widget>[
+                          const SizedBox(height: AppSpacing.md),
+                          // Stage text gets its own full-width
+                          // line under the bar: beside the bar
+                          // it was squeezed and capped at two
+                          // lines, cutting long stage
+                          // descriptions off.
+                          LinearProgressIndicator(
+                            value: _importFraction,
+                            minHeight: 6,
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                          ),
+                          if (_importStage.isNotEmpty) ...<Widget>[
+                            const SizedBox(height: AppSpacing.xs),
+                            Text(_importStage,
+                                style: AppText.of(context).caption()),
+                          ],
+                        ],
+                        const SizedBox(height: AppSpacing.s18),
+                        SegmentedCapsule(
+                          options: <String>[
+                            '订阅 · ${_sources.length}',
+                            '分组 · ${_groups.length}',
+                            '全部 · ${_visibleNodes.length}',
+                          ],
+                          selected: _segmentLabel(),
+                          onSelected: (String value) {
+                            setState(() => _segment = value.split(' ·').first);
+                          },
+                        ),
+                        const SizedBox(height: AppSpacing.md),
+                      ],
+                    ),
+                  ),
+                  if (_segment == '订阅') ..._subscriptionTabSlivers(context),
+                  if (_segment == '分组') ..._groupsTabSlivers(context),
+                  if (_segment == '全部') ..._allNodesTabSlivers(context),
+                ],
+              ),
             ),
-            const SizedBox(height: AppSpacing.md),
-            if (_segment == '订阅') ..._subscriptionTab(context),
-            if (_segment == '分组') ..._groupsTab(context),
-            if (_segment == '全部') ..._allNodesTab(context),
           ],
         ),
         // 定位当前 stays reachable deep in the 全部 list; hidden
@@ -2783,6 +2916,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   }
 
   // --- 订阅 segment ---------------------------------------------------
+
+  List<Widget> _subscriptionTabSlivers(BuildContext context) => <Widget>[
+        SliverToBoxAdapter(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: _subscriptionTab(context),
+          ),
+        ),
+      ];
 
   List<Widget> _subscriptionTab(BuildContext context) {
     if (_sources.isEmpty) {
@@ -3176,117 +3318,201 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return _usableNodes.where((ExitNode n) => !grouped.contains(n.id)).toList();
   }
 
-  List<Widget> _groupsTab(BuildContext context) {
+  /// Pool behind a group wherever it lives (live or stashed
+  /// template); null for region groups.
+  core.ExitPool? _poolOfGroup(ExitGroup group) =>
+      widget.engine?.profile.poolOrPreservedById(group.id) ??
+      widget.controller.state.activeProfile?.poolOrPreservedById(group.id);
+
+  bool _isStashedTemplate(ExitGroup group) =>
+      widget.engine?.profile.isPreservedTemplatePool(group.id) ??
+      widget.controller.state.activeProfile
+          ?.isPreservedTemplatePool(group.id) ??
+      false;
+
+  /// One fold header card （规则专属池 / 预置模板池）.
+  Widget _poolFoldHeader({
+    required String keyName,
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required bool expanded,
+    required VoidCallback onTap,
+  }) {
+    return _card(
+      child: InkWell(
+        key: ValueKey<String>(keyName),
+        onTap: onTap,
+        child: Row(
+          children: <Widget>[
+            Icon(icon, size: 18, color: context.palette.textSecondary),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    style: AppText.of(context).sectionTitle().copyWith(
+                          fontSize: AppType.subtitle,
+                          fontWeight: FontWeight.w700,
+                        ),
+                  ),
+                  Text(subtitle, style: AppText.of(context).caption()),
+                ],
+              ),
+            ),
+            Icon(
+              expanded ? Icons.expand_less : Icons.expand_more,
+              color: context.palette.textMuted,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Lazily built group cards: one sliver item per card, so
+  /// off-screen pools never construct their card/panel trees.
+  Widget _groupCardsSliver(List<ExitGroup> groups) {
+    return SliverList.builder(
+      itemCount: groups.length,
+      itemBuilder: (BuildContext context, int i) => Padding(
+        padding: EdgeInsets.only(
+          bottom: i == groups.length - 1 ? 0 : AppSpacing.cardGap,
+        ),
+        child: _groupCard(groups[i]),
+      ),
+    );
+  }
+
+  List<Widget> _groupsTabSlivers(BuildContext context) {
     if (_visibleNodes.isEmpty) {
       return <Widget>[
-        _emptyState(
-          icon: Icons.folder_off_outlined,
-          title: '暂无分组',
-          subtitle: '导入订阅后会按用途与地区生成出口分组，'
-              '每组可单独选择出口节点。',
-          actionLabel: '添加订阅',
-          onAction: _openAddSheet,
+        SliverToBoxAdapter(
+          child: _emptyState(
+            icon: Icons.folder_off_outlined,
+            title: '暂无分组',
+            subtitle: '导入订阅后会按用途与地区生成出口分组，'
+                '每组可单独选择出口节点。',
+            actionLabel: '添加订阅',
+            onAction: _openAddSheet,
+          ),
         ),
       ];
     }
     final List<ExitNode> ungrouped = _ungroupedNodes;
-    // Simple group model: pools cloned by a rule edit
-    // (originRuleId set) fold into their own section, marked
-    // with the rule using them; manually created / preset /
-    // imported pools stay in the main list, unmixed.
-    bool isRuleGenerated(ExitGroup g) {
-      final core.ExitPool? pool = widget.engine?.profile.poolById(g.id);
-      return (pool?.generatedByRule ?? false) || pool?.originRuleId != null;
-    }
-
-    final List<ExitGroup> manualGroups =
-        _groups.where((ExitGroup g) => !isRuleGenerated(g)).toList();
-    final List<ExitGroup> ruleGroups = _groups.where(isRuleGenerated).toList();
+    // Pool convergence, three sections that never mix:
+    //  - main list: the fallback pool + manually created /
+    //    imported / region / chain pools;
+    //  - 规则专属池 fold: one dedicated pool per rule, marked
+    //    with its rule;
+    //  - 预置模板池 fold: preset templates, stashed clone
+    //    sources (plus a referenced one still live, labelled).
+    bool isDedicated(ExitGroup g) => _poolOfGroup(g)?.isDedicatedPool ?? false;
+    bool isTemplate(ExitGroup g) =>
+        _poolOfGroup(g)?.isBuiltinTemplatePool ?? false;
+    final List<ExitGroup> mainGroups = _groups
+        .where((ExitGroup g) => !isDedicated(g) && !isTemplate(g))
+        .toList();
+    final List<ExitGroup> ruleGroups = _groups.where(isDedicated).toList();
+    final List<ExitGroup> templateGroups = _groups.where(isTemplate).toList();
     return <Widget>[
-      Row(
-        children: <Widget>[
-          _capsuleAction(
-            Icons.add_circle_outline,
-            '新建出口池',
-            () => _openPoolEditor(),
-            expand: true,
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          _capsuleAction(
-            Icons.alt_route_outlined,
-            '新建代理链',
-            () => _openChainEditor(),
-            expand: true,
-          ),
-          const SizedBox(width: AppSpacing.sm),
-          _capsuleAction(
-            Icons.public_outlined,
-            '按地区生成',
-            _regenerateRegionPools,
-            expand: true,
-          ),
-        ],
-      ),
-      const SizedBox(height: AppSpacing.md),
-      if (ungrouped.isNotEmpty) ...<Widget>[
-        _ungroupedCard(ungrouped),
-        const SizedBox(height: AppSpacing.cardGap),
-      ],
-      for (int i = 0; i < manualGroups.length; i++) ...<Widget>[
-        _groupCard(manualGroups[i]),
-        if (i != manualGroups.length - 1)
-          const SizedBox(height: AppSpacing.cardGap),
-      ],
-      if (ruleGroups.isNotEmpty) ...<Widget>[
-        if (manualGroups.isNotEmpty) const SizedBox(height: AppSpacing.cardGap),
-        _card(
-          child: InkWell(
-            key: const ValueKey<String>('rule-generated-pools-toggle'),
-            onTap: () =>
-                setState(() => _rulePoolsExpanded = !_rulePoolsExpanded),
-            child: Row(
+      SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
               children: <Widget>[
-                Icon(Icons.alt_route_outlined,
-                    size: 18, color: context.palette.textSecondary),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        context.pick(
-                          '规则生成的池 · ${ruleGroups.length}',
-                          'Rule-generated pools · ${ruleGroups.length}',
-                        ),
-                        style: AppText.of(context).sectionTitle().copyWith(
-                              fontSize: AppType.subtitle,
-                              fontWeight: FontWeight.w700,
-                            ),
-                      ),
-                      Text(
-                        context.pick(
-                          '改规则的池模式/成员时克隆的新池，只绑对应规则；默认折叠，不与手动建的池混排。',
-                          'Pools cloned when a rule changed pool mode '
-                              'or members; folded by default.',
-                        ),
-                        style: AppText.of(context).caption(),
-                      ),
-                    ],
-                  ),
+                _capsuleAction(
+                  Icons.add_circle_outline,
+                  '新建出口池',
+                  () => _openPoolEditor(),
+                  expand: true,
                 ),
-                Icon(
-                  _rulePoolsExpanded ? Icons.expand_less : Icons.expand_more,
-                  color: context.palette.textMuted,
+                const SizedBox(width: AppSpacing.sm),
+                _capsuleAction(
+                  Icons.alt_route_outlined,
+                  '新建代理链',
+                  () => _openChainEditor(),
+                  expand: true,
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                _capsuleAction(
+                  Icons.public_outlined,
+                  '按地区生成',
+                  _regenerateRegionPools,
+                  expand: true,
                 ),
               ],
             ),
+            const SizedBox(height: AppSpacing.md),
+            if (ungrouped.isNotEmpty) ...<Widget>[
+              _ungroupedCard(ungrouped),
+              const SizedBox(height: AppSpacing.cardGap),
+            ],
+          ],
+        ),
+      ),
+      if (mainGroups.isNotEmpty) _groupCardsSliver(mainGroups),
+      if (ruleGroups.isNotEmpty) ...<Widget>[
+        const SliverToBoxAdapter(
+          child: SizedBox(height: AppSpacing.cardGap),
+        ),
+        SliverToBoxAdapter(
+          child: _poolFoldHeader(
+            keyName: 'rule-generated-pools-toggle',
+            icon: Icons.alt_route_outlined,
+            title: context.pick(
+              '规则专属池 · ${ruleGroups.length}',
+              'Rule pools · ${ruleGroups.length}',
+            ),
+            subtitle: context.pick(
+              '每条规则自己的池，只绑对应规则；改它只影响那条规则。默认折叠，不与兜底/手动池混排。',
+              'One pool per rule, bound to that rule only; '
+                  'folded by default.',
+            ),
+            expanded: _rulePoolsExpanded,
+            onTap: () =>
+                setState(() => _rulePoolsExpanded = !_rulePoolsExpanded),
           ),
         ),
-        if (_rulePoolsExpanded)
-          for (int i = 0; i < ruleGroups.length; i++) ...<Widget>[
-            const SizedBox(height: AppSpacing.cardGap),
-            _groupCard(ruleGroups[i]),
-          ],
+        if (_rulePoolsExpanded) ...<Widget>[
+          const SliverToBoxAdapter(
+            child: SizedBox(height: AppSpacing.cardGap),
+          ),
+          _groupCardsSliver(ruleGroups),
+        ],
+      ],
+      if (templateGroups.isNotEmpty) ...<Widget>[
+        const SliverToBoxAdapter(
+          child: SizedBox(height: AppSpacing.cardGap),
+        ),
+        SliverToBoxAdapter(
+          child: _poolFoldHeader(
+            keyName: 'template-pools-toggle',
+            icon: Icons.copy_all_outlined,
+            title: context.pick(
+              '预置模板池 · ${templateGroups.length}',
+              'Preset template pools · ${templateGroups.length}',
+            ),
+            subtitle: context.pick(
+              '只作克隆来源：新建规则选它时克隆成规则专属池；改模板只影响之后克隆，不影响已克隆的专属池。',
+              'Clone sources only: a new rule picking one clones '
+                  'it into its own pool; template edits never move '
+                  'already-cloned pools.',
+            ),
+            expanded: _templatePoolsExpanded,
+            onTap: () => setState(
+                () => _templatePoolsExpanded = !_templatePoolsExpanded),
+          ),
+        ),
+        if (_templatePoolsExpanded) ...<Widget>[
+          const SliverToBoxAdapter(
+            child: SizedBox(height: AppSpacing.cardGap),
+          ),
+          _groupCardsSliver(templateGroups),
+        ],
       ],
     ];
   }
@@ -3510,7 +3736,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// 规则生成的池 marking: which rule generated / uses this
   /// pool, or null for manually created pools.
   String? _originRuleLabel(ExitGroup group) {
-    final core.ExitPool? pool = widget.engine?.profile.poolById(group.id);
+    final core.ExitPool? pool = _poolOfGroup(group);
     final String? originId = pool?.originRuleId;
     if (originId == null && !(pool?.generatedByRule ?? false)) return null;
     final List<core.FlowPolicy> policies =
@@ -3522,7 +3748,158 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       for (final core.FlowPolicy policy in policies)
         if (policy.poolId == group.id) policy.name,
     ];
-    return bound.isEmpty ? '规则生成' : '规则「${bound.first}」使用';
+    return bound.isEmpty ? '规则专属' : '规则「${bound.first}」使用';
+  }
+
+  /// Writes [pool] back wherever it lives: a stashed preset
+  /// template stays in the stash, a live pool upserts in
+  /// place. (upsertPool keeps stashed templates stashed too;
+  /// this explicit path also carries showOnHome-only edits.)
+  void _writePool(core.ExitPool pool) {
+    final EngineController? engine = widget.engine;
+    if (engine == null) return;
+    if (engine.profile.isPreservedTemplatePool(pool.id)) {
+      engine.applyProfile(engine.profile.copyWith(
+        preservedBuiltinPools: <String, core.ExitPool>{
+          ...engine.profile.preservedBuiltinPools,
+          pool.id: pool,
+        },
+      ));
+    } else {
+      engine.upsertPool(pool);
+    }
+  }
+
+  /// 显示在首页 switch for one pool card. showOnHome is a
+  /// per-pool attribute (preset / manual / dedicated all
+  /// default on), not an AppSettings item, so it does not
+  /// join the settings 一键推荐 registry; the home multi-pool
+  /// area reads RoutingProfile.homePools.
+  Widget _showOnHomeRow(ExitGroup group) {
+    final core.ExitPool? pool = _poolOfGroup(group);
+    if (pool == null || widget.engine == null) {
+      return const SizedBox.shrink();
+    }
+    return Row(
+      children: <Widget>[
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                context.pick('显示在首页', 'Show on home'),
+                style: AppText.of(context)
+                    .bodySmall(context.palette.textPrimary)
+                    .copyWith(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                context.pick(
+                  '开：首页多池区展示本池；关：只在代理页管理，不占首页。',
+                  'On: shown in the home multi-pool area; '
+                      'off: managed here only.',
+                ),
+                style: AppText.of(context).caption(),
+              ),
+            ],
+          ),
+        ),
+        Switch(
+          key: ValueKey<String>('show-on-home-${group.id}'),
+          value: pool.showOnHome,
+          onChanged: (bool value) {
+            _writePool(pool.copyWith(showOnHome: value));
+            showSkySnackBar(
+              context,
+              value ? '「${pool.name}」已显示在首页' : '「${pool.name}」已从首页隐藏（池本身不受影响）',
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  /// Expanded area of a stashed preset template. The shared
+  /// pool panel writes through the live pool list, which a
+  /// stashed template deliberately is not in, so this section
+  /// edits the stash definition directly: pool mode, home
+  /// visibility, the full pool editor and a node speed test —
+  /// every control writes the stash, nothing resurrects the
+  /// template into the live list.
+  Widget _stashedTemplateSection(ExitGroup group) {
+    final core.ExitPool pool = _poolOfGroup(group)!;
+    const List<(core.SelectorType, String)> modes =
+        <(core.SelectorType, String)>[
+      (core.SelectorType.auto, '自动'),
+      (core.SelectorType.smart, '智能'),
+      (core.SelectorType.manual, '手动'),
+      (core.SelectorType.failover, '故障转移'),
+      (core.SelectorType.loadBalance, '负载均衡'),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          context.pick(
+            '模板池只作克隆来源，不直接出流量：新建规则选它时克隆成规则专属池。'
+                '改这里的模式/成员只影响之后克隆的专属池，已克隆的不会跟着变。',
+            'Template pool: clone source only, carries no traffic '
+                'itself. Edits affect future clones only.',
+          ),
+          style: AppText.of(context).caption(),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        Text(
+          context.pick('池模式（克隆时带过去）', 'Pool mode (copied on clone)'),
+          style: AppText.of(context).caption(),
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          children: <Widget>[
+            for (final (core.SelectorType type, String label) in modes)
+              ChoiceChip(
+                key: ValueKey<String>('template-mode-${group.id}-${type.name}'),
+                label: Text(context.tr(label)),
+                selected: pool.selectorType == type,
+                onSelected: (bool selected) {
+                  if (!selected || pool.selectorType == type) return;
+                  _writePool(pool.copyWith(selectorType: type));
+                  showSkySnackBar(
+                    context,
+                    '模板池「${pool.name}」模式已改为${poolModeLabelOf(type)}'
+                    '（只影响之后克隆的专属池）',
+                  );
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.md),
+        _showOnHomeRow(group),
+        const SizedBox(height: AppSpacing.md),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          children: <Widget>[
+            _capsuleAction(
+              Icons.edit_outlined,
+              '编辑模板池',
+              () => _openPoolEditor(existing: group),
+            ),
+            _capsuleAction(
+              Icons.bolt_outlined,
+              _speedTesting ? '测速中 $_speedDone/$_speedTotal' : '测速成员',
+              _speedTesting
+                  ? null
+                  : () => _speedTestNodes(
+                        group.candidateIds.map(_nodeById).toList(),
+                        scopeLabel: '模板池成员',
+                      ),
+            ),
+          ],
+        ),
+      ],
+    );
   }
 
   Widget _groupCard(ExitGroup group) {
@@ -3545,6 +3922,32 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _nodes.any((ExitNode n) => n.id == id) ? _nodeById(id).name : '失效跳',
     ];
     final bool chainBroken = chainNames.contains('失效跳');
+    final core.ExitPool? pool = _poolOfGroup(group);
+    final bool stashedTemplate = _isStashedTemplate(group);
+    final bool liveTemplate =
+        (pool?.isBuiltinTemplatePool ?? false) && !stashedTemplate;
+    // A live template is live only because wiring references
+    // it; name that reference instead of leaving it looking
+    // like an ordinary pool.
+    final String? templateRefLabel = !liveTemplate
+        ? null
+        : () {
+            final core.RoutingProfile? profile =
+                widget.engine?.profile ?? widget.controller.state.activeProfile;
+            if (profile == null) return '模板池 · 被引用保留';
+            final List<String> refs = <String>[
+              for (final core.FlowPolicy pol in profile.policies)
+                if (pol.poolId == group.id ||
+                    pol.fallbackPoolId == group.id ||
+                    pol.hopPoolIds.contains(group.id))
+                  pol.name,
+              if (profile.finalPoolId == group.id) '默认出口',
+            ];
+            return refs.isEmpty
+                ? '模板池 · 被引用保留'
+                : '模板池 · 被「${refs.first}」引用保留'
+                    '${refs.length > 1 ? '等 ${refs.length} 处' : ''}';
+          }();
     return _card(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3558,25 +3961,37 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ? AppColors.accentViolet
                 : poolModeColor(context, poolSelectorOfMode(group.mode)),
             regionCode: selected?.regionCode ?? '',
-            currentLabel: group.isChain
-                ? (chainBroken
-                    ? '代理链不可用（有失效跳）'
-                    : chainNames.isEmpty
-                        ? '暂无跳'
-                        : chainNames.join(' → '))
-                : '当前 ${selected?.name ?? switch (_currentByPoolId[group.id]?.basis) {
-                      CurrentExitBasis.direct => '直连',
-                      CurrentExitBasis.reject => '拦截',
-                      _ => '无',
-                    }}',
+            currentLabel: stashedTemplate
+                ? context.pick(
+                    '克隆来源 · 新建规则时克隆',
+                    'Clone source · cloned by new rules',
+                  )
+                : group.isChain
+                    ? (chainBroken
+                        ? '代理链不可用（有失效跳）'
+                        : chainNames.isEmpty
+                            ? '暂无跳'
+                            : chainNames.join(' → '))
+                    : '当前 ${selected?.name ?? switch (_currentByPoolId[group.id]?.basis) {
+                          CurrentExitBasis.direct => '直连',
+                          CurrentExitBasis.reject => '拦截',
+                          _ => '无',
+                        }}',
             metaLine: '${memberIds.length}节点 · 健康 '
                 '${group.candidateIds.map(_nodeById).where((ExitNode n) => n.latencyMs > 0 && n.score >= 70).length}'
                 '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}'
                 '${_originRuleLabel(group) == null ? '' : ' · ${_originRuleLabel(group)}'}'
+                '${templateRefLabel == null ? '' : ' · $templateRefLabel'}'
                 '${group.policiesEnabled == false ? ' · 已停用' : ''}',
-            timingLine: _poolTimingLine(group),
-            extraBadge: _originRuleLabel(group) == null ? null : '规则生成',
-            latencyText: selected?.latencyLabel ?? '无',
+            timingLine: stashedTemplate ? '' : _poolTimingLine(group),
+            extraBadge: stashedTemplate
+                ? '模板池'
+                : liveTemplate
+                    ? '模板池·被引用'
+                    : _originRuleLabel(group) == null
+                        ? null
+                        : '规则专属',
+            latencyText: stashedTemplate ? '—' : selected?.latencyLabel ?? '无',
             latencyColor: selected == null || selected.latencyMs <= 0
                 ? context.palette.textMuted
                 : context.palette.latencyColor(selected.latencyMs),
@@ -3589,36 +4004,45 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ),
           if (expanded) ...<Widget>[
             const SizedBox(height: AppSpacing.md),
-            // The one expanded-pool surface, shared verbatim with
-            // 策略 → 出口池 (same panel widget, same pool truth).
-            PoolExpansionPanel(
-              key: ValueKey<String>('pool-panel-${group.id}'),
-              group: group,
-              nodes: _nodes,
-              isPool: _isPoolGroup(group.id),
-              connected: widget.engine?.connected ?? false,
-              controller: widget.controller,
-              engine: widget.engine,
-              onEditPool: () => group.isChain
-                  ? _openChainEditor(existing: group)
-                  : _openPoolEditor(existing: group),
-              onSpeedTestGroup: () => _speedTestNodes(
-                group.candidateIds.map(_nodeById).toList(),
-                scopeLabel: '本组',
-                poolId: _isPoolGroup(group.id) ? group.id : null,
+            if (stashedTemplate)
+              _stashedTemplateSection(group)
+            else ...<Widget>[
+              if (pool != null) ...<Widget>[
+                _showOnHomeRow(group),
+                const SizedBox(height: AppSpacing.md),
+              ],
+              // The one expanded-pool surface, shared verbatim
+              // with 策略 → 出口池 (same panel widget, same
+              // pool truth).
+              PoolExpansionPanel(
+                key: ValueKey<String>('pool-panel-${group.id}'),
+                group: group,
+                nodes: _nodes,
+                isPool: _isPoolGroup(group.id),
+                connected: widget.engine?.connected ?? false,
+                controller: widget.controller,
+                engine: widget.engine,
+                onEditPool: () => group.isChain
+                    ? _openChainEditor(existing: group)
+                    : _openPoolEditor(existing: group),
+                onSpeedTestGroup: () => _speedTestNodes(
+                  group.candidateIds.map(_nodeById).toList(),
+                  scopeLabel: '本组',
+                  poolId: _isPoolGroup(group.id) ? group.id : null,
+                ),
+                speedTesting: _speedTesting,
+                speedLabel: '测速中 $_speedDone/$_speedTotal',
+                onGroupUpdated: (ExitGroup updated) {
+                  final int i =
+                      _groups.indexWhere((ExitGroup g) => g.id == updated.id);
+                  if (i >= 0 && mounted) {
+                    setState(() => _groups[i] = updated);
+                  }
+                },
+                onNodeMenu: _nodeMenu,
+                detourNameOf: (ExitNode node) => _upstreamNameOf(node.id),
               ),
-              speedTesting: _speedTesting,
-              speedLabel: '测速中 $_speedDone/$_speedTotal',
-              onGroupUpdated: (ExitGroup updated) {
-                final int i =
-                    _groups.indexWhere((ExitGroup g) => g.id == updated.id);
-                if (i >= 0 && mounted) {
-                  setState(() => _groups[i] = updated);
-                }
-              },
-              onNodeMenu: _nodeMenu,
-              detourNameOf: (ExitNode node) => _upstreamNameOf(node.id),
-            ),
+            ],
           ],
         ],
       ),
@@ -3633,8 +4057,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       showSkySnackBar(context, '引擎未就绪，无法编辑出口池');
       return;
     }
-    final core.ExitPool? oldPool =
-        existing == null ? null : widget.engine!.profile.poolById(existing.id);
+    // A stashed preset template edits in place in the stash;
+    // resolving only the live list would treat it as a new
+    // pool and resurrect it live on save.
+    final core.ExitPool? oldPool = existing == null
+        ? null
+        : widget.engine!.profile.poolOrPreservedById(existing.id);
+    final bool oldStashed = oldPool != null &&
+        widget.engine!.profile.isPreservedTemplatePool(oldPool.id);
     final PoolEditorResult? result = await showPoolEditorSheet(
       context,
       nodes: <PoolEditorNode>[
@@ -3664,6 +4094,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       otherPoolNames: <String>[
         for (final core.ExitPool pool in widget.engine!.profile.pools)
           if (pool.id != oldPool?.id) pool.name,
+        for (final core.ExitPool pool
+            in widget.engine!.profile.preservedBuiltinPools.values)
+          if (pool.id != oldPool?.id &&
+              widget.engine!.profile.poolById(pool.id) == null)
+            pool.name,
       ],
       globalProbeUrl: widget.engine!.globalProbeUrl,
       probeUrlTester: (String url) =>
@@ -3681,7 +4116,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _showActionSnackBar(
           '「${oldPool.name}」已删除',
           actionLabel: '撤销',
-          onAction: () => widget.engine!.upsertPool(oldPool),
+          // Undo restores a stashed template to the stash, not
+          // into the live list.
+          onAction: () => oldStashed
+              ? widget.engine!.applyProfile(
+                  widget.engine!.profile.copyWith(
+                    preservedBuiltinPools: <String, core.ExitPool>{
+                      ...widget.engine!.profile.preservedBuiltinPools,
+                      oldPool.id: oldPool,
+                    },
+                  ),
+                )
+              : widget.engine!.upsertPool(oldPool),
         );
       } else {
         showSkySnackBar(
@@ -3691,16 +4137,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       }
       return;
     }
-    final core.ExitPool pool = result.pool!;
+    // The editor sheet does not carry showOnHome; an edit must
+    // not silently re-show a pool the user hid from home.
+    final core.ExitPool pool = oldPool == null
+        ? result.pool!
+        : result.pool!.copyWith(showOnHome: oldPool.showOnHome);
     final int boundRules = widget.engine!.profile.policies
         .where((core.FlowPolicy pol) => pol.poolId == pool.id)
         .length;
-    widget.engine!.upsertPool(pool);
+    _writePool(pool);
     final int members = widget.engine!.poolMembers(pool).length;
     showSkySnackBar(
       context,
-      '出口池「${pool.name}」已保存（$members 个成员）；成员共享，'
-      '成员与池模式共用，影响共用它的 $boundRules 条规则',
+      oldStashed
+          ? '模板池「${pool.name}」已保存（$members 个成员）；只影响之后克隆的专属池'
+          : '出口池「${pool.name}」已保存（$members 个成员）；成员共享，'
+              '成员与池模式共用，影响共用它的 $boundRules 条规则',
     );
   }
 
@@ -3908,6 +4360,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         urltestUrl: existing == null
             ? null
             : widget.engine!.profile.poolById(existing.id)?.urltestUrl,
+        showOnHome: existing == null
+            ? true
+            : widget.engine!.profile.poolById(existing.id)?.showOnHome ?? true,
       ),
     );
     showSkySnackBar(context, '代理链「$name」已保存（${hops.length} 跳）');
@@ -3964,6 +4419,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           // the owning subscription of an imported pool.
           sourceSubscriptionId: old?.sourceSubscriptionId,
           urltestUrl: old?.urltestUrl,
+          showOnHome: old?.showOnHome ?? true,
         ),
       );
     });
@@ -3979,146 +4435,162 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   // --- 全部 segment ---------------------------------------------------
 
-  List<Widget> _allNodesTab(BuildContext context) {
+  List<Widget> _allNodesTabSlivers(BuildContext context) {
     final List<ExitNode> nodes = _filteredNodes;
     final bool nonDefault = _nodeFilter != '全部' || _sortMode != '延迟评分';
+    final int shown = nodes.length < _allNodesCap ? nodes.length : _allNodesCap;
     return <Widget>[
-      Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Expanded(
-            child: TextField(
-              controller: _queryController,
-              onChanged: (String value) => setState(() {
-                _query = value;
-                _allNodesCap = _nodePageSize;
-              }),
-              style: AppText.of(context).body(),
-              decoration: skyInputDecoration(
-                context,
-                label: context.tr('搜索节点'),
-                hint: context.tr('名称、地区、协议或订阅'),
-                icon: Icons.search,
-              ).copyWith(
-                suffixIcon: _query.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: context.tr('清除搜索'),
-                        icon: const Icon(Icons.close, size: 18),
-                        onPressed: () {
-                          _queryController.clear();
-                          setState(() {
-                            _query = '';
-                            _allNodesCap = _nodePageSize;
-                          });
-                        },
-                      ),
+      SliverToBoxAdapter(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  child: TextField(
+                    controller: _queryController,
+                    onChanged: (String value) => setState(() {
+                      _query = value;
+                      _allNodesCap = _nodePageSize;
+                    }),
+                    style: AppText.of(context).body(),
+                    decoration: skyInputDecoration(
+                      context,
+                      label: context.tr('搜索节点'),
+                      hint: context.tr('名称、地区、协议或订阅'),
+                      icon: Icons.search,
+                    ).copyWith(
+                      suffixIcon: _query.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: context.tr('清除搜索'),
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () {
+                                _queryController.clear();
+                                setState(() {
+                                  _query = '';
+                                  _allNodesCap = _nodePageSize;
+                                });
+                              },
+                            ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                // Filter + sort collapsed into one summary capsule;
+                // the drawer holds 显示范围 / 排序. Non-default state
+                // is emphasised so the view stays readable at a glance.
+                SummaryCapsule(
+                  label:
+                      '${context.tr(_nodeFilter)} · ${context.tr(_sortMode)}',
+                  icon: Icons.swap_vert,
+                  emphasised: nonDefault,
+                  onTap: _openAllFilterDrawer,
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              context.pick(
+                '点节点行选它做出口；点行尾 ⓘ 看详情（服务器/端口/延迟），'
+                    '点 ⋯ 可编辑节点。手动节点改完真生效，订阅节点需复制为手动节点再改。',
+                'Tap a row to select the exit; tap ⓘ for details '
+                    '(server / port / latency) and ⋯ to edit. Manual nodes '
+                    'edit for real; subscription nodes must be copied first.',
+              ),
+              style: AppText.of(context).caption(),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            if (_visibleNodes.isEmpty)
+              _emptyState(
+                icon: Icons.travel_explore_outlined,
+                title: '暂无节点',
+                subtitle: '添加并启用订阅后，全部节点会列在这里。',
+                actionLabel: '添加订阅',
+                onAction: _openAddSheet,
+              )
+            else if (nodes.isEmpty && _query.trim().isNotEmpty)
+              _emptyState(
+                icon: Icons.search_off_outlined,
+                title: '没有匹配的节点',
+                subtitle: '换个关键词试试，或清除搜索查看全部节点。',
+                actionLabel: '清除搜索',
+                onAction: () {
+                  _queryController.clear();
+                  setState(() {
+                    _query = '';
+                    _allNodesCap = _nodePageSize;
+                  });
+                },
+              )
+            else if (nodes.isEmpty && _nodeFilter == '收藏')
+              _emptyState(
+                icon: Icons.star_border,
+                title: '还没有全局收藏',
+                subtitle: '点节点左上角星标或长按选择「全局收藏」，会在全部池置顶并出现在这里；'
+                    '仅本池收藏只在对应池内置顶，不出现在这里。',
+                actionLabel: '查看全部节点',
+                onAction: () => setState(() {
+                  _nodeFilter = '全部';
+                  _allNodesCap = _nodePageSize;
+                }),
+              )
+            else if (nodes.isEmpty && _nodeFilter == '可用')
+              _emptyState(
+                icon: Icons.bolt_outlined,
+                title: '暂无可用节点',
+                subtitle: '测速后有延迟数据的节点会出现在这里。',
+                actionLabel: _speedTesting ? '测速中…' : '立即测速',
+                onAction: _speedTesting ? null : _speedTestAll,
+              )
+          ],
+        ),
+      ),
+      // Node rows build lazily per viewport; the paging cap
+      // still bounds how far 显示更多 has revealed.
+      if (nodes.isNotEmpty)
+        SliverList.builder(
+          itemCount: shown,
+          itemBuilder: (BuildContext context, int i) => Padding(
+            padding: EdgeInsets.only(
+              bottom: i == shown - 1 ? 0 : AppSpacing.sm,
+            ),
+            child: LocateGlow(
+              key: _rowKey('all', nodes[i].id),
+              highlighted: _highlightId == nodes[i].id,
+              child: NodePickerRow(
+                node: nodes[i],
+                detourName: _upstreamNameOf(nodes[i].id),
+                onNodeMenu: () => _nodeMenu(nodes[i]),
+                onDetailTap: () => _openNodeDetail(nodes[i]),
+                selected: nodes[i].id == _primaryCurrentNodeId,
+                otherPoolNames: _otherPoolNamesOf(nodes[i].id),
+                onTap: () => _selectNode(nodes[i]),
+                favoriteScope: _isFavorite(nodes[i].id)
+                    ? FavoriteScope.global
+                    : FavoriteScope.none,
+                onFavoriteTap: () {
+                  widget.controller.toggleFavoriteNode(nodes[i].id);
+                  showSkySnackBar(
+                    context,
+                    _isFavorite(nodes[i].id)
+                        ? '已全局收藏 ${nodes[i].name}，全部池置顶'
+                        : '已取消全局收藏 ${nodes[i].name}',
+                  );
+                },
               ),
             ),
           ),
-          const SizedBox(width: AppSpacing.sm),
-          // Filter + sort collapsed into one summary capsule;
-          // the drawer holds 显示范围 / 排序. Non-default state
-          // is emphasised so the view stays readable at a glance.
-          SummaryCapsule(
-            label: '${context.tr(_nodeFilter)} · ${context.tr(_sortMode)}',
-            icon: Icons.swap_vert,
-            emphasised: nonDefault,
-            onTap: _openAllFilterDrawer,
-          ),
-        ],
-      ),
-      const SizedBox(height: AppSpacing.sm),
-      Text(
-        context.pick(
-          '点节点行选它做出口；点行尾 ⓘ 看详情（服务器/端口/延迟），'
-              '点 ⋯ 可编辑节点。手动节点改完真生效，订阅节点需复制为手动节点再改。',
-          'Tap a row to select the exit; tap ⓘ for details '
-              '(server / port / latency) and ⋯ to edit. Manual nodes '
-              'edit for real; subscription nodes must be copied first.',
         ),
-        style: AppText.of(context).caption(),
-      ),
-      const SizedBox(height: AppSpacing.md),
-      if (_visibleNodes.isEmpty)
-        _emptyState(
-          icon: Icons.travel_explore_outlined,
-          title: '暂无节点',
-          subtitle: '添加并启用订阅后，全部节点会列在这里。',
-          actionLabel: '添加订阅',
-          onAction: _openAddSheet,
-        )
-      else if (nodes.isEmpty && _query.trim().isNotEmpty)
-        _emptyState(
-          icon: Icons.search_off_outlined,
-          title: '没有匹配的节点',
-          subtitle: '换个关键词试试，或清除搜索查看全部节点。',
-          actionLabel: '清除搜索',
-          onAction: () {
-            _queryController.clear();
-            setState(() {
-              _query = '';
-              _allNodesCap = _nodePageSize;
-            });
-          },
-        )
-      else if (nodes.isEmpty && _nodeFilter == '收藏')
-        _emptyState(
-          icon: Icons.star_border,
-          title: '还没有全局收藏',
-          subtitle: '点节点左上角星标或长按选择「全局收藏」，会在全部池置顶并出现在这里；'
-              '仅本池收藏只在对应池内置顶，不出现在这里。',
-          actionLabel: '查看全部节点',
-          onAction: () => setState(() {
-            _nodeFilter = '全部';
-            _allNodesCap = _nodePageSize;
-          }),
-        )
-      else if (nodes.isEmpty && _nodeFilter == '可用')
-        _emptyState(
-          icon: Icons.bolt_outlined,
-          title: '暂无可用节点',
-          subtitle: '测速后有延迟数据的节点会出现在这里。',
-          actionLabel: _speedTesting ? '测速中…' : '立即测速',
-          onAction: _speedTesting ? null : _speedTestAll,
-        )
-      else ...<Widget>[
-        for (int i = 0;
-            i < (nodes.length < _allNodesCap ? nodes.length : _allNodesCap);
-            i++) ...<Widget>[
-          LocateGlow(
-            key: _rowKey('all', nodes[i].id),
-            highlighted: _highlightId == nodes[i].id,
-            child: NodePickerRow(
-              node: nodes[i],
-              detourName: _upstreamNameOf(nodes[i].id),
-              onNodeMenu: () => _nodeMenu(nodes[i]),
-              onDetailTap: () => _openNodeDetail(nodes[i]),
-              selected: nodes[i].id == _primaryCurrentNodeId,
-              otherPoolNames: _otherPoolNamesOf(nodes[i].id),
-              onTap: () => _selectNode(nodes[i]),
-              favoriteScope: _isFavorite(nodes[i].id)
-                  ? FavoriteScope.global
-                  : FavoriteScope.none,
-              onFavoriteTap: () {
-                widget.controller.toggleFavoriteNode(nodes[i].id);
-                showSkySnackBar(
-                  context,
-                  _isFavorite(nodes[i].id)
-                      ? '已全局收藏 ${nodes[i].name}，全部池置顶'
-                      : '已取消全局收藏 ${nodes[i].name}',
-                );
-              },
-            ),
+      if (nodes.isNotEmpty)
+        SliverToBoxAdapter(
+          child: _showMoreRow(
+            shown,
+            nodes.length,
+            () => setState(() => _allNodesCap += _nodePageSize),
           ),
-          if (i != nodes.length - 1) const SizedBox(height: AppSpacing.sm),
-        ],
-        _showMoreRow(
-          nodes.length < _allNodesCap ? nodes.length : _allNodesCap,
-          nodes.length,
-          () => setState(() => _allNodesCap += _nodePageSize),
         ),
-      ],
     ];
   }
 }

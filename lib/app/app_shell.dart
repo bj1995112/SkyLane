@@ -736,7 +736,12 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
             boxShadow: <BoxShadow>[
               BoxShadow(
                 color: palette.shadowColor,
-                blurRadius: 30,
+                // Blur downgraded 30 → 18, backdrop sigma
+                // 18 → 12 (same colours / shape): the frosted
+                // bar reads the same, but the backdrop blur —
+                // re-rasterised over scrolling content every
+                // frame — and the shadow are cheaper.
+                blurRadius: 18,
                 offset: const Offset(0, 10),
                 spreadRadius: -12,
               ),
@@ -745,7 +750,7 @@ class _AppShellState extends State<AppShell> with WidgetsBindingObserver {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(AppRadius.nav),
             child: BackdropFilter(
-              filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              filter: ui.ImageFilter.blur(sigmaX: 12, sigmaY: 12),
               child: Container(
                 decoration: BoxDecoration(
                   color: palette.glassBackground,
@@ -870,6 +875,20 @@ class _RestoredViewInsets extends StatelessWidget {
 /// mounted in the stack, so its state is untouched. Under reduced
 /// motion (`MediaQuery.disableAnimations`) the page appears settled
 /// with no animation.
+///
+/// Animation budget / first frame:
+/// * a non-active page sits under `TickerMode(enabled: false)`,
+///   so every ticker inside it (orb pulse, packet streams,
+///   previews, expansion animations) is muted off-tab instead
+///   of burning frames in the stack; it resumes on return;
+/// * the page is raster-cached behind a [RepaintBoundary], so
+///   the fade + rise composites the cached page instead of
+///   repainting it every entrance frame;
+/// * the entrance starts on the frame after the switch, so the
+///   switch frame itself only mounts / lays out the incoming
+///   page and the animation ticks do not pile onto that same
+///   first frame. Switching away mid-entrance stops the
+///   controller instead of letting it tick offstage.
 class _PageEntrance extends StatefulWidget {
   const _PageEntrance({
     super.key,
@@ -910,15 +929,30 @@ class _PageEntranceState extends State<_PageEntrance>
 
   bool _reduceMotion = false;
 
+  /// Invalidates a scheduled entrance start when the page is
+  /// switched away (or reduced motion lands) before it fires.
+  int _entranceGeneration = 0;
+
+  void _scheduleEntrance() {
+    final int generation = ++_entranceGeneration;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || generation != _entranceGeneration) return;
+      if (!widget.active || _reduceMotion) return;
+      _controller.forward(from: 0);
+    });
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     _reduceMotion = MediaQuery.disableAnimationsOf(context);
     if (_reduceMotion) {
+      _entranceGeneration++;
       _controller.value = 1;
     } else if (widget.active && _controller.value == 0) {
-      // First visit (mounted by the switch that selected this tab).
-      _controller.forward();
+      // First visit (mounted by the switch that selected this
+      // tab): start after the mount frame, see class doc.
+      _scheduleEntrance();
     }
   }
 
@@ -929,13 +963,23 @@ class _PageEntranceState extends State<_PageEntrance>
       if (_reduceMotion) {
         _controller.value = 1;
       } else {
-        _controller.forward(from: 0);
+        // Settled-invisible for the switch frame; the entrance
+        // ticks start next frame.
+        _controller.value = 0;
+        _scheduleEntrance();
       }
+    } else if (!widget.active && oldWidget.active) {
+      // Switched away mid-entrance: do not tick offstage. The
+      // next activation replays from 0 anyway.
+      _entranceGeneration++;
+      if (_controller.isAnimating) _controller.stop();
+      _controller.value = 1;
     }
   }
 
   @override
   void dispose() {
+    _entranceGeneration++;
     _controller.dispose();
     super.dispose();
   }
@@ -944,7 +988,13 @@ class _PageEntranceState extends State<_PageEntrance>
   Widget build(BuildContext context) {
     return FadeTransition(
       opacity: _fade,
-      child: SlideTransition(position: _rise, child: widget.child),
+      child: SlideTransition(
+        position: _rise,
+        child: TickerMode(
+          enabled: widget.active,
+          child: RepaintBoundary(child: widget.child),
+        ),
+      ),
     );
   }
 }

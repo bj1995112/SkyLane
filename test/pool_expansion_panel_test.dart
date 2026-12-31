@@ -183,12 +183,12 @@ void main() {
     ));
     await tester.pump(const Duration(milliseconds: 400));
     // v2: template Proxy + the rule's dedicated pool = 2
-    // groups; the dedicated pool folds into 规则生成的池.
+    // groups; the dedicated pool folds into 规则专属池.
     final String dedicatedId = setup.engine.profile.policies.single.poolId!;
     await tester.tap(find.text('分组 · 2'));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.ensureVisible(find.text('规则生成的池 · 1'));
-    await tester.tap(find.text('规则生成的池 · 1'));
+    await tester.ensureVisible(find.text('规则专属池 · 1'));
+    await tester.tap(find.text('规则专属池 · 1'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.ensureVisible(find.text('兜底代理'));
     await tester.tap(find.text('兜底代理'));

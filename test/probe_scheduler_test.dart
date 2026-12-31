@@ -192,18 +192,24 @@ void main() {
     await Future<void>.delayed(const Duration(milliseconds: 30));
   }
 
-  test('tick probes due non-exit auto pool, then stays quiet until due',
-      () async {
-    final (_, engine) = await twoAutoPools();
-    await stampExitPool(engine);
-    expect(tagCount('PoolB'), 0, reason: 'connect probe is exit-only');
-
-    // Pool-b never probed: due at the first tick even with no
-    // traffic through it (the idle-kernel gap).
-    expect(engine.debugRunProbeSchedulerTick(), <String>{'pool-b'});
-    await waitFor(() => tagCount('PoolB') == 1, 'scheduler sweep of pool-b');
+  /// Connect first sweep covers every due pool (exit via the
+  /// kernel group, the rest per-node / group fallback): report
+  /// both pools so the round lands and stamps the ledger.
+  Future<void> stampConnectSweep(EngineController engine) async {
+    await waitFor(() => tagCount('PoolA') == 1 && tagCount('PoolB') == 1,
+        'connect first sweep covers exit + non-exit');
+    reportFresh(engine, 'PoolA', <String>['hk1', 'hk2']);
     reportFresh(engine, 'PoolB', <String>['jp1', 'jp2']);
     await Future<void>.delayed(const Duration(milliseconds: 30));
+  }
+
+  test('connect first sweep covers non-exit pool, tick quiet until due',
+      () async {
+    final (_, engine) = await twoAutoPools();
+    // Fresh install shape: no ledger, both pools due. The
+    // connect sweep measures the non-exit pool immediately
+    // instead of leaving it 未测速 until the first tick.
+    await stampConnectSweep(engine);
 
     // Both pools stamped inside their 15 min interval: no tick
     // dispatch, even after several minutes.
@@ -257,12 +263,9 @@ void main() {
   test('coverage-short dispatch is backed off, not re-probed every tick',
       () async {
     final (_, engine) = await twoAutoPools();
-    await stampExitPool(engine);
-
-    expect(engine.debugRunProbeSchedulerTick(), <String>{'pool-b'});
-    await waitFor(() => tagCount('PoolB') == 1, 'first dispatch');
-    // No report lands: coverage stays below the stamp
-    // threshold and the pool remains due, but the dispatch
+    await waitFor(() => tagCount('PoolB') == 1, 'connect sweep dispatch');
+    reportFresh(engine, 'PoolA', <String>['hk1', 'hk2']);
+    // No PoolB report lands: it remains due, but the dispatch
     // stamp suppresses re-probing on the next ticks.
     expect(engine.debugRunProbeSchedulerTick(), isEmpty);
     advance(const Duration(minutes: 4));
@@ -282,12 +285,14 @@ void main() {
   });
 
   test('all-failed round suppresses the tick for one interval', () async {
-    final (_, engine) = await twoAutoPools();
-    await stampExitPool(engine);
-
-    expect(engine.debugRunProbeSchedulerTick(), <String>{'pool-b'});
-    await waitFor(() => tagCount('PoolB') == 1, 'dispatch');
-    // Whole round fails: both members report delay 0 fresh.
+    final (app, engine) = await twoAutoPools();
+    // No healthy member to retire the label: clear the
+    // pre-recorded latencies for pool-b members.
+    app.state.nodeLatencies.remove('jp1');
+    app.state.nodeLatencies.remove('jp2');
+    await waitFor(() => tagCount('PoolB') == 1, 'connect sweep dispatch');
+    reportFresh(engine, 'PoolA', <String>['hk1', 'hk2']);
+    // Whole PoolB round fails: both members report delay 0.
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       groupReport('PoolB', <String, (int, int)>{
@@ -297,15 +302,13 @@ void main() {
     ]));
     await Future<void>.delayed(const Duration(milliseconds: 50));
 
-    // Past the 5 min dispatch backoff but inside the 15 min
-    // interval: the failed round (all-failed attempt stamp +
-    // coverage ledger) suppresses re-probing until its
-    // interval elapses — the tick must not hammer a dead pool.
+    // Inside the 15 min interval the per-node failure entries
+    // suppress re-probing — the tick must not hammer a dead
+    // pool. 显示与判定统一：全失败后 nextProbeAt 给下次重试。
     advance(const Duration(minutes: 6));
     expect(engine.debugRunProbeSchedulerTick(), isEmpty,
         reason: 'all-failed round suppresses until its interval');
     expect(tagCount('PoolB'), 1);
-    // 显示与判定统一：全失败后 nextProbeAt 给下次重试时间（未来）。
     final ExitPool poolB = engine.profile.poolById('pool-b')!;
     expect(engine.poolProbeTiming(poolB).lastAttemptAllFailed, isTrue);
     expect(engine.poolProbeTiming(poolB).nextProbeAt!.isAfter(now), isTrue);
@@ -345,14 +348,16 @@ void main() {
   test('foreground return with switch on: exit direct + others swept',
       () async {
     final (_, engine) = await twoAutoPools();
-    await stampExitPool(engine);
+    await stampConnectSweep(engine);
     // Make both pools due again.
     advance(const Duration(minutes: 20));
     final int poolABefore = tagCount('PoolA');
+    final int poolBBefore = tagCount('PoolB');
     engine.setAppForeground(false);
     engine.setAppForeground(true);
     await waitFor(
-        () => tagCount('PoolA') > poolABefore && tagCount('PoolB') == 1,
+        () =>
+            tagCount('PoolA') > poolABefore && tagCount('PoolB') > poolBBefore,
         'foreground补测 exit + non-exit');
     reportFresh(engine, 'PoolA', <String>['hk1', 'hk2']);
     reportFresh(engine, 'PoolB', <String>['jp1', 'jp2']);
@@ -375,23 +380,39 @@ void main() {
         ExitPool(id: 'pool-c', name: 'PoolC', nodeIds: <String>['sg1', 'sg2']),
       ],
     );
-    await stampExitPool(engine);
+    // Connect first sweep covers all three pools.
+    await waitFor(
+        () =>
+            tagCount('PoolA') == 1 &&
+            tagCount('PoolB') == 1 &&
+            tagCount('PoolC') == 1,
+        'connect sweep covers all pools');
+    reportFresh(engine, 'PoolA', <String>['hk1', 'hk2']);
+    reportFresh(engine, 'PoolB', <String>['jp1', 'jp2']);
+    reportFresh(engine, 'PoolC', <String>['sg1', 'sg2']);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    advance(const Duration(minutes: 20));
+    // Separate the manual round's trigger second from the
+    // connect reports (same-second stamps count as reported).
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
 
-    // Manual sweep of pool-b starts; the tick then finds both
-    // pool-b and pool-c due and merges: pool-b joins the manual
-    // round (no second trigger), pool-c sweeps after it.
+    // Manual sweep of pool-b starts; the tick then finds all
+    // pools due and merges: pool-b joins the manual round (no
+    // second trigger), the remainder sweeps after it.
     final Future<Map<String, int?>> manual =
         engine.urlTestPools(<String>{'pool-b'});
-    await waitFor(() => tagCount('PoolB') == 1, 'manual sweep trigger');
-    expect(engine.debugRunProbeSchedulerTick(), <String>{'pool-b', 'pool-c'});
+    await waitFor(() => tagCount('PoolB') == 2, 'manual sweep trigger');
+    expect(engine.debugRunProbeSchedulerTick(),
+        <String>{'pool-a', 'pool-b', 'pool-c'});
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    expect(tagCount('PoolB'), 1, reason: 'no duplicate trigger');
-    expect(tagCount('PoolC'), 0, reason: 'remainder waits for manual round');
+    expect(tagCount('PoolB'), 2, reason: 'no duplicate trigger');
+    expect(tagCount('PoolC'), 1, reason: 'remainder waits for manual round');
 
     reportFresh(engine, 'PoolB', <String>['jp1', 'jp2']);
     await manual;
-    await waitFor(() => tagCount('PoolC') == 1, 'remainder sweep');
-    expect(tagCount('PoolB'), 1);
+    await waitFor(() => tagCount('PoolC') == 2, 'remainder sweep');
+    expect(tagCount('PoolB'), 2);
+    reportFresh(engine, 'PoolA', <String>['hk1', 'hk2']);
     reportFresh(engine, 'PoolC', <String>['sg1', 'sg2']);
     await Future<void>.delayed(const Duration(milliseconds: 30));
   });
@@ -403,11 +424,8 @@ void main() {
     );
     expect(engine.debugProbeSchedulerActive, isTrue,
         reason: 'running session arms the tick');
-    await stampExitPool(engine);
-    // Real ticks fire but dispatch nothing while not due
-    // (pool-b is due, so let its round land and stamp first).
-    await waitFor(() => tagCount('PoolB') == 1, 'real tick dispatch');
-    reportFresh(engine, 'PoolB', <String>['jp1', 'jp2']);
+    await stampConnectSweep(engine);
+    // Real ticks fire but dispatch nothing while not due.
     await Future<void>.delayed(const Duration(milliseconds: 100));
     expect(tagCount('PoolB'), 1, reason: 'backoff + stamp keep ticks quiet');
 
@@ -438,11 +456,7 @@ void main() {
     final (_, engine) = await twoAutoPools(
       tweakSettings: (AppSettings s) => s.trafficRefreshSeconds = 5,
     );
-    await stampExitPool(engine);
-    // Stamp pool-b too so the foreground return below does not
-    // 补测 it mid-test.
-    reportFresh(engine, 'PoolB', <String>['jp1', 'jp2']);
-    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await stampConnectSweep(engine);
 
     // Dashboard not reported visible: configured 5 s cadence.
     // (The connect traffic frame already stamped notify.)
@@ -603,12 +617,14 @@ void main() {
     test('different per-pool URL does not reference the other pool', () async {
       final (_, engine) =
           await sameMembers(poolBUrl: 'https://other.example.com/204');
-      expect(engine.debugRunProbeSchedulerTick(), <String>{'pool-b'},
-          reason: '网址不同账本不共享');
+      // Connect sweep already measured pool-b at its own URL
+      // (the kernel-covered exclusion is per node+URL), so it
+      // is stamped and not due.
       await waitFor(() => tagCount('PoolB') == 1, 'pool-b own probe');
       reportFresh(engine, 'PoolB', <String>['hk1', 'hk2']);
       await Future<void>.delayed(const Duration(milliseconds: 30));
-      expect(engine.debugRunProbeSchedulerTick(), isEmpty);
+      expect(engine.debugRunProbeSchedulerTick(), isEmpty,
+          reason: '网址不同各自落账');
     });
 
     test('changing global probe URL invalidates referenced results', () async {
@@ -633,7 +649,7 @@ void main() {
       app.settings.urltestIntervalMinutes = 5;
       final ExitPool b = engine.profile.poolById('pool-b')!;
       expect(engine.poolProbeTiming(b).interval, const Duration(minutes: 5));
-      expect(engine.poolProbeTiming(b).nextProbeAt!.isBefore(now), isTrue,
+      expect(engine.poolProbeTiming(b).nextProbeAt!.isAfter(now), isFalse,
           reason: '改短间隔后 timing 随之到期');
       app.settings.urltestIntervalMinutes = 60;
       expect(engine.poolProbeTiming(b).nextProbeAt!.isAfter(now), isTrue,

@@ -2,11 +2,10 @@
 // - NodePickerList ordered multi-pick （代理链跳序） reuses the
 //   same search / banner / rich rows as single-choice.
 // - SpecialNodePickerRow is the one DIRECT / REJECT row.
-// - 首页其他路线 white-base colourful mini-cards show 下次测速
-//   for auto pools on a full-width caption line, and manual
-//   pools never show 下次测速. v2: rules bind dedicated pools
-//   (hidden from 其他路线）, so the template pools fold as
-//   闲置路线 until expanded.
+// - 首页其他路线 pool cards show 下次测速 for auto pools on
+//   a full-width caption line, and manual pools never show
+//   下次测速. 其他路线按 showOnHome 多池展示（默认全开，含
+//   规则专属池）, no idle folding.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -234,12 +233,11 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
-    // v2: the rules' dedicated pools never pile into 其他路线；
-    // their template pools fold behind 闲置路线 until expanded.
-    expect(find.text('闲置路线 2'), findsOneWidget);
-    await tester.ensureVisible(find.text('闲置路线 2'));
-    await tester.tap(find.text('闲置路线 2'));
-    await tester.pump(const Duration(milliseconds: 400));
+    // 其他路线按 showOnHome 展示：模板池与规则专属池都直接
+    // 展示，没有闲置折叠行。
+    expect(find.textContaining('闲置路线'), findsNothing);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-auto')),
+        findsOneWidget);
     expect(tester.takeException(), isNull);
 
     Finder inRow(String key, Finder matching) => find.descendant(

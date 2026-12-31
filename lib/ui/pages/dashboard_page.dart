@@ -33,7 +33,7 @@ import 'insights_page.dart'
     show DecisionKind, InsightsOpenRequest, InsightsOpenTarget;
 import 'subscriptions_page.dart';
 
-/// 首页 — 连接开关、模式分段、流量与会话、当前出口与网络。
+/// 首页 — 连接开关、模式分段、流量与会话、默认出口与网络。
 ///
 /// Everything shown is wired to real state: connection/mode go through
 /// [EngineController] (mode = the built-in direct / recommended /
@@ -253,10 +253,6 @@ class _DashboardPageState extends State<DashboardPage>
     if (overlay != null) return overlay.failureLabel;
     return widget.controller.latencyOf(nodeId)?.failureLabel;
   }
-
-  /// Idle pools (no enabled policy bound) fold behind one row
-  /// on the current-exit card; active routes always show.
-  bool _idleRoutesExpanded = false;
 
   /// Other-route pools expanded in place with the exact proxy
   /// pool template (header + PoolExpansionPanel), not a home
@@ -707,6 +703,8 @@ class _DashboardPageState extends State<DashboardPage>
           node == null ? null : _latencyFailureLabel(node.id),
           pool?.id,
           pool?.name,
+          engine.profile.finalPoolId,
+          engine.profile.finalDirect,
           pool?.selectorType,
           pool?.isChain,
           pool == null ? null : engine.currentExitOf(pool).basis,
@@ -839,7 +837,6 @@ class _DashboardPageState extends State<DashboardPage>
     final int key = Object.hash(
       connected,
       _probing,
-      _idleRoutesExpanded,
       Object.hashAll(_expandedRoutePools.toList()..sort()),
       _poolSpeedTestingId,
       _poolSpeedDone,
@@ -895,6 +892,7 @@ class _DashboardPageState extends State<DashboardPage>
           pool.includeAll,
           pool.includeDirect,
           pool.includeReject,
+          pool.showOnHome,
         ),
       )),
       Object.hashAll(widget.exits.map(
@@ -931,7 +929,7 @@ class _DashboardPageState extends State<DashboardPage>
       };
 
   /// Network card with per-pool exit measurement. The selector
-  /// defaults to the default exit （兜底池， or direct in a
+  /// defaults to the default exit pool (or direct in a
   /// final-direct scene); every other pool is selectable and
   /// measured through its `probe-<poolId>` mixed-inbound user.
   Widget _networkCard(BuildContext context) {
@@ -1065,7 +1063,7 @@ class _DashboardPageState extends State<DashboardPage>
       '连接状态',
       '连接圆环与直连/规则/全局模式',
     ),
-    HomeCards.exit: (Icons.route_outlined, '当前出口', '当前节点、模式与路线'),
+    HomeCards.exit: (Icons.route_outlined, '默认出口', '默认出口池的本池当前节点、模式与其他路线'),
     HomeCards.trafficSession: (Icons.show_chart, '流量与会话', '实时速率、会话与今日流量'),
     HomeCards.network: (
       Icons.public_outlined,
@@ -1603,9 +1601,14 @@ class _DashboardPageState extends State<DashboardPage>
               ? context.pick('代理链不可用', 'Proxy chain unavailable')
               : context.pick('暂无当前节点', 'No current node'),
         };
+    // The orb names the default exit pool explicitly: this
+    // pool is `finalPoolId` (re-derived on every engine
+    // notify, so 设为默认出口 moves the orb with the home
+    // card), unless the scene's default exit is direct.
     final String poolModeLabel = pool == null
         ? ''
-        : '${pool.name.endsWith('池') ? pool.name : context.pick('${pool.name}池', '${pool.name} pool')}'
+        : '${engine.profile.finalDirect ? context.pick('默认出口直连 · ', 'Default direct · ') : engine.profile.finalPoolId == pool.id ? context.pick('默认出口 · ', 'Default exit · ') : ''}'
+            '${pool.name.endsWith('池') ? pool.name : context.pick('${pool.name}池', '${pool.name} pool')}'
             ' · ${pool.isChain ? context.pick('代理链', 'Proxy chain') : poolModeBadgeLabel(context, pool.selectorType)}';
     final String regionLabel = node == null
         ? ''
@@ -2621,9 +2624,9 @@ class _DashboardPageState extends State<DashboardPage>
       _formatRate((mbps * 1000000 / 8).round());
 
   // ------------------------------------------------------------------
-  // Current exit stacked card + pools
+  // Default exit stacked card + pools
   // ------------------------------------------------------------------
-  /// The pool the current-exit card governs — the engine's
+  /// The pool the default-exit card governs — the engine's
   /// one definition, shared with the shell and proxy page.
   ExitPool? get _primaryPool => engine.primaryPool;
 
@@ -2662,7 +2665,7 @@ class _DashboardPageState extends State<DashboardPage>
             children: <Widget>[
               Expanded(
                 child: Text(
-                  context.tr('当前出口'),
+                  context.tr('默认出口'),
                   style: AppText.of(context).sectionTitle(),
                 ),
               ),
@@ -2715,10 +2718,16 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
+  /// Role of the pool heading the 默认出口 card: it is the
+  /// default exit pool (`finalPoolId`) unless the scene's
+  /// default exit is direct, in which case this pool only
+  /// governs proxied categories and must not pose as default.
   String _poolRoleLabel(ExitPool pool) =>
       engine.profile.finalPoolId == pool.id && !engine.profile.finalDirect
-          ? '兜底池'
-          : '出口池';
+          ? '默认出口'
+          : engine.profile.finalDirect
+              ? '默认出口为直连'
+              : '出口池';
 
   static String _formatClock(DateTime at) {
     String two(int v) => v.toString().padLeft(2, '0');
@@ -2746,8 +2755,8 @@ class _DashboardPageState extends State<DashboardPage>
         .where((FlowPolicy p) => p.poolId == pool.id)
         .length;
     return '$note${context.pick(
-      '这是兜底池的池模式：兜底流量与共用本池的 $bound 条规则都用它，改这里会影响它们。',
-      "This is the fallback pool's mode: fallback traffic and "
+      '这是默认出口池的池模式：未命中规则的流量与共用本池的 $bound 条规则都用它，改这里会影响它们。',
+      "This is the default exit pool's mode: unmatched traffic and "
           'the $bound rules using this pool all use it.',
     )}';
   }
@@ -2980,7 +2989,7 @@ class _DashboardPageState extends State<DashboardPage>
         ? (pool.isChain
             ? '整条链不会跳过失效跳或退化为普通池；到「代理」页编辑代理链修复。'
             : members.isEmpty
-                ? '到「代理」页编辑「${pool.name}」的成员后，这里会显示当前出口。'
+                ? '到「代理」页编辑「${pool.name}」的成员后，这里会显示默认出口。'
                 : '还没有测速结果，连接后内核会选出当前节点。')
         : '${regionNameOf(node.region)} · '
             '${protocolLabelOf(node.protocol)} · $basis';
@@ -3051,15 +3060,6 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  bool _poolInUse(ExitPool pool) =>
-      (engine.profile.finalPoolId == pool.id && !engine.profile.finalDirect) ||
-      engine.profile.policies.any(
-        (FlowPolicy policy) =>
-            policy.enabled &&
-            policy.action.type == FlowActionType.route &&
-            policy.poolId == pool.id,
-      );
-
   bool get _directRouteInUse =>
       engine.profile.finalDirect ||
       engine.profile.policies.any(
@@ -3081,36 +3081,33 @@ class _DashboardPageState extends State<DashboardPage>
       ];
 
   /// Other pools, rule-pinned exits and the direct route, one
-  /// tinted mini-card each. Pools bound to an enabled policy
-  /// (or the final pool) and rule-pinned exits show directly;
-  /// idle pools fold behind one row so the card stays one
-  /// screen.
+  /// pool card each. Which pools show is the user's per-pool
+  /// 首页展示 choice ([ExitPool.showOnHome], default on —
+  /// preset, hand-built and rule-exclusive pools alike):
+  /// every pool left on shows here, however many there are,
+  /// and a pool switched off never shows. No idle folding and
+  /// no exclusive-pool exclusion — the count on screen is
+  /// exactly the count the user opted into. The default exit
+  /// pool heads the card above and is not repeated here.
   Widget _otherRoutes(BuildContext context, {required ExitPool? primary}) {
-    // Rule-generated pools (auto-saved when a rule edit changed
-    // the pool definition) live in the proxy page's folded
-    // section, not here: they would otherwise pile up under
-    // 网络出口/其他路线 on every mode switch. Preset and
-    // hand-built pools sync here as before; the primary/final
-    // pool above is unaffected, and a rule hitting a generated
-    // pool still shows its node as the current exit.
+    // Live pools only, each while showOnHome is on: fallback,
+    // user-created manual pools and rule-exclusive pools
+    // (default on) show however many there are. A preset
+    // template pool that left the live list
+    // (preservedBuiltinPools, clone source only) never shows
+    // here — template + its exclusive clones side by side
+    // would be duplicates; the exclusive pool is the live
+    // one. (RoutingProfile.homePools carries the same
+    // live-only口径.)
     final List<ExitPool> others = <ExitPool>[
       for (final ExitPool pool in engine.profile.pools)
-        if (pool.id != primary?.id &&
-            !(pool.generatedByRule && pool.id != engine.profile.finalPoolId))
-          pool,
+        if (pool.id != primary?.id && pool.showOnHome) pool,
     ];
-    final List<ExitPool> active = others.where(_poolInUse).toList();
-    final List<ExitPool> idle =
-        others.where((ExitPool pool) => !_poolInUse(pool)).toList();
     final List<FlowPolicy> pinned = _rulePinnedPolicies;
-    if (active.isEmpty &&
-        idle.isEmpty &&
-        pinned.isEmpty &&
-        !_directRouteInUse) {
+    if (others.isEmpty && pinned.isEmpty && !_directRouteInUse) {
       return const SizedBox.shrink();
     }
-    final bool onlyPinned =
-        active.isEmpty && idle.isEmpty && !_directRouteInUse;
+    final bool onlyPinned = others.isEmpty && !_directRouteInUse;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
@@ -3125,43 +3122,9 @@ class _DashboardPageState extends State<DashboardPage>
           ),
         ),
         const SizedBox(height: AppSpacing.sm),
-        for (final ExitPool pool in active) _routeRow(context, pool),
+        for (final ExitPool pool in others) _routeRow(context, pool),
         for (final FlowPolicy policy in pinned) _ruleRouteRow(context, policy),
         if (_directRouteInUse) _directRouteRow(context),
-        if (idle.isNotEmpty) ...<Widget>[
-          InkWell(
-            onTap: () =>
-                setState(() => _idleRoutesExpanded = !_idleRoutesExpanded),
-            borderRadius: BorderRadius.circular(AppRadius.innerCard),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 44),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xxs),
-                child: Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: Text(
-                        '闲置路线 ${idle.length}',
-                        style: AppText.of(context).bodySmall(),
-                      ),
-                    ),
-                    AnimatedRotation(
-                      turns: _idleRoutesExpanded ? 0.5 : 0,
-                      duration: AppMotion.effective(context, AppMotion.quick),
-                      child: Icon(
-                        Icons.expand_more,
-                        size: 18,
-                        color: context.palette.textMuted,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-          if (_idleRoutesExpanded)
-            for (final ExitPool pool in idle) _routeRow(context, pool),
-        ],
       ],
     );
   }
@@ -3452,10 +3415,13 @@ class _DashboardPageState extends State<DashboardPage>
         .where((FlowPolicy pol) => pol.poolId == result.pool!.id)
         .length;
     engine.upsertPool(result.pool!);
+    final bool isDefault = !engine.profile.finalDirect &&
+        engine.profile.finalPoolId == result.pool!.id;
     showSkySnackBar(
       context,
-      '出口池「${result.pool!.name}」已保存；成员共享，'
-      '成员与池模式共用，影响共用它的 $boundRules 条规则',
+      '出口池「${result.pool!.name}」已保存；成员与池模式共用，'
+      '影响共用它的 $boundRules 条规则'
+      '${isDefault ? '；它正是默认出口池，未命中规则的流量跟着变' : '；不影响默认出口'}',
     );
   }
 
@@ -3587,6 +3553,10 @@ class _DashboardPageState extends State<DashboardPage>
               modeColor: pool.isChain
                   ? AppColors.accentViolet
                   : poolModeColor(context, pool.selectorType),
+              // 规则模板池 / 预置模板池 / 规则专属池 side by
+              // side: the badge distinguishes them, showOnHome
+              // alone decides visibility.
+              extraBadge: poolScopeLabel(context, pool),
               regionCode: node?.region ?? '',
               currentLabel: pool.isChain
                   ? (node == null
@@ -3594,7 +3564,7 @@ class _DashboardPageState extends State<DashboardPage>
                       : pool.chainNodeIds
                           .map((String id) => exitById[id]?.name ?? '失效跳')
                           .join(' → '))
-                  : '当前 ${node?.name ?? switch (current.basis) {
+                  : '本池当前 ${node?.name ?? switch (current.basis) {
                         CurrentExitBasis.direct => '直连',
                         CurrentExitBasis.reject => '拦截',
                         _ => '无',
@@ -3839,7 +3809,8 @@ class _DashboardPageState extends State<DashboardPage>
       title: pool.name,
       subtitle: '与「代理」页同一出口池面板：池模式、成员、测速、编辑都在这里；'
           '改池模式或成员会影响共用本池的 '
-          '${engine.profile.policies.where((FlowPolicy p) => p.poolId == pool.id).length} 条规则。',
+          '${engine.profile.policies.where((FlowPolicy p) => p.poolId == pool.id).length} 条规则'
+          '${!engine.profile.finalDirect && engine.profile.finalPoolId == pool.id ? '，本池正是默认出口池，未命中规则的流量也跟着变。' : '，不影响默认出口。'}',
       children: <Widget>[
         _poolPanel(
           pool,
@@ -3929,7 +3900,7 @@ class _DashboardPageState extends State<DashboardPage>
                       .copyWith(fontWeight: FontWeight.w700),
                 ),
                 Text(
-                  context.tr('到「代理」页添加订阅或手动节点后，这里会显示当前出口。'),
+                  context.tr('到「代理」页添加订阅或手动节点后，这里会显示默认出口。'),
                   style: AppText.of(context).bodySmall(),
                 ),
               ],
@@ -4107,8 +4078,8 @@ class _DashboardPageState extends State<DashboardPage>
                       ),
                       Text(
                         connected
-                            ? '经代理 urltest 延迟（与代理页测速同源），点按节点设为当前出口。'
-                            : '直连 TCP 握手延迟（与代理页测速同源），点按节点设为当前出口。',
+                            ? '经代理 urltest 延迟（与代理页测速同源），点按节点设为默认出口池的固定节点。'
+                            : '直连 TCP 握手延迟（与代理页测速同源），点按节点设为默认出口池的固定节点。',
                         style: AppText.of(context).bodySmall(),
                       ),
                       if (_probeCoverage != null)
@@ -4124,7 +4095,7 @@ class _DashboardPageState extends State<DashboardPage>
                         controller: widget.controller,
                         poolId: primary?.id,
                         poolName: primary?.name ?? '',
-                        currentTitle: context.pick('当前出口', 'Current exit'),
+                        currentTitle: context.pick('默认出口', 'Default exit'),
                         locateLabel: context.pick('定位当前', 'Locate current'),
                         maxHeight: 420,
                         onSelected: (String nodeId) {
@@ -4132,7 +4103,7 @@ class _DashboardPageState extends State<DashboardPage>
                             if (exit.id != nodeId) continue;
                             widget.onExitSelected(exit);
                             Navigator.of(context).pop();
-                            showSkySnackBar(context, '当前出口已切换为 ${exit.name}');
+                            showSkySnackBar(context, '默认出口已切换为 ${exit.name}');
                             return;
                           }
                         },

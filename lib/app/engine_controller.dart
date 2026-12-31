@@ -563,6 +563,10 @@ class SessionAppTraffic {
     required this.routeOutbounds,
     required this.destinations,
     required this.lastActiveAt,
+    this.tcpBytes = 0,
+    this.udpBytes = 0,
+    this.tcpConnections = 0,
+    this.udpConnections = 0,
   });
 
   final ConnectionOrigin origin;
@@ -581,6 +585,14 @@ class SessionAppTraffic {
   /// Destination hosts seen (first-seen order, capped).
   final List<String> destinations;
   final DateTime lastActiveAt;
+
+  /// Protocol split of [totalBytes] / [connections] for the
+  /// 洞察 protocol filter. Bytes of connections whose network
+  /// the kernel never reported count in neither bucket.
+  final int tcpBytes;
+  final int udpBytes;
+  final int tcpConnections;
+  final int udpConnections;
 
   int get totalBytes => uplinkBytes + downlinkBytes;
 }
@@ -649,6 +661,10 @@ class SessionDestination {
     required this.liveConnections,
     this.sourceApps = const <ConnectionOrigin>[],
     this.routeOutbounds = const <String>[],
+    this.tcpBytes = 0,
+    this.udpBytes = 0,
+    this.tcpConnections = 0,
+    this.udpConnections = 0,
   });
 
   final String host;
@@ -676,6 +692,13 @@ class SessionDestination {
   /// Distinct connection sources that reached this destination
   /// this session (apps, plus internal / LAN / 未识别 buckets).
   final List<ConnectionOrigin> sourceApps;
+
+  /// Protocol split of [totalBytes] / [connections] for the
+  /// 洞察 protocol filter (unreported network counts in neither).
+  final int tcpBytes;
+  final int udpBytes;
+  final int tcpConnections;
+  final int udpConnections;
 
   int get totalBytes => uplinkBytes + downlinkBytes;
 }
@@ -730,6 +753,10 @@ class _SessionDestinationAcc {
   int connections = 0;
   int uplinkBytes = 0;
   int downlinkBytes = 0;
+  int tcpBytes = 0;
+  int udpBytes = 0;
+  int tcpConnections = 0;
+  int udpConnections = 0;
   final List<String> outbounds = <String>[];
   final List<String> routeOutbounds = <String>[];
   DateTime lastActiveAt;
@@ -749,6 +776,10 @@ class _SessionAppAcc {
   int connections = 0;
   int uplinkBytes = 0;
   int downlinkBytes = 0;
+  int tcpBytes = 0;
+  int udpBytes = 0;
+  int tcpConnections = 0;
+  int udpConnections = 0;
   final List<String> outbounds = <String>[];
   final List<String> routeOutbounds = <String>[];
   final List<String> destinations = <String>[];
@@ -764,6 +795,9 @@ class _AppAttribution {
   String key;
   int uplinkBytes = 0;
   int downlinkBytes = 0;
+  String network = '';
+  int tcpBytes = 0;
+  int udpBytes = 0;
 }
 
 /// Per-connection destination attribution: which host bucket
@@ -775,6 +809,9 @@ class _DestAttribution {
   String host;
   int uplinkBytes = 0;
   int downlinkBytes = 0;
+  String network = '';
+  int tcpBytes = 0;
+  int udpBytes = 0;
 }
 
 class _ActiveConnectionAcc {
@@ -1629,26 +1666,44 @@ class EngineController extends ChangeNotifier {
   }
 
   /// Exclude / restore one node in [poolId] without touching the
-  /// pool's region or explicit membership definition.
+  /// pool's region or explicit membership definition. A stashed
+  /// preset template is edited in the stash (real write, stays
+  /// a clone source — it does not resurrect into the live list
+  /// and nothing compiled changes, so no reload).
   void setPoolNodeExcluded(String poolId, String nodeId, bool excluded) {
     // Chain hops are explicit: exclusion does not apply to a
     // chain pool (the compiler dials every hop), so this is a
     // no-op there instead of a fake edit. Edit the chain itself.
-    if (_profile.poolById(poolId)?.isChain ?? false) return;
+    if (_profile.poolOrPreservedById(poolId)?.isChain ?? false) return;
+    ExitPool edit(ExitPool pool) {
+      final ids = List<String>.of(pool.excludedNodeIds);
+      if (excluded) {
+        if (!ids.contains(nodeId)) ids.add(nodeId);
+      } else {
+        ids.remove(nodeId);
+      }
+      return pool.copyWith(
+        excludedNodeIds: ids,
+        clearSelectedNodeId: excluded && pool.selectedNodeId == nodeId,
+      );
+    }
+
+    if (_profile.isPreservedTemplatePool(poolId)) {
+      _profile = _profile.copyWith(
+        preservedBuiltinPools: <String, ExitPool>{
+          ..._profile.preservedBuiltinPools,
+          poolId: edit(_profile.preservedBuiltinPools[poolId]!),
+        },
+      );
+      notifyListeners();
+      _persist();
+      return;
+    }
+    if (_profile.poolById(poolId) == null) return;
     _profile = _profile.copyWith(
-      pools: _profile.pools.map((pool) {
-        if (pool.id != poolId) return pool;
-        final ids = List<String>.of(pool.excludedNodeIds);
-        if (excluded) {
-          if (!ids.contains(nodeId)) ids.add(nodeId);
-        } else {
-          ids.remove(nodeId);
-        }
-        return pool.copyWith(
-          excludedNodeIds: ids,
-          clearSelectedNodeId: excluded && pool.selectedNodeId == nodeId,
-        );
-      }).toList(),
+      pools: _profile.pools
+          .map((pool) => pool.id == poolId ? edit(pool) : pool)
+          .toList(),
     );
     notifyListeners();
     _persist();
@@ -2486,13 +2541,41 @@ class EngineController extends ChangeNotifier {
     final ExitPool? oldPool = _profile.poolById(poolId);
     // Chain pools compile pinned to the last hop; a selector
     // edit would be a fake operation.
-    if (oldPool?.isChain ?? false) return;
+    if ((oldPool ?? _profile.preservedBuiltinPools[poolId])?.isChain ?? false) {
+      return;
+    }
+    // Stashed preset template: the edit is real but lands in
+    // the stash — the template stays a clone source (future
+    // clones inherit mode/pin), it does not resurrect into
+    // the live list, and nothing compiled changes (no live
+    // switch, no reload, no selection timestamp).
+    if (oldPool == null && _profile.isPreservedTemplatePool(poolId)) {
+      final ExitPool stashed = _profile.preservedBuiltinPools[poolId]!;
+      _profile = _profile.copyWith(
+        preservedBuiltinPools: <String, ExitPool>{
+          ..._profile.preservedBuiltinPools,
+          poolId: stashed.copyWith(
+            selectorType: selectorType,
+            selectedNodeId: selectedNodeId ?? stashed.selectedNodeId,
+          ),
+        },
+      );
+      if (userInitiated &&
+          (stashed.selectorType != selectorType ||
+              stashed.selectedNodeId != selectedNodeId)) {
+        _clearManualFailoverEvents(poolIds: <String>{poolId});
+      }
+      notifyListeners();
+      _persist();
+      return;
+    }
+    if (oldPool == null) return;
     if (selectorType == SelectorType.manual && selectedNodeId != null) {
       _poolSelectionChangedAt[poolId] = (
         at: _clock(),
         nodeId: selectedNodeId,
-        exactSwitch: oldPool?.selectedNodeId != selectedNodeId ||
-            oldPool?.selectorType != SelectorType.manual,
+        exactSwitch: oldPool.selectedNodeId != selectedNodeId ||
+            oldPool.selectorType != SelectorType.manual,
       );
     }
     final RoutingProfile newProfile = _profile.copyWith(
@@ -2512,7 +2595,6 @@ class EngineController extends ChangeNotifier {
         _manualLiveSwitchPlan(_profile, newProfile);
     _profile = newProfile;
     if (userInitiated &&
-        oldPool != null &&
         (oldPool.selectorType != selectorType ||
             oldPool.selectedNodeId != selectedNodeId)) {
       _clearManualFailoverEvents(poolIds: <String>{poolId});
@@ -3100,16 +3182,18 @@ class EngineController extends ChangeNotifier {
         final int ms = watch.elapsedMilliseconds;
         return ProbeResult(latencyMs: ms < 1 ? 1 : ms);
       }
-      return ProbeResult(error: '经代理未连通（HTTP ${response.statusCode}）');
+      return ProbeResult(
+        error: switch (response.statusCode) {
+          407 => '代理认证失败',
+          502 || 503 || 504 => '经代理未连通（网关错误 HTTP ${response.statusCode}）',
+          _ => '测速网址返回 HTTP ${response.statusCode}',
+        },
+      );
     } on TimeoutException {
       return const ProbeResult(error: '连接超时');
     } catch (e) {
-      final String raw = '$e'.toLowerCase();
-      return ProbeResult(
-        error: raw.contains('timed out') || raw.contains('timeout')
-            ? '连接超时'
-            : '经代理未连通',
-      );
+      final String reason = probeFailureReason(e);
+      return ProbeResult(error: reason == '$e' ? '经代理未连通' : reason);
     } finally {
       client.close(force: true);
     }
@@ -3138,8 +3222,8 @@ class EngineController extends ChangeNotifier {
       ..sort((ProxyNode a, ProxyNode b) => knownMs(a).compareTo(knownMs(b)));
     final List<ProxyNode> targets = ordered.take(24).toList();
     final Map<String, ProbeResult> results = <String, ProbeResult>{};
-    for (int i = 0; i < targets.length; i += 8) {
-      final List<ProxyNode> batch = targets.skip(i).take(8).toList();
+    for (int i = 0; i < targets.length; i += 4) {
+      final List<ProxyNode> batch = targets.skip(i).take(4).toList();
       final List<ProbeResult> batchResults = await Future.wait(
         batch.map((ProxyNode n) async {
           if (!isTcpProbeable(n.protocol)) {
@@ -3929,7 +4013,12 @@ class EngineController extends ChangeNotifier {
       );
     } else if (poolId != null || clearSelectedNodeId) {
       final String? wanted = clearPoolId ? null : (poolId ?? existing.poolId);
-      final ExitPool? template = _profile.poolById(wanted);
+      // A stashed preset template is a clone source, never a
+      // binding target: resolve through the stash too, or
+      // picking a template pool would bind the rule straight
+      // to the (non-live) template id instead of cloning it
+      // into the rule's dedicated pool.
+      final ExitPool? template = _profile.poolOrPreservedById(wanted);
       String? bound = wanted;
       if (template != null && !isDedicatedPoolForRule(template, policyId)) {
         ExitPool clone = clonePoolForRule(
@@ -4146,8 +4235,39 @@ class EngineController extends ChangeNotifier {
   /// pool moves only final / fallback / hop uses and future
   /// clones. Rule fields are never rewritten; direct-pin rules
   /// keep their node.
+  ///
+  /// A stashed preset template edited through here stays in
+  /// the stash — an edit must not resurrect it into the live
+  /// list beside its exclusive clones. It becomes live only
+  /// when live wiring actually references it (a rule binding /
+  /// fallback / hop, or being set as the default exit, which
+  /// materialises it through applyProfile); if such a
+  /// reference already exists while the definition sits in
+  /// the stash, the upsert heals it live.
   void upsertPool(ExitPool pool) {
     assertPoolUpsertValid(_profile.pools, pool);
+    final bool liveReferenced = _profile.policies.any((FlowPolicy p) =>
+            p.poolId == pool.id ||
+            p.fallbackPoolId == pool.id ||
+            p.hopPoolIds.contains(pool.id)) ||
+        (!_profile.finalDirect && _profile.finalPoolId == pool.id);
+    if (_profile.isPreservedTemplatePool(pool.id) && !liveReferenced) {
+      final ExitPool? oldStashed = _profile.preservedBuiltinPools[pool.id];
+      if (oldStashed != null &&
+          (oldStashed.selectorType != pool.selectorType ||
+              oldStashed.selectedNodeId != pool.selectedNodeId)) {
+        _clearManualFailoverEvents(poolIds: <String>{pool.id});
+      }
+      _profile = _profile.copyWith(
+        preservedBuiltinPools: <String, ExitPool>{
+          ..._profile.preservedBuiltinPools,
+          pool.id: pool,
+        },
+      );
+      _persist();
+      notifyListeners();
+      return;
+    }
     final pools = List<ExitPool>.of(_profile.pools);
     final int index = pools.indexWhere((p) => p.id == pool.id);
     final ExitPool? oldPool = index >= 0 ? pools[index] : null;
@@ -5790,7 +5910,8 @@ class EngineController extends ChangeNotifier {
           // scene change) re-picked the exit far more often than
           // the configured urltest interval.
           if ((_app?.settings.connectProbeEnabled ?? true) &&
-              _exitProbeArmedGeneration != _connectGeneration) {
+              (_exitProbeArmedGeneration != _connectGeneration ||
+                  _hasFirstMeasureWork())) {
             // The generation is marked only once the probe is
             // accepted (or due-check satisfied): marking here
             // used to consume the one onOpen chance while the
@@ -7184,15 +7305,43 @@ class EngineController extends ChangeNotifier {
   String _ledgerKey(ProxyNode node, String url) =>
       '${node.id}\u0000$url\u0000${_nodeConfigFingerprint(node)}';
 
+  /// Depth of an open ledger batch: while >0, per-node records
+  /// defer prune+persist so a whole sweep落账s once.
+  int _ledgerBatchDepth = 0;
+  bool _ledgerBatchDirty = false;
+
+  void _beginLedgerBatch() => _ledgerBatchDepth++;
+
+  void _endLedgerBatch() {
+    if (--_ledgerBatchDepth > 0) return;
+    _ledgerBatchDepth = 0;
+    if (!_ledgerBatchDirty) return;
+    _ledgerBatchDirty = false;
+    _pruneNodeProbeLedger();
+    _persistEngineState();
+  }
+
   /// Record one real probe result in the global ledger.
   /// Returns whether the entry changed (for notify/persist).
+  /// An older report never overwrites a newer entry, and at
+  /// equal stamps a success wins over a failure (the same
+  /// round reported twice must not flip a node to dead).
   bool _recordNodeProbe(ProxyNode node, String url, DateTime at, bool ok) {
     final String key = _ledgerKey(node, url);
     final ({DateTime at, bool ok})? existing = _nodeProbeLedger[key];
-    if (existing != null && !at.isAfter(existing.at)) return false;
+    if (existing != null) {
+      if (at.isBefore(existing.at)) return false;
+      if (!at.isAfter(existing.at) && (existing.ok || existing.ok == ok)) {
+        return false;
+      }
+    }
     _nodeProbeLedger[key] = (at: at, ok: ok);
-    _pruneNodeProbeLedger();
-    _persistEngineState();
+    if (_ledgerBatchDepth > 0) {
+      _ledgerBatchDirty = true;
+    } else {
+      _pruneNodeProbeLedger();
+      _persistEngineState();
+    }
     return true;
   }
 
@@ -7246,6 +7395,54 @@ class EngineController extends ChangeNotifier {
         else
           member,
     ];
+  }
+
+  /// Members actually due for补测 right now: expired members
+  /// minus failure-suppressed ones. Suppression is per node,
+  /// not per pool: a member whose last measurement failed
+  /// inside the interval is not re-probed until it expires,
+  /// but a never-measured member (new node, fresh import) or
+  /// an expired success in the same pool is due immediately —
+  /// one dead round must not freeze the whole pool.
+  List<ProxyNode> _dueMembers(ExitPool pool) => _expiredMembers(pool);
+
+  /// Whether [pool] currently has a healthy member: a fresh
+  /// successful ledger entry at its effective URL, or a fresh
+  /// successful latency record. 全部失败 may only be shown /
+  /// stamped when this is false.
+  bool _poolHasHealthyMember(ExitPool pool) {
+    final Duration interval = _effectivePoolInterval(pool);
+    final String url = effectiveProbeUrlForPool(pool);
+    final DateTime now = _clock();
+    for (final ProxyNode member in _expiryMembers(pool)) {
+      final ({DateTime at, bool ok})? entry =
+          _nodeProbeLedger[_ledgerKey(member, url)];
+      if (entry != null && entry.ok && now.difference(entry.at) < interval) {
+        return true;
+      }
+      final NodeLatency? latency = _app?.latencyOf(member.id);
+      if (latency != null &&
+          latency.ok &&
+          latency.checkedAt != null &&
+          now.difference(latency.checkedAt!) < interval) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Stamp a probe attempt for [pool], deriving allFailed
+  /// from reality: only when the round measured members, none
+  /// succeeded, and no healthy member remains.
+  void _stampPoolAttemptFromResults(
+    ExitPool pool, {
+    required bool measuredAny,
+    required bool anyOk,
+  }) {
+    _stampPoolProbeAttempt(
+      pool.id,
+      allFailed: measuredAny && !anyOk && !_poolHasHealthyMember(pool),
+    );
   }
 
   /// Oldest member ledger time of [pool] at its effective
@@ -7315,22 +7512,45 @@ class EngineController extends ChangeNotifier {
     final DateTime? last = _poolLastProbeAt(pool);
     final Duration interval = _effectivePoolInterval(pool);
     final DateTime? attempt = _lastPoolProbeAttemptAt[pool.id];
-    final bool allFailed = _lastPoolProbeAllFailed.contains(pool.id);
+    // 全部失败 only while no healthy member exists: a member
+    // measured healthy through a sharing pool (or a fresh
+    // latency) retires the label even if this pool's own last
+    // round measured nothing.
+    final bool allFailed = _lastPoolProbeAllFailed.contains(pool.id) &&
+        !_poolHasHealthyMember(pool);
     DateTime? next;
     if (_poolIsUrltest(pool)) {
-      if (allFailed &&
+      final List<ProxyNode> due = _dueMembers(pool);
+      // All-failed round whose due members are exactly the
+      // freshly-failed ones: next retry is attempt + interval.
+      // A disconnected manual TCP round stamps the attempt and
+      // per-node failure latencies but records no urltest
+      // ledger entries, so its members still read "due" here —
+      // "now" would read 待重试 immediately after the round
+      // and invite a补测 loop. A due member with no fresh
+      // failure record (never measured / expired success) is
+      // genuinely due now and wins below.
+      final DateTime now = _clock();
+      final bool suppressedAllFailed = allFailed &&
           attempt != null &&
-          _clock().difference(attempt) < interval &&
-          _expiredMembers(pool).isNotEmpty) {
+          due.every((ProxyNode member) {
+            final NodeLatency? latency = _app?.latencyOf(member.id);
+            return latency != null &&
+                !latency.ok &&
+                latency.checkedAt != null &&
+                now.difference(latency.checkedAt!) < interval;
+          });
+      if (suppressedAllFailed) {
         next = attempt.add(interval);
-      } else if (last == null ||
-          _expiryMembers(pool).any((ProxyNode member) =>
-              !_nodeProbeLedger.containsKey(
-                  _ledgerKey(member, effectiveProbeUrlForPool(pool))))) {
-        // A member was never measured at this URL: due now.
+      } else if (due.isNotEmpty) {
+        // A member is due now (never measured, or expired):
+        // failure suppression is per node, so a suppressed
+        // failure elsewhere in the pool does not defer this.
+        next = now;
+      } else if (last == null) {
         next = _clock();
       } else {
-        // First member expiry moment (past when already due).
+        // First member expiry moment (future: nothing due).
         next = last.add(interval);
       }
     }
@@ -7354,11 +7574,16 @@ class EngineController extends ChangeNotifier {
     Map<String, ({DateTime at, bool ok})> resultsByNodeId,
   ) {
     final String url = effectiveProbeUrlForPool(pool);
-    for (final ProxyNode member in poolMembers(pool)) {
-      final ({DateTime at, bool ok})? result = resultsByNodeId[member.id];
-      if (result != null) {
-        _recordNodeProbe(member, url, result.at, result.ok);
+    _beginLedgerBatch();
+    try {
+      for (final ProxyNode member in poolMembers(pool)) {
+        final ({DateTime at, bool ok})? result = resultsByNodeId[member.id];
+        if (result != null) {
+          _recordNodeProbe(member, url, result.at, result.ok);
+        }
       }
+    } finally {
+      _endLedgerBatch();
     }
     final DateTime? oldest = _oldestMemberProbeAt(pool);
     if (oldest != null) _stampPoolProbed(<String>[pool.id], oldest);
@@ -7390,30 +7615,18 @@ class EngineController extends ChangeNotifier {
       urltestPoolIds(_profile, _nodes).contains(poolId);
 
   /// Due judgement, node-level: [poolId] is due exactly when
-  /// a compiled member's ledger entry at the pool's effective
-  /// URL is missing or older than [interval] (the pool mode's
-  /// current user setting). Fresh members never make a pool
-  /// due and are never re-probed by补测. A just-failed round
-  /// suppresses补测 for one interval — unless a member entry
-  /// newer than that attempt (e.g. measured through a sharing
-  /// pool) already supersedes it.
+  /// a compiled member is due ([_dueMembers]: no ledger entry
+  /// at the pool's effective URL, or an entry older than the
+  /// pool mode's current interval). Failure suppression lives
+  /// on the node: a fresh failure entry keeps that node out
+  /// until it expires, but never suppresses other members —
+  /// a new/unmeasured node in an all-failed pool is due now.
+  /// [interval] is accepted for call-site symmetry; the pool's
+  /// own effective interval is the one due judgement reads.
   bool _poolProbeDue(String poolId, Duration interval) {
     final ExitPool? pool = _profile.poolById(poolId);
     if (pool == null) return false;
-    if (_expiredMembers(pool).isEmpty) return false;
-    final DateTime? attempt = _lastPoolProbeAttemptAt[poolId];
-    if (_lastPoolProbeAllFailed.contains(poolId) && attempt != null) {
-      final String url = effectiveProbeUrlForPool(pool);
-      final bool superseded = _expiryMembers(pool).any((ProxyNode member) {
-        final ({DateTime at, bool ok})? entry =
-            _nodeProbeLedger[_ledgerKey(member, url)];
-        return entry != null && entry.at.isAfter(attempt);
-      });
-      if (!superseded && _clock().difference(attempt) < interval) {
-        return false;
-      }
-    }
-    return true;
+    return _dueMembers(pool).isNotEmpty;
   }
 
   void _stampPoolProbed(Iterable<String> poolIds, [DateTime? at]) {
@@ -7477,7 +7690,7 @@ class EngineController extends ChangeNotifier {
     // 到期判定完全读用户测速设置（各模式间隔/容差/网址），
     // 不写死 lazy/idle 口径；后台被系统冻结错过的轮次回
     // 前台由 _probeDuePoolsOnForeground 补齐。
-    if (!connected || _disposed) return const <String>{};
+    if (!connected || _disposed) return <String>{};
     final Set<String> due = _dueUrltestPoolIds(respectSchedulerBackoff: true);
     if (due.isEmpty) return due;
     final DateTime now = _clock();
@@ -7498,7 +7711,7 @@ class EngineController extends ChangeNotifier {
   /// suppression window is skipped even if still due.
   Set<String> _dueUrltestPoolIds({required bool respectSchedulerBackoff}) {
     final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
-    if (urltestPools.isEmpty) return const <String>{};
+    if (urltestPools.isEmpty) return <String>{}; // caller mutates
     _lastScheduledProbeAttemptAt
         .removeWhere((String id, DateTime _) => !urltestPools.contains(id));
     final DateTime now = _clock();
@@ -7560,7 +7773,16 @@ class EngineController extends ChangeNotifier {
   /// whole urltest group, so the representative pool's group
   /// is triggered whole — fresh members are re-measured by
   /// the kernel in that configuration only.
-  Future<bool> _probeExpiredNodes(Set<String> poolIds) async {
+  /// In-flight per-node URL probes, shared across concurrent
+  /// sweeps: a template pool and its dedicated clones over the
+  /// same members dial each node once, however many sweeps ask.
+  final Map<String, Future<ProbeResult?>> _nodeUrlProbeInFlight =
+      <String, Future<ProbeResult?>>{};
+
+  Future<bool> _probeExpiredNodes(
+    Set<String> poolIds, {
+    Set<String> excludeNodeUrlKeys = const <String>{},
+  }) async {
     final Map<String, ({ProxyNode node, String url})> targets =
         <String, ({ProxyNode node, String url})>{};
     final Map<String, List<ProxyNode>> expiredByPool =
@@ -7568,51 +7790,124 @@ class EngineController extends ChangeNotifier {
     for (final String poolId in poolIds) {
       final ExitPool? pool = _profile.poolById(poolId);
       if (pool == null || !_poolIsUrltest(pool)) continue;
-      final List<ProxyNode> expired = _expiredMembers(pool);
+      final String poolUrl = effectiveProbeUrlForPool(pool);
+      final List<ProxyNode> expired = <ProxyNode>[
+        for (final ProxyNode member in _dueMembers(pool))
+          if (!excludeNodeUrlKeys.contains('${member.id}\u0000$poolUrl'))
+            member,
+      ];
       if (expired.isEmpty) continue;
       expiredByPool[poolId] = expired;
-      final String url = effectiveProbeUrlForPool(pool);
+      final String url = poolUrl;
       for (final ProxyNode node in expired) {
+        // Global de-dupe by node+URL: template / dedicated /
+        // sharing pools over one member set probe it once.
         targets['${node.id}\u0000$url'] = (node: node, url: url);
       }
     }
     if (targets.isEmpty) return true;
     final List<({ProxyNode node, String url})> queue = targets.values.toList();
     final Map<String, ProbeResult> results = <String, ProbeResult>{};
-    bool unavailable = false;
-    for (int i = 0; i < queue.length; i += 8) {
-      final List<({ProxyNode node, String url})> batch =
-          queue.skip(i).take(8).toList();
-      final List<ProbeResult?> batchResults = await Future.wait(
-        batch.map(
-            (({ProxyNode node, String url}) t) => _probeNodeUrl(t.node, t.url)),
-      );
-      for (int j = 0; j < batch.length; j++) {
-        final ProbeResult? result = batchResults[j];
+    final Set<String> unavailableNodeIds = <String>{};
+    // Bounded concurrency 4 (was 8: a fresh import's first
+    // sweep hammered the mixed inbound and the nodes, and the
+    // resulting failures looked like dead nodes).
+    int index = 0;
+    Future<void> worker() async {
+      while (index < queue.length) {
+        final ({ProxyNode node, String url}) target = queue[index++];
+        final ProbeResult? result =
+            await _probeNodeUrlConfirmed(target.node, target.url);
         if (result == null) {
-          unavailable = true;
+          unavailableNodeIds.add(target.node.id);
         } else {
-          results[batch[j].node.id] = result;
-          _recordNodeProbe(batch[j].node, batch[j].url, _clock(), result.ok);
+          results[target.node.id] = result;
         }
       }
     }
-    if (results.isEmpty && unavailable) {
-      // Per-node path unavailable: whole-group kernel fallback.
-      final Map<String, int?> group =
-          await _urlTestPools(poolIds, force: false);
-      return group.isNotEmpty;
-    }
+
+    await Future.wait(<Future<void>>[
+      for (int i = 0; i < (queue.length < 4 ? queue.length : 4); i++) worker(),
+    ]);
+    // Disposed mid-sweep: recording into the (also disposed) app
+    // controller / notifying listeners would throw; drop results.
+    if (_disposed) return results.isNotEmpty;
     if (results.isNotEmpty) {
+      // Batch落账一次通知： ledger + latency store + listeners
+      // each settle once for the whole sweep, not per node.
+      _beginLedgerBatch();
+      try {
+        for (final ({ProxyNode node, String url}) target in queue) {
+          final ProbeResult? result = results[target.node.id];
+          if (result != null) {
+            _recordNodeProbe(target.node, target.url, _clock(), result.ok);
+          }
+        }
+      } finally {
+        _endLedgerBatch();
+      }
       _app?.recordProbeResults(results, source: 'urltest');
       for (final MapEntry<String, List<ProxyNode>> e in expiredByPool.entries) {
-        final bool anyOk =
-            e.value.any((ProxyNode n) => results[n.id]?.ok ?? false);
-        _stampPoolProbeAttempt(e.key, allFailed: !anyOk);
+        final ExitPool? pool = _profile.poolById(e.key);
+        if (pool == null) continue;
+        final List<ProxyNode> measured = <ProxyNode>[
+          for (final ProxyNode n in e.value)
+            if (results.containsKey(n.id)) n,
+        ];
+        _stampPoolAttemptFromResults(
+          pool,
+          measuredAny: measured.isNotEmpty,
+          anyOk: measured.any((ProxyNode n) => results[n.id]!.ok),
+        );
       }
       notifyListeners();
     }
+    if (unavailableNodeIds.isNotEmpty) {
+      // Per-node path unavailable for some/all targets (mixed
+      // port off, LAN sharing it, username collision): fall
+      // back to the kernel whole-group trigger for the pools
+      // containing those nodes instead of leaving them
+      // unmeasured behind scheduler backoff. Signature
+      // de-dupe inside the round keeps sharing pools from
+      // re-triggering the same member set.
+      final Set<String> fallbackPools = <String>{
+        for (final MapEntry<String, List<ProxyNode>> e in expiredByPool.entries)
+          if (e.value.any((ProxyNode n) => unavailableNodeIds.contains(n.id)))
+            e.key,
+      };
+      if (fallbackPools.isNotEmpty) {
+        final Map<String, int?> group =
+            await _urlTestPools(fallbackPools, force: false);
+        return results.isNotEmpty || group.isNotEmpty;
+      }
+    }
     return results.isNotEmpty;
+  }
+
+  /// Per-node probe with single-failure retest confirmation:
+  /// a first failure is probed once more before it is reported
+  /// (cold DNS / a congested first dial must not mark a node
+  /// dead). Shared in-flight across sweeps (see
+  /// [_nodeUrlProbeInFlight]); null = path unavailable.
+  Future<ProbeResult?> _probeNodeUrlConfirmed(ProxyNode node, String url) {
+    final String key = '${node.id}\u0000$url';
+    final Future<ProbeResult?>? existing = _nodeUrlProbeInFlight[key];
+    if (existing != null) return existing;
+    late final Future<ProbeResult?> run;
+    run = () async {
+      try {
+        final ProbeResult? first = await _probeNodeUrl(node, url);
+        if (first == null || first.ok) return first;
+        final ProbeResult? second = await _probeNodeUrl(node, url);
+        return second ?? first;
+      } finally {
+        if (identical(_nodeUrlProbeInFlight[key], run)) {
+          _nodeUrlProbeInFlight.remove(key);
+        }
+      }
+    }();
+    _nodeUrlProbeInFlight[key] = run;
+    return run;
   }
 
   /// One per-node through-proxy URL measurement, or null when
@@ -7624,7 +7919,7 @@ class EngineController extends ChangeNotifier {
       try {
         return await injected(node, url);
       } catch (e) {
-        return ProbeResult(error: '$e');
+        return ProbeResult(error: probeFailureReason(e));
       }
     }
     final int port = _profile.mixedPort;
@@ -7652,15 +7947,19 @@ class EngineController extends ChangeNotifier {
         final int ms = watch.elapsedMilliseconds;
         return ProbeResult(latencyMs: ms < 1 ? 1 : ms);
       }
-      return ProbeResult(error: '经代理未连通（HTTP ${response.statusCode}）');
+      return ProbeResult(
+        error: switch (response.statusCode) {
+          407 => '代理认证失败',
+          502 || 503 || 504 => '经代理未连通（网关错误 HTTP ${response.statusCode}）',
+          _ => '测速网址返回 HTTP ${response.statusCode}',
+        },
+      );
     } on TimeoutException {
       return const ProbeResult(error: '连接超时');
     } catch (e) {
-      final String raw = '$e'.toLowerCase();
+      final String reason = probeFailureReason(e);
       return ProbeResult(
-        error: raw.contains('timed out') || raw.contains('timeout')
-            ? '连接超时'
-            : '经代理未连通',
+        error: reason == '$e' ? '经代理未连通' : reason,
       );
     } finally {
       client.close(force: true);
@@ -7770,33 +8069,164 @@ class EngineController extends ChangeNotifier {
   /// command streams, probe with refusal backoff, and mark the
   /// generation only once accepted / due-check satisfied.
   Future<void> _probeExitOnOpen(int generation) async {
-    if (_exitProbeArmedGeneration == generation ||
-        _exitProbePendingGeneration == generation) {
+    if (_exitProbePendingGeneration == generation) return;
+    // A hot reload in the same session (subscription imported
+    // while connected) can bring due pools / unmeasured nodes
+    // the first sweep never saw: re-run then, but stay quiet
+    // on plain reload cycles with nothing due.
+    if (_exitProbeArmedGeneration == generation && !_hasFirstMeasureWork()) {
       return;
     }
     _exitProbePendingGeneration = generation;
     try {
       await _waitForCommandStreams(generation);
       if (generation != _connectGeneration || !connected) return;
-      // A sweep already running may cover the exit pool; let it
-      // land (its coverage stamp then satisfies due-check)
-      // instead of racing a second trigger at the same group.
+      // A sweep already running may cover some pools; let it
+      // land (its ledger stamps then satisfy due-check)
+      // instead of racing a second trigger at the same groups.
       final Future<Map<String, int?>>? sweep = _urlTestSweepInFlight;
       if (sweep != null) {
         await sweep.catchError((Object _) => const <String, int?>{});
         if (generation != _connectGeneration || !connected) return;
       }
-      final bool accepted = await _probeCurrentExit(
-        dueByPoolInterval: true,
-        waitForStreams: false,
-        retryRefusals: true,
-        generation: generation,
-      );
-      if (accepted) _exitProbeArmedGeneration = generation;
+      // First-measure sweep for the whole connect session, not
+      // just the exit pool: on a fresh install (no ledger, no
+      // latencies) every urltest pool is due, and probing only
+      // the exit pool left every other pool showing 未测速
+      // until the first 45 s scheduler tick — and forever when
+      // the exit pool was manual / failover / load-balance
+      // (the old exit probe settled without measuring). Due
+      // pools merge into one node-de-duplicated sweep; fresh
+      // members are referenced, never re-probed. Refusals
+      // (kernel command client not ready) retry with backoff
+      // and leave the generation unmarked.
+      final int attempts = exitProbeRetryDelays.length + 1;
+      bool exitSettled = false;
+      for (int attempt = 0; attempt < attempts; attempt++) {
+        if (attempt > 0) {
+          await Future<void>.delayed(exitProbeRetryDelays[attempt - 1]);
+        }
+        if (generation != _connectGeneration || !connected || _disposed) {
+          return;
+        }
+        // The exit pool (auto/smart) still goes through the
+        // kernel group trigger: per-node measurements alone
+        // never make the kernel re-pick its fastest member.
+        // Every other due pool is measured per node in the
+        // same first sweep, excluding members the kernel
+        // round is already measuring.
+        if (!exitSettled) {
+          exitSettled = await _probeCurrentExit(
+            dueByPoolInterval: true,
+            waitForStreams: false,
+            retryRefusals: true,
+            generation: generation,
+          );
+          if (generation != _connectGeneration || !connected) return;
+        }
+        final String? triggeredExit =
+            exitSettled ? _lastExitProbeTriggeredPoolId : null;
+        final Set<String> due =
+            _dueUrltestPoolIds(respectSchedulerBackoff: false)
+              ..remove(triggeredExit);
+        final ExitPool? triggeredPool =
+            triggeredExit == null ? null : _profile.poolById(triggeredExit);
+        final Set<String> kernelCovered = <String>{
+          if (triggeredPool != null)
+            for (final ProxyNode member in poolMembers(triggeredPool))
+              '${member.id}\u0000${effectiveProbeUrlForPool(triggeredPool)}',
+        };
+        // Pools whose due members are all kernel-covered are
+        // not dispatched (and must not earn a backoff stamp).
+        due.removeWhere((String poolId) {
+          final ExitPool? pool = _profile.poolById(poolId);
+          if (pool == null) return true;
+          final String url = effectiveProbeUrlForPool(pool);
+          return _dueMembers(pool).every((ProxyNode member) =>
+              kernelCovered.contains('${member.id}\u0000$url'));
+        });
+        final DateTime stamp = _clock();
+        for (final String id in due) {
+          _lastScheduledProbeAttemptAt[id] = stamp;
+        }
+        bool landed = exitSettled;
+        if (due.isNotEmpty) {
+          landed = await _probeExpiredNodes(due,
+                  excludeNodeUrlKeys: kernelCovered) &&
+              landed;
+        }
+        if (generation != _connectGeneration || !connected) return;
+        final bool manualLanded = await _probeUnmeasuredManualOnlyNodes();
+        if (landed && manualLanded) {
+          _exitProbeArmedGeneration = generation;
+          return;
+        }
+        for (final String id in due) {
+          _clearScheduledAttempt(id, stamp);
+        }
+        if (attempt == attempts - 1) {
+          _log(
+              'info',
+              '连接后测速跳过：内核未就绪，本次未测'
+                  '${attempts > 1 ? '，已重试 ${attempts - 1} 次' : ''}');
+        }
+      }
     } finally {
       if (_exitProbePendingGeneration == generation) {
         _exitProbePendingGeneration = -1;
       }
+    }
+  }
+
+  /// First measure for nodes no urltest pool covers (manual /
+  /// chain pools only — e.g. an imported subscription whose
+  /// pools are all selector/manual): without this they stay
+  /// 未测速 forever, because manual pools never auto-probe and
+  /// the kernel urltest never sees them. Only nodes with no
+  /// latency record at all are TCP-probed (concurrency 4,
+  /// de-duplicated, failure retested inside [probeNodes]);
+  /// the manual pin never moves for latency. Returns false
+  /// only when there was something to measure and nothing
+  /// could be measured.
+  bool _hasFirstMeasureWork() =>
+      _dueUrltestPoolIds(respectSchedulerBackoff: false).isNotEmpty ||
+      _unmeasuredManualOnlyNodes().isNotEmpty;
+
+  Map<String, ProxyNode> _unmeasuredManualOnlyNodes() {
+    if (_app == null) return const <String, ProxyNode>{};
+    final Set<String> urltestPools = urltestPoolIds(_profile, _nodes);
+    final Set<String> covered = <String>{
+      for (final ExitPool pool in _profile.pools)
+        if (urltestPools.contains(pool.id))
+          for (final ProxyNode member in poolMembers(pool)) member.id,
+    };
+    final Map<String, ProxyNode> targets = <String, ProxyNode>{};
+    for (final ExitPool pool in _profile.pools) {
+      for (final ProxyNode member in poolMembers(pool)) {
+        if (covered.contains(member.id)) continue;
+        if (!member.isUsableExit || member.isInfoNode || member.isXhttpNode) {
+          continue;
+        }
+        if (_app.latencyOf(member.id) != null) continue;
+        targets[member.id] = member;
+      }
+    }
+    return targets;
+  }
+
+  Future<bool> _probeUnmeasuredManualOnlyNodes() async {
+    final Map<String, ProxyNode> targets = _unmeasuredManualOnlyNodes();
+    if (targets.isEmpty) return true;
+    try {
+      final Map<String, ProbeResult> results =
+          await _nodeBatchProbe(targets.values.toList());
+      if (results.isEmpty) return false;
+      _app?.recordProbeResults(results, source: 'tcp');
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _log('info', '手动池节点首测失败：$e');
+      return false;
     }
   }
 
@@ -7907,6 +8337,11 @@ class EngineController extends ChangeNotifier {
   /// does NOT stamp the ledger: the groups report records it
   /// per node (see _recordPoolProbeResults). [force] is the
   /// health remedy only and may bypass ledger freshness.
+  /// Pool whose kernel group the last accepted exit probe
+  /// triggered (null when it settled without triggering:
+  /// not due / not auto-smart / no exit pool).
+  String? _lastExitProbeTriggeredPoolId;
+
   Future<bool> _probeCurrentExit({
     bool force = false,
     bool dueByPoolInterval = false,
@@ -7923,6 +8358,7 @@ class EngineController extends ChangeNotifier {
         _profile.pools.isEmpty) {
       return false;
     }
+    _lastExitProbeTriggeredPoolId = null;
     final String? exitPoolId = _exitUrltestPoolId();
     if (exitPoolId == null) return true;
     // A sweep already covering the exit pool is probing it;
@@ -7966,7 +8402,10 @@ class EngineController extends ChangeNotifier {
         } catch (e) {
           error = e;
         }
-        if (triggered) return true;
+        if (triggered) {
+          _lastExitProbeTriggeredPoolId = exitPoolId;
+          return true;
+        }
         // RPC refused (command client not ready yet): not a
         // measurement, no ledger stamp, not a warning. Retry
         // with backoff when the caller asked; log once at the end.
@@ -8272,6 +8711,7 @@ class EngineController extends ChangeNotifier {
     final Map<String, String> nodeIdByTag = tags.tagToNodeId;
     final Map<String, ({int? ms, String? error})> changed =
         <String, ({int? ms, String? error})>{};
+    final Map<String, DateTime> changedAt = <String, DateTime>{};
     final Map<String, String> poolIdByTag = <String, String>{
       for (final MapEntry<String, String> e in tags.poolTags.entries)
         e.value: e.key,
@@ -8284,87 +8724,131 @@ class EngineController extends ChangeNotifier {
     // re-trigger.
     final Set<String> freshFailures = <String>{};
     final int nowSec = _clock().millisecondsSinceEpoch ~/ 1000;
-    for (final KernelGroup group in groups) {
-      // Kernel periodic urltest is a real probe: record it in
-      // the global node+URL ledger so app-side schedules
-      // reference it instead of re-probing nodes the kernel
-      // just measured. Only a pool's own urltest group
-      // reports here (manual/chain selector
-      // reports carry no URL-attributable measurement and are
-      // not recorded under the pool's URL).
-      final String? probedPoolId = poolIdByTag[group.tag];
-      if (probedPoolId != null) {
-        final ExitPool? probedPool = _profile.poolById(probedPoolId);
-        if (probedPool != null && _poolIsUrltest(probedPool)) {
-          _recordPoolProbeResults(
-              probedPool, <String, ({DateTime at, bool ok})>{
-            for (final KernelGroupItem item in group.items)
-              if (item.urlTestTimeSec > 0 && nodeIdByTag[item.tag] != null)
-                nodeIdByTag[item.tag]!: (
-                  at: DateTime.fromMillisecondsSinceEpoch(
-                      item.urlTestTimeSec * 1000),
-                  ok: item.urlTestDelayMs > 0,
-                ),
-          });
-        }
-      }
-      if (group.selected.isNotEmpty &&
-          _groupSelections[group.tag] != group.selected) {
-        final bool firstReport = !_groupSelections.containsKey(group.tag);
-        _groupSelections[group.tag] = group.selected;
-        final String? selectedPoolId = poolIdByTag[group.tag];
-        final String? selectedNodeId = nodeIdByTag[group.selected];
-        if (selectedPoolId != null && selectedNodeId != null) {
-          _poolSelectionChangedAt[selectedPoolId] = (
-            at: _clock(),
-            nodeId: selectedNodeId,
-            exactSwitch: !firstReport,
-          );
-        }
-      }
-      for (final KernelGroupItem item in group.items) {
-        final String? nodeId = nodeIdByTag[item.tag];
-        if (nodeId == null || item.urlTestTimeSec <= 0) continue;
-        final int? previousSec = _urlTestTimes[nodeId];
-        if (item.urlTestDelayMs <= 0 &&
-            (previousSec == null || item.urlTestTimeSec > previousSec) &&
-            item.urlTestTimeSec >= nowSec - 1800 &&
-            item.urlTestTimeSec <= nowSec + 300) {
-          freshFailures.add(nodeId);
-        }
-        final int? knownSec = _urlTestTimes[nodeId];
-        if (knownSec == null || item.urlTestTimeSec > knownSec) {
-          _urlTestTimes[nodeId] = item.urlTestTimeSec;
-        }
-        final int? delay = item.urlTestDelayMs > 0 ? item.urlTestDelayMs : null;
-        if (delay != null) {
-          // Write on delay change OR when the shared store has
-          // no matching record: the in-memory delay alone used
-          // to suppress the write, leaving a node the kernel
-          // measured showing 未测速 in every list reading the
-          // store (record cleared / never landed).
-          final NodeLatency? stored = _app?.latencyOf(nodeId);
-          if (_urlTestDelays[nodeId] != delay ||
-              stored == null ||
-              stored.latencyMs != delay) {
-            changed[nodeId] = (ms: delay, error: null);
-          }
-          _urlTestDelays[nodeId] = delay;
-        } else if (delay == null) {
-          _urlTestDelays.remove(nodeId);
-          // Record the failure even when the node never succeeded
-          // (otherwise it stays 未测速 forever), but only when the
-          // stored record is not already this same failure, so
-          // repeated group reports do not spam history.
-          final NodeLatency? stored = _app?.latencyOf(nodeId);
-          if (stored == null || stored.ok || stored.source != 'urltest') {
-            changed[nodeId] = (ms: null, error: '经代理未连通');
+    _beginLedgerBatch();
+    try {
+      for (final KernelGroup group in groups) {
+        // Kernel periodic urltest is a real probe: record it in
+        // the global node+URL ledger so app-side schedules
+        // reference it instead of re-probing nodes the kernel
+        // just measured. Only a pool's own urltest group
+        // reports here (manual/chain selector
+        // reports carry no URL-attributable measurement and are
+        // not recorded under the pool's URL).
+        final String? probedPoolId = poolIdByTag[group.tag];
+        if (probedPoolId != null) {
+          final ExitPool? probedPool = _profile.poolById(probedPoolId);
+          if (probedPool != null && _poolIsUrltest(probedPool)) {
+            _recordPoolProbeResults(
+                probedPool, <String, ({DateTime at, bool ok})>{
+              for (final KernelGroupItem item in group.items)
+                if (item.urlTestTimeSec > 0 && nodeIdByTag[item.tag] != null)
+                  nodeIdByTag[item.tag]!: (
+                    at: DateTime.fromMillisecondsSinceEpoch(
+                        item.urlTestTimeSec * 1000),
+                    ok: item.urlTestDelayMs > 0,
+                  ),
+            });
           }
         }
+        if (group.selected.isNotEmpty &&
+            _groupSelections[group.tag] != group.selected) {
+          final bool firstReport = !_groupSelections.containsKey(group.tag);
+          _groupSelections[group.tag] = group.selected;
+          final String? selectedPoolId = poolIdByTag[group.tag];
+          final String? selectedNodeId = nodeIdByTag[group.selected];
+          if (selectedPoolId != null && selectedNodeId != null) {
+            _poolSelectionChangedAt[selectedPoolId] = (
+              at: _clock(),
+              nodeId: selectedNodeId,
+              exactSwitch: !firstReport,
+            );
+          }
+        }
+        for (final KernelGroupItem item in group.items) {
+          final String? nodeId = nodeIdByTag[item.tag];
+          if (nodeId == null || item.urlTestTimeSec <= 0) continue;
+          final DateTime itemAt =
+              DateTime.fromMillisecondsSinceEpoch(item.urlTestTimeSec * 1000);
+          final int? previousSec = _urlTestTimes[nodeId];
+          // Stale report guard: a group report stamped before
+          // the newest measurement we already hold (per-node
+          // success, a fresher group round) must not overwrite
+          // it — an old failure flipping a healthy node to
+          // 未连通 was exactly this. Equal stamps: success wins.
+          final NodeLatency? stored = _app?.latencyOf(nodeId);
+          // Kernel stamps are second-granular: a stored record
+          // inside the report's second may predate the actual
+          // measurement, so only a record past that second is
+          // definitely newer.
+          final bool storedNewer = stored?.checkedAt != null &&
+              stored!.checkedAt!
+                  .isAfter(itemAt.add(const Duration(seconds: 1)));
+          final bool staleItem =
+              previousSec != null && item.urlTestTimeSec < previousSec;
+          if (item.urlTestDelayMs <= 0 &&
+              !staleItem &&
+              !storedNewer &&
+              !(stored?.ok == true &&
+                  stored?.checkedAt != null &&
+                  !stored!.checkedAt!.isBefore(itemAt)) &&
+              (previousSec == null || item.urlTestTimeSec > previousSec) &&
+              item.urlTestTimeSec >= nowSec - 1800 &&
+              item.urlTestTimeSec <= nowSec + 300) {
+            freshFailures.add(nodeId);
+          }
+          if (staleItem || storedNewer) continue;
+          if (previousSec == null || item.urlTestTimeSec > previousSec) {
+            _urlTestTimes[nodeId] = item.urlTestTimeSec;
+          }
+          final DateTime? alreadyAt = changedAt[nodeId];
+          if (alreadyAt != null && alreadyAt.isAfter(itemAt)) continue;
+          final int? delay =
+              item.urlTestDelayMs > 0 ? item.urlTestDelayMs : null;
+          if (delay != null) {
+            // Write on delay change OR when the shared store has
+            // no matching record: the in-memory delay alone used
+            // to suppress the write, leaving a node the kernel
+            // measured showing 未测速 in every list reading the
+            // store (record cleared / never landed).
+            if (_urlTestDelays[nodeId] != delay ||
+                stored == null ||
+                stored.latencyMs != delay ||
+                alreadyAt != null) {
+              changed[nodeId] = (ms: delay, error: null);
+              changedAt[nodeId] = itemAt;
+            }
+            _urlTestDelays[nodeId] = delay;
+          } else {
+            // Equal-stamp failure never replaces a success from
+            // this same report batch.
+            if (alreadyAt != null &&
+                !alreadyAt.isBefore(itemAt) &&
+                changed[nodeId]?.ms != null) {
+              continue;
+            }
+            if (stored?.ok == true &&
+                stored?.checkedAt != null &&
+                !stored!.checkedAt!.isBefore(itemAt)) {
+              continue;
+            }
+            _urlTestDelays.remove(nodeId);
+            // Record the failure even when the node never succeeded
+            // (otherwise it stays 未测速 forever), but only when the
+            // stored record is not already this same failure, so
+            // repeated group reports do not spam history.
+            if (stored == null || stored.ok || stored.source != 'urltest') {
+              changed[nodeId] = (ms: null, error: '经代理未连通');
+              changedAt[nodeId] = itemAt;
+            }
+          }
+        }
       }
+    } finally {
+      _endLedgerBatch();
     }
     if (changed.isNotEmpty) {
-      _app?.recordLatencyOutcomes(changed, source: 'urltest');
+      _app?.recordLatencyOutcomes(changed,
+          source: 'urltest', checkedAts: changedAt);
     }
     for (final void Function() waiter
         in List<void Function()>.of(_groupsWaiters)) {
@@ -8644,8 +9128,11 @@ class EngineController extends ChangeNotifier {
       for (final ProxyNode member in members) {
         if (!delays.containsKey(member.id)) continue;
         final int? ms = delays[member.id];
+        // Null here is a reported, retest-confirmed failure
+        // (unreported members are absent and TCP-probed below),
+        // never an unreported member dressed as a timeout.
         results[member.id] = ms == null
-            ? const ProbeResult(error: '经代理测速超时')
+            ? const ProbeResult(error: '经代理未连通')
             : ProbeResult(latencyMs: ms);
       }
       // Uncovered members (manual-only nodes, or a refused
@@ -8682,11 +9169,11 @@ class EngineController extends ChangeNotifier {
         }
       }
     }
-    if (results.isNotEmpty && ok == 0 && unsupported < results.length) {
-      _stampPoolProbeAttempt(poolId, allFailed: true);
-    } else if (ok > 0) {
-      _stampPoolProbeAttempt(poolId, allFailed: false);
-    }
+    _stampPoolAttemptFromResults(
+      pool,
+      measuredAny: results.isNotEmpty && unsupported < results.length,
+      anyOk: ok > 0,
+    );
     notifyListeners();
     return (
       total: members.length,
@@ -8706,8 +9193,9 @@ class EngineController extends ChangeNotifier {
   /// ledger stamp, no latency writes — because nothing was
   /// measured. Members of pools whose trigger refused stay
   /// absent from a partial round's result for the same reason.
-  /// A landed round records every member result (success,
-  /// failure, timeout) into the global node+URL ledger.
+  /// A landed round records every measured member result
+  /// into the global node+URL ledger; unreported members are
+  /// retest-confirmed per node or left unmeasured.
   /// Non-[force] (automatic) rounds re-check ledger due right
   /// before triggering: a pool measured fresh through a
   /// sharing pool since dispatch is referenced, not re-probed.
@@ -8778,23 +9266,36 @@ class EngineController extends ChangeNotifier {
         return null;
       }
       final DateTime deadline = DateTime.now().add(timeout);
-      // 节点级去重：成员集合 + 测速网址完全相同的池（如五池
-      // 同批 45 节点）只触发一个代表组测一遍，其余池共享
-      // 本轮结果落账，不按池重复探同一批节点。
-      final Map<String, String> representativeBySignature = <String, String>{};
+      // 节点级去重：同测速网址下，成员集合相同或为另一池子集
+      // 的池（模板池 includeAll + 专属池子集）只触发覆盖最大
+      // 的代表组测一遍，其余池共享本轮结果落账，不按池重复
+      // 整组测同一批节点。
+      final List<String> poolsBySize = urltestPools.toList()
+        ..sort((String a, String b) => (membersByPool[b]?.length ?? 0)
+            .compareTo(membersByPool[a]?.length ?? 0));
       final Map<String, Set<String>> poolsByRepresentative =
           <String, Set<String>>{};
-      for (final String poolId in urltestPools) {
+      for (final String poolId in poolsBySize) {
         final ExitPool? pool = _profile.poolById(poolId);
         if (pool == null) continue;
-        final List<String> memberIds =
-            (membersByPool[poolId] ?? const <String>{}).toList()..sort();
-        final String signature = '${effectiveProbeUrlForPool(pool)}'
-            '\u0000${memberIds.join('\u0000')}';
-        final String representative =
-            representativeBySignature.putIfAbsent(signature, () => poolId);
+        final Set<String> members = membersByPool[poolId] ?? const <String>{};
+        String? representative;
+        for (final String candidate in poolsByRepresentative.keys) {
+          final ExitPool? candidatePool = _profile.poolById(candidate);
+          if (candidatePool == null) continue;
+          if (effectiveProbeUrlForPool(candidatePool) !=
+              effectiveProbeUrlForPool(pool)) {
+            continue;
+          }
+          final Set<String> candidateMembers =
+              membersByPool[candidate] ?? const <String>{};
+          if (candidateMembers.containsAll(members)) {
+            representative = candidate;
+            break;
+          }
+        }
         poolsByRepresentative
-            .putIfAbsent(representative, () => <String>{})
+            .putIfAbsent(representative ?? poolId, () => <String>{})
             .add(poolId);
       }
       final List<Future<(String, bool)>> triggers = <Future<(String, bool)>>[
@@ -8843,50 +9344,114 @@ class EngineController extends ChangeNotifier {
     } finally {
       _groupsWaiters.remove(check);
     }
-    // Record the round (including failures) as urltest latencies
-    // with the reason kept: reported-but-failed is 未连通, no
-    // report within the round timeout is 超时 — neither may fall
-    // back to 未测速 in the lists. Only triggered pools' members
-    // are in [results], so an untriggered pool never lands here.
+    // Single-failure retest confirmation + 未报告不标超时：
+    // members the kernel reported failed, and members it never
+    // reported within the round, each get one per-node
+    // through-proxy retest (concurrency 4, globally
+    // de-duplicated). A retest success replaces the failure;
+    // a retest failure is the confirmed reason. An unreported
+    // member whose retest path is unavailable was simply not
+    // measured: it leaves the result and the ledger untouched
+    // instead of being recorded as 经代理测速超时.
+    final Map<String, String> failureReasons = <String, String>{};
+    final List<String> toConfirm = <String>[
+      for (final MapEntry<String, int?> e in results.entries)
+        if (e.value == null) e.key,
+    ];
+    if (toConfirm.isNotEmpty && connected) {
+      // Probe URL per node: the first triggered pool containing
+      // it (sharing pools share the measurement).
+      final Map<String, String> urlByNode = <String, String>{};
+      for (final String poolId in triggeredPoolsThisRound) {
+        final ExitPool? pool = _profile.poolById(poolId);
+        if (pool == null) continue;
+        for (final String id in membersByPool[poolId] ?? const <String>{}) {
+          urlByNode.putIfAbsent(id, () => effectiveProbeUrlForPool(pool));
+        }
+      }
+      int confirmIndex = 0;
+      Future<void> confirmWorker() async {
+        while (confirmIndex < toConfirm.length) {
+          final String id = toConfirm[confirmIndex++];
+          final ProxyNode? node = _nodesById[id];
+          final String? url = urlByNode[id];
+          if (node == null || url == null) continue;
+          final ProbeResult? retest = await _probeNodeUrl(node, url);
+          if (retest == null) continue;
+          if (retest.ok) {
+            results[id] = retest.latencyMs;
+            reported.add(id);
+            _urlTestDelays[id] = retest.latencyMs!;
+          } else {
+            failureReasons[id] = retest.error ?? '经代理未连通';
+            reported.add(id);
+          }
+        }
+      }
+
+      await Future.wait(<Future<void>>[
+        for (int i = 0; i < (toConfirm.length < 4 ? toConfirm.length : 4); i++)
+          confirmWorker(),
+      ]);
+    }
+    // Unreported and unconfirmed: not measured, drop them.
+    results.removeWhere(
+        (String id, int? ms) => ms == null && !reported.contains(id));
+    // Record the round's real measurements as urltest
+    // latencies with the reason and measurement time kept.
+    // Only triggered pools' measured members are in [results].
     _app?.recordLatencyOutcomes(
       <String, ({int? ms, String? error})>{
         for (final MapEntry<String, int?> e in results.entries)
           e.key: (
             ms: e.value,
-            error: e.value != null
-                ? null
-                : reported.contains(e.key)
-                    ? '经代理未连通'
-                    : '经代理测速超时',
+            error: e.value != null ? null : failureReasons[e.key] ?? '经代理未连通',
           ),
       },
       source: 'urltest',
+      checkedAts: <String, DateTime>{
+        for (final String id in results.keys)
+          id: _urlTestTimes[id] != null &&
+                  _urlTestTimes[id]! >= triggerSec &&
+                  failureReasons[id] == null
+              ? DateTime.fromMillisecondsSinceEpoch(_urlTestTimes[id]! * 1000)
+              : _clock(),
+      },
     );
-    // Ledger record from the round's own results: reported
-    // members cite their kernel timestamp, timed-out members
-    // cite the round end as a failure. Sharing pools (same
-    // member set + URL, one representative trigger) each
-    // record the same entries and stamp their attempt, so
-    // their timing/next-retry agree exactly.
-    for (final String poolId in triggeredPoolsThisRound) {
-      final ExitPool? pool = _profile.poolById(poolId);
-      if (pool == null) continue;
-      final Set<String> memberIds0 = membersByPool[poolId] ?? const <String>{};
-      _recordPoolProbeResults(pool, <String, ({DateTime at, bool ok})>{
-        for (final String id in memberIds0)
-          id: (
-            at: reported.contains(id) && _urlTestTimes[id] != null
-                ? DateTime.fromMillisecondsSinceEpoch(_urlTestTimes[id]! * 1000)
-                : _clock(),
-            ok: results[id] != null,
-          ),
-      });
-      final Set<String> memberIds = membersByPool[poolId] ?? const <String>{};
-      final bool anyOk = memberIds.any((String id) => results[id] != null);
-      // Whole round measured nothing: stamp the attempt so the
-      // card shows 已测 · 全部失败 · 下次 … and due-checks wait
-      // one interval instead of reading 已到期 and re-firing.
-      _stampPoolProbeAttempt(poolId, allFailed: memberIds.isNotEmpty && !anyOk);
+    // Ledger record from the round's own measured results;
+    // sharing pools (subset / same member set + URL, one
+    // representative trigger) each record the same entries.
+    // 全部失败 stamps only when nothing measured succeeded
+    // and no healthy member remains.
+    _beginLedgerBatch();
+    try {
+      for (final String poolId in triggeredPoolsThisRound) {
+        final ExitPool? pool = _profile.poolById(poolId);
+        if (pool == null) continue;
+        final Set<String> memberIds = <String>{
+          for (final String id in membersByPool[poolId] ?? const <String>{})
+            if (results.containsKey(id)) id,
+        };
+        _recordPoolProbeResults(pool, <String, ({DateTime at, bool ok})>{
+          for (final String id in memberIds)
+            id: (
+              at: _urlTestTimes[id] != null &&
+                      _urlTestTimes[id]! >= triggerSec &&
+                      failureReasons[id] == null
+                  ? DateTime.fromMillisecondsSinceEpoch(
+                      _urlTestTimes[id]! * 1000)
+                  : _clock(),
+              ok: results[id] != null,
+            ),
+        });
+        _stampPoolAttemptFromResults(
+          pool,
+          measuredAny: memberIds.isNotEmpty,
+          anyOk: memberIds.any((String id) => results[id] != null),
+        );
+      }
+    } finally {
+      _endLedgerBatch();
     }
     notifyListeners();
     return results;
@@ -9264,6 +9829,10 @@ class EngineController extends ChangeNotifier {
               routeOutbounds: List<String>.unmodifiable(a.routeOutbounds),
               lastActiveAt: a.lastActiveAt,
               liveConnections: liveByHost[a.host] ?? 0,
+              tcpBytes: a.tcpBytes,
+              udpBytes: a.udpBytes,
+              tcpConnections: a.tcpConnections,
+              udpConnections: a.udpConnections,
               sourceApps: List<ConnectionOrigin>.unmodifiable(
                 a.sourceApps.values.toList()
                   ..sort((ConnectionOrigin x, ConnectionOrigin y) {
@@ -9312,6 +9881,10 @@ class EngineController extends ChangeNotifier {
               routeOutbounds: List<String>.unmodifiable(e.value.routeOutbounds),
               destinations: List<String>.unmodifiable(e.value.destinations),
               lastActiveAt: e.value.lastActiveAt,
+              tcpBytes: e.value.tcpBytes,
+              udpBytes: e.value.udpBytes,
+              tcpConnections: e.value.tcpConnections,
+              udpConnections: e.value.udpConnections,
             ))
         .toList()
       ..sort((SessionAppTraffic a, SessionAppTraffic b) {
@@ -9339,6 +9912,11 @@ class EngineController extends ChangeNotifier {
     }
     return dest.toLowerCase();
   }
+
+  static bool _isTcpNetwork(String network) =>
+      network.trim().toLowerCase() == 'tcp';
+  static bool _isUdpNetwork(String network) =>
+      network.trim().toLowerCase() == 'udp';
 
   /// Live connections tracked from CommandConnections events.
   int get activeConnections => _activeConnections.length;
@@ -9500,10 +10078,18 @@ class EngineController extends ChangeNotifier {
           final int upDelta = event.uplinkDelta > 0 ? event.uplinkDelta : 0;
           final int downDelta =
               event.downlinkDelta > 0 ? event.downlinkDelta : 0;
+          final int deltaBytes = upDelta + downDelta;
           if (event.id.isEmpty) {
             dest.connections++;
             dest.uplinkBytes += upDelta;
             dest.downlinkBytes += downDelta;
+            if (_isTcpNetwork(event.network)) {
+              dest.tcpConnections++;
+              dest.tcpBytes += deltaBytes;
+            } else if (_isUdpNetwork(event.network)) {
+              dest.udpConnections++;
+              dest.udpBytes += deltaBytes;
+            }
           } else {
             _sessionDestinationSeenIds[event.id] = host;
             while (_sessionDestinationSeenIds.length > 5000) {
@@ -9516,24 +10102,45 @@ class EngineController extends ChangeNotifier {
               dest.connections++;
               _destAttributionById[event.id] = _DestAttribution(host)
                 ..uplinkBytes = upDelta
-                ..downlinkBytes = downDelta;
+                ..downlinkBytes = downDelta
+                ..network = event.network
+                ..tcpBytes = _isTcpNetwork(event.network) ? deltaBytes : 0
+                ..udpBytes = _isUdpNetwork(event.network) ? deltaBytes : 0;
               while (_destAttributionById.length > 5000) {
                 _destAttributionById.remove(_destAttributionById.keys.first);
               }
               dest.uplinkBytes += upDelta;
               dest.downlinkBytes += downDelta;
+              if (_isTcpNetwork(event.network)) {
+                dest.tcpConnections++;
+                dest.tcpBytes += deltaBytes;
+              } else if (_isUdpNetwork(event.network)) {
+                dest.udpConnections++;
+                dest.udpBytes += deltaBytes;
+              }
             } else {
               if (attribution.host != host) {
                 // Domain sniffed after connect: move the count
-                // AND the already-counted bytes to the real host,
-                // so the ranking never splits one connection
-                // across the raw IP and the domain.
+                // AND the already-counted bytes (protocol split
+                // included) to the real host, so the ranking
+                // never splits one connection across the raw IP
+                // and the domain.
                 final _SessionDestinationAcc? prev =
                     _sessionDestinations[attribution.host];
                 if (prev != null) {
                   if (prev.connections > 0) prev.connections--;
                   prev.uplinkBytes -= attribution.uplinkBytes;
                   prev.downlinkBytes -= attribution.downlinkBytes;
+                  prev.tcpBytes -= attribution.tcpBytes;
+                  prev.udpBytes -= attribution.udpBytes;
+                  if (_isTcpNetwork(attribution.network) &&
+                      prev.tcpConnections > 0) {
+                    prev.tcpConnections--;
+                  }
+                  if (_isUdpNetwork(attribution.network) &&
+                      prev.udpConnections > 0) {
+                    prev.udpConnections--;
+                  }
                   if (prev.connections <= 0 && prev.totalBytes <= 0) {
                     _sessionDestinations.remove(attribution.host);
                   }
@@ -9541,12 +10148,42 @@ class EngineController extends ChangeNotifier {
                 dest.connections++;
                 dest.uplinkBytes += attribution.uplinkBytes;
                 dest.downlinkBytes += attribution.downlinkBytes;
+                dest.tcpBytes += attribution.tcpBytes;
+                dest.udpBytes += attribution.udpBytes;
+                if (_isTcpNetwork(attribution.network)) {
+                  dest.tcpConnections++;
+                } else if (_isUdpNetwork(attribution.network)) {
+                  dest.udpConnections++;
+                }
                 attribution.host = host;
+              }
+              // Network learned late: the bytes already counted
+              // join that protocol bucket now.
+              if (attribution.network.isEmpty && event.network.isNotEmpty) {
+                attribution.network = event.network;
+                final int prior =
+                    attribution.uplinkBytes + attribution.downlinkBytes;
+                if (_isTcpNetwork(event.network)) {
+                  attribution.tcpBytes += prior;
+                  dest.tcpBytes += prior;
+                  dest.tcpConnections++;
+                } else if (_isUdpNetwork(event.network)) {
+                  attribution.udpBytes += prior;
+                  dest.udpBytes += prior;
+                  dest.udpConnections++;
+                }
               }
               attribution.uplinkBytes += upDelta;
               attribution.downlinkBytes += downDelta;
               dest.uplinkBytes += upDelta;
               dest.downlinkBytes += downDelta;
+              if (_isTcpNetwork(attribution.network)) {
+                attribution.tcpBytes += deltaBytes;
+                dest.tcpBytes += deltaBytes;
+              } else if (_isUdpNetwork(attribution.network)) {
+                attribution.udpBytes += deltaBytes;
+                dest.udpBytes += deltaBytes;
+              }
             }
           }
           // Final exit and route head are different facts; keep
@@ -9628,15 +10265,29 @@ class EngineController extends ChangeNotifier {
         bucket.origin = bucket.origin.merge(origin);
         final int up = event.uplinkDelta > 0 ? event.uplinkDelta : 0;
         final int down = event.downlinkDelta > 0 ? event.downlinkDelta : 0;
+        final int deltaBytes = up + down;
         if (event.id.isEmpty) {
           bucket.connections++;
+          if (_isTcpNetwork(event.network)) {
+            bucket.tcpConnections++;
+            bucket.tcpBytes += deltaBytes;
+          } else if (_isUdpNetwork(event.network)) {
+            bucket.udpConnections++;
+            bucket.udpBytes += deltaBytes;
+          }
         } else {
           final _AppAttribution? attribution = _appAttributionById[event.id];
           if (attribution == null) {
             bucket.connections++;
-            _appAttributionById[event.id] = _AppAttribution(appKey);
+            _appAttributionById[event.id] = _AppAttribution(appKey)
+              ..network = event.network;
             while (_appAttributionById.length > 5000) {
               _appAttributionById.remove(_appAttributionById.keys.first);
+            }
+            if (_isTcpNetwork(event.network)) {
+              bucket.tcpConnections++;
+            } else if (_isUdpNetwork(event.network)) {
+              bucket.udpConnections++;
             }
           } else if (attribution.key != appKey) {
             final _SessionAppAcc? previous = _sessionApps[attribution.key];
@@ -9644,8 +10295,25 @@ class EngineController extends ChangeNotifier {
               if (previous.connections > 0) previous.connections--;
               previous.uplinkBytes -= attribution.uplinkBytes;
               previous.downlinkBytes -= attribution.downlinkBytes;
+              previous.tcpBytes -= attribution.tcpBytes;
+              previous.udpBytes -= attribution.udpBytes;
+              if (_isTcpNetwork(attribution.network) &&
+                  previous.tcpConnections > 0) {
+                previous.tcpConnections--;
+              }
+              if (_isUdpNetwork(attribution.network) &&
+                  previous.udpConnections > 0) {
+                previous.udpConnections--;
+              }
               bucket.uplinkBytes += attribution.uplinkBytes;
               bucket.downlinkBytes += attribution.downlinkBytes;
+              bucket.tcpBytes += attribution.tcpBytes;
+              bucket.udpBytes += attribution.udpBytes;
+              if (_isTcpNetwork(attribution.network)) {
+                bucket.tcpConnections++;
+              } else if (_isUdpNetwork(attribution.network)) {
+                bucket.udpConnections++;
+              }
               // The 未识别 bucket this connection just left must
               // not linger as an empty row once nothing is left
               // in it.
@@ -9657,8 +10325,28 @@ class EngineController extends ChangeNotifier {
             attribution.key = appKey;
           }
           final _AppAttribution current = _appAttributionById[event.id]!;
+          if (current.network.isEmpty && event.network.isNotEmpty) {
+            current.network = event.network;
+            final int prior = current.uplinkBytes + current.downlinkBytes;
+            if (_isTcpNetwork(event.network)) {
+              current.tcpBytes += prior;
+              bucket.tcpBytes += prior;
+              bucket.tcpConnections++;
+            } else if (_isUdpNetwork(event.network)) {
+              current.udpBytes += prior;
+              bucket.udpBytes += prior;
+              bucket.udpConnections++;
+            }
+          }
           current.uplinkBytes += up;
           current.downlinkBytes += down;
+          if (_isTcpNetwork(current.network)) {
+            current.tcpBytes += deltaBytes;
+            bucket.tcpBytes += deltaBytes;
+          } else if (_isUdpNetwork(current.network)) {
+            current.udpBytes += deltaBytes;
+            bucket.udpBytes += deltaBytes;
+          }
         }
         bucket.uplinkBytes += up;
         bucket.downlinkBytes += down;

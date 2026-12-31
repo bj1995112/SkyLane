@@ -56,6 +56,17 @@ const List<String> _dedicatedPoolIds = <String>[
   'pool-rule-policy-amazon',
 ];
 
+/// Edit a stashed template definition the way the proxy page
+/// template fold does: write the stash, never revive it live.
+void _editTemplate(EngineController engine, ExitPool pool) {
+  engine.applyProfile(engine.profile.copyWith(
+    preservedBuiltinPools: <String, ExitPool>{
+      ...engine.profile.preservedBuiltinPools,
+      pool.id: pool,
+    },
+  ));
+}
+
 ExitPool _dedicated(EngineController engine, String policyId) =>
     engine.profile.pools.singleWhere(
         (ExitPool p) => p.generatedByRule && p.originRuleId == policyId);
@@ -111,13 +122,17 @@ void main() {
       // Everyday edits that used to mark pools "customized" and
       // make them stick around forever: a manual pick in AI池 and
       // narrowed streaming membership.
-      engine.setPoolSelector(kAiPoolId,
-          selectorType: SelectorType.manual, selectedNodeId: 'us1');
-      engine.upsertPool(ExitPool(
-        id: kStreamingPoolId,
-        name: '流媒体池',
-        nodeIds: const <String>['hk1'],
-      ));
+      _editTemplate(
+          engine,
+          engine.profile.preservedBuiltinPools[kAiPoolId]!.copyWith(
+              selectorType: SelectorType.manual, selectedNodeId: 'us1'));
+      _editTemplate(
+          engine,
+          ExitPool(
+            id: kStreamingPoolId,
+            name: '流媒体池',
+            nodeIds: const <String>['hk1'],
+          ));
       engine.upsertPool(ExitPool(
           id: 'pool-1700000000000',
           name: '自建池',
@@ -167,13 +182,17 @@ void main() {
       ]);
 
       engine.selectPreset('preset-daily');
-      final ExitPool ai = engine.profile.poolById(kAiPoolId)!;
+      // Templates stay stashed clone sources in every scene;
+      // customized definitions return intact there.
+      expect(engine.profile.poolById(kAiPoolId), isNull);
+      final ExitPool ai = engine.profile.preservedBuiltinPools[kAiPoolId]!;
       expect(ai.selectorType, SelectorType.manual);
       expect(ai.selectedNodeId, 'us1');
-      expect(
-          engine.profile.poolById(kStreamingPoolId)!.nodeIds, <String>['hk1']);
-      // Pristine pools are recreated fresh.
-      expect(engine.profile.poolById(kSocialPoolId)!.includeAll, isTrue);
+      expect(engine.profile.preservedBuiltinPools[kStreamingPoolId]!.nodeIds,
+          <String>['hk1']);
+      // Pristine templates are recreated fresh in the stash.
+      expect(engine.profile.preservedBuiltinPools[kSocialPoolId]!.includeAll,
+          isTrue);
       // Editing a template never propagates into a rule's
       // dedicated pool: the AI rule still exits via its own
       // pristine clone, bound by id, exactly one of it.
@@ -189,37 +208,39 @@ void main() {
             .poolId,
         aiDedicated.id,
       );
-      // 6 templates + 11 dedicated + 2 user pools, no duplicates.
-      expect(engine.profile.pools, hasLength(19));
-      expect(_poolIds(engine).toSet(), hasLength(19));
+      // Live: fallback + 11 dedicated + 2 user pools; 5 templates
+      // stashed. No duplicates.
+      expect(engine.profile.pools, hasLength(14));
+      expect(_poolIds(engine).toSet(), hasLength(14));
+      expect(engine.profile.preservedBuiltinPools, hasLength(5));
     });
 
     test('privacy scene drops game pool, daily restores customized', () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
       engine.selectPreset('preset-daily');
-      engine.upsertPool(ExitPool(
-        id: kStreamingPoolId,
-        name: '流媒体池',
-        nodeIds: const <String>['us1'],
-        selectorType: SelectorType.manual,
-        selectedNodeId: 'us1',
-      ));
+      _editTemplate(
+          engine,
+          ExitPool(
+            id: kStreamingPoolId,
+            name: '流媒体池',
+            nodeIds: const <String>['us1'],
+            selectorType: SelectorType.manual,
+            selectedNodeId: 'us1',
+          ));
 
-      // 隐私 presets no 游戏池 template (games policy disabled);
-      // the customized 流媒体池 template stays live because 隐私
-      // presets it. Every rule's dedicated pool stays too —
+      // 隐私 presets no 游戏池 template (games policy disabled).
+      // Templates are stashed clone sources in every scene, so
+      // the live list is fallback + dedicated pools only —
       // including the disabled games rule's own pool, which is
       // not the 游戏池 template.
       engine.selectPreset('preset-privacy');
       expect(_poolIds(engine), <String>[
         kFallbackPoolId,
-        kAiPoolId,
-        kStreamingPoolId,
-        kSocialPoolId,
-        kDevPoolId,
         ..._dedicatedPoolIds,
       ]);
+      expect(engine.profile.preservedBuiltinPools[kStreamingPoolId]!.nodeIds,
+          <String>['us1']);
       expect(engine.profile.poolById(kGamePoolId), isNull);
       expect(_dedicated(engine, 'policy-games').originPoolId, kGamePoolId);
       expect(
@@ -230,13 +251,16 @@ void main() {
       );
 
       engine.selectPreset('preset-daily');
-      expect(
-          engine.profile.poolById(kStreamingPoolId)!.nodeIds, <String>['us1']);
-      expect(engine.profile.poolById(kStreamingPoolId), isNotNull);
-      expect(engine.profile.poolById(kGamePoolId), isNotNull);
-      // Round trip re-clones nothing: 6 templates + 11 dedicated.
-      expect(engine.profile.pools, hasLength(17));
-      expect(_poolIds(engine).toSet(), hasLength(17));
+      expect(engine.profile.poolById(kStreamingPoolId), isNull);
+      expect(engine.profile.preservedBuiltinPools[kStreamingPoolId]!.nodeIds,
+          <String>['us1']);
+      expect(engine.profile.poolById(kGamePoolId), isNull);
+      expect(engine.profile.preservedBuiltinPools[kGamePoolId], isNotNull);
+      // Round trip re-clones nothing: fallback + 11 dedicated
+      // live, 5 templates stashed.
+      expect(engine.profile.pools, hasLength(12));
+      expect(_poolIds(engine).toSet(), hasLength(12));
+      expect(engine.profile.preservedBuiltinPools, hasLength(5));
     });
 
     test(
@@ -248,11 +272,13 @@ void main() {
       // Customize both layers: the 游戏池 template (future clones /
       // final only) and the games rule's own dedicated pool
       // (where the rule actually exits).
-      engine.upsertPool(ExitPool(
-        id: kGamePoolId,
-        name: '游戏池',
-        nodeIds: const <String>['hk1'],
-      ));
+      _editTemplate(
+          engine,
+          ExitPool(
+            id: kGamePoolId,
+            name: '游戏池',
+            nodeIds: const <String>['hk1'],
+          ));
       engine.upsertPool(_dedicated(engine, 'policy-games')
           .copyWith(nodeIds: const <String>['hk1'], includeAll: false));
       engine.selectPreset('preset-privacy');
@@ -275,10 +301,12 @@ void main() {
           <String>['hk1']);
 
       engine.selectPreset('preset-daily');
-      expect(engine.profile.poolById(kGamePoolId)!.nodeIds, <String>['hk1']);
+      expect(engine.profile.poolById(kGamePoolId), isNull);
+      expect(engine.profile.preservedBuiltinPools[kGamePoolId]!.nodeIds,
+          <String>['hk1']);
       expect(_dedicated(engine, 'policy-games').nodeIds, <String>['hk1']);
-      expect(engine.profile.pools, hasLength(17));
-      expect(_poolIds(engine).toSet(), hasLength(17));
+      expect(engine.profile.pools, hasLength(12));
+      expect(_poolIds(engine).toSet(), hasLength(12));
     });
 
     test('builtin final exit is stashed, not left behind in minimal', () {
@@ -383,8 +411,11 @@ void main() {
       final RoutingProfile restored =
           RoutingProfile.fromJson(migrated.toJson());
       expect(restored.preservedBuiltinPools[kAiPoolId]?.selectedNodeId, 'us1');
+      // Pristine templates are stashed as clone sources too —
+      // the live list never carries them unreferenced.
+      expect(restored.poolById(kSocialPoolId), isNull);
       expect(
-          restored.preservedBuiltinPools.containsKey(kSocialPoolId), isFalse);
+          restored.preservedBuiltinPools[kSocialPoolId]?.includeAll, isTrue);
     });
   });
 

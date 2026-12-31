@@ -248,7 +248,7 @@ void main() {
       expect(c.latencyOf(node.id)?.failureLabel, '超时');
     });
 
-    test('socket connect timeout labels 超时, refusal labels 未连通', () async {
+    test('socket connect timeout labels 超时, refusal labels 连接被拒绝', () async {
       final ProxyNode node = ProxyNode(
         id: 'bh',
         name: 'BH',
@@ -272,7 +272,8 @@ void main() {
         connector: (String host, int port, {Duration? timeout}) async =>
             throw const SocketException('Connection refused'),
       );
-      expect(refused.failureLabel, '未连通');
+      // Detailed reason, not collapsed to 未连通.
+      expect(refused.failureLabel, '连接被拒绝');
     });
   });
 }

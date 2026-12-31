@@ -336,7 +336,7 @@ void main() {
     expect(find.text('编辑出口池'), findsOneWidget);
     expect(find.text('测速本池'), findsOneWidget);
     expect(find.text('启用策略'), findsOneWidget);
-    expect(find.text('当前节点'), findsOneWidget);
+    expect(find.text('本池当前节点'), findsOneWidget);
     expect(find.text('当前指定'), findsNothing);
     expect(find.text('直连 DIRECT'), findsOneWidget);
     expect(find.byTooltip('从本池排除'), findsNWidgets(2));

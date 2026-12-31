@@ -178,8 +178,12 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('No subscriptions yet'), findsOneWidget);
     expect(find.text('Add subscription'), findsWidgets);
-    final ListView list = tester.widget<ListView>(find.byType(ListView));
-    expect(list.padding!.resolve(TextDirection.ltr).bottom,
+    // Lazy slivers now (CustomScrollView + SliverPadding), not
+    // one eager ListView; the bottom clearance contract is
+    // unchanged.
+    final SliverPadding sliverPadding =
+        tester.widget<SliverPadding>(find.byType(SliverPadding).first);
+    expect(sliverPadding.padding.resolve(TextDirection.ltr).bottom,
         AppSpacing.pageBottom + 34);
     // Segmented control keeps >=44 height with long EN labels.
     expect(tester.getSize(find.byType(SegmentedCapsule)).height,

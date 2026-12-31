@@ -167,7 +167,7 @@ void main() {
     )));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('尚未导入节点'), findsWidgets);
-    final Finder emptyExit = find.text('到「代理」页添加订阅或手动节点后，这里会显示当前出口。');
+    final Finder emptyExit = find.text('到「代理」页添加订阅或手动节点后，这里会显示默认出口。');
     expect(emptyExit, findsOneWidget);
     await tester.ensureVisible(emptyExit);
     await tester.tap(emptyExit);

@@ -335,13 +335,16 @@ void main() {
     final int poolCount = engine.profile.pools.length;
     await _openNewRule(tester);
     await _tapVisible(tester, find.text('Proxy').last);
-    await _tapVisible(tester, find.text('AI池').last);
+    await _tapVisible(tester, find.text('AI池（模板池·保存时克隆）').last);
     await _saveRule(tester);
 
     expect(engine.profile.pools.length, poolCount + 1);
     final ExitPool own = _ownPool(engine, '我的规则');
     expect(own.originPoolId, 'pool-ai');
-    expect(engine.profile.poolById('pool-ai')!.generatedByRule, isFalse);
+    // Template stays a stashed clone source, not a live pool.
+    expect(engine.profile.poolById('pool-ai'), isNull);
+    expect(engine.profile.preservedBuiltinPools['pool-ai']!.generatedByRule,
+        isFalse);
     await tester.pump(const Duration(seconds: 5));
   });
 

@@ -1510,7 +1510,10 @@ class _SpeedTestDrawerState extends State<_SpeedTestDrawer> {
     }
     final Map<String, ProbeResult> results = await probeNodes(
       nodes,
-      concurrency: 8,
+      // Probe concurrency 4 everywhere (was 8 here): a fresh
+      // import's first sweep must not flood the network /
+      // kernel with parallel dials.
+      concurrency: 4,
       timeout: const Duration(seconds: 5),
       isCancelled: () => _cancelled,
       onResult: (ProxyNode node, ProbeResult result) {

@@ -87,11 +87,13 @@ String poolDisplayName(RoutingProfile profile, String? poolId,
 /// exit. A scene presets only the subset its enabled policies
 /// bind (see [scenePurposePools]): 隐私 ships the games policy
 /// disabled, so it presets no 游戏池， and 极简 presets the
-/// catch-all alone. Purpose pools a
-/// scene does not preset are removed on switch (customized
-/// definitions are stashed on the profile and restored when a
-/// scene that presets them returns), never left behind in the
-/// pool list.
+/// catch-all alone. These are template definitions: once a
+/// scene lands, its policies bind dedicated clones and every
+/// unreferenced purpose template exits the live pool list for
+/// [RoutingProfile.preservedBuiltinPools] (clone source only;
+/// see stashUnreferencedTemplatePools in models.dart), so a
+/// scene's preset subset decides which templates it offers,
+/// not which pools sit live.
 ///
 /// Every pool defaults to [ExitPool.includeAll] — all nodes,
 /// auto-selected — so a fresh scene routes exactly like the old
@@ -156,6 +158,7 @@ bool isCustomizedBuiltinPool(ExitPool pool) {
       pool.selectorType != fresh.selectorType ||
       pool.selectedNodeId != fresh.selectedNodeId ||
       pool.urltestUrl != fresh.urltestUrl ||
+      pool.showOnHome != fresh.showOnHome ||
       pool.hasDynamicConditions;
 }
 
@@ -194,6 +197,10 @@ ExitPool inheritPoolMembership(
       // The inherited pool probes the same URL the shared pool
       // did; dropping it would silently switch it to the global.
       urltestUrl: source.urltestUrl,
+      // A purpose pool split out of the catch-all is a preset
+      // template: shown on home by default, whatever the
+      // catch-all's own home visibility was.
+      showOnHome: true,
     );
 
 /// Which purpose pool each preset policy binds. Policies absent
@@ -1193,10 +1200,12 @@ List<String> profileDiffLines(
 /// Residue cleanup: a known scene profile carrying built-in
 /// purpose pools the scene does not preset (left behind by older
 /// scene switches that carried customized pools into every
-/// scene) has them removed from the live list — customized
-/// definitions move to [RoutingProfile.preservedBuiltinPools],
-/// pristine ones drop. Pools an enabled policy or the final
-/// exit still references, and every user pool, stay.
+/// scene) has them removed from the live list — definitions
+/// move to [RoutingProfile.preservedBuiltinPools] as clone
+/// sources, pristine or customized alike (a hidden-from-home
+/// flag on a pristine template is user state too). Pools an
+/// enabled policy or the final exit still references, and
+/// every user pool, stay.
 RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
   // Selectable, not just built-in: a persisted 全功能模板
   // (preset-full) must be recognised, not fall back to 极简.
@@ -1213,12 +1222,13 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
           for (final ExitPool pool in profile.pools)
             if (pool.id != kFallbackPoolId && !isBuiltinPoolId(pool.id)) pool,
         ],
+        // Templates exit the live list for the stash, pristine
+        // or customized alike: they stay clone sources (and
+        // home cards) without sitting in 极简's pool list.
         preservedBuiltinPools: <String, ExitPool>{
           ...profile.preservedBuiltinPools,
           for (final ExitPool pool in profile.pools)
-            if (isBuiltinPoolId(pool.id) &&
-                pool.id != kFallbackPoolId &&
-                isCustomizedBuiltinPool(pool))
+            if (isBuiltinPoolId(pool.id) && pool.id != kFallbackPoolId)
               pool.id: pool,
         },
         dns: profile.dns,
@@ -1227,7 +1237,10 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
         customRulesetSources: profile.customRulesetSources,
       );
     }
-    return profile;
+    // A user/imported stock profile: wiring passes through,
+    // but unreferenced preset templates still exit the live
+    // list for the stash (referenced ones stay, labelled).
+    return stashUnreferencedTemplatePools(profile);
   }
   final Set<String> havePolicies =
       profile.policies.map((FlowPolicy p) => p.id).toSet();
@@ -1296,8 +1309,9 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
     }
   }
   // Prune residue: built-in pools this scene does not preset and
-  // no live wiring references leave the pool list; customized
-  // definitions are stashed for the next scene that presets them.
+  // no live wiring references leave the pool list; definitions
+  // are stashed as clone sources for the next scene that
+  // presets them.
   final List<ExitPool> keptPools = <ExitPool>[];
   final Map<String, ExitPool> stash = <String, ExitPool>{
     ...profile.preservedBuiltinPools,
@@ -1308,7 +1322,7 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
         !freshPoolIds.contains(pool.id) &&
         !liveReferenced.contains(pool.id)) {
       pruned = true;
-      if (isCustomizedBuiltinPool(pool)) stash[pool.id] = pool;
+      stash[pool.id] = pool;
       continue;
     }
     keptPools.add(pool);
@@ -1342,14 +1356,19 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
       !rebound &&
       !pruned &&
       !stashChanged) {
-    return profile;
+    return stashUnreferencedTemplatePools(profile);
   }
-  return profile.copyWith(
+  // Purpose pools this scene presets were healed/added above
+  // so legacy wiring keeps its definitions; templates no live
+  // wiring references then exit the live list for the stash
+  // (a policy still bound straight to a template keeps it
+  // live until dedicated-pool migration clones it).
+  return stashUnreferencedTemplatePools(profile.copyWith(
     policies: <FlowPolicy>[...policies, ...addedPolicies],
     pools: <ExitPool>[...keptPools, ...addedPools],
     ruleSets: <RuleSetRef>[...profile.ruleSets, ...addedSets],
     preservedBuiltinPools: stash,
-  );
+  ));
 }
 
 // ---------------------------------------------------------------------------

@@ -114,7 +114,7 @@ void main() {
     // switch itself lives in settings / pool panel.
     expect(find.textContaining('全局手动故障切换：'), findsOneWidget);
     expect(find.textContaining('在设置和出口池面板改'), findsOneWidget);
-    expect(find.text('当前节点'), findsOneWidget);
+    expect(find.text('本池当前节点'), findsOneWidget);
     expect(find.text('定位当前'), findsOneWidget);
     expect(find.text('HK 01'), findsWidgets); // banner (+ row below fold)
 
@@ -137,7 +137,8 @@ void main() {
     expect(ai.selectorType, SelectorType.manual);
     expect(ai.selectedNodeId, 'jp1');
     for (final String poolId in <String>[kAiPoolId, kFallbackPoolId]) {
-      final ExitPool pool = engine.profile.poolById(poolId)!;
+      // AI template is a stashed clone source; fallback is live.
+      final ExitPool pool = engine.profile.poolOrPreservedById(poolId)!;
       expect(pool.selectorType, SelectorType.auto, reason: poolId);
       expect(pool.selectedNodeId, isNull, reason: poolId);
     }

@@ -1349,6 +1349,35 @@ abstract final class LatencyLabels {
   static const String udpUnsupported = 'UDP 不支持';
 }
 
+/// Detailed failure wording for a stored/probed [error]: the
+/// refined reasons the probe layer classifies （超时 / DNS 解析
+/// 失败 / 连接被拒绝 / 网络不可达 / 连接被重置 / 代理认证失败 /
+/// 节点地址不完整 / HTTP … / UDP 不支持） stay detailed instead
+/// of collapsing every failure into 未连通. One implementation
+/// for the live ProbeResult label and the persisted
+/// [NodeLatency] label, so a reason measured now reads the
+/// same after a restart. Unknown / empty errors fall back to
+/// 未连通 (never a raw socket string in a chip).
+String detailedLatencyFailureLabel(String? error) {
+  final String e = error ?? '';
+  if (e.contains('超时')) return LatencyLabels.timeout;
+  if (e.contains('UDP') && e.contains('不支持')) {
+    return LatencyLabels.udpUnsupported;
+  }
+  for (final String known in const <String>[
+    'DNS 解析失败',
+    '连接被拒绝',
+    '网络不可达',
+    '连接被重置',
+    '代理认证失败',
+    '节点地址不完整',
+  ]) {
+    if (e.contains(known)) return known;
+  }
+  if (e.contains('HTTP')) return e;
+  return LatencyLabels.unreachable;
+}
+
 /// Freshness wording for a stored latency: 刚刚测 / x 分钟前测 /
 /// x 小时前测 / x 天前测.
 String latencyCheckedAgoLabel(DateTime checkedAt, {DateTime? now}) {
@@ -1433,12 +1462,11 @@ class NodeLatency {
 
   bool get ok => latencyMs != null;
 
-  /// Unified failure wording for the latest probe; null when [ok].
-  String? get failureLabel => ok
-      ? null
-      : (error?.contains('超时') ?? false)
-          ? LatencyLabels.timeout
-          : LatencyLabels.unreachable;
+  /// Unified failure wording for the latest probe; null when
+  /// [ok]. Detailed reasons pass through
+  /// ([detailedLatencyFailureLabel]) instead of collapsing to
+  /// 未连通， matching the live probe label.
+  String? get failureLabel => ok ? null : detailedLatencyFailureLabel(error);
 
   /// Successful samples in [history] from the same [source] as
   /// the latest measurement (TCP and urltest delays are not

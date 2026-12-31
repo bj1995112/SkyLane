@@ -797,8 +797,8 @@ void main() {
       await tester
           .tap(find.byKey(const ValueKey<String>('network-pool-selector')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('当前节点 HK 01（内核当前选择）'), findsOneWidget);
-      expect(find.textContaining('当前节点 JP 01（预计 · 延迟最低）'), findsOneWidget);
+      expect(find.textContaining('本池当前节点 HK 01（内核当前选择）'), findsOneWidget);
+      expect(find.textContaining('本池当前节点 JP 01（预计 · 延迟最低）'), findsOneWidget);
       await tester.tap(find.text('AI'));
       await tester.pumpAndSettle();
       expect(measured.last, 'pool-ai');

@@ -130,15 +130,15 @@ void main() {
       // Refused RPC retries with backoff (1 + 2 retries), then
       // leaves the generation unmarked.
       await waitFor(() => urlTestCalls >= 3, 'connect exit probe retries');
+      // Kernel group trigger refused, but the first sweep still
+      // measures every due member per node instead of leaving
+      // the fresh install unmeasured.
+      await waitFor(() => probed.length >= 2, 'per-node first sweep');
       await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(urlTestCalls, 3);
-      // Unmarked generation: the next running event tries again
-      // instead of the onOpen chance being consumed.
-      engine.debugIngestKernelEvent(
-          const KernelStateEvent(KernelState.running, null));
-      await waitFor(() => urlTestCalls >= 6, 'unmarked generation retries');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(urlTestCalls, 6);
+      expect(probed.toSet(), <String>{'hk1', 'jp1'});
+      expect(app.latencyOf('hk1')?.latencyMs, 111);
+      expect(app.latencyOf('jp1')?.latencyMs, 121);
 
       // Manual sweep: every trigger refuses, so the round is
       // abandoned fast (not after the full timeout), returns
@@ -149,9 +149,10 @@ void main() {
       sw.stop();
       expect(result, isEmpty);
       expect(sw.elapsed, lessThan(const Duration(seconds: 2)));
-      expect(app.latencyOf('hk1')?.latencyMs, 120);
-      expect(app.latencyOf('hk1')?.history.length, hkHistory);
-      expect(app.latencyOf('jp1')?.latencyMs, 130);
+      expect(app.latencyOf('hk1')?.latencyMs, 111);
+      expect(app.latencyOf('hk1')?.history.length, hkHistory + 1,
+          reason: 'only the per-node first sweep recorded');
+      expect(app.latencyOf('jp1')?.latencyMs, 121);
       // Downgraded log, no warning.
       expect(
         engine.logs
@@ -164,31 +165,14 @@ void main() {
         isFalse,
       );
 
-      // Ledger was never stamped by the refused triggers: a
-      // foreground return (due-check)补测s immediately instead
-      // of waiting out the pool interval. Node-level口径： the
-      //补测 measures the expired members one by one (no
-      // whole-group urlTestGroup trigger) and each real result
-      // lands in the node+URL ledger at once — unlike a group
-      // trigger, whose acceptance alone stamps nothing — so
-      // the next return is quiet, every member fresh.
+      // The per-node first sweep stamped the ledger: a
+      // foreground return inside the interval is quiet.
       urlTestImpl = (_) => true;
       final int before = urlTestCalls;
       engine.setAppForeground(false);
       engine.setAppForeground(true);
-      await waitFor(() => probed.length >= 2, 'due补测 after refusal');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      expect(probed.toSet(), <String>{'hk1', 'jp1'},
-          reason: 'both expired members补测ed exactly once');
-      expect(urlTestCalls, before,
-          reason: 'node-level补测, no whole-group trigger');
-      expect(app.latencyOf('hk1')?.latencyMs, 111);
-      expect(app.latencyOf('jp1')?.latencyMs, 121);
-      engine.setAppForeground(false);
-      engine.setAppForeground(true);
       await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(probed.length, 2,
-          reason: '补测 results stamped the ledger: return is quiet');
+      expect(probed.length, 2, reason: 'fresh ledger: return is quiet');
       expect(urlTestCalls, before);
     });
 
@@ -205,6 +189,9 @@ void main() {
         app: app,
         store: MemoryEngineStateStore(),
         rulesetBudget: const Duration(milliseconds: 50),
+        // Per-node path unavailable: group fallback + retest
+        // confirmation both have nothing to measure with.
+        nodeUrlProbe: (ProxyNode n, String url) async => null,
       );
       addTearDown(engine.dispose);
       await Future<void>.delayed(Duration.zero);
@@ -227,11 +214,11 @@ void main() {
         <String>{'pool-a', 'pool-b'},
         timeout: const Duration(milliseconds: 300),
       );
-      // Triggered-but-unreported hk1 is a real timeout entry;
-      // untriggered jp1 is absent and its latency untouched.
-      expect(result.keys, contains('hk1'));
-      expect(result['hk1'], isNull);
-      expect(result.keys, isNot(contains('jp1')));
+      // Triggered-but-unreported hk1 was not measured: it is
+      // absent (never dressed as a timeout) and its latency is
+      // untouched; untriggered jp1 likewise.
+      expect(result, isEmpty);
+      expect(app.latencyOf('hk1')?.latencyMs, 120);
       expect(app.latencyOf('jp1')?.latencyMs, 130);
       expect(app.latencyOf('jp1')?.history.length, jpHistory);
     });
