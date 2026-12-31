@@ -272,9 +272,7 @@ String _stripLeadingFlag(String text) {
 
 /// Unified pool card header, reused by 代理分组 / 策略出口池 /
 /// 首页其他路线 (same non-compact card). When collapsed: flag
-/// badge + pool name + mode chip + latency + chevron (on a
-/// narrow card the mode chip moves to the detail line so the
-/// pool name is not squeezed to a stub); the
+/// badge + pool name + mode chip + latency + chevron; the
 /// current node below the pool name; member count · health ·
 /// last/next probe (or manual/chain wording) on the last line.
 /// The pool name ellipsizes on one line, but the current node
@@ -282,8 +280,18 @@ String _stripLeadingFlag(String text) {
 /// like 日本高速02|BGP|流媒体 must read in full at 360px);
 /// short names stay on one line, so their card height is
 /// unchanged, and the latency column is never pushed off-card.
-/// A flag emoji at the start of the node name is not repeated
-/// when the badge already shows that flag.
+///
+/// Badge placement is measured, not guessed from width alone:
+/// the chip(s) stay beside the pool name only when flag +
+/// a readable name + chips + the full latency really fit
+/// (a 360dp screen leaves ~292dp inside the 首页 card, where
+/// 自动 + 规则专属池 beside the name left it a stub and, moved
+/// onto the detail line, squeezed 下次测速 into an ellipsis).
+/// Otherwise the chips take their own row above the detail
+/// line, which then wraps at full card width with no line cap
+/// — the next-probe time is never truncated, at 320dp, large
+/// text or in English. A flag emoji at the start of the node
+/// name is not repeated when the badge already shows it.
 class PoolCardHeader extends StatelessWidget {
   const PoolCardHeader({
     super.key,
@@ -338,25 +346,77 @@ class PoolCardHeader extends StatelessWidget {
     ].join(' · ');
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
-        // Narrow card (a 360dp screen leaves ~292dp inside the
-        // card): flag + mode badge + latency squeezed the
-        // pool name to a ~86dp stub. The badge(s) then ride the
-        // detail line below instead, so the name keeps a
-        // readable width; wider cards keep the approved
-        // name-row badge placement unchanged.
-        final bool narrow = constraints.maxWidth < 300;
+        final TextStyle nameStyle = AppText.of(context).sectionTitle().copyWith(
+              fontSize: compact ? AppType.bodyCompact : AppType.subtitle,
+              fontWeight: FontWeight.w700,
+            );
+        // Measure the real chip / latency widths (translated
+        // labels, current text scale) instead of a fixed width
+        // threshold: 自动 alone fits beside the name at 360dp,
+        // 自动 + 规则专属池 does not, and English / large text
+        // changes both. Chips keep the approved name-row spot
+        // only when a readable name (its full width when short,
+        // ~84dp scaled otherwise) and the whole latency fit too.
+        double textWidth(String text, TextStyle style) {
+          final TextPainter painter = TextPainter(
+            text: TextSpan(text: text, style: style),
+            textDirection: Directionality.of(context),
+            textScaler: MediaQuery.textScalerOf(context),
+            maxLines: 1,
+          )..layout();
+          final double width = painter.width;
+          painter.dispose();
+          return width;
+        }
+
+        final TextStyle chipStyle =
+            AppText.of(context).caption().copyWith(fontWeight: FontWeight.w600);
+        double chipWidth(String label) {
+          // TagChip: sm padding each side, 1dp border, 200 cap.
+          final double width =
+              textWidth(context.tr(label), chipStyle) + AppSpacing.sm * 2 + 2;
+          return width > 200 ? 200 : width;
+        }
+
+        final List<String> badgeLabels = <String>[
+          modeLabel,
+          if (extraBadge != null) extraBadge!,
+        ];
+        final double badgesWidth = badgeLabels
+                .map(chipWidth)
+                .fold<double>(0, (double sum, double w) => sum + w) +
+            AppSpacing.s6 * (badgeLabels.length - 1);
+        final double latencyWidth = textWidth(
+          latencyText,
+          AppText.of(context).mono(
+            size: AppType.bodyCompact,
+            color: latencyColor,
+            weight: FontWeight.w700,
+          ),
+        );
+        final double readableNameWidth = textWidth(name, nameStyle)
+            .clamp(0, MediaQuery.textScalerOf(context).scale(84));
+        final bool badgesInline = constraints.maxWidth >=
+            AppSpacing.iconTile +
+                AppSpacing.md +
+                readableNameWidth +
+                AppSpacing.s6 +
+                badgesWidth +
+                AppSpacing.sm +
+                (latencyWidth > 18 ? latencyWidth : 18);
         final List<Widget> badges = <Widget>[
           TagChip(label: modeLabel, color: modeColor),
-          if (extraBadge != null) ...<Widget>[
-            const SizedBox(width: AppSpacing.s6),
+          if (extraBadge != null)
             TagChip(label: extraBadge!, color: AppColors.neutral),
-          ],
         ];
         final Widget body = Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
+              // Top-aligned: the latency stays at the card's
+              // top-right even when the current node wraps to
+              // two lines, instead of drifting to mid-card.
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 if (regionCode.isNotEmpty)
                   RegionBadge(code: regionCode, size: AppSpacing.iconTile)
@@ -383,19 +443,14 @@ class PoolCardHeader extends StatelessWidget {
                               name,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style:
-                                  AppText.of(context).sectionTitle().copyWith(
-                                        fontSize: compact
-                                            ? AppType.bodyCompact
-                                            : AppType.subtitle,
-                                        fontWeight: FontWeight.w700,
-                                      ),
+                              style: nameStyle,
                             ),
                           ),
-                          if (!narrow) ...<Widget>[
-                            const SizedBox(width: AppSpacing.s6),
-                            ...badges,
-                          ],
+                          if (badgesInline)
+                            for (final Widget badge in badges) ...<Widget>[
+                              const SizedBox(width: AppSpacing.s6),
+                              badge,
+                            ],
                         ],
                       ),
                       const SizedBox(height: AppSpacing.xxs),
@@ -422,6 +477,10 @@ class PoolCardHeader extends StatelessWidget {
                     Text(
                       latencyText,
                       maxLines: 1,
+                      // Never wrap or ellipsize the latency: the
+                      // Expanded name column yields, this column
+                      // keeps its measured intrinsic width.
+                      softWrap: false,
                       style: AppText.of(context).mono(
                         size: AppType.bodyCompact,
                         color: latencyColor,
@@ -441,31 +500,29 @@ class PoolCardHeader extends StatelessWidget {
                 ),
               ],
             ),
-            if (detailLine.isNotEmpty || narrow) ...<Widget>[
-              const SizedBox(height: AppSpacing.xxs),
-              // Full card width, never squeezed between flag and
-              // latency: 首页 used to truncate 下次测速 here while
-              // 代理 (shorter wording) happened to fit. On a narrow
-              // card the mode badge(s) lead this line (see above).
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  if (narrow) ...<Widget>[
-                    ...badges,
-                    if (detailLine.isNotEmpty)
-                      const SizedBox(width: AppSpacing.s6),
-                  ],
-                  if (detailLine.isNotEmpty)
-                    Expanded(
-                      child: Text(
-                        detailLine,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppText.of(context).caption(),
-                      ),
-                    ),
-                ],
-              ),
+            if (detailLine.isNotEmpty || !badgesInline) ...<Widget>[
+              const SizedBox(height: AppSpacing.s6),
+              // Badges that did not fit beside the name take
+              // their own row — never the detail line's left
+              // edge, where they squeezed 下次测速 into an
+              // ellipsis on the 首页 exclusive-pool card.
+              if (!badgesInline)
+                Wrap(
+                  spacing: AppSpacing.s6,
+                  runSpacing: AppSpacing.xs,
+                  children: badges,
+                ),
+              if (detailLine.isNotEmpty) ...<Widget>[
+                if (!badgesInline) const SizedBox(height: AppSpacing.xs),
+                // Full card width, no line cap: member/health ·
+                // 已测 · 下次 wraps onto as many lines as it
+                // needs (320dp, 2x text, English) instead of
+                // truncating the next-probe time.
+                Text(
+                  detailLine,
+                  style: AppText.of(context).caption(),
+                ),
+              ],
             ],
           ],
         );

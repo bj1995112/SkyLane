@@ -15,12 +15,16 @@ import '../../core/probe_auth.dart'
     show generateRandomPassword, kLocalProxyUsername, localProxyPassword;
 import '../../data/app_controller.dart';
 import '../../data/app_store.dart';
+import '../../data/exit_probe_cache.dart' show ExitProbeRetention;
+import '../../data/exit_risk.dart'
+    show kExitRiskDefaultSourceIds, sanitizeExitRiskSourceIds;
 import '../../data/update_service.dart';
 import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/app_picker_sheet.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/connection_orb.dart';
+import '../widgets/exit_risk_settings.dart';
 import '../widgets/log_center.dart';
 import '../widgets/manual_failover_switch.dart';
 import '../widgets/probe_url_field.dart';
@@ -603,6 +607,19 @@ const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
     zh: '始终开启 VPN（真 Kill switch）',
     en: 'Always-on VPN',
     keywords: 'always-on lockdown kill switch 系统'
+  ),
+  // 出口风险检测
+  (
+    group: '出口风险检测',
+    zh: '出口风险检测数据源',
+    en: 'Exit risk sources',
+    keywords: 'ip 风险 纯净度 机房 vpn 代理 tor ipapi proxycheck key'
+  ),
+  (
+    group: '出口风险检测',
+    zh: '出口检测保留时长',
+    en: 'Exit check retention',
+    keywords: '出口 保留 缓存 滑动 重复检测 手动刷新 retention'
   ),
   // 内核
   (
@@ -1826,6 +1843,7 @@ class _SettingsContentState extends State<_SettingsContent>
     '分应用与 Wi-Fi',
     'TUN',
     '防泄漏',
+    '出口风险检测',
     '内核',
     '内核高级',
     '日志与级别',
@@ -2091,6 +2109,7 @@ class _SettingsContentState extends State<_SettingsContent>
     '分应用与 Wi-Fi',
     'TUN',
     '防泄漏',
+    '出口风险检测',
     '内核',
     '内核高级',
     '日志与级别',
@@ -2199,6 +2218,21 @@ class _SettingsContentState extends State<_SettingsContent>
           item('WebRTC 防泄漏', _onOff(s.webrtcLeakProtection), _onOff(false)),
           item('QUIC 拦截', _onOff(_profile.blockQuic), _onOff(true)),
           item('TUN 模式', _onOff(_profile.tunEnabled), _onOff(true)),
+        ];
+      case '出口风险检测':
+        // 推荐默认三家无 key + 保留 1 小时；ipapi key 本身
+        // 是用户密钥，恢复推荐不删（与 LAN/Clash 凭据同一原则）。
+        return <({String label, String current, String recommended})>[
+          item(
+            '出口风险检测数据源',
+            sanitizeExitRiskSourceIds(s.exitRiskSources).join(' + '),
+            kExitRiskDefaultSourceIds.join(' + '),
+          ),
+          item(
+            '出口检测保留时长',
+            ExitProbeRetention.label(s.exitProbeRetentionMinutes),
+            ExitProbeRetention.label(60),
+          ),
         ];
       case '内核':
         return <({String label, String current, String recommended})>[
@@ -2602,6 +2636,28 @@ class _SettingsContentState extends State<_SettingsContent>
             _showUndone();
           });
         }
+      case '出口风险检测':
+        {
+          final List<String> sources =
+              List<String>.of(_settings.exitRiskSources);
+          final int retention = _settings.exitProbeRetentionMinutes;
+          // 只回默认勾选与保留时长；ipapi key 保留不删。
+          _save((AppSettings v) {
+            v.exitRiskSources
+              ..clear()
+              ..addAll(kExitRiskDefaultSourceIds);
+            v.exitProbeRetentionMinutes = 60;
+          });
+          _notifyRecommended(group, () {
+            _save((AppSettings v) {
+              v.exitRiskSources
+                ..clear()
+                ..addAll(sources);
+              v.exitProbeRetentionMinutes = retention;
+            });
+            _showUndone();
+          });
+        }
       case '内核':
         {
           final bool sniff = _settings.sniffEnabled;
@@ -2845,6 +2901,11 @@ class _SettingsContentState extends State<_SettingsContent>
       ('分应用与 Wi-Fi', '分应用 应用排除 绕过 仅所选 wifi ssid 定位', _perAppGroup),
       ('TUN', 'tun mtu stack 混合入站端口 端口', _tunGroup),
       ('防泄漏', '泄漏 dns ipv6 webrtc quic always-on vpn 始终开启', _leakGroup),
+      (
+        '出口风险检测',
+        '出口 风险 纯净度 机房 vpn 代理 tor ipapi proxycheck key 保留 缓存',
+        _exitRiskGroup
+      ),
       ('内核', '内核 sing-box 嗅探 sniff', _coreGroup),
       (
         '内核高级',
@@ -3069,6 +3130,12 @@ class _SettingsContentState extends State<_SettingsContent>
       AppColors.catGreen,
       'DNS · IPv6 · WebRTC · QUIC',
       'DNS · IPv6 · WebRTC · QUIC',
+    ),
+    '出口风险检测': (
+      Icons.verified_user_outlined,
+      AppColors.catTeal,
+      '默认三家投票 · ipapi 可选 key · 保留时长',
+      'Keyless or own keys · exit retention',
     ),
     '内核': (
       Icons.hub_outlined,
@@ -5059,6 +5126,26 @@ class _SettingsContentState extends State<_SettingsContent>
           ],
         ),
       ],
+    );
+  }
+
+  // -- 出口风险检测 ------------------------------------------------------
+  // 预置数据源勾选 + ipapi 可选 key + 出口检测保留时长，
+  // 组件见 widgets/exit_risk_settings.dart；推荐登记见
+  // _allRecommendedGroups / _recommendedDiff / _applyRecommended
+  // 的「出口风险检测」组（推荐默认三家 + 保留 1 小时，不删 key）。
+
+  Widget _exitRiskGroup() {
+    return ExitRiskSettingsGroup(
+      enabledSourceIds: _settings.exitRiskSources,
+      retentionMinutes: _settings.exitProbeRetentionMinutes,
+      onSourcesChanged: (List<String> ids) => _save((AppSettings s) {
+        s.exitRiskSources
+          ..clear()
+          ..addAll(ids);
+      }),
+      onRetentionChanged: (int minutes) =>
+          _save((AppSettings s) => s.exitProbeRetentionMinutes = minutes),
     );
   }
 

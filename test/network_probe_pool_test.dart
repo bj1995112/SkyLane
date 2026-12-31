@@ -13,6 +13,7 @@ import 'package:skylane/core/local_proxy_client.dart';
 import 'package:skylane/core/match_simulator.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/core/probe_auth.dart';
+import 'package:skylane/data/exit_risk.dart';
 import 'package:skylane/data/network_info.dart';
 import 'package:skylane/data/node_probe.dart';
 import 'package:skylane/data/subscription_service.dart';
@@ -790,14 +791,15 @@ void main() {
       expect(measured, <String?>['pool-proxy']);
       expect(find.text('203.0.113.1'), findsOneWidget);
       expect(find.text('默认出口 · Proxy'), findsOneWidget);
-      // Node + basis live in the selector sheet, not resident.
-      expect(find.textContaining('HK 01'), findsNothing);
+      // 定版 hero 常驻本池当前节点 + 判定依据。
+      expect(find.textContaining('本池当前节点 HK 01（内核当前选择）'), findsOneWidget);
       expect(find.text('所选池实测'), findsOneWidget);
 
       await tester
           .tap(find.byKey(const ValueKey<String>('network-pool-selector')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('本池当前节点 HK 01（内核当前选择）'), findsOneWidget);
+      // 选择抽屉里每池节点+依据（HK 01 与 hero 各一份）。
+      expect(find.textContaining('本池当前节点 HK 01（内核当前选择）'), findsNWidgets(2));
       expect(find.textContaining('本池当前节点 JP 01（预计 · 延迟最低）'), findsOneWidget);
       await tester.tap(find.text('AI'));
       await tester.pumpAndSettle();
@@ -821,6 +823,16 @@ void main() {
                   exit: ExitIpDetail(ip: '198.51.100.7', country: 'China'),
                   baseline: DirectBaseline(ip: '198.51.100.7'),
                 ),
+                riskReportFetcher: (String ip, {bool force = false}) async =>
+                    ExitRiskReport(
+                  ip: ip,
+                  sources: const <ExitRiskSourceAnswer>[],
+                  votes: voteSignals(const <ExitRiskSourceAnswer>[]),
+                  deductions: const <ExitRiskDeduction>[],
+                  fetchedAt: DateTime(2026, 12, 31),
+                  scoreBlockedReason: '证据不足',
+                  configuredSourceIds: kExitRiskDefaultSourceIds,
+                ),
               ),
             ),
           ),
@@ -828,7 +840,8 @@ void main() {
       );
       await tester.pump();
       await tester.pump();
-      expect(find.textContaining('疑似泄漏'), findsOneWidget);
+      // Hero 标签 + 页脚各一份疑似泄漏。
+      expect(find.textContaining('疑似泄漏'), findsNWidgets(2));
       expect(find.text('展开详情'), findsNothing);
     });
   });

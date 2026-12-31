@@ -455,6 +455,7 @@ class AppSettings {
     this.urltestIntervalMinutes = 15,
     this.urltestToleranceMs = 50,
     this.manualFailoverEnabled = true,
+    this.exitProbeRetentionMinutes = 60,
     this.interruptExistConnections = false,
     this.dnsEcsSubnet = '',
     this.dnsCacheCapacity = 0,
@@ -504,6 +505,7 @@ class AppSettings {
     List<TraceAppHistoryEntry>? traceAppHistory,
     List<ManualFailoverEvent>? manualFailoverEvents,
     List<String>? toolsExpandedGroups,
+    List<String>? exitRiskSources,
     List<CustomUnlockTarget>? customUnlockTargets,
   })  : automationRules = automationRules ?? <AutomationRule>[],
         automationHistory = automationHistory ?? <AutomationHistoryEntry>[],
@@ -516,6 +518,8 @@ class AppSettings {
         traceAppHistory = traceAppHistory ?? <TraceAppHistoryEntry>[],
         manualFailoverEvents = manualFailoverEvents ?? <ManualFailoverEvent>[],
         toolsExpandedGroups = toolsExpandedGroups ?? <String>[],
+        exitRiskSources =
+            exitRiskSources ?? <String>['ipquery', 'iplocate', 'proxycheck'],
         customUnlockTargets = customUnlockTargets ?? <CustomUnlockTarget>[],
         perAppPackages = perAppPackages ?? <String>[];
 
@@ -815,6 +819,19 @@ class AppSettings {
   /// stays pinned until the user moves it.
   bool manualFailoverEnabled;
 
+  /// 出口风险检测勾选的数据源 id（预置表见 exit_risk.dart
+  /// kExitRiskSourcePresets）：默认无 key 三家
+  /// ipquery/iplocate/proxycheck 投票，ipapi 勾选并填免费
+  /// key 后加入补字段。key 本身不存这里（Keystore 加密，
+  /// 见 exit_risk_keys.dart），设置 JSON / 备份里没有 key。
+  final List<String> exitRiskSources;
+
+  /// 网络出口检测保留时长（分钟）：10 / 60 / 360 / 1440，
+  /// 0 = 手动刷新才测。时长内滑回出口卡用缓存结果（显示
+  /// 更新时间）不重复检测；出口/池变化或手动刷新才重测。
+  /// 推荐 60。
+  int exitProbeRetentionMinutes;
+
   /// Recent confirmed manual fault switches, newest first
   /// (capped at 20, one per pin). See [ManualFailoverEvent].
   final List<ManualFailoverEvent> manualFailoverEvents;
@@ -948,6 +965,8 @@ class AppSettings {
         'urltestIntervalMinutes': urltestIntervalMinutes,
         'urltestToleranceMs': urltestToleranceMs,
         'manualFailoverEnabled': manualFailoverEnabled,
+        'exitRiskSources': exitRiskSources,
+        'exitProbeRetentionMinutes': exitProbeRetentionMinutes,
         'manualFailoverEvents': manualFailoverEvents
             .map((ManualFailoverEvent e) => e.toJson())
             .toList(),
@@ -1108,6 +1127,22 @@ class AppSettings {
         // Absent (older state) defaults to on, matching the
         // constructor; only an explicit false turns it off.
         manualFailoverEnabled: json['manualFailoverEnabled'] != false,
+        exitRiskSources: json['exitRiskSources'] is List
+            ? (json['exitRiskSources'] as List)
+                .map((Object? v) => v.toString())
+                .where((String v) => const <String>{
+                      'ipquery',
+                      'iplocate',
+                      'proxycheck',
+                      'ipapi',
+                    }.contains(v))
+                .toSet()
+                .toList()
+            : null,
+        exitProbeRetentionMinutes: const <int>{0, 10, 60, 360, 1440}
+                .contains(json['exitProbeRetentionMinutes'])
+            ? json['exitProbeRetentionMinutes'] as int
+            : 60,
         manualFailoverEvents:
             _manualFailoverEventsFromJson(json['manualFailoverEvents']),
         interruptExistConnections: json['interruptExistConnections'] == true,
@@ -1834,6 +1869,22 @@ class PreRestoreSnapshot {
       );
 }
 
+/// 首页「流量与会话」卡折叠后的紧凑样式（卡片右上角选择，
+/// 不进设置页）。未知/损坏的持久值回落 [fiveTiles]。
+enum HomeTrafficCollapsedStyle {
+  fiveTiles,
+  rateHero,
+  miniRiver,
+  dualRings;
+
+  static HomeTrafficCollapsedStyle fromName(Object? name) => switch (name) {
+        'rateHero' => rateHero,
+        'miniRiver' => miniRiver,
+        'dualRings' => dualRings,
+        _ => fiveTiles,
+      };
+}
+
 /// The whole persisted document.
 class StoredState {
   StoredState({
@@ -1861,6 +1912,9 @@ class StoredState {
     this.poolSelfHealHandledFingerprint,
     this.manualEnabled = true,
     this.homeCards,
+    this.homeOtherRoutesCollapsed = false,
+    this.homeTrafficCollapsed = false,
+    this.homeTrafficCollapsedStyle = HomeTrafficCollapsedStyle.fiveTiles,
     this.activeProfile,
     AppSettings? settings,
   })  : subscriptionOrder = subscriptionOrder ?? <String>[],
@@ -1950,6 +2004,18 @@ class StoredState {
   /// Home-screen card ids in display order (see HomeCards).
   /// Null = never customised, resolves to the default layout.
   List<String>? homeCards;
+
+  /// 首页「其他路线」区是否折叠（默认展开）。只在首页点按
+  /// 标题行切换，不进设置页；折叠后只留一行展开入口。
+  bool homeOtherRoutesCollapsed;
+
+  /// 首页「流量与会话」卡是否折叠（默认展开全貌）。只在
+  /// 卡片标题旁切换，不进设置页；折叠后按
+  /// [homeTrafficCollapsedStyle] 显示紧凑样式。
+  bool homeTrafficCollapsed;
+
+  /// 流量卡折叠样式（卡片右上角选择并记住，不进设置页）。
+  HomeTrafficCollapsedStyle homeTrafficCollapsedStyle;
 
   /// User-saved custom import field-mapping templates, newest first.
   final List<CustomImportTemplate> customImportTemplates;
@@ -2110,6 +2176,10 @@ class StoredState {
             subscriptionTemplates.map((t) => t.toJson()).toList(),
         'userScenarios': userScenarios.map((p) => p.toJson()).toList(),
         if (homeCards != null) 'homeCards': homeCards,
+        if (homeOtherRoutesCollapsed) 'homeOtherRoutesCollapsed': true,
+        if (homeTrafficCollapsed) 'homeTrafficCollapsed': true,
+        if (homeTrafficCollapsedStyle != HomeTrafficCollapsedStyle.fiveTiles)
+          'homeTrafficCollapsedStyle': homeTrafficCollapsedStyle.name,
         'customImportTemplates':
             customImportTemplates.map((t) => t.toJson()).toList(),
         if (subscriptionOrder.isNotEmpty)
@@ -2190,6 +2260,10 @@ class StoredState {
               .map((Object? v) => v.toString())
               .toList()
           : null,
+      homeOtherRoutesCollapsed: json['homeOtherRoutesCollapsed'] == true,
+      homeTrafficCollapsed: json['homeTrafficCollapsed'] == true,
+      homeTrafficCollapsedStyle:
+          HomeTrafficCollapsedStyle.fromName(json['homeTrafficCollapsedStyle']),
       activeProfile: json['activeProfile'] is Map
           ? RoutingProfile.fromJson(asMap(json['activeProfile']))
           : null,
@@ -2676,6 +2750,7 @@ List<String> _damagedStoredStateSections(
           'connectTimeoutSeconds',
           'socksInboundPort',
           'httpInboundPort',
+          'exitProbeRetentionMinutes',
         ],
         bools: const <String>[
           'askImportScope',
@@ -2726,6 +2801,7 @@ List<String> _damagedStoredStateSections(
           'simHistory',
           'traceEnabledConditions',
           'toolsExpandedGroups',
+          'exitRiskSources',
         ],
         mapLists: const <String>[
           'customUnlockTargets',

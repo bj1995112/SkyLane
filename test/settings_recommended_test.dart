@@ -430,7 +430,9 @@ void main() {
       ..clashApiEnabled = true
       ..tlsSkipVerify = true
       ..autoCheckUpdate = false
-      ..askImportScope = false;
+      ..askImportScope = false
+      ..exitProbeRetentionMinutes = 0;
+    s.exitRiskSources.add('ipapi');
     final EngineController engine =
         EngineController(app: controller, store: MemoryEngineStateStore());
     addTearDown(engine.dispose);
@@ -446,7 +448,7 @@ void main() {
     expect(
         find.byKey(const ValueKey<String>('recommended-all')), findsOneWidget);
     expect(find.text('一键全部推荐'), findsOneWidget);
-    expect(find.text('恢复推荐'), findsNWidgets(12));
+    expect(find.text('恢复推荐'), findsNWidgets(13));
     expect(find.text('一键推荐'), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey<String>('recommended-all')));
@@ -460,6 +462,12 @@ void main() {
             '全局测速网址：https://example.com/generate_204 → $kDefaultProbeUrl'),
         findsOneWidget);
     expect(find.textContaining('流量刷新：10 秒 → 2 秒'), findsOneWidget);
+    expect(
+        find.textContaining(
+            '出口风险检测数据源：ipquery + iplocate + proxycheck + ipapi → '
+            'ipquery + iplocate + proxycheck'),
+        findsOneWidget);
+    expect(find.textContaining('出口检测保留时长：手动刷新才测 → 1 小时'), findsOneWidget);
     expect(find.textContaining('连接圆环样式：玻璃云球 → 彩虹粒子'), findsOneWidget);
     // The global probe URL reset is not reachability-tested and
     // the preview says so instead of implying verification.
@@ -496,6 +504,8 @@ void main() {
     expect(s.tlsSkipVerify, isFalse);
     expect(s.autoCheckUpdate, isTrue);
     expect(s.askImportScope, isTrue);
+    expect(s.exitRiskSources, <String>['ipquery', 'iplocate', 'proxycheck']);
+    expect(s.exitProbeRetentionMinutes, 60);
     expect(engine.profile.tunEnabled, isTrue);
     expect(engine.profile.mixedPort, 7890);
     expect(engine.profile.blockQuic, isTrue);
@@ -534,6 +544,8 @@ void main() {
     expect(s.tlsSkipVerify, isTrue);
     expect(s.autoCheckUpdate, isFalse);
     expect(s.askImportScope, isFalse);
+    expect(s.exitRiskSources, contains('ipapi'));
+    expect(s.exitProbeRetentionMinutes, 0);
     expect(engine.profile.tunEnabled, isFalse);
     expect(engine.profile.mixedPort, 1081);
     expect(engine.profile.blockQuic, isFalse);

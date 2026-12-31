@@ -77,8 +77,7 @@ bool isBuiltinPoolId(String id) => builtinPoolIds.contains(id);
 /// 隐私 still reads 游戏池， not 未绑定出口池）, else [fallback].
 String poolDisplayName(RoutingProfile profile, String? poolId,
         {String fallback = '未绑定出口池'}) =>
-    profile.poolById(poolId)?.name ??
-    profile.preservedBuiltinPools[poolId]?.name ??
+    profile.poolOrPreservedById(poolId)?.name ??
     (poolId == null ? null : builtinPoolById(poolId)?.name) ??
     fallback;
 
@@ -763,7 +762,12 @@ const List<String> scenarioPresetIds = <String>[
 ];
 
 /// The default scene for a fresh install / nodes-only import.
-RoutingProfile defaultProfile() => minimalProfile();
+/// The default scene is an applied built-in template, so it
+/// carries source marking from the start (a fresh install
+/// switching to 全局代理 cancels 国内直连 instead of retaining
+/// it as a user rule). Stock persisted profiles without
+/// marking still count as user rules.
+RoutingProfile defaultProfile() => stampBuiltinTemplate(minimalProfile());
 
 bool isScenarioPresetId(String id) => scenarioPresetIds.contains(id);
 
@@ -944,6 +948,241 @@ RoutingProfile? selectablePresetById(String id) {
 }
 
 // ---------------------------------------------------------------------------
+// Template source marking + scene-switch preview
+// ---------------------------------------------------------------------------
+
+/// What a scene switch does with template rules the user has
+/// modified ([FlowPolicy.sourceModified]).
+enum ModifiedRulesChoice {
+  /// Default: modified template rules are kept as user rules —
+  /// retained across the switch with their dedicated pools
+  /// live, overriding a same-id rule in the target template.
+  keepAsUser,
+
+  /// Modified template rules are discarded with the old
+  /// template: cancelled when the target does not contain
+  /// them (dedicated pool stashed), reset to the target
+  /// template's version when it does.
+  discard,
+}
+
+/// Stamps every policy and pool of a built-in template
+/// [profile] with its template id, unmodified. Applied when
+/// the template is applied (engine scene switch), never to
+/// user-created rules/pools and never retroactively to stock
+/// JSON (no marking = user rule, see
+/// [FlowPolicy.sourceTemplateId]).
+RoutingProfile stampBuiltinTemplate(RoutingProfile profile) => profile.copyWith(
+      policies: profile.policies
+          .map((FlowPolicy policy) => policy.copyWith(
+                sourceTemplateId: profile.id,
+                sourceModified: false,
+              ))
+          .toList(),
+      pools: profile.pools
+          .map((ExitPool pool) => pool.copyWith(
+                sourceTemplateId: profile.id,
+                sourceModified: false,
+              ))
+          .toList(),
+    );
+
+/// Whether [policy] counts as a modified template rule in
+/// [profile]: the stored flag, or — as a safety net for edit
+/// paths that bypassed the engine diff — a substantive
+/// difference from its source template's version of the rule
+/// (name / conditions / action / direct pin / chain /
+/// fallback, or an exit binding that no longer resolves to
+/// the template's pool). Enabled state is deliberately not
+/// compared here: scenes ship the same rule enabled or
+/// disabled, and a user toggle is marked by the engine diff
+/// at save time. Unmarked (user / stock) rules are never
+/// "modified template rules".
+bool isModifiedTemplateRule(FlowPolicy policy, RoutingProfile profile) {
+  if (!policy.isTemplateSourced) return false;
+  if (policy.sourceModified) return true;
+  final RoutingProfile? source = selectablePresetById(policy.sourceTemplateId!);
+  if (source == null) return false;
+  FlowPolicy? templatePolicy;
+  for (final FlowPolicy candidate in source.policies) {
+    if (candidate.id == policy.id) templatePolicy = candidate;
+  }
+  if (templatePolicy == null) return true;
+  Map<String, dynamic> substance(FlowPolicy p) =>
+      Map<String, dynamic>.of(p.toJson())
+        ..remove('sourceTemplateId')
+        ..remove('sourceModified')
+        ..remove('priority')
+        ..remove('enabled')
+        ..remove('logHits')
+        ..remove('poolId');
+  if (jsonEncode(substance(policy)) != jsonEncode(substance(templatePolicy))) {
+    return true;
+  }
+  // Exit binding: the dedicated pool cloned from the template
+  // pool (or the template pool itself before migration) is
+  // the template choice; anything else is the user's.
+  final String? poolId = policy.poolId;
+  if (templatePolicy.poolId == null) return poolId != null;
+  if (poolId == null) return true;
+  if (poolId == templatePolicy.poolId) return false;
+  final ExitPool? pool = profile.poolOrPreservedById(poolId);
+  return !(pool != null &&
+      isDedicatedPoolForRule(pool, policy.id) &&
+      pool.originPoolId == templatePolicy.poolId);
+}
+
+/// Core classification counts for a scene switch, so the UI
+/// never re-derives them (its fallback classification would
+/// disagree on stock unmarked rules, which count as user
+/// rules here). All counts come from [SceneSwitchPreview].
+class SceneSwitchPreview {
+  const SceneSwitchPreview({
+    required this.current,
+    required this.landed,
+    required this.cancelled,
+    required this.modified,
+    required this.retainedModified,
+    required this.discardedModified,
+    required this.retainedUserRules,
+    required this.stashedPools,
+    required this.restoredPools,
+    required this.lines,
+  });
+
+  /// Profile before the switch.
+  final RoutingProfile current;
+
+  /// Profile as it will actually land after the switch.
+  final RoutingProfile landed;
+
+  /// Unmodified template rules the switch cancels (absent
+  /// from the target; dedicated pools stashed).
+  final List<FlowPolicy> cancelled;
+
+  /// Modified template rules affected by the switch (all of
+  /// them, whichever [ModifiedRulesChoice] was previewed).
+  final List<FlowPolicy> modified;
+
+  /// Of [modified], those kept as user rules in [landed].
+  final List<FlowPolicy> retainedModified;
+
+  /// Of [modified], those discarded / reset by the switch.
+  final List<FlowPolicy> discardedModified;
+
+  /// User rules (unmarked, incl. stock data) retained in
+  /// [landed] that the target template does not contain.
+  final List<FlowPolicy> retainedUserRules;
+
+  /// Dedicated pools moving live -> stash (not shown, not
+  /// probed while stashed).
+  final List<ExitPool> stashedPools;
+
+  /// Dedicated pools restored stash -> live (same pool, no
+  /// re-clone).
+  final List<ExitPool> restoredPools;
+
+  /// Human-readable diff lines for the preview sheet.
+  final List<String> lines;
+
+  int get cancelledCount => cancelled.length;
+  int get modifiedCount => modified.length;
+  int get retainedModifiedCount => retainedModified.length;
+  int get discardedModifiedCount => discardedModified.length;
+  int get retainedUserRuleCount => retainedUserRules.length;
+  int get stashedPoolCount => stashedPools.length;
+  int get restoredPoolCount => restoredPools.length;
+}
+
+/// Builds the [SceneSwitchPreview] for [current] -> [landed]
+/// (the profile a switch would land, computed by the
+/// engine). Classification is core-owned: unmarked rules are
+/// user rules, unmodified template rules absent from
+/// [landed] are cancelled, modified template rules are
+/// reported whether kept or discarded.
+SceneSwitchPreview buildSceneSwitchPreview(
+  RoutingProfile current,
+  RoutingProfile landed,
+) {
+  final Set<String> landedPolicyIds =
+      landed.policies.map((FlowPolicy p) => p.id).toSet();
+  final Map<String, FlowPolicy> landedById = <String, FlowPolicy>{
+    for (final FlowPolicy p in landed.policies) p.id: p,
+  };
+  final List<FlowPolicy> cancelled = <FlowPolicy>[];
+  final List<FlowPolicy> modified = <FlowPolicy>[];
+  final List<FlowPolicy> retainedModified = <FlowPolicy>[];
+  final List<FlowPolicy> discardedModified = <FlowPolicy>[];
+  for (final FlowPolicy policy in current.policies) {
+    if (!policy.isTemplateSourced) continue;
+    if (isModifiedTemplateRule(policy, current)) {
+      modified.add(policy);
+      final FlowPolicy? landedPolicy = landedById[policy.id];
+      if (landedPolicy != null &&
+          landedPolicy.sourceTemplateId == policy.sourceTemplateId &&
+          landedPolicy.sourceModified) {
+        retainedModified.add(policy);
+      } else {
+        discardedModified.add(policy);
+      }
+    } else if (!landedPolicyIds.contains(policy.id)) {
+      cancelled.add(policy);
+    }
+  }
+  final Set<String> currentPolicyIds =
+      current.policies.map((FlowPolicy p) => p.id).toSet();
+  final List<FlowPolicy> retainedUserRules = <FlowPolicy>[
+    for (final FlowPolicy policy in landed.policies)
+      if (!policy.isTemplateSourced && currentPolicyIds.contains(policy.id))
+        policy,
+  ];
+  final Set<String> landedPoolIds =
+      landed.pools.map((ExitPool p) => p.id).toSet();
+  final Set<String> currentPoolIds =
+      current.pools.map((ExitPool p) => p.id).toSet();
+  final List<ExitPool> stashedPools = <ExitPool>[
+    for (final ExitPool pool in current.pools)
+      if (!landedPoolIds.contains(pool.id) &&
+          landed.preservedScenePools.containsKey(pool.id))
+        landed.preservedScenePools[pool.id]!,
+  ];
+  final List<ExitPool> restoredPools = <ExitPool>[
+    for (final ExitPool pool in landed.pools)
+      if (!currentPoolIds.contains(pool.id) &&
+          current.preservedScenePools.containsKey(pool.id))
+        pool,
+  ];
+  final List<String> lines = <String>[
+    if (cancelled.isNotEmpty)
+      '取消未修改的模板规则 ${cancelled.length} 条：'
+          '${cancelled.map((FlowPolicy p) => p.name).join('、')}'
+          '（专属池暂存、不展示不测速，切回时恢复同一池）',
+    if (retainedModified.isNotEmpty)
+      '保留已修改的模板规则 ${retainedModified.length} 条（按自建规则保留）：'
+          '${retainedModified.map((FlowPolicy p) => p.name).join('、')}',
+    if (discardedModified.isNotEmpty)
+      '丢弃已修改的模板规则 ${discardedModified.length} 条：'
+          '${discardedModified.map((FlowPolicy p) => p.name).join('、')}',
+    if (retainedUserRules.isNotEmpty)
+      '保留自建规则 ${retainedUserRules.length} 条：'
+          '${retainedUserRules.map((FlowPolicy p) => p.name).join('、')}',
+    ...profileDiffLines(current, landed, actualTarget: true),
+  ];
+  return SceneSwitchPreview(
+    current: current,
+    landed: landed,
+    cancelled: cancelled,
+    modified: modified,
+    retainedModified: retainedModified,
+    discardedModified: discardedModified,
+    retainedUserRules: retainedUserRules,
+    stashedPools: stashedPools,
+    restoredPools: restoredPools,
+    lines: lines,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Scene preview diff + legacy migration
 // ---------------------------------------------------------------------------
 
@@ -1070,8 +1309,9 @@ List<String> profileDiffLines(
   if (removedPoolObjs.isNotEmpty) {
     final String names =
         removedPoolObjs.map((ExitPool pool) => pool.name).join('、');
-    final bool stashed = removedPoolObjs.any(
-        (ExitPool pool) => target.preservedBuiltinPools.containsKey(pool.id));
+    final bool stashed = removedPoolObjs.any((ExitPool pool) =>
+        target.preservedBuiltinPools.containsKey(pool.id) ||
+        target.preservedScenePools.containsKey(pool.id));
     lines.add(stashed || !actualTarget
         ? '移除出口池：$names（该场景不预置，自定义设置会保留、切回时恢复）'
         : '移除出口池：$names');
@@ -1231,6 +1471,7 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
             if (isBuiltinPoolId(pool.id) && pool.id != kFallbackPoolId)
               pool.id: pool,
         },
+        preservedScenePools: profile.preservedScenePools,
         dns: profile.dns,
         rulesetSource: profile.rulesetSource,
         enabledRulesetSources: profile.enabledRulesetSources,
@@ -1246,7 +1487,11 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
       profile.policies.map((FlowPolicy p) => p.id).toSet();
   final List<FlowPolicy> addedPolicies = fresh.policies
       .where((FlowPolicy p) => !havePolicies.contains(p.id))
-      .map((FlowPolicy p) => p.copyWith(enabled: false))
+      .map((FlowPolicy p) => p.copyWith(
+            enabled: false,
+            sourceTemplateId: profile.id,
+            sourceModified: false,
+          ))
       .toList();
   final Set<String> haveSets =
       profile.ruleSets.map((RuleSetRef r) => r.tag).toSet();
@@ -1365,7 +1610,14 @@ RoutingProfile migrateLegacyProfile(RoutingProfile profile) {
   // live until dedicated-pool migration clones it).
   return stashUnreferencedTemplatePools(profile.copyWith(
     policies: <FlowPolicy>[...policies, ...addedPolicies],
-    pools: <ExitPool>[...keptPools, ...addedPools],
+    pools: <ExitPool>[
+      ...keptPools,
+      for (final ExitPool pool in addedPools)
+        pool.isTemplateSourced
+            ? pool
+            : pool.copyWith(
+                sourceTemplateId: profile.id, sourceModified: false),
+    ],
     ruleSets: <RuleSetRef>[...profile.ruleSets, ...addedSets],
     preservedBuiltinPools: stash,
   ));
@@ -1665,6 +1917,7 @@ ImportedProfileMerge mergeImportedProfile({
     preservedPolicyBindings: current.preservedPolicyBindings,
     preservedFinalPoolId: current.preservedFinalPoolId,
     preservedBuiltinPools: current.preservedBuiltinPools,
+    preservedScenePools: current.preservedScenePools,
   );
   return (profile: merged, notes: notes);
 }

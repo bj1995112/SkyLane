@@ -41,6 +41,7 @@ import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
 import '../widgets/probe_url_diff_dialog.dart';
+import '../widgets/scene_switch_residue.dart';
 import '../widgets/status_dot.dart';
 import 'settings_page.dart' show skyIosSwitch, skyOutlineInputDecoration;
 
@@ -2808,8 +2809,9 @@ class _StrategyPageState extends State<StrategyPage> {
               subtitleOverride:
                   '自定义 · ${scene.policies.where((FlowPolicy p) => p.enabled).length} 条启用策略 · '
                   '兜底${strategyFallbackLabels(scene, nodes: _engine.nodes).$1}',
-              onApply: () => _engine.applyUserScenario(scene),
-              previewProfile: _engine.previewUserScenario(scene),
+              applyWithChoice: (ModifiedRulesChoice choice) =>
+                  _engine.applyUserScenario(scene, modifiedRules: choice),
+              switchPreview: _engine.previewUserScenarioSwitch(scene),
               onRename: () => _renameUserScene(scene),
               onEdit: () => _editUserScene(scene),
               onDelete: () async {
@@ -3192,9 +3194,13 @@ class _StrategyPageState extends State<StrategyPage> {
       template.profile,
       subtitleOverride: '订阅模板 · ${deleted ? '来源订阅已删除' : '来源订阅'} · '
           '${template.profile.policies.length} 策略$when',
-      onApply: () => _engine.applySubscriptionTemplate(template),
-      // Subscription templates import exactly as saved.
-      previewProfile: template.profile.clone(),
+      applyWithChoice: (ModifiedRulesChoice choice) {
+        _engine.applySubscriptionTemplate(template, modifiedRules: choice);
+        return _engine.profile.id == template.profile.id;
+      },
+      // Core preview of the landed profile (modified template
+      // rules kept under the default choice, cache carried).
+      switchPreview: _engine.previewSubscriptionTemplateSwitch(template),
       onDelete: () async {
         if (!await _confirmDelete(
           title: context.pick('删除订阅模板', 'Delete template'),
@@ -3219,8 +3225,8 @@ class _StrategyPageState extends State<StrategyPage> {
   Widget _presetRow(
     RoutingProfile preset, {
     String? subtitleOverride,
-    VoidCallback? onApply,
-    RoutingProfile? previewProfile,
+    bool Function(ModifiedRulesChoice choice)? applyWithChoice,
+    SceneSwitchPreview? switchPreview,
     VoidCallback? onRename,
     VoidCallback? onEdit,
     VoidCallback? onCopyEdit,
@@ -3296,8 +3302,8 @@ class _StrategyPageState extends State<StrategyPage> {
                   // and the preview shows that diff / re-apply.
                   onTap: () => _previewTemplate(
                     preset,
-                    onApply: onApply,
-                    previewProfile: previewProfile,
+                    applyWithChoice: applyWithChoice,
+                    switchPreview: switchPreview,
                   ),
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
@@ -3332,8 +3338,8 @@ class _StrategyPageState extends State<StrategyPage> {
                 child: InkWell(
                   onTap: () => _previewTemplate(
                     preset,
-                    onApply: onApply,
-                    previewProfile: previewProfile,
+                    applyWithChoice: applyWithChoice,
+                    switchPreview: switchPreview,
                   ),
                   borderRadius: BorderRadius.circular(AppRadius.button),
                   child: Container(
@@ -3503,17 +3509,26 @@ class _StrategyPageState extends State<StrategyPage> {
   /// sheet stayed on top, looking like nothing happened.
   void _previewTemplate(
     RoutingProfile preset, {
-    VoidCallback? onApply,
-    RoutingProfile? previewProfile,
+    bool Function(ModifiedRulesChoice choice)? applyWithChoice,
+    SceneSwitchPreview? switchPreview,
   }) {
+    // Core preview of this switch: the landed profile plus the
+    // cancelled / modified old-template rules, classified by
+    // the core (unmarked stock/user rules count as user rules).
+    // Built-in scenes resolve by id here; user scenes and
+    // subscription templates pass their own preview in.
+    final SceneSwitchPreview? preview =
+        switchPreview ?? _engine.previewSceneSwitch(preset.id);
     // Diff/counts/detail describe the profile as it will
     // actually land (user assets merged, DNS kept), not the raw
     // template — the raw diff promised removals/changes the
     // merge never makes and hid same-id wiring resets.
-    final RoutingProfile landed =
-        previewProfile ?? _engine.previewPresetProfile(preset.id) ?? preset;
+    final RoutingProfile landed = preview?.landed ?? preset;
     final List<String> diff =
         profileDiffLines(_profile, landed, actualTarget: true);
+    final bool hasResidue = preview?.hasResidue ?? false;
+    ModifiedTemplateRuleChoice residueChoice =
+        ModifiedTemplateRuleChoice.keepAsUser;
     final bool selected = preset.id == _engine.activePresetId;
     final bool inUseAsIs = selected && diff.isEmpty;
     final int enabledCount =
@@ -3614,6 +3629,21 @@ class _StrategyPageState extends State<StrategyPage> {
                               label: 'QUIC 拦截${landed.blockQuic ? '开' : '关'}'),
                         ],
                       ),
+                      if (hasResidue && !inUseAsIs) ...<Widget>[
+                        const SizedBox(height: AppSpacing.s18),
+                        SceneSwitchResidueNotice(
+                          preview: preview!,
+                          oldSceneName: _profile.name,
+                          // Built-in scenes merge user assets in;
+                          // user / subscription templates apply
+                          // as saved (only modified template
+                          // rules merge under the keep choice).
+                          userRulesKept: applyWithChoice == null,
+                          onChoiceChanged:
+                              (ModifiedTemplateRuleChoice choice) =>
+                                  residueChoice = choice,
+                        ),
+                      ],
                       const SizedBox(height: AppSpacing.s18),
                       Text(
                         '策略明细',
@@ -3725,9 +3755,16 @@ class _StrategyPageState extends State<StrategyPage> {
                             }
                             if (!await _confirmDiscardUnsaved()) return;
                             if (!sheetContext.mounted) return;
-                            final bool applied = onApply != null
-                                ? _applyVia(onApply, preset)
-                                : _engine.selectPreset(preset.id);
+                            // The residue pick goes into the
+                            // core apply call: keep-as-user, or
+                            // discard (cancel / reset) when the
+                            // user chose cancel-with-template.
+                            final bool applied = applyWithChoice != null
+                                ? applyWithChoice(residueChoice.coreChoice)
+                                : _engine.selectPreset(
+                                    preset.id,
+                                    modifiedRules: residueChoice.coreChoice,
+                                  );
                             // Close preview AND the templates sheet
                             // underneath so the refreshed overview
                             // (new scene card + policy list) is
@@ -3757,11 +3794,6 @@ class _StrategyPageState extends State<StrategyPage> {
         );
       },
     );
-  }
-
-  bool _applyVia(VoidCallback onApply, RoutingProfile preset) {
-    onApply();
-    return _engine.profile.id == preset.id;
   }
 
   Widget _customTemplateCard(double grow) {

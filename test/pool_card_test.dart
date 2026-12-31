@@ -6,8 +6,11 @@ import 'package:skylane/app/l10n.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/ui/widgets/pool_card.dart';
 
-/// Pumps one pool card header at [width] with page padding, the
-/// way the 代理 / 策略 / 首页 cards sit on screen.
+/// Pumps one pool card header at [width] with page padding AND
+/// the dashboard card's inner padding, the way the 首页
+/// _routeRow card actually sits on screen (360dp leaves only
+/// 292dp inside the card; omitting cardPadding here used to
+/// hide the narrow-card truncation entirely).
 Future<void> _pumpPoolCard(
   WidgetTester tester, {
   double width = 360,
@@ -15,6 +18,7 @@ Future<void> _pumpPoolCard(
   String language = 'zh-Hans',
   String name = '流媒体池',
   String modeLabel = '自动',
+  String? extraBadge,
   String regionCode = 'JP',
   String currentLabel = '当前 🇯🇵 日本高速02|BGP|流媒体',
   String metaLine = '45节点 · 健康40',
@@ -38,18 +42,22 @@ Future<void> _pumpPoolCard(
           body: SingleChildScrollView(
             child: Padding(
               padding: const EdgeInsets.all(AppSpacing.page),
-              child: PoolCardHeader(
-                name: name,
-                modeLabel: modeLabel,
-                modeColor: AppColors.accentBlue,
-                regionCode: regionCode,
-                currentLabel: currentLabel,
-                metaLine: metaLine,
-                timingLine: timingLine,
-                latencyText: latencyText,
-                latencyColor: Colors.green,
-                expanded: false,
-                onTap: () {},
+              child: Padding(
+                padding: const EdgeInsets.all(AppSpacing.cardPadding),
+                child: PoolCardHeader(
+                  name: name,
+                  modeLabel: modeLabel,
+                  modeColor: AppColors.accentBlue,
+                  extraBadge: extraBadge,
+                  regionCode: regionCode,
+                  currentLabel: currentLabel,
+                  metaLine: metaLine,
+                  timingLine: timingLine,
+                  latencyText: latencyText,
+                  latencyColor: Colors.green,
+                  expanded: false,
+                  onTap: () {},
+                ),
               ),
             ),
           ),
@@ -81,6 +89,16 @@ void _expectCardElements(
   expect(find.byIcon(Icons.expand_more), findsOneWidget);
   expect(find.text(detailLine), findsOneWidget);
   expect(tester.takeException(), isNull);
+}
+
+/// The latency is fully inside the card (never clipped at the
+/// right edge, never ellipsized) whatever the badges do.
+void _expectLatencyIntact(WidgetTester tester, String latencyText) {
+  final Rect card = tester.getRect(find.byType(PoolCardHeader));
+  final Rect latency = tester.getRect(find.text(latencyText));
+  expect(latency.right, lessThanOrEqualTo(card.right + 0.5));
+  expect(latency.left, greaterThanOrEqualTo(card.left));
+  expect(_exceeded(tester, latencyText), isFalse);
 }
 
 void main() {
@@ -263,6 +281,104 @@ void main() {
       timingLine: '02:18 tested · next 02:33',
     );
     expect(find.text(shown), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'PoolCardHeader: home rule-exclusive card at 360 keeps '
+      'latency and next-probe time in full', (WidgetTester tester) async {
+    // The exact 首页 _routeRow shape: mode badge + 规则专属池
+    // extra badge, 健康 with a space, compact timing wording.
+    await _pumpPoolCard(
+      tester,
+      extraBadge: '规则专属池',
+      metaLine: '45节点 · 健康 40',
+    );
+    const String shown = '本池当前 日本高速02|BGP|流媒体';
+    const String detail = '45节点 · 健康 40 · 02:18 已测 · 下次 02:33';
+    expect(find.text('规则专属池'), findsOneWidget);
+    expect(_exceeded(tester, shown), isFalse);
+    // 下次 02:33 must not be ellipsized away behind the badges.
+    expect(_exceeded(tester, detail), isFalse);
+    _expectLatencyIntact(tester, '122 ms');
+    // The badges get their own row above the detail line
+    // instead of squeezing it from the left.
+    expect(
+      tester.getRect(find.text(detail)).top,
+      greaterThanOrEqualTo(tester.getRect(find.text('规则专属池')).bottom - 0.5),
+    );
+    _expectCardElements(
+      tester,
+      name: '流媒体池',
+      modeLabel: '自动',
+      latencyText: '122 ms',
+      detailLine: detail,
+    );
+  });
+
+  testWidgets(
+      'PoolCardHeader: exclusive card 320/360, large text, '
+      'zh + en — latency and timing never truncate',
+      (WidgetTester tester) async {
+    for (final double width in <double>[320, 360]) {
+      for (final double scale in <double>[1, 1.3, 2]) {
+        await _pumpPoolCard(
+          tester,
+          width: width,
+          textScale: scale,
+          extraBadge: '规则专属池',
+          metaLine: '45节点 · 健康 40',
+        );
+        const String detail = '45节点 · 健康 40 · 02:18 已测 · 下次 02:33';
+        expect(find.text('规则专属池'), findsOneWidget, reason: 'zh $width @$scale');
+        expect(_exceeded(tester, detail), isFalse,
+            reason: 'zh detail $width @$scale');
+        _expectLatencyIntact(tester, '122 ms');
+        expect(tester.takeException(), isNull, reason: 'zh $width @$scale');
+
+        await _pumpPoolCard(
+          tester,
+          width: width,
+          textScale: scale,
+          language: 'en',
+          name: 'Streaming pool',
+          modeLabel: 'Load Balance',
+          extraBadge: 'Rule pool',
+          currentLabel: 'Current 🇯🇵 Japan 02|BGP|Media',
+          metaLine: '45 nodes · 40 healthy',
+          timingLine: '02:18 tested · next 02:33',
+        );
+        const String enDetail =
+            '45 nodes · 40 healthy · 02:18 tested · next 02:33';
+        expect(find.text('Rule pool'), findsOneWidget,
+            reason: 'en $width @$scale');
+        expect(_exceeded(tester, enDetail), isFalse,
+            reason: 'en detail $width @$scale');
+        _expectLatencyIntact(tester, '122 ms');
+        expect(tester.takeException(), isNull, reason: 'en $width @$scale');
+      }
+    }
+  });
+
+  testWidgets('PoolCardHeader: wide card keeps badges by the name',
+      (WidgetTester tester) async {
+    // 412dp leaves room for name + both badges + latency, so
+    // the approved name-row badge placement is unchanged.
+    await _pumpPoolCard(
+      tester,
+      width: 412,
+      extraBadge: '规则专属池',
+      metaLine: '45节点 · 健康 40',
+    );
+    final Rect name = tester.getRect(find.text('流媒体池'));
+    final Rect badge = tester.getRect(find.text('规则专属池'));
+    expect(badge.top, lessThan(name.bottom));
+    expect(badge.bottom, greaterThan(name.top));
+    expect(
+      _exceeded(tester, '45节点 · 健康 40 · 02:18 已测 · 下次 02:33'),
+      isFalse,
+    );
+    _expectLatencyIntact(tester, '122 ms');
     expect(tester.takeException(), isNull);
   });
 }

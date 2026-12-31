@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         KernelChannel.register(this, flutterEngine)
+        SecureKeyStore.register(this, flutterEngine)
     }
 
     @Deprecated("Deprecated in Java")

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -12,7 +13,11 @@ import '../../data/daily_traffic.dart' show DailyTraffic;
 import '../../data/home_cards.dart';
 import '../../data/node_probe.dart';
 import '../../data/app_store.dart'
-    show AppSettings, ManualFailoverEvent, NodeLatency;
+    show
+        AppSettings,
+        HomeTrafficCollapsedStyle,
+        ManualFailoverEvent,
+        NodeLatency;
 import '../../data/node_view.dart' show protocolLabelOf, regionNameOf;
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
@@ -26,6 +31,7 @@ import '../widgets/node_picker.dart';
 import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
 import '../widgets/pool_expansion_panel.dart';
+import '../widgets/scene_switch_residue.dart';
 import '../widgets/section_card.dart';
 import '../widgets/status_dot.dart';
 import '../widgets/traffic_packet_river.dart';
@@ -151,6 +157,9 @@ class _DashboardPageState extends State<DashboardPage>
       settings.connectionOrbShowProtocolRegion,
       settings.connectionOrbShowProbeTime,
       Object.hashAll(widget.controller.homeCardIds),
+      widget.controller.homeOtherRoutesCollapsed,
+      widget.controller.homeTrafficCollapsed,
+      widget.controller.homeTrafficCollapsedStyle,
     ]);
   }
 
@@ -741,6 +750,8 @@ class _DashboardPageState extends State<DashboardPage>
           common,
           connected,
           widget.active,
+          widget.controller.homeTrafficCollapsed,
+          widget.controller.homeTrafficCollapsedStyle,
           MediaQuery.disableAnimationsOf(context),
           identityHashCode(widget.onOpenInsights),
           identityHashCode(engine.lastTraffic),
@@ -838,6 +849,7 @@ class _DashboardPageState extends State<DashboardPage>
       connected,
       _probing,
       Object.hashAll(_expandedRoutePools.toList()..sort()),
+      widget.controller.homeOtherRoutesCollapsed,
       _poolSpeedTestingId,
       _poolSpeedDone,
       _poolSpeedTotal,
@@ -962,6 +974,7 @@ class _DashboardPageState extends State<DashboardPage>
       fallbackUsername: lanSharesMixed ? settings.lanUsername.trim() : null,
       fallbackPassword: lanSharesMixed ? settings.lanPassword : null,
       ipv6Mode: settings.ipv6Mode,
+      exitRiskSources: settings.exitRiskSources,
       // Kernel selections included: an auto pool switching
       // nodes inside the kernel must re-measure instead of
       // leaving the previous exit IP on screen. Policy
@@ -1796,20 +1809,53 @@ class _DashboardPageState extends State<DashboardPage>
         return;
       }
     }
+    // Old-template residue for this mode switch, classified by
+    // the core preview (the same counts the strategy page
+    // shows): untouched rules the target mode does not contain
+    // are cancelled, edited ones are kept as the user's own
+    // unless picked otherwise in the confirmation below
+    // (default keep), and unmarked stock/user rules count as
+    // user rules and stay. One dialog only: the residue block
+    // rides in the existing confirmation, and a residue-only
+    // switch gets that same dialog.
+    final String targetPresetId = _modePresetIds[next]!;
+    final residuePreview = engine.previewSceneSwitch(targetPresetId);
+    final bool hasResidue = residuePreview?.hasResidue ?? false;
+    ModifiedTemplateRuleChoice residueChoice =
+        ModifiedTemplateRuleChoice.keepAsUser;
     // Leaving the rules profile discards its in-place edits when the
     // preset is reloaded later; the engine keeps a snapshot, but ask
     // first so nobody loses a tuned profile by tapping a segment.
     final bool customProfile =
         !_modePresetIds.values.contains(engine.profile.id);
-    if ((_mode == _Mode.rules || customProfile) && !engine.activeIsUserScene) {
+    if (((_mode == _Mode.rules || customProfile) &&
+            !engine.activeIsUserScene) ||
+        hasResidue) {
       final bool? ok = await showDialog<bool>(
         context: context,
         builder: (BuildContext dialogContext) => AlertDialog(
           title: Text('切换到${_modeLabels[next]}模式？'),
-          content: Text(
-            '将载入「${_modeLabels[next]}」预置方案。当前方案「${engine.profile.name}」'
-            '会保留为快照，可在「策略」页回滚。'
-            '${connected ? '连接中切换会自动热重载配置。' : ''}',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '将载入「${_modeLabels[next]}」预置方案。当前方案「${engine.profile.name}」'
+                  '会保留为快照，可在「策略」页回滚。'
+                  '${connected ? '连接中切换会自动热重载配置。' : ''}',
+                ),
+                if (hasResidue) ...<Widget>[
+                  const SizedBox(height: AppSpacing.md),
+                  SceneSwitchResidueNotice(
+                    preview: residuePreview!,
+                    oldSceneName: engine.profile.name,
+                    onChoiceChanged: (ModifiedTemplateRuleChoice choice) =>
+                        residueChoice = choice,
+                  ),
+                ],
+              ],
+            ),
           ),
           actions: <Widget>[
             TextButton(
@@ -1828,7 +1874,10 @@ class _DashboardPageState extends State<DashboardPage>
       );
       if (ok != true || !mounted) return;
     }
-    engine.selectPreset(_modePresetIds[next]!);
+    engine.selectPreset(
+      targetPresetId,
+      modifiedRules: residueChoice.coreChoice,
+    );
     if (!mounted) return;
     showSkySnackBar(
       context,
@@ -1857,40 +1906,954 @@ class _DashboardPageState extends State<DashboardPage>
         snap.sessionDownlinkBytes + snap.sessionUplinkBytes;
     final int downloadBps = connected ? (traffic?.downlinkBps ?? 0) : 0;
     final int uploadBps = connected ? (traffic?.uplinkBps ?? 0) : 0;
+    // 折叠开关在标题旁、样式选择收进右上角（默认展开，状态与
+    // 样式持久记住，不进设置页）。展开保留现状全貌：河流面板、
+    // 统计行、实时进出与全部点按入口原样；折叠只换紧凑样式，
+    // 数据同源真实值，本次/今日/活跃入口在紧凑样式里保留。
+    final bool collapsed = widget.controller.homeTrafficCollapsed;
+    final HomeTrafficCollapsedStyle style =
+        widget.controller.homeTrafficCollapsedStyle;
+    final String subtitle = connected
+        ? context.pick(
+            '实时速率 · 自连接建立起累计', 'Live rates · since this connection started')
+        : (snap.hasData
+            ? context.pick('未连接 · 上次会话数据', 'Disconnected · last session data')
+            : context.pick('未连接 · 无实时数据', 'Disconnected · no live data'));
     return SectionCard(
-      title: context.tr('流量与会话'),
-      subtitle: connected
-          ? context.pick(
-              '实时速率 · 自连接建立起累计', 'Live rates · since this connection started')
-          : (snap.hasData
-              ? context.pick('未连接 · 上次会话数据', 'Disconnected · last session data')
-              : context.pick('未连接 · 无实时数据', 'Disconnected · no live data')),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          _riverPanel(
-            context,
-            history: history,
-            rates: rates,
-            downloadBps: downloadBps,
-            uploadBps: uploadBps,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    // Wrap, not Row: 窄屏 / 大字号 / 英文长标题时
+                    // 开关自动落到标题下一行，绝不挤压溢出；
+                    // 常规宽度开关紧挨标题旁。
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: AppSpacing.sm,
+                      runSpacing: AppSpacing.xs,
+                      children: <Widget>[
+                        Text(
+                          context.tr('流量与会话'),
+                          style: AppText.of(context).sectionTitle().copyWith(
+                                fontSize: AppType.subtitle,
+                                fontWeight: FontWeight.w700,
+                              ),
+                        ),
+                        _trafficCollapseToggle(context, collapsed: collapsed),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.s3),
+                    Text(
+                      subtitle,
+                      style: AppText.of(context)
+                          .bodySmall()
+                          .copyWith(fontSize: AppType.bodyCompact),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              _trafficStyleMenu(context, style: style),
+            ],
           ),
           const SizedBox(height: AppSpacing.md),
-          _trafficStatGrid(
-            context,
-            snap: snap,
-            rates: rates,
-            flow: flow,
-            sessionTotal: sessionTotal,
+          if (!collapsed) ...<Widget>[
+            _riverPanel(
+              context,
+              history: history,
+              rates: rates,
+              downloadBps: downloadBps,
+              uploadBps: uploadBps,
+            ),
+            const SizedBox(height: AppSpacing.md),
+            _trafficStatGrid(
+              context,
+              snap: snap,
+              rates: rates,
+              flow: flow,
+              sessionTotal: sessionTotal,
+            ),
+            const SizedBox(height: AppSpacing.md),
+            _liveFlowSection(
+              context,
+              flow,
+              totalBps: downloadBps + uploadBps,
+            ),
+          ] else
+            _trafficCollapsedBody(
+              context,
+              style: style,
+              history: history,
+              snap: snap,
+              rates: rates,
+              flow: flow,
+              sessionTotal: sessionTotal,
+              downloadBps: downloadBps,
+              uploadBps: uploadBps,
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 标题旁的折叠开关：收起 / 展开，状态持久记住。
+  Widget _trafficCollapseToggle(
+    BuildContext context, {
+    required bool collapsed,
+  }) {
+    final SkyPalette palette = context.palette;
+    final String label = collapsed
+        ? context.pick('展开', 'Expand')
+        : context.pick('收起', 'Collapse');
+    return Semantics(
+      button: true,
+      label: context.pick(
+        '流量与会话，点按$label',
+        'Traffic & Session, tap to $label',
+      ),
+      child: ExcludeSemantics(
+        child: Material(
+          color: palette.surfaceMuted,
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+          child: InkWell(
+            key: const ValueKey<String>('home-traffic-collapse-toggle'),
+            onTap: () => widget.controller.setHomeTrafficCollapsed(!collapsed),
+            borderRadius: BorderRadius.circular(AppRadius.pill),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 36),
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.s10,
+                vertical: AppSpacing.xs,
+              ),
+              decoration: BoxDecoration(
+                border: Border.all(color: palette.border),
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  // Flexible + ellipsis: 窄屏大字号英文标签可
+                  // 收缩，语义标签仍是完整文案，绝不溢出。
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.of(context).caption().copyWith(
+                            fontWeight: FontWeight.w700,
+                            color: palette.textSecondary,
+                          ),
+                    ),
+                  ),
+                  Icon(
+                    collapsed
+                        ? Icons.keyboard_arrow_down
+                        : Icons.keyboard_arrow_up,
+                    size: 18,
+                    color: palette.textMuted,
+                  ),
+                ],
+              ),
+            ),
           ),
-          const SizedBox(height: AppSpacing.md),
-          _liveFlowSection(
+        ),
+      ),
+    );
+  }
+
+  String _trafficStyleLabel(
+    BuildContext context,
+    HomeTrafficCollapsedStyle style,
+  ) =>
+      switch (style) {
+        HomeTrafficCollapsedStyle.fiveTiles =>
+          context.pick('五格小卡', 'Five tiles'),
+        HomeTrafficCollapsedStyle.rateHero =>
+          context.pick('速率主视觉', 'Rate hero'),
+        HomeTrafficCollapsedStyle.miniRiver =>
+          context.pick('深色迷你河流', 'Dark mini river'),
+        HomeTrafficCollapsedStyle.dualRings =>
+          context.pick('双圆环', 'Dual rings'),
+      };
+
+  /// 右上角样式选择：四种折叠样式归类在一个菜单里，选中即
+  /// 折叠预览该样式并记住（不进设置页）。
+  Widget _trafficStyleMenu(
+    BuildContext context, {
+    required HomeTrafficCollapsedStyle style,
+  }) {
+    final SkyPalette palette = context.palette;
+    return PopupMenuButton<HomeTrafficCollapsedStyle>(
+      key: const ValueKey<String>('home-traffic-style-menu'),
+      tooltip: context.pick(
+        '折叠样式：${_trafficStyleLabel(context, style)}',
+        'Collapsed style: ${_trafficStyleLabel(context, style)}',
+      ),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      onSelected: (HomeTrafficCollapsedStyle picked) {
+        widget.controller.setHomeTrafficCollapsedStyle(picked);
+        widget.controller.setHomeTrafficCollapsed(true);
+      },
+      itemBuilder: (BuildContext context) =>
+          <PopupMenuEntry<HomeTrafficCollapsedStyle>>[
+        PopupMenuItem<HomeTrafficCollapsedStyle>(
+          enabled: false,
+          child: Text(
+            context.pick('折叠样式', 'Collapsed style'),
+            style: AppText.of(context).caption().copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: palette.textSecondary,
+                ),
+          ),
+        ),
+        for (final HomeTrafficCollapsedStyle option
+            in HomeTrafficCollapsedStyle.values)
+          CheckedPopupMenuItem<HomeTrafficCollapsedStyle>(
+            value: option,
+            checked: option == style,
+            child: Text(_trafficStyleLabel(context, option)),
+          ),
+      ],
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 36),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.s10,
+          vertical: AppSpacing.xs,
+        ),
+        decoration: BoxDecoration(
+          color: palette.surfaceMuted,
+          border: Border.all(color: palette.border),
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              Icons.style_outlined,
+              size: 16,
+              color: palette.textSecondary,
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Flexible(
+              child: Text(
+                context.pick('样式', 'Style'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.of(context).caption().copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: palette.textSecondary,
+                    ),
+              ),
+            ),
+            Icon(
+              Icons.arrow_drop_down,
+              size: 18,
+              color: palette.textMuted,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// 折叠紧凑样式分发。全部读与展开全貌同一份真实数据
+  /// （速率 / 本次 / 今日 / 活跃连接 / 时长 / 采样峰值平均），
+  /// 本次、今日、活跃保留原点按入口。
+  Widget _trafficCollapsedBody(
+    BuildContext context, {
+    required HomeTrafficCollapsedStyle style,
+    required List<TrafficPoint> history,
+    required InsightsSnapshot snap,
+    required TrafficRateSummary rates,
+    required TrafficFlowCounts flow,
+    required int sessionTotal,
+    required int downloadBps,
+    required int uploadBps,
+  }) {
+    final bool waitingReport =
+        connected && !snap.trafficReported && sessionTotal == 0;
+    final String sessionValue =
+        waitingReport ? '—' : _formatBytes(sessionTotal);
+    final String todayValue =
+        _formatBytes(snap.todayDownlinkBytes + snap.todayUplinkBytes);
+    final String activeValue = connected ? '${flow.activeTotal}' : '—';
+    return switch (style) {
+      HomeTrafficCollapsedStyle.fiveTiles => _trafficFiveTiles(
+          context,
+          snap: snap,
+          flow: flow,
+          sessionValue: sessionValue,
+          todayValue: todayValue,
+          activeValue: activeValue,
+          downloadBps: downloadBps,
+          uploadBps: uploadBps,
+        ),
+      HomeTrafficCollapsedStyle.rateHero => _trafficRateHero(
+          context,
+          rates: rates,
+          sessionValue: sessionValue,
+          todayValue: todayValue,
+          activeValue: activeValue,
+          downloadBps: downloadBps,
+          uploadBps: uploadBps,
+        ),
+      HomeTrafficCollapsedStyle.miniRiver => _trafficMiniRiver(
+          context,
+          history: history,
+          sessionValue: sessionValue,
+          todayValue: todayValue,
+          activeValue: activeValue,
+          downloadBps: downloadBps,
+          uploadBps: uploadBps,
+        ),
+      HomeTrafficCollapsedStyle.dualRings => _trafficDualRings(
+          context,
+          snap: snap,
+          sessionTotal: sessionTotal,
+          sessionValue: sessionValue,
+          todayValue: todayValue,
+          activeValue: activeValue,
+          downloadBps: downloadBps,
+          uploadBps: uploadBps,
+        ),
+    };
+  }
+
+  VoidCallback? get _openActiveConnections => widget.onOpenInsights == null
+      ? null
+      : () => widget.onOpenInsights!(
+            (target: InsightsOpenTarget.connections, decision: null),
+          );
+
+  /// 紧凑样式底部小入口行：本次 / 今日 / 活跃 / 时长，
+  /// 窄屏与大字号自动换行，不挤压、不溢出。
+  Widget _trafficCollapsedChips(
+    BuildContext context, {
+    required String sessionValue,
+    required String todayValue,
+    required String activeValue,
+    bool dark = false,
+    bool showDuration = true,
+  }) {
+    Widget chip(String label, String value, {VoidCallback? onTap}) {
+      final SkyPalette palette = context.palette;
+      final Widget body = Container(
+        constraints: const BoxConstraints(minHeight: 36),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.s10,
+          vertical: AppSpacing.xs,
+        ),
+        decoration: BoxDecoration(
+          color: dark
+              ? Colors.white.withValues(alpha: 0.13)
+              : palette.surfaceMuted,
+          border: dark ? null : Border.all(color: palette.border),
+          borderRadius: BorderRadius.circular(AppRadius.pill),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            // 窄屏大字号：标签可省略收缩、数值等比缩小，
+            // 小入口行靠 Wrap 换行，绝不横向溢出。
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: AppText.of(context).caption(
+                  dark ? TrafficRiverColors.textMuted : palette.textSecondary,
+                ),
+              ),
+            ),
+            const SizedBox(width: AppSpacing.xs),
+            Flexible(
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  style: AppText.of(context).numeric(
+                    size: 13,
+                    color: dark
+                        ? TrafficRiverColors.textPrimary
+                        : palette.textPrimary,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (onTap == null) return body;
+      return Semantics(
+        button: true,
+        label: '$label $value',
+        child: ExcludeSemantics(
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              child: body,
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Wrap(
+      spacing: AppSpacing.sm,
+      runSpacing: AppSpacing.sm,
+      children: <Widget>[
+        chip(
+          context.pick('本次', 'Session'),
+          sessionValue,
+          onTap: () => _showTrafficDetail(context, initialRange: 0),
+        ),
+        chip(
+          context.pick('今日', 'Today'),
+          todayValue,
+          onTap: () => _showTrafficDetail(context, initialRange: 1),
+        ),
+        chip(
+          context.pick('活跃连接', 'Active'),
+          activeValue,
+          onTap: _openActiveConnections,
+        ),
+        if (showDuration)
+          ValueListenableBuilder<int>(
+            valueListenable: _durationSeconds,
+            builder: (BuildContext context, int seconds, Widget? child) => chip(
+              context.pick('连接时长', 'Duration'),
+              formatDuration(seconds),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 五格小卡：↓下载 / ↑上传 / 本次 / 今日 / 活跃连接。
+  /// 宽屏一排五格，常规手机 3+2，窄屏或大字号 2 列换行。
+  Widget _trafficFiveTiles(
+    BuildContext context, {
+    required InsightsSnapshot snap,
+    required TrafficFlowCounts flow,
+    required String sessionValue,
+    required String todayValue,
+    required String activeValue,
+    required int downloadBps,
+    required int uploadBps,
+  }) {
+    final SkyPalette palette = context.palette;
+    Widget tile({
+      required IconData icon,
+      required String label,
+      required String value,
+      required Color accent,
+      String? detail,
+      VoidCallback? onTap,
+    }) {
+      final Widget body = Container(
+        constraints: const BoxConstraints(minHeight: 64),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.sm,
+          vertical: AppSpacing.s10,
+        ),
+        decoration: BoxDecoration(
+          color: palette.surfaceMuted,
+          border: Border.all(color: accent.withValues(alpha: 0.38)),
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Icon(icon, size: 14, color: accent),
+                const SizedBox(width: AppSpacing.xxs),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: AppText.of(context).caption(),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.xxs),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                value,
+                maxLines: 1,
+                style: AppText.of(context).numeric(size: 16),
+              ),
+            ),
+            if (detail != null)
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(
+                  detail,
+                  maxLines: 1,
+                  style: AppText.of(context).caption(),
+                ),
+              ),
+          ],
+        ),
+      );
+      if (onTap == null) return body;
+      return Semantics(
+        button: true,
+        label: '$label $value${detail == null ? '' : '，$detail'}',
+        child: ExcludeSemantics(
+          child: Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(AppRadius.innerCard),
+              child: body,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final List<Widget> tiles = <Widget>[
+      tile(
+        icon: Icons.arrow_downward,
+        label: context.pick('下载', 'Download'),
+        value: _formatRate(downloadBps),
+        accent: palette.primarySolid,
+      ),
+      tile(
+        icon: Icons.arrow_upward,
+        label: context.pick('上传', 'Upload'),
+        value: _formatRate(uploadBps),
+        accent: palette.accentCyan,
+      ),
+      tile(
+        icon: Icons.swap_vert,
+        label: context.pick('本次流量', 'Session'),
+        value: sessionValue,
+        accent: palette.primarySolid,
+        detail: '↓ ${_formatBytes(snap.sessionDownlinkBytes)} · '
+            '↑ ${_formatBytes(snap.sessionUplinkBytes)}',
+        onTap: () => _showTrafficDetail(context, initialRange: 0),
+      ),
+      tile(
+        icon: Icons.today_outlined,
+        label: context.pick('今日流量', 'Today'),
+        value: todayValue,
+        accent: palette.accentCyan,
+        detail: '↓ ${_formatBytes(snap.todayDownlinkBytes)} · '
+            '↑ ${_formatBytes(snap.todayUplinkBytes)}',
+        onTap: () => _showTrafficDetail(context, initialRange: 1),
+      ),
+      tile(
+        icon: Icons.hub_outlined,
+        label: context.pick('活跃连接', 'Active'),
+        value: activeValue,
+        accent: palette.primarySolid,
+        detail: connected
+            ? 'TCP ${flow.tcp} · UDP ${flow.udp}'
+            : context.pick('未连接', 'Disconnected'),
+        onTap: _openActiveConnections,
+      ),
+    ];
+    return LayoutBuilder(
+      key: const ValueKey<String>('traffic-collapsed-five-tiles'),
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double width = constraints.maxWidth;
+        final double textScale = MediaQuery.textScalerOf(context).scale(10);
+        final int columns = width >= 460 && textScale <= 11.5
+            ? 5
+            : width >= 270 && textScale <= 13.5
+                ? 3
+                : 2;
+        const double gap = AppSpacing.sm;
+        final double tileWidth = (width - gap * (columns - 1)) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: <Widget>[
+            for (final Widget t in tiles) SizedBox(width: tileWidth, child: t),
+          ],
+        );
+      },
+    );
+  }
+
+  /// 速率主视觉：下载大速率为主、上传为辅，峰值/平均真实采样，
+  /// 底部保留本次 / 今日 / 活跃 / 时长入口。
+  Widget _trafficRateHero(
+    BuildContext context, {
+    required TrafficRateSummary rates,
+    required String sessionValue,
+    required String todayValue,
+    required String activeValue,
+    required int downloadBps,
+    required int uploadBps,
+  }) {
+    final SkyPalette palette = context.palette;
+    final Widget download = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          context.pick('↓ 下载', '↓ Download'),
+          style: AppText.of(context).caption(palette.primarySolid),
+        ),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text(
+            _formatRate(downloadBps),
+            maxLines: 1,
+            style: AppText.of(context).numeric(size: 34),
+          ),
+        ),
+      ],
+    );
+    final Widget upload = Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: <Widget>[
+        Text(
+          context.pick('↑ 上传', '↑ Upload'),
+          textAlign: TextAlign.end,
+          style: AppText.of(context).caption(palette.accentCyan),
+        ),
+        FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerRight,
+          child: Text(
+            _formatRate(uploadBps),
+            maxLines: 1,
+            textAlign: TextAlign.end,
+            style: AppText.of(context).numeric(size: 22),
+          ),
+        ),
+      ],
+    );
+    return Column(
+      key: const ValueKey<String>('traffic-collapsed-rate-hero'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        LayoutBuilder(
+          builder: (BuildContext context, BoxConstraints constraints) {
+            final bool stacked = constraints.maxWidth < 270 ||
+                MediaQuery.textScalerOf(context).scale(10) > 13;
+            if (stacked) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  download,
+                  const SizedBox(height: AppSpacing.sm),
+                  Align(alignment: Alignment.centerLeft, child: upload),
+                ],
+              );
+            }
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                Expanded(child: download),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(child: upload),
+              ],
+            );
+          },
+        ),
+        const SizedBox(height: AppSpacing.xs),
+        Text(
+          !connected
+              ? context.pick('未连接 · 无实时速率', 'Disconnected · no live rate')
+              : rates.hasSamples
+                  ? context.pick(
+                      '峰值 ↓ ${_formatRateMbps(rates.peakDownloadMbps)} '
+                          '↑ ${_formatRateMbps(rates.peakUploadMbps)} · '
+                          '平均 ↓ ${_formatRateMbps(rates.averageDownloadMbps)} '
+                          '↑ ${_formatRateMbps(rates.averageUploadMbps)}',
+                      'Peak ↓ ${_formatRateMbps(rates.peakDownloadMbps)} '
+                          '↑ ${_formatRateMbps(rates.peakUploadMbps)} · '
+                          'Average ↓ ${_formatRateMbps(rates.averageDownloadMbps)} '
+                          '↑ ${_formatRateMbps(rates.averageUploadMbps)}',
+                    )
+                  : context.pick(
+                      '等待内核流量采样…', 'Waiting for core traffic samples…'),
+          style: AppText.of(context).caption(),
+        ),
+        const SizedBox(height: AppSpacing.md),
+        _trafficCollapsedChips(
+          context,
+          sessionValue: sessionValue,
+          todayValue: todayValue,
+          activeValue: activeValue,
+        ),
+      ],
+    );
+  }
+
+  /// 深色迷你河流：展开版河流面板的紧凑形（真实采样历史与
+  /// 速率驱动同一河流），底部深色小入口保留本次/今日/活跃/时长。
+  Widget _trafficMiniRiver(
+    BuildContext context, {
+    required List<TrafficPoint> history,
+    required String sessionValue,
+    required String todayValue,
+    required String activeValue,
+    required int downloadBps,
+    required int uploadBps,
+  }) {
+    Widget rate(String label, int bps, Color color, TextAlign align) {
+      return Column(
+        crossAxisAlignment: align == TextAlign.end
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
+        children: <Widget>[
+          Text(
+            label,
+            textAlign: align,
+            style: AppText.of(context).caption(color),
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: align == TextAlign.end
+                ? Alignment.centerRight
+                : Alignment.centerLeft,
+            child: Text(
+              _formatRate(bps),
+              maxLines: 1,
+              textAlign: align,
+              style: AppText.of(context).numeric(
+                size: 20,
+                color: TrafficRiverColors.textPrimary,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Container(
+      key: const ValueKey<String>('traffic-collapsed-mini-river'),
+      decoration: BoxDecoration(
+        gradient: const RadialGradient(
+          center: Alignment(-0.6, -1),
+          radius: 1.35,
+          colors: <Color>[Color(0xFF3B2F8F), Color(0xFF17142E)],
+          stops: <double>[0, 0.62],
+        ),
+        borderRadius: BorderRadius.circular(22),
+      ),
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          LayoutBuilder(
+            builder: (BuildContext context, BoxConstraints constraints) {
+              final bool stacked = constraints.maxWidth < 240 ||
+                  MediaQuery.textScalerOf(context).scale(10) > 13;
+              final Widget download = rate(
+                context.pick('↓下载', '↓ Download'),
+                downloadBps,
+                TrafficRiverColors.download,
+                TextAlign.start,
+              );
+              final Widget upload = rate(
+                context.pick('↑上传', '↑ Upload'),
+                uploadBps,
+                TrafficRiverColors.upload,
+                TextAlign.end,
+              );
+              if (stacked) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    download,
+                    const SizedBox(height: AppSpacing.sm),
+                    upload,
+                  ],
+                );
+              }
+              return Row(
+                children: <Widget>[
+                  Expanded(child: download),
+                  const SizedBox(width: AppSpacing.md),
+                  Expanded(child: upload),
+                ],
+              );
+            },
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Semantics(
+            label: context.pick(
+              '迷你数据包河流：下载 ${_formatRate(downloadBps)}，'
+                  '上传 ${_formatRate(uploadBps)}'
+                  '${connected ? '' : '，未连接'}',
+              'Mini packet river: download ${_formatRate(downloadBps)}, '
+                  'upload ${_formatRate(uploadBps)}'
+                  '${connected ? '' : ', disconnected'}',
+            ),
+            child: ExcludeSemantics(
+              child: SizedBox(
+                height: 60,
+                width: double.infinity,
+                child: TrafficPacketRiver(
+                  points: history,
+                  downloadBps: downloadBps,
+                  uploadBps: uploadBps,
+                  connected: connected,
+                  homeAnimation: widget.controller.settings.homeAnimation,
+                  active: widget.active,
+                ),
+              ),
+            ),
+          ),
+          if (!connected)
+            Text(
+              context.pick('未连接 · 河流静止', 'Disconnected · river at rest'),
+              style: AppText.of(context).caption(TrafficRiverColors.textMuted),
+            ),
+          const SizedBox(height: AppSpacing.sm),
+          _trafficCollapsedChips(
             context,
-            flow,
-            totalBps: downloadBps + uploadBps,
+            sessionValue: sessionValue,
+            todayValue: todayValue,
+            activeValue: activeValue,
+            dark: true,
           ),
         ],
       ),
+    );
+  }
+
+  /// 双圆环：下载 / 上传两环，环弧 = 各自占本次会话总流量的
+  /// 真实占比（无本次数据时为空环，不编造），环下速率与本次字节，
+  /// 底部保留本次 / 今日 / 活跃 / 时长入口。
+  Widget _trafficDualRings(
+    BuildContext context, {
+    required InsightsSnapshot snap,
+    required int sessionTotal,
+    required String sessionValue,
+    required String todayValue,
+    required String activeValue,
+    required int downloadBps,
+    required int uploadBps,
+  }) {
+    final SkyPalette palette = context.palette;
+    Widget ring({
+      required String label,
+      required IconData icon,
+      required int bps,
+      required int sessionBytes,
+      required Color color,
+    }) {
+      final double share = sessionTotal > 0 ? sessionBytes / sessionTotal : 0;
+      return Column(
+        children: <Widget>[
+          SizedBox(
+            width: 96,
+            height: 96,
+            child: Stack(
+              alignment: Alignment.center,
+              children: <Widget>[
+                CustomPaint(
+                  size: const Size(96, 96),
+                  painter: _TrafficRingPainter(
+                    share: share,
+                    color: color,
+                    trackColor: palette.surfaceMuted,
+                  ),
+                ),
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(icon, size: 20, color: color),
+                    Text(
+                      sessionTotal > 0 ? '${(share * 100).round()}%' : '—',
+                      maxLines: 1,
+                      style: AppText.of(context).numeric(size: 15),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: AppText.of(context).caption(color),
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              _formatRate(bps),
+              maxLines: 1,
+              style: AppText.of(context).numeric(size: 17),
+            ),
+          ),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              context.pick(
+                '本次 ${_formatBytes(sessionBytes)}',
+                'Session ${_formatBytes(sessionBytes)}',
+              ),
+              maxLines: 1,
+              style: AppText.of(context).caption(),
+            ),
+          ),
+        ],
+      );
+    }
+
+    return Column(
+      key: const ValueKey<String>('traffic-collapsed-dual-rings'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Expanded(
+              child: ring(
+                label: context.pick('下载', 'Download'),
+                icon: Icons.arrow_downward,
+                bps: downloadBps,
+                sessionBytes: snap.sessionDownlinkBytes,
+                color: palette.primarySolid,
+              ),
+            ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: ring(
+                label: context.pick('上传', 'Upload'),
+                icon: Icons.arrow_upward,
+                bps: uploadBps,
+                sessionBytes: snap.sessionUplinkBytes,
+                color: palette.accentCyan,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.md),
+        _trafficCollapsedChips(
+          context,
+          sessionValue: sessionValue,
+          todayValue: todayValue,
+          activeValue: activeValue,
+        ),
+      ],
     );
   }
 
@@ -3087,8 +4050,11 @@ class _DashboardPageState extends State<DashboardPage>
   /// every pool left on shows here, however many there are,
   /// and a pool switched off never shows. No idle folding and
   /// no exclusive-pool exclusion — the count on screen is
-  /// exactly the count the user opted into. The default exit
-  /// pool heads the card above and is not repeated here.
+  /// exactly the count the user opted into. The whole section
+  /// can be folded from its header row (default expanded,
+  /// persisted); folded, only that row with the pool count
+  /// stays. The default exit pool heads the card above and is
+  /// not repeated here.
   Widget _otherRoutes(BuildContext context, {required ExitPool? primary}) {
     // Live pools only, each while showOnHome is on: fallback,
     // user-created manual pools and rule-exclusive pools
@@ -3108,23 +4074,65 @@ class _DashboardPageState extends State<DashboardPage>
       return const SizedBox.shrink();
     }
     final bool onlyPinned = others.isEmpty && !_directRouteInUse;
+    // 折叠开关：默认展开，点标题行收起/展开，状态持久记住
+    // （AppController.homeOtherRoutesCollapsed，不进设置页）。
+    // 折叠后只留这一行展开入口，行上显示池数。
+    final bool collapsed = widget.controller.homeOtherRoutesCollapsed;
+    final String title = onlyPinned ? '规则指定路线' : '其他路线';
+    final String countLabel = others.isNotEmpty
+        ? '${others.length} 个池'
+        : pinned.isNotEmpty
+            ? '${pinned.length} 条规则'
+            : '直连';
+    final Widget header = Semantics(
+      button: true,
+      label: '$title，$countLabel，点按${collapsed ? '展开' : '收起'}',
+      child: InkWell(
+        key: const ValueKey<String>('home-other-routes-toggle'),
+        onTap: () => widget.controller.setHomeOtherRoutesCollapsed(!collapsed),
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.xxs,
+            vertical: AppSpacing.xs,
+          ),
+          child: Row(
+            children: <Widget>[
+              Text(
+                title,
+                style: AppText.of(context)
+                    .caption(context.palette.textSecondary)
+                    .copyWith(fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Text(countLabel, style: AppText.of(context).caption()),
+              const Spacer(),
+              Text(
+                collapsed ? '展开' : '收起',
+                style: AppText.of(context).caption(),
+              ),
+              Icon(
+                collapsed ? Icons.keyboard_arrow_down : Icons.keyboard_arrow_up,
+                size: 18,
+                color: context.palette.textMuted,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
         const SizedBox(height: AppSpacing.md),
-        Padding(
-          padding: const EdgeInsets.only(left: AppSpacing.xxs),
-          child: Text(
-            onlyPinned ? '规则指定路线' : '其他路线',
-            style: AppText.of(context)
-                .caption(context.palette.textSecondary)
-                .copyWith(fontWeight: FontWeight.w700),
-          ),
-        ),
-        const SizedBox(height: AppSpacing.sm),
-        for (final ExitPool pool in others) _routeRow(context, pool),
-        for (final FlowPolicy policy in pinned) _ruleRouteRow(context, policy),
-        if (_directRouteInUse) _directRouteRow(context),
+        header,
+        if (!collapsed) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          for (final ExitPool pool in others) _routeRow(context, pool),
+          for (final FlowPolicy policy in pinned)
+            _ruleRouteRow(context, policy),
+          if (_directRouteInUse) _directRouteRow(context),
+        ],
       ],
     );
   }
@@ -4215,6 +5223,50 @@ class _DashboardPageState extends State<DashboardPage>
     }
     return '${(bps / 1024 / 1024 / 1024).toStringAsFixed(2)} GB/s';
   }
+}
+
+/// 双圆环折叠样式的单环：弧长 = [share]（占本次会话总流量
+/// 的真实占比，0..1），其余为轨道色。
+class _TrafficRingPainter extends CustomPainter {
+  const _TrafficRingPainter({
+    required this.share,
+    required this.color,
+    required this.trackColor,
+  });
+
+  final double share;
+  final Color color;
+  final Color trackColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final double stroke = size.shortestSide * 0.11;
+    final Rect rect = Rect.fromLTWH(
+      stroke / 2,
+      stroke / 2,
+      size.width - stroke,
+      size.height - stroke,
+    );
+    final Paint track = Paint()
+      ..color = trackColor
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke;
+    canvas.drawArc(rect, 0, math.pi * 2, false, track);
+    final double clamped = share.clamp(0, 1).toDouble();
+    if (clamped <= 0) return;
+    final Paint arc = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = stroke
+      ..strokeCap = StrokeCap.round;
+    canvas.drawArc(rect, -math.pi / 2, math.pi * 2 * clamped, false, arc);
+  }
+
+  @override
+  bool shouldRepaint(covariant _TrafficRingPainter oldDelegate) =>
+      oldDelegate.share != share ||
+      oldDelegate.color != color ||
+      oldDelegate.trackColor != trackColor;
 }
 
 /// 流量详细抽屉. Ranges: 0 = 本次会话， 1/7/30/90 = per-day

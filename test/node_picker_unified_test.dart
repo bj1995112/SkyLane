@@ -267,7 +267,11 @@ void main() {
       tester.getTopLeft(autoDetail).dy,
       greaterThan(tester.getTopLeft(autoLatency).dy),
     );
-    expect(tester.widget<Text>(autoDetail).maxLines, 2);
+    // No line cap: the detail line wraps at full card width
+    // instead of truncating 下次测速 (pool-card truncation fix).
+    expect(tester.widget<Text>(autoDetail).maxLines, isNull);
+    expect(
+        tester.widget<Text>(autoDetail).overflow, isNot(TextOverflow.ellipsis));
 
     // Manual other-route card: no 下次 anywhere in the card.
     expect(

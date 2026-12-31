@@ -1,23 +1,22 @@
-/// Regression: switching built-in scenes left exit pools behind
-/// that the target scene does not preset (customized purpose
-/// pools rode into 极简， and scenes kept pools whose policies
-/// they disable). Built-in purpose *template* pools must
-/// follow the scene — removed when the scene does not preset
-/// them, restored (with user edits) when a scene that presets
-/// them returns — while self-made / region / imported / chain
-/// pools always stay. Under the v2 one-rule-one-pool model each
-/// route rule also owns a dedicated pool cloned from a template
-/// (`generatedByRule` / `originRuleId`); those are user assets
-/// tied to the rule (or its stashed scene binding), so they
-/// stay live across scenes — exactly one per rule, never
-/// re-cloned or accumulated by a switch — even when the
-/// template they came from leaves.
+/// Regression: switching built-in scenes left rules and exit
+/// pools behind that the target scene does not preset.
+/// Template source marking decides: applying a built-in
+/// template stamps its rules and dedicated pools
+/// (`sourceTemplateId`); switching to a scene without an
+/// unmodified template rule cancels it and stashes its
+/// dedicated pool out of the live list (not shown, not
+/// probed, restored as the same pool on return). Modified
+/// template rules and user rules (incl. stock unmarked data)
+/// are retained; built-in purpose template pools follow the
+/// scene via the template stash. Exactly one dedicated pool
+/// per rule, never re-cloned or accumulated by a switch.
 library;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/engine_controller.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/core/presets.dart';
+import 'package:skylane/data/app_store.dart' show SubscriptionTemplate;
 
 ProxyNode _node(String id, String name) => ProxyNode(
       id: id,
@@ -144,17 +143,20 @@ void main() {
           sourceSubscriptionId: 'sub-1'));
 
       engine.selectPreset('preset-minimal');
-      // No purpose *template* rides into 极简. The rules' own
-      // dedicated pools stay (their bindings are stashed with
-      // them, so edits survive the round trip), as do the
-      // self-made / imported pools — exactly the same set, no
-      // re-cloning on the way through.
+      // No purpose *template* rides into 极简, and the
+      // unmodified template rules are cancelled: their
+      // dedicated pools leave the live list for the scene
+      // stash (not shown, not probed), while self-made /
+      // imported pools stay live.
       expect(_poolIds(engine), <String>[
         kFallbackPoolId,
-        ..._dedicatedPoolIds,
         'pool-1700000000000',
         'pool-importedhash',
       ]);
+      expect(engine.profile.preservedScenePools.keys.toSet(),
+          _dedicatedPoolIds.toSet());
+      expect(engine.profile.homePools.map((ExitPool p) => p.id),
+          isNot(contains('pool-rule-policy-ai')));
       for (final String id in <String>[
         kAiPoolId,
         kStreamingPoolId,
@@ -176,10 +178,10 @@ void main() {
       expect(engine.profile.poolById(kAiPoolId), isNull);
       expect(_poolIds(engine), <String>[
         kFallbackPoolId,
-        ..._dedicatedPoolIds,
         'pool-1700000000000',
         'pool-importedhash',
       ]);
+      expect(engine.profile.preservedScenePools, hasLength(11));
 
       engine.selectPreset('preset-daily');
       // Templates stay stashed clone sources in every scene;
@@ -324,7 +326,7 @@ void main() {
       expect(engine.profile.poolById(kAiPoolId), isNotNull);
     });
 
-    test('pristine pool referenced only as fallback does not ride along', () {
+    test('fallback wiring marks the rule modified and it is retained', () {
       final EngineController engine = _engine();
       addTearDown(engine.dispose);
       engine.selectPreset('preset-daily');
@@ -335,9 +337,23 @@ void main() {
                 : p)
             .toList(),
       ));
+      // The engine diff marks the streaming rule modified, so
+      // it (and the fallback pool it references) survives into
+      // 极简 as a user rule instead of being cancelled.
+      final FlowPolicy marked = engine.profile.policies
+          .firstWhere((FlowPolicy p) => p.id == 'policy-streaming');
+      expect(marked.sourceTemplateId, 'preset-daily');
+      expect(marked.sourceModified, isTrue);
 
       engine.selectPreset('preset-minimal');
-      expect(engine.profile.poolById(kGamePoolId), isNull);
+      final FlowPolicy kept = engine.profile.policies
+          .firstWhere((FlowPolicy p) => p.id == 'policy-streaming');
+      expect(kept.fallbackPoolId, kGamePoolId);
+      expect(engine.profile.poolById(kGamePoolId), isNotNull);
+      // Unmodified neighbours are still cancelled + stashed.
+      expect(engine.profile.poolById('pool-rule-policy-ai'), isNull);
+      expect(
+          engine.profile.preservedScenePools['pool-rule-policy-ai'], isNotNull);
 
       engine.selectPreset('preset-daily');
       final FlowPolicy streaming = engine.profile.policies
@@ -414,8 +430,7 @@ void main() {
       // Pristine templates are stashed as clone sources too —
       // the live list never carries them unreferenced.
       expect(restored.poolById(kSocialPoolId), isNull);
-      expect(
-          restored.preservedBuiltinPools[kSocialPoolId]?.includeAll, isTrue);
+      expect(restored.preservedBuiltinPools[kSocialPoolId]?.includeAll, isTrue);
     });
   });
 
@@ -441,6 +456,319 @@ void main() {
         isTrue,
         reason: toMinimal.join('\n'),
       );
+    });
+  });
+
+  group('template source marking scene switch', () {
+    test('full -> minimal cancels unmodified rules, pools stashed', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      engine.selectPreset('preset-full');
+      // Applying the template stamps rules and dedicated pools.
+      final FlowPolicy ai = engine.profile.policies
+          .firstWhere((FlowPolicy p) => p.id == 'policy-ai');
+      expect(ai.sourceTemplateId, 'preset-full');
+      expect(ai.sourceModified, isFalse);
+      expect(_dedicated(engine, 'policy-ai').sourceTemplateId, 'preset-full');
+      expect(engine.profile.pools, hasLength(12));
+
+      final SceneSwitchPreview preview =
+          engine.previewSceneSwitch('preset-minimal')!;
+      expect(preview.landed.id, 'preset-minimal');
+      expect(preview.cancelledCount, 14);
+      expect(preview.modifiedCount, 0);
+      expect(preview.retainedUserRuleCount, 0);
+      expect(preview.stashedPoolCount, 11);
+      expect(preview.lines.any((String l) => l.contains('取消未修改的模板规则')), isTrue);
+
+      engine.selectPreset('preset-minimal');
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id).toList(),
+          <String>['policy-private', 'policy-ads', 'policy-cn']);
+      expect(
+          engine.profile.policies
+              .every((FlowPolicy p) => p.sourceTemplateId == 'preset-minimal'),
+          isTrue);
+      expect(_poolIds(engine), <String>[kFallbackPoolId]);
+      expect(engine.profile.preservedScenePools.keys.toSet(),
+          _dedicatedPoolIds.toSet());
+      // Stashed pools are not shown on home.
+      expect(engine.profile.homePools.map((ExitPool p) => p.id).toList(),
+          <String>[kFallbackPoolId]);
+    });
+
+    test('minimal -> full restores the same dedicated pools', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      engine.selectPreset('preset-full');
+      // Edit a dedicated pool's probe URL only: not a
+      // modification, but the definition must round-trip.
+      engine.upsertPool(_dedicated(engine, 'policy-ai')
+          .copyWith(urltestUrl: 'https://example.com/generate_204'));
+      expect(
+          engine.profile.policies
+              .firstWhere((FlowPolicy p) => p.id == 'policy-ai')
+              .sourceModified,
+          isFalse);
+      final Map<String, String> beforeJson = <String, String>{
+        for (final ExitPool pool in engine.profile.pools)
+          if (pool.generatedByRule) pool.id: pool.name,
+      };
+      engine.selectPreset('preset-minimal');
+      expect(engine.profile.preservedScenePools, hasLength(11));
+
+      final SceneSwitchPreview preview =
+          engine.previewSceneSwitch('preset-full')!;
+      expect(preview.restoredPoolCount, 11);
+      expect(preview.cancelledCount, 0);
+
+      engine.selectPreset('preset-full');
+      expect(engine.profile.preservedScenePools, isEmpty);
+      expect(engine.profile.pools, hasLength(12));
+      expect(_poolIds(engine).toSet(), hasLength(12));
+      for (final String id in _dedicatedPoolIds) {
+        expect(engine.profile.poolById(id)?.name, beforeJson[id], reason: id);
+      }
+      expect(_dedicated(engine, 'policy-ai').urltestUrl,
+          'https://example.com/generate_204');
+      expect(
+          engine.profile.policies
+              .firstWhere((FlowPolicy p) => p.id == 'policy-ai')
+              .poolId,
+          'pool-rule-policy-ai');
+    });
+
+    test('repeated full/minimal switches do not accumulate', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      for (int round = 0; round < 3; round++) {
+        engine.selectPreset('preset-full');
+        expect(engine.profile.pools, hasLength(12), reason: 'round $round');
+        expect(_poolIds(engine).toSet(), hasLength(12));
+        expect(engine.profile.preservedScenePools, isEmpty);
+        engine.selectPreset('preset-minimal');
+        expect(_poolIds(engine), <String>[kFallbackPoolId]);
+        expect(engine.profile.preservedScenePools, hasLength(11));
+        // JSON round-trip keeps the stash and clones nothing.
+        final RoutingProfile restored =
+            RoutingProfile.fromJson(engine.profile.toJson());
+        expect(restored.pools, hasLength(1));
+        expect(restored.preservedScenePools, hasLength(11));
+      }
+    });
+
+    test('self-built and modified rules retained, discard drops modified', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      engine.selectPreset('preset-full');
+      engine.addFlowClassPolicy(FlowClass(
+        id: 'class-mine',
+        name: '我的规则',
+        domainSuffixes: const <String>['mine.example.com'],
+      ));
+      final FlowPolicy mine = engine.profile.policies
+          .firstWhere((FlowPolicy p) => p.name == '我的规则');
+      expect(mine.sourceTemplateId, isNull);
+      // Modify the AI template rule's conditions.
+      engine.updateFlowClass('policy-ai',
+          domainSuffixes: const <String>['ai.example.com']);
+      final FlowPolicy ai = engine.profile.policies
+          .firstWhere((FlowPolicy p) => p.id == 'policy-ai');
+      expect(ai.sourceModified, isTrue);
+
+      final SceneSwitchPreview preview =
+          engine.previewSceneSwitch('preset-minimal')!;
+      expect(preview.modifiedCount, 1);
+      expect(preview.retainedModifiedCount, 1);
+      expect(preview.retainedUserRuleCount, 1);
+      expect(preview.cancelledCount, 13);
+
+      engine.selectPreset('preset-minimal');
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          containsAll(<String>['policy-ai', mine.id]));
+      expect(engine.profile.poolById('pool-rule-policy-ai'), isNotNull);
+      expect(engine.profile.poolById('pool-rule-policy-dev'), isNull);
+
+      // Discard choice: the modified AI rule is cancelled and
+      // its dedicated pool dropped, the self-built rule stays.
+      engine.selectPreset('preset-full');
+      engine.selectPreset('preset-minimal',
+          modifiedRules: ModifiedRulesChoice.discard);
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          isNot(contains('policy-ai')));
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          contains(mine.id));
+      expect(engine.profile.poolById('pool-rule-policy-ai'), isNull);
+      expect(engine.profile.preservedScenePools['pool-rule-policy-ai'], isNull);
+      // Returning clones a fresh unmodified AI rule + pool.
+      engine.selectPreset('preset-full');
+      final FlowPolicy freshAi = engine.profile.policies
+          .firstWhere((FlowPolicy p) => p.id == 'policy-ai');
+      expect(freshAi.sourceModified, isFalse);
+      expect(engine.profile.poolById('pool-rule-policy-ai'), isNotNull);
+    });
+
+    test('dedicated pool edit marks its rule; template pool edit does not', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      engine.selectPreset('preset-full');
+      // Template pool edit: marks nothing.
+      engine.applyProfile(engine.profile.copyWith(
+        preservedBuiltinPools: <String, ExitPool>{
+          ...engine.profile.preservedBuiltinPools,
+          kAiPoolId: engine.profile.preservedBuiltinPools[kAiPoolId]!
+              .copyWith(nodeIds: const <String>['us1'], includeAll: false),
+        },
+      ));
+      expect(
+          engine.profile.policies
+              .firstWhere((FlowPolicy p) => p.id == 'policy-ai')
+              .sourceModified,
+          isFalse);
+      // showOnHome / priority-only edits do not count either.
+      engine.upsertPool(
+          _dedicated(engine, 'policy-dev').copyWith(showOnHome: false));
+      engine.applyProfile(engine.profile.copyWith(
+        policies: engine.profile.policies
+            .map((FlowPolicy p) =>
+                p.id == 'policy-dev' ? p.copyWith(priority: 999) : p)
+            .toList(),
+      ));
+      expect(
+          engine.profile.policies
+              .firstWhere((FlowPolicy p) => p.id == 'policy-dev')
+              .sourceModified,
+          isFalse);
+      // Dedicated pool member edit maps onto its rule.
+      engine.upsertPool(_dedicated(engine, 'policy-ai')
+          .copyWith(nodeIds: const <String>['us1'], includeAll: false));
+      final FlowPolicy ai = engine.profile.policies
+          .firstWhere((FlowPolicy p) => p.id == 'policy-ai');
+      expect(ai.sourceModified, isTrue);
+      expect(_dedicated(engine, 'policy-ai').sourceModified, isTrue);
+
+      engine.selectPreset('preset-minimal');
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          contains('policy-ai'));
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          isNot(contains('policy-dev')));
+      expect(
+          engine
+              .profile.preservedScenePools['pool-rule-policy-dev']?.showOnHome,
+          isFalse);
+    });
+
+    test('stock unmarked rules count as user rules until re-stamped', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      // Legacy stock: a full wiring with no source marking.
+      engine.applyProfile(fullProfile());
+      expect(
+          engine.profile.policies
+              .every((FlowPolicy p) => p.sourceTemplateId == null),
+          isTrue);
+      final SceneSwitchPreview preview =
+          engine.previewSceneSwitch('preset-minimal')!;
+      expect(preview.cancelledCount, 0);
+      expect(preview.modifiedCount, 0);
+      expect(preview.retainedUserRuleCount, greaterThan(0));
+      engine.selectPreset('preset-minimal');
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          contains('policy-ai'));
+      // Re-applying the template stamps it; the next switch
+      // cancels the unmodified rules.
+      engine.selectPreset('preset-full');
+      engine.selectPreset('preset-minimal');
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          isNot(contains('policy-ai')));
+      expect(_poolIds(engine), <String>[kFallbackPoolId]);
+    });
+
+    test('applyUserScenario / subscription template modifiedRules choice', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      engine.selectPreset('preset-full');
+      engine.setPolicyEnabled('policy-ai', false);
+      expect(
+          engine.profile.policies
+              .firstWhere((FlowPolicy p) => p.id == 'policy-ai')
+              .sourceModified,
+          isTrue);
+      final RoutingProfile scene =
+          minimalProfile().copyWith(id: 'user-scene-x', name: '我的场景');
+      // Default keepAsUser merges the modified AI rule in.
+      engine.applyUserScenario(scene);
+      expect(engine.profile.id, 'user-scene-x');
+      final FlowPolicy kept = engine.profile.policies
+          .firstWhere((FlowPolicy p) => p.id == 'policy-ai');
+      expect(kept.enabled, isFalse);
+      expect(engine.profile.poolById('pool-rule-policy-ai'), isNotNull);
+      // Discard applies the snapshot exactly.
+      engine.applyUserScenario(scene,
+          modifiedRules: ModifiedRulesChoice.discard);
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          isNot(contains('policy-ai')));
+
+      engine.selectPreset('preset-full');
+      engine.setPolicyEnabled('policy-ai', false);
+      final SubscriptionTemplate template = SubscriptionTemplate(
+        id: 'sub-template-x',
+        subscriptionId: 'sub-x',
+        name: '订阅模板',
+        profile: minimalProfile().copyWith(id: 'sub-template-x', name: '订阅模板'),
+      );
+      final SceneSwitchPreview preview =
+          engine.previewSubscriptionTemplateSwitch(template);
+      expect(preview.modifiedCount, 1);
+      expect(preview.retainedModifiedCount, 1);
+      engine.applySubscriptionTemplate(template);
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          contains('policy-ai'));
+      engine.applySubscriptionTemplate(template,
+          modifiedRules: ModifiedRulesChoice.discard);
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          isNot(contains('policy-ai')));
+    });
+
+    test('chain edit dropping origin markers is healed by core diff', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      engine.selectPreset('preset-full');
+      // The proxy-chain editor rebuilds a fresh ExitPool and
+      // drops origin/source markers; upsertPool must restore
+      // provenance from the previous definition and mark the
+      // owning rule modified.
+      engine.upsertPool(ExitPool(
+        id: 'pool-rule-policy-ai',
+        name: 'AI 服务',
+        nodeIds: const <String>['hk1', 'us1'],
+        chainNodeIds: const <String>['hk1', 'us1'],
+        selectorType: SelectorType.manual,
+        selectedNodeId: 'us1',
+      ));
+      final ExitPool pool = engine.profile.poolById('pool-rule-policy-ai')!;
+      expect(pool.originRuleId, 'policy-ai');
+      expect(pool.originPoolId, kAiPoolId);
+      expect(pool.generatedByRule, isTrue);
+      expect(pool.sourceTemplateId, 'preset-full');
+      expect(pool.sourceModified, isTrue);
+      expect(
+          engine.profile.policies
+              .firstWhere((FlowPolicy p) => p.id == 'policy-ai')
+              .sourceModified,
+          isTrue);
+    });
+
+    test('deleted template rule returns with its template (no tombstone)', () {
+      final EngineController engine = _engine();
+      addTearDown(engine.dispose);
+      engine.selectPreset('preset-full');
+      engine.deletePolicy('policy-ai');
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          isNot(contains('policy-ai')));
+      engine.selectPreset('preset-minimal');
+      engine.selectPreset('preset-full');
+      expect(engine.profile.policies.map((FlowPolicy p) => p.id),
+          contains('policy-ai'));
     });
   });
 }

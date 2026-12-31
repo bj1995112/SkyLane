@@ -1688,6 +1688,7 @@ class EngineController extends ChangeNotifier {
       );
     }
 
+    final RoutingProfile beforeEdit = _profile;
     if (_profile.isPreservedTemplatePool(poolId)) {
       _profile = _profile.copyWith(
         preservedBuiltinPools: <String, ExitPool>{
@@ -1695,15 +1696,31 @@ class EngineController extends ChangeNotifier {
           poolId: edit(_profile.preservedBuiltinPools[poolId]!),
         },
       );
+      _profile = _markUserEdit(beforeEdit, _profile);
+      notifyListeners();
+      _persist();
+      return;
+    }
+    if (_profile.isPreservedScenePool(poolId)) {
+      _profile = _profile.copyWith(
+        preservedScenePools: <String, ExitPool>{
+          ..._profile.preservedScenePools,
+          poolId: edit(_profile.preservedScenePools[poolId]!),
+        },
+      );
+      _profile = _markUserEdit(beforeEdit, _profile);
       notifyListeners();
       _persist();
       return;
     }
     if (_profile.poolById(poolId) == null) return;
-    _profile = _profile.copyWith(
-      pools: _profile.pools
-          .map((pool) => pool.id == poolId ? edit(pool) : pool)
-          .toList(),
+    _profile = _markUserEdit(
+      beforeEdit,
+      _profile.copyWith(
+        pools: _profile.pools
+            .map((pool) => pool.id == poolId ? edit(pool) : pool)
+            .toList(),
+      ),
     );
     notifyListeners();
     _persist();
@@ -1760,7 +1777,10 @@ class EngineController extends ChangeNotifier {
   /// claim a switch that did not happen. Re-selecting the
   /// current scene re-applies it (resetting in-place edits)
   /// instead of being swallowed.
-  bool selectPreset(String presetId) {
+  bool selectPreset(
+    String presetId, {
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+  }) {
     RoutingProfile? next = selectablePresetById(presetId);
     final bool isBuiltin = next != null;
     if (next == null) {
@@ -1776,10 +1796,16 @@ class EngineController extends ChangeNotifier {
         jsonEncode(next.toJson()) == jsonEncode(_profile.toJson())) {
       return false;
     }
-    // Built-in scenes are templates: user pools / custom policies
-    // merge in. A user scene is a saved snapshot and applies
-    // exactly as saved.
-    _applySceneProfile(next, mergeUserAssets: isBuiltin);
+    // Built-in scenes are templates: user assets merge in and
+    // unmodified template rules the target does not contain
+    // are cancelled (dedicated pools stashed). A user scene is
+    // a saved snapshot; modified template rules still merge
+    // in under the default keepAsUser choice.
+    _applySceneProfile(
+      next,
+      mergeUserAssets: isBuiltin,
+      modifiedRules: modifiedRules,
+    );
     return _profile.id == presetId;
   }
 
@@ -1858,8 +1884,25 @@ class EngineController extends ChangeNotifier {
   RoutingProfile _sceneProfileResult(
     RoutingProfile next, {
     bool mergeUserAssets = false,
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
   }) {
     final RoutingProfile old = _profile;
+    final bool keepModified = modifiedRules == ModifiedRulesChoice.keepAsUser;
+    // Applying a built-in template stamps its rules and pools;
+    // user snapshots / imports keep the marking they carry.
+    if (mergeUserAssets) next = stampBuiltinTemplate(next);
+    final Map<String, FlowPolicy> oldPoliciesByIdEarly = <String, FlowPolicy>{
+      for (final FlowPolicy policy in old.policies) policy.id: policy,
+    };
+    bool isModified(FlowPolicy policy) => isModifiedTemplateRule(policy, old);
+    // Modified template rules kept as user rules: they override
+    // a same-id target rule and survive absence from the target.
+    final Map<String, FlowPolicy> retainedModifiedById = <String, FlowPolicy>{
+      if (keepModified)
+        for (final FlowPolicy policy in old.policies)
+          if (isModified(policy))
+            policy.id: policy.copyWith(sourceModified: true),
+    };
 
     final Map<String, ExitPool> oldPoolsById = <String, ExitPool>{
       for (final ExitPool pool in old.pools) pool.id: pool,
@@ -1868,13 +1911,61 @@ class EngineController extends ChangeNotifier {
         next.pools.map((ExitPool pool) => pool.id).toSet();
     final Set<String> nextPolicyIds =
         next.policies.map((FlowPolicy policy) => policy.id).toSet();
-    final List<FlowPolicy> preservedPolicies = mergeUserAssets
-        ? old.policies
-            .where((FlowPolicy policy) =>
-                policy.id.startsWith('pol-') &&
-                !nextPolicyIds.contains(policy.id))
-            .toList()
-        : <FlowPolicy>[];
+    // Rules absent from the target that survive the switch:
+    // user rules (unmarked, incl. stock data and `pol-*`) and,
+    // under keepAsUser, modified template rules. Unmodified
+    // template rules absent from a built-in target are
+    // cancelled; their dedicated pools stash below. A user
+    // snapshot keeps only the modified-rule merge — everything
+    // else applies exactly as saved.
+    final List<FlowPolicy> preservedPolicies = old.policies
+        .where((FlowPolicy policy) =>
+            !nextPolicyIds.contains(policy.id) &&
+            (mergeUserAssets
+                ? (!policy.isTemplateSourced ||
+                    (keepModified && isModified(policy)))
+                : (keepModified && isModified(policy))))
+        .map((FlowPolicy policy) => retainedModifiedById[policy.id] ?? policy)
+        .toList();
+    final Set<String> cancelledPolicyIds = <String>{
+      if (mergeUserAssets)
+        for (final FlowPolicy policy in old.policies)
+          if (policy.isTemplateSourced &&
+              !isModified(policy) &&
+              !nextPolicyIds.contains(policy.id))
+            policy.id,
+    };
+    final Set<String> discardedPolicyIds = <String>{
+      if (!keepModified)
+        for (final FlowPolicy policy in old.policies)
+          if (isModified(policy)) policy.id,
+    };
+    // Pool ids live wiring that survives the switch references
+    // (retained rules' binding / fallback / hops, retained
+    // modified rules, and the chain/fallback carried onto
+    // target rules): a dedicated pool named here stays live
+    // even when its own rule is cancelled, or the surviving
+    // wiring would dangle. The final exit is excluded on
+    // purpose: it stashes like a built-in final exit.
+    final Set<String> retainedReferencedPoolIds = <String>{
+      for (final FlowPolicy policy in <FlowPolicy>[
+        ...preservedPolicies,
+        ...retainedModifiedById.values,
+      ])
+        ...<String?>[
+          policy.poolId,
+          policy.fallbackPoolId,
+          ...policy.hopPoolIds,
+        ].whereType<String>(),
+      if (mergeUserAssets)
+        for (final FlowPolicy policy in old.policies)
+          if (nextPolicyIds.contains(policy.id) &&
+              !discardedPolicyIds.contains(policy.id))
+            ...<String?>[
+              policy.fallbackPoolId,
+              ...policy.hopPoolIds,
+            ].whereType<String>(),
+    };
     // Built-in pools live wiring in the target scene still
     // references must stay even when the scene does not preset
     // them: an enabled preserved custom policy's pool / chain /
@@ -1920,17 +2011,36 @@ class EngineController extends ChangeNotifier {
     // pick on its new pool (as migrateLegacyProfile does).
     final Set<String> inheritedPoolIds = <String>{};
     final List<ExitPool> pools = <ExitPool>[];
+    // Dedicated pools stashed with cancelled template rules.
+    // Carried across every switch (built-in, user snapshot,
+    // import) until their rule returns and restores them, so
+    // passing through another scene never loses the pool.
+    final Map<String, ExitPool> sceneStashPools = <String, ExitPool>{
+      ...old.preservedScenePools,
+      ...next.preservedScenePools,
+    };
+    if (!keepModified) {
+      // Discarding modified rules also discards their stashed
+      // modified pools; unmodified stashes stay for the return.
+      sceneStashPools
+          .removeWhere((String id, ExitPool pool) => pool.sourceModified);
+    }
+    ExitPool restampTemplatePool(ExitPool pool) => mergeUserAssets
+        ? pool.copyWith(sourceTemplateId: next.id, sourceModified: false)
+        : pool;
     for (final ExitPool pool in next.pools) {
       final ExitPool? oldPool = oldPoolsById[pool.id];
       if (oldPool != null && mergeUserAssets) {
         // Same id already live: the user's edited definition
         // (its own mode and pick) wins over the template's.
-        pools.add(oldPool);
+        // Template-pool edits never mark anything, so the
+        // pool simply re-stamps to the new template.
+        pools.add(restampTemplatePool(oldPool));
       } else if (mergeUserAssets &&
           old.preservedBuiltinPools[pool.id] != null) {
         // The scene presets this pool again: restore the user's
         // stashed definition instead of the fresh template one.
-        pools.add(old.preservedBuiltinPools[pool.id]!);
+        pools.add(restampTemplatePool(old.preservedBuiltinPools[pool.id]!));
       } else if (mergeUserAssets &&
           isBuiltinPoolId(pool.id) &&
           pool.id != kFallbackPoolId &&
@@ -1941,12 +2051,22 @@ class EngineController extends ChangeNotifier {
         // the shared pool's membership and pick, so the split
         // does not silently widen a narrowed exit to every node.
         inheritedPoolIds.add(pool.id);
-        pools.add(
-            inheritPoolMembership(oldFallback, id: pool.id, name: pool.name));
+        pools.add(restampTemplatePool(
+            inheritPoolMembership(oldFallback, id: pool.id, name: pool.name)));
       } else {
         // New pool (or a user-scene snapshot pool, exactly as
         // saved): template / saved definition, untouched.
         pools.add(pool);
+      }
+    }
+    if (!mergeUserAssets && preservedPolicies.isNotEmpty ||
+        !mergeUserAssets && retainedModifiedById.isNotEmpty) {
+      // Snapshot / import landing with modified rules kept as
+      // user rules: their referenced pools merge in live.
+      final Set<String> liveIds = pools.map((ExitPool pool) => pool.id).toSet();
+      for (final String id in retainedReferencedPoolIds) {
+        final ExitPool? pool = old.poolOrPreservedById(id);
+        if (pool != null && liveIds.add(id)) pools.add(pool);
       }
     }
     // Customized purpose pools the target scene does not preset
@@ -1955,7 +2075,31 @@ class EngineController extends ChangeNotifier {
     if (mergeUserAssets) {
       for (final ExitPool oldPool in old.pools) {
         if (nextPoolIds.contains(oldPool.id)) continue;
-        if (!isBuiltinPoolId(oldPool.id) ||
+        final String? ownerRuleId = oldPool.originRuleId;
+        final bool ownerCancelled =
+            ownerRuleId != null && cancelledPolicyIds.contains(ownerRuleId);
+        final bool ownerDiscarded =
+            ownerRuleId != null && discardedPolicyIds.contains(ownerRuleId);
+        // A stamped unmodified dedicated pool whose rule is
+        // already absent (cancelled by an earlier switch that
+        // left it live, e.g. stock residue) stashes now too.
+        final bool ownerAbsentUnmodified = ownerRuleId != null &&
+            !oldPoliciesByIdEarly.containsKey(ownerRuleId) &&
+            !nextPolicyIds.contains(ownerRuleId) &&
+            oldPool.isUnmodifiedTemplatePool;
+        if ((ownerCancelled || ownerAbsentUnmodified) &&
+            !retainedReferencedPoolIds.contains(oldPool.id)) {
+          // Cancelled rule's dedicated pool: stash, not live —
+          // not shown, not probed, restored as the same pool
+          // when its template returns.
+          sceneStashPools[oldPool.id] = oldPool;
+        } else if (ownerDiscarded &&
+            !retainedReferencedPoolIds.contains(oldPool.id)) {
+          // Discarded modified rule: its dedicated pool goes
+          // with it (a returning template clones fresh), and
+          // any stashed copy is dropped too.
+          sceneStashPools.remove(oldPool.id);
+        } else if (!isBuiltinPoolId(oldPool.id) ||
             liveReferencedPoolIds.contains(oldPool.id)) {
           pools.add(oldPool);
         } else if (isCustomizedBuiltinPool(oldPool)) {
@@ -2013,9 +2157,17 @@ class EngineController extends ChangeNotifier {
         );
     final List<FlowPolicy> policies = <FlowPolicy>[];
     for (final FlowPolicy policy in next.policies) {
+      // A modified template rule kept as a user rule overrides
+      // the target template's version whole (conditions,
+      // enabled, exit, pin, chain, fallback).
+      final FlowPolicy? retained = retainedModifiedById[policy.id];
+      if (retained != null) {
+        policies.add(retained);
+        continue;
+      }
       FlowPolicy out = policy;
       final FlowPolicy? oldPolicy = oldPoliciesById[policy.id];
-      if (mergeUserAssets) {
+      if (mergeUserAssets && !discardedPolicyIds.contains(policy.id)) {
         // Bindings to user pools are user wiring, not scene
         // wiring: they survive the template swap, including via
         // the stash when an intermediate scene had no such
@@ -2086,7 +2238,9 @@ class EngineController extends ChangeNotifier {
       // The same policy's own pin wins over another policy that
       // happened to share its pool. User scenes are snapshots:
       // their policies apply as saved.
-      if (mergeUserAssets && !out.hasDirectPin) {
+      if (mergeUserAssets &&
+          !discardedPolicyIds.contains(policy.id) &&
+          !out.hasDirectPin) {
         for (final FlowPolicy? candidate in <FlowPolicy?>[
           oldPolicy,
           out.poolId == null ? null : carry[out.poolId],
@@ -2110,10 +2264,77 @@ class EngineController extends ChangeNotifier {
       policies.add(out);
     }
 
-    // Stash the user bindings of policies the target scene does
-    // not contain, and carry earlier stash entries forward while
-    // their policy is still absent. Entries pointing at pools
-    // that did not survive (deleted) are dropped field by field.
+    // Restore stashed dedicated pools: a returning rule (or a
+    // retained rule) whose dedicated pool sits in the scene
+    // stash rebinds that same pool — never a fresh clone —
+    // and any stashed pool surviving wiring references returns
+    // live. A live dedicated pool for the rule binds the same
+    // way, so migration never overwrites its definition with
+    // a template clone.
+    ExitPool? dedicatedPoolFor(String policyId) {
+      for (final ExitPool pool in pools) {
+        if (isDedicatedPoolForRule(pool, policyId)) return pool;
+      }
+      return null;
+    }
+
+    List<FlowPolicy> rebindRestored(List<FlowPolicy> input) =>
+        input.map((FlowPolicy policy) {
+          if (policy.action.type != FlowActionType.route) return policy;
+          // Already bound to a live non-template pool (its
+          // dedicated pool or a user pool it chose): keep it.
+          if (policy.poolId != null &&
+              poolIds.contains(policy.poolId) &&
+              !isBuiltinPoolId(policy.poolId!)) {
+            return policy;
+          }
+          final ExitPool? live = dedicatedPoolFor(policy.id);
+          if (live != null) {
+            return policy.poolId == live.id
+                ? policy
+                : policy.copyWith(poolId: live.id);
+          }
+          for (final ExitPool stashed in sceneStashPools.values) {
+            if (stashed.originRuleId != policy.id) continue;
+            pools.add(stashed);
+            poolIds.add(stashed.id);
+            sceneStashPools.remove(stashed.id);
+            return policy.copyWith(poolId: stashed.id);
+          }
+          return policy;
+        }).toList();
+    final List<FlowPolicy> landedPolicies = rebindRestored(policies);
+    final List<FlowPolicy> landedPreserved = rebindRestored(preservedPolicies);
+    // Any remaining stashed pool surviving wiring references
+    // (fallback / chain hop of a retained or target rule)
+    // returns live instead of dangling into the stash.
+    final Set<String> landedReferenced = <String>{
+      for (final FlowPolicy policy in <FlowPolicy>[
+        ...landedPolicies,
+        ...landedPreserved,
+      ])
+        ...<String?>[
+          policy.poolId,
+          policy.fallbackPoolId,
+          ...policy.hopPoolIds,
+        ].whereType<String>(),
+    };
+    for (final String id in sceneStashPools.keys.toList()) {
+      if (landedReferenced.contains(id) && poolIds.add(id)) {
+        pools.add(sceneStashPools.remove(id)!);
+      }
+    }
+    // A live definition supersedes any stash copy of it.
+    sceneStashPools
+        .removeWhere((String id, ExitPool pool) => poolIds.contains(id));
+
+    // Legacy binding stash: carry earlier entries forward while
+    // their policy is still absent. No new entries are created
+    // — a cancelled unmodified template rule's record is its
+    // stashed dedicated pool, and retained rules stay live
+    // whole. Entries pointing at pools that did not survive
+    // (deleted) are dropped field by field; built-in and
+    // scene-stashed pool references survive sanitizing.
     final Map<String, PolicyPoolBinding> stash = <String, PolicyPoolBinding>{};
     if (mergeUserAssets) {
       for (final MapEntry<String, PolicyPoolBinding> entry
@@ -2124,21 +2345,9 @@ class EngineController extends ChangeNotifier {
         }
         stash[entry.key] = entry.value;
       }
-      for (final FlowPolicy policy in old.policies) {
-        if (nextPolicyIds.contains(policy.id) || policy.id.startsWith('pol-')) {
-          continue;
-        }
-        final PolicyPoolBinding binding = bindingOf(policy);
-        if (!binding.isEmpty) stash[policy.id] = binding;
-      }
       for (final String key in stash.keys.toList()) {
-        // Built-in pool references survive sanitizing even when
-        // the pool is not live in this scene: its definition is
-        // stashed (or pristine and recreated fresh), so the
-        // binding can be honoured when the policy returns. A
-        // deleted user pool's reference is still dropped.
-        final PolicyPoolBinding sanitized = _sanitizeBinding(
-            stash[key]!, <String>{...poolIds, ...builtinPoolIds});
+        final PolicyPoolBinding sanitized = _sanitizeBinding(stash[key]!,
+            <String>{...poolIds, ...builtinPoolIds, ...sceneStashPools.keys});
         if (sanitized.isEmpty) {
           stash.remove(key);
         } else {
@@ -2163,7 +2372,10 @@ class EngineController extends ChangeNotifier {
           ? old.finalPoolId
           : old.preservedFinalPoolId;
       if (candidate != null &&
-          (poolIds.contains(candidate) || isBuiltinPoolId(candidate))) {
+          (poolIds.contains(candidate) ||
+              isBuiltinPoolId(candidate) ||
+              sceneStashPools.containsKey(candidate) ||
+              stashPools.containsKey(candidate))) {
         if (next.finalDirect || !poolIds.contains(candidate)) {
           preservedFinalPoolId = candidate;
         } else {
@@ -2175,7 +2387,10 @@ class EngineController extends ChangeNotifier {
     final Set<String> nextLogicalTags =
         next.ruleSets.map((r) => r.logicalTag).toSet();
     final Set<String> preservedTags = <String>{
-      for (final FlowPolicy policy in preservedPolicies)
+      for (final FlowPolicy policy in <FlowPolicy>[
+        ...landedPreserved,
+        ...retainedModifiedById.values,
+      ])
         ...policy.flowClass.ruleSetTags,
     };
     // Rebuild per-source variants for the target scene from the
@@ -2201,7 +2416,15 @@ class EngineController extends ChangeNotifier {
             old.enabledRulesetSources,
             customTemplates: old.customRulesetTemplatesById,
           )
-        : next.ruleSets;
+        : <RuleSetRef>[
+            ...next.ruleSets,
+            // Sets a kept modified rule references that the
+            // snapshot does not carry ride along from the old
+            // profile, or the retained rule would compile away.
+            ...old.ruleSets.where((RuleSetRef r) =>
+                !nextLogicalTags.contains(r.logicalTag) &&
+                preservedTags.contains(r.logicalTag)),
+          ];
     final List<RuleSetRef> carriedRuleSets =
         sceneRuleSets.map((RuleSetRef ref) {
       if (ref.path != null && ref.path!.isNotEmpty) return ref;
@@ -2226,9 +2449,18 @@ class EngineController extends ChangeNotifier {
     // rules keep the dedicated pool their binding carried over,
     // and direct pins pass through — so scene switches neither
     // re-share pools nor accumulate clones.
+    // Retained rules sit after the guard policies (ads /
+    // private) and before the scene categories, the same slot
+    // a newly created user rule takes — never ahead of the
+    // guards, never shadowed behind the broad categories.
+    final int insertAt = newPolicyInsertionIndex(landedPolicies);
     return migrateProfileSimpleGroups(next.copyWith(
       pools: pools,
-      policies: <FlowPolicy>[...preservedPolicies, ...policies],
+      policies: <FlowPolicy>[
+        ...landedPolicies.sublist(0, insertAt),
+        ...landedPreserved,
+        ...landedPolicies.sublist(insertAt),
+      ],
       ruleSets: carriedRuleSets,
       finalPoolId: finalPoolId,
       finalDirect: next.finalDirect,
@@ -2245,6 +2477,7 @@ class EngineController extends ChangeNotifier {
           mergeUserAssets && preservedFinalPoolId == null,
       preservedBuiltinPools:
           mergeUserAssets ? stashPools : next.preservedBuiltinPools,
+      preservedScenePools: sceneStashPools,
       rulesetSource: old.rulesetSource,
       enabledRulesetSources: old.enabledRulesetSources,
       customRulesetSources: old.customRulesetSources,
@@ -2256,11 +2489,16 @@ class EngineController extends ChangeNotifier {
   void _applySceneProfile(
     RoutingProfile next, {
     bool mergeUserAssets = false,
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
   }) {
     // Keep a snapshot so applying a scene is reversible.
     _snapshot = _profile;
     _snapshotAt = DateTime.now();
-    _profile = _sceneProfileResult(next, mergeUserAssets: mergeUserAssets);
+    _profile = _sceneProfileResult(
+      next,
+      mergeUserAssets: mergeUserAssets,
+      modifiedRules: modifiedRules,
+    );
     _log('info', '已切换场景方案：${_profile.name}');
     notifyListeners();
     _persist();
@@ -2276,7 +2514,10 @@ class EngineController extends ChangeNotifier {
   /// land, without applying anything. Null for an unknown id.
   /// The template preview diffs the current profile against this
   /// actual result instead of the raw template.
-  RoutingProfile? previewPresetProfile(String presetId) {
+  RoutingProfile? previewPresetProfile(
+    String presetId, {
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+  }) {
     RoutingProfile? next = selectablePresetById(presetId);
     final bool isBuiltin = next != null;
     if (next == null) {
@@ -2285,13 +2526,62 @@ class EngineController extends ChangeNotifier {
       }
     }
     if (next == null) return null;
-    return _sceneProfileResult(next, mergeUserAssets: isBuiltin);
+    return _sceneProfileResult(
+      next,
+      mergeUserAssets: isBuiltin,
+      modifiedRules: modifiedRules,
+    );
   }
 
-  /// The profile applying user scene [scene] would land (exact
-  /// snapshot, rule-set cache / source library carried over).
-  RoutingProfile previewUserScenario(RoutingProfile scene) =>
-      _sceneProfileResult(scene.clone());
+  /// Full scene-switch preview for [targetId] (built-in
+  /// template or user scene, as [selectPreset] resolves it):
+  /// the landed profile plus core-classified cancelled /
+  /// modified / retained-user rules and stashed / restored
+  /// dedicated pools, with counts. The UI must use these
+  /// counts, not re-derive them — stock unmarked rules count
+  /// as user rules here. Null for an unknown id.
+  SceneSwitchPreview? previewSceneSwitch(
+    String targetId, {
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+  }) {
+    final RoutingProfile? landed =
+        previewPresetProfile(targetId, modifiedRules: modifiedRules);
+    if (landed == null) return null;
+    return buildSceneSwitchPreview(_profile, landed);
+  }
+
+  /// The profile applying user scene [scene] would land
+  /// (snapshot, plus modified template rules kept as user
+  /// rules under the default choice; rule-set cache / source
+  /// library carried over).
+  RoutingProfile previewUserScenario(
+    RoutingProfile scene, {
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+  }) =>
+      _sceneProfileResult(scene.clone(), modifiedRules: modifiedRules);
+
+  /// [previewSceneSwitch] for a user scene object.
+  SceneSwitchPreview previewUserScenarioSwitch(
+    RoutingProfile scene, {
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+  }) =>
+      buildSceneSwitchPreview(
+        _profile,
+        previewUserScenario(scene, modifiedRules: modifiedRules),
+      );
+
+  /// [previewSceneSwitch] for a subscription template.
+  SceneSwitchPreview previewSubscriptionTemplateSwitch(
+    SubscriptionTemplate template, {
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+  }) =>
+      buildSceneSwitchPreview(
+        _profile,
+        _sceneProfileResult(
+          template.profile.clone(),
+          modifiedRules: modifiedRules,
+        ),
+      );
 
   // -- manual live switch (pool groups) -------------
   //
@@ -2549,17 +2839,32 @@ class EngineController extends ChangeNotifier {
     // clones inherit mode/pin), it does not resurrect into
     // the live list, and nothing compiled changes (no live
     // switch, no reload, no selection timestamp).
-    if (oldPool == null && _profile.isPreservedTemplatePool(poolId)) {
-      final ExitPool stashed = _profile.preservedBuiltinPools[poolId]!;
-      _profile = _profile.copyWith(
-        preservedBuiltinPools: <String, ExitPool>{
-          ..._profile.preservedBuiltinPools,
-          poolId: stashed.copyWith(
-            selectorType: selectorType,
-            selectedNodeId: selectedNodeId ?? stashed.selectedNodeId,
-          ),
-        },
+    if (oldPool == null &&
+        (_profile.isPreservedTemplatePool(poolId) ||
+            _profile.isPreservedScenePool(poolId))) {
+      final bool sceneStashed = _profile.isPreservedScenePool(poolId);
+      final ExitPool stashed = sceneStashed
+          ? _profile.preservedScenePools[poolId]!
+          : _profile.preservedBuiltinPools[poolId]!;
+      final RoutingProfile beforeEdit = _profile;
+      final ExitPool edited = stashed.copyWith(
+        selectorType: selectorType,
+        selectedNodeId: selectedNodeId ?? stashed.selectedNodeId,
       );
+      _profile = sceneStashed
+          ? _profile.copyWith(
+              preservedScenePools: <String, ExitPool>{
+                ..._profile.preservedScenePools,
+                poolId: edited,
+              },
+            )
+          : _profile.copyWith(
+              preservedBuiltinPools: <String, ExitPool>{
+                ..._profile.preservedBuiltinPools,
+                poolId: edited,
+              },
+            );
+      if (userInitiated) _profile = _markUserEdit(beforeEdit, _profile);
       if (userInitiated &&
           (stashed.selectorType != selectorType ||
               stashed.selectedNodeId != selectedNodeId)) {
@@ -2593,7 +2898,7 @@ class EngineController extends ChangeNotifier {
     );
     final Map<String, String>? liveTargets =
         _manualLiveSwitchPlan(_profile, newProfile);
-    _profile = newProfile;
+    _profile = userInitiated ? _markUserEdit(_profile, newProfile) : newProfile;
     if (userInitiated &&
         (oldPool.selectorType != selectorType ||
             oldPool.selectedNodeId != selectedNodeId)) {
@@ -3407,6 +3712,7 @@ class EngineController extends ChangeNotifier {
   /// Enables/disables every policy bound to [poolId] (代理页分组
   /// 开关； the pool itself stays editable while disabled).
   void setPoolPoliciesEnabled(String poolId, bool enabled) {
+    final RoutingProfile beforeEdit = _profile;
     _profile = _profile.copyWith(
       policies: _profile.policies
           .map((policy) => policy.poolId == poolId
@@ -3420,6 +3726,7 @@ class EngineController extends ChangeNotifier {
           if (p.poolId == poolId) ...p.flowClass.ruleSetTags,
       });
     }
+    _profile = _markUserEdit(beforeEdit, _profile);
     notifyListeners();
     _persist();
     _reloadIfRunning();
@@ -3518,8 +3825,11 @@ class EngineController extends ChangeNotifier {
 
   /// Applies a subscription template snapshot (snapshot kept for
   /// rollback, same as importing a template profile).
-  void applySubscriptionTemplate(SubscriptionTemplate template) {
-    importProfile(template.profile.clone());
+  void applySubscriptionTemplate(
+    SubscriptionTemplate template, {
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+  }) {
+    importProfile(template.profile.clone(), modifiedRules: modifiedRules);
   }
 
   void deleteSubscriptionTemplate(String templateId) {
@@ -3558,6 +3868,7 @@ class EngineController extends ChangeNotifier {
       'preservedPolicyBindings',
       'preservedFinalPoolId',
       'preservedBuiltinPools',
+      'preservedScenePools',
     ]) {
       json.remove(key);
     }
@@ -3743,7 +4054,8 @@ class EngineController extends ChangeNotifier {
   bool discardActiveSceneEdits() {
     final RoutingProfile? scene = activeUserScene;
     if (scene == null || !activeSceneDirty) return false;
-    _applySceneProfile(scene.clone());
+    _applySceneProfile(scene.clone(),
+        modifiedRules: ModifiedRulesChoice.discard);
     return _profile.id == scene.id && !activeSceneDirty;
   }
 
@@ -3752,12 +4064,17 @@ class EngineController extends ChangeNotifier {
   /// and re-applying it
   /// resets later edits; only the rule-set cache / source
   /// library, which are not scene wiring, carry over).
-  bool applyUserScenario(RoutingProfile scene) {
+  bool applyUserScenario(
+    RoutingProfile scene, {
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.keepAsUser,
+  }) {
     if (scene.id == _profile.id &&
-        jsonEncode(scene.toJson()) == jsonEncode(_profile.toJson())) {
+        jsonEncode(scene.toJson()) == jsonEncode(_profile.toJson()) &&
+        !_profile.policies
+            .any((FlowPolicy p) => isModifiedTemplateRule(p, _profile))) {
       return false;
     }
-    _applySceneProfile(scene.clone());
+    _applySceneProfile(scene.clone(), modifiedRules: modifiedRules);
     return _profile.id == scene.id;
   }
 
@@ -3766,15 +4083,23 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Imports a template profile, keeping a snapshot for rollback.
-  void importProfile(RoutingProfile profile) {
+  /// Imports a template profile, keeping a snapshot for
+  /// rollback. Default [ModifiedRulesChoice.discard] is the
+  /// exact import; keepAsUser merges the current profile's
+  /// modified template rules into the imported wiring.
+  void importProfile(
+    RoutingProfile profile, {
+    ModifiedRulesChoice modifiedRules = ModifiedRulesChoice.discard,
+  }) {
     _snapshot = _profile;
     _snapshotAt = DateTime.now();
     // Same dedicated-pool migration as applyProfile: every
     // imported pool-bound rule lands on its own cloned pool,
     // legacy per-rule modes fold into the clone, manual pins
     // stay direct pins.
-    _profile = migrateProfileSimpleGroups(profile);
+    _profile = modifiedRules == ModifiedRulesChoice.keepAsUser
+        ? _sceneProfileResult(profile.clone(), modifiedRules: modifiedRules)
+        : migrateProfileSimpleGroups(profile);
     _log('info', '已导入策略模板：${_profile.name}');
     _persist();
     notifyListeners();
@@ -3846,13 +4171,17 @@ class EngineController extends ChangeNotifier {
         ...policy.hopPoolIds,
         policy.fallbackPoolId,
       ]) {
-        if (poolId == null ||
-            liveIds.contains(poolId) ||
-            !isBuiltinPoolId(poolId)) {
+        if (poolId == null || liveIds.contains(poolId)) {
           continue;
         }
-        final ExitPool? pool =
-            profile.preservedBuiltinPools[poolId] ?? builtinPoolById(poolId);
+        // Built-in templates heal from their stash / fresh
+        // definition; a scene-stashed dedicated pool heals
+        // back as the same pool.
+        final ExitPool? pool = profile.preservedScenePools[poolId] ??
+            (isBuiltinPoolId(poolId)
+                ? profile.preservedBuiltinPools[poolId] ??
+                    builtinPoolById(poolId)
+                : null);
         if (pool != null && liveIds.add(poolId)) healed.add(pool);
       }
     }
@@ -3862,6 +4191,11 @@ class EngineController extends ChangeNotifier {
       preservedBuiltinPools: <String, ExitPool>{
         for (final MapEntry<String, ExitPool> e
             in profile.preservedBuiltinPools.entries)
+          if (!liveIds.contains(e.key)) e.key: e.value,
+      },
+      preservedScenePools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in profile.preservedScenePools.entries)
           if (!liveIds.contains(e.key)) e.key: e.value,
       },
     );
@@ -3909,13 +4243,22 @@ class EngineController extends ChangeNotifier {
       }
     }
     final RoutingProfile oldProfile = _profile;
-    final RoutingProfile newProfile =
+    final RoutingProfile healedProfile =
         _withBuiltinPoolsHealed(_withRuleSetsEnabled(profile, pullOn));
     // Only a manual pool pin moved (structure unchanged):
     // live-switch the pool group instead of reloading. Any
-    // other difference (incl. direct-pin edits) reloads.
-    final Map<String, String>? liveTargets =
-        pullOn.isEmpty ? _manualLiveSwitchPlan(oldProfile, newProfile) : null;
+    // other difference (incl. direct-pin edits) reloads. The
+    // plan is computed before source marking, whose flag
+    // changes are not structural.
+    final Map<String, String>? liveTargets = pullOn.isEmpty
+        ? _manualLiveSwitchPlan(oldProfile, healedProfile)
+        : null;
+    // A different profile id is a wholesale replacement
+    // (import / backup / template), not an edit of the current
+    // wiring: its marking stands as arrived, no diff.
+    final RoutingProfile newProfile = healedProfile.id == oldProfile.id
+        ? _markUserEdit(oldProfile, healedProfile)
+        : healedProfile;
     _profile = newProfile;
     // A user edit that moves a manual pin clears its fault
     // explanation; unrelated edits keep it.
@@ -3995,6 +4338,7 @@ class EngineController extends ChangeNotifier {
     final FlowPolicy? existing =
         _profile.policies.where((p) => p.id == policyId).firstOrNull;
     if (existing == null) return;
+    final RoutingProfile beforeEdit = _profile;
     FlowPolicy out = existing.copyWith(
       name: name,
       action: action,
@@ -4025,7 +4369,12 @@ class EngineController extends ChangeNotifier {
           template: template,
           ruleId: policyId,
           ruleName: out.name,
-          existingPools: pools,
+          existingPools: <ExitPool>[
+            ...pools,
+            ..._profile.preservedScenePools.values,
+          ],
+          sourceTemplateId: existing.sourceTemplateId,
+          sourceModified: existing.sourceModified,
         );
         final Set<String> otherReferences = <String>{
           if (_profile.finalPoolId != null) _profile.finalPoolId!,
@@ -4092,7 +4441,7 @@ class EngineController extends ChangeNotifier {
     if (ruleSetTags != null) {
       _profile = _withRuleSetsEnabled(_profile, ruleSetTags.toSet());
     }
-    _profile = _withBuiltinPoolsHealed(_profile);
+    _profile = _markUserEdit(beforeEdit, _withBuiltinPoolsHealed(_profile));
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -4151,7 +4500,10 @@ class EngineController extends ChangeNotifier {
             template: template,
             ruleId: id,
             ruleName: flowClass.name,
-            existingPools: _profile.pools,
+            existingPools: <ExitPool>[
+              ..._profile.pools,
+              ..._profile.preservedScenePools.values,
+            ],
           );
     final policy = FlowPolicy(
       id: id,
@@ -4186,6 +4538,7 @@ class EngineController extends ChangeNotifier {
     FlowClass? flowClass,
     bool enablePolicy = false,
   }) {
+    final RoutingProfile beforeEdit = _profile;
     _profile = _profile.copyWith(
       policies: _profile.policies.map((p) {
         if (p.id != policyId) return p;
@@ -4207,6 +4560,7 @@ class EngineController extends ChangeNotifier {
     if (flowClass != null) {
       _profile = _withRuleSetsEnabled(_profile, flowClass.ruleSetTags.toSet());
     }
+    _profile = _markUserEdit(beforeEdit, _profile);
     _persist();
     notifyListeners();
     _reloadIfRunning();
@@ -4246,11 +4600,28 @@ class EngineController extends ChangeNotifier {
   /// the stash, the upsert heals it live.
   void upsertPool(ExitPool pool) {
     assertPoolUpsertValid(_profile.pools, pool);
+    final RoutingProfile beforeEdit = _profile;
     final bool liveReferenced = _profile.policies.any((FlowPolicy p) =>
             p.poolId == pool.id ||
             p.fallbackPoolId == pool.id ||
             p.hopPoolIds.contains(pool.id)) ||
         (!_profile.finalDirect && _profile.finalPoolId == pool.id);
+    if (_profile.isPreservedScenePool(pool.id) && !liveReferenced) {
+      // A stashed dedicated pool edited in place stays stashed
+      // (not shown, not probed); the edit marks it modified.
+      _profile = _markUserEdit(
+        beforeEdit,
+        _profile.copyWith(
+          preservedScenePools: <String, ExitPool>{
+            ..._profile.preservedScenePools,
+            pool.id: pool,
+          },
+        ),
+      );
+      _persist();
+      notifyListeners();
+      return;
+    }
     if (_profile.isPreservedTemplatePool(pool.id) && !liveReferenced) {
       final ExitPool? oldStashed = _profile.preservedBuiltinPools[pool.id];
       if (oldStashed != null &&
@@ -4258,11 +4629,14 @@ class EngineController extends ChangeNotifier {
               oldStashed.selectedNodeId != pool.selectedNodeId)) {
         _clearManualFailoverEvents(poolIds: <String>{pool.id});
       }
-      _profile = _profile.copyWith(
-        preservedBuiltinPools: <String, ExitPool>{
-          ..._profile.preservedBuiltinPools,
-          pool.id: pool,
-        },
+      _profile = _markUserEdit(
+        beforeEdit,
+        _profile.copyWith(
+          preservedBuiltinPools: <String, ExitPool>{
+            ..._profile.preservedBuiltinPools,
+            pool.id: pool,
+          },
+        ),
       );
       _persist();
       notifyListeners();
@@ -4282,14 +4656,22 @@ class EngineController extends ChangeNotifier {
     } else {
       pools.add(pool);
     }
-    _profile = _profile.copyWith(
-      pools: pools,
-      // A live definition supersedes any stashed one.
-      preservedBuiltinPools: <String, ExitPool>{
-        for (final MapEntry<String, ExitPool> e
-            in _profile.preservedBuiltinPools.entries)
-          if (e.key != pool.id) e.key: e.value,
-      },
+    _profile = _markUserEdit(
+      beforeEdit,
+      _profile.copyWith(
+        pools: pools,
+        // A live definition supersedes any stashed one.
+        preservedBuiltinPools: <String, ExitPool>{
+          for (final MapEntry<String, ExitPool> e
+              in _profile.preservedBuiltinPools.entries)
+            if (e.key != pool.id) e.key: e.value,
+        },
+        preservedScenePools: <String, ExitPool>{
+          for (final MapEntry<String, ExitPool> e
+              in _profile.preservedScenePools.entries)
+            if (e.key != pool.id) e.key: e.value,
+        },
+      ),
     );
     _persist();
     notifyListeners();
@@ -4330,6 +4712,11 @@ class EngineController extends ChangeNotifier {
       preservedBuiltinPools: <String, ExitPool>{
         for (final MapEntry<String, ExitPool> e
             in _profile.preservedBuiltinPools.entries)
+          if (e.key != poolId) e.key: e.value,
+      },
+      preservedScenePools: <String, ExitPool>{
+        for (final MapEntry<String, ExitPool> e
+            in _profile.preservedScenePools.entries)
           if (e.key != poolId) e.key: e.value,
       },
       clearPreservedFinalPoolId: _profile.preservedFinalPoolId == poolId,
@@ -5183,6 +5570,7 @@ class EngineController extends ChangeNotifier {
   /// (a user per-app policy moved ahead of the broad category
   /// rules it was shadowed by), so the UI can say so.
   bool setPolicyEnabled(String policyId, bool enabled) {
+    final RoutingProfile beforeEdit = _profile;
     // Enabling a policy also enables the rule-sets it references
     // (optional preset categories ship disabled together) and
     // heals its built-in purpose pool back if the scene had it
@@ -5212,6 +5600,7 @@ class EngineController extends ChangeNotifier {
       moved = before >= 0 && after >= 0 && after != before;
       if (moved) _profile = _profile.copyWith(policies: healed);
     }
+    _profile = _markUserEdit(beforeEdit, _profile);
     notifyListeners();
     _persist();
     _reloadIfRunning();
@@ -10943,6 +11332,7 @@ class EngineController extends ChangeNotifier {
     required String action,
     String? bindPolicyId,
   }) {
+    final RoutingProfile beforeEdit = _profile;
     final String tag = ref.logicalTag;
     if (bindPolicyId != null) {
       _profile = _profile.copyWith(
@@ -10957,6 +11347,7 @@ class EngineController extends ChangeNotifier {
           );
         }).toList(),
       );
+      _profile = _markUserEdit(beforeEdit, _profile);
       return;
     }
     final String key = _normalizeRulesetAction(action);
@@ -10993,6 +11384,7 @@ class EngineController extends ChangeNotifier {
           );
         }).toList(),
       );
+      _profile = _markUserEdit(beforeEdit, _profile);
       return;
     }
     final String stamp = DateTime.now().millisecondsSinceEpoch.toString();
@@ -11424,6 +11816,18 @@ class EngineController extends ChangeNotifier {
   }
 
   /// Profile edit persist: profile write-back + engine state.
+  /// The engine's single source-modification diff: every core
+  /// save path funnels its edit through here so no UI entry
+  /// point marks anything itself (see [markSourceModifications]
+  /// for the rules: template-pool edits mark nothing, a
+  /// dedicated-pool edit maps onto its rule, priority /
+  /// showOnHome / urltestUrl do not count).
+  RoutingProfile _markUserEdit(
+    RoutingProfile before,
+    RoutingProfile after,
+  ) =>
+      markSourceModifications(before, after);
+
   void _persist() {
     _detectNewPoolProbeUrlDiffs();
     _writeProfileToApp();

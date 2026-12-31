@@ -1,0 +1,187 @@
+// 首页「其他路线」折叠开关：默认展开，点标题行收起后只留
+// 展开行（显示池数），再点展开恢复；状态经 StoredState 持久
+// 记住，不进设置页。
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/engine_controller.dart';
+import 'package:skylane/core/models.dart';
+import 'package:skylane/data/app_controller.dart';
+import 'package:skylane/data/app_store.dart';
+import 'package:skylane/data/home_cards.dart';
+import 'package:skylane/data/node_view.dart';
+import 'package:skylane/ui/mock_data.dart';
+import 'package:skylane/ui/pages/dashboard_page.dart';
+
+ProxyNode _node(String id, String name, String region) => ProxyNode(
+      id: id,
+      name: name,
+      protocol: ProxyProtocol.vless,
+      server: '$id.example.com',
+      port: 443,
+      uuid: '00000000-0000-0000-0000-00000000000$id',
+      region: region,
+    );
+
+void main() {
+  test('collapsed state persists via StoredState, default expanded', () {
+    expect(StoredState().homeOtherRoutesCollapsed, isFalse);
+    expect(StoredState.fromJson(<String, dynamic>{}).homeOtherRoutesCollapsed,
+        isFalse);
+    final StoredState folded = StoredState(homeOtherRoutesCollapsed: true);
+    expect(folded.toJson()['homeOtherRoutesCollapsed'], isTrue);
+    expect(
+      StoredState.fromJson(folded.toJson()).homeOtherRoutesCollapsed,
+      isTrue,
+    );
+    // Garbage reads back as expanded, never crashes.
+    expect(
+      StoredState.fromJson(
+        <String, dynamic>{'homeOtherRoutesCollapsed': 'yes'},
+      ).homeOtherRoutesCollapsed,
+      isFalse,
+    );
+  });
+
+  testWidgets('其他路线：默认展开，收起只留展开行+池数，再展开恢复', (WidgetTester tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    addTearDown(() {
+      engine.dispose();
+      controller.dispose();
+    });
+    final List<ProxyNode> nodes = <ProxyNode>[
+      _node('1', '香港 01', 'HK'),
+      _node('2', '日本 01', 'JP'),
+    ];
+    controller.setHomeCards(<String>[HomeCards.exit]);
+    engine.applyProfile(
+      engine.profile.copyWith(
+        finalPoolId: 'pool-proxy',
+        finalDirect: false,
+        pools: <ExitPool>[
+          ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+          ExitPool(id: 'pool-stream', name: '流媒体池', includeAll: true),
+          ExitPool(id: 'pool-idle', name: '闲置池', includeAll: true),
+        ],
+        policies: const <FlowPolicy>[],
+      ),
+    );
+    // Seed engine nodes last (controller writes sync from the
+    // empty data layer in this harness).
+    engine.setNodes(nodes);
+
+    tester.view.physicalSize = const Size(720, 6400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: DashboardPage(
+            engine: engine,
+            controller: controller,
+            exits: <ExitNode>[
+              for (final ProxyNode node in nodes)
+                exitNodeOf(node, sourceName: '测试订阅'),
+            ],
+            selectedExit: exitNodeOf(nodes.first, sourceName: '测试订阅'),
+            onToggleConnection: () async {},
+            onExitSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+
+    const ValueKey<String> toggle =
+        ValueKey<String>('home-other-routes-toggle');
+    // 默认展开：两张其他路线池卡都在，标题行显示池数与收起。
+    expect(controller.homeOtherRoutesCollapsed, isFalse);
+    expect(find.text('其他路线'), findsOneWidget);
+    expect(find.text('2 个池'), findsOneWidget);
+    expect(find.text('收起'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
+        findsOneWidget);
+
+    // 点标题行收起：只留展开行（标题+池数+展开），池卡全没。
+    await tester.ensureVisible(find.byKey(toggle));
+    await tester.tap(find.byKey(toggle));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    expect(controller.homeOtherRoutesCollapsed, isTrue);
+    expect(find.text('其他路线'), findsOneWidget);
+    expect(find.text('2 个池'), findsOneWidget);
+    expect(find.text('展开'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+        findsNothing);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
+        findsNothing);
+
+    // 再点展开：池卡恢复，状态回到展开。
+    await tester.tap(find.byKey(toggle));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    expect(controller.homeOtherRoutesCollapsed, isFalse);
+    expect(find.text('收起'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
+        findsOneWidget);
+  });
+
+  testWidgets('已折叠状态进首页直接是折叠行', (WidgetTester tester) async {
+    final AppController controller = AppController();
+    final EngineController engine = EngineController(app: controller);
+    addTearDown(() {
+      engine.dispose();
+      controller.dispose();
+    });
+    final List<ProxyNode> nodes = <ProxyNode>[_node('1', '香港 01', 'HK')];
+    controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeOtherRoutesCollapsed(true);
+    engine.applyProfile(
+      engine.profile.copyWith(
+        finalPoolId: 'pool-proxy',
+        finalDirect: false,
+        pools: <ExitPool>[
+          ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+          ExitPool(id: 'pool-stream', name: '流媒体池', includeAll: true),
+        ],
+        policies: const <FlowPolicy>[],
+      ),
+    );
+    engine.setNodes(nodes);
+
+    tester.view.physicalSize = const Size(720, 6400);
+    tester.view.devicePixelRatio = 2.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Scaffold(
+          body: DashboardPage(
+            engine: engine,
+            controller: controller,
+            exits: <ExitNode>[
+              exitNodeOf(nodes.first, sourceName: '测试订阅'),
+            ],
+            selectedExit: exitNodeOf(nodes.first, sourceName: '测试订阅'),
+            onToggleConnection: () async {},
+            onExitSelected: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    expect(find.text('其他路线'), findsOneWidget);
+    expect(find.text('1 个池'), findsOneWidget);
+    expect(find.text('展开'), findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+        findsNothing);
+  });
+}

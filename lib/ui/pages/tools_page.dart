@@ -25,6 +25,7 @@ import '../widgets/common_widgets.dart';
 import '../widgets/diagnostics_panel.dart';
 import '../widgets/dns_trace_panel.dart';
 import '../widgets/local_ping_panel.dart';
+import '../widgets/exit_risk_panel.dart';
 import '../widgets/stun_nat_panel.dart';
 import 'network_page.dart';
 import 'speedtest_page.dart';
@@ -224,6 +225,22 @@ class _ToolsPageState extends State<ToolsPage> {
                 onTap: () => _openDiagnostics(
                   DiagnosticsTab.leak,
                   '泄漏检测',
+                ),
+              ),
+              SkyRow(
+                icon: Icons.shield_outlined,
+                color: AppColors.catTeal,
+                title: '出口风险检测',
+                subtitle: '看出口 IP 被标成机房/VPN/代理/Tor/滥用的情况，多源投票给参考分',
+                onTap: () => showSkyDrawer(
+                  context,
+                  title: '出口风险检测',
+                  subtitle: '手动点才查，经所选出口池；未检出不等于干净',
+                  child: ExitRiskPanel(
+                    engine: _engine,
+                    controller: _controller,
+                    embedded: true,
+                  ),
                 ),
               ),
               SkyRow(
@@ -1390,7 +1407,7 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
                 }
               }),
             ),
-            if (_action == 'switchProfile')
+            if (_action == 'switchProfile') ...<Widget>[
               SkyDropdownRow(
                 icon: Icons.swap_horiz_outlined,
                 color: AppColors.catBlue,
@@ -1402,6 +1419,26 @@ class _AutomationRuleEditorState extends State<_AutomationRuleEditor> {
                     (_targetOptions.isEmpty ? '' : _targetOptions.first.$1),
                 onChanged: (String v) => setState(() => _targetProfileId = v),
               ),
+              // Unattended switch: no preview to ask in, so the
+              // residue default is stated here instead of
+              // offered as a fake choice. Same default as the
+              // manual preview (keep edited rules as the
+              // user's own); the manual switch is where the
+              // other option lives.
+              Padding(
+                padding: const EdgeInsets.only(
+                  left: AppSpacing.s14,
+                  right: AppSpacing.s14,
+                  bottom: AppSpacing.md,
+                ),
+                child: Text(
+                  '自动切换时，旧模板里没改过的规则会取消（专属出口池一起收起，'
+                  '不留在新场景）；你改过的规则默认保留，变成你的规则继续生效。'
+                  '想连改过的也一起取消，去「策略」页手动切换时选。',
+                  style: AppText.of(context).caption(),
+                ),
+              ),
+            ],
             SkySwitchRow(
               icon: Icons.toggle_on_outlined,
               color: AppColors.catGreenStrong,

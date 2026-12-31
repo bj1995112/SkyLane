@@ -6,11 +6,56 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/l10n.dart';
 import 'package:skylane/data/exit_detail_risk.dart';
+import 'package:skylane/data/exit_probe_cache.dart';
+import 'package:skylane/data/exit_risk.dart';
 import 'package:skylane/data/home_cards.dart';
 import 'package:skylane/data/network_info.dart';
 import 'package:skylane/ui/widgets/network_card.dart';
 
+/// 三源机房报告：纯净度 85（机房扣分 -15），VPN/代理/Tor 未检出。
+ExitRiskReport fakeRiskReport(String ip) {
+  ExitRiskSourceAnswer answer(String id, String label) => ExitRiskSourceAnswer(
+        sourceId: id,
+        sourceLabel: label,
+        signals: const <ExitRiskSignal, bool?>{
+          ExitRiskSignal.tor: false,
+          ExitRiskSignal.vpn: false,
+          ExitRiskSignal.proxy: false,
+          ExitRiskSignal.relay: false,
+          ExitRiskSignal.datacenter: true,
+          ExitRiskSignal.mobile: false,
+          ExitRiskSignal.abuser: false,
+          ExitRiskSignal.crawler: false,
+        },
+        typeLabel: 'hosting',
+        operatorName: 'Example Telecom',
+        asnLabel: 'AS64500',
+        countryLabel: 'Japan',
+        providerScore: id == 'ipquery' ? 0 : null,
+        providerScoreLabel: id == 'ipquery' ? 'ipquery 风险分' : null,
+      );
+  final List<ExitRiskSourceAnswer> sources = <ExitRiskSourceAnswer>[
+    answer('ipquery', 'ipquery.io'),
+    answer('iplocate', 'iplocate.io'),
+    answer('proxycheck', 'proxycheck.io'),
+  ];
+  return ExitRiskReport(
+    ip: ip,
+    sources: sources,
+    votes: voteSignals(sources),
+    deductions: const <ExitRiskDeduction>[
+      ExitRiskDeduction(label: '机房/托管', points: -15, detail: '3/3 家检出'),
+    ],
+    fetchedAt: DateTime(2026, 12, 31, 12, 0, 0),
+    score: 85,
+    configuredSourceIds: const <String>['ipquery', 'iplocate', 'proxycheck'],
+  );
+}
+
 void main() {
+  // 出口保留缓存是进程级的：每例清空，避免上一例快照串扰。
+  setUp(ExitProbeSnapshotCache.clear);
+
   test('network card is in library and default layout after exit', () {
     expect(HomeCards.all, contains(HomeCards.network));
     final List<String> d = HomeCards.defaults;
@@ -56,7 +101,8 @@ void main() {
         'VPN 隧道');
   });
 
-  testWidgets('card renders compact dual-stack rows only', (tester) async {
+  testWidgets('gradient card: purity ring, tags, dual-stack rows',
+      (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
@@ -64,8 +110,9 @@ void main() {
           body: SingleChildScrollView(
             child: NetworkCard(
               connected: true,
-              fetcher: (_) async => const NetworkSnapshot(
-                exit: ExitIpDetail(
+              fetcher: (_) async => NetworkSnapshot(
+                fetchedAt: DateTime(2026, 12, 31, 12, 0, 0),
+                exit: const ExitIpDetail(
                   ip: '1.2.3.4',
                   country: 'Japan',
                   city: 'Tokyo',
@@ -81,6 +128,8 @@ void main() {
                 ],
                 elapsedMs: 120,
               ),
+              riskReportFetcher: (String ip, {bool force = false}) async =>
+                  fakeRiskReport(ip),
             ),
           ),
         ),
@@ -88,14 +137,30 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
+    await tester.pump();
     expect(find.text('网络出口'), findsOneWidget);
+    // 定版 A+B hero：圆环分数、地区/ASN、机房扣分与 3源标签、
+    // VPN/代理/Tor 命中、来源状态、更新+保留时长。
+    expect(find.byKey(const ValueKey<String>('network-card-gradient')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('network-purity-ring')),
+        findsOneWidget);
+    expect(find.text('85'), findsOneWidget);
+    expect(find.text('纯净度'), findsOneWidget);
+    expect(find.textContaining('AS2516 · KDDI'), findsOneWidget);
+    expect(find.textContaining('机房扣分 -15'), findsOneWidget);
+    expect(find.textContaining('3源 · 3/3 查到'), findsOneWidget);
+    expect(find.textContaining('VPN 未检出 0/3'), findsOneWidget);
+    expect(find.textContaining('代理 未检出 0/3'), findsOneWidget);
+    expect(find.textContaining('Tor 未检出 0/3'), findsOneWidget);
+    expect(find.textContaining('ipquery.io ✓'), findsOneWidget);
+    expect(find.textContaining('更新于 12:00:00 · 保留 1 小时'), findsOneWidget);
     expect(find.text('IPv4'), findsOneWidget);
     expect(find.text('1.2.3.4'), findsOneWidget);
     expect(find.textContaining('日本 · 东京 · KDDI · AS2516'), findsOneWidget);
     expect(find.text('IPv6'), findsOneWidget);
     expect(find.text('无 IPv6 出口'), findsOneWidget);
-    // Diagnostics stay in Tools: no expanded detail, local IP,
-    // EDNS resolver or source-status ledger on the home card.
+    // Local IP / EDNS resolver stay off the home card.
     expect(find.text('展开详情'), findsNothing);
     expect(find.textContaining('192.168.1.5'), findsNothing);
     expect(find.textContaining('8.8.8.8'), findsNothing);
@@ -279,8 +344,9 @@ void main() {
     expect(find.text('2001:db8::9'), findsOneWidget);
     expect(find.text('IPv6'), findsOneWidget);
     expect(find.textContaining('更新于 14:41:05'), findsOneWidget);
-    // No baseline in this snapshot: honest unknown, not a pass.
-    expect(find.textContaining('无法判定'), findsOneWidget);
+    // No baseline in this snapshot: honest unknown, not a pass
+    // (hero tag + footer line).
+    expect(find.textContaining('无法判定'), findsWidgets);
     expect(find.text('各池当前出口'), findsNothing);
     expect(find.textContaining('在用出口'), findsNothing);
     expect(find.textContaining('展开全部'), findsNothing);
@@ -383,11 +449,11 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    // Failure is explicit with one retry, not a bare 未知地区;
-    // per-source 429/timeout ledger stays in Tools diagnostics.
+    // Failure is explicit with one retry on the row (hero says
+    // 未知地区）; geo per-source ledger stays in the detail sheet.
     expect(find.textContaining('地区查询失败'), findsOneWidget);
-    expect(find.text('未知地区'), findsNothing);
-    expect(find.textContaining('无法判定'), findsOneWidget);
+    expect(find.text('未知地区'), findsOneWidget);
+    expect(find.textContaining('无法判定'), findsWidgets);
     expect(find.text('重试'), findsOneWidget);
     expect(find.textContaining('ipwho.is：HTTP 429'), findsNothing);
     expect(find.textContaining('freeipapi.com：超时'), findsNothing);
@@ -395,7 +461,7 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(calls, 2);
-    expect(find.textContaining('日本 · 东京'), findsOneWidget);
+    expect(find.textContaining('日本 · 东京'), findsNWidgets(2));
   });
 
   testWidgets('degraded refresh does not blank known geo for same IP',
@@ -431,12 +497,12 @@ void main() {
     );
     await tester.pump();
     await tester.pump();
-    expect(find.textContaining('日本 · 东京'), findsOneWidget);
+    expect(find.textContaining('日本 · 东京'), findsNWidgets(2));
     await tester.tap(find.byTooltip('刷新网络信息'));
     await tester.pump();
     await tester.pump();
     expect(calls, 2);
-    expect(find.textContaining('日本 · 东京'), findsOneWidget);
+    expect(find.textContaining('日本 · 东京'), findsNWidgets(2));
     expect(find.text('地区查询失败，可重试'), findsNothing);
   });
 
@@ -481,6 +547,8 @@ void main() {
                 proxyPort: proxyPort,
                 pools: options,
                 fetcher: fetcher,
+                riskReportFetcher: (String ip, {bool force = false}) async =>
+                    fakeRiskReport(ip),
               ),
             ),
           ),
@@ -519,7 +587,8 @@ void main() {
       await tester.pump();
       expect(find.text('203.0.113.1'), findsOneWidget);
       expect(find.text('IPv4'), findsOneWidget);
-      expect(find.textContaining('日本 · 东京'), findsOneWidget);
+      // Hero 地区 + IPv4 行地区各一份。
+      expect(find.textContaining('日本 · 东京'), findsNWidgets(2));
       expect(find.text('IPv6'), findsOneWidget);
       expect(find.textContaining('2001:db8::99'), findsOneWidget);
       // IPv6 row shows its own queried region, not 地区未查询
@@ -527,9 +596,10 @@ void main() {
       expect(find.textContaining('地区未查询'), findsNothing);
       expect(
           find.textContaining('荷兰 · 阿姆斯特丹 · Example Telecom'), findsOneWidget);
-      expect(find.textContaining('日本 · 东京'), findsOneWidget);
       expect(find.text('展开详情'), findsNothing);
-      expect(find.textContaining('未见泄漏迹象'), findsNothing);
+      // 定版标签：未见泄漏迹象 + 本池当前节点常驻 hero。
+      expect(find.textContaining('未见泄漏迹象'), findsOneWidget);
+      expect(find.textContaining('本池当前节点 HK 01（内核当前选择）'), findsOneWidget);
       expect(find.text('所选池实测'), findsOneWidget);
     });
 
@@ -550,6 +620,8 @@ void main() {
                   pools: pools,
                   fetcher: (_) async =>
                       okSnap('203.0.113.1', v6: '2001:db8::99'),
+                  riskReportFetcher: (String ip, {bool force = false}) async =>
+                      fakeRiskReport(ip),
                 ),
               ),
             ),
@@ -558,7 +630,11 @@ void main() {
       );
       await tester.pump();
       await tester.pump();
+      await tester.pump();
       expect(tester.takeException(), isNull);
+      expect(find.byKey(const ValueKey<String>('network-purity-ring')),
+          findsOneWidget);
+      expect(find.textContaining('机房扣分 -15'), findsOneWidget);
       expect(find.text('IPv4'), findsOneWidget);
       expect(find.text('IPv6'), findsOneWidget);
     });
@@ -616,8 +692,8 @@ void main() {
       expect(find.textContaining('2001:db8::99'), findsOneWidget);
       expect(find.textContaining('地区查询失败，可刷新重试'), findsOneWidget);
       expect(find.textContaining('地区未查询'), findsNothing);
-      // 日本/东京 appears only on the IPv4 row.
-      expect(find.textContaining('日本 · 东京'), findsOneWidget);
+      // 日本/东京只在 hero + IPv4 行，不借给 IPv6 行。
+      expect(find.textContaining('日本 · 东京'), findsNWidgets(2));
       expect(find.text('重试'), findsOneWidget);
     });
 
@@ -637,7 +713,7 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(find.textContaining('地区未查询'), findsOneWidget);
-      expect(find.textContaining('日本 · 东京'), findsOneWidget);
+      expect(find.textContaining('日本 · 东京'), findsNWidgets(2));
     });
 
     testWidgets('跨池失败清空旧出口，同池失败保留上次结果', (tester) async {
@@ -678,7 +754,10 @@ void main() {
       expect(find.text('未检测到'), findsWidgets);
       expect(find.text('AI'), findsOneWidget);
       expect(find.textContaining('未见泄漏迹象'), findsNothing);
-      expect(find.textContaining('无法判定'), findsOneWidget);
+      // 旧池纯净度分数不挂到新池名下。
+      expect(find.text('85'), findsNothing);
+      expect(find.textContaining('机房扣分'), findsNothing);
+      expect(find.textContaining('无法判定'), findsWidgets);
     });
 
     testWidgets('混合端口关闭：禁用选池并明示直连实测', (tester) async {
@@ -725,7 +804,7 @@ void main() {
       await tester.tap(find.text('拦截池'));
       await tester.pumpAndSettle();
       expect(find.text('203.0.113.1'), findsNothing);
-      expect(find.text('预计拦截 · 非泄漏'), findsOneWidget);
+      expect(find.text('预计拦截 · 非泄漏'), findsNWidgets(2));
       expect(find.text('预计拦截'), findsNWidgets(2));
       expect(find.textContaining('无 IPv4 出口 · 非泄漏'), findsOneWidget);
       expect(find.textContaining('无 IPv6 出口 · 非泄漏'), findsOneWidget);
@@ -781,7 +860,7 @@ void main() {
       required List<String> riskCalls,
       required List<String> hostCalls,
       NetworkSnapshot? snap,
-      ExitRiskDetail Function(String ip)? risk,
+      ExitRiskReport Function(String ip)? risk,
       ExitHostnameDetail Function(String ip)? host,
     }) =>
         MaterialApp(
@@ -793,19 +872,9 @@ void main() {
                 proxyPort: 7890,
                 pools: detailPools,
                 fetcher: (_) async => snap ?? dualSnap(),
-                riskFetcher: (String ip) async {
+                riskReportFetcher: (String ip, {bool force = false}) async {
                   riskCalls.add(ip);
-                  return risk?.call(ip) ??
-                      ExitRiskDetail(
-                        ip: ip,
-                        riskScore: 0,
-                        isDatacenter: true,
-                        isVpn: false,
-                        isProxy: false,
-                        isTor: false,
-                        isMobile: false,
-                        fetchedAt: DateTime(2026, 12, 30, 1, 3),
-                      );
+                  return risk?.call(ip) ?? fakeRiskReport(ip);
                 },
                 hostnameFetcher: (String ip) async {
                   hostCalls.add(ip);
@@ -845,8 +914,10 @@ void main() {
           .pumpWidget(detailCard(riskCalls: riskCalls, hostCalls: hostCalls));
       await tester.pump();
       await tester.pump();
-      // Manual-open only: card refresh never queries risk/hostname.
-      expect(riskCalls, isEmpty);
+      await tester.pump();
+      // Card hero queries the main-exit report once; hostname
+      // stays manual-open only.
+      expect(riskCalls, <String>['203.0.113.1']);
       expect(hostCalls, isEmpty);
 
       // Row copy button copies without opening the sheet.
@@ -864,8 +935,17 @@ void main() {
           .tap(find.byKey(const ValueKey<String>('network-exit-row-ipv4')));
       await tester.pumpAndSettle();
       expect(find.text('网络出口详情'), findsOneWidget);
+      // Opening on the main stack reuses the card report.
       expect(riskCalls, <String>['203.0.113.1']);
       expect(hostCalls, <String>['203.0.113.1']);
+      // 浅色三卡：出口信息 / 风险与纯净度 / 泄漏判定。
+      expect(find.byKey(const ValueKey<String>('exit-detail-card-exit')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('exit-detail-card-risk')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey<String>('exit-detail-card-leak')),
+          findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
       expect(find.textContaining('日本（JP）'), findsOneWidget);
       expect(find.textContaining('Osaka（大阪）'), findsWidgets);
       expect(find.text('AS64500'), findsWidgets);
@@ -875,15 +955,21 @@ void main() {
       expect(find.text('默认出口 · Proxy'), findsWidgets);
       expect(find.text('HK 01'), findsOneWidget);
       expect(find.text('内核当前选择'), findsOneWidget);
-      expect(find.textContaining('未见泄漏迹象'), findsOneWidget);
+      expect(find.textContaining('未见泄漏迹象'), findsWidgets);
       expect(find.textContaining('geojs.io'), findsWidgets);
       expect(find.text('2026-12-30 01:02:03'), findsOneWidget);
-      // Risk: derived type, score caveat, false = 未检出 (never 否）,
-      // and no blacklist row is invented.
-      expect(find.textContaining('机房（按 ipquery 标记派生）'), findsOneWidget);
-      expect(find.textContaining('ipquery 风险分，非概率；0 不代表住宅/干净，机房单独不加分'),
-          findsOneWidget);
-      expect(find.text('未检出'), findsWidgets);
+      // Risk card: purity bar + all-field sections; false =
+      // 未检出 (never 否）, no blacklist row invented, key
+      // fields present as rows awaiting ipapi.
+      expect(find.textContaining('风险较低 · 纯净度参考分'), findsOneWidget);
+      expect(find.textContaining('类型：机房/托管'), findsOneWidget);
+      expect(find.textContaining('未检出不等于干净/住宅'), findsOneWidget);
+      expect(find.textContaining('匿名与代理'), findsOneWidget);
+      expect(find.textContaining('VPN 服务商'), findsWidgets);
+      expect(find.textContaining('滥用分'), findsWidgets);
+      expect(find.textContaining('纯净度扣分明细'), findsOneWidget);
+      expect(find.textContaining('填 ipapi.is 免费 key 后自动加入'), findsOneWidget);
+      expect(find.textContaining('未检出'), findsWidgets);
       expect(find.text('否'), findsNothing);
       expect(find.textContaining('黑名单'), findsNothing);
 
@@ -925,8 +1011,26 @@ void main() {
           exit: ExitIpDetail(ip: '203.0.113.1', source: 'api.ipify.org'),
           baseline: DirectBaseline(ip: '198.51.100.7'),
         ),
-        risk: (String ip) =>
-            ExitRiskDetail(ip: ip, errorKind: 'http', statusCode: 429),
+        risk: (String ip) {
+          final List<ExitRiskSourceAnswer> sources = <ExitRiskSourceAnswer>[
+            for (final String id in kExitRiskDefaultSourceIds)
+              ExitRiskSourceAnswer(
+                sourceId: id,
+                sourceLabel: id,
+                errorKind: 'http',
+                statusCode: 429,
+              ),
+          ];
+          return ExitRiskReport(
+            ip: ip,
+            sources: sources,
+            votes: voteSignals(sources),
+            deductions: const <ExitRiskDeduction>[],
+            fetchedAt: DateTime(2026, 12, 30, 1, 3),
+            scoreBlockedReason: '证据不足：0/3 家查到',
+            configuredSourceIds: kExitRiskDefaultSourceIds,
+          );
+        },
         host: (String ip) => ExitHostnameDetail(ip: ip, noRecord: true),
       ));
       await tester.pump();
@@ -936,9 +1040,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('未知'), findsWidgets);
       expect(find.textContaining('未知（无 PTR 记录）'), findsOneWidget);
-      expect(find.textContaining('未知（HTTP 429'), findsOneWidget);
+      // 三家全失败：不给分 + 每家状态明示，不编造类型。
+      expect(find.textContaining('证据不足，不给分'), findsOneWidget);
+      expect(find.textContaining('暂时没查到（http 429）'), findsWidgets);
       expect(find.textContaining('黑名单'), findsNothing);
-      expect(find.textContaining('按 ipquery 标记派生'), findsNothing);
+      expect(find.textContaining('类型：暂时没查到'), findsOneWidget);
 
       await tester
           .tap(find.byKey(const ValueKey<String>('exit-detail-switch-ipv6')));
@@ -966,8 +1072,8 @@ void main() {
       expect(find.textContaining('Japan（JP）'), findsOneWidget);
       expect(find.textContaining('日本'), findsNothing);
       expect(find.text('Osaka'), findsWidgets);
-      expect(find.text('Not detected'), findsWidgets);
-      expect(find.textContaining('not a probability'), findsOneWidget);
+      expect(find.textContaining('not detected'), findsWidgets);
+      expect(find.textContaining('does not mean clean'), findsOneWidget);
     });
 
     testWidgets('抽屉 320px + 2x 字号可滚动无溢出、触控≥44', (tester) async {
@@ -988,17 +1094,9 @@ void main() {
                   proxyPort: 7890,
                   pools: detailPools,
                   fetcher: (_) async => dualSnap(),
-                  riskFetcher: (String ip) async {
+                  riskReportFetcher: (String ip, {bool force = false}) async {
                     riskCalls.add(ip);
-                    return ExitRiskDetail(
-                      ip: ip,
-                      riskScore: 0,
-                      isDatacenter: true,
-                      isVpn: false,
-                      isProxy: false,
-                      isTor: false,
-                      isMobile: false,
-                    );
+                    return fakeRiskReport(ip);
                   },
                   hostnameFetcher: (String ip) async {
                     hostCalls.add(ip);
@@ -1034,12 +1132,15 @@ void main() {
             .height,
         greaterThanOrEqualTo(44),
       );
-      await tester.drag(
-          find.byKey(const ValueKey<String>('exit-detail-scroll')),
-          const Offset(0, -400));
+      await tester.scrollUntilVisible(
+        find.textContaining('纯净度扣分明细'),
+        300,
+        scrollable: find.byType(Scrollable).last,
+      );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.textContaining('ipquery 风险分'), findsOneWidget);
+      expect(find.textContaining('纯净度扣分明细'), findsOneWidget);
+      expect(find.textContaining('数据源'), findsWidgets);
     });
   });
 }

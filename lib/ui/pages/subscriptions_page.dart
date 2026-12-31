@@ -84,6 +84,7 @@ int proxyPageSyncSignature({
       Object.hashAll(poolTimings),
       minuteBucket,
     );
+
 /// Share-link schemes that count as ONE node link for the
 /// link <-> self-built-form conversion. http/https are excluded on
 /// purpose: a single http(s) URL in the protocol-address entry has
@@ -1587,8 +1588,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           templates: widget.controller.customImportTemplates,
           onSaveTemplate: widget.controller.saveCustomImportTemplate,
           onImport: (String raw,
-                  {required core.ImportFormatChoice format,
-                  core.CustomImportTemplate? customTemplate}) async {
+              {required core.ImportFormatChoice format,
+              core.CustomImportTemplate? customTemplate}) async {
             final core.ProxyNode? single =
                 singleShareLinkNodeForSelfBuilt(raw, format: format);
             if (single != null) {
@@ -1630,8 +1631,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         },
       );
       if (result == null || !mounted) return false;
-      final core.ProxyNode candidate =
-          normalizeSelfBuiltManualNode(result);
+      final core.ProxyNode candidate = normalizeSelfBuiltManualNode(result);
       final ({core.ProxyNode? node, bool backToForm}) resolution =
           await resolveSelfBuiltManualSave(
         context,
@@ -4435,30 +4435,36 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final String name = nameController.text.trim().isEmpty
         ? (existing?.name ?? '新代理链')
         : nameController.text.trim();
+    // Editing an existing chain copies the stored pool and
+    // changes only name / hops: rebuilding a fresh ExitPool
+    // here dropped originRuleId / originPoolId /
+    // generatedByRule and the source-template marker (a
+    // rule-dedicated or template chain silently became a plain
+    // user pool), plus the owning subscription, probe URL and
+    // show-on-home flag that had to be hand-carried. copyWith
+    // keeps every marker; the engine diff then marks the pool
+    // (and its owning rule) modified if the hops changed.
+    final core.ExitPool? oldPool = existing == null
+        ? null
+        : widget.engine!.profile.poolOrPreservedById(existing.id);
     widget.engine!.upsertPool(
-      core.ExitPool(
-        id: existing?.id ?? 'chain-${DateTime.now().millisecondsSinceEpoch}',
-        name: name,
-        nodeIds: List<String>.of(hops),
-        selectorType: core.SelectorType.manual,
-        selectedNodeId: hops.last,
-        chainNodeIds: List<String>.of(hops),
-        // Editing an imported chain must keep its owning
-        // subscription, or the next re-import appends a duplicate
-        // instead of replacing this pool in place.
-        sourceSubscriptionId: existing == null
-            ? null
-            : widget.engine!.profile
-                .poolById(existing.id)
-                ?.sourceSubscriptionId,
-        // Keep the chain pool's own probe URL across a hop edit.
-        urltestUrl: existing == null
-            ? null
-            : widget.engine!.profile.poolById(existing.id)?.urltestUrl,
-        showOnHome: existing == null
-            ? true
-            : widget.engine!.profile.poolById(existing.id)?.showOnHome ?? true,
-      ),
+      oldPool == null
+          ? core.ExitPool(
+              id: existing?.id ??
+                  'chain-${DateTime.now().millisecondsSinceEpoch}',
+              name: name,
+              nodeIds: List<String>.of(hops),
+              selectorType: core.SelectorType.manual,
+              selectedNodeId: hops.last,
+              chainNodeIds: List<String>.of(hops),
+            )
+          : oldPool.copyWith(
+              name: name,
+              nodeIds: List<String>.of(hops),
+              selectorType: core.SelectorType.manual,
+              selectedNodeId: hops.last,
+              chainNodeIds: List<String>.of(hops),
+            ),
     );
     showSkySnackBar(context, '代理链「$name」已保存（${hops.length} 跳）');
   }

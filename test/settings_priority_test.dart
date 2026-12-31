@@ -153,8 +153,7 @@ void main() {
   }
 
   group('端口冲突统一校验', () {
-    testWidgets('混合端口不得与局域网/Clash/SOCKS/HTTP 相同，0=关闭有说明',
-        (tester) async {
+    testWidgets('混合端口不得与局域网/Clash/SOCKS/HTTP 相同，0=关闭有说明', (tester) async {
       final (_, EngineController engine) = await pumpSettings(
         tester,
         tune: (AppSettings s) => s
@@ -180,8 +179,7 @@ void main() {
         ('1083', 'HTTP 入站端口'),
       ]) {
         await submitField(tester, '混合入站端口', value);
-        expect(find.text('混合入站端口与$clash相同，未保存'), findsOneWidget,
-            reason: value);
+        expect(find.text('混合入站端口与$clash相同，未保存'), findsOneWidget, reason: value);
         expect(engine.profile.mixedPort, 7890, reason: value);
       }
 
@@ -190,8 +188,7 @@ void main() {
       expect(find.textContaining('混合入站已关闭'), findsOneWidget);
     });
 
-    testWidgets('局域网端口非法不静默回退，开启与改端口都查冲突，关闭时可先改',
-        (tester) async {
+    testWidgets('局域网端口非法不静默回退，开启与改端口都查冲突，关闭时可先改', (tester) async {
       final (AppController controller, _) = await pumpSettings(
         tester,
         tune: (AppSettings s) => s
@@ -222,8 +219,7 @@ void main() {
         await submitField(tester, '局域网端口', value);
         expect(find.text('局域网端口需为 1–65535 的整数，未保存'), findsOneWidget,
             reason: value);
-        expect(find.textContaining('局域网端口已保存'), findsNothing,
-            reason: value);
+        expect(find.textContaining('局域网端口已保存'), findsNothing, reason: value);
         expect(s.lanPort, 7890, reason: value);
         expect(s.lanShareEnabled, isFalse, reason: value);
       }
@@ -235,8 +231,7 @@ void main() {
         ('1083', 'HTTP 入站端口'),
       ]) {
         await submitField(tester, '局域网端口', value);
-        expect(find.text('局域网端口与$clash相同，未保存'), findsOneWidget,
-            reason: value);
+        expect(find.text('局域网端口与$clash相同，未保存'), findsOneWidget, reason: value);
         expect(s.lanPort, 7890, reason: value);
       }
 
@@ -276,8 +271,7 @@ void main() {
       await tapRow(tester, 'Clash API 兼容');
       expect(find.text('开启 Clash API？'), findsNothing);
       expect(s.clashApiEnabled, isFalse);
-      expect(find.textContaining('Clash API 端口与混合入站端口相同，未开启'),
-          findsOneWidget);
+      expect(find.textContaining('Clash API 端口与混合入站端口相同，未开启'), findsOneWidget);
 
       for (final (String value, String clash) in <(String, String)>[
         ('7891', '局域网端口'),
@@ -331,8 +325,7 @@ void main() {
         ('1083', 'HTTP 入站端口'),
       ]) {
         await submitField(tester, 'SOCKS 入站端口', value);
-        expect(find.text('端口与$clash相同，未保存'), findsOneWidget,
-            reason: value);
+        expect(find.text('端口与$clash相同，未保存'), findsOneWidget, reason: value);
         expect(s.socksInboundPort, 0, reason: value);
       }
       await submitField(tester, 'SOCKS 入站端口', '1082');
@@ -381,8 +374,7 @@ void main() {
       expect(engine.profile.mixedPort, 1081);
     });
 
-    testWidgets('内核高级推荐：9090 被 SOCKS 占时 Clash 端口保持当前',
-        (tester) async {
+    testWidgets('内核高级推荐：9090 被 SOCKS 占时 Clash 端口保持当前', (tester) async {
       final (AppController controller, _) = await pumpSettings(
         tester,
         tune: (AppSettings s) => s
@@ -400,8 +392,7 @@ void main() {
       expect(controller.settings.socksInboundPort, 0);
     });
 
-    testWidgets('一键全部推荐：预览按组顺序模拟，混合端口恢复且预览一致',
-        (tester) async {
+    testWidgets('一键全部推荐：预览按组顺序模拟，混合端口恢复且预览一致', (tester) async {
       final (AppController controller, EngineController engine) =
           await pumpSettings(
         tester,
@@ -458,8 +449,7 @@ void main() {
       expect(engine.probeUrlScheduleWouldApplyImmediately(30), isFalse);
     });
 
-    testWidgets('首次开启立即到期先确认，取消不开启不覆盖，确认才应用',
-        (tester) async {
+    testWidgets('首次开启立即到期先确认，取消不开启不覆盖，确认才应用', (tester) async {
       final (_, EngineController engine) = await pumpSettings(
         tester,
         tuneEngine: (EngineController e) => e.setProfile(_poolsProfile()),
@@ -599,15 +589,13 @@ void main() {
           ..urltestIntervalMinutes = 5,
       );
       await openRecommended(tester, '测速规则');
-      expect(find.textContaining('全局测速网址将恢复为默认网址，未测通'),
-          findsOneWidget);
+      expect(find.textContaining('全局测速网址将恢复为默认网址，未测通'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
 
       await tapKey(tester, 'recommended-all');
       await tester.pumpAndSettle();
-      expect(find.textContaining('全局测速网址将恢复为默认网址，未测通'),
-          findsOneWidget);
+      expect(find.textContaining('全局测速网址将恢复为默认网址，未测通'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
     });
@@ -620,7 +608,7 @@ void main() {
         language: SkyLanguage.english,
         tune: (AppSettings s) => s.tlsSkipVerify = true,
       );
-      expect(find.text('Restore recommended settings'), findsNWidgets(12));
+      expect(find.text('Restore recommended settings'), findsNWidgets(13));
       expect(find.text('Recommended'), findsNothing);
 
       await openRecommended(tester, 'TLS');
@@ -629,8 +617,7 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('DNS 抽屉恢复推荐标题同为 Restore recommended settings',
-        (tester) async {
+    testWidgets('DNS 抽屉恢复推荐标题同为 Restore recommended settings', (tester) async {
       tester.view.physicalSize = const Size(390, 12000);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -657,8 +644,8 @@ void main() {
       await tester.pump();
       expect(find.text('Restore recommended settings'), findsWidgets);
       await openRecommended(tester, 'DNS 服务器');
-      expect(find.text('Restore recommended settings · DNS 服务器'),
-          findsOneWidget);
+      expect(
+          find.text('Restore recommended settings · DNS 服务器'), findsOneWidget);
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
     });

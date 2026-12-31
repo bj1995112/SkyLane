@@ -13,6 +13,7 @@ import '../core/probe_auth.dart' show generateRandomPassword;
 import '../core/presets.dart' show defaultProfile, mergeImportedProfile;
 import '../core/ruleset_updater.dart' show sanitizeImportedRulesetRef;
 import 'app_store.dart';
+import 'exit_probe_cache.dart' show ExitProbeRetention;
 import 'home_cards.dart';
 import 'node_probe.dart';
 import 'subscription_diff.dart';
@@ -328,6 +329,36 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
+  /// 首页「其他路线」折叠状态（默认展开，持久记住；只在
+  /// 首页标题行切换，不进设置页）。
+  bool get homeOtherRoutesCollapsed => _state.homeOtherRoutesCollapsed;
+
+  void setHomeOtherRoutesCollapsed(bool collapsed) {
+    if (_state.homeOtherRoutesCollapsed == collapsed) return;
+    _state.homeOtherRoutesCollapsed = collapsed;
+    _persist();
+  }
+
+  /// 首页「流量与会话」卡折叠状态（默认展开，持久记住；只在
+  /// 卡片标题旁切换，不进设置页）。
+  bool get homeTrafficCollapsed => _state.homeTrafficCollapsed;
+
+  void setHomeTrafficCollapsed(bool collapsed) {
+    if (_state.homeTrafficCollapsed == collapsed) return;
+    _state.homeTrafficCollapsed = collapsed;
+    _persist();
+  }
+
+  /// 流量卡折叠样式（卡片右上角选择，持久记住，不进设置页）。
+  HomeTrafficCollapsedStyle get homeTrafficCollapsedStyle =>
+      _state.homeTrafficCollapsedStyle;
+
+  void setHomeTrafficCollapsedStyle(HomeTrafficCollapsedStyle style) {
+    if (_state.homeTrafficCollapsedStyle == style) return;
+    _state.homeTrafficCollapsedStyle = style;
+    _persist();
+  }
+
   List<ProxyNode> get manualNodes => _state.manualNodes;
   List<ProxyNode> get allNodes => _state.allNodes;
 
@@ -446,6 +477,7 @@ class AppController extends ChangeNotifier {
   Future<void> load() async {
     _state = await _store.load();
     _loaded = true;
+    ExitProbeRetention.minutes = settings.exitProbeRetentionMinutes;
     for (final String notice in _state.loadNotices) {
       _log('warn', notice);
     }
@@ -784,6 +816,7 @@ class AppController extends ChangeNotifier {
           _sanitizeImportedProfile(restored.importedProfileBases[key]!);
     }
     _state = restored;
+    ExitProbeRetention.minutes = settings.exitProbeRetentionMinutes;
     _persist();
   }
 
@@ -818,6 +851,7 @@ class AppController extends ChangeNotifier {
   /// (stack/MTU/TLS/LAN/per-app/...) actually changed.
   void updateSettings(void Function(AppSettings settings) mutate) {
     mutate(settings);
+    ExitProbeRetention.minutes = settings.exitProbeRetentionMinutes;
     _persist();
   }
 

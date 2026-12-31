@@ -1,11 +1,16 @@
-/// 首页「网络出口」卡片：借鉴 Bettbox 模块化首页 Widget 的
-/// 紧凑形态，只常驻用户每天要看的三件事——所选出口池、
-/// IPv4 / IPv6 出口与地区。泄漏判定细节、来源状态、本地
-/// 网络等诊断信息不再堆在首页，统一留在工具页泄漏检测 /
-/// 网络诊断（同一套判定，见 data/network_info.dart 的
-/// assessExitLeak 与 data/net_diagnostics.dart）；首页只在
-/// 疑似泄漏 / 预计拦截 / 无法判定等需要行动时用一行状态
-/// 提醒，不冒充证明。
+/// 首页「网络出口」卡片（浅色定版 A+B）：奶油淡紫渐变卡，
+/// 常驻纯净度进度圆环、地区 / ASN / 本池当前节点、机房扣分
+/// 与泄漏 / 数据源标签、VPN / 代理 / Tor 命中、IPv4 / IPv6
+/// 两行（地区 + 复制）、各数据源状态与更新时间 / 保留时长。
+///
+/// 纯净度来自多源风险报告（data/exit_risk.dart：默认无 key
+/// 三家投票，填了 ipapi.is key 自动加入补字段；结果按 IP
+/// 缓存 3 天、失败源冷却，见该文件口径）。测到出口 IP 后
+/// 经所选池探针凭据查询，与出口测量同一条路线；同一 IP
+/// 不重复查（解析器缓存），换池 / 换出口旧分数立即清掉，
+/// 不把旧 IP 的分数挂到新出口名下。未检出只说未检出，
+/// 证据不足不给分，泄漏标签只按 assessExitLeak 判定说
+/// 未见泄漏迹象 / 疑似 / 部分未测，不冒充证明。
 ///
 /// 检测请求经本地混合入站发出并带 `probe-<poolId>` 凭据，
 /// 编译器把该用户置顶路由到对应出口池（见
@@ -18,10 +23,10 @@
 /// 数据全部实测（见 data/network_info.dart）：自身包被
 /// 排除出 TUN，未连接显示直连基线并明示；混合端口关闭
 /// 时不可选池、明示直连实测且不作泄漏判定。跨池 /
-/// 断开 / 探针不可用时旧快照清空，不把旧池出口挂到新
-/// 池名下；同池刷新失败保留上次结果并标注。点 IP 行主体
-/// 打开出口详情底部抽屉（可切换 IPv4 / IPv6，风险与主机名
-/// 只在打开抽屉时经所选池查询，见 data/exit_detail_risk.dart），
+/// 断开 / 探针不可用时旧快照清空。点 IP 行主体打开出口
+/// 详情底部抽屉（IPv4 / IPv6 页签，浅色三卡：出口信息 /
+/// 风险纯净度进度条 + 全字段 / 泄漏判定；主机名只在打开
+/// 抽屉时经所选池查询，见 data/exit_detail_risk.dart），
 /// 行内复制按钮保留原复制交互，右上角手动刷新。
 library;
 
@@ -34,9 +39,12 @@ import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
 import '../../core/probe_auth.dart';
 import '../../data/exit_detail_risk.dart';
+import '../../data/exit_probe_cache.dart';
+import '../../data/exit_risk.dart';
+import '../../data/exit_risk_keys.dart';
 import '../../data/geo_names_zh.dart';
 import '../../data/network_info.dart';
-import 'section_card.dart';
+import 'exit_risk_report_view.dart';
 
 /// One selectable measurement exit on the network card: the
 /// default exit (default pool or direct) or one exit pool.
@@ -89,10 +97,13 @@ class NetworkProbeOption {
       poolId == null ? kProbeDirectUsername : probeUsernameForPool(poolId!);
 }
 
-/// Injectable detail-sheet lookups for tests; production
-/// routes them through the selected pool (see
-/// data/exit_detail_risk.dart).
-typedef ExitRiskFetcher = Future<ExitRiskDetail> Function(String ip);
+/// Injectable lookups for tests; production routes them
+/// through the selected pool. The risk report is the
+/// multi-source purity report (data/exit_risk.dart); the
+/// hostname lookup runs only when the detail sheet opens
+/// (data/exit_detail_risk.dart).
+typedef ExitRiskReportFetcher = Future<ExitRiskReport> Function(String ip,
+    {bool force});
 typedef ExitHostnameFetcher = Future<ExitHostnameDetail> Function(String ip);
 
 class NetworkCard extends StatefulWidget {
@@ -107,8 +118,9 @@ class NetworkCard extends StatefulWidget {
     this.fallbackUsername,
     this.fallbackPassword,
     this.ipv6Mode = 'tunnel',
+    this.exitRiskSources = const <String>[],
     this.fetcher,
-    this.riskFetcher,
+    this.riskReportFetcher,
     this.hostnameFetcher,
   });
 
@@ -139,12 +151,20 @@ class NetworkCard extends StatefulWidget {
   /// Settings IPv6 three-state, for honest leak wording.
   final String ipv6Mode;
 
+  /// Settings 出口风险检测勾选的数据源 id（AppSettings.
+  /// exitRiskSources）。空 = 默认无 key 三家；ipapi 勾选且
+  /// 已填 key 时作为第四家加入（与工具页同一口径）。
+  final List<String> exitRiskSources;
+
   /// Injectable for tests; receives the selected option.
   final Future<NetworkSnapshot> Function(NetworkProbeOption? selected)? fetcher;
 
-  /// Injectable for tests; called only when the detail sheet
-  /// is opened / switched to a stack with a measured IP.
-  final ExitRiskFetcher? riskFetcher;
+  /// Injectable for tests; called with the measured main
+  /// exit IP (and from the detail sheet for the other stack
+  /// / a manual re-check). Production queries the default
+  /// checked sources (default three, plus ipapi.is when
+  /// checked and a key is saved).
+  final ExitRiskReportFetcher? riskReportFetcher;
   final ExitHostnameFetcher? hostnameFetcher;
 
   @override
@@ -169,6 +189,40 @@ class _NetworkCardState extends State<NetworkCard> {
   String? _selectedKey;
   Timer? _retestTimer;
 
+  /// Multi-source purity report for [_reportIp] (the measured
+  /// main exit). Cleared the moment the exit IP changes so a
+  /// previous exit's score never hangs under a new exit.
+  ExitRiskReport? _report;
+  String? _reportIp;
+  bool _riskLoading = false;
+  int _riskGeneration = 0;
+
+  /// Timeout timers for the risk fetch, cancelled on
+  /// dispose so a hung key-store / disk cache can neither
+  /// spin the ring forever nor outlive the card.
+  final Set<Timer> _riskTimers = <Timer>{};
+
+  /// [future] or null after [limit], whichever first.
+  Future<T?> _raceTimeout<T>(Future<T> future, Duration limit) {
+    final Completer<T?> completer = Completer<T?>();
+    late final Timer timer;
+    timer = Timer(limit, () {
+      _riskTimers.remove(timer);
+      if (!completer.isCompleted) completer.complete(null);
+    });
+    _riskTimers.add(timer);
+    future.then((T value) {
+      timer.cancel();
+      _riskTimers.remove(timer);
+      if (!completer.isCompleted) completer.complete(value);
+    }, onError: (Object _) {
+      timer.cancel();
+      _riskTimers.remove(timer);
+      if (!completer.isCompleted) completer.complete(null);
+    });
+    return completer.future;
+  }
+
   NetworkProbeOption? get _selected {
     for (final NetworkProbeOption option in widget.pools) {
       if (option.key == _selectedKey) return option;
@@ -182,12 +236,20 @@ class _NetworkCardState extends State<NetworkCard> {
   @override
   void initState() {
     super.initState();
+    // 首页懒加载列表滑走即销毁本卡、滑回重挂：先恢复上次
+    // 所选池，再走保留缓存（时长内不重测，见
+    // data/exit_probe_cache.dart），而不是每次滑动都检测。
+    _selectedKey = ExitProbeSnapshotCache.peekSelectedKey;
     _refresh();
   }
 
   @override
   void dispose() {
     _retestTimer?.cancel();
+    for (final Timer timer in _riskTimers) {
+      timer.cancel();
+    }
+    _riskTimers.clear();
     super.dispose();
   }
 
@@ -225,7 +287,9 @@ class _NetworkCardState extends State<NetworkCard> {
       '${widget.connected}:${widget.proxyPort}:$_probeUsable:'
       '${selected?.key}:${selected?.poolId}:'
       '${selected?.expectsDirect}:'
-      '${selected?.effectiveExpectsBlock}';
+      '${selected?.effectiveExpectsBlock}:'
+      // 测量来源不同（测试注入的 fetcher）不共用保留缓存。
+      '${identityHashCode(widget.fetcher)}';
 
   @override
   void didUpdateWidget(NetworkCard oldWidget) {
@@ -237,20 +301,32 @@ class _NetworkCardState extends State<NetworkCard> {
         !widget.pools.any((NetworkProbeOption o) => o.key == _selectedKey)) {
       _selectedKey = null;
     }
+    if (sanitizeExitRiskSourceIds(oldWidget.exitRiskSources).join(',') !=
+        sanitizeExitRiskSourceIds(widget.exitRiskSources).join(',')) {
+      // 设置里改了勾选：只按新源集合重查当前出口的风险
+      // 报告，不重测出口本身。
+      _ensureRiskReport(_snap?.exit?.ip, _selected, force: true);
+    }
     if (oldWidget.connected != widget.connected ||
         oldWidget.proxyPort != widget.proxyPort ||
         oldWidget.refreshKey != widget.refreshKey ||
         oldWidget.probeAvailable != widget.probeAvailable ||
         oldWidget.ipv6Mode != widget.ipv6Mode ||
         _poolsSignatureOf(oldWidget) != _poolsSignature) {
+      // 保留时长内且出口未变（refreshKey 未变）时 _refresh
+      // 直接用缓存不发请求；refreshKey 变化（内核换节点等）
+      // 或上下文变化才真测。手动模式只认手动刷新/切池。
       _refresh();
       // Node switches hot-reload the kernel asynchronously; the
       // first probe can still exit via the old node, so retest
-      // once the reload has had time to land.
+      // once the reload has had time to land. 手动模式不自动
+      // 复测（用户明确选了手动刷新才测）。
       _retestTimer?.cancel();
-      if (widget.connected) {
+      if (widget.connected &&
+          oldWidget.refreshKey != widget.refreshKey &&
+          !ExitProbeRetention.manualOnly) {
         _retestTimer = Timer(const Duration(seconds: 3), () {
-          if (mounted) _refresh();
+          if (mounted) _refresh(force: true);
         });
       }
     }
@@ -261,10 +337,35 @@ class _NetworkCardState extends State<NetworkCard> {
           '${o.key}:${o.name}:${o.expectsDirect}:${o.effectiveExpectsBlock}')
       .join('|');
 
-  Future<void> _refresh() async {
-    final int gen = ++_generation;
+  /// [force] = 手动刷新/重试/切池：无视保留缓存真测。
+  /// 非 force 时先查保留缓存（时长内同上下文同 refreshKey
+  /// 直接显示缓存 + 更新时间，不发请求）。
+  Future<void> _refresh({bool force = false}) async {
     final NetworkProbeOption? selected = _selected;
     final String context = _contextOf(selected);
+    if (!force) {
+      final ExitProbeCacheEntry? cached = ExitProbeSnapshotCache.usable(
+        context: context,
+        refreshKey: widget.refreshKey,
+      );
+      if (cached != null) {
+        _generation++;
+        if (mounted) {
+          setState(() {
+            _snap = cached.snapshot;
+            _snapContext = context;
+            _loading = false;
+          });
+        } else {
+          _snap = cached.snapshot;
+          _snapContext = context;
+          _loading = false;
+        }
+        _ensureRiskReport(cached.snapshot.exit?.ip, selected);
+        return;
+      }
+    }
+    final int gen = ++_generation;
     setState(() {
       _loading = true;
       // Cross-pool / disconnect / probe-availability change:
@@ -276,6 +377,10 @@ class _NetworkCardState extends State<NetworkCard> {
       if (_snapContext != context) {
         _snap = null;
         _snapContext = null;
+        _report = null;
+        _reportIp = null;
+        _riskLoading = false;
+        _riskGeneration++;
       }
     });
     final NetworkSnapshot snap = await (widget.fetcher?.call(selected) ??
@@ -327,7 +432,109 @@ class _NetworkCardState extends State<NetworkCard> {
         _snap = merged;
       }
       _loading = false;
+      // 写入保留缓存：滑走再滑回时长内直接显示这一份。
+      if (_snap != null) {
+        ExitProbeSnapshotCache.store(ExitProbeCacheEntry(
+          context: context,
+          refreshKey: widget.refreshKey,
+          snapshot: _snap!,
+          selectedKey: selected?.key,
+        ));
+      }
     });
+    _ensureRiskReport(_snap?.exit?.ip, selected);
+  }
+
+  /// Fetch (or reuse) the purity report for the measured
+  /// main exit [ip], routed via the same selected pool as
+  /// the exit measurement. Same IP is never re-queried here
+  /// (the resolver's per-IP cache covers reopening / sliding
+  /// back); a changed IP clears the old report first.
+  void _ensureRiskReport(String? ip, NetworkProbeOption? selected,
+      {bool force = false}) {
+    if (ip == null || ip.isEmpty) return;
+    if (_reportIp == ip && (_report != null || _riskLoading) && !force) {
+      return;
+    }
+    final int gen = ++_riskGeneration;
+    if (mounted) {
+      setState(() {
+        if (_reportIp != ip) _report = null;
+        _reportIp = ip;
+        _riskLoading = true;
+      });
+    } else {
+      if (_reportIp != ip) _report = null;
+      _reportIp = ip;
+      _riskLoading = true;
+    }
+    _fetchRiskReport(ip, selected, force: force).then((ExitRiskReport r) {
+      if (!mounted || gen != _riskGeneration || _reportIp != ip) return;
+      setState(() {
+        _report = r;
+        _riskLoading = false;
+      });
+    }).catchError((Object _) {
+      if (!mounted || gen != _riskGeneration || _reportIp != ip) return;
+      setState(() => _riskLoading = false);
+    });
+  }
+
+  Future<ExitRiskReport> _fetchRiskReport(
+    String ip,
+    NetworkProbeOption? selected, {
+    bool force = false,
+  }) async {
+    final ExitRiskReportFetcher? injected = widget.riskReportFetcher;
+    if (injected != null) return injected(ip, force: force);
+    // 跟随设置勾选（空 = 默认无 key 三家）；ipapi 勾选后
+    // 读 key 加入补字段（与工具页 exit_risk_panel 同一
+    // 口径，字段进详情对应区见 exit_risk_report_view.dart）。
+    // key 读取与整轮查询都带超时兜底：安全存储/磁盘缓存
+    // 卡住时降级/超时报告，不让圆环无限转圈。
+    final List<String> sourceIds =
+        sanitizeExitRiskSourceIds(widget.exitRiskSources);
+    final String? key = sourceIds.contains('ipapi')
+        ? await _raceTimeout<String?>(
+            exitRiskKeyStore.read(ExitRiskKeyKind.ipapi),
+            const Duration(seconds: 2))
+        : null;
+    final ExitRiskReport? report = await _raceTimeout(
+      exitRiskResolver.check(
+        ip,
+        enabledSourceIds: sourceIds,
+        get: proxiedRiskHttpGet(
+          proxyPort: widget.proxyPort,
+          username: _measureUsername(selected),
+          password: _measurePassword,
+        ),
+        ipapiKey: key,
+        forceRefresh: force,
+      ),
+      const Duration(seconds: 15),
+    );
+    if (report != null) return report;
+    {
+      final List<ExitRiskSourceAnswer> sources = <ExitRiskSourceAnswer>[
+        for (final String id in sourceIds)
+          ExitRiskSourceAnswer(
+            sourceId: id,
+            sourceLabel: kExitRiskSourcePresets
+                .firstWhere((ExitRiskSourcePreset p) => p.id == id)
+                .label,
+            errorKind: 'timeout',
+          ),
+      ];
+      return ExitRiskReport(
+        ip: ip,
+        sources: sources,
+        votes: voteSignals(sources),
+        deductions: const <ExitRiskDeduction>[],
+        fetchedAt: DateTime.now(),
+        scoreBlockedReason: '证据不足：查询超时',
+        configuredSourceIds: sourceIds,
+      );
+    }
   }
 
   Future<void> _copy(String value, String label) async {
@@ -364,27 +571,78 @@ class _NetworkCardState extends State<NetworkCard> {
         _familyState(context, exit, snap, selected, ipv6: false);
     final ({String ip, String detail, bool failed}) v6 =
         _familyState(context, exit, snap, selected, ipv6: true);
-    return SectionCard(
-      title: context.pick('网络出口', 'Network exit'),
-      accentColor: context.palette.primarySolid,
-      trailing: IconButton(
-        tooltip: context.tr('刷新网络信息'),
-        onPressed: _loading ? null : _refresh,
-        icon: _loading
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.refresh, size: 20),
+    final SkyPalette palette = context.palette;
+    // 奶油淡紫渐变：奶油面 → 主色淡染。全部由 palette
+    // token 派生，浅色主题是定版的奶油淡紫，深色主题自动
+    // 变成深底淡紫，不写死色值。
+    final Color cream = palette.surfaceElevated;
+    final Color lavender = Color.alphaBlend(
+        palette.primaryGradientStart.withValues(alpha: 0.22), cream);
+    final Color lavenderDeep = Color.alphaBlend(
+        palette.primaryGradientStart.withValues(alpha: 0.38), cream);
+    return Container(
+      key: const ValueKey<String>('network-card-gradient'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[cream, lavender, lavenderDeep],
+          stops: const <double>[0, 0.55, 1],
+        ),
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: palette.border),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: palette.shadowColor,
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+            spreadRadius: -14,
+          ),
+        ],
       ),
+      padding: const EdgeInsets.all(AppSpacing.cardPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 3,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: palette.primarySolid,
+                  borderRadius: BorderRadius.circular(AppRadius.pill),
+                ),
+              ),
+              const SizedBox(width: AppSpacing.sm),
+              Expanded(
+                child: Text(
+                  context.pick('网络出口', 'Network exit'),
+                  style: AppText.of(context).sectionTitle().copyWith(
+                      fontSize: AppType.subtitle, fontWeight: FontWeight.w700),
+                ),
+              ),
+              IconButton(
+                tooltip: context.tr('刷新网络信息'),
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                onPressed: _loading ? null : () => _refresh(force: true),
+                icon: _loading
+                    ? const SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.refresh, size: 20),
+              ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
           if (widget.connected && widget.pools.isNotEmpty) ...<Widget>[
             _poolSelector(context, selected),
             const SizedBox(height: AppSpacing.md),
           ],
+          _hero(context, exit, selected, leak),
+          const SizedBox(height: AppSpacing.md),
           _exitRow(context,
               ipv6: false,
               state: v4,
@@ -398,11 +656,180 @@ class _NetworkCardState extends State<NetworkCard> {
               snap: snap,
               selected: selected,
               leak: leak),
+          if (_report != null) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            ExitRiskHitChips(report: _report!),
+            const SizedBox(height: AppSpacing.sm),
+            ExitRiskSourceChips(report: _report!),
+          ] else if (_riskLoading) ...<Widget>[
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              context.pick(
+                  '纯净度检测中（多源查询等齐合并）…', 'Checking purity across sources…'),
+              style: AppText.of(context).caption(),
+            ),
+          ],
           const SizedBox(height: AppSpacing.md),
           _footer(context, snap, leak),
         ],
       ),
     );
+  }
+
+  /// Hero：纯净度圆环 + 地区 / ASN / 节点 + 标签（机房扣分 /
+  /// 泄漏 / 数据源数）。窄屏或大字号时圆环与文字上下排，
+  /// 标签自动换行，不挤压截断。
+  Widget _hero(
+    BuildContext context,
+    ExitIpDetail? exit,
+    NetworkProbeOption? selected,
+    LeakAssessment? leak,
+  ) {
+    final ExitRiskReport? report = _report;
+    final bool chinese = !context.l10n.isEnglish;
+    final String region = exit == null
+        ? context.pick('地区待测', 'Region pending')
+        : exit.hasGeo
+            ? exit.locationLabelFor(chinese: chinese)
+            : context.pick('未知地区', 'Unknown region');
+    final List<String> asnParts = <String>[
+      if (exit?.asn != null && exit!.asn!.isNotEmpty) exit.asn!,
+      if (exit?.isp != null && exit!.isp!.isNotEmpty) exit.isp!,
+    ];
+    final String node = !widget.connected
+        ? context.pick('直连基线（未连接）', 'Direct baseline')
+        : _mixedClosed
+            ? context.pick('直连实测（混合端口关闭）', 'Direct (mixed port closed)')
+            : (selected?.nodeLabel.isNotEmpty ?? false)
+                ? '${context.pick('本池当前节点', 'Current node')} '
+                    '${selected!.nodeLabel}'
+                    '${selected.basisLabel.isEmpty ? '' : '（${selected.basisLabel}）'}'
+                : context.pick('本池当前节点 未知', 'Current node unknown');
+    final Widget ring = PurityRing(
+      key: const ValueKey<String>('network-purity-ring'),
+      score: report?.score,
+      loading: _riskLoading || _loading,
+    );
+    final Widget info = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          region,
+          style: AppText.of(context).body().copyWith(
+                fontSize: AppType.bodyStrong,
+                fontWeight: FontWeight.w700,
+              ),
+        ),
+        if (asnParts.isNotEmpty) ...<Widget>[
+          const SizedBox(height: AppSpacing.xxs),
+          Text(asnParts.join(' · '), style: AppText.of(context).bodySmall()),
+        ],
+        const SizedBox(height: AppSpacing.xxs),
+        Text(node, style: AppText.of(context).bodySmall()),
+        const SizedBox(height: AppSpacing.sm),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          children: <Widget>[
+            ..._heroTags(context, report, leak),
+          ],
+        ),
+        if (report != null && report.score == null) ...<Widget>[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            report.scoreBlockedReason ??
+                context.pick('证据不足，不给分', 'Not enough evidence'),
+            style: AppText.of(context).caption(context.palette.warning),
+          ),
+        ],
+      ],
+    );
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final double textScale = MediaQuery.textScalerOf(context).scale(1);
+        if (constraints.maxWidth < 270 || textScale > 1.3) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              ring,
+              const SizedBox(height: AppSpacing.md),
+              info,
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            ring,
+            const SizedBox(width: AppSpacing.lg),
+            Expanded(child: info),
+          ],
+        );
+      },
+    );
+  }
+
+  /// Hero 标签：机房扣分（有扣分项才显示并带分值）、泄漏
+  /// 判定、数据源数（x源 · y/x 查到）。没测到的不编标签。
+  List<Widget> _heroTags(
+    BuildContext context,
+    ExitRiskReport? report,
+    LeakAssessment? leak,
+  ) {
+    final List<Widget> tags = <Widget>[];
+    if (report != null) {
+      for (final ExitRiskDeduction d in report.deductions) {
+        if (d.label.contains('机房')) {
+          tags.add(RiskTagChip(
+            label: context.pick('机房扣分 ${d.points}', 'Datacenter ${d.points}'),
+            color: context.palette.warning,
+          ));
+        }
+      }
+      final int configured = report.configuredSourceIds.length;
+      if (configured > 0) {
+        tags.add(RiskTagChip(
+          label: context.pick(
+              '$configured源 · ${report.answeredSources}/$configured 查到'
+                  '${report.fromCache ? ' · 缓存' : ''}',
+              '$configured sources · ${report.answeredSources}/$configured'
+                  '${report.fromCache ? ' · cached' : ''}'),
+          color: report.allAnswered
+              ? context.palette.primarySolid
+              : context.palette.warning,
+        ));
+      }
+    }
+    if (widget.connected && leak != null) {
+      final (String label, Color color) = switch (leak.level) {
+        LeakBadgeLevel.ok => (
+            context.pick('未见泄漏迹象', 'No leak signs seen'),
+            context.palette.success,
+          ),
+        LeakBadgeLevel.partial => (
+            context.pick('部分未测到', 'Partly unmeasured'),
+            context.palette.textSecondary,
+          ),
+        LeakBadgeLevel.suspect => (
+            context.pick('疑似泄漏', 'Possible leak'),
+            context.palette.warning,
+          ),
+        LeakBadgeLevel.expectedDirect => (
+            context.pick('预计直连', 'Expected direct'),
+            context.palette.primarySolid,
+          ),
+        LeakBadgeLevel.expectedBlock => (
+            context.pick('预计拦截 · 非泄漏', 'Expected block'),
+            context.palette.primarySolid,
+          ),
+        LeakBadgeLevel.unknown => (
+            context.pick('泄漏无法判定', 'Leak unknown'),
+            context.palette.textMuted,
+          ),
+      };
+      tags.add(RiskTagChip(label: label, color: color));
+    }
+    return tags;
   }
 
   /// One family's resident state: the measured IP (or an honest
@@ -548,7 +975,8 @@ class _NetworkCardState extends State<NetworkCard> {
         vertical: AppSpacing.sm,
       ),
       decoration: BoxDecoration(
-        color: context.palette.surfaceMuted,
+        // 渐变卡上的浅色内嵌行（定版 A+B）。
+        color: context.palette.surface,
         borderRadius: BorderRadius.circular(AppRadius.lg),
         border: Border.all(color: context.palette.border),
       ),
@@ -657,9 +1085,10 @@ class _NetworkCardState extends State<NetworkCard> {
   }
 
   /// Open the exit-detail bottom sheet on the tapped stack.
-  /// Risk / hostname lookups start only now (and on stack
-  /// switch inside the sheet), routed via the same selected
-  /// pool as the exit measurement.
+  /// The hostname lookup starts only now (and on stack switch
+  /// inside the sheet); the risk report reuses the card's
+  /// measured report for the main exit and queries the other
+  /// stack on switch, all via the same selected pool.
   Future<void> _openExitDetail(
     BuildContext context, {
     required bool ipv6,
@@ -689,8 +1118,10 @@ class _NetworkCardState extends State<NetworkCard> {
         mixedClosed: _mixedClosed,
         probeAvailable: widget.probeAvailable,
         leak: leak,
-        riskFetcher: widget.riskFetcher ??
-            (String ip) => exitDetailRiskResolver.fetchRisk(ip, get: get),
+        riskReportFetcher: (String ip, {bool force = false}) =>
+            _fetchRiskReport(ip, selected, force: force),
+        initialReport: _report,
+        initialReportIp: _reportIp,
         hostnameFetcher: widget.hostnameFetcher ??
             (String ip) => exitDetailRiskResolver.fetchHostname(ip, get: get),
       ),
@@ -720,7 +1151,7 @@ class _NetworkCardState extends State<NetworkCard> {
                 vertical: AppSpacing.sm,
               ),
               decoration: BoxDecoration(
-                color: context.palette.surfaceMuted,
+                color: context.palette.surface,
                 borderRadius: BorderRadius.circular(AppRadius.pill),
                 border: Border.all(color: context.palette.border),
               ),
@@ -830,7 +1261,8 @@ class _NetworkCardState extends State<NetworkCard> {
     );
     if (!mounted || chosen == null || chosen.key == _selected?.key) return;
     setState(() => _selectedKey = chosen.key);
-    _refresh();
+    // 切池是用户主动动作：无视保留缓存，按新池真测。
+    _refresh(force: true);
   }
 
   /// One-line footer: measurement scope / actionable status on
@@ -882,7 +1314,7 @@ class _NetworkCardState extends State<NetworkCard> {
                   minimumSize: const Size(44, 44),
                   tapTargetSize: MaterialTapTargetSize.padded,
                 ),
-                onPressed: _refresh,
+                onPressed: () => _refresh(force: true),
                 child: Text(context.pick('重试', 'Retry')),
               ),
           ],
@@ -978,21 +1410,24 @@ class _NetworkCardState extends State<NetworkCard> {
     if (at == null) return null;
     String two(int v) => v.toString().padLeft(2, '0');
     final String time = '${two(at.hour)}:${two(at.minute)}:${two(at.second)}';
-    return context.pick('更新于 $time', 'Updated $time');
+    final String retention = ExitProbeRetention.label(
+        ExitProbeRetention.minutes,
+        english: context.l10n.isEnglish);
+    return context.pick(
+        '更新于 $time · 保留 $retention', 'Updated $time · kept $retention');
   }
 }
 
-/// Exit-detail bottom sheet: one stack at a time (switchable
-/// IPv4 / IPv6, opening on the tapped stack), showing only
-/// measured data — IP, region, ASN / ISP, timezone, hostname,
-/// selected pool + node + basis, leak verdict, data source and
-/// update time — plus the on-demand ipquery risk block.
-/// Anything not measured reads 未知； there are no blacklist /
-/// proxy-protocol rows because no compliant source backs them
-/// (see data/exit_detail_risk.dart). Risk and hostname are
-/// queried when the sheet opens / switches to a stack with a
-/// measured IP (cached per IP in the data layer), never on
-/// card refresh and never retried on close.
+/// Exit-detail bottom sheet （浅色定版三卡）: IPv4 / IPv6
+/// 页签切换（打开在点开的那一栈），三张浅色卡——出口信息
+/// （IP / 地区 / ASN / 运营商 / 时区 / 主机名 / 所选池 /
+/// 节点 / 依据 / 数据来源与各源状态 / 更新时间）、风险与
+/// 纯净度（进度条 + 多源报告全字段分区，填了 ipapi.is key
+/// 的字段自动进对应区）、泄漏判定（未见迹象绿卡）。只展示
+/// 实测数据，没测到的读未知 / 暂时没查到；没有黑名单 /
+/// 代理协议行（无合规来源支撑，见 data/exit_detail_risk.dart
+/// 与 data/exit_risk.dart 口径）。主机名在打开 / 切栈时经
+/// 所选池查询（按 IP 缓存），关抽屉不重试。
 class _ExitDetailSheet extends StatefulWidget {
   const _ExitDetailSheet({
     required this.initialIpv6,
@@ -1007,7 +1442,9 @@ class _ExitDetailSheet extends StatefulWidget {
     required this.mixedClosed,
     required this.probeAvailable,
     required this.leak,
-    required this.riskFetcher,
+    required this.riskReportFetcher,
+    required this.initialReport,
+    required this.initialReportIp,
     required this.hostnameFetcher,
   });
 
@@ -1023,7 +1460,12 @@ class _ExitDetailSheet extends StatefulWidget {
   final bool mixedClosed;
   final bool probeAvailable;
   final LeakAssessment? leak;
-  final ExitRiskFetcher riskFetcher;
+  final ExitRiskReportFetcher riskReportFetcher;
+
+  /// Card's already-measured report for the main exit, so
+  /// opening the sheet on that stack does not re-query.
+  final ExitRiskReport? initialReport;
+  final String? initialReportIp;
   final ExitHostnameFetcher hostnameFetcher;
 
   @override
@@ -1036,10 +1478,11 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
   /// One in-flight / settled lookup per IP for this sheet
   /// session, so switching back and forth never re-queries
   /// (the data layer's per-IP cache covers reopening).
-  final Map<String, Future<ExitRiskDetail>> _riskByIp =
-      <String, Future<ExitRiskDetail>>{};
+  final Map<String, Future<ExitRiskReport>> _riskByIp =
+      <String, Future<ExitRiskReport>>{};
   final Map<String, Future<ExitHostnameDetail>> _hostByIp =
       <String, Future<ExitHostnameDetail>>{};
+  bool _rechecking = false;
 
   ExitIpDetail? get _detail => _ipv6 ? widget.v6Detail : widget.v4Detail;
   ({String ip, String detail, bool failed}) get _state =>
@@ -1049,14 +1492,17 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
   @override
   void initState() {
     super.initState();
+    final ExitRiskReport? initial = widget.initialReport;
+    final String? initialIp = widget.initialReportIp;
+    if (initial != null && initialIp != null) {
+      _riskByIp[initialIp] = Future<ExitRiskReport>.value(initial);
+    }
     _ensureLookups(_detail?.ip);
   }
 
   void _ensureLookups(String? ip) {
     if (ip == null || ip.isEmpty) return;
-    _riskByIp[ip] ??= widget
-        .riskFetcher(ip)
-        .catchError((Object _) => ExitRiskDetail(ip: ip, errorKind: 'network'));
+    _riskByIp[ip] ??= widget.riskReportFetcher(ip);
     _hostByIp[ip] ??= widget.hostnameFetcher(ip).catchError(
         (Object _) => ExitHostnameDetail(ip: ip, errorKind: 'network'));
   }
@@ -1065,6 +1511,20 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
     if (ipv6 == _ipv6) return;
     setState(() => _ipv6 = ipv6);
     _ensureLookups(_detail?.ip);
+  }
+
+  /// 重新检测（绕过缓存）：只重查当前栈风险报告。
+  Future<void> _recheck(String ip) async {
+    setState(() => _rechecking = true);
+    final Future<ExitRiskReport> future =
+        widget.riskReportFetcher(ip, force: true);
+    _riskByIp[ip] = future;
+    try {
+      await future;
+    } catch (_) {
+      // FutureBuilder 展示失败态，不在这里吞掉重查入口。
+    }
+    if (mounted) setState(() => _rechecking = false);
   }
 
   Future<void> _copy(String value, String label) async {
@@ -1100,7 +1560,7 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
               Row(
                 children: <Widget>[
@@ -1122,32 +1582,27 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
               const SizedBox(height: AppSpacing.sm),
               _stackSwitch(context),
               const SizedBox(height: AppSpacing.md),
-              ..._basicRows(context, detail, chinese, unknown),
-              const SizedBox(height: AppSpacing.md),
-              _sectionTitle(
-                  context, context.pick('风险（ipquery）', 'Risk (ipquery)')),
-              if (ip == null)
-                _detailRow(
-                  context,
-                  context.pick('风险', 'Risk'),
-                  context.pick('未知（无 $_family 出口，未查询）',
-                      'Unknown (no $_family exit, not queried)'),
-                )
-              else
-                FutureBuilder<ExitRiskDetail>(
-                  future: _riskByIp[ip],
-                  builder: (BuildContext context,
-                      AsyncSnapshot<ExitRiskDetail> snap) {
-                    if (!snap.hasData) {
-                      return _detailRow(
-                        context,
-                        context.pick('风险', 'Risk'),
-                        context.pick('查询中…', 'Checking…'),
-                      );
-                    }
-                    return _riskRows(context, snap.data!, chinese, unknown);
-                  },
+              DetailLightCard(
+                key: const ValueKey<String>('exit-detail-card-exit'),
+                title: context.pick('出口信息', 'Exit information'),
+                icon: Icons.public_outlined,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: _basicRows(context, detail, chinese, unknown),
                 ),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              DetailLightCard(
+                key: const ValueKey<String>('exit-detail-card-risk'),
+                title: context.pick('风险与纯净度', 'Risk & purity'),
+                icon: Icons.shield_outlined,
+                child: _riskCard(context, ip, unknown),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              LeakVerdictCard(
+                key: const ValueKey<String>('exit-detail-card-leak'),
+                leak: widget.leak,
+              ),
             ],
           ),
         ),
@@ -1155,6 +1610,7 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
     );
   }
 
+  /// IPv4 / IPv6 页签：胶囊轨道，选中为实心主色。
   Widget _stackSwitch(BuildContext context) {
     Widget option(bool ipv6) {
       final bool selected = _ipv6 == ipv6;
@@ -1176,7 +1632,7 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
               decoration: BoxDecoration(
                 color: selected
                     ? context.palette.primarySolid
-                    : context.palette.surfaceMuted,
+                    : context.palette.surface,
                 borderRadius: BorderRadius.circular(AppRadius.pill),
                 border: Border.all(color: context.palette.border),
               ),
@@ -1195,24 +1651,19 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
       );
     }
 
-    return Row(
-      children: <Widget>[
-        option(false),
-        const SizedBox(width: AppSpacing.sm),
-        option(true),
-      ],
-    );
-  }
-
-  Widget _sectionTitle(BuildContext context, String title) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
-      child: Text(
-        title,
-        style: AppText.of(context).body().copyWith(
-              fontWeight: FontWeight.w700,
-              color: context.palette.primarySolid,
-            ),
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.xs),
+      decoration: BoxDecoration(
+        color: context.palette.capsuleTrack,
+        borderRadius: BorderRadius.circular(AppRadius.pill),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Row(
+        children: <Widget>[
+          option(false),
+          const SizedBox(width: AppSpacing.sm),
+          option(true),
+        ],
       ),
     );
   }
@@ -1311,9 +1762,15 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
         ? '${detail!.source}'
             '${detail.geoFromCache ? context.pick('（本地缓存）', ' (cached)') : ''}'
         : unknown;
-    final LeakAssessment? leak = widget.leak;
+    // 本栈地区查询的各源状态（成功/超时/冷却…），全展示。
+    final List<GeoSourceStatus> geoStatuses = <GeoSourceStatus>[
+      if (detail != null) ...detail.sourceStatuses,
+      if ((detail?.sourceStatuses.isEmpty ?? true) && widget.snapshot != null)
+        ...(_ipv6
+            ? widget.snapshot!.ipv6GeoSourceStatuses
+            : widget.snapshot!.geoSourceStatuses),
+    ];
     return <Widget>[
-      _sectionTitle(context, context.pick('出口信息', 'Exit information')),
       if (ip == null)
         _detailRow(
           context,
@@ -1355,26 +1812,13 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
             ? selected.basisLabel
             : unknown,
       ),
-      _detailRow(
-        context,
-        context.pick('泄漏判定', 'Leak check'),
-        leak?.headline ?? unknown,
-      ),
-      if (leak != null)
-        for (final LeakFinding finding in leak.findings)
-          Padding(
-            padding: const EdgeInsets.only(
-                left: 96 + AppSpacing.sm, bottom: AppSpacing.xs),
-            child: Text(
-              '· ${finding.detail}',
-              style: AppText.of(context).bodySmall().copyWith(
-                    color: finding.suspect
-                        ? context.palette.warning
-                        : context.palette.textSecondary,
-                  ),
-            ),
-          ),
       _detailRow(context, context.pick('数据来源', 'Data source'), sourceValue),
+      if (geoStatuses.isNotEmpty)
+        _detailRow(
+          context,
+          context.pick('来源状态', 'Source status'),
+          geoStatuses.map((GeoSourceStatus st) => st.displayLine).join('\n'),
+        ),
       _detailRow(
         context,
         context.pick('更新时间', 'Updated'),
@@ -1423,98 +1867,80 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
     );
   }
 
-  Widget _riskRows(
-    BuildContext context,
-    ExitRiskDetail risk,
-    bool chinese,
-    String unknown,
-  ) {
-    if (!risk.ok) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          _detailRow(
-            context,
-            context.pick('风险', 'Risk'),
-            '$unknown（${_failureLabel(context, risk.errorKind, risk.statusCode)}）',
-          ),
-          Padding(
-            padding: const EdgeInsets.only(
-                left: 96 + AppSpacing.sm, bottom: AppSpacing.xs),
-            child: Text(
-              context.pick(
-                '来源 ipquery.io；查询失败不作推断，稍后重新打开详情可重试',
-                'Source: ipquery.io; a failed lookup is not inferred, '
-                    'reopen the details to retry',
-              ),
-              style: AppText.of(context).caption(),
-            ),
-          ),
-        ],
+  /// 风险卡内容：纯净度进度条 + 命中标签 + 全字段分区 +
+  /// 来源状态与重新检测。无出口不查询、明示未知。
+  Widget _riskCard(BuildContext context, String? ip, String unknown) {
+    if (ip == null) {
+      return _detailRow(
+        context,
+        context.pick('风险', 'Risk'),
+        context.pick(
+            '未知（无 $_family 出口，未查询）', 'Unknown (no $_family exit, not queried)'),
       );
     }
-    String flag(bool? v) => v == null
-        ? unknown
-        : v
-            ? context.pick('是', 'Yes')
-            : context.pick('未检出', 'Not detected');
-    final List<ExitRiskTag> tags = risk.derivedTags;
-    final String typeValue = tags.isEmpty
-        ? unknown
-        : tags.map((ExitRiskTag t) => _tagLabel(context, t)).join(' · ');
-    final String scoreValue =
-        risk.riskScore == null ? unknown : _formatScore(risk.riskScore!);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        _detailRow(
-          context,
-          context.pick('类型', 'Type'),
-          '$typeValue'
-          '${context.pick('（按 ipquery 标记派生）', ' (derived from ipquery flags)')}',
-        ),
-        _detailRow(context, context.pick('风险分', 'Risk score'), scoreValue),
-        Padding(
-          padding: const EdgeInsets.only(
-              left: 96 + AppSpacing.sm, bottom: AppSpacing.xs),
-          child: Text(
-            context.pick(
-              'ipquery 风险分，非概率；0 不代表住宅/干净，机房单独不加分',
-              'ipquery risk score, not a probability; 0 does not mean '
-                  'residential / clean, datacenter alone adds nothing',
+    return FutureBuilder<ExitRiskReport>(
+      future: _riskByIp[ip],
+      builder: (BuildContext context, AsyncSnapshot<ExitRiskReport> snap) {
+        if (snap.hasError) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _detailRow(
+                context,
+                context.pick('风险', 'Risk'),
+                context.pick(
+                    '未知（查询失败，不作推断）', 'Unknown (lookup failed, not inferred)'),
+              ),
+              _recheckButton(context, ip),
+            ],
+          );
+        }
+        if (!snap.hasData) {
+          return _detailRow(
+            context,
+            context.pick('风险', 'Risk'),
+            context.pick('查询中…（多源等齐合并）', 'Checking…'),
+          );
+        }
+        final ExitRiskReport report = snap.data!;
+        final bool hasIpapi = report.configuredSourceIds.contains('ipapi');
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            PurityProgressBar(report: report),
+            const SizedBox(height: AppSpacing.md),
+            ExitRiskHitChips(report: report),
+            const SizedBox(height: AppSpacing.sm),
+            ExitRiskSourceChips(report: report),
+            ExitRiskReportSections(report: report),
+            const SizedBox(height: AppSpacing.sm),
+            Text(
+              '${_sourceLine(context, report.configuredSourceIds.join(' + '), report.fetchedAt, report.fromCache)}'
+              '${hasIpapi ? '' : context.pick('；填 ipapi.is 免费 key 后自动加入，补 VPN 服务商/滥用分等字段', '; add an ipapi.is key to fill more fields')}'
+              '${context.pick('；「未检出」只是这几家没查到，不代表干净', '; "not detected" only means these sources did not flag it')}',
+              style: AppText.of(context).caption(),
             ),
-            style: AppText.of(context).caption(),
-          ),
-        ),
-        _detailRow(
-            context, context.pick('机房', 'Datacenter'), flag(risk.isDatacenter)),
-        _detailRow(context, 'VPN', flag(risk.isVpn)),
-        _detailRow(
-            context, context.pick('公开代理', 'Public proxy'), flag(risk.isProxy)),
-        _detailRow(context, 'Tor', flag(risk.isTor)),
-        _detailRow(
-            context, context.pick('移动网络', 'Mobile'), flag(risk.isMobile)),
-        Padding(
-          padding: const EdgeInsets.only(
-              left: 96 + AppSpacing.sm, bottom: AppSpacing.xs),
-          child: Text(
-            '${_sourceLine(context, 'ipquery.io', risk.fetchedAt, risk.fromCache)}'
-            '${context.pick('；「未检出」只是 ipquery 未命中，不代表干净', '; "not detected" only means ipquery did not flag it')}',
-            style: AppText.of(context).caption(),
-          ),
-        ),
-      ],
+            _recheckButton(context, ip),
+          ],
+        );
+      },
     );
   }
 
-  String _tagLabel(BuildContext context, ExitRiskTag tag) => switch (tag) {
-        ExitRiskTag.tor => 'Tor',
-        ExitRiskTag.vpn => 'VPN',
-        ExitRiskTag.publicProxy => context.pick('公开代理', 'Public proxy'),
-        ExitRiskTag.datacenter => context.pick('机房', 'Datacenter'),
-        ExitRiskTag.mobile => context.pick('移动', 'Mobile'),
-        ExitRiskTag.noneDetected => context.pick('未检出', 'None detected'),
-      };
+  Widget _recheckButton(BuildContext context, String ip) {
+    return Align(
+      alignment: Alignment.centerRight,
+      child: TextButton.icon(
+        key: const ValueKey<String>('exit-detail-risk-recheck'),
+        style: TextButton.styleFrom(minimumSize: const Size(0, 44)),
+        onPressed: _rechecking ? null : () => _recheck(ip),
+        icon: const Icon(Icons.refresh, size: 16),
+        label: Text(_rechecking
+            ? context.pick('检测中…', 'Checking…')
+            : context.pick('重新检测（绕过缓存）', 'Re-check')),
+      ),
+    );
+  }
 
   /// Province / city: Chinese UI shows the provider's English
   /// text plus the Chinese mapping when one is listed
@@ -1575,9 +2001,6 @@ class _ExitDetailSheetState extends State<_ExitDetailSheet> {
     return context.pick('来源 $source · 查询于 ${_formatTime(at)}$cache',
         'Source: $source · checked ${_formatTime(at)}$cache');
   }
-
-  String _formatScore(num score) =>
-      score == score.roundToDouble() ? '${score.toInt()}' : '$score';
 
   String _formatTime(DateTime at) {
     String two(int v) => v.toString().padLeft(2, '0');

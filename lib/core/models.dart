@@ -1129,6 +1129,8 @@ class ExitPool {
     this.originPoolId,
     this.generatedByRule = false,
     this.showOnHome = true,
+    this.sourceTemplateId,
+    this.sourceModified = false,
   })  : urltestUrl = _normalizedUrltestUrl(urltestUrl),
         nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[],
@@ -1281,6 +1283,34 @@ class ExitPool {
   /// switch, not a second setting.
   final bool showOnHome;
 
+  /// Built-in template （场景模板 id, e.g. `preset-full`) this
+  /// pool came from when that template was applied: a preset
+  /// template pool itself, or the dedicated pool cloned for one
+  /// of its rules. Null = a user pool (self-made / imported /
+  /// cloned for a user rule) — including every pool in JSON
+  /// saved before source marking existed, which therefore
+  /// counts as a user asset and is never cancelled by a scene
+  /// switch. See [FlowPolicy.sourceTemplateId].
+  final String? sourceTemplateId;
+
+  /// True once the user edits this template-sourced pool
+  /// (members / mode / pin / …) through a core save path (see
+  /// [markSourceModifications]). A modified dedicated pool is
+  /// stashed — not dropped — when its unmodified template rule
+  /// is cancelled by a scene switch, and restored as the same
+  /// pool when the template returns. Meaningless (false) when
+  /// [sourceTemplateId] is null.
+  final bool sourceModified;
+
+  /// Whether this pool was stamped by applying a built-in
+  /// template (see [sourceTemplateId]).
+  bool get isTemplateSourced => sourceTemplateId != null;
+
+  /// Template-sourced and never edited since: scene switches
+  /// may cancel / stash it with its rule.
+  bool get isUnmodifiedTemplatePool =>
+      sourceTemplateId != null && !sourceModified;
+
   /// True when this pool is one rule's dedicated pool （专属池）:
   /// the generatedByRule flag, or an origin rule left by an
   /// older build that only stamped [originRuleId].
@@ -1346,6 +1376,9 @@ class ExitPool {
     bool clearOriginPoolId = false,
     bool? generatedByRule,
     bool? showOnHome,
+    String? sourceTemplateId,
+    bool clearSourceTemplateId = false,
+    bool? sourceModified,
   }) {
     return ExitPool(
       id: id,
@@ -1381,6 +1414,12 @@ class ExitPool {
           clearOriginPoolId ? null : (originPoolId ?? this.originPoolId),
       generatedByRule: generatedByRule ?? this.generatedByRule,
       showOnHome: showOnHome ?? this.showOnHome,
+      sourceTemplateId: clearSourceTemplateId
+          ? null
+          : (sourceTemplateId ?? this.sourceTemplateId),
+      sourceModified: clearSourceTemplateId
+          ? false
+          : (sourceModified ?? this.sourceModified),
     );
   }
 
@@ -1412,6 +1451,8 @@ class ExitPool {
         originPoolId: originPoolId,
         generatedByRule: generatedByRule,
         showOnHome: showOnHome,
+        sourceTemplateId: sourceTemplateId,
+        sourceModified: sourceModified,
       );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -1448,6 +1489,11 @@ class ExitPool {
         // Omitted when shown (the default), so pools the user
         // never hid serialise exactly as before showOnHome.
         if (!showOnHome) 'showOnHome': false,
+        // Omitted for user pools / unmodified template pools, so
+        // their JSON shape is unchanged; old JSON without the
+        // keys loads as a user pool (never scene-cancelled).
+        if (sourceTemplateId != null) 'sourceTemplateId': sourceTemplateId,
+        if (sourceModified) 'sourceModified': true,
       };
 
   factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
@@ -1481,6 +1527,8 @@ class ExitPool {
         // Old JSON has no key: shown, matching the preset /
         // manual / dedicated default.
         showOnHome: _bool(json['showOnHome'], true),
+        sourceTemplateId: _strOrNull(json['sourceTemplateId']),
+        sourceModified: _bool(json['sourceModified']),
       );
 }
 
@@ -1924,6 +1972,8 @@ class FlowPolicy {
     this.logHits = true,
     this.fallbackPoolId,
     this.fallbackDirect = false,
+    this.sourceTemplateId,
+    this.sourceModified = false,
   }) : chainHops = List<ChainHop>.unmodifiable(
           chainHops ??
               legacyChainHops(
@@ -2041,6 +2091,41 @@ class FlowPolicy {
   final String? fallbackPoolId;
   final bool fallbackDirect;
 
+  /// Built-in template （场景模板 id, e.g. `preset-full`) this
+  /// rule came from when that template was applied. Null = a
+  /// user rule: created by the user, imported, duplicated, or
+  /// loaded from JSON saved before source marking existed
+  /// (stock data counts as user rules, so a scene switch never
+  /// cancels a rule it cannot prove came from a template).
+  /// User rules and modified template rules survive scene
+  /// switches; an unmodified template rule the target scene
+  /// does not contain is cancelled and its dedicated pool
+  /// stashed (see [RoutingProfile.preservedScenePools]).
+  final String? sourceTemplateId;
+
+  /// True once the user edits this template rule (conditions /
+  /// action / enabled / exit binding / direct pin / chain /
+  /// fallback / …) through a core save path (see
+  /// [markSourceModifications]). A modified template rule is
+  /// retained across scene switches like a user rule, keeping
+  /// its original [sourceTemplateId] so previews can say where
+  /// it came from. Meaningless (false) for user rules.
+  final bool sourceModified;
+
+  /// Whether this rule was stamped by applying a built-in
+  /// template (see [sourceTemplateId]).
+  bool get isTemplateSourced => sourceTemplateId != null;
+
+  /// Template-sourced and never edited since: a scene switch
+  /// to a template without this rule cancels it (dedicated
+  /// pool stashed for the return trip).
+  bool get isUnmodifiedTemplateRule =>
+      sourceTemplateId != null && !sourceModified;
+
+  /// User rule, or a template rule the user has made their
+  /// own: retained across scene switches either way.
+  bool get survivesSceneSwitch => sourceTemplateId == null || sourceModified;
+
   FlowPolicy copyWith({
     String? name,
     FlowClass? flowClass,
@@ -2062,6 +2147,9 @@ class FlowPolicy {
     String? fallbackPoolId,
     bool clearFallback = false,
     bool? fallbackDirect,
+    String? sourceTemplateId,
+    bool clearSourceTemplateId = false,
+    bool? sourceModified,
   }) {
     // Legacy single-front params replace the whole chain with
     // one hop; clear flags drop hops of that mode. An explicit
@@ -2109,6 +2197,12 @@ class FlowPolicy {
           clearFallback ? null : (fallbackPoolId ?? this.fallbackPoolId),
       fallbackDirect:
           clearFallback ? false : (fallbackDirect ?? this.fallbackDirect),
+      sourceTemplateId: clearSourceTemplateId
+          ? null
+          : (sourceTemplateId ?? this.sourceTemplateId),
+      sourceModified: clearSourceTemplateId
+          ? false
+          : (sourceModified ?? this.sourceModified),
     );
   }
 
@@ -2131,6 +2225,10 @@ class FlowPolicy {
         if (!logHits) 'logHits': false,
         if (fallbackPoolId != null) 'fallbackPoolId': fallbackPoolId,
         if (fallbackDirect) 'fallbackDirect': true,
+        // Omitted for user rules / unmodified template rules;
+        // old JSON without the keys loads as a user rule.
+        if (sourceTemplateId != null) 'sourceTemplateId': sourceTemplateId,
+        if (sourceModified) 'sourceModified': true,
       };
 
   factory FlowPolicy.fromJson(Map<String, dynamic> json) => FlowPolicy(
@@ -2153,6 +2251,8 @@ class FlowPolicy {
         logHits: json['logHits'] != false,
         fallbackPoolId: _strOrNull(json['fallbackPoolId']),
         fallbackDirect: _bool(json['fallbackDirect']),
+        sourceTemplateId: _strOrNull(json['sourceTemplateId']),
+        sourceModified: _bool(json['sourceModified']),
         priority:
             json['priority'] is num ? (json['priority'] as num).toInt() : 0,
       );
@@ -2861,6 +2961,7 @@ class RoutingProfile {
     Map<String, PolicyPoolBinding>? preservedPolicyBindings,
     this.preservedFinalPoolId,
     Map<String, ExitPool>? preservedBuiltinPools,
+    Map<String, ExitPool>? preservedScenePools,
     List<String>? loadPoolIdRepairs,
   })  : loadPoolIdRepairs = loadPoolIdRepairs ?? const <String>[],
         policies = policies ?? <FlowPolicy>[],
@@ -2909,7 +3010,8 @@ class RoutingProfile {
         ),
         preservedPolicyBindings =
             preservedPolicyBindings ?? <String, PolicyPoolBinding>{},
-        preservedBuiltinPools = preservedBuiltinPools ?? <String, ExitPool>{};
+        preservedBuiltinPools = preservedBuiltinPools ?? <String, ExitPool>{},
+        preservedScenePools = preservedScenePools ?? <String, ExitPool>{};
 
   final String id;
   final String name;
@@ -2993,6 +3095,20 @@ class RoutingProfile {
   /// Empty in profiles saved before template pools converged.
   final Map<String, ExitPool> preservedBuiltinPools;
 
+  /// Dedicated pools stashed when a scene switch cancelled
+  /// their unmodified template rule (the target scene does not
+  /// contain that rule), keyed by pool id. Stashed pools are
+  /// NOT live: they are absent from [pools], so they do not
+  /// show on home / the proxy page and take no part in
+  /// speedtests or compilation. When a scene containing the
+  /// rule returns, the same pool (same id, members, mode, pin
+  /// and edits) is restored live and rebound — never
+  /// re-cloned, never duplicated. A pool referenced by live
+  /// wiring (a retained rule's fallback / chain hop, the final
+  /// exit) stays / returns live instead of stashing. Empty in
+  /// profiles saved before source marking existed.
+  final Map<String, ExitPool> preservedScenePools;
+
   /// Pool-id repairs [RoutingProfile.fromJson] had to make
   /// while loading this profile (duplicate/empty pool ids
   /// re-keyed, preserved-pool key/id mismatches fixed), one
@@ -3018,13 +3134,32 @@ class RoutingProfile {
   /// [poolById] alone — an unreferenced template is stashed by
   /// design and must still be selectable / editable.
   ExitPool? poolOrPreservedById(String? id) =>
-      poolById(id) ?? (id == null ? null : preservedBuiltinPools[id]);
+      poolById(id) ??
+      (id == null
+          ? null
+          : preservedBuiltinPools[id] ?? preservedScenePools[id]);
 
   /// Whether [poolId] is a stashed preset template (not live).
   bool isPreservedTemplatePool(String? poolId) =>
       poolId != null &&
       poolById(poolId) == null &&
       preservedBuiltinPools.containsKey(poolId);
+
+  /// Whether [poolId] is a dedicated pool stashed with its
+  /// cancelled template rule (not live, not shown, not probed).
+  bool isPreservedScenePool(String? poolId) =>
+      poolId != null &&
+      poolById(poolId) == null &&
+      preservedScenePools.containsKey(poolId);
+
+  /// The stashed dedicated pool of rule [policyId], if any:
+  /// the pool a returning scene restores instead of cloning.
+  ExitPool? preservedScenePoolForRule(String policyId) {
+    for (final ExitPool pool in preservedScenePools.values) {
+      if (pool.originRuleId == policyId) return pool;
+    }
+    return null;
+  }
 
   /// Pool ids live wiring references: every policy's binding,
   /// fallback pool and chain-hop pools, plus the final exit.
@@ -3141,6 +3276,7 @@ class RoutingProfile {
     String? preservedFinalPoolId,
     bool clearPreservedFinalPoolId = false,
     Map<String, ExitPool>? preservedBuiltinPools,
+    Map<String, ExitPool>? preservedScenePools,
   }) {
     // Legacy template writes upsert/remove the `custom` library
     // entry; an explicit library list always wins.
@@ -3197,6 +3333,8 @@ class RoutingProfile {
           : (preservedFinalPoolId ?? this.preservedFinalPoolId),
       preservedBuiltinPools: preservedBuiltinPools ??
           Map<String, ExitPool>.of(this.preservedBuiltinPools),
+      preservedScenePools: preservedScenePools ??
+          Map<String, ExitPool>.of(this.preservedScenePools),
       loadPoolIdRepairs: loadPoolIdRepairs,
     );
   }
@@ -3241,6 +3379,12 @@ class RoutingProfile {
                 in preservedBuiltinPools.entries)
               e.key: e.value.toJson(),
           },
+        if (preservedScenePools.isNotEmpty)
+          'preservedScenePools': <String, dynamic>{
+            for (final MapEntry<String, ExitPool> e
+                in preservedScenePools.entries)
+              e.key: e.value.toJson(),
+          },
       };
 
   factory RoutingProfile.fromJson(Map<String, dynamic> json) {
@@ -3267,6 +3411,19 @@ class RoutingProfile {
             ? <String, ExitPool>{
                 for (final MapEntry<dynamic, dynamic> e
                     in (json['preservedBuiltinPools'] as Map).entries)
+                  if (e.value is Map)
+                    e.key.toString(): _preservedPoolWithKeyId(
+                      e.key.toString(),
+                      ExitPool.fromJson(_map(e.value)),
+                      poolIdRepairs,
+                    ),
+              }
+            : <String, ExitPool>{};
+    final Map<String, ExitPool> preservedScenePools =
+        json['preservedScenePools'] is Map
+            ? <String, ExitPool>{
+                for (final MapEntry<dynamic, dynamic> e
+                    in (json['preservedScenePools'] as Map).entries)
                   if (e.value is Map)
                     e.key.toString(): _preservedPoolWithKeyId(
                       e.key.toString(),
@@ -3370,6 +3527,7 @@ class RoutingProfile {
           : <String, PolicyPoolBinding>{},
       preservedFinalPoolId: _strOrNull(json['preservedFinalPoolId']),
       preservedBuiltinPools: preservedBuiltinPools,
+      preservedScenePools: preservedScenePools,
       loadPoolIdRepairs: poolIdRepairs,
     );
     // Stock convergence: templates migration just unreferenced
@@ -3476,6 +3634,8 @@ ExitPool clonePoolForRule({
   SelectorType? selectorType,
   String? selectedNodeId,
   bool overrideSelectedNodeId = false,
+  String? sourceTemplateId,
+  bool sourceModified = false,
 }) {
   final SelectorType mode = selectorType ?? template.selectorType;
   final String name = uniqueDedicatedPoolName(ruleName, existingPools);
@@ -3510,6 +3670,11 @@ ExitPool clonePoolForRule({
     originRuleId: ruleId,
     originPoolId: template.id,
     generatedByRule: true,
+    // Source marking follows the RULE, not the template pool:
+    // a user rule picking a template pool stays a user asset,
+    // a template rule's dedicated pool carries its template.
+    sourceTemplateId: sourceTemplateId,
+    sourceModified: sourceModified,
     // A new dedicated pool defaults to shown on home even
     // when its template was hidden: hiding the template hides
     // the template card, not every rule cloned from it.
@@ -3556,6 +3721,14 @@ RoutingProfile removePolicyWithDedicatedPool(
         .where((ExitPool pool) =>
             pool.originRuleId != policyId || referenced.contains(pool.id))
         .toList(),
+    // The rule's stashed dedicated pool dies with it too,
+    // unless live wiring still references it.
+    preservedScenePools: <String, ExitPool>{
+      for (final MapEntry<String, ExitPool> e
+          in profile.preservedScenePools.entries)
+        if (e.value.originRuleId != policyId || referenced.contains(e.key))
+          e.key: e.value,
+    },
   );
 }
 
@@ -3602,7 +3775,14 @@ RoutingProfile removePolicyWithDedicatedPool(
           template: sourcePool,
           ruleId: newPolicyId,
           ruleName: name,
-          existingPools: profile.pools,
+          // Stashed pools count for name/id uniqueness: the
+          // copy must not collide with a pool a scene switch
+          // later restores. No source marking: a duplicate is
+          // a user rule even when its source was a template.
+          existingPools: <ExitPool>[
+            ...profile.pools,
+            ...profile.preservedScenePools.values,
+          ],
           selectorType: foldLegacyMode ? source.selectorType : null,
           selectedNodeId: source.selectorType == SelectorType.manual
               ? (source.selectedNodeId ??
@@ -3797,6 +3977,8 @@ RoutingProfile removePolicyWithDedicatedPool(
       ruleId: policy.id,
       ruleName: policy.name,
       existingPools: outPools,
+      sourceTemplateId: policy.sourceTemplateId,
+      sourceModified: policy.sourceModified,
       selectorType: foldLegacyMode ? policy.selectorType : null,
       selectedNodeId: policy.selectorType == SelectorType.manual
           ? (policy.selectedNodeId ??
@@ -3887,8 +4069,247 @@ RoutingProfile stashUnreferencedTemplatePools(RoutingProfile profile) {
       changed = true;
     }
   }
+  // Scene-stashed dedicated pools converge the same way: a
+  // live definition supersedes its stash copy, and a stashed
+  // pool live wiring references (its rule returned, or a
+  // retained rule's fallback / hop / the final exit names it)
+  // returns live instead of dangling into the stash. An
+  // unreferenced stashed pool stays stashed — that is the
+  // whole point (not shown, not probed, restored later).
+  final Map<String, ExitPool> sceneStash =
+      Map<String, ExitPool>.of(profile.preservedScenePools);
+  final Set<String> liveIdsNow = <String>{
+    for (final ExitPool pool in live) pool.id,
+  };
+  final int sceneStashBefore = sceneStash.length;
+  sceneStash.removeWhere((String id, ExitPool pool) => liveIdsNow.contains(id));
+  if (sceneStash.length != sceneStashBefore) changed = true;
+  for (final String id in sceneStash.keys.toList()) {
+    if (referenced.contains(id)) {
+      live.add(sceneStash.remove(id)!);
+      changed = true;
+    }
+  }
   if (!changed) return profile;
-  return profile.copyWith(pools: live, preservedBuiltinPools: stash);
+  return profile.copyWith(
+    pools: live,
+    preservedBuiltinPools: stash,
+    preservedScenePools: sceneStash,
+  );
+}
+
+bool _jsonDeepEquals(Object? a, Object? b) {
+  if (a is Map && b is Map) {
+    if (a.length != b.length) return false;
+    for (final Object? key in a.keys) {
+      if (!b.containsKey(key) || !_jsonDeepEquals(a[key], b[key])) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (a is List && b is List) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (!_jsonDeepEquals(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return a == b;
+}
+
+/// Substantive policy definition for source-modification
+/// diffing: everything except the source marking itself and
+/// [FlowPolicy.priority] (a renumbering artefact — list order
+/// is the user-visible order and a scene switch resets it
+/// either way, so a priority-only change never marks a
+/// template rule modified). [FlowPolicy.poolId] is normalised
+/// by the caller (dedicated pool vs the template it cloned).
+Map<String, dynamic> _policySubstance(FlowPolicy policy) =>
+    Map<String, dynamic>.of(policy.toJson())
+      ..remove('sourceTemplateId')
+      ..remove('sourceModified')
+      ..remove('priority')
+      ..remove('poolId');
+
+/// Substantive pool definition for source-modification
+/// diffing: everything except the source marking,
+/// [ExitPool.showOnHome] (a display preference) and
+/// [ExitPool.urltestUrl] (a probe setting, bulk-applied by
+/// the settings page) — neither counts as modifying a
+/// template rule. A dedicated pool's name is derived from its
+/// rule name, so it is excluded too (renaming the rule syncs
+/// it; that rename marks the rule itself).
+Map<String, dynamic> _poolSubstance(ExitPool pool) =>
+    Map<String, dynamic>.of(pool.toJson())
+      ..remove('sourceTemplateId')
+      ..remove('sourceModified')
+      ..remove('showOnHome')
+      ..remove('urltestUrl')
+      ..remove('name');
+
+/// The one place "the user modified a template rule" is
+/// decided: a diff of [after] against [before], run by the
+/// engine's core save paths (applyProfile and the engine
+/// edit methods) so no UI entry point marks anything itself.
+///
+/// Rules:
+///  - a template rule whose substantive definition changed
+///    (name / conditions / action / enabled / exit binding /
+///    direct pin / chain / fallback / logHits) is marked
+///    [FlowPolicy.sourceModified]; priority-only changes do
+///    not count;
+///  - editing a rule's dedicated pool (members / mode / pin /
+///    chain / origin template) marks BOTH the pool and its
+///    owning rule — the pool is the rule's exit, so the rule
+///    counts as modified and survives scene switches with
+///    its pool live. showOnHome / urltestUrl-only pool edits
+///    do not count;
+///  - editing a built-in template pool (AI池 / 流媒体池 / … /
+///    the catch-all) marks nothing: templates are clone
+///    sources, their edits are preserved by the template
+///    stash itself and must not pin rules into other scenes;
+///  - source / origin markers an editor dropped while
+///    rebuilding an object (e.g. the proxy-chain editor
+///    constructing a fresh [ExitPool] without
+///    [ExitPool.originRuleId]) are restored from [before] for
+///    the same id, so provenance cannot be lost by an edit
+///    path that forgets to copy it;
+///  - new ids keep whatever marking they arrived with (user
+///    creation paths construct them unmarked); deleted ids
+///    are simply gone (no tombstone — a deleted template
+///    rule returns with its template, a known boundary).
+///
+/// Returns [after] itself when nothing needed marking.
+RoutingProfile markSourceModifications(
+  RoutingProfile before,
+  RoutingProfile after,
+) {
+  final Map<String, FlowPolicy> beforePolicies = <String, FlowPolicy>{
+    for (final FlowPolicy policy in before.policies) policy.id: policy,
+  };
+  Map<String, ExitPool> poolIndex(RoutingProfile profile) => <String, ExitPool>{
+        for (final ExitPool pool in profile.pools) pool.id: pool,
+        ...profile.preservedBuiltinPools,
+        ...profile.preservedScenePools,
+      };
+  final Map<String, ExitPool> beforePools = poolIndex(before);
+  final Map<String, ExitPool> afterPools = poolIndex(after);
+
+  // Binding normalisation: binding the dedicated pool and
+  // binding the template it was cloned from are the same exit
+  // choice (editors save the template id, migration clones /
+  // rebinds the dedicated pool). Any other pool id is a
+  // different choice.
+  String? bindingKey(RoutingProfile profile, FlowPolicy policy) {
+    final String? poolId = policy.poolId;
+    if (poolId == null) return null;
+    final ExitPool? pool = profile.poolOrPreservedById(poolId);
+    if (pool != null && isDedicatedPoolForRule(pool, policy.id)) {
+      return 'pool:${pool.originPoolId ?? pool.id}';
+    }
+    return 'pool:$poolId';
+  }
+
+  final Set<String> modifiedPolicyIds = <String>{};
+  final Set<String> modifiedPoolIds = <String>{};
+
+  // Pools first: a dedicated-pool edit maps onto its rule.
+  for (final ExitPool pool in afterPools.values) {
+    final ExitPool? old = beforePools[pool.id];
+    if (old == null) continue;
+    // Template pools: edits mark nothing (see above).
+    if (isReservedBuiltinPoolId(pool.id)) continue;
+    if (_jsonDeepEquals(_poolSubstance(old), _poolSubstance(pool))) {
+      continue;
+    }
+    if (pool.sourceTemplateId != null || old.sourceTemplateId != null) {
+      modifiedPoolIds.add(pool.id);
+    }
+    final String? ownerRuleId = pool.originRuleId ?? old.originRuleId;
+    if (ownerRuleId != null &&
+        (beforePolicies[ownerRuleId]?.isTemplateSourced ?? false)) {
+      modifiedPolicyIds.add(ownerRuleId);
+    }
+  }
+  for (final FlowPolicy policy in after.policies) {
+    final FlowPolicy? old = beforePolicies[policy.id];
+    if (old == null || !old.isTemplateSourced) continue;
+    if (!_jsonDeepEquals(_policySubstance(old), _policySubstance(policy)) ||
+        bindingKey(before, old) != bindingKey(after, policy)) {
+      modifiedPolicyIds.add(policy.id);
+    }
+  }
+  if (modifiedPolicyIds.isEmpty && modifiedPoolIds.isEmpty) {
+    // Still restore dropped markers below if any are missing.
+    final bool markersDropped = after.policies.any((FlowPolicy policy) =>
+            policy.sourceTemplateId == null &&
+            beforePolicies[policy.id]?.sourceTemplateId != null) ||
+        afterPools.values.any((ExitPool pool) =>
+            (pool.sourceTemplateId == null &&
+                beforePools[pool.id]?.sourceTemplateId != null) ||
+            (pool.originRuleId == null &&
+                beforePools[pool.id]?.originRuleId != null));
+    if (!markersDropped) return after;
+  }
+
+  FlowPolicy markPolicy(FlowPolicy policy) {
+    final FlowPolicy? old = beforePolicies[policy.id];
+    if (old == null) return policy;
+    FlowPolicy out = policy;
+    if (out.sourceTemplateId == null && old.sourceTemplateId != null) {
+      out = out.copyWith(
+        sourceTemplateId: old.sourceTemplateId,
+        sourceModified: old.sourceModified,
+      );
+    }
+    if (modifiedPolicyIds.contains(policy.id) &&
+        out.isTemplateSourced &&
+        !out.sourceModified) {
+      out = out.copyWith(sourceModified: true);
+    }
+    return out;
+  }
+
+  ExitPool markPool(ExitPool pool) {
+    final ExitPool? old = beforePools[pool.id];
+    if (old == null) return pool;
+    ExitPool out = pool;
+    if (out.originRuleId == null && old.originRuleId != null) {
+      out = out.copyWith(
+        originRuleId: old.originRuleId,
+        originPoolId: out.originPoolId ?? old.originPoolId,
+        generatedByRule: true,
+      );
+    }
+    if (out.sourceTemplateId == null && old.sourceTemplateId != null) {
+      out = out.copyWith(
+        sourceTemplateId: old.sourceTemplateId,
+        sourceModified: old.sourceModified,
+      );
+    }
+    if (modifiedPoolIds.contains(pool.id) &&
+        out.isTemplateSourced &&
+        !out.sourceModified) {
+      out = out.copyWith(sourceModified: true);
+    }
+    return out;
+  }
+
+  return after.copyWith(
+    policies: after.policies.map(markPolicy).toList(),
+    pools: after.pools.map(markPool).toList(),
+    preservedBuiltinPools: <String, ExitPool>{
+      for (final MapEntry<String, ExitPool> e
+          in after.preservedBuiltinPools.entries)
+        e.key: markPool(e.value),
+    },
+    preservedScenePools: <String, ExitPool>{
+      for (final MapEntry<String, ExitPool> e
+          in after.preservedScenePools.entries)
+        e.key: markPool(e.value),
+    },
+  );
 }
 
 /// [migrateSimpleGroupPolicies] over a whole profile; returns

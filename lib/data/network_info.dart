@@ -1201,12 +1201,23 @@ typedef NetworkHttpGet = Future<NetworkHttpResult> Function(
   Duration timeout,
 });
 
+/// [NetworkHttpGet] plus request headers, for lookups whose
+/// credential travels in a header instead of the URL
+/// (exit-risk B mode's ipapi.is key: `Authorization: Bearer`).
+/// Implementations must never log [headers] or the URL.
+typedef NetworkHttpGetWithHeaders = Future<NetworkHttpResult> Function(
+  String url, {
+  Duration timeout,
+  Map<String, String>? headers,
+});
+
 Future<NetworkHttpResult> _httpGet(
   String url, {
   Duration timeout = const Duration(seconds: 8),
   int proxyPort = 0,
   String username = kLocalProxyUsername,
   String? password,
+  Map<String, String>? headers,
 }) async {
   final HttpClient client = HttpClient()..connectionTimeout = timeout;
   applyLocalProxy(client,
@@ -1215,6 +1226,7 @@ Future<NetworkHttpResult> _httpGet(
     final HttpClientRequest req =
         await client.getUrl(Uri.parse(url)).timeout(timeout);
     req.headers.set(HttpHeaders.userAgentHeader, 'SkyLane');
+    headers?.forEach(req.headers.set);
     final HttpClientResponse resp = await req.close().timeout(timeout);
     final String body =
         await resp.transform(utf8.decoder).join().timeout(timeout);
@@ -2266,6 +2278,29 @@ NetworkHttpGet proxiedNetworkHttpGet({
         proxyPort: proxyPort,
         username: username,
         password: password,
+      );
+}
+
+/// Header-carrying variant of [proxiedNetworkHttpGet] for the
+/// exit-risk panel (data/exit_risk.dart): same selected-pool
+/// route, plus per-request headers for the ipapi.is key.
+NetworkHttpGetWithHeaders proxiedRiskHttpGet({
+  int proxyPort = 0,
+  String username = kLocalProxyUsername,
+  String? password,
+}) {
+  return (
+    String url, {
+    Duration timeout = const Duration(seconds: 8),
+    Map<String, String>? headers,
+  }) =>
+      _httpGet(
+        url,
+        timeout: timeout,
+        proxyPort: proxyPort,
+        username: username,
+        password: password,
+        headers: headers,
       );
 }
 
