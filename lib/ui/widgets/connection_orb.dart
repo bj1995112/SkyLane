@@ -245,6 +245,11 @@ class _ConnectionOrbPreviewState extends State<ConnectionOrbPreview>
 /// left on it); the orb graphic, colour and clockwise motion
 /// above it never change. Home feeds real exit data, the
 /// settings preview feeds the same layout with sample wording.
+/// Each line may wrap to a second centred line rather than
+/// ellipsizing a long node name (or the joined pool/protocol
+/// and probe wordings at large text sizes); short wording
+/// stays on one line, so the usual height is unchanged. Only
+/// the latency figure itself stays single-line.
 class ConnectionOrbNodeInfo extends StatelessWidget {
   const ConnectionOrbNodeInfo({
     super.key,
@@ -307,7 +312,7 @@ class ConnectionOrbNodeInfo extends StatelessWidget {
                 Flexible(
                   child: Text(
                     nodeName,
-                    maxLines: 1,
+                    maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.center,
                     style: text
@@ -334,7 +339,7 @@ class ConnectionOrbNodeInfo extends StatelessWidget {
           Text(
             _secondLine,
             key: const ValueKey<String>('connection-orb-node-info-line-2'),
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: text.bodySmall(),
@@ -343,7 +348,7 @@ class ConnectionOrbNodeInfo extends StatelessWidget {
           Text(
             probeTimeLabel,
             key: const ValueKey<String>('connection-orb-node-info-line-3'),
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             textAlign: TextAlign.center,
             style: text.caption(),

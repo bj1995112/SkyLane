@@ -379,11 +379,13 @@ class _NetworkPageState extends State<NetworkPage> {
     final int failCount =
         checks?.where((DiagCheck c) => c.status == DiagStatus.fail).length ?? 0;
     return ListView(
-      padding: const EdgeInsets.fromLTRB(
+      // See dashboard: safe-area inset stacks under the floating
+      // nav, so add it on top of pageBottom.
+      padding: EdgeInsets.fromLTRB(
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        AppSpacing.pageBottom,
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
       ),
       children: <Widget>[
         Align(

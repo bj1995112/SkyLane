@@ -57,8 +57,145 @@ void main() {
     );
     expect(line, contains('已测'));
     expect(line, contains('全部失败'));
-    expect(line, contains('下次'));
+    expect(line, contains('下次重试'));
     expect(line, isNot(contains('测速已到期')));
+  });
+
+  group('poolTimingLine ledger wording （账本口径）', () {
+    final DateTime last = DateTime(2026, 12, 31, 8, 0);
+    final DateTime next = DateTime(2026, 12, 31, 8, 15);
+
+    test('one minute before due: 已测 · 下次, never 已到期', () {
+      final String line = poolTimingLine(
+        lastProbeAt: last,
+        nextProbeAt: next,
+        connected: true,
+        compact: true,
+        now: next.subtract(const Duration(minutes: 1)),
+      );
+      expect(line, '08:00 已测 · 下次 08:15');
+      expect(line, isNot(contains('已到期')));
+    });
+
+    test('at/after due: 待测速 (connected), not 已到期 forever', () {
+      for (final DateTime now in <DateTime>[
+        next,
+        next.add(const Duration(minutes: 30)),
+      ]) {
+        final String line = poolTimingLine(
+          lastProbeAt: last,
+          nextProbeAt: next,
+          connected: true,
+          compact: true,
+          now: now,
+        );
+        expect(line, '08:00 已测 · 待测速');
+        expect(line, isNot(contains('已到期')));
+      }
+      expect(
+        poolTimingLine(
+          lastProbeAt: last,
+          nextProbeAt: next,
+          connected: false,
+          compact: true,
+          now: next.add(const Duration(minutes: 1)),
+        ),
+        '08:00 已测 · 连接后测速',
+      );
+    });
+
+    test('probing wins over due wording: 测速中', () {
+      expect(
+        poolTimingLine(
+          lastProbeAt: last,
+          nextProbeAt: next,
+          connected: true,
+          compact: true,
+          probing: true,
+          now: next.add(const Duration(minutes: 1)),
+        ),
+        '08:00 已测 · 测速中',
+      );
+    });
+
+    test('all-failed: 下次重试 before, 待重试 after', () {
+      final DateTime attempt = DateTime(2026, 12, 31, 8, 10);
+      final DateTime retry = DateTime(2026, 12, 31, 8, 25);
+      expect(
+        poolTimingLine(
+          lastProbeAt: last,
+          nextProbeAt: retry,
+          lastAttemptAt: attempt,
+          lastAttemptAllFailed: true,
+          connected: true,
+          compact: true,
+          now: attempt.add(const Duration(minutes: 1)),
+        ),
+        '08:10 已测 · 全部失败 · 下次重试 08:25',
+      );
+      expect(
+        poolTimingLine(
+          lastProbeAt: last,
+          nextProbeAt: retry,
+          lastAttemptAt: attempt,
+          lastAttemptAllFailed: true,
+          connected: true,
+          compact: true,
+          now: retry.add(const Duration(minutes: 1)),
+        ),
+        '08:10 已测 · 全部失败 · 待重试',
+      );
+    });
+
+    test('after a manual probe the ledger restores 下次 time', () {
+      // Manual sweep stamps a fresh last/next in the ledger;
+      // the line reads the new 下次 instead of staying 待测速.
+      final String line = poolTimingLine(
+        lastProbeAt: DateTime(2026, 12, 31, 8, 20),
+        nextProbeAt: DateTime(2026, 12, 31, 8, 35),
+        connected: true,
+        compact: true,
+        now: DateTime(2026, 12, 31, 8, 21),
+      );
+      expect(line, '08:20 已测 · 下次 08:35');
+    });
+
+    testWidgets('pools sharing one ledger show identical timing',
+        (WidgetTester tester) async {
+      // Same ledger snapshot fed to two pool cards (shared
+      // member set / shared cadence): identical wording, and
+      // not-yet-due never reads 已到期 on either card.
+      final String line = poolTimingLine(
+        lastProbeAt: last,
+        nextProbeAt: next,
+        connected: true,
+        compact: true,
+        now: next.subtract(const Duration(minutes: 1)),
+      );
+      Widget card(String name) => PoolCardHeader(
+            name: name,
+            modeLabel: '自动',
+            modeColor: Colors.teal,
+            currentLabel: '当前 HK 01',
+            latencyText: '60 ms',
+            latencyColor: Colors.green,
+            metaLine: '3节点 · 健康 3',
+            timingLine: line,
+            expanded: false,
+          );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          home: Scaffold(
+            body: Column(children: <Widget>[card('池A'), card('池B')]),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.textContaining('08:00 已测 · 下次 08:15'), findsNWidgets(2));
+      expect(find.textContaining('已到期'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
   });
 
   test('all-failed round stamps attempt, next from attempt, no补测 loop',

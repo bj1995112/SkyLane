@@ -27,6 +27,7 @@ import '../../data/node_view.dart' show regionNameOf;
 import 'common_widgets.dart';
 import '../mock_data.dart' show ExitNode;
 import 'node_picker.dart' show NodePickerRow, SpecialNodePickerRow;
+import 'pool_card.dart' show poolIsRuleExclusivePool, poolScopeNote;
 import 'probe_url_field.dart';
 
 /// One selectable node row in the pool editor. Callers adapt their
@@ -123,7 +124,9 @@ typedef PoolProbeUrlTester = Future<({bool ok, String? error})> Function(
 /// [initialName] / [initialPickedIds] / [initialSelector] seed a
 /// creation that is not backed by a stored pool yet (e.g. turning
 /// a region group on the proxy page into a real pool).
-/// [otherPoolNames] drives the duplicate-name hint.
+/// [otherPoolNames] drives the duplicate-name block: saving
+/// under a name another pool (or a built-in pool) already
+/// answers to is refused, not merely warned about.
 /// [globalProbeUrl] is the current global probe URL shown as
 /// the follow-global hint (empty pool URL = follow it).
 /// [probeUrlTester] overrides the save-time reachability check.
@@ -138,6 +141,21 @@ Future<PoolEditorResult?> showPoolEditorSheet(
   bool allowDelete = true,
   String globalProbeUrl = '',
   PoolProbeUrlTester? probeUrlTester,
+
+  /// Rules currently bound to [existing], as counted by the
+  /// caller. Retained for caller compatibility; the scope
+  /// wording derives from the pool kind instead (template
+  /// pool vs a rule's exclusive pool).
+  int? boundRuleCount,
+
+  /// True inside the rule editor: edits land on the rule's
+  /// exclusive-pool draft copy; saving the rule writes the
+  /// draft into that exclusive pool in place (same id, no new
+  /// pool), or clones the selected template pool once when
+  /// the rule has no exclusive pool yet. The template pool
+  /// and other rules are unaffected, and the exclusive
+  /// pool's name is automatic / kept, never renamed here.
+  bool draftContext = false,
 }) {
   return showModalBottomSheet<PoolEditorResult>(
     context: context,
@@ -152,6 +170,8 @@ Future<PoolEditorResult?> showPoolEditorSheet(
       allowDelete: allowDelete,
       globalProbeUrl: globalProbeUrl,
       probeUrlTester: probeUrlTester,
+      boundRuleCount: boundRuleCount,
+      draftContext: draftContext,
     ),
   );
 }
@@ -169,6 +189,8 @@ class _PoolEditorSheet extends StatefulWidget {
     required this.allowDelete,
     required this.globalProbeUrl,
     required this.probeUrlTester,
+    required this.boundRuleCount,
+    required this.draftContext,
   });
 
   final List<PoolEditorNode> nodes;
@@ -180,6 +202,8 @@ class _PoolEditorSheet extends StatefulWidget {
   final bool allowDelete;
   final String globalProbeUrl;
   final PoolProbeUrlTester? probeUrlTester;
+  final int? boundRuleCount;
+  final bool draftContext;
 
   @override
   State<_PoolEditorSheet> createState() => _PoolEditorSheetState();
@@ -430,8 +454,22 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
     });
   }
 
+  /// Why the current name cannot be saved, or null: another
+  /// pool already uses it, or it is a built-in pool's
+  /// reserved name (Proxy / AI池 / …) and this is not that
+  /// built-in pool itself. Saving is blocked on this — two
+  /// pools answering to one name is how an imported `Proxy`
+  /// group and the catch-all became indistinguishable.
+  String? get _nameConflict => poolNameConflict(
+        _nameController.text,
+        poolId: widget.existing?.id,
+        otherPoolNames: widget.otherPoolNames,
+      );
+
   String? _validate() {
     if (_nameController.text.trim().isEmpty) return '先给出口池起个名字';
+    final String? nameConflict = _nameConflict;
+    if (nameConflict != null) return nameConflict;
     // Own probe URL: empty follows the global one; a filled
     // value must at least be a well-formed http(s) URL before
     // the save-time reachability check runs.
@@ -550,7 +588,18 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           includeReject: _isChain ? old!.includeReject : _includeReject,
           selectorType: _isChain ? old!.selectorType : _selector,
           selectedNodeId: selected,
-          sourceSubscriptionId: old?.sourceSubscriptionId,
+          // A built-in pool never carries a subscription
+          // source marker (it would let a re-import overwrite
+          // the built-in definition); saving one clears any
+          // marker a corrupt document stamped on it.
+          sourceSubscriptionId: isReservedBuiltinPoolId(old?.id ?? '')
+              ? null
+              : old?.sourceSubscriptionId,
+          // Rule-generated pools keep their origin marker when
+          // edited in place (代理页折叠区靠它分组标注）.
+          originRuleId: old?.originRuleId,
+          originPoolId: old?.originPoolId,
+          generatedByRule: old?.generatedByRule ?? false,
           // Empty normalises to null = follow the global probe
           // URL; chain pools edit it here too (their clones
           // probe it), membership stays with the chain editor.
@@ -596,8 +645,7 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
           in groups.entries) ...<Object>[(g.key, g.value), ...g.value],
     ];
     final String name = _nameController.text.trim();
-    final bool duplicateName =
-        name.isNotEmpty && widget.otherPoolNames.contains(name);
+    final String? nameConflict = name.isEmpty ? null : _nameConflict;
     final String modeHint =
         poolSelectorModes.firstWhere((m) => m.$1 == _selector).$3;
 
@@ -638,13 +686,24 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                           ),
                           const SizedBox(height: AppSpacing.xs),
                           Text(
-                            '代理与策略共用同一出口池；每个节点都可单独勾选。',
+                            widget.draftContext
+                                ? '改的是本规则专属池草稿：保存规则时原地更新专属池'
+                                    '（切模式不新增池），原模板池不动；每个节点都可单独勾选。'
+                                : _isNew
+                                    ? '新建的是模板池：之后新建规则选它时克隆建专属池；'
+                                        '每个节点都可单独勾选。'
+                                    : poolScopeNote(context, widget.existing!),
                             style: AppText.of(context).caption(),
                           ),
                           const SizedBox(height: AppSpacing.md),
                           TextField(
                             key: const ValueKey<String>('pool-editor-name'),
                             controller: _nameController,
+                            // In rule context the exclusive pool's
+                            // name is automatic on clone and kept
+                            // afterwards — no rename interception
+                            // and no fake-editable name field.
+                            enabled: !widget.draftContext,
                             onChanged: (_) => setState(() {
                               _nameDirty = true;
                               _error = null;
@@ -656,12 +715,19 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                               icon: Icons.label_outline,
                             ),
                           ),
-                          if (duplicateName) ...<Widget>[
+                          if (widget.draftContext) ...<Widget>[
                             const SizedBox(height: AppSpacing.xs),
                             Text(
-                              '已有同名出口池，保存后会有两个「$name」',
+                              '专属池以规则名命名（重名自动加后缀），规则改名保存时同步改名，这里不改名。',
+                              style: AppText.of(context).caption(),
+                            ),
+                          ],
+                          if (nameConflict != null) ...<Widget>[
+                            const SizedBox(height: AppSpacing.xs),
+                            Text(
+                              '$nameConflict，未改名前不能保存',
                               style: AppText.of(context)
-                                  .caption(context.palette.warning),
+                                  .caption(context.palette.danger),
                             ),
                           ],
                           const SizedBox(height: AppSpacing.md),
@@ -675,7 +741,41 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                             ),
                             const SizedBox(height: AppSpacing.md),
                           ] else ...<Widget>[
-                            Text('选择模式', style: AppText.of(context).caption()),
+                            Text(
+                              widget.draftContext
+                                  ? context.pick(
+                                      '选择模式 · 池模式（专属池草稿：改模式或成员保存规则时'
+                                          '原地更新本规则专属池、切模式不新增池，原模板池不动；'
+                                          '指定单个节点直达固定，不建池）',
+                                      'Choose mode · Pool mode (own-pool '
+                                          'draft: mode or member edits update '
+                                          'this rule\'s own pool in place on '
+                                          'save, no new pool; the template '
+                                          'pool is untouched; pinning one '
+                                          'node is direct)',
+                                    )
+                                  : context.pick(
+                                      _isNew
+                                          ? '选择模式 · 池模式（模板池：新建规则选它时克隆这份成员与模式建专属池）'
+                                          : poolIsRuleExclusivePool(
+                                                  widget.existing!)
+                                              ? '选择模式 · 池模式（规则专属池：改动只影响它所属的那条规则）'
+                                              : '选择模式 · 池模式（模板池：改动只影响模板本身、兜底出口和之后克隆的来源，已克隆的专属池不跟着变）',
+                                      _isNew
+                                          ? 'Choose mode · Pool mode (template '
+                                              'pool: new rules clone these '
+                                              'members and mode into their own pool)'
+                                          : poolIsRuleExclusivePool(
+                                                  widget.existing!)
+                                              ? 'Choose mode · Pool mode (rule '
+                                                  'pool: edits affect only its rule)'
+                                              : 'Choose mode · Pool mode (template '
+                                                  'pool: edits affect only the '
+                                                  'template, fallback and future '
+                                                  'clones)',
+                                    ),
+                              style: AppText.of(context).caption(),
+                            ),
                             const SizedBox(height: AppSpacing.sm),
                             ChoiceChips(
                               options:

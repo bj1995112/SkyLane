@@ -87,7 +87,12 @@ void main() {
   });
 
   test('policy selector isolation clones group, pool unchanged', () {
-    final RoutingProfile profile = RoutingProfile(
+    // v2 one-rule-one-pool: the legacy per-rule selector no
+    // longer clones a compiler group at compile time. Profile
+    // entry migration folds each rule's legacy mode into its
+    // own dedicated pool cloned from the shared template, and
+    // the compiler then emits one group per dedicated pool.
+    final RoutingProfile legacy = RoutingProfile(
       id: 'p',
       name: 'p',
       pools: <ExitPool>[
@@ -104,6 +109,30 @@ void main() {
       ],
       finalPoolId: 'pool',
     );
+    final RoutingProfile profile = migrateProfileSimpleGroups(legacy);
+    // Template pool untouched; each rule owns a dedicated
+    // clone carrying its legacy mode, rule shape normalised.
+    final ExitPool template = profile.poolById('pool')!;
+    expect(template.selectorType, SelectorType.auto);
+    expect(template.generatedByRule, isFalse);
+    final FlowPolicy a = profile.policies.firstWhere((p) => p.id == 'a');
+    final FlowPolicy b = profile.policies.firstWhere((p) => p.id == 'b');
+    expect(a.poolId, isNot('pool'));
+    expect(b.poolId, isNot('pool'));
+    expect(a.poolId, isNot(b.poolId), reason: 'one rule, one pool');
+    expect(a.selectorType, SelectorType.auto);
+    expect(b.selectorType, SelectorType.auto);
+    final ExitPool aPool = profile.poolById(a.poolId!)!;
+    final ExitPool bPool = profile.poolById(b.poolId!)!;
+    expect(aPool.generatedByRule, isTrue);
+    expect(aPool.originPoolId, 'pool');
+    expect(aPool.selectorType, SelectorType.failover,
+        reason: 'legacy failover folded into the dedicated clone');
+    expect(bPool.generatedByRule, isTrue);
+    expect(bPool.selectorType, SelectorType.auto);
+    expect(aPool.nodeIds, <String>['n1', 'n2']);
+    expect(bPool.nodeIds, <String>['n1', 'n2']);
+
     final Map<String, dynamic> config =
         compileConfig(profile, <ProxyNode>[_node('n1'), _node('n2')]);
     final List<dynamic> outbounds = config['outbounds'] as List<dynamic>;
@@ -115,13 +144,22 @@ void main() {
             r['domain_suffix'] is List &&
             (r['domain_suffix'] as List).contains(suffix))['outbound']
         .toString();
-    expect(outboundOf('b.example'), 'SharedPool');
+    // Neither rule routes via the shared template group any
+    // more; the template remains only as the final exit.
+    expect(outboundOf('a.example'), aPool.name);
+    expect(outboundOf('b.example'), bPool.name);
     expect(outboundOf('a.example'), isNot('SharedPool'));
-    final Map clone = outbounds
+    expect(outboundOf('b.example'), isNot('SharedPool'));
+    expect((config['route'] as Map)['final'], 'SharedPool');
+    final Map aGroup = outbounds
         .whereType<Map>()
         .firstWhere((o) => o['tag'] == outboundOf('a.example'));
-    expect(clone['type'], 'urltest');
-    expect(clone['interval'], '120s'); // failover check interval (recommended)
-    expect(profile.pools.first.selectorType, SelectorType.auto);
+    expect(aGroup['type'], 'urltest');
+    expect(aGroup['interval'], '120s'); // failover check interval (recommended)
+    final Map bGroup = outbounds
+        .whereType<Map>()
+        .firstWhere((o) => o['tag'] == outboundOf('b.example'));
+    expect(bGroup['type'], 'urltest');
+    expect(bGroup['interval'], '15m'); // auto interval, isolated from a
   });
 }

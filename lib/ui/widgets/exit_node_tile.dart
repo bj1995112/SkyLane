@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/app_theme.dart';
+import '../../app/l10n.dart';
 import '../mock_data.dart';
 import 'common_widgets.dart';
 import 'status_dot.dart';
@@ -89,12 +90,18 @@ class ExitNodeTile extends StatelessWidget {
     required this.node,
     required this.selected,
     this.onTap,
+    this.onDetailTap,
     this.showScore = true,
   });
 
   final ExitNode node;
   final bool selected;
   final VoidCallback? onTap;
+
+  /// ⓘ detail button (and long-press): opens the node detail
+  /// sheet without selecting, same contract as NodePickerRow.
+  /// Hidden when null.
+  final VoidCallback? onDetailTap;
   final bool showScore;
 
   @override
@@ -109,6 +116,7 @@ class ExitNodeTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(AppRadius.innerCard),
         child: InkWell(
           onTap: onTap,
+          onLongPress: onDetailTap,
           borderRadius: BorderRadius.circular(AppRadius.innerCard),
           child: Container(
             constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
@@ -196,6 +204,21 @@ class ExitNodeTile extends StatelessWidget {
                   color:
                       selected ? AppColors.accent : context.palette.textMuted,
                 );
+                final Widget? detailButton = onDetailTap == null
+                    ? null
+                    : IconButton(
+                        key: ValueKey<String>('node-detail-${node.id}'),
+                        tooltip: context.pick('查看节点详情', 'Node details'),
+                        constraints:
+                            const BoxConstraints(minWidth: 44, minHeight: 44),
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          Icons.info_outline,
+                          size: 20,
+                          color: context.palette.textMuted,
+                        ),
+                        onPressed: onDetailTap,
+                      );
                 final List<Widget> metrics = <Widget>[
                   _metric(
                     context,
@@ -233,6 +256,7 @@ class ExitNodeTile extends StatelessWidget {
                           Expanded(child: nameColumn),
                           const SizedBox(width: AppSpacing.sm),
                           selectIcon,
+                          if (detailButton != null) detailButton,
                         ],
                       ),
                       const SizedBox(height: AppSpacing.sm),
@@ -266,6 +290,7 @@ class ExitNodeTile extends StatelessWidget {
                     ],
                     const SizedBox(width: AppSpacing.sm),
                     selectIcon,
+                    if (detailButton != null) detailButton,
                   ],
                 );
               },

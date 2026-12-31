@@ -244,7 +244,7 @@ void main() {
       expect(plainOut['url'], 'https://www.gstatic.com/generate_204');
     });
 
-    test('policy clone uses the mode tuning', () {
+    test('migrated smart clone pool uses the mode tuning', () {
       final ExitPool pool = ExitPool(
         id: 'p',
         name: '池',
@@ -260,12 +260,14 @@ void main() {
         selectorType: SelectorType.smart,
       );
       final Map<String, dynamic> config = compileConfig(
-          profileWith(pool, policies: <FlowPolicy>[policy]), nodes,
+          migrateProfileSimpleGroups(
+              profileWith(pool, policies: <FlowPolicy>[policy])),
+          nodes,
           options: const CompileOptions(
             smartUrltestIntervalSeconds: 60,
             smartUrltestToleranceMs: 0,
           ));
-      final Map<String, dynamic> clone = outboundOf(config, '策略出口');
+      final Map<String, dynamic> clone = outboundOf(config, '策略');
       expect(clone['type'], 'urltest');
       expect(clone['interval'], '1m');
       expect(clone['tolerance'], 0);

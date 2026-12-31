@@ -196,7 +196,7 @@ void main() {
       expect(rescued['url'], poolUrl);
     });
 
-    test('policy clone inherits the pool URL', () {
+    test('migrated clone pool inherits the pool URL', () {
       final ExitPool pool = ExitPool(
         id: 'p',
         name: '池',
@@ -213,11 +213,12 @@ void main() {
         selectorType: SelectorType.smart,
       );
       final Map<String, dynamic> config = compileConfig(
-        profileWith(pool, policies: <FlowPolicy>[policy]),
+        migrateProfileSimpleGroups(
+            profileWith(pool, policies: <FlowPolicy>[policy])),
         nodes,
         options: const CompileOptions(probeUrl: globalUrl),
       );
-      final Map<String, dynamic> clone = outboundOf(config, '策略出口');
+      final Map<String, dynamic> clone = outboundOf(config, '策略');
       expect(clone['type'], 'urltest');
       expect(clone['url'], poolUrl);
     });

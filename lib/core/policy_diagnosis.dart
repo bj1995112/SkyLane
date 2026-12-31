@@ -172,8 +172,9 @@ bool _compilesAway(FlowPolicy policy, List<String> unavailable) {
 
 List<PolicyDiagnosis> diagnosePolicies(
   RoutingProfile profile,
-  List<OutboundHits> hits,
-) {
+  List<OutboundHits> hits, {
+  List<ProxyNode> nodes = const <ProxyNode>[],
+}) {
   final Map<String, (int, int, int)> hitsByOutbound =
       <String, (int, int, int)>{};
   for (final OutboundHits h in hits) {
@@ -183,7 +184,7 @@ List<PolicyDiagnosis> diagnosePolicies(
   }
   final Map<String, List<FlowPolicy>> byOutbound = <String, List<FlowPolicy>>{};
   for (final FlowPolicy policy in profile.policies) {
-    final String label = policyOutboundTagLabel(profile, policy);
+    final String label = policyOutboundTagLabel(profile, policy, nodes: nodes);
     if (label.isNotEmpty) {
       byOutbound.putIfAbsent(label, () => <FlowPolicy>[]).add(policy);
     }
@@ -207,7 +208,7 @@ List<PolicyDiagnosis> diagnosePolicies(
 
   final List<PolicyDiagnosis> result = <PolicyDiagnosis>[];
   for (final FlowPolicy policy in profile.policies) {
-    final String label = policyOutboundTagLabel(profile, policy);
+    final String label = policyOutboundTagLabel(profile, policy, nodes: nodes);
     final List<FlowPolicy> group =
         label.isEmpty ? const <FlowPolicy>[] : (byOutbound[label] ?? const []);
     final bool finalShares = label.isNotEmpty &&

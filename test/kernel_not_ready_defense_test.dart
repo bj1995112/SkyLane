@@ -18,6 +18,7 @@ import 'package:skylane/app/l10n.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
+import 'package:skylane/data/node_probe.dart';
 import 'package:skylane/platform/kernel_channel.dart';
 import 'package:skylane/ui/pages/insights_page.dart';
 import 'temp_dir_cleanup.dart';
@@ -100,6 +101,7 @@ void main() {
       final int hkHistory = app.latencyOf('hk1')!.history.length;
 
       urlTestImpl = (_) => false;
+      final List<String> probed = <String>[];
       final engine = EngineController(
         app: app,
         store: MemoryEngineStateStore(),
@@ -108,6 +110,12 @@ void main() {
           Duration(milliseconds: 10),
           Duration(milliseconds: 10),
         ],
+        // Node-level补测 probe: records exactly which members a
+        // due补测 measures (kernel-ready again by then).
+        nodeUrlProbe: (ProxyNode n, String url) async {
+          probed.add(n.id);
+          return ProbeResult(latencyMs: n.id == 'hk1' ? 111 : 121);
+        },
       );
       addTearDown(engine.dispose);
       await Future<void>.delayed(Duration.zero);
@@ -157,50 +165,31 @@ void main() {
       );
 
       // Ledger was never stamped by the refused triggers: a
-      // foreground return (due-check) probes again immediately
-      // instead of waiting out the pool interval. Acceptance
-      // alone still does not stamp — only the groups report
-      // with member coverage does — so a second return probes
-      // again until that report lands, then returns go quiet.
+      // foreground return (due-check)补测s immediately instead
+      // of waiting out the pool interval. Node-level口径： the
+      //补测 measures the expired members one by one (no
+      // whole-group urlTestGroup trigger) and each real result
+      // lands in the node+URL ledger at once — unlike a group
+      // trigger, whose acceptance alone stamps nothing — so
+      // the next return is quiet, every member fresh.
       urlTestImpl = (_) => true;
       final int before = urlTestCalls;
       engine.setAppForeground(false);
       engine.setAppForeground(true);
-      await waitFor(() => urlTestCalls > before, 'due probe after refusal');
+      await waitFor(() => probed.length >= 2, 'due补测 after refusal');
       await Future<void>.delayed(const Duration(milliseconds: 50));
-      final int accepted = urlTestCalls;
-      engine.setAppForeground(false);
-      engine.setAppForeground(true);
-      await waitFor(
-          () => urlTestCalls > accepted, 'no stamp before coverage report');
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-      engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
-        KernelGroup(
-          tag: 'Proxy',
-          type: 'urltest',
-          selected: 'HK1',
-          items: <KernelGroupItem>[
-            KernelGroupItem(
-                tag: 'HK1',
-                type: 'vless',
-                urlTestDelayMs: 111,
-                urlTestTimeSec: nowSec),
-            KernelGroupItem(
-                tag: 'JP1',
-                type: 'vless',
-                urlTestDelayMs: 121,
-                urlTestTimeSec: nowSec),
-          ],
-        ),
-      ]));
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-      final int stamped = urlTestCalls;
+      expect(probed.toSet(), <String>{'hk1', 'jp1'},
+          reason: 'both expired members补测ed exactly once');
+      expect(urlTestCalls, before,
+          reason: 'node-level补测, no whole-group trigger');
+      expect(app.latencyOf('hk1')?.latencyMs, 111);
+      expect(app.latencyOf('jp1')?.latencyMs, 121);
       engine.setAppForeground(false);
       engine.setAppForeground(true);
       await Future<void>.delayed(const Duration(milliseconds: 100));
-      expect(urlTestCalls, stamped,
-          reason: 'coverage report stamps the ledger');
+      expect(probed.length, 2,
+          reason: '补测 results stamped the ledger: return is quiet');
+      expect(urlTestCalls, before);
     });
 
     test('partial refusal: only triggered pool members are recorded', () async {

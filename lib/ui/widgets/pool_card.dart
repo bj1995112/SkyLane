@@ -19,6 +19,65 @@ String poolModeShortLabel(core.SelectorType type) => switch (type) {
       core.SelectorType.loadBalance => '负载均衡',
     };
 
+/// Pool-card badge wording (simple group model): the pool IS
+/// the group — members + mode + pin live on the pool and a rule
+/// only binds a poolId — so the badge is the bare pool mode
+/// （自动 / 智能 / 手动…), with no 默认· prefix implying a second,
+/// per-rule mode layer.
+String poolModeBadgeLabel(BuildContext context, core.SelectorType type) =>
+    context.pick(
+      poolModeShortLabel(type),
+      switch (type) {
+        core.SelectorType.auto => 'Auto',
+        core.SelectorType.smart => 'Smart',
+        core.SelectorType.manual => 'Manual',
+        core.SelectorType.failover => 'Failover',
+        core.SelectorType.loadBalance => 'Load Balance',
+      },
+    );
+
+/// Whether [pool] is one rule's exclusive pool （专属池） rather
+/// than a template pool （预置 / 手动建的模板池）.
+bool poolIsRuleExclusivePool(core.ExitPool pool) =>
+    pool.generatedByRule || pool.originRuleId != null;
+
+/// Short scope label for a pool card: 规则专属池 for a rule's
+/// own cloned pool, 预置模板池 for a built-in template,
+/// 模板池 for a manually created one.
+String poolScopeLabel(BuildContext context, core.ExitPool pool) {
+  if (poolIsRuleExclusivePool(pool)) {
+    return context.pick('规则专属池', 'Rule pool');
+  }
+  if (core.isReservedBuiltinPoolId(pool.id)) {
+    return context.pick('预置模板池', 'Preset template pool');
+  }
+  return context.pick('模板池', 'Template pool');
+}
+
+/// What editing this pool actually affects, stated on the
+/// pool card / editor so the template-vs-exclusive split is
+/// never a guess: a template pool only feeds the fallback
+/// exit and future rule clones — rules that already cloned
+/// it keep their own exclusive pool untouched; an exclusive
+/// pool affects only its owning rule.
+String poolScopeNote(BuildContext context, core.ExitPool pool) {
+  if (poolIsRuleExclusivePool(pool)) {
+    return context.pick(
+      '这是某条规则的专属池：改它只影响那条规则，'
+          '原模板池与其他规则都不受影响。',
+      'This is one rule\'s own pool: editing it affects only '
+          'that rule, never the template pool or other rules.',
+    );
+  }
+  return context.pick(
+    '这是模板池：改它只影响模板本身、兜底出口和之后新建规则时克隆的来源，'
+        '已经克隆出的规则专属池不会跟着变。',
+    'This is a template pool: editing it affects only the '
+        'template itself, the fallback exit and what new rules '
+        'clone from — rule pools cloned earlier do not change.',
+  );
+}
+
 Color poolModeColor(BuildContext context, core.SelectorType type) =>
     switch (type) {
       core.SelectorType.manual => AppColors.neutral,
@@ -73,9 +132,21 @@ String poolModeNote(
 }
 
 /// One probe-timing wording for every pool surface （代理 /
-/// 策略 / 首页）: a whole round that measured nothing still
-/// counts as an attempt, so it reads 已测 · 全部失败 with the
-/// next time instead of staying 测速已到期 forever.
+/// 策略 / 首页）, driven by ONE ledger snapshot
+/// (engine.poolProbeTiming: lastProbeAt / nextProbeAt /
+/// lastAttemptAt). The UI never recomputes a due time from an
+/// interval of its own — [nextProbeAt] is the ledger's word,
+/// and [now] (injectable for tests) only compares against it:
+///
+///  * not due yet (nextProbeAt after now): `HH:MM 已测 · 下次
+///    HH:MM` — never 测速已到期 before the ledger says due;
+///  * truly due: `待测速` (connected, the scheduler补测s it) or
+///    `连接后测速` — it does not sit on 已到期 forever;
+///  * a whole round that measured nothing still counts as an
+///    attempt: `已测 · 全部失败 · 下次重试 HH:MM`, and once that
+///    retry time passes, `待重试`;
+///  * [probing] (a sweep of this pool is running) wins over
+///    every due wording: `测速中`.
 String poolTimingLine({
   required DateTime? lastProbeAt,
   required DateTime? nextProbeAt,
@@ -86,6 +157,8 @@ String poolTimingLine({
   bool chain = false,
   bool manualFailoverEnabled = true,
   bool compact = false,
+  bool probing = false,
+  DateTime? now,
 }) {
   if (chain) return '按跳顺序拨号 · 不定期测速';
   if (manual) {
@@ -97,22 +170,103 @@ String poolTimingLine({
       lastAttemptAt != null &&
       (lastProbeAt == null || lastAttemptAt.isAfter(lastProbeAt));
   final DateTime? shown = attemptIsLatest ? lastAttemptAt : lastProbeAt;
+  if (probing) {
+    return shown == null
+        ? '测速中'
+        : '${clock(shown)} ${compact ? '已测' : '已测速'} · 测速中';
+  }
   if (shown == null) return connected ? '等待首次测速' : '连接后首次测速';
-  final String next = nextProbeAt == null
-      ? ''
-      : nextProbeAt.isAfter(DateTime.now())
-          ? ' · ${compact ? '下次' : '下次测速'} ${clock(nextProbeAt)}'
-          : ' · 测速已到期';
+  final DateTime at = now ?? DateTime.now();
+  final String next;
+  if (nextProbeAt == null) {
+    next = '';
+  } else if (nextProbeAt.isAfter(at)) {
+    next = attemptIsLatest
+        ? ' · 下次重试 ${clock(nextProbeAt)}'
+        : ' · ${compact ? '下次' : '下次测速'} ${clock(nextProbeAt)}';
+  } else if (attemptIsLatest) {
+    next = connected ? ' · 待重试' : ' · 连接后重试';
+  } else {
+    next = connected ? ' · 待测速' : ' · 连接后测速';
+  }
   return '${clock(shown)} ${compact ? '已测' : '已测速'}'
       '${attemptIsLatest ? ' · 全部失败' : ''}$next';
 }
 
+/// [label] with a leading flag emoji removed from the node
+/// name, for when the region badge already shows that flag:
+/// `当前 🇯🇵 日本高速02…` reads `当前 日本高速02…`, and a
+/// chain label loses only its first hop's flag (later hops keep
+/// theirs — the badge does not show them). Callers keep
+/// assembling `当前 ${node.name}` untouched; the de-duplication
+/// lives here so every surface gets it. Without a flag badge
+/// (no/invalid region code) the label is returned as-is, since
+/// the emoji is then the only region cue.
+String _currentLabelForDisplay(String label, String regionCode) {
+  if (RegionBadge.flagOf(regionCode) == null) return label;
+  String prefix = '';
+  String rest = label;
+  if (rest.startsWith('当前')) {
+    prefix = '当前 ';
+    rest = rest.substring(2).trimLeft();
+  } else {
+    final RegExpMatch? match =
+        RegExp(r'^Current[:：]?\s+', caseSensitive: false).firstMatch(rest);
+    if (match != null) {
+      prefix = match.group(0)!;
+      rest = rest.substring(match.end);
+    }
+  }
+  final String stripped = _stripLeadingFlag(rest.trimLeft());
+  if (stripped == rest.trimLeft()) return label;
+  final String name = stripped.trimLeft();
+  // A name that is only a flag keeps its original label rather
+  // than collapsing to a bare 当前.
+  if (name.isEmpty) return label;
+  return '$prefix$name';
+}
+
+/// [text] without a flag emoji at its very start: a regional
+/// indicator pair (🇯🇵), or a subdivision flag (black flag +
+/// tag sequence, e.g. England). Anything else is untouched.
+String _stripLeadingFlag(String text) {
+  final List<int> runes = text.runes.toList();
+  bool isRegionalIndicator(int rune) => rune >= 0x1F1E6 && rune <= 0x1F1FF;
+  if (runes.length >= 2 &&
+      isRegionalIndicator(runes[0]) &&
+      isRegionalIndicator(runes[1])) {
+    int drop = 2;
+    if (runes.length > drop && runes[drop] == 0xFE0F) drop++;
+    return String.fromCharCodes(runes.skip(drop));
+  }
+  if (runes.isNotEmpty && runes[0] == 0x1F3F4) {
+    int drop = 1;
+    while (drop < runes.length &&
+        runes[drop] >= 0xE0020 &&
+        runes[drop] <= 0xE007E) {
+      drop++;
+    }
+    if (drop > 1 && drop < runes.length && runes[drop] == 0xE007F) {
+      return String.fromCharCodes(runes.skip(drop + 1));
+    }
+  }
+  return text;
+}
+
 /// Unified pool card header, reused by 代理分组 / 策略出口池 /
-/// 首页其他路线 (same non-compact card). Three lines max when collapsed:
-/// flag + name + mode chip + latency + chevron; current node ·
-/// member count · health; last/next probe (or manual/chain
-/// wording). Long names ellipsize on one line — never wrap the
-/// card tall or push the latency off-card.
+/// 首页其他路线 (same non-compact card). When collapsed: flag
+/// badge + pool name + mode chip + latency + chevron (on a
+/// narrow card the mode chip moves to the detail line so the
+/// pool name is not squeezed to a stub); the
+/// current node below the pool name; member count · health ·
+/// last/next probe (or manual/chain wording) on the last line.
+/// The pool name ellipsizes on one line, but the current node
+/// wraps to a second line instead of truncating (a real name
+/// like 日本高速02|BGP|流媒体 must read in full at 360px);
+/// short names stay on one line, so their card height is
+/// unchanged, and the latency column is never pushed off-card.
+/// A flag emoji at the start of the node name is not repeated
+/// when the badge already shows that flag.
 class PoolCardHeader extends StatelessWidget {
   const PoolCardHeader({
     super.key,
@@ -136,7 +290,8 @@ class PoolCardHeader extends StatelessWidget {
   final String modeLabel;
   final Color modeColor;
 
-  /// Current node (or 直连 / 拦截 / 暂无成员） one-line label.
+  /// Current node (or 直连 / 拦截 / 暂无成员） label, shown on
+  /// up to two lines under the pool name.
   final String currentLabel;
   final String latencyText;
   final Color latencyColor;
@@ -164,114 +319,150 @@ class PoolCardHeader extends StatelessWidget {
       if (metaLine != null && metaLine!.isNotEmpty) metaLine!,
       if (timingLine != null && timingLine!.isNotEmpty) timingLine!,
     ].join(' · ');
-    final Widget body = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
+    return LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        // Narrow card (a 360dp screen leaves ~292dp inside the
+        // card): flag + mode badge + latency squeezed the
+        // pool name to a ~86dp stub. The badge(s) then ride the
+        // detail line below instead, so the name keeps a
+        // readable width; wider cards keep the approved
+        // name-row badge placement unchanged.
+        final bool narrow = constraints.maxWidth < 300;
+        final List<Widget> badges = <Widget>[
+          TagChip(label: modeLabel, color: modeColor),
+          if (extraBadge != null) ...<Widget>[
+            const SizedBox(width: AppSpacing.s6),
+            TagChip(label: extraBadge!, color: AppColors.neutral),
+          ],
+        ];
+        final Widget body = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            if (regionCode.isNotEmpty)
-              RegionBadge(code: regionCode, size: AppSpacing.iconTile)
-            else
-              Container(
-                width: AppSpacing.iconTile,
-                height: AppSpacing.iconTile,
-                decoration: BoxDecoration(
-                  color: modeColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(AppRadius.iconTile),
-                ),
-                child: Icon(Icons.route_outlined, size: 18, color: modeColor),
-              ),
-            const SizedBox(width: AppSpacing.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: <Widget>[
+                if (regionCode.isNotEmpty)
+                  RegionBadge(code: regionCode, size: AppSpacing.iconTile)
+                else
+                  Container(
+                    width: AppSpacing.iconTile,
+                    height: AppSpacing.iconTile,
+                    decoration: BoxDecoration(
+                      color: modeColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(AppRadius.iconTile),
+                    ),
+                    child:
+                        Icon(Icons.route_outlined, size: 18, color: modeColor),
+                  ),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      Flexible(
-                        child: Text(
-                          name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.of(context).sectionTitle().copyWith(
-                                fontSize: compact
-                                    ? AppType.bodyCompact
-                                    : AppType.subtitle,
-                                fontWeight: FontWeight.w700,
-                              ),
-                        ),
+                      Row(
+                        children: <Widget>[
+                          Flexible(
+                            child: Text(
+                              name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  AppText.of(context).sectionTitle().copyWith(
+                                        fontSize: compact
+                                            ? AppType.bodyCompact
+                                            : AppType.subtitle,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                            ),
+                          ),
+                          if (!narrow) ...<Widget>[
+                            const SizedBox(width: AppSpacing.s6),
+                            ...badges,
+                          ],
+                        ],
                       ),
-                      const SizedBox(width: AppSpacing.s6),
-                      TagChip(label: modeLabel, color: modeColor),
-                      if (extraBadge != null) ...<Widget>[
-                        const SizedBox(width: AppSpacing.s6),
-                        TagChip(label: extraBadge!, color: AppColors.neutral),
-                      ],
+                      const SizedBox(height: AppSpacing.xxs),
+                      // Current node owns its line and wraps to a
+                      // second one instead of ellipsizing a real
+                      // long name away; member count / health rides
+                      // the timing line below, so wrapping here
+                      // never truncates that either. The badge
+                      // already shows the flag, so a flag emoji at
+                      // the start of the node name is dropped.
+                      Text(
+                        _currentLabelForDisplay(currentLabel, regionCode),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(context).bodySmall(),
+                      ),
                     ],
                   ),
-                  const SizedBox(height: AppSpacing.xxs),
-                  // Current node owns its line and ellipsizes alone;
-                  // member count / health rides the timing line so a
-                  // long node name never truncates it away.
-                  Text(
-                    currentLabel,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.of(context).bodySmall(),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: AppSpacing.sm),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: <Widget>[
-                Text(
-                  latencyText,
-                  maxLines: 1,
-                  style: AppText.of(context).mono(
-                    size: AppType.bodyCompact,
-                    color: latencyColor,
-                    weight: FontWeight.w700,
-                  ),
                 ),
-                Icon(
-                  expanded == null
-                      ? Icons.chevron_right
-                      : expanded!
-                          ? Icons.expand_less
-                          : Icons.expand_more,
-                  size: 18,
-                  color: context.palette.textMuted,
+                const SizedBox(width: AppSpacing.sm),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: <Widget>[
+                    Text(
+                      latencyText,
+                      maxLines: 1,
+                      style: AppText.of(context).mono(
+                        size: AppType.bodyCompact,
+                        color: latencyColor,
+                        weight: FontWeight.w700,
+                      ),
+                    ),
+                    Icon(
+                      expanded == null
+                          ? Icons.chevron_right
+                          : expanded!
+                              ? Icons.expand_less
+                              : Icons.expand_more,
+                      size: 18,
+                      color: context.palette.textMuted,
+                    ),
+                  ],
                 ),
               ],
             ),
+            if (detailLine.isNotEmpty || narrow) ...<Widget>[
+              const SizedBox(height: AppSpacing.xxs),
+              // Full card width, never squeezed between flag and
+              // latency: 首页 used to truncate 下次测速 here while
+              // 代理 (shorter wording) happened to fit. On a narrow
+              // card the mode badge(s) lead this line (see above).
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (narrow) ...<Widget>[
+                    ...badges,
+                    if (detailLine.isNotEmpty)
+                      const SizedBox(width: AppSpacing.s6),
+                  ],
+                  if (detailLine.isNotEmpty)
+                    Expanded(
+                      child: Text(
+                        detailLine,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.of(context).caption(),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ],
-        ),
-        if (detailLine.isNotEmpty) ...<Widget>[
-          const SizedBox(height: AppSpacing.xxs),
-          // Full card width, never squeezed between flag and
-          // latency: 首页 used to truncate 下次测速 here while
-          // 代理 (shorter wording) happened to fit.
-          Text(
-            detailLine,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: AppText.of(context).caption(),
+        );
+        if (onTap == null && onLongPress == null) return body;
+        return InkWell(
+          onTap: onTap,
+          onLongPress: onLongPress,
+          borderRadius: BorderRadius.circular(AppRadius.innerCard),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: body,
           ),
-        ],
-      ],
-    );
-    if (onTap == null && onLongPress == null) return body;
-    return InkWell(
-      onTap: onTap,
-      onLongPress: onLongPress,
-      borderRadius: BorderRadius.circular(AppRadius.innerCard),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 44),
-        child: body,
-      ),
+        );
+      },
     );
   }
 }

@@ -1,7 +1,7 @@
-// Widget test: editing a flow policy, switching the selector to
-// manual, picking a node from the bound pool, and saving must write
-// to the policy itself (the selector source of truth) without
-// rewriting the shared pool.
+// Widget test (simple group model): editing a flow policy,
+// opening the bound pool's panel and picking one node is a
+// direct pin on the policy — no new pool, the shared pool
+// itself is not rewritten.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -72,19 +72,25 @@ void main() {
       tester,
       <ProxyNode>[_node('hk1', 'HK 01', 'HK'), _node('jp1', 'JP 01', 'JP')],
     );
+    final int poolCountBefore = engine.profile.pools.length;
 
-    // Manual-specified off = follow the exit pool mode; the old
-    // automatic periodic-probing sentence is deleted, not shown.
-    expect(find.textContaining('只管本规则：关则跟随出口池模式'), findsOneWidget);
-    expect(find.textContaining('保存本规则后生效'), findsOneWidget);
+    // Panel off = save with the selected pool: a stock rule
+    // with no exclusive pool yet clones the template pool on
+    // save (pool mode stated, no per-rule mode layer); the old
+    // automatic periodic-probing sentence is deleted.
+    expect(find.textContaining('关：按所选池保存（'), findsOneWidget);
+    expect(find.textContaining('不单独固定节点'), findsOneWidget);
+    expect(find.textContaining('这里改的是本规则专属池草稿'), findsOneWidget);
+    expect(find.textContaining('切模式不新增池'), findsWidgets);
+    expect(find.textContaining('打开可在面板里指定单个节点，或改池模式/成员草稿'), findsOneWidget);
     expect(find.textContaining('自动：定期测速'), findsNothing);
     expect(find.text('HK 01'), findsNothing);
 
-    await tester.ensureVisible(find.text('本规则手动指定节点'));
+    await tester.ensureVisible(find.text('指定节点 / 改池模式与成员'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.descendant(
         of: find.ancestor(
-            of: find.text('本规则手动指定节点'), matching: find.byType(Row)),
+            of: find.text('指定节点 / 改池模式与成员'), matching: find.byType(Row)),
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -121,38 +127,54 @@ void main() {
     await tester.tap(find.text('保存'));
     await tester.pump(const Duration(milliseconds: 600));
 
-    // The policy is the selector source of truth; the catch-all
-    // pool keeps its own mode so other policies are unaffected.
-    final ExitPool pool = engine.profile.poolById('pool-proxy')!;
-    expect(pool.selectorType, SelectorType.auto);
-    expect(pool.selectedNodeId, isNull);
+    // Direct pin: stored on the policy only; the bound pool
+    // (and the catch-all) keep their mode/members and no pool
+    // was created.
     final FlowPolicy ai =
         engine.profile.policies.firstWhere((p) => p.id == 'policy-ai');
+    expect(ai.hasDirectPin, isTrue);
+    expect(ai.directNodeId, 'jp1');
     expect(ai.selectorType, SelectorType.manual);
     expect(ai.selectedNodeId, 'jp1');
+    for (final String poolId in <String>[kAiPoolId, kFallbackPoolId]) {
+      final ExitPool pool = engine.profile.poolById(poolId)!;
+      expect(pool.selectorType, SelectorType.auto, reason: poolId);
+      expect(pool.selectedNodeId, isNull, reason: poolId);
+    }
+    expect(engine.profile.pools, hasLength(poolCountBefore));
 
     final Map<String, dynamic> config =
         compileConfig(engine.profile, engine.nodes);
-    // Pool outbound stays auto (urltest); the policy routes via a
-    // cloned selector group defaulting to the picked node.
-    final Map<dynamic, dynamic> poolOutbound = (config['outbounds'] as List)
-        .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+    // Pool outbounds stay auto (urltest); the pinned policy
+    // routes straight to the node's outbound — simple group
+    // model: no per-rule selector group （旧 Proxy·手动·jp1
+    // 标签已不存在）.
+    final List<dynamic> outbounds = config['outbounds'] as List;
+    final Map<dynamic, dynamic> poolOutbound =
+        outbounds.firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
     expect(poolOutbound['type'], 'urltest');
-    final Map<dynamic, dynamic> policyOutbound = (config['outbounds'] as List)
-        .firstWhere((o) => (o as Map)['tag'] == '${ai.name}出口') as Map;
-    expect(policyOutbound['type'], 'selector');
-    expect(policyOutbound['default'], 'JP 01');
+    expect(
+      outbounds.where((o) => '${(o as Map)['tag']}'.contains('手动')),
+      isEmpty,
+    );
+    final List<dynamic> rules =
+        (config['route'] as Map<dynamic, dynamic>)['rules'] as List;
+    expect(
+      rules.where((r) => (r as Map)['outbound'] == 'JP 01'),
+      isNotEmpty,
+      reason: 'AI 规则直达 JP 01 节点 outbound',
+    );
     await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('manual selector with no nodes shows an empty state',
       (WidgetTester tester) async {
     await _pumpStrategy(tester, const <ProxyNode>[]);
-    await tester.ensureVisible(find.text('本规则手动指定节点'));
+    await tester.ensureVisible(find.text('指定节点 / 改池模式与成员'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.descendant(
         of: find.ancestor(
-            of: find.text('本规则手动指定节点'), matching: find.byType(Row)),
+            of: find.text('指定节点 / 改池模式与成员'), matching: find.byType(Row)),
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('池内暂无节点'), findsOneWidget);

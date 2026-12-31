@@ -82,11 +82,10 @@ void main() {
         result.warnings.map((w) => w.code),
         containsAll(<String>['empty_exit_pool', 'policy_pool_empty']),
       );
-      // Empty pool placeholder is a selector, never urltest:
-      // latency sweeps must not measure direct as its exit.
-      final Map<String, dynamic> pool =
-          _outbounds(result.config).firstWhere((o) => o['tag'] == 'EmptyPool');
-      expect(pool['type'], 'selector');
+      // Empty pool emits NO outbound at all (no empty selector,
+      // no direct placeholder latency sweeps could measure).
+      expect(_outbounds(result.config).where((o) => o['tag'] == 'EmptyPool'),
+          isEmpty);
     });
 
     test('explicit fallback still carries traffic', () {

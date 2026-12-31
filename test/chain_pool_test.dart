@@ -137,9 +137,12 @@ void main() {
         ],
       );
       final Map<String, dynamic> config = result.config;
-      // Empty selector placeholder; final rejects instead of
-      // dialing a partial chain or the mirrored members.
-      expect(_byTag(config, '链池')['type'], 'selector');
+      // Broken chain emits no outbound; final rejects instead
+      // of dialing a partial chain or the mirrored members.
+      expect(
+          _outbounds(config)
+              .where((Map<dynamic, dynamic> o) => o['tag'] == '链池'),
+          isEmpty);
       expect(
         _outbounds(config).where(
             (Map<dynamic, dynamic> o) => (o['tag'] as String).contains('链路')),
@@ -166,9 +169,10 @@ void main() {
           _node('wg', protocol: ProxyProtocol.wireguard),
         ],
       );
-      final Map<dynamic, dynamic> poolOut = _byTag(config, '链池');
-      expect(poolOut['type'], 'selector');
-      expect(poolOut['outbounds'], isNot(<String>['a', 'b']));
+      expect(
+          _outbounds(config)
+              .where((Map<dynamic, dynamic> o) => o['tag'] == '链池'),
+          isEmpty);
       expect(
         _outbounds(config).where(
             (Map<dynamic, dynamic> o) => (o['tag'] as String).contains('链路')),

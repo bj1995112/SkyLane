@@ -8,6 +8,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
 import 'package:skylane/app/engine_controller.dart';
@@ -224,6 +225,116 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('long node information wraps centred instead of truncating',
+      (tester) async {
+    Future<void> pumpInfo({
+      required double textScale,
+      required String nodeName,
+      required String poolModeLabel,
+      required String protocolRegionLabel,
+      required String probeTimeLabel,
+    }) async {
+      tester.view.physicalSize = const Size(320, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light(),
+          builder: (BuildContext context, Widget? child) => MediaQuery(
+            data: MediaQuery.of(context)
+                .copyWith(textScaler: TextScaler.linear(textScale)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(AppSpacing.page),
+              child: Center(
+                child: ConnectionOrbNodeInfo(
+                  showNodeName: true,
+                  showPoolMode: true,
+                  showLatency: true,
+                  showProtocolRegion: true,
+                  showProbeTime: true,
+                  nodeName: nodeName,
+                  latencyLabel: '66ms',
+                  latencyColor: Colors.green,
+                  poolModeLabel: poolModeLabel,
+                  protocolRegionLabel: protocolRegionLabel,
+                  probeTimeLabel: probeTimeLabel,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    bool exceeded(String text) {
+      final RenderParagraph paragraph =
+          tester.renderObject<RenderParagraph>(find.text(text).first);
+      return paragraph.didExceedMaxLines;
+    }
+
+    void expectTwoLineCap(List<String> lines) {
+      for (final String line in lines) {
+        final Text text = tester.widget<Text>(find.text(line));
+        expect(text.maxLines, 2, reason: line);
+        expect(text.textAlign, TextAlign.center, reason: line);
+      }
+      expect(find.text('66ms'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
+
+    // 320px at 1.3x: the real long name and both joined lines
+    // render in full across two centred lines.
+    await pumpInfo(
+      textScale: 1.3,
+      nodeName: '日本高速02|BGP|流媒体专线',
+      poolModeLabel: 'Proxy池 · 自动',
+      protocolRegionLabel: 'VLESS · 日本东京',
+      probeTimeLabel: '20:56 已测速 · 下次测速 21:11',
+    );
+    const List<String> zhLines = <String>[
+      '日本高速02|BGP|流媒体专线',
+      'Proxy池 · 自动 · VLESS · 日本东京',
+      '20:56 已测速 · 下次测速 21:11',
+    ];
+    expectTwoLineCap(zhLines);
+    for (final String line in zhLines) {
+      expect(exceeded(line), isFalse, reason: line);
+    }
+
+    // 2x text on the narrow screen: no overflow crash, latency
+    // stays beside the name; the two-line cap still applies.
+    await pumpInfo(
+      textScale: 2,
+      nodeName: '日本高速02|BGP|流媒体专线',
+      poolModeLabel: 'Proxy池 · 自动',
+      protocolRegionLabel: 'VLESS · 日本东京',
+      probeTimeLabel: '20:56 已测速 · 下次测速 21:11',
+    );
+    expectTwoLineCap(zhLines);
+
+    // English wording at 320px renders in full too.
+    await pumpInfo(
+      textScale: 1,
+      nodeName: 'Japan-02 BGP Streaming',
+      poolModeLabel: 'Proxy pool · Auto',
+      protocolRegionLabel: 'VLESS · Tokyo, Japan',
+      probeTimeLabel: '20:56 tested · next test 21:11',
+    );
+    const List<String> enLines = <String>[
+      'Japan-02 BGP Streaming',
+      'Proxy pool · Auto · VLESS · Tokyo, Japan',
+      '20:56 tested · next test 21:11',
+    ];
+    expectTwoLineCap(enLines);
+    for (final String line in enLines) {
+      expect(exceeded(line), isFalse, reason: line);
+    }
+  });
+
   testWidgets('settings editor picks style, colour, speed, particles and info',
       (tester) async {
     final AppController controller = AppController();
@@ -331,6 +442,11 @@ void main() {
       node('1', '香港01 · 专线', 'HK'),
       node('2', '日本01', 'JP'),
     ];
+    // Nodes live in the app data layer (as in the real app):
+    // a kernel group report writes latencies back through the
+    // app controller, whose notify syncs engine nodes from
+    // visibleNodes — engine-only nodes would be wiped there.
+    controller.state.manualNodes.addAll(nodes);
     controller.recordLatencyOutcomes(
       <String, ({int? ms, String? error})>{
         '1': (ms: 90, error: null),
@@ -344,6 +460,31 @@ void main() {
     engine.debugIngestKernelEvent(
       const KernelStateEvent(KernelState.running, null),
     );
+    // Probe timing cites the node+URL ledger, not the latency
+    // store: seed it through the real entry — a kernel urltest
+    // group report for the Proxy pool, stamped now.
+    final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
+      KernelGroup(
+        tag: 'Proxy',
+        type: 'urltest',
+        selected: '日本01',
+        items: <KernelGroupItem>[
+          KernelGroupItem(
+            tag: '香港01 · 专线',
+            type: 'vless',
+            urlTestDelayMs: 90,
+            urlTestTimeSec: nowSec,
+          ),
+          KernelGroupItem(
+            tag: '日本01',
+            type: 'vless',
+            urlTestDelayMs: 60,
+            urlTestTimeSec: nowSec,
+          ),
+        ],
+      ),
+    ]));
 
     tester.view.physicalSize = const Size(780, 2400);
     tester.view.devicePixelRatio = 2;
@@ -399,7 +540,7 @@ void main() {
       selectorType: SelectorType.manual,
       selectedNodeId: '1',
     );
-    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 1200));
     expect(orbInfo(find.text('香港01 · 专线')), findsOneWidget);
     expect(orbInfo(find.text('90ms')), findsOneWidget);
     expect(orbInfo(find.textContaining('Proxy池 · 手动 · VLESS · 中国香港')),
@@ -417,7 +558,32 @@ void main() {
       source: 'urltest',
     );
     engine.setNodes(nodes);
-    await tester.pump(const Duration(milliseconds: 400));
+    // Connected: the kernel group report is the truth for the
+    // current exit, so the smart switch lands via a fresh
+    // report selecting the now-fastest node.
+    final int nowSec2 = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
+      KernelGroup(
+        tag: 'Proxy',
+        type: 'urltest',
+        selected: '香港01 · 专线',
+        items: <KernelGroupItem>[
+          KernelGroupItem(
+            tag: '香港01 · 专线',
+            type: 'vless',
+            urlTestDelayMs: 20,
+            urlTestTimeSec: nowSec2,
+          ),
+          KernelGroupItem(
+            tag: '日本01',
+            type: 'vless',
+            urlTestDelayMs: 180,
+            urlTestTimeSec: nowSec2,
+          ),
+        ],
+      ),
+    ]));
+    await tester.pump(const Duration(milliseconds: 1200));
     expect(orbInfo(find.text('香港01 · 专线')), findsOneWidget);
     expect(orbInfo(find.text('20ms')), findsOneWidget);
     expect(orbInfo(find.textContaining('Proxy池 · 智能 · VLESS · 中国香港')),

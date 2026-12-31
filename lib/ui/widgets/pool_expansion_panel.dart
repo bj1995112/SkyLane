@@ -13,6 +13,7 @@ import '../mock_data.dart';
 import 'common_widgets.dart';
 import 'locate_current.dart';
 import 'manual_failover_switch.dart';
+import 'node_detail_sheet.dart';
 import 'node_picker.dart';
 import 'pool_card.dart';
 
@@ -209,6 +210,10 @@ class PoolExpansionPanel extends StatefulWidget {
     this.selectionOverrideId,
     this.onSelectionOverride,
     this.onMemberPinned,
+    this.draftPool,
+    this.onDraftModeChanged,
+    this.onDraftNodeExcludedChanged,
+    this.onDraftPoliciesEnabledChanged,
   });
 
   final ExitGroup group;
@@ -246,14 +251,13 @@ class PoolExpansionPanel extends StatefulWidget {
   /// Upstream （链式） node name shown on the protocol line.
   final String? Function(ExitNode node)? detourNameOf;
 
-  /// Rule-designated reuse （规则指定节点）: the exact same pool
-  /// panel template, nothing hidden or re-worded — only the
-  /// data scope (this pool's members) and the save target of a
-  /// member tap differ: tapping reports through
-  /// [onSelectionOverride] to write the rule's designated node
-  /// instead of pinning the pool. Every other control （模式 /
-  /// 编辑 / 测速 / 启用策略 / 排除） is the standard template's.
-  /// Null = normal pool panel behaviour.
+  /// Rule-designated node picking （规则指定节点）: the exact same
+  /// pool panel template — only the write targets differ:
+  /// tapping a member reports through [onSelectionOverride]
+  /// as a direct single-node pin for the rule (the node itself
+  /// becomes the target, no pool is created), while the mode
+  /// segment reports through [onDraftModeChanged] into the
+  /// caller's exclusive-pool draft. Null = normal pool panel.
   final String? selectionOverrideId;
   final ValueChanged<String>? onSelectionOverride;
 
@@ -261,6 +265,35 @@ class PoolExpansionPanel extends StatefulWidget {
   /// syncs its selected exit / closes its sheet). The panel
   /// itself still performs the pin exactly as on 代理分组.
   final ValueChanged<String>? onMemberPinned;
+
+  /// Exclusive-pool draft isolation: when [onDraftModeChanged]
+  /// is wired (rule editor / 首页规则指定）, the mode segment
+  /// edits a *draft copy* of the rule's exclusive pool (or of
+  /// the selected template pool before the first clone):
+  /// saving the rule writes the draft into the exclusive pool
+  /// in place — same id, switching mode never adds a pool —
+  /// or clones the template pool once when no exclusive pool
+  /// exists yet. The template pool is never written by a rule
+  /// save. [group.mode] must then carry the draft mode. The
+  /// one exception is designating a single node: a manual pin
+  /// reported through [onDraftModeChanged] /
+  /// [onSelectionOverride] is a direct pin — the node itself
+  /// is the target and no pool is created.
+  ///
+  /// In the rule editor, 排除 / 启用策略 likewise report to the
+  /// draft copy ([draftPool]) instead of any stored pool;
+  /// cancelling discards the draft.
+  ///
+  /// All null = normal pool panel: the mode segment edits the
+  /// pool itself — a template pool (affects only the template
+  /// and the fallback exit; cloned exclusive pools do not
+  /// follow) or a rule's exclusive pool (affects only that
+  /// rule).
+  final core.ExitPool? draftPool;
+  final void Function(core.SelectorType type, String? selectedNodeId)?
+      onDraftModeChanged;
+  final void Function(String nodeId, bool excluded)? onDraftNodeExcludedChanged;
+  final ValueChanged<bool>? onDraftPoliciesEnabledChanged;
 
   @override
   State<PoolExpansionPanel> createState() => _PoolExpansionPanelState();
@@ -355,6 +388,21 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   ExitGroup get _group => widget.group;
   AppController? get _controller => widget.controller;
 
+  /// True in the rule editor: member writes go to the draft copy.
+  bool get _isDraft =>
+      widget.onDraftNodeExcludedChanged != null ||
+      widget.onDraftPoliciesEnabledChanged != null;
+
+  /// True when the mode segment edits a pool draft (rule
+  /// editor / 首页规则指定） rather than the stored pool itself.
+  bool get _isDraftMode => widget.onDraftModeChanged != null;
+
+  /// Mode a direct manual pin returns to (the draft mode before
+  /// the manual segment was tapped in this panel). The
+  /// persisted per-pool last-auto preference belongs to the
+  /// stored pool and is neither read nor written for a draft.
+  String? _draftRestoreMode;
+
   ExitNode _nodeById(String id) {
     for (final ExitNode node in _liveNodes) {
       if (node.id == id) return node;
@@ -414,6 +462,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   /// Mode a manual pin returns to: the last non-manual mode
   /// remembered for this pool, else 自动.
   String get _restoreMode {
+    if (_isDraftMode) return _draftRestoreMode ?? '自动最优';
     final String? wire = _controller?.poolLastAutoSelector(_group.id);
     if (wire == null) return '自动最优';
     return poolModeLabelOf(core.SelectorType.fromWire(wire));
@@ -431,13 +480,35 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   }
 
   core.ExitPool? get _pool =>
-      widget.isPool ? widget.engine?.profile.poolById(_group.id) : null;
+      widget.draftPool ??
+      (widget.isPool ? widget.engine?.profile.poolById(_group.id) : null);
+
+  /// What editing this pool in place affects, for snackbars:
+  /// an exclusive pool only its owning rule, a template pool
+  /// only itself and the fallback exit (cloned exclusive
+  /// pools never follow template edits).
+  String get _scopePhrase {
+    final core.ExitPool? pool = _pool;
+    if (pool != null && poolIsRuleExclusivePool(pool)) {
+      return '只影响它所属的那条规则';
+    }
+    if (widget.isPool) {
+      return '只影响模板池本身与兜底出口，已克隆的规则专属池不跟着变';
+    }
+    return '影响使用本分组的 ${_group.ruleCount} 条规则';
+  }
 
   void _applyMode(String mode, {String? pinNodeId}) {
     // Chain pools have no selector (last hop is the exit):
     // mode / pin edits are fake operations there.
     if (_group.isChain) return;
-    if (mode == '手动选择') _rememberLastAuto();
+    if (mode == '手动选择') {
+      if (_isDraftMode) {
+        if (_group.mode != '手动选择') _draftRestoreMode = _group.mode;
+      } else {
+        _rememberLastAuto();
+      }
+    }
     String selectedId =
         pinNodeId ?? _currentExit.node?.id ?? _group.selectedExitId;
     final List<ExitNode> candidates =
@@ -473,6 +544,18 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         }
       }
     }
+    if (_isDraftMode) {
+      // Draft mode: report into the caller's exclusive-pool
+      // draft only — no engine pool write here. Saving the
+      // rule writes the draft into the exclusive pool in
+      // place; a manual pin is the direct-pin exception. The
+      // parent rebuilds this panel from the updated draft.
+      widget.onDraftModeChanged?.call(
+        poolSelectorOfMode(mode),
+        selectedId.isEmpty ? null : selectedId,
+      );
+      return;
+    }
     if (widget.isPool && widget.engine != null) {
       widget.engine!.setPoolSelector(
         _group.id,
@@ -503,16 +586,35 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       return;
     }
     _applyMode(mode);
+    if (_isDraftMode) {
+      showSkySnackBar(
+        context,
+        mode == '手动选择'
+            ? context.pick(
+                '已指定单个节点直达固定：不建池，专属池保留、切回自动直接绑回',
+                'Single node pinned directly: no new pool; the '
+                    'rule pool is kept for switching back',
+              )
+            : context.pick(
+                '专属池草稿模式已改为$mode：保存规则时原地更新专属池'
+                    '（切模式不新增池），原模板池不动',
+                'Own-pool draft mode is now $mode; saving the rule '
+                    'updates its own pool in place (no new pool), '
+                    'the template pool is untouched',
+              ),
+      );
+      return;
+    }
     showSkySnackBar(
       context,
       switch (mode) {
         '手动选择' =>
-          '「${_group.name}」已切换为手动 · 固定 ${_currentExit.node?.name ?? (_group.candidateIds.isEmpty ? '' : _nodeById(_group.candidateIds.first).name)}'
+          '「${_group.name}」池模式已切换为手动 · 固定 ${_currentExit.node?.name ?? (_group.candidateIds.isEmpty ? '' : _nodeById(_group.candidateIds.first).name)}'
+              '（$_scopePhrase）'
               '${widget.connected ? '，配置热重载中' : '，下次连接生效'}',
-        '智能选择' =>
-          '「${_group.name}」已切换为智能选择${widget.connected ? '，配置热重载中，沿用最近测速结果' : '，下次连接生效'}',
-        _ =>
-          '「${_group.name}」已切换为$mode${widget.connected ? '，配置热重载中，沿用最近测速结果' : '，下次连接生效'}',
+        _ => '「${_group.name}」池模式已切换为$mode'
+            '（$_scopePhrase）'
+            '${widget.connected ? '，配置热重载中，沿用最近测速结果' : '，下次连接生效'}',
       },
     );
   }
@@ -520,9 +622,21 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   void _restoreAuto() {
     final String label = _restoreLabel;
     _applyMode(_restoreMode);
+    if (_isDraftMode) {
+      showSkySnackBar(
+        context,
+        context.pick(
+          '专属池草稿已$label：保存规则时原地更新专属池（不新增池），原模板池不动',
+          'Own-pool draft restored; saving the rule updates its '
+              'own pool in place, the template pool is untouched',
+        ),
+      );
+      return;
+    }
     showSkySnackBar(
       context,
-      '「${_group.name}」已$label'
+      '「${_group.name}」池模式已$label'
+      '（$_scopePhrase）'
       '${widget.connected ? '，配置热重载中，沿用最近测速结果' : '，下次连接生效'}',
     );
   }
@@ -567,9 +681,25 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       toleranceMs: tolerance,
       manualFailoverEnabled: _manualFailoverEnabled,
     );
+    if (_isDraftMode) {
+      final String scope = context.pick(
+        '池模式：这里改的是本规则专属池草稿。改模式或成员保存规则时原地更新专属池'
+            '（切模式不新增池），原模板池不动；指定单个节点直达固定，不建池。',
+        'Pool mode: this edits this rule\'s own-pool draft. '
+            'Saving updates that pool in place (switching mode '
+            'adds no pool); the template pool stays untouched. '
+            'Pinning one node is direct.',
+      );
+      return type == core.SelectorType.manual
+          ? '$note可点「$_restoreLabel」回到之前的自动模式。$scope'
+          : '$note$scope';
+    }
+    final String scope =
+        widget.isPool && pool != null ? poolScopeNote(context, pool) : '';
     return type == core.SelectorType.manual
-        ? '$note可点「$_restoreLabel」回到之前的自动模式'
-        : '$note${widget.connected ? '连接中切换将热重载，沿用最近测速结果。' : ''}';
+        ? '$note可点「$_restoreLabel」回到之前的自动模式。$scope'
+        : '$note$scope'
+            '${widget.connected ? '连接中切换将热重载，沿用最近测速结果。' : ''}';
   }
 
   /// The one global manual-fault-switching switch (same settings
@@ -593,6 +723,15 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
+        Text(
+          widget.isPool || _isDraftMode
+              ? context.pick('池模式', 'Pool mode')
+              : context.pick('分组模式', 'Group mode'),
+          style: AppText.of(context)
+              .caption()
+              .copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: AppSpacing.xs),
         SegmentedCapsule(
           options: _modeSegments,
           selected: _segmentOfMode(_group.mode),
@@ -604,8 +743,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           const SizedBox(height: AppSpacing.sm),
           ManualFailoverSwitchRow(
             subtitle: context.pick(
-              '全局开关：改动立即生效，影响所有手动池和手动指定规则。',
-              'Global switch: applies immediately to every manual pool and pinned rule.',
+              '全局开关：改动立即生效，影响所有手动模式的池。',
+              'Global switch: applies immediately to every manual-mode pool.',
             ),
             value: _manualFailoverEnabled,
             onChanged: _setManualFailoverEnabled,
@@ -873,6 +1012,15 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                     ? null
                     : () => widget.onNodeMenu!(node),
                 onFavoriteTap: () => _showFavoriteScopeMenu(node),
+                onDetailTap: _controller == null
+                    ? null
+                    : () => showNodeDetailSheet(
+                          context,
+                          controller: _controller!,
+                          node: node,
+                          onConfigChanged: () =>
+                              widget.engine?.notifyExternalConfigChange(),
+                        ),
                 // Standard template behaviour first: chain hops
                 // are read-only in every scope. Otherwise only
                 // the save target differs （规则指定 vs 固定本池）.
@@ -892,7 +1040,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                                 widget.onMemberPinned?.call(node.id);
                                 if (wasAuto) {
                                   _showActionSnackBar(
-                                    '已手动指定 ${node.name}，固定使用'
+                                    '池模式已设为手动 · 固定 ${node.name}（$_scopePhrase）'
                                     '${_manualFailoverEnabled ? '（确认故障才切换）' : '（故障也不自动切换）'}',
                                     actionLabel: restoreLabel,
                                     onAction: _restoreAuto,
@@ -901,7 +1049,10 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                               },
               ),
             ),
-            if (widget.isPool && widget.engine != null && !_group.isChain)
+            if (widget.isPool &&
+                (widget.engine != null ||
+                    widget.onDraftNodeExcludedChanged != null) &&
+                !_group.isChain)
               IconButton(
                 tooltip: excluded ? '恢复到本池' : '从本池排除',
                 icon: Icon(
@@ -911,6 +1062,23 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                   size: 20,
                 ),
                 onPressed: () {
+                  if (_isDraft) {
+                    widget.onDraftNodeExcludedChanged?.call(node.id, !excluded);
+                    showSkySnackBar(
+                      context,
+                      context.pick(
+                        excluded
+                            ? '${node.name} 已在专属池草稿中恢复，保存规则时原地更新专属池；原模板池未改动'
+                            : '${node.name} 已在专属池草稿中排除，保存规则时原地更新专属池；原模板池未改动',
+                        excluded
+                            ? '${node.name} restored in the own-pool '
+                                'draft; saved in place with the rule'
+                            : '${node.name} excluded in the own-pool '
+                                'draft; saved in place with the rule',
+                      ),
+                    );
+                    return;
+                  }
                   widget.engine!.setPoolNodeExcluded(
                     _group.id,
                     node.id,
@@ -919,8 +1087,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                   showSkySnackBar(
                     context,
                     excluded
-                        ? '${node.name} 已恢复到本池'
-                        : '${node.name} 已从本池排除（两页同步）',
+                        ? '${node.name} 已恢复到本池（$_scopePhrase）'
+                        : '${node.name} 已从本池排除（$_scopePhrase）',
                   );
                 },
               ),
@@ -957,7 +1125,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           _applyMode('手动选择', pinNodeId: memberId);
           widget.onMemberPinned?.call(memberId);
           showSkySnackBar(context,
-              '已手动指定 $label，固定使用${widget.connected ? '，配置热重载中' : '，下次连接生效'}');
+              '池模式已设为手动 · 固定 $label（$_scopePhrase）${widget.connected ? '，配置热重载中' : '，下次连接生效'}');
         },
       );
     }
@@ -1125,7 +1293,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                 widget.speedTesting ? null : widget.onSpeedTestGroup,
               ),
             if (widget.isPool &&
-                widget.engine != null &&
+                (widget.engine != null ||
+                    widget.onDraftPoliciesEnabledChanged != null) &&
                 group.policiesEnabled != null)
               Row(
                 mainAxisSize: MainAxisSize.min,
@@ -1135,18 +1304,66 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                   ),
                   Switch(
                     value: group.policiesEnabled!,
-                    onChanged: (bool v) =>
-                        widget.engine!.setPoolPoliciesEnabled(group.id, v),
+                    onChanged: (bool v) {
+                      if (_isDraft) {
+                        widget.onDraftPoliciesEnabledChanged?.call(v);
+                      } else {
+                        widget.engine!.setPoolPoliciesEnabled(group.id, v);
+                      }
+                    },
                   ),
                 ],
               ),
           ],
         ),
+        if (widget.isPool &&
+            widget.onEditPool != null &&
+            !group.isChain) ...<Widget>[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            _isDraftMode && !_isDraft
+                ? context.pick(
+                    '这里改的是本规则专属池：改模式原地更新专属池（不新增池）、原模板池不动；'
+                        '指定单个节点直达固定，不建池。',
+                    'This edits this rule\'s own pool: mode changes '
+                        'update it in place (no new pool), the '
+                        'template pool is untouched. Pinning one '
+                        'node is direct.',
+                  )
+                : _isDraft
+                    ? context.pick(
+                        '编辑只进本规则专属池草稿：保存规则时原地更新专属池（切模式不新增池），'
+                            '原模板池与其他规则不受影响；指定单个节点直达固定，不建池。',
+                        'Edits stay in this rule\'s own-pool draft: '
+                            'saving updates that pool in place '
+                            '(switching mode adds no pool); the '
+                            'template pool and other rules are '
+                            'unaffected. Pinning one node is direct.',
+                      )
+                    : _pool != null
+                        ? poolScopeNote(context, _pool!)
+                        : context.pick(
+                            '编辑成员 / 排除 / 模式会影响使用本分组的 '
+                                '${group.ruleCount} 条规则。',
+                            'Editing members, exclusions or mode '
+                                'affects the ${group.ruleCount} rules '
+                                'using this group.',
+                          ),
+            style: AppText.of(context).caption(),
+          ),
+        ],
         if (widget.isPool && group.policiesEnabled != null) ...<Widget>[
           const SizedBox(height: AppSpacing.xs),
           Text(
-            '关闭「启用策略」后，引用本池的 ${group.ruleCount} 条策略'
-            '不参与匹配（出口池保留）',
+            _isDraft
+                ? context.pick(
+                    '草稿：「启用策略」保存规则时只作用于本规则，其他规则不受影响',
+                    'Draft: the enable-policies change applies to '
+                        'this rule only on save; other rules are '
+                        'unaffected',
+                  )
+                : '关闭「启用策略」后，引用本池的 ${group.ruleCount} 条策略'
+                    '不参与匹配（出口池保留）',
             style: AppText.of(context).caption(),
           ),
         ],

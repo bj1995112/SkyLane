@@ -12,6 +12,7 @@ import '../mock_data.dart';
 import 'common_widgets.dart';
 import 'exit_node_tile.dart';
 import 'locate_current.dart';
+import 'node_detail_sheet.dart';
 
 /// Unsupported-node wording: [ExitNode.isUnsupported] covers both
 /// xhttp transports and Tailscale endpoints, but they are different
@@ -331,6 +332,7 @@ class NodePickerRow extends StatelessWidget {
     this.favoriteScope,
     this.onFavoriteTap,
     this.onNodeMenu,
+    this.onDetailTap,
     this.detourName,
     this.otherPoolNames = const <String>[],
     this.leadingControl,
@@ -347,6 +349,13 @@ class NodePickerRow extends StatelessWidget {
 
   /// ⋯ / long-press menu (proxy page); hidden when null.
   final VoidCallback? onNodeMenu;
+
+  /// ⓘ detail button at the row end (also the long-press action
+  /// when there is no ⋯ menu): opens the node detail sheet
+  /// without selecting the node. Tapping the row itself always
+  /// stays select-only, so the standard template's tap logic is
+  /// never swallowed by detail viewing. Hidden when null.
+  final VoidCallback? onDetailTap;
 
   /// Upstream （链式） node name shown on the protocol line.
   final String? detourName;
@@ -395,12 +404,15 @@ class NodePickerRow extends StatelessWidget {
                               ),
                       )
                   : onTap,
-          onLongPress: node.isInfo ? null : onNodeMenu,
+          // Long-press: the ⋯ menu where one exists, otherwise
+          // the detail sheet — info nodes included (their detail
+          // explains they are subscription notices, not exits).
+          onLongPress: node.isInfo ? onDetailTap : (onNodeMenu ?? onDetailTap),
           borderRadius: BorderRadius.circular(AppRadius.innerCard),
           child: Container(
             constraints: const BoxConstraints(minHeight: AppSpacing.rowHeight),
             padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s14, vertical: AppSpacing.s10),
+                horizontal: AppSpacing.md, vertical: AppSpacing.s10),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(AppRadius.innerCard),
               border: Border.all(
@@ -413,7 +425,7 @@ class NodePickerRow extends StatelessWidget {
               children: <Widget>[
                 if (leadingControl != null) leadingControl!,
                 RegionBadge(code: node.regionCode, size: AppSpacing.iconTile),
-                const SizedBox(width: AppSpacing.md),
+                const SizedBox(width: AppSpacing.s6),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -527,10 +539,19 @@ class NodePickerRow extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(width: AppSpacing.sm),
+                // Trailing controls stay compact (28dp wide,
+                // full 44dp tall) with tight gaps: at 360dp the
+                // check + ⓘ + ⋯ squeezed the two-line node name
+                // to 140dp. constraints alone do not shrink an
+                // M3 IconButton (its style minimumSize wins), so
+                // the style minimum is set explicitly; 28dp
+                // buttons + 6/2dp gaps give the name column
+                // back >150dp while ⓘ / ⋯ keep full-height
+                // touch targets.
+                const SizedBox(width: AppSpacing.xxs),
                 if (selected && node.isSelectableExit)
                   const Padding(
-                    padding: EdgeInsets.only(right: AppSpacing.xs),
+                    padding: EdgeInsets.only(right: AppSpacing.xxs),
                     child: Icon(
                       Icons.check_circle,
                       size: 20,
@@ -538,11 +559,35 @@ class NodePickerRow extends StatelessWidget {
                     ),
                   ),
                 if (trailingControl != null) trailingControl!,
+                if (onDetailTap != null)
+                  IconButton(
+                    key: ValueKey<String>('node-detail-${node.id}'),
+                    tooltip: context.pick('查看节点详情', 'Node details'),
+                    constraints:
+                        const BoxConstraints(minWidth: 28, minHeight: 44),
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(28, 44),
+                      padding: EdgeInsets.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
+                    padding: EdgeInsets.zero,
+                    icon: Icon(
+                      Icons.info_outline,
+                      size: 20,
+                      color: context.palette.textMuted,
+                    ),
+                    onPressed: onDetailTap,
+                  ),
                 if (!node.isInfo && onNodeMenu != null)
                   IconButton(
                     tooltip: context.tr('节点操作'),
                     constraints:
-                        const BoxConstraints(minWidth: 44, minHeight: 44),
+                        const BoxConstraints(minWidth: 28, minHeight: 44),
+                    style: IconButton.styleFrom(
+                      minimumSize: const Size(28, 44),
+                      padding: EdgeInsets.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    ),
                     padding: EdgeInsets.zero,
                     icon: Icon(
                       Icons.more_vert,
@@ -944,6 +989,8 @@ class NodePickerList extends StatefulWidget {
     this.selectedOrder,
     this.onToggleSelected,
     this.bannerSubtitle,
+    this.onNodeDetail,
+    this.onConfigChanged,
   });
 
   final List<ExitNode> nodes;
@@ -989,6 +1036,18 @@ class NodePickerList extends StatefulWidget {
   /// Banner subtitle override (already localised), e.g. the
   /// chain hop order; default derives from the selected node.
   final String? bannerSubtitle;
+
+  /// ⓘ detail override per row. Default (null): when [controller]
+  /// is present every row opens the shared node detail sheet
+  /// (detail + manual edit / copy-as-manual), so every entrance
+  /// built on this list gets 查看节点详情 without extra wiring;
+  /// without a controller there is no stored record to show and
+  /// the button stays hidden.
+  final ValueChanged<ExitNode>? onNodeDetail;
+
+  /// Forwarded to the detail sheet so an edit/copy can nudge the
+  /// engine (the controller notify already reloads it).
+  final VoidCallback? onConfigChanged;
 
   bool get isMulti => selectedOrder != null;
 
@@ -1528,6 +1587,16 @@ class _NodePickerListState extends State<NodePickerList> {
                       favoriteScope: _scopeOf(node),
                       detourName: widget.detourNameOf?.call(node),
                       onFavoriteTap: () => _onFavoriteTap(node),
+                      onDetailTap: widget.onNodeDetail != null
+                          ? () => widget.onNodeDetail!(node)
+                          : widget.controller == null
+                              ? null
+                              : () => showNodeDetailSheet(
+                                    context,
+                                    controller: widget.controller!,
+                                    node: node,
+                                    onConfigChanged: widget.onConfigChanged,
+                                  ),
                       onTap: () => widget.isMulti
                           ? widget.onToggleSelected?.call(node.id)
                           : widget.onSelected?.call(node.id),

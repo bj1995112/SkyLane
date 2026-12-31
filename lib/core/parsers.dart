@@ -3578,10 +3578,19 @@ class _PolicyMapper {
     // Pre-existing source pools, by index. An imported pool
     // may have been suffixed on first import (name clash with
     // a local pool), so matching accepts `Name` and `Name N`.
+    // Built-in pools are never replace targets, even when a
+    // corrupt document stamped one with this subscription's
+    // source marker: matching it here is exactly how an
+    // imported `Proxy` select group overwrote the catch-all
+    // definition in place. The imported group then appends
+    // as its own suffixed pool instead, and load-time
+    // self-heal repairs the stamped built-in.
     final Set<int> preExistingSourceIndexes = <int>{
       if (sourceSubscriptionId != null)
         for (int i = 0; i < profile.pools.length; i++)
-          if (profile.pools[i].sourceSubscriptionId == sourceSubscriptionId) i,
+          if (profile.pools[i].sourceSubscriptionId == sourceSubscriptionId &&
+              !isReservedBuiltinPoolId(profile.pools[i].id))
+            i,
     };
     int? replaceIndexFor(String incomingName, Set<int> alreadyReplaced) {
       for (final int i in preExistingSourceIndexes) {
@@ -3600,11 +3609,21 @@ class _PolicyMapper {
     final Set<String> usedIds = <String>{
       for (final ExitPool p in profile.pools) p.id,
     };
+    // Reserved built-in names are always taken, whether or
+    // not this scene presets that pool and even when the
+    // built-in pool itself carries a (corrupt) source marker:
+    // an imported `Proxy`/`AI池` group must land as a suffixed
+    // pool of its own, never as a second pool answering to
+    // the built-in name. Name comparison is trim/case-folded
+    // via the normalised keys below.
     final Set<String> usedNames = <String>{
+      for (final String reserved in kReservedBuiltinPoolNames.values)
+        normalizedPoolName(reserved),
       for (final ExitPool p in profile.pools)
         if (p.sourceSubscriptionId != sourceSubscriptionId ||
-            sourceSubscriptionId == null)
-          p.name,
+            sourceSubscriptionId == null ||
+            isReservedBuiltinPoolId(p.id))
+          normalizedPoolName(p.name),
     };
     for (final ExitPool pool in pools) {
       final int? replaceAt = replaceIndexFor(pool.name, replacedIndexes);
@@ -3638,11 +3657,14 @@ class _PolicyMapper {
           // overwriting it with the global URL.
           urltestUrl: pool.urltestUrl,
         );
-        usedNames.add(old.name);
+        usedNames.add(normalizedPoolName(old.name));
         continue;
       }
       String id = pool.id;
-      if (!usedIds.add(id)) {
+      // An imported pool never takes a built-in id (with its
+      // source marker that would let the next update replace
+      // the built-in definition); suffix it like a clash.
+      if (isReservedBuiltinPoolId(id) || !usedIds.add(id)) {
         int suffix = 2;
         while (!usedIds.add('$id-$suffix')) {
           suffix++;
@@ -3650,9 +3672,9 @@ class _PolicyMapper {
         id = '$id-$suffix';
       }
       String name = pool.name;
-      if (!usedNames.add(name)) {
+      if (!usedNames.add(normalizedPoolName(name))) {
         int suffix = 2;
-        while (!usedNames.add('$name $suffix')) {
+        while (!usedNames.add(normalizedPoolName('$name $suffix'))) {
           suffix++;
         }
         name = '$name $suffix';
@@ -3947,20 +3969,38 @@ class _PolicyMapper {
         }
       }
       String poolId = 'pool-${stableNodeId(name)}';
-      if (pools.any((ExitPool p) => p.id == poolId)) {
-        // Duplicate group name: keep both pools addressable;
-        // name-based rule targets resolve to the first.
-        _warn('策略组「$name」重名，已保留两组，规则目标指向第一组');
+      if (isReservedBuiltinPoolId(poolId) ||
+          pools.any((ExitPool p) => p.id == poolId)) {
+        // Duplicate group name (or a hash landing on a
+        // built-in id): keep both pools addressable under
+        // distinct ids; name-based rule targets resolve to
+        // the first group.
         int suffix = 2;
         while (pools.any((ExitPool p) => p.id == '$poolId-$suffix')) {
           suffix++;
         }
         poolId = '$poolId-$suffix';
       }
+      // Pool names stay unique within the import: a second
+      // group answering to the same name gets a suffix, so
+      // the applied profile never holds two pools one name
+      // refers to (rules still target the first by name).
+      String poolName = name;
+      if (pools.any((ExitPool p) =>
+          normalizedPoolName(p.name) == normalizedPoolName(poolName))) {
+        _warn('策略组「$name」重名，已保留两组，后一组改名为「$name 2」起，规则目标指向第一组');
+        int suffix = 2;
+        while (pools.any((ExitPool p) =>
+            normalizedPoolName(p.name) ==
+            normalizedPoolName('$name $suffix'))) {
+          suffix++;
+        }
+        poolName = '$name $suffix';
+      }
       pools.add(
         ExitPool(
           id: poolId,
-          name: name,
+          name: poolName,
           nodeIds: nodeIds,
           chainNodeIds: isRelay ? List<String>.of(nodeIds) : const <String>[],
           // Unfiltered include-all stays dynamic so subscription
@@ -4072,18 +4112,30 @@ class _PolicyMapper {
                         : first)));
       }
       String poolId = 'pool-${stableNodeId(name)}';
-      if (pools.any((ExitPool p) => p.id == poolId)) {
-        _warn('出口组「$name」重名，已保留两组，规则目标指向第一组');
+      if (isReservedBuiltinPoolId(poolId) ||
+          pools.any((ExitPool p) => p.id == poolId)) {
         int suffix = 2;
         while (pools.any((ExitPool p) => p.id == '$poolId-$suffix')) {
           suffix++;
         }
         poolId = '$poolId-$suffix';
       }
+      String poolName = name;
+      if (pools.any((ExitPool p) =>
+          normalizedPoolName(p.name) == normalizedPoolName(poolName))) {
+        _warn('出口组「$name」重名，已保留两组，后一组改名为「$name 2」起，规则目标指向第一组');
+        int suffix = 2;
+        while (pools.any((ExitPool p) =>
+            normalizedPoolName(p.name) ==
+            normalizedPoolName('$name $suffix'))) {
+          suffix++;
+        }
+        poolName = '$name $suffix';
+      }
       pools.add(
         ExitPool(
           id: poolId,
-          name: name,
+          name: poolName,
           nodeIds: nodeIds,
           // An empty/unknown-member group stays empty (rules
           // targeting it are skipped with a warning); inventing
@@ -4134,10 +4186,21 @@ class _PolicyMapper {
     if (named != null && named.isNotEmpty) {
       final String singleId = 'pool-node-${named.first.id}';
       if (!pools.any((ExitPool p) => p.id == singleId)) {
+        String singleName = named.first.name;
+        if (pools.any((ExitPool p) =>
+            normalizedPoolName(p.name) == normalizedPoolName(singleName))) {
+          int suffix = 2;
+          while (pools.any((ExitPool p) =>
+              normalizedPoolName(p.name) ==
+              normalizedPoolName('${named.first.name} $suffix'))) {
+            suffix++;
+          }
+          singleName = '${named.first.name} $suffix';
+        }
         pools.add(
           ExitPool(
             id: singleId,
-            name: named.first.name,
+            name: singleName,
             nodeIds: <String>[for (final ProxyNode n in named) n.id],
             selectorType: SelectorType.manual,
             selectedNodeId: named.first.id,

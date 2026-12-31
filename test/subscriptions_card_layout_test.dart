@@ -149,6 +149,7 @@ void main() {
     // Name shares the header row with mode chip + latency now;
     // it must still keep a readable width, not a stub.
     expect(tester.getSize(find.text(_groupName)).width, greaterThan(100));
+    // Pool badge reads the bare pool mode (no 默认· prefix).
     expect(find.text('自动'), findsWidgets);
     // Expanded-member caliber: 3 members (1 excluded), not 2 usable.
     expect(find.textContaining('3节点'), findsOneWidget);

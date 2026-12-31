@@ -11,6 +11,7 @@ import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/app_store.dart';
 import 'package:skylane/data/home_cards.dart';
 import 'package:skylane/data/node_view.dart';
+import 'package:skylane/platform/kernel_channel.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/pages/dashboard_page.dart';
 
@@ -60,7 +61,7 @@ void main() {
     expect(justDied.smartScore, lessThanOrEqualTo(35));
   });
 
-  test('pool probe timing reads settings and manual has no next probe', () {
+  test('pool probe timing reads settings; manual pool has no next probe', () {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
     addTearDown(() {
@@ -79,6 +80,8 @@ void main() {
         selectorType: SelectorType.manual, selectedNodeId: 'node-1');
     final ExitPool manual =
         engine.profile.pools.firstWhere((ExitPool p) => p.id == pool.id);
+    // Simple group model: the pool IS the group — manual pool
+    // means no automatic next probe for any bound rule.
     expect(engine.poolProbeTiming(manual).nextProbeAt, isNull);
     expect(engine.poolSelectionChangedAt(manual)?.nodeId, 'node-1');
     expect(engine.poolSelectionChangedAt(manual)?.exactSwitch, isTrue);
@@ -341,6 +344,11 @@ void main() {
       _node('2', '日本 01', 'JP'),
       _node('3', longNode, 'US'),
     ];
+    // Nodes live in the app data layer (as in the real app):
+    // a kernel group report writes latencies back through the
+    // app controller, whose notify syncs engine nodes from
+    // visibleNodes — engine-only nodes would be wiped there.
+    controller.state.manualNodes.addAll(nodes);
     controller.recordLatencyOutcomes(
       <String, ({int? ms, String? error})>{
         '1': (ms: 90, error: null),
@@ -375,11 +383,22 @@ void main() {
           ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
           ExitPool(id: 'pool-stream', name: '流媒体池', includeAll: true),
           ExitPool(id: 'pool-idle', name: '闲置池', includeAll: true),
+          // Rule-generated pool: bound by an enabled rule but
+          // must not sync into 首页其他路线 (proxy page folded
+          // section only).
+          ExitPool(
+            id: 'pool-auto-gen',
+            name: '我的规则·智能选择',
+            includeAll: true,
+            generatedByRule: true,
+            originRuleId: 'rule-auto-gen',
+          ),
         ],
         policies: <FlowPolicy>[
           policy('rule-1', '我的自定义规则',
               selector: SelectorType.manual, selected: '3'),
           policy('rule-stream', '流媒体', poolId: 'pool-stream'),
+          policy('rule-auto-gen', '自动生成规则', poolId: 'pool-auto-gen'),
           // Disabled pin and a stale pick on an auto rule are
           // ignored by the compiler, so neither shows a row.
           policy('rule-off', '已停用规则',
@@ -391,6 +410,37 @@ void main() {
     // Seed engine nodes last (controller writes sync from the
     // empty data layer in this harness).
     engine.setNodes(nodes);
+    // Probe timing cites the node+URL ledger, not the latency
+    // store: seed it through the real entry — a kernel urltest
+    // group report for the 流媒体池， stamped now, full coverage.
+    final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
+      KernelGroup(
+        tag: '流媒体池',
+        type: 'urltest',
+        selected: '日本 01',
+        items: <KernelGroupItem>[
+          KernelGroupItem(
+            tag: '香港 01',
+            type: 'vless',
+            urlTestDelayMs: 90,
+            urlTestTimeSec: nowSec,
+          ),
+          KernelGroupItem(
+            tag: '日本 01',
+            type: 'vless',
+            urlTestDelayMs: 60,
+            urlTestTimeSec: nowSec,
+          ),
+          KernelGroupItem(
+            tag: longNode,
+            type: 'vless',
+            urlTestDelayMs: 180,
+            urlTestTimeSec: nowSec,
+          ),
+        ],
+      ),
+    ]));
 
     tester.view.physicalSize = const Size(720, 3600);
     tester.view.devicePixelRatio = 2.0;
@@ -429,26 +479,13 @@ void main() {
           matching: matching,
         );
 
-    // Other pool: tinted mini-card, pool + mode badge, current
-    // node, basis/probe detail and latency all in one row.
+    // v2: the 流媒体 rule owns a dedicated clone (hidden from
+    // home), so the 流媒体池 template is idle and folds with
+    // 闲置池； expanding shows its mini-card with mode badge,
+    // current node, latency and probe timing.
     expect(find.text('其他路线'), findsOneWidget);
-    expect(inRow('exit-route-pool-pool-stream', find.text('流媒体池')),
-        findsOneWidget);
-    expect(
-        inRow('exit-route-pool-pool-stream', find.text('自动')), findsOneWidget);
-    expect(inRow('exit-route-pool-pool-stream', find.textContaining('日本 01')),
-        findsOneWidget);
-    expect(inRow('exit-route-pool-pool-stream', find.text('60 ms')),
-        findsOneWidget);
-    // Same proxy pool card: meta + probe timing detail line.
-    expect(
-      inRow('exit-route-pool-pool-stream', find.textContaining('节点 · 健康')),
-      findsOneWidget,
-    );
-    expect(
-      inRow('exit-route-pool-pool-stream', find.textContaining('已测')),
-      findsOneWidget,
-    );
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
+        findsNothing);
 
     // Rule-pinned exit: rule name · pinned node · latency ·
     // 规则指定， long node name capped at two lines.
@@ -467,18 +504,39 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('已停用规则'), findsNothing);
+    // Rule-generated pool stays off the home route list even
+    // though its rule is enabled; hand-built pools above sync.
+    expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-auto-gen')),
+        findsNothing);
+    expect(find.text('我的规则·智能选择'), findsNothing);
     expect(find.text('自动规则残留指定'), findsNothing);
     expect(tester.takeException(), isNull);
 
     // Idle pools stay folded until expanded.
-    expect(find.text('闲置路线 1'), findsOneWidget);
+    expect(find.text('闲置路线 2'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
         findsNothing);
-    await tester.ensureVisible(find.text('闲置路线 1'));
-    await tester.tap(find.text('闲置路线 1'));
+    await tester.ensureVisible(find.text('闲置路线 2'));
+    await tester.tap(find.text('闲置路线 2'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
         findsOneWidget);
+    expect(inRow('exit-route-pool-pool-stream', find.text('流媒体池')),
+        findsOneWidget);
+    expect(
+        inRow('exit-route-pool-pool-stream', find.text('自动')), findsOneWidget);
+    expect(inRow('exit-route-pool-pool-stream', find.textContaining('日本 01')),
+        findsOneWidget);
+    expect(inRow('exit-route-pool-pool-stream', find.text('60 ms')),
+        findsOneWidget);
+    expect(
+      inRow('exit-route-pool-pool-stream', find.textContaining('节点 · 健康')),
+      findsOneWidget,
+    );
+    expect(
+      inRow('exit-route-pool-pool-stream', find.textContaining('已测')),
+      findsOneWidget,
+    );
 
     // Tap the rule row: node picker scoped to the rule; picking
     // rewrites only this rule, never the pool selector.

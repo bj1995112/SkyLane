@@ -202,25 +202,44 @@ abstract final class TrafficRiverColors {
   static const Color unknown = Color(0xFF94A3B8);
 }
 
-/// How many packets one lane draws for [bytesPerSecond]: 0 at a
-/// true zero rate (or while disconnected — the caller passes 0),
-/// then log-scaled so a trickle and a saturating download read
-/// differently without the lane turning into confetti.
-int packetCountForRate(int bytesPerSecond) {
-  if (bytesPerSecond <= 0) return 0;
-  final double mbps = bytesPerSecond * 8 / 1000000;
-  final double scaled = 5 + 11 * (math.log(1 + mbps * 4) / math.ln10);
-  return scaled.round().clamp(5, 46);
+/// Fixed log scale for every rate-driven visual (river density /
+/// speed / curve depth, 实时进出 density / speed / core pulse):
+/// 0.05 Mbps anchor, 100 Mbps top, so
+/// `norm = log1p(Mbps / 0.05) / log1p(100 / 0.05)` clamped 0–1.
+/// The scale never depends on the sampled window, so a past peak
+/// cannot flatten the current trickle (the old window-max curve
+/// did exactly that), and each decade step moves the visuals by
+/// a clearly visible amount: 10 KB/s → norm ≈ 0.13,
+/// 100 KB/s ≈ 0.38, 1 MB/s ≈ 0.67, 10 MB/s ≈ 0.98.
+double trafficRateNorm(double mbps) {
+  if (!(mbps > 0)) return 0; // zero, negative and NaN all rest.
+  final double norm = math.log(1 + mbps / 0.05) / math.log(1 + 100 / 0.05);
+  return norm.clamp(0, 1);
+}
+
+/// [trafficRateNorm] for a byte rate; fractional rates are the
+/// exponentially smoothed value the animation actually runs on.
+double trafficRateNormForBps(num bytesPerSecond) =>
+    trafficRateNorm(bytesPerSecond * 8 / 1000000);
+
+/// How many packets one river lane draws for [bytesPerSecond]:
+/// 0 at a true zero rate (or while disconnected — the caller
+/// passes 0), otherwise `4 + 36 * norm`, so 10 KB/s draws ≈ 9,
+/// 100 KB/s ≈ 18, 1 MB/s ≈ 28 and 10 MB/s ≈ 39.
+int packetCountForRate(num bytesPerSecond) {
+  if (!(bytesPerSecond > 0)) return 0;
+  return (4 + 36 * trafficRateNormForBps(bytesPerSecond)).round().clamp(4, 40);
 }
 
 /// Lane flow speed in river-lengths per second for
-/// [bytesPerSecond]: a gentle drift at a trickle, capped so a
-/// fast download still reads as flowing packets, not a blur.
-double packetRiverSpeed(int bytesPerSecond) {
-  if (bytesPerSecond <= 0) return 0;
-  final double mbps = bytesPerSecond * 8 / 1000000;
-  final double scaled = 0.05 + 0.16 * (math.log(1 + mbps) / math.ln10);
-  return scaled.clamp(0.05, 0.42);
+/// [bytesPerSecond]: `0.08 + 0.55 * norm` (≈ 0.15 at 10 KB/s,
+/// 0.29 at 100 KB/s, 0.45 at 1 MB/s, 0.62 at 10 MB/s), 0 only
+/// at a true zero rate. The animation feeds this the smoothed
+/// rate, so an instantaneous 0 sample decays the speed instead
+/// of stopping the stream dead.
+double packetRiverSpeed(num bytesPerSecond) {
+  if (!(bytesPerSecond > 0)) return 0;
+  return 0.08 + 0.55 * trafficRateNormForBps(bytesPerSecond);
 }
 
 /// The animated packet river: download stream below the centre
@@ -235,7 +254,12 @@ double packetRiverSpeed(int bytesPerSecond) {
 /// * system reduced motion wins over everything: still frame;
 /// * `homeAnimation == 'stopAfter'`: flows for a few seconds
 ///   after connecting (or after the card appears connected),
-///   then rests; `'always'` keeps flowing while connected.
+///   then rests, and wakes for another window when the real
+///   rate changes markedly; `'always'` (the default) keeps
+///   flowing while connected.
+/// Density and speed run on an exponentially smoothed rate
+/// (time constant ≈ 0.7 s), so one instantaneous 0 sample
+/// decays the stream instead of stopping it dead.
 class TrafficPacketRiver extends StatelessWidget {
   const TrafficPacketRiver({
     super.key,
@@ -267,20 +291,26 @@ class TrafficPacketRiver extends StatelessWidget {
       connected: connected,
       homeAnimation: homeAnimation,
       active: active,
-      speed: connected ? packetRiverSpeed(downloadBps) : 0,
+      targetBps: connected ? downloadBps.toDouble() : 0,
+      speedForBps: packetRiverSpeed,
       initialPhase: 0.18,
-      builder: (BuildContext context, double downloadPhase) => _PacketPhase(
+      builder:
+          (BuildContext context, double downloadPhase, double smoothedDown) =>
+              _PacketPhase(
         connected: connected,
         homeAnimation: homeAnimation,
         active: active,
-        speed: connected ? packetRiverSpeed(uploadBps) : 0,
+        targetBps: connected ? uploadBps.toDouble() : 0,
+        speedForBps: packetRiverSpeed,
         initialPhase: 0.62,
-        builder: (BuildContext context, double uploadPhase) => RepaintBoundary(
+        builder:
+            (BuildContext context, double uploadPhase, double smoothedUp) =>
+                RepaintBoundary(
           child: CustomPaint(
             painter: TrafficPacketRiverPainter(
               points: points,
-              downloadBps: connected ? downloadBps : 0,
-              uploadBps: connected ? uploadBps : 0,
+              downloadBps: connected ? smoothedDown : 0,
+              uploadBps: connected ? smoothedUp : 0,
               downloadPhase: downloadPhase,
               uploadPhase: uploadPhase,
               dimmed: !connected,
@@ -293,17 +323,25 @@ class TrafficPacketRiver extends StatelessWidget {
   }
 }
 
-/// One integrated packet phase with the shared home motion
-/// contract: disconnected / off-tab / reduced-motion / rested
-/// (`stopAfter` window elapsed) all freeze the phase where it
-/// is; otherwise it advances at [speed] lengths per second, so
-/// a live speed change never makes packets jump.
+/// One integrated packet phase + exponentially smoothed rate,
+/// with the shared home motion contract: disconnected /
+/// off-tab / reduced-motion / rested (`stopAfter` window
+/// elapsed) all freeze the phase where it is; otherwise the
+/// smoothed rate chases [targetBps] with a ≈ 0.7 s time
+/// constant and the phase advances at `speedForBps(smoothed)`,
+/// so a live rate change — including an instantaneous 0
+/// sample — eases density and speed instead of stopping the
+/// stream dead or making packets jump. A rested `stopAfter`
+/// stream wakes for another window when the real rate moves
+/// markedly (norm shift ≥ 0.15, roughly a ×3 rate change);
+/// small sample jitter never keeps it awake.
 class _PacketPhase extends StatefulWidget {
   const _PacketPhase({
     required this.connected,
     required this.homeAnimation,
     required this.active,
-    required this.speed,
+    required this.targetBps,
+    required this.speedForBps,
     required this.initialPhase,
     required this.builder,
   });
@@ -312,10 +350,19 @@ class _PacketPhase extends StatefulWidget {
   final String homeAnimation;
   final bool active;
 
-  /// Phase advance per second; 0 freezes the stream.
-  final double speed;
+  /// Latest real rate sample (bytes/s); 0 while disconnected.
+  final double targetBps;
+
+  /// Phase advance per second for a smoothed rate; may stay
+  /// positive at 0 for an idle drift (实时进出 with live
+  /// connections but no bytes), 0 freezes the stream.
+  final double Function(double smoothedBps) speedForBps;
   final double initialPhase;
-  final Widget Function(BuildContext context, double phase) builder;
+  final Widget Function(
+    BuildContext context,
+    double phase,
+    double smoothedBps,
+  ) builder;
 
   @override
   State<_PacketPhase> createState() => _PacketPhaseState();
@@ -323,19 +370,45 @@ class _PacketPhase extends StatefulWidget {
 
 class _PacketPhaseState extends State<_PacketPhase>
     with SingleTickerProviderStateMixin {
+  /// Smoothing time constant: most of a rate step lands within
+  /// about two seconds, one 0 sample only dents the stream.
+  static const double _tauSeconds = 0.7;
+
+  /// Below this the decayed tail is invisible; snap to a true
+  /// rest instead of drifting at the speed floor for seconds.
+  static const double _restBps = 2048;
+
+  /// Norm shift that counts as a marked real-rate change and
+  /// wakes a rested `stopAfter` stream.
+  static const double _wakeNormShift = 0.15;
+
   late final Ticker _ticker;
   Timer? _stopTimer;
   Duration? _lastTick;
   bool _reduceMotion = false;
   bool _rested = false;
+
+  /// Rate when the stream rested; wake compares against it, so
+  /// slow drift across many samples still wakes eventually.
+  double _restedBps = 0;
   late double _phase = widget.initialPhase;
+
+  /// Starts at the first real sample: a card that appears
+  /// already connected shows its real density at once, only
+  /// later changes are smoothed.
+  late double _smoothedBps = widget.targetBps;
+
+  bool get _hasMotion =>
+      widget.targetBps > 0 ||
+      _smoothedBps > _restBps ||
+      widget.speedForBps(_smoothedBps) > 0;
 
   bool get _shouldFlow =>
       widget.connected &&
       widget.active &&
       !_reduceMotion &&
       !_rested &&
-      widget.speed > 0;
+      _hasMotion;
 
   @override
   void initState() {
@@ -350,6 +423,11 @@ class _PacketPhaseState extends State<_PacketPhase>
     final bool reduce = MediaQuery.disableAnimationsOf(context);
     if (reduce != _reduceMotion) {
       _reduceMotion = reduce;
+      if (reduce) {
+        // Still frame, but a representative one: density from
+        // the real current rate, not a half-decayed tail.
+        _smoothedBps = widget.targetBps;
+      }
       _syncMotion(restartRestWindow: false);
     }
   }
@@ -360,8 +438,34 @@ class _PacketPhaseState extends State<_PacketPhase>
     final bool reconnected = widget.connected && !oldWidget.connected;
     final bool reactivated = widget.active && !oldWidget.active;
     final bool modeChanged = widget.homeAnimation != oldWidget.homeAnimation;
-    if (reconnected || reactivated || modeChanged) {
+    if (!widget.connected) {
+      // No stale tail across a disconnect: the dimmed still
+      // frame and the next session both start clean.
+      _smoothedBps = 0;
       _rested = false;
+    } else if (reconnected) {
+      _smoothedBps = widget.targetBps;
+      _rested = false;
+    }
+    if (reactivated || modeChanged) {
+      _rested = false;
+    }
+    if (_rested &&
+        widget.active &&
+        !_reduceMotion &&
+        (trafficRateNormForBps(widget.targetBps) -
+                    trafficRateNormForBps(_restedBps))
+                .abs() >=
+            _wakeNormShift) {
+      // Marked real-rate change wakes a rested stopAfter
+      // stream for one more window; reduced motion and
+      // disconnected still win over the wake.
+      _rested = false;
+      _syncMotion(restartRestWindow: true);
+      return;
+    }
+    if (_reduceMotion) {
+      _smoothedBps = widget.targetBps;
     }
     _syncMotion(
       restartRestWindow: reconnected || reactivated || modeChanged,
@@ -384,7 +488,10 @@ class _PacketPhaseState extends State<_PacketPhase>
       // pushing the rest moment out.
       _stopTimer ??= Timer(const Duration(seconds: 8), () {
         if (!mounted) return;
-        setState(() => _rested = true);
+        setState(() {
+          _rested = true;
+          _restedBps = widget.targetBps;
+        });
         _syncMotion(restartRestWindow: false);
       });
     } else {
@@ -406,11 +513,27 @@ class _PacketPhaseState extends State<_PacketPhase>
     final Duration? last = _lastTick;
     _lastTick = elapsed;
     if (last == null || !mounted) return;
-    final double dt = (elapsed - last).inMicroseconds / 1000000;
-    if (dt <= 0 || dt > 0.5) return;
+    final double rawDt = (elapsed - last).inMicroseconds / 1000000;
+    if (rawDt <= 0) return;
+    // Cap one step so a long jank / paused frame cannot jump
+    // the phase; ordinary frames are far below the cap.
+    final double dt = math.min(rawDt, 2);
     setState(() {
-      _phase = (_phase + dt * widget.speed) % 1;
+      final double k = 1 - math.exp(-dt / _tauSeconds);
+      _smoothedBps += (widget.targetBps - _smoothedBps) * k;
+      if (widget.targetBps <= 0 && _smoothedBps <= _restBps) {
+        _smoothedBps = 0;
+      }
+      final double speed = widget.speedForBps(_smoothedBps);
+      if (speed > 0) {
+        _phase = (_phase + dt * speed) % 1;
+      }
     });
+    if (!_hasMotion) {
+      // Decayed to a true rest (or idle drift ended): stop
+      // ticking until a new sample rebuilds with motion.
+      _syncMotion(restartRestWindow: false);
+    }
   }
 
   @override
@@ -421,34 +544,89 @@ class _PacketPhaseState extends State<_PacketPhase>
   }
 
   @override
-  Widget build(BuildContext context) => widget.builder(context, _phase);
+  Widget build(BuildContext context) =>
+      widget.builder(context, _phase, _smoothedBps);
 }
 
-/// Particle density for the 实时进出 stream: grows with the live
-/// identified-app connection count and the current total rate;
-/// 0 while disconnected or when no app connection is live (an
-/// empty stream, not decorative fake packets).
+/// Particle density for the 实时进出 stream (both lanes):
+/// the real total rate dominates — `6 + 30 * norm` — and live
+/// identified-app connections only add up to 10, so even with
+/// 20 app connections the density still visibly follows the
+/// rate instead of saturating on connection count alone.
+/// 0 while disconnected, and 0 when there is neither an app
+/// connection nor any byte flow (an empty stream, not
+/// decorative fake packets); appTotal 0 with real bytes still
+/// flows, as unknown-grey particles (see [flowParticleKinds]).
 int flowParticleCount({
   required int appTotal,
-  required int totalBps,
+  required num totalBps,
   required bool connected,
 }) {
-  if (!connected || appTotal <= 0) return 0;
-  final int scaled = 8 + appTotal * 2 + packetCountForRate(totalBps) ~/ 3;
-  return scaled.clamp(8, 52);
+  if (!connected) return 0;
+  if (appTotal <= 0 && !(totalBps > 0)) return 0;
+  final double scaled =
+      6 + 30 * trafficRateNormForBps(totalBps) + math.min(10, appTotal);
+  return scaled.round().clamp(6, 46);
 }
 
-/// 实时进出 stream speed: rate-driven, with a connection-count
-/// lift so many live connections visibly move faster even at a
-/// modest byte rate.
+/// 实时进出 stream speed: the same rate mapping as the river,
+/// with a small connection-count lift capped at ≈ 0.08 so many
+/// live connections move a little faster without drowning the
+/// rate signal. Live connections with no bytes drift slowly;
+/// bytes with no identified app still flow at the rate speed.
 double flowParticleSpeed({
   required int appTotal,
-  required int totalBps,
+  required num totalBps,
   required bool connected,
 }) {
-  if (!connected || appTotal <= 0) return 0;
-  final double base = totalBps > 0 ? packetRiverSpeed(totalBps) : 0.06;
-  return (base + math.min(0.18, appTotal * 0.012)).clamp(0.06, 0.55);
+  if (!connected) return 0;
+  if (appTotal <= 0 && !(totalBps > 0)) return 0;
+  final double base = totalBps > 0 ? packetRiverSpeed(totalBps) : 0.05;
+  return base + math.min(0.08, math.max(0, appTotal) * 0.004);
+}
+
+/// Per-lane particle cap for a stream [width] wide: at the
+/// card's 92 px lane at most 14 particles, so density grows
+/// by rate without turning into a solid bead curtain; wider
+/// lanes may carry more, narrow ones fewer.
+int flowLaneParticleCap(double width) {
+  if (!(width > 0)) return 0;
+  return (width / 6.5).floor().clamp(4, 24);
+}
+
+/// Decision kind of each of [count] stream particles, split by
+/// the real outbound proportions in [flow] (largest-remainder
+/// allocation, interleaved so colours spread along the lane
+/// instead of clustering). With no identified app connection
+/// every particle is unknown — the bytes are real, their
+/// outbound is not guessed.
+List<DecisionKind> flowParticleKinds(TrafficFlowCounts flow, int count) {
+  if (count <= 0) return const <DecisionKind>[];
+  if (flow.appTotal <= 0) {
+    return List<DecisionKind>.filled(count, DecisionKind.unknown);
+  }
+  const List<DecisionKind> kinds = DecisionKind.values;
+  final Map<DecisionKind, int> assigned = <DecisionKind, int>{
+    for (final DecisionKind k in kinds) k: 0,
+  };
+  final List<DecisionKind> result = <DecisionKind>[];
+  for (int i = 0; i < count; i++) {
+    // Pick the kind furthest behind its proportional share of
+    // the particles placed so far (ties keep enum order).
+    DecisionKind best = kinds.first;
+    double bestDeficit = double.negativeInfinity;
+    for (final DecisionKind k in kinds) {
+      final double share = flow.countOf(k) / flow.appTotal;
+      final double deficit = share * (i + 1) - assigned[k]!;
+      if (deficit > bestDeficit) {
+        bestDeficit = deficit;
+        best = k;
+      }
+    }
+    assigned[best] = assigned[best]! + 1;
+    result.add(best);
+  }
+  return result;
 }
 
 /// Colour of one outbound bucket on the dark flow card; shared
@@ -463,12 +641,15 @@ Color trafficDecisionColor(DecisionKind kind) => switch (kind) {
     };
 
 /// Bidirectional particles between 应用进入 and 代理出去,
-/// matching the approved graphic: a cyan stream curves left →
-/// right across the top, a pink stream curves right → left
-/// across the bottom, and a yellow core pulses in the middle.
-/// Density and speed follow the live connection count and rate;
-/// motion follows the same homeAnimation / reduced-motion /
-/// disconnected contract as the packet river.
+/// matching the approved graphic: one stream curves left →
+/// right across the top, one curves right → left across the
+/// bottom, and a yellow core pulses in the middle. Particle
+/// colours follow the real proxy / direct / unknown / block /
+/// dns proportions; density, speed and the core pulse follow
+/// the smoothed total rate (connections only lift them a
+/// little). Motion follows the same homeAnimation /
+/// reduced-motion / disconnected contract as the packet river,
+/// including the marked-rate-change wake in `stopAfter`.
 class TrafficFlowParticles extends StatelessWidget {
   const TrafficFlowParticles({
     super.key,
@@ -491,17 +672,19 @@ class TrafficFlowParticles extends StatelessWidget {
       connected: connected,
       homeAnimation: homeAnimation,
       active: active,
-      speed: flowParticleSpeed(
+      targetBps: connected ? totalBps.toDouble() : 0,
+      speedForBps: (double smoothedBps) => flowParticleSpeed(
         appTotal: flow.appTotal,
-        totalBps: totalBps,
+        totalBps: smoothedBps,
         connected: connected,
       ),
       initialPhase: 0.08,
-      builder: (BuildContext context, double phase) => RepaintBoundary(
+      builder: (BuildContext context, double phase, double smoothedBps) =>
+          RepaintBoundary(
         child: CustomPaint(
           painter: TrafficFlowParticlesPainter(
             flow: flow,
-            totalBps: connected ? totalBps : 0,
+            totalBps: connected ? smoothedBps : 0,
             phase: phase,
             dimmed: !connected,
           ),
@@ -521,7 +704,10 @@ class TrafficFlowParticlesPainter extends CustomPainter {
   });
 
   final TrafficFlowCounts flow;
-  final int totalBps;
+
+  /// Smoothed total rate (bytes/s) the density / core pulse
+  /// run on; 0 while disconnected.
+  final double totalBps;
   final double phase;
   final bool dimmed;
 
@@ -536,13 +722,16 @@ class TrafficFlowParticlesPainter extends CustomPainter {
     return Offset(x, top ? base - wave : base + wave);
   }
 
+  /// One direction lane: a faint guide curve (cyan in, pink
+  /// back) carrying particles coloured by their real decision
+  /// kind, so colour always means the outbound bucket.
   void _paintLane(
     Canvas canvas,
     Size size, {
     required bool top,
-    required Color color,
+    required Color guideColor,
     required double alpha,
-    required int count,
+    required List<DecisionKind> kinds,
   }) {
     final Path path = Path();
     for (int i = 0; i <= 24; i++) {
@@ -556,21 +745,23 @@ class TrafficFlowParticlesPainter extends CustomPainter {
     canvas.drawPath(
       path,
       Paint()
-        ..color = color.withValues(alpha: 0.28 * alpha)
+        ..color = guideColor.withValues(alpha: 0.22 * alpha)
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2
+        ..strokeWidth = 1.6
         ..strokeCap = StrokeCap.round,
     );
+    final int count = kinds.length;
     for (int i = 0; i < count; i++) {
       final double slot = (i + 0.5) / count;
       final double moving = top ? slot + phase : slot - phase;
       final double t = moving - moving.floorToDouble();
       final Offset point = _lanePoint(size, t, top: top);
-      final double radius = 2.2 + ((i * 23) % 10) / 10 * 1.5;
+      final Color color = trafficDecisionColor(kinds[i]);
+      final double radius = 1.4 + ((i * 23) % 10) / 10 * 0.9;
       canvas.drawCircle(
         point,
-        radius * 2.4,
-        Paint()..color = color.withValues(alpha: 0.16 * alpha),
+        radius * 1.8,
+        Paint()..color = color.withValues(alpha: 0.12 * alpha),
       );
       canvas.drawCircle(
         point,
@@ -580,7 +771,7 @@ class TrafficFlowParticlesPainter extends CustomPainter {
       canvas.drawCircle(
         point,
         radius * 0.42,
-        Paint()..color = Colors.white.withValues(alpha: 0.92 * alpha),
+        Paint()..color = Colors.white.withValues(alpha: 0.9 * alpha),
       );
     }
   }
@@ -591,39 +782,46 @@ class TrafficFlowParticlesPainter extends CustomPainter {
     canvas.save();
     canvas.clipRect(Offset.zero & size);
     try {
-      final double alpha = dimmed ? 0.35 : 1;
+      final double alpha = dimmed ? 0.6 : 1;
       final int count = flowParticleCount(
         appTotal: flow.appTotal,
         totalBps: totalBps,
         connected: !dimmed,
       );
-      final int laneCount = count == 0 ? 0 : math.max(4, count ~/ 2);
+      final int laneCount = count == 0
+          ? 0
+          : math.min(flowLaneParticleCap(size.width), (count + 1) ~/ 2);
       _paintLane(
         canvas,
         size,
         top: true,
-        color: _cyan,
+        guideColor: _cyan,
         alpha: alpha,
-        count: laneCount,
+        kinds: flowParticleKinds(flow, laneCount),
       );
       _paintLane(
         canvas,
         size,
         top: false,
-        color: _pink,
+        guideColor: _pink,
         alpha: alpha,
-        count: laneCount,
+        kinds: flowParticleKinds(flow, laneCount),
       );
-      final double pulse = 1 + math.sin(phase * math.pi * 2) * 0.18;
+      // Yellow core: size, pulse depth and glow all follow the
+      // rate norm, so a trickle barely breathes and a fast
+      // transfer visibly throbs; no bytes, no throb.
+      final double norm = dimmed ? 0 : trafficRateNormForBps(totalBps);
+      final double pulse =
+          1 + math.sin(phase * math.pi * 2) * (0.05 + 0.22 * norm);
       final Offset center = Offset(size.width / 2, size.height / 2);
       canvas.drawCircle(
         center,
-        13 * pulse,
-        Paint()..color = _core.withValues(alpha: 0.18 * alpha),
+        (9 + 5 * norm) * pulse,
+        Paint()..color = _core.withValues(alpha: (0.10 + 0.16 * norm) * alpha),
       );
       canvas.drawCircle(
         center,
-        7 * pulse,
+        (5 + 2.5 * norm) * pulse,
         Paint()..color = _core.withValues(alpha: alpha),
       );
     } finally {
@@ -648,34 +846,26 @@ class TrafficFlowParticlesPainter extends CustomPainter {
 /// Lane geometry for one direction: offsets along the lane curve,
 /// guaranteed inside [size] (rates sanitised, y clamped, the
 /// painter also clips). Download hangs below the centre axis,
-/// upload rises above it; depth is the rate relative to the
-/// window maximum. Fewer than two samples draw a flat lane at
-/// the current rate so a just-connected card still shows its
-/// streams instead of an empty box.
+/// upload rises above it; depth is the fixed log scale
+/// ([trafficRateNorm]), never the window maximum, so a past
+/// peak cannot flatten the current rate into the axis. Fewer
+/// than two samples draw a flat lane at the current rate so a
+/// just-connected card still shows its streams instead of an
+/// empty box.
 List<Offset> trafficRiverOffsets(
   List<TrafficPoint> points,
   Size size, {
   required bool download,
-  required int currentBps,
+  required num currentBps,
 }) {
   if (size.isEmpty) return const <Offset>[];
   double rateOf(TrafficPoint p) => TrafficPoint.sanitizeRateMbps(
         download ? p.downloadMbps : p.uploadMbps,
       );
-  double maxValue = math.max(0.5, currentBps * 8 / 1000000);
-  for (final TrafficPoint p in points) {
-    maxValue = math.max(
-      maxValue,
-      math.max(
-        TrafficPoint.sanitizeRateMbps(p.downloadMbps),
-        TrafficPoint.sanitizeRateMbps(p.uploadMbps),
-      ),
-    );
-  }
   final double centreY = size.height * 0.52;
   final double depth = size.height * 0.36;
   double yFor(double mbps) {
-    final double t = (mbps / maxValue).clamp(0, 1);
+    final double t = trafficRateNorm(mbps);
     final double y =
         download ? centreY + 5 + t * depth : centreY - 5 - t * depth;
     return y.clamp(3, math.max(3, size.height - 3));
@@ -705,8 +895,11 @@ class TrafficPacketRiverPainter extends CustomPainter {
   });
 
   final List<TrafficPoint> points;
-  final int downloadBps;
-  final int uploadBps;
+
+  /// Smoothed rates (bytes/s) the packet density runs on;
+  /// 0 while disconnected.
+  final double downloadBps;
+  final double uploadBps;
   final double downloadPhase;
   final double uploadPhase;
   final bool dimmed;
@@ -719,7 +912,7 @@ class TrafficPacketRiverPainter extends CustomPainter {
       RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(14)),
     );
     try {
-      final double alpha = dimmed ? 0.32 : 1;
+      final double alpha = dimmed ? 0.55 : 1;
       // Centre axis the two streams hang from / rise to.
       _paintLane(
         canvas,
@@ -748,7 +941,7 @@ class TrafficPacketRiverPainter extends CustomPainter {
     Canvas canvas,
     Size size, {
     required bool download,
-    required int bps,
+    required double bps,
     required double phase,
     required Color color,
     required double alpha,
@@ -789,7 +982,10 @@ class TrafficPacketRiverPainter extends CustomPainter {
         ..strokeJoin = StrokeJoin.round,
     );
 
-    final int count = packetCountForRate(bps);
+    // Density follows the smoothed rate, capped by lane width
+    // so a narrow card never turns into a bead curtain.
+    final int widthCap = (size.width / 8.5).floor().clamp(8, 40);
+    final int count = math.min(packetCountForRate(bps), widthCap);
     if (count == 0) return;
     final List<ui.PathMetric> metrics = curve.computeMetrics().toList();
     if (metrics.isEmpty) return;
@@ -807,11 +1003,11 @@ class TrafficPacketRiverPainter extends CustomPainter {
       if (tangent == null) continue;
       final double wobble = math.sin((i * 2.39) + phase * math.pi * 4) * 2.4;
       final Offset centre = tangent.position + Offset(0, wobble);
-      final double radius = 1.6 + ((i * 29) % 10) / 10 * 2.2;
+      final double radius = 1.2 + ((i * 29) % 10) / 10 * 1.4;
       canvas.drawCircle(
         centre,
-        radius * 2.6,
-        Paint()..color = color.withValues(alpha: 0.16 * alpha),
+        radius * 2,
+        Paint()..color = color.withValues(alpha: 0.12 * alpha),
       );
       canvas.drawCircle(
         centre,

@@ -92,6 +92,7 @@ void main() {
     ConfigPreflight? configPreflight,
     DataPlaneProbe? dataPlaneProbe,
     DateTime Function()? clock,
+    NodeUrlProbe? nodeUrlProbe,
   }) {
     final e = EngineController(
       app: app,
@@ -105,6 +106,9 @@ void main() {
       configPreflight: configPreflight,
       dataPlaneProbe: dataPlaneProbe,
       clock: clock,
+      // Default: per-node补测 unavailable (whole-group
+      // fallback), never a real HttpClient in tests.
+      nodeUrlProbe: nodeUrlProbe ?? (node, url) async => null,
     );
     addTearDown(e.dispose);
     return e;
@@ -190,8 +194,7 @@ void main() {
       block = true;
       e.setNodes(<ProxyNode>[node('hk1', port: 8443)]);
       await waitFor(
-          () =>
-              e.lastReloadReceipt.state == ReloadReceiptState.preflightFailed,
+          () => e.lastReloadReceipt.state == ReloadReceiptState.preflightFailed,
           'preflight failure receipt');
       expect(startCalls, 1, reason: 'bad config must not reach kernel');
       expect(e.connected, isTrue);
@@ -322,8 +325,7 @@ void main() {
       app.setNodeDetour('hk1', 'jp1');
       // Reload dispatch is async (sanitize/compile first); a
       // fixed 50ms wait flakes under CI load, poll instead.
-      await waitFor(
-          () => startCalls == before + 1, 'detour reload dispatched');
+      await waitFor(() => startCalls == before + 1, 'detour reload dispatched');
     });
   });
 
@@ -511,7 +513,15 @@ void main() {
       addTearDown(app.dispose);
       app.state.manualNodes.addAll(<ProxyNode>[node('hk1'), node('jp1')]);
       var now = DateTime(2026, 12, 29, 21, 30);
-      final e = engine(app: app, clock: () => now);
+      final List<String> probed = <String>[];
+      final e = engine(
+        app: app,
+        clock: () => now,
+        nodeUrlProbe: (ProxyNode n, String url) async {
+          probed.add(n.id);
+          return const ProbeResult(latencyMs: 80);
+        },
+      );
       await Future<void>.delayed(Duration.zero);
       await connectRunning(e);
       // onOpen waits for the first status/groups frames.
@@ -561,20 +571,32 @@ void main() {
       e.setAppForeground(true);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(urlTestCalls, 1);
+      expect(probed, isEmpty, reason: 'not due: no node补测 either');
       now = now.add(const Duration(minutes: 6));
       e.setAppForeground(false);
       e.setAppForeground(true);
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(urlTestCalls, 1,
           reason: '6m < 15m interval: still not due, no old 5m cooldown');
+      expect(probed, isEmpty);
 
       // Once the pool interval has elapsed, a foreground return
-      // probes once more.
+      //补测s the expired members node by node — each exactly
+      // once, with no whole-group urlTestGroup re-trigger.
       now = now.add(const Duration(minutes: 10));
       e.setAppForeground(false);
       e.setAppForeground(true);
-      await waitFor(() => urlTestCalls >= 2, 'foreground probe when due');
-      expect(urlTestCalls, 2);
+      await waitFor(() => probed.length >= 2, 'foreground补测 when due');
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      expect(probed.toSet(), <String>{'hk1', 'jp1'});
+      expect(urlTestCalls, 1, reason: 'node-level补测, no group trigger');
+      //补测 stamped the ledger at the advanced clock: another
+      // return inside the interval stays quiet.
+      e.setAppForeground(false);
+      e.setAppForeground(true);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(probed.length, 2);
+      expect(urlTestCalls, 1);
     });
   });
 

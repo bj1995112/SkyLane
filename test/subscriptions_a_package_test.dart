@@ -217,7 +217,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('主池'));
     await tester.pump(const Duration(milliseconds: 300));
-    // Unified pool card header chip + expanded segment both read 自动.
+    // Header chip reads the bare pool mode 自动 (simple group
+    // model, no 默认· prefix); the expanded segment also
+    // reads 自动 — two in total.
     expect(find.text('自动'), findsNWidgets(2));
     expect(find.text('智能'), findsOneWidget);
     expect(find.text('手动'), findsOneWidget);

@@ -5,10 +5,10 @@
 /// 后台统计/首页动画） with core logs only in the log group. No
 /// presets, badges, all-nodes timer or Unified delay. Engine:
 /// connect probe only for auto/smart exits, effective interval/
-/// tolerance per mode, manual live switch covering same-member
-/// rule clone selector groups, applyProfile live switch for
-/// selectedNodeId-only edits, and one-shot selection restore
-/// after a hot reload.
+/// tolerance per mode, manual live switch of the pool group
+/// (direct-pin rules untouched), applyProfile live switch for
+/// pool-pin-only edits (direct-pin edits reload), and one-shot
+/// selection restore after a hot reload.
 library;
 
 import 'dart:io';
@@ -478,7 +478,7 @@ void main() {
       await waitFor(() => urlTestCalls.contains('Proxy'), 'auto connect probe');
     });
 
-    test('manual pool switch live-switches pool, keeps rule pin', () async {
+    test('manual pool switch live-switches pool, keeps direct pin', () async {
       final (_, EngineController engine) =
           await connectedEngine(_manualProfile());
       final int startsBefore = startCalls;
@@ -486,10 +486,10 @@ void main() {
           selectorType: SelectorType.manual, selectedNodeId: 'jp');
       await waitFor(() => selectCalls.isNotEmpty, 'live switch calls');
       expect(selectCalls, contains(('Proxy', 'jp')));
-      // AI 服务 pins its own node (us): a pool switch must not
-      // overwrite a rule's separate manual pin.
-      expect(selectCalls.where((c) => c.$1 == 'AI 服务出口'), isEmpty,
-          reason: '规则单独指定不被池切换覆盖');
+      // AI 服务 is a direct pin (us): no selector group exists
+      // for it and a pool switch must not overwrite it.
+      expect(selectCalls.where((c) => c.$1.contains('·')), isEmpty,
+          reason: '直达 pin 无组可切、不被池切换覆盖');
       expect(
           engine.profile.policies
               .firstWhere((p) => p.id == 'pol-rule')
@@ -499,55 +499,55 @@ void main() {
       expect(engine.profile.poolById('pool-main')!.selectedNodeId, 'jp');
     });
 
-    test('applyProfile selected-only live-switches, other edits reload',
+    test('applyProfile pool-pin-only live-switches, direct edit reloads',
         () async {
       final (_, EngineController engine) =
           await connectedEngine(_manualProfile());
       final int startsBefore = startCalls;
-      // Only selectedNodeId changes (pool + mirror + clone).
-      engine.applyProfile(_manualProfile(poolSelected: 'jp').copyWith(
-        policies: <FlowPolicy>[
-          for (final FlowPolicy p
-              in _manualProfile(poolSelected: 'jp').policies)
-            p.copyWith(selectedNodeId: 'jp'),
+      // Only the pool group pin moves (mirror rule follows the
+      // pool, direct rule untouched): live switch, no reload.
+      engine.applyProfile(engine.profile.copyWith(
+        pools: <ExitPool>[
+          for (final ExitPool pool in engine.profile.pools)
+            pool.id == 'pool-main' ? pool.copyWith(selectedNodeId: 'jp') : pool,
         ],
       ));
-      await waitFor(() => selectCalls.length >= 2, 'applyProfile live switch');
+      await waitFor(() => selectCalls.isNotEmpty, 'applyProfile live switch');
       expect(selectCalls, contains(('Proxy', 'jp')));
-      expect(selectCalls, contains(('AI 服务出口', 'jp')));
-      expect(startCalls, startsBefore, reason: '仅 selected 变化不重载');
+      expect(startCalls, startsBefore, reason: '仅池 pin 变化不重载');
 
-      // A structural edit reloads.
-      engine.applyProfile(engine.profile.copyWith(name: '改名场景'));
-      await waitFor(() => startCalls > startsBefore, 'reload on rename');
+      // A direct-pin edit has no group to switch: reload.
+      engine.applyProfile(engine.profile.copyWith(
+        policies: <FlowPolicy>[
+          for (final FlowPolicy p in engine.profile.policies)
+            if (p.id == 'pol-rule') p.copyWith(selectedNodeId: 'hk') else p,
+        ],
+      ));
+      await waitFor(() => startCalls > startsBefore, 'direct pin reload');
     });
 
     test('reload restores selections once on first groups report', () async {
       final (_, EngineController engine) =
           await connectedEngine(_manualProfile());
-      // Kernel currently selects hk in both groups.
+      // Kernel currently selects hk in the pool group.
       engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
         groupReport('Proxy', 'hk'),
-        groupReport('AI 服务出口', 'us'),
       ]));
       final int startsBefore = startCalls;
       engine.applyProfile(engine.profile.copyWith(name: '改名场景'));
       await waitFor(() => startCalls > startsBefore, 'reload dispatched');
       await Future<void>.delayed(const Duration(milliseconds: 50));
       selectCalls.clear();
-      // Reload reset both groups to jp; first report restores.
+      // Reload reset the group to jp; first report restores.
       engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
         groupReport('Proxy', 'jp'),
-        groupReport('AI 服务出口', 'jp'),
       ]));
-      await waitFor(() => selectCalls.length >= 2, 'selection restore');
+      await waitFor(() => selectCalls.isNotEmpty, 'selection restore');
       expect(selectCalls, contains(('Proxy', 'hk')));
-      expect(selectCalls, contains(('AI 服务出口', 'us')));
       // One-shot: a later report does not restore again.
       selectCalls.clear();
       engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
         groupReport('Proxy', 'jp'),
-        groupReport('AI 服务出口', 'jp'),
       ]));
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(selectCalls, isEmpty, reason: 'pending 一次性防循环');
@@ -654,7 +654,9 @@ void main() {
       await engine.load();
       engine.setProbeUrlApplyIntervalDays(1);
       await waitFor(
-        () => engine.profile.pools.single.urltestUrl == kDefaultProbeUrl,
+        () =>
+            engine.profile.poolById('pool-main')!.urltestUrl ==
+            kDefaultProbeUrl,
         'scheduled apply',
       );
       expect(engine.probeUrlLastAppliedAt, isNotNull);

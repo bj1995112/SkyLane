@@ -7,7 +7,7 @@
 /// The routing model has four layers, mirroring the product concept:
 ///   1. [FlowClass]  — what traffic looks like (match conditions)
 ///   2. [FlowAction] — what to do with it (route / direct / block / ...)
-///   3. [FlowPolicy] — binds a class + action to an exit pool + selector
+///   3. [FlowPolicy] — binds a class + action to an exit pool
 ///   4. [ExitPool]   — a set of nodes traffic can leave through
 library;
 
@@ -1125,6 +1125,9 @@ class ExitPool {
     this.selectedNodeId,
     this.sourceSubscriptionId,
     String? urltestUrl,
+    this.originRuleId,
+    this.originPoolId,
+    this.generatedByRule = false,
   })  : urltestUrl = _normalizedUrltestUrl(urltestUrl),
         nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[],
@@ -1207,10 +1210,23 @@ class ExitPool {
   /// compiles its policies to the reject route action instead.
   final bool includeReject;
 
-  /// How this pool picks its node. Lives on the pool (not only on
-  /// policies) so the final pool of presets like 全局代理 — which no
-  /// policy binds — still has an editable selector.
+  /// The pool IS the group: members + this selector mode + the
+  /// manual pin below live on the pool, and a rule only binds
+  /// [FlowPolicy.poolId]. Every pool-bound rule owns a dedicated
+  /// pool ([generatedByRule] / [originRuleId]) cloned from the
+  /// template pool it first picked, so editing this mode or pin
+  /// moves only that rule (or, for a template / final pool, only
+  /// the final exit and future clones — never existing rules).
+  /// The one exception is a rule's direct single-node pin
+  /// ([FlowPolicy.directNodeId]), which builds no pool.
+  /// Switching mode never clears [selectedNodeId]: the pin is
+  /// kept on the pool and restored when switching back to
+  /// manual. Interval / tolerance are global per mode (settings),
+  /// so they survive mode switches by construction.
   final SelectorType selectorType;
+
+  /// Manual pin for [SelectorType.manual]: the member (or the
+  /// DIRECT / REJECT sentinel) this group currently exits via.
   final String? selectedNodeId;
 
   /// Subscription this pool was imported from (nodes+pools /
@@ -1224,12 +1240,30 @@ class ExitPool {
   /// empty (normalised to null) follows the global
   /// `AppSettings.probeUrl`; a non-empty value wins over the
   /// global one for every urltest group compiled from this pool
-  /// (the pool outbound itself and policy/chain clones of it).
+  /// (the pool outbound itself and chain clones of it).
   /// Interval / tolerance have no per-pool override: those stay
   /// global per selector mode. A malformed value is kept as
   /// stored (so the editor can show and fix it) but the compiler
   /// falls back to the global URL and validation warns.
   final String? urltestUrl;
+
+  /// Rule this pool is dedicated to: the rule cloned it from a
+  /// template pool when it was created (or when legacy data was
+  /// migrated), and only that rule's edits land here. Null for
+  /// template / final / manually created pools. The proxy page
+  /// folds / labels dedicated pools by this marker instead of
+  /// guessing from the name.
+  final String? originRuleId;
+
+  /// Template pool this dedicated pool was cloned from, or null
+  /// when the definition was built fresh in the rule editor.
+  /// Provenance only: later template edits never propagate here.
+  final String? originPoolId;
+
+  /// True when this pool is a rule's dedicated pool (see
+  /// [originRuleId] / [originPoolId]). Old JSON without the
+  /// marker loads as false and migration re-clones.
+  final bool generatedByRule;
 
   static String? _normalizedUrltestUrl(String? raw) {
     final String trimmed = (raw ?? '').trim();
@@ -1276,6 +1310,11 @@ class ExitPool {
     bool clearSourceSubscriptionId = false,
     String? urltestUrl,
     bool clearUrltestUrl = false,
+    String? originRuleId,
+    bool clearOriginRuleId = false,
+    String? originPoolId,
+    bool clearOriginPoolId = false,
+    bool? generatedByRule,
   }) {
     return ExitPool(
       id: id,
@@ -1305,8 +1344,42 @@ class ExitPool {
       // clearUrltestUrl （清空跟随全局） wins over a passed value;
       // an empty/blank passed value also normalises to null.
       urltestUrl: clearUrltestUrl ? null : (urltestUrl ?? this.urltestUrl),
+      originRuleId:
+          clearOriginRuleId ? null : (originRuleId ?? this.originRuleId),
+      originPoolId:
+          clearOriginPoolId ? null : (originPoolId ?? this.originPoolId),
+      generatedByRule: generatedByRule ?? this.generatedByRule,
     );
   }
+
+  /// Copy under a new [id] and/or [name], every other field
+  /// (membership, selector, pin, source marker, probe URL)
+  /// preserved exactly. Load-time pool-id de-duplication and
+  /// fallback-pool self-heal move a definition this way instead
+  /// of rebuilding it field by field and risking a dropped one.
+  ExitPool copyWithIdentity({String? id, String? name}) => ExitPool(
+        id: id ?? this.id,
+        name: name ?? this.name,
+        nodeIds: List<String>.of(nodeIds),
+        regionFilter: List<String>.of(regionFilter),
+        excludedNodeIds: List<String>.of(excludedNodeIds),
+        chainNodeIds: List<String>.of(chainNodeIds),
+        sourceSubscriptionIds: List<String>.of(sourceSubscriptionIds),
+        protocolFilter: List<String>.of(protocolFilter),
+        nameKeywords: List<String>.of(nameKeywords),
+        nameExcludeKeywords: List<String>.of(nameExcludeKeywords),
+        excludeMultiplierAbove: excludeMultiplierAbove,
+        includeAll: includeAll,
+        includeDirect: includeDirect,
+        includeReject: includeReject,
+        selectorType: selectorType,
+        selectedNodeId: selectedNodeId,
+        sourceSubscriptionId: sourceSubscriptionId,
+        urltestUrl: urltestUrl,
+        originRuleId: originRuleId,
+        originPoolId: originPoolId,
+        generatedByRule: generatedByRule,
+      );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
@@ -1336,6 +1409,9 @@ class ExitPool {
         // Omitted when following the global probe URL, so pools
         // without an own URL serialise exactly as before.
         if (urltestUrl != null) 'urltestUrl': urltestUrl,
+        if (originRuleId != null) 'originRuleId': originRuleId,
+        if (originPoolId != null) 'originPoolId': originPoolId,
+        if (generatedByRule) 'generatedByRule': true,
       };
 
   factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
@@ -1363,7 +1439,195 @@ class ExitPool {
         // urltestIntervalSeconds / urltestToleranceMs keys stay
         // ignored: interval / tolerance are global per mode.
         urltestUrl: _strOrNull(json['urltestUrl']),
+        originRuleId: _strOrNull(json['originRuleId']),
+        originPoolId: _strOrNull(json['originPoolId']),
+        generatedByRule: _bool(json['generatedByRule']),
       );
+}
+
+/// Built-in （兜底/用途） pool ids and their reserved display
+/// names. This is the model-layer copy of the preset table in
+/// presets.dart (`builtinPoolIds` / `purposePools`): models.dart
+/// cannot import presets.dart (presets imports models), and the
+/// identity guards below must live where every layer — editor,
+/// import mapper, compiler, engine upsert — can reach them
+/// without a cycle. Keep the two tables in sync; a pool id in
+/// this map is a built-in pool, and its name is reserved for
+/// that id alone (a user/imported pool may not take `Proxy`,
+/// `AI池`, … even in a scene that does not preset that pool,
+/// because a later scene switch would then hold two pools
+/// answering to the same name).
+const Map<String, String> kReservedBuiltinPoolNames = <String, String>{
+  'pool-proxy': 'Proxy',
+  'pool-ai': 'AI池',
+  'pool-streaming': '流媒体池',
+  'pool-game': '游戏池',
+  'pool-social': '社交池',
+  'pool-dev': '开发池',
+};
+
+/// The catch-all （兜底） pool id; see [kReservedBuiltinPoolNames].
+const String kReservedFallbackPoolId = 'pool-proxy';
+
+bool isReservedBuiltinPoolId(String id) =>
+    kReservedBuiltinPoolNames.containsKey(id);
+
+/// Name comparison key for pool-name uniqueness: trimmed and
+/// case-folded, so `Proxy`, ` proxy ` and `PROXY` are one name.
+String normalizedPoolName(String name) => name.trim().toLowerCase();
+
+/// Why [name] may not be given to the pool [poolId] (null = a
+/// pool being created) given the [otherPoolNames] already in
+/// the profile, or null when the name is free. A built-in pool
+/// may keep (or return to) its own reserved name, but may not
+/// take another built-in's; any other pool may not take a
+/// reserved name at all. The pool editor blocks saving on a
+/// non-null result instead of merely warning.
+String? poolNameConflict(
+  String name, {
+  String? poolId,
+  Iterable<String> otherPoolNames = const <String>[],
+}) {
+  final String wanted = normalizedPoolName(name);
+  if (wanted.isEmpty) return '先给出口池起个名字';
+  for (final String other in otherPoolNames) {
+    if (normalizedPoolName(other) == wanted) {
+      return '已有同名出口池「${name.trim()}」，请换一个名称';
+    }
+  }
+  for (final MapEntry<String, String> builtin
+      in kReservedBuiltinPoolNames.entries) {
+    if (normalizedPoolName(builtin.value) == wanted && builtin.key != poolId) {
+      return '「${builtin.value}」是内置出口池的名称，不能给其他池使用，请换一个名称';
+    }
+  }
+  return null;
+}
+
+/// One pool-identity violation found by [poolIdentityIssues].
+class PoolIdentityIssue {
+  const PoolIdentityIssue(this.code, this.message, {this.poolId});
+
+  /// Stable machine-readable id: `pool_id_duplicate`,
+  /// `pool_name_duplicate`, `pool_name_reserved`,
+  /// `builtin_pool_source_marked`, `pool_id_empty`,
+  /// `pool_name_empty`.
+  final String code;
+  final String message;
+  final String? poolId;
+
+  @override
+  String toString() => 'PoolIdentityIssue($code, $message)';
+}
+
+/// Every identity violation in [pools]: duplicate ids,
+/// duplicate names (trim/case-folded), a built-in pool
+/// stamped with
+/// [ExitPool.sourceSubscriptionId] (the marker that lets a
+/// subscription re-import replace a pool in place — on a
+/// built-in id that replacement silently overwrites the
+/// catch-all/purpose definition, which is exactly the
+/// corruption the load-time self-heal repairs), and empty
+/// ids/names. Reserved built-in names are only checked with
+/// [checkReservedNames]: a full-strategy import legitimately
+/// carries its own `Proxy` group as the profile's only pool,
+/// so the write-path guard must not reject it — reserving
+/// built-in names is the pool editor's job (see
+/// [poolNameConflict]) plus the import mapper's refusal to
+/// overwrite a built-in pool. Pure check;
+/// [assertPoolIdentitiesValid] is the throwing form.
+List<PoolIdentityIssue> poolIdentityIssues(
+  List<ExitPool> pools, {
+  bool checkReservedNames = false,
+}) {
+  final List<PoolIdentityIssue> issues = <PoolIdentityIssue>[];
+  final Set<String> seenIds = <String>{};
+  final Map<String, String> nameOwner = <String, String>{};
+  for (final ExitPool pool in pools) {
+    if (pool.id.trim().isEmpty) {
+      issues
+          .add(PoolIdentityIssue('pool_id_empty', '出口池「${pool.name}」的 id 为空'));
+    } else if (!seenIds.add(pool.id)) {
+      issues.add(PoolIdentityIssue(
+          'pool_id_duplicate', '出口池 id 重复：${pool.id}（「${pool.name}」）',
+          poolId: pool.id));
+    }
+    if (pool.name.trim().isEmpty) {
+      issues.add(PoolIdentityIssue('pool_name_empty', '出口池 ${pool.id} 的名称为空',
+          poolId: pool.id));
+    } else {
+      final String key = normalizedPoolName(pool.name);
+      final String? owner = nameOwner[key];
+      if (owner != null && owner != pool.id) {
+        issues.add(PoolIdentityIssue(
+            'pool_name_duplicate', '出口池名称重复：「${pool.name}」',
+            poolId: pool.id));
+      } else {
+        nameOwner[key] = pool.id;
+      }
+      final String? conflict = checkReservedNames
+          ? poolNameConflict(pool.name, poolId: pool.id)
+          : null;
+      if (conflict != null) {
+        issues.add(
+            PoolIdentityIssue('pool_name_reserved', conflict, poolId: pool.id));
+      }
+    }
+    if (isReservedBuiltinPoolId(pool.id) &&
+        (pool.sourceSubscriptionId ?? '').trim().isNotEmpty) {
+      issues.add(PoolIdentityIssue(
+          'builtin_pool_source_marked',
+          '内置出口池「${pool.name}」（${pool.id}）不能带订阅来源标记，'
+              '否则订阅更新会把导入组写进内置池',
+          poolId: pool.id));
+    }
+  }
+  return issues;
+}
+
+/// Write-path guard for pool identity: throws [StateError]
+/// listing every violation when [pools] breaks the rules in
+/// [poolIdentityIssues]. The engine's `upsertPool` /
+/// `applyProfile` layer calls this on the pool list it is
+/// about to persist (for an upsert: the existing pools with
+/// the incoming pool applied), so a duplicate id/name or a
+/// source-marked built-in can never be written in the first
+/// place; load-time repair (fromJson de-duplication, fallback
+/// self-heal) is only for documents older builds already
+/// wrote. [context] names the caller in the error.
+void assertPoolIdentitiesValid(List<ExitPool> pools, {String context = ''}) {
+  final List<PoolIdentityIssue> issues = poolIdentityIssues(pools);
+  if (issues.isNotEmpty) {
+    throw StateError(
+      '${context.isEmpty ? '出口池身份校验失败' : context}：'
+      '${issues.map((PoolIdentityIssue i) => i.message).join('；')}',
+    );
+  }
+}
+
+/// Single-pool upsert guard: [incoming] itself must be
+/// writable into [existing] — non-empty id/name, no other
+/// pool (different id) answering to its name, and no source
+/// marker on a built-in id. Scoped to the incoming pool on
+/// purpose: a legacy profile already carrying a duplicate
+/// elsewhere must not make every unrelated pool save throw;
+/// whole-list validation is [assertPoolIdentitiesValid],
+/// for profile-level writes.
+void assertPoolUpsertValid(List<ExitPool> existing, ExitPool incoming) {
+  final List<String> problems = <String>[
+    if (incoming.id.trim().isEmpty) '出口池「${incoming.name}」的 id 为空',
+    if (incoming.name.trim().isEmpty) '出口池 ${incoming.id} 的名称为空',
+    if (existing.any((ExitPool pool) =>
+        pool.id != incoming.id &&
+        normalizedPoolName(pool.name) == normalizedPoolName(incoming.name)))
+      '已有同名出口池「${incoming.name}」，请换一个名称',
+    if (isReservedBuiltinPoolId(incoming.id) &&
+        (incoming.sourceSubscriptionId ?? '').trim().isNotEmpty)
+      '内置出口池「${incoming.name}」（${incoming.id}）不能带订阅来源标记',
+  ];
+  if (problems.isNotEmpty) {
+    throw StateError('保存出口池「${incoming.name}」被拒绝：${problems.join('；')}');
+  }
 }
 
 /// [ExitPool.sourceSubscriptionIds] sentinel matching manual
@@ -1426,8 +1690,9 @@ bool poolDynamicMatches(ExitPool pool, ProxyNode node) {
   return true;
 }
 
-/// How a pool picks its current node. sing-box natively offers `selector`
-/// (manual) and `urltest` (lowest latency). Every non-manual mode
+/// How a pool (the group) picks its current node. sing-box natively
+/// offers `selector` (manual) and `urltest` (lowest latency). Every
+/// non-manual mode
 /// compiles to urltest and differs only in probe interval /
 /// switch tolerance: smart has no kernel-side scoring, failover
 /// is not ordered first-healthy, and loadBalance does not spread
@@ -1441,7 +1706,7 @@ enum SelectorType {
   /// app-side smart score is a display prediction only.
   smart,
 
-  /// selector: user-picked node ([FlowPolicy.selectedNodeId]).
+  /// selector: user-picked node ([ExitPool.selectedNodeId]).
   manual,
 
   /// urltest with the failover interval and zero tolerance:
@@ -1596,8 +1861,12 @@ List<ChainHop> legacyChainHops({
         const ChainHop.none(),
     ];
 
-/// Layer 3 — binds a [FlowClass] + [FlowAction] to an [ExitPool] and a
-/// selector strategy. Policies are evaluated top-down; first match wins.
+/// Layer 3 — binds a [FlowClass] + [FlowAction] to an exit.
+/// Policies are evaluated top-down; first match wins. The exit
+/// is the rule's own dedicated pool ([poolId], cloned from the
+/// template it first picked; members + mode + pin live there),
+/// or a direct single-node pin ([directNodeId]) that builds no
+/// pool at all.
 class FlowPolicy {
   FlowPolicy({
     required this.id,
@@ -1634,13 +1903,51 @@ class FlowPolicy {
   final FlowAction action;
 
   /// Target [ExitPool.id]; required when [action] is
-  /// [FlowActionType.route], ignored otherwise.
+  /// [FlowActionType.route], ignored otherwise. One rule, one
+  /// pool: a pool-bound rule's [poolId] is its own dedicated
+  /// pool (cloned from the template it first picked, marked
+  /// [ExitPool.generatedByRule] / [ExitPool.originRuleId]);
+  /// members, mode and pin live on that pool alone. A direct
+  /// single-node pin rule keeps [poolId] pointing at that same
+  /// dedicated pool — the retention is the whole mechanism, so
+  /// switching back to a pool mode rebinds the same pool and
+  /// never clones a new one; the pool group is also the
+  /// fallback when the pinned node disappears. [poolId] may
+  /// point at a template pool only before migration / first
+  /// pool-mode save (a pin rule that never picked a pool, or
+  /// legacy data), and may be null for a rule created straight
+  /// as a direct pin.
   final String? poolId;
 
+  /// Direct-pin marker, and nothing else. Mode lives on the
+  /// dedicated pool ([ExitPool.selectorType]), never on the
+  /// rule: [SelectorType.manual] + [selectedNodeId] is a direct
+  /// single-node pin (see [directNodeId]); every other value is
+  /// inert legacy data that migration folds into the rule's
+  /// dedicated clone and normalises back to
+  /// [SelectorType.auto] with no pin. Writers therefore store
+  /// exactly two shapes: pool-bound = auto + no pin + [poolId]
+  /// is the dedicated pool; direct pin = manual + node id.
   final SelectorType selectorType;
 
-  /// Manually chosen node for [SelectorType.manual] (selector `default`).
+  /// The direct single-node pin when [selectorType] is
+  /// [SelectorType.manual]: the rule routes straight to that
+  /// node's outbound (or direct / reject for the sentinels),
+  /// creating no pool and no selector group. Null = follow the
+  /// bound pool's group. A pin left over from a non-manual
+  /// legacy mode is inert and cleared by migration.
   final String? selectedNodeId;
+
+  /// The direct single-node pin this rule routes to, or null
+  /// when it follows its bound pool's group. Inside a chain the
+  /// pin is inert except the REJECT sentinel (the chain exit
+  /// group follows the pool's mode/pin); callers that compile
+  /// the chain exclude it.
+  String? get directNodeId =>
+      selectorType == SelectorType.manual ? selectedNodeId : null;
+
+  /// Whether this rule carries a direct single-node pin.
+  bool get hasDirectPin => directNodeId != null;
 
   final bool enabled;
 
@@ -1700,6 +2007,7 @@ class FlowPolicy {
     FlowClass? flowClass,
     FlowAction? action,
     String? poolId,
+    bool clearPoolId = false,
     SelectorType? selectorType,
     String? selectedNodeId,
     bool clearSelectedNodeId = false,
@@ -1750,7 +2058,7 @@ class FlowPolicy {
       name: name ?? this.name,
       flowClass: flowClass ?? this.flowClass,
       action: action ?? this.action,
-      poolId: poolId ?? this.poolId,
+      poolId: clearPoolId ? null : (poolId ?? this.poolId),
       selectorType: selectorType ?? this.selectorType,
       selectedNodeId:
           clearSelectedNodeId ? null : (selectedNodeId ?? this.selectedNodeId),
@@ -1791,6 +2099,8 @@ class FlowPolicy {
         name: _str(json['name']),
         flowClass: FlowClass.fromJson(_map(json['flowClass'])),
         action: FlowAction.fromJson(_map(json['action'])),
+        // Legacy lastPoolId / followPoolMode keys are ignored:
+        // poolId retention + the manual pin are the whole state.
         poolId: _strOrNull(json['poolId']),
         selectorType: SelectorType.fromWire(_strOrNull(json['selectorType'])),
         selectedNodeId: _strOrNull(json['selectedNodeId']),
@@ -2411,6 +2721,7 @@ String? _legacyCustomRulesetTemplate(
 class PolicyPoolBinding {
   PolicyPoolBinding({
     this.poolId,
+    this.selectedNodeId,
     List<ChainHop>? chainHops,
     String? chainPoolId,
     String? chainNodeId,
@@ -2426,7 +2737,16 @@ class PolicyPoolBinding {
               ),
         );
 
+  /// The rule's dedicated pool (retained also while the rule
+  /// is a direct pin, exactly as on [FlowPolicy.poolId]).
   final String? poolId;
+
+  /// Direct single-node pin stashed with the binding (see
+  /// [FlowPolicy.directNodeId]); null = the rule follows its
+  /// pool's group. Rides along so a scene round-trip cannot
+  /// silently turn a direct-pin rule into a pool-following
+  /// one (or the reverse).
+  final String? selectedNodeId;
 
   /// The policy's chain hops, stashed whole so a scene
   /// round-trip does not forget a multi-hop front.
@@ -2436,12 +2756,14 @@ class PolicyPoolBinding {
 
   bool get isEmpty =>
       poolId == null &&
+      selectedNodeId == null &&
       chainHops.isEmpty &&
       fallbackPoolId == null &&
       !fallbackDirect;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         if (poolId != null) 'poolId': poolId,
+        if (selectedNodeId != null) 'selectedNodeId': selectedNodeId,
         if (chainHops.isNotEmpty)
           'chainHops': chainHops.map((ChainHop h) => h.toJson()).toList(),
         if (chainHops.length == 1 &&
@@ -2459,7 +2781,10 @@ class PolicyPoolBinding {
 
   factory PolicyPoolBinding.fromJson(Map<String, dynamic> json) =>
       PolicyPoolBinding(
-        poolId: _strOrNull(json['poolId']),
+        // Legacy lastPoolId was the retained dedicated pool of
+        // a direct-pin rule whose poolId was stashed empty.
+        poolId: _strOrNull(json['poolId']) ?? _strOrNull(json['lastPoolId']),
+        selectedNodeId: _strOrNull(json['selectedNodeId']),
         chainHops: json['chainHops'] is List
             ? chainHopsFromJson(json['chainHops'])
             : null,
@@ -2497,7 +2822,9 @@ class RoutingProfile {
     Map<String, PolicyPoolBinding>? preservedPolicyBindings,
     this.preservedFinalPoolId,
     Map<String, ExitPool>? preservedBuiltinPools,
-  })  : policies = policies ?? <FlowPolicy>[],
+    List<String>? loadPoolIdRepairs,
+  })  : loadPoolIdRepairs = loadPoolIdRepairs ?? const <String>[],
+        policies = policies ?? <FlowPolicy>[],
         pools = pools ?? <ExitPool>[],
         ruleSets = ruleSets ?? <RuleSetRef>[],
         customRulesetSources = _normalizeCustomRulesetSources(
@@ -2623,6 +2950,17 @@ class RoutingProfile {
   /// Empty in profiles saved before scene pool pruning existed.
   final Map<String, ExitPool> preservedBuiltinPools;
 
+  /// Pool-id repairs [RoutingProfile.fromJson] had to make
+  /// while loading this profile (duplicate/empty pool ids
+  /// re-keyed, preserved-pool key/id mismatches fixed), one
+  /// human-readable line each. Transient: never serialised,
+  /// empty for profiles built in memory or loaded clean. The
+  /// load layer surfaces these so a re-keyed pool is reported,
+  /// never silent; references (policies, finalPoolId) keep
+  /// pointing at the first pool that carried the id, which is
+  /// the one they resolved to before the repair too.
+  final List<String> loadPoolIdRepairs;
+
   ExitPool? poolById(String? id) {
     if (id == null) return null;
     for (final p in pools) {
@@ -2732,6 +3070,7 @@ class RoutingProfile {
           : (preservedFinalPoolId ?? this.preservedFinalPoolId),
       preservedBuiltinPools: preservedBuiltinPools ??
           Map<String, ExitPool>.of(this.preservedBuiltinPools),
+      loadPoolIdRepairs: loadPoolIdRepairs,
     );
   }
 
@@ -2777,75 +3116,990 @@ class RoutingProfile {
           },
       };
 
-  factory RoutingProfile.fromJson(Map<String, dynamic> json) => RoutingProfile(
-        id: _str(json['id']),
-        name: _str(json['name']),
-        description: _str(json['description']),
-        // Profiles saved by older builds can carry thousands of
-        // one-rule policies from a full-strategy import; collapse
-        // consecutive same-target runs on load so the strategy
-        // page (and every profile clone) stays responsive. The
-        // merge is order-preserving, see compactConsecutivePolicies.
-        policies: (json['policies'] is List)
-            ? healOversizedPolicies((json['policies'] as List)
-                .whereType<Map>()
-                .map((e) => FlowPolicy.fromJson(_map(e)))
-                .toList())
-            : <FlowPolicy>[],
-        pools: (json['pools'] is List)
-            ? (json['pools'] as List)
-                .whereType<Map>()
-                .map((e) => ExitPool.fromJson(_map(e)))
-                .toList()
-            : <ExitPool>[],
-        ruleSets: (json['ruleSets'] is List)
-            ? (json['ruleSets'] as List)
-                .whereType<Map>()
-                .map((e) => RuleSetRef.fromJson(_map(e)))
-                .toList()
-            : <RuleSetRef>[],
-        // Legacy `customRules` in old data is ignored (concept removed).
-        dns: DnsSettings.fromJson(_map(json['dns'])),
-        finalPoolId: _strOrNull(json['finalPoolId']),
-        finalDirect: _bool(json['finalDirect']),
-        blockQuic: _bool(json['blockQuic']),
-        tunEnabled: _bool(json['tunEnabled'], true),
-        mixedPort: _int(json['mixedPort'], 7890),
-        clashApiEnabled: _bool(json['clashApiEnabled'], true),
-        clashApiPort: _int(json['clashApiPort'], 9090),
-        logLevel: _str(json['logLevel'], 'info'),
-        rulesetSource: _str(json['rulesetSource'], 'sagernet'),
-        enabledRulesetSources: _strList(json['enabledRulesetSources']).isEmpty
-            ? <String>[_str(json['rulesetSource'], 'sagernet')]
-            : _strList(json['enabledRulesetSources']),
-        // Old profiles/backups carry only customRulesetTemplate:
-        // the constructor migrates it to the `custom` library
-        // entry named 自定义模板. New profiles carry the library.
-        customRulesetSources: (json['customRulesetSources'] is List)
-            ? (json['customRulesetSources'] as List)
-                .whereType<Map>()
-                .map((e) => CustomRulesetSource.fromJson(_map(e)))
-                .toList()
-            : null,
-        customRulesetTemplate: _strOrNull(json['customRulesetTemplate']),
-        preservedPolicyBindings: json['preservedPolicyBindings'] is Map
-            ? <String, PolicyPoolBinding>{
-                for (final MapEntry<dynamic, dynamic> e
-                    in (json['preservedPolicyBindings'] as Map).entries)
-                  if (e.value is Map)
-                    e.key.toString(): PolicyPoolBinding.fromJson(_map(e.value)),
-              }
-            : <String, PolicyPoolBinding>{},
-        preservedFinalPoolId: _strOrNull(json['preservedFinalPoolId']),
-        preservedBuiltinPools: json['preservedBuiltinPools'] is Map
+  factory RoutingProfile.fromJson(Map<String, dynamic> json) {
+    // Pool ids are the join key for policies, finalPoolId,
+    // chain hops and compiled tags (poolTags is keyed by id):
+    // a document carrying two pools under one id used to load
+    // with the second silently shadowing the first in every
+    // id-keyed map. Re-key later duplicates (and empty ids)
+    // on load and report each repair on the profile; the
+    // first pool keeps the id, so existing references keep
+    // resolving to the pool they resolved to before.
+    final List<String> poolIdRepairs = <String>[];
+    final List<ExitPool> pools = _dedupeLoadedPoolIds(
+      (json['pools'] is List)
+          ? (json['pools'] as List)
+              .whereType<Map>()
+              .map((e) => ExitPool.fromJson(_map(e)))
+              .toList()
+          : <ExitPool>[],
+      poolIdRepairs,
+    );
+    final Map<String, ExitPool> preservedBuiltinPools =
+        json['preservedBuiltinPools'] is Map
             ? <String, ExitPool>{
                 for (final MapEntry<dynamic, dynamic> e
                     in (json['preservedBuiltinPools'] as Map).entries)
                   if (e.value is Map)
-                    e.key.toString(): ExitPool.fromJson(_map(e.value)),
+                    e.key.toString(): _preservedPoolWithKeyId(
+                      e.key.toString(),
+                      ExitPool.fromJson(_map(e.value)),
+                      poolIdRepairs,
+                    ),
               }
-            : <String, ExitPool>{},
+            : <String, ExitPool>{};
+    // Dedicated-pool migration (see migrateProfileSimpleGroups):
+    // every pool-bound rule is rebound to its own dedicated pool
+    // cloned from the pool it bound, a manual pin becomes a
+    // direct single-node pin, and legacy per-rule modes fold
+    // into the clone. Behaviour is unchanged; the rewrite is
+    // idempotent because migrated rules already bind a pool
+    // marked as theirs.
+    final List<Map<dynamic, dynamic>> rawPolicies = (json['policies'] is List)
+        ? (json['policies'] as List).whereType<Map<dynamic, dynamic>>().toList()
+        : <Map<dynamic, dynamic>>[];
+    final Set<String> missingSelectorIds = <String>{
+      for (final Map<dynamic, dynamic> raw in rawPolicies)
+        if (!raw.containsKey('selectorType')) _str(raw['id']),
+    };
+    // Oversized legacy profiles heal BEFORE migration:
+    // healOversizedPolicies aggregates same-target rules by
+    // their (shared) poolId, but migration rebinds every rule
+    // to its own dedicated clone, after which no two rules
+    // share a target key and the heal can only hard-cap the
+    // list — silently dropping thousands of conditions and
+    // leaving thousands of orphan clones. Aggregating first
+    // keeps every condition and migrates the handful of
+    // merged rules. At or below the heal soft cap (600) the
+    // order stays migrate-then-heal, so ordinary profiles
+    // keep exact one-rule-one-pool granularity.
+    final List<FlowPolicy> parsedPolicies = <FlowPolicy>[
+      for (final Map<dynamic, dynamic> raw in rawPolicies)
+        FlowPolicy.fromJson(_map(raw)),
+    ];
+    final bool oversized = parsedPolicies.length > 600;
+    final ({List<FlowPolicy> policies, List<ExitPool> pools}) migrated =
+        migrateSimpleGroupPolicies(
+      oversized ? healOversizedPolicies(parsedPolicies) : parsedPolicies,
+      pools,
+      missingSelectorPolicyIds: missingSelectorIds,
+      finalPoolId: _strOrNull(json['finalPoolId']),
+    );
+    return RoutingProfile(
+      id: _str(json['id']),
+      name: _str(json['name']),
+      description: _str(json['description']),
+      // Profiles saved by older builds can carry thousands of
+      // one-rule policies from a full-strategy import; collapse
+      // consecutive same-target runs on load so the strategy
+      // page (and every profile clone) stays responsive. The
+      // merge is order-preserving, see compactConsecutivePolicies.
+      // Oversized profiles already healed pre-migration (above);
+      // healing again post-migration would re-cap by dedicated
+      // poolId. Migration may append cloned pools, so policies
+      // and pools come from the migrated pair together.
+      policies: oversized
+          ? migrated.policies
+          : healOversizedPolicies(migrated.policies),
+      pools: migrated.pools,
+      ruleSets: (json['ruleSets'] is List)
+          ? (json['ruleSets'] as List)
+              .whereType<Map>()
+              .map((e) => RuleSetRef.fromJson(_map(e)))
+              .toList()
+          : <RuleSetRef>[],
+      // Legacy `customRules` in old data is ignored (concept removed).
+      dns: DnsSettings.fromJson(_map(json['dns'])),
+      finalPoolId: _strOrNull(json['finalPoolId']),
+      finalDirect: _bool(json['finalDirect']),
+      blockQuic: _bool(json['blockQuic']),
+      tunEnabled: _bool(json['tunEnabled'], true),
+      mixedPort: _int(json['mixedPort'], 7890),
+      clashApiEnabled: _bool(json['clashApiEnabled'], true),
+      clashApiPort: _int(json['clashApiPort'], 9090),
+      logLevel: _str(json['logLevel'], 'info'),
+      rulesetSource: _str(json['rulesetSource'], 'sagernet'),
+      enabledRulesetSources: _strList(json['enabledRulesetSources']).isEmpty
+          ? <String>[_str(json['rulesetSource'], 'sagernet')]
+          : _strList(json['enabledRulesetSources']),
+      // Old profiles/backups carry only customRulesetTemplate:
+      // the constructor migrates it to the `custom` library
+      // entry named 自定义模板. New profiles carry the library.
+      customRulesetSources: (json['customRulesetSources'] is List)
+          ? (json['customRulesetSources'] as List)
+              .whereType<Map>()
+              .map((e) => CustomRulesetSource.fromJson(_map(e)))
+              .toList()
+          : null,
+      customRulesetTemplate: _strOrNull(json['customRulesetTemplate']),
+      preservedPolicyBindings: json['preservedPolicyBindings'] is Map
+          ? <String, PolicyPoolBinding>{
+              for (final MapEntry<dynamic, dynamic> e
+                  in (json['preservedPolicyBindings'] as Map).entries)
+                if (e.value is Map)
+                  e.key.toString(): PolicyPoolBinding.fromJson(_map(e.value)),
+            }
+          : <String, PolicyPoolBinding>{},
+      preservedFinalPoolId: _strOrNull(json['preservedFinalPoolId']),
+      preservedBuiltinPools: preservedBuiltinPools,
+      loadPoolIdRepairs: poolIdRepairs,
+    );
+  }
+}
+
+/// Whether two pools carry the same member definition (the
+/// fields a migration clone copies): explicit members, dynamic
+/// conditions, exclusions, DIRECT/REJECT membership and the
+/// per-pool probe URL. Mode / pin / name / identity are compared
+/// by the caller where they matter.
+bool exitPoolMemberDefinitionEquals(ExitPool a, ExitPool b) {
+  bool listEq(List<String> x, List<String> y) =>
+      x.length == y.length &&
+      List<bool>.generate(x.length, (int i) => x[i] == y[i]).every((e) => e);
+  return listEq(a.nodeIds, b.nodeIds) &&
+      listEq(a.regionFilter, b.regionFilter) &&
+      listEq(a.excludedNodeIds, b.excludedNodeIds) &&
+      listEq(a.sourceSubscriptionIds, b.sourceSubscriptionIds) &&
+      listEq(a.protocolFilter, b.protocolFilter) &&
+      listEq(a.nameKeywords, b.nameKeywords) &&
+      listEq(a.nameExcludeKeywords, b.nameExcludeKeywords) &&
+      a.excludeMultiplierAbove == b.excludeMultiplierAbove &&
+      a.includeAll == b.includeAll &&
+      a.includeDirect == b.includeDirect &&
+      a.includeReject == b.includeReject &&
+      a.urltestUrl == b.urltestUrl;
+}
+
+/// Mode label words （自动最优 / 智能选择 / …), the same labels
+/// the pool editor shows. Dedicated pools are named after
+/// their rule, not their mode; this is display text only.
+String dedicatedPoolModeLabel(SelectorType mode) => switch (mode) {
+      SelectorType.auto => '自动最优',
+      SelectorType.smart => '智能选择',
+      SelectorType.manual => '手动选择',
+      SelectorType.failover => '故障转移',
+      SelectorType.loadBalance => '负载均衡',
+    };
+
+/// Whether [pool] is the dedicated pool of rule [ruleId]:
+/// cloned for that rule and edited only through it.
+bool isDedicatedPoolForRule(ExitPool pool, String ruleId) =>
+    pool.generatedByRule && pool.originRuleId == ruleId;
+
+/// The name a rule's dedicated pool carries: the rule name
+/// itself, with a numeric suffix (`甲 2`, `甲 3`, …) past
+/// collisions with other pools and reserved built-in names.
+/// Never blocks and never prompts — a rename that collides
+/// just suffixes. [excludePoolId] is the dedicated pool being
+/// renamed, so keeping its current name stays stable instead
+/// of suffixing against itself.
+String uniqueDedicatedPoolName(
+  String ruleName,
+  Iterable<ExitPool> existingPools, {
+  String? excludePoolId,
+}) {
+  final Set<String> takenNames = <String>{
+    for (final ExitPool pool in existingPools)
+      if (pool.id != excludePoolId) normalizedPoolName(pool.name),
+    for (final String name in kReservedBuiltinPoolNames.values)
+      normalizedPoolName(name),
+  };
+  final String trimmed = ruleName.trim();
+  final String baseName = trimmed.isEmpty ? '规则' : trimmed;
+  String name = baseName;
+  int suffix = 2;
+  while (!takenNames.add(normalizedPoolName(name))) {
+    name = '$baseName ${suffix++}';
+  }
+  return name;
+}
+
+/// Clones [template] into rule [ruleId]'s dedicated pool — the
+/// one place a rule pool is born. The full definition copies:
+/// member口径 (explicit members, includeAll, region / source /
+/// protocol / name筛选， exclusions), chain hops, DIRECT /
+/// REJECT membership, mode, manual pin and the per-pool probe
+/// URL. [ExitPool.sourceSubscriptionId] does not copy: the clone
+/// is not subscription-owned, so a subscription update never
+/// overwrites it. The template itself is never mutated, and
+/// later template edits never propagate into the clone.
+///
+/// [selectorType] / [selectedNodeId] override the template's
+/// mode / pin (legacy migration folding a per-rule mode in, or
+/// the editor saving a mode the user just picked on the
+/// template); [overrideSelectedNodeId] distinguishes "pin =
+/// null" from "keep the template pin". The name is the rule
+/// name itself ([uniqueDedicatedPoolName]: numeric suffix
+/// past collisions and reserved built-in names, never a
+/// prompt); the id is `pool-rule-<ruleId>` with the same
+/// suffixing. [existingPools] must list every pool the clone
+/// will sit beside (the template included).
+ExitPool clonePoolForRule({
+  required ExitPool template,
+  required String ruleId,
+  required String ruleName,
+  required Iterable<ExitPool> existingPools,
+  SelectorType? selectorType,
+  String? selectedNodeId,
+  bool overrideSelectedNodeId = false,
+}) {
+  final SelectorType mode = selectorType ?? template.selectorType;
+  final String name = uniqueDedicatedPoolName(ruleName, existingPools);
+  final Set<String> takenIds = <String>{
+    for (final ExitPool pool in existingPools) pool.id,
+  };
+  final String safeRuleId = ruleId.replaceAll(RegExp(r'[^A-Za-z0-9_-]+'), '-');
+  String id = 'pool-rule-$safeRuleId';
+  int idSuffix = 2;
+  while (!takenIds.add(id)) {
+    id = 'pool-rule-$safeRuleId-${idSuffix++}';
+  }
+  return ExitPool(
+    id: id,
+    name: name,
+    nodeIds: List<String>.of(template.nodeIds),
+    regionFilter: List<String>.of(template.regionFilter),
+    excludedNodeIds: List<String>.of(template.excludedNodeIds),
+    chainNodeIds: List<String>.of(template.chainNodeIds),
+    sourceSubscriptionIds: List<String>.of(template.sourceSubscriptionIds),
+    protocolFilter: List<String>.of(template.protocolFilter),
+    nameKeywords: List<String>.of(template.nameKeywords),
+    nameExcludeKeywords: List<String>.of(template.nameExcludeKeywords),
+    excludeMultiplierAbove: template.excludeMultiplierAbove,
+    includeAll: template.includeAll,
+    includeDirect: template.includeDirect,
+    includeReject: template.includeReject,
+    selectorType: mode,
+    selectedNodeId:
+        overrideSelectedNodeId ? selectedNodeId : template.selectedNodeId,
+    urltestUrl: template.urltestUrl,
+    originRuleId: ruleId,
+    originPoolId: template.id,
+    generatedByRule: true,
+  );
+}
+
+/// Removes rule [policyId] and its dedicated pool(s) — a
+/// dedicated pool dies with its rule, but only when nothing
+/// else references it: another rule's binding / fallback /
+/// chain hop, the final exit (live or stashed), or a stashed
+/// scene binding. A still-referenced pool stays (its markers
+/// remain as provenance). Returns [profile] itself when the
+/// rule does not exist.
+RoutingProfile removePolicyWithDedicatedPool(
+  RoutingProfile profile,
+  String policyId,
+) {
+  if (!profile.policies.any((FlowPolicy p) => p.id == policyId)) {
+    return profile;
+  }
+  final List<FlowPolicy> policies =
+      profile.policies.where((FlowPolicy p) => p.id != policyId).toList();
+  final Set<String> referenced = <String>{
+    for (final FlowPolicy p in policies)
+      ...<String?>[
+        p.poolId,
+        p.fallbackPoolId,
+        ...p.hopPoolIds,
+      ].whereType<String>(),
+    if (profile.finalPoolId != null) profile.finalPoolId!,
+    if (profile.preservedFinalPoolId != null) profile.preservedFinalPoolId!,
+    for (final PolicyPoolBinding binding
+        in profile.preservedPolicyBindings.values)
+      ...<String?>[
+        binding.poolId,
+        binding.fallbackPoolId,
+        for (final ChainHop hop in binding.chainHops) hop.poolId,
+      ].whereType<String>(),
+  };
+  return profile.copyWith(
+    policies: policies,
+    pools: profile.pools
+        .where((ExitPool pool) =>
+            pool.originRuleId != policyId || referenced.contains(pool.id))
+        .toList(),
+  );
+}
+
+/// Duplicates rule [policyId] as a new rule (`<name> 副本`,
+/// suffixed past collisions) inserted right after it, cloning
+/// its dedicated pool for the copy — the two rules never share
+/// a pool, so editing one cannot move the other. A direct-pin
+/// rule copies its pin and clones the dedicated pool its
+/// [FlowPolicy.poolId] retains; a rule still bound to a
+/// template pool (not yet migrated) clones that template,
+/// folding any legacy per-rule mode into the clone exactly as
+/// migration would. Chain hops and the fallback pool keep
+/// pointing where they pointed. Returns the new profile and
+/// the copy, or null when the rule does not exist.
+({RoutingProfile profile, FlowPolicy policy})? duplicatePolicyWithDedicatedPool(
+  RoutingProfile profile,
+  String policyId, {
+  required String newPolicyId,
+}) {
+  final int index =
+      profile.policies.indexWhere((FlowPolicy p) => p.id == policyId);
+  if (index < 0) return null;
+  final FlowPolicy source = profile.policies[index];
+  final Set<String> takenNames =
+      profile.policies.map((FlowPolicy p) => p.name).toSet();
+  String name = '${source.name} 副本';
+  int suffix = 2;
+  while (!takenNames.add(name)) {
+    name = '${source.name} 副本 ${suffix++}';
+  }
+  final ExitPool? sourcePool = source.action.type == FlowActionType.route
+      ? profile.poolById(source.poolId)
+      : null;
+  // Legacy fold, mirroring migrateSimpleGroupPolicies: only a
+  // template-bound, non-chain, non-direct-pin rule carries a
+  // per-rule mode worth folding into its clone.
+  final bool foldLegacyMode = sourcePool != null &&
+      !source.hasDirectPin &&
+      !sourcePool.isChain &&
+      !sourcePool.generatedByRule;
+  final ExitPool? clone = sourcePool == null
+      ? null
+      : clonePoolForRule(
+          template: sourcePool,
+          ruleId: newPolicyId,
+          ruleName: name,
+          existingPools: profile.pools,
+          selectorType: foldLegacyMode ? source.selectorType : null,
+          selectedNodeId: source.selectorType == SelectorType.manual
+              ? (source.selectedNodeId ??
+                  (sourcePool.selectorType == SelectorType.manual
+                      ? sourcePool.selectedNodeId
+                      : null))
+              : null,
+          overrideSelectedNodeId:
+              foldLegacyMode && source.selectorType == SelectorType.manual,
+        );
+  final Map<String, dynamic> classJson = source.flowClass.toJson()
+    ..['id'] = 'class-$newPolicyId'
+    ..['name'] = name;
+  final FlowPolicy copy = FlowPolicy(
+    id: newPolicyId,
+    name: name,
+    flowClass: FlowClass.fromJson(classJson),
+    action: source.action,
+    poolId: clone?.id ?? source.poolId,
+    // Pool-bound copies normalise to the inert auto shape;
+    // direct pins keep manual + node.
+    selectorType: source.hasDirectPin ? SelectorType.manual : SelectorType.auto,
+    selectedNodeId: source.directNodeId,
+    enabled: source.enabled,
+    priority: source.priority,
+    chainHops: source.chainHops,
+    logHits: source.logHits,
+    fallbackPoolId: source.fallbackPoolId,
+    fallbackDirect: source.fallbackDirect,
+  );
+  final List<FlowPolicy> policies = List<FlowPolicy>.of(profile.policies)
+    ..insert(index + 1, copy);
+  return (
+    profile: profile.copyWith(
+      policies: renumberPolicyPriorities(policies),
+      pools: <ExitPool>[...profile.pools, if (clone != null) clone],
+    ),
+    policy: copy,
+  );
+}
+
+/// Dedicated-pool migration (v2, one rule one pool): every
+/// pool-bound rule owns its own pool, cloned from the template
+/// pool it first picked, so no rule's mode / members / pin can
+/// move another rule or the final exit. Rewrites legacy and
+/// shared-pool data into that model without changing where
+/// any rule exits. The whole state is [FlowPolicy.poolId] +
+/// the manual direct-pin marker; there is no follow flag and
+/// no remembered-pool field.
+///
+/// Per route rule bound to an existing pool, in order:
+/// - manual + pin differing from the pool's manual pin, no
+///   chain hops (or a REJECT pin over a chain): a direct
+///   single-node pin — kept exactly as stored, no pool is
+///   created, [FlowPolicy.poolId] keeps pointing where it
+///   pointed (its dedicated pool when it has one, so switching
+///   back rebinds it; a template otherwise, cloned once when
+///   the rule later switches to a pool mode);
+/// - already bound to its own dedicated pool
+///   ([isDedicatedPoolForRule]): kept, apart from normalising
+///   a leftover legacy selector to the inert auto shape —
+///   this is what makes migration idempotent;
+/// - anything else (template / shared pool, legacy per-rule
+///   mode, manual pin identical to the pool's, another rule's
+///   dedicated pool): rebound to a clone of the bound pool.
+///   A template-bound rule's legacy mode folds into the clone
+///   (manual folds its pin too; manual with no pin over a
+///   manual pool keeps the pool pin, as the baseline compiler
+///   routed it via the pool group; a chained rule folds the
+///   same way, because the baseline chain clone group's
+///   default / urltest mode came from the rule selector). A
+///   rule with no stored selector (very old JSON rode its
+///   pool), a rule bound to a chain pool (legacy selector
+///   inert there, pin included except REJECT) and a rule
+///   splitting off a shared dedicated pool copy the bound
+///   pool's mode + pin exactly. When the rule already owns a
+///   dedicated pool elsewhere (rebound to a template by an
+///   editor save), that pool's definition is overwritten in
+///   place — same id, name synced to the rule name, no new
+///   pool, no orphan —
+///   unless the final exit / a fallback / a hop references
+///   it, in which case a fresh clone is appended instead.
+///
+/// Template, preset and final pools stay in place as
+/// templates; only rules move. Direct / reject / DNS-action
+/// rules and rules whose pool is missing pass through
+/// untouched, so a dangling reference keeps failing closed
+/// exactly as before.
+///
+/// Idempotent: a migrated rule binds its own dedicated pool
+/// (or carries a direct pin), and re-running returns the
+/// input lists themselves when nothing changed.
+({List<FlowPolicy> policies, List<ExitPool> pools}) migrateSimpleGroupPolicies(
+  List<FlowPolicy> policies,
+  List<ExitPool> pools, {
+  Set<String> missingSelectorPolicyIds = const <String>{},
+  String? finalPoolId,
+}) {
+  final Map<String, ExitPool> poolById = <String, ExitPool>{
+    for (final ExitPool pool in pools) pool.id: pool,
+  };
+  final List<ExitPool> outPools = List<ExitPool>.of(pools);
+  // Dedicated pools already serving their rule in this run: a
+  // second rule claiming the same pool (shared anomaly, or a
+  // duplicated rule id) splits off its own clone instead.
+  final Set<String> claimedDedicated = <String>{};
+  // References that would make overwriting a dedicated pool
+  // in place move something besides its rule (a fallback /
+  // hop, the final exit): such a pool is not reused.
+  final Set<String> otherReferences = <String>{
+    if (finalPoolId != null) finalPoolId,
+    for (final FlowPolicy p in policies)
+      ...<String?>[
+        p.fallbackPoolId,
+        ...p.hopPoolIds,
+      ].whereType<String>(),
+  };
+  bool changed = false;
+
+  // A dedicated pool is named after its rule: converge a
+  // stored name (older `规则名·模式` clones, a rule renamed
+  // elsewhere) to the rule name, suffixing past collisions.
+  // Stable once converged, so migration stays idempotent.
+  void syncDedicatedName(ExitPool pool, String ruleName) {
+    final String name =
+        uniqueDedicatedPoolName(ruleName, outPools, excludePoolId: pool.id);
+    if (name == pool.name) return;
+    final int index =
+        outPools.indexWhere((ExitPool candidate) => candidate.id == pool.id);
+    if (index < 0) return;
+    outPools[index] = pool.copyWithIdentity(name: name);
+    changed = true;
+  }
+
+  FlowPolicy poolBound(FlowPolicy policy, String poolId) {
+    if (policy.poolId == poolId &&
+        policy.selectorType == SelectorType.auto &&
+        policy.selectedNodeId == null) {
+      return policy;
+    }
+    changed = true;
+    return policy.copyWith(
+      poolId: poolId,
+      selectorType: SelectorType.auto,
+      clearSelectedNodeId: true,
+    );
+  }
+
+  final List<FlowPolicy> outPolicies = <FlowPolicy>[];
+  for (final FlowPolicy policy in policies) {
+    final ExitPool? pool = poolById[policy.poolId];
+    if (policy.action.type != FlowActionType.route || pool == null) {
+      outPolicies.add(policy);
+      continue;
+    }
+    final String? pin = policy.directNodeId;
+    if (pin != null && pin == kRejectMemberId ||
+        pin != null && !policy.chainEnabled && !pool.isChain) {
+      final bool sameAsPool = !policy.chainEnabled &&
+          pool.selectorType == SelectorType.manual &&
+          pool.selectedNodeId == pin;
+      // Differing manual pin = direct single-node pin, kept
+      // exactly as stored; identical = a pool-bound rule whose
+      // dedicated clone carries that pin.
+      if (!sameAsPool) {
+        if (isDedicatedPoolForRule(pool, policy.id)) {
+          claimedDedicated.add(pool.id);
+          syncDedicatedName(pool, policy.name);
+        }
+        outPolicies.add(policy);
+        continue;
+      }
+    }
+    if (isDedicatedPoolForRule(pool, policy.id) &&
+        claimedDedicated.add(pool.id)) {
+      syncDedicatedName(pool, policy.name);
+      outPolicies.add(poolBound(policy, pool.id));
+      continue;
+    }
+    final bool foldLegacyMode = !missingSelectorPolicyIds.contains(policy.id) &&
+        !pool.isChain &&
+        !pool.generatedByRule;
+    ExitPool clone = clonePoolForRule(
+      template: pool,
+      ruleId: policy.id,
+      ruleName: policy.name,
+      existingPools: outPools,
+      selectorType: foldLegacyMode ? policy.selectorType : null,
+      selectedNodeId: policy.selectorType == SelectorType.manual
+          ? (policy.selectedNodeId ??
+              (pool.selectorType == SelectorType.manual
+                  ? pool.selectedNodeId
+                  : null))
+          : null,
+      overrideSelectedNodeId:
+          foldLegacyMode && policy.selectorType == SelectorType.manual,
+    );
+    final ExitPool? existingDedicated = outPools
+        .where((ExitPool candidate) =>
+            isDedicatedPoolForRule(candidate, policy.id) &&
+            candidate.id != pool.id &&
+            !claimedDedicated.contains(candidate.id) &&
+            !otherReferences.contains(candidate.id))
+        .firstOrNull;
+    if (existingDedicated != null) {
+      clone = clone.copyWithIdentity(
+        id: existingDedicated.id,
+        name: uniqueDedicatedPoolName(policy.name, outPools,
+            excludePoolId: existingDedicated.id),
       );
+      outPools[outPools.indexWhere(
+              (ExitPool candidate) => candidate.id == existingDedicated.id)] =
+          clone;
+    } else {
+      outPools.add(clone);
+    }
+    claimedDedicated.add(clone.id);
+    changed = true;
+    outPolicies.add(poolBound(policy, clone.id));
+  }
+  if (!changed) return (policies: policies, pools: pools);
+  return (policies: outPolicies, pools: outPools);
+}
+
+/// [migrateSimpleGroupPolicies] over a whole profile; returns
+/// the profile itself when nothing needed rewriting. The
+/// engine applies this at its profile-entry points (load via
+/// [RoutingProfile.fromJson], applyProfile, import, scene /
+/// preset merge) so every pool-bound rule lands on its own
+/// dedicated pool however the profile arrived.
+RoutingProfile migrateProfileSimpleGroups(
+  RoutingProfile profile, {
+  Set<String> missingSelectorPolicyIds = const <String>{},
+}) {
+  final ({List<FlowPolicy> policies, List<ExitPool> pools}) migrated =
+      migrateSimpleGroupPolicies(
+    profile.policies,
+    profile.pools,
+    missingSelectorPolicyIds: missingSelectorPolicyIds,
+    finalPoolId: profile.finalPoolId,
+  );
+  return identical(migrated.policies, profile.policies) &&
+          identical(migrated.pools, profile.pools)
+      ? profile
+      : profile.copyWith(policies: migrated.policies, pools: migrated.pools);
+}
+
+/// Re-keys duplicate/empty pool ids in a loaded pool list:
+/// the first pool carrying an id keeps it, later ones move to
+/// `<id>-dup2`, `<id>-dup3`, … (empty ids to
+/// `pool-recovered-<n>`), never colliding with an id already
+/// present later in the list. Names are deliberately left
+/// alone — two same-name pools are evidence the fallback
+/// self-heal reads, and renaming here would destroy it.
+/// Every repair is appended to [repairs] for reporting.
+List<ExitPool> _dedupeLoadedPoolIds(
+  List<ExitPool> pools,
+  List<String> repairs,
+) {
+  final Set<String> taken = <String>{
+    for (final ExitPool pool in pools)
+      if (pool.id.trim().isNotEmpty) pool.id,
+  };
+  final Set<String> seen = <String>{};
+  final List<ExitPool> out = <ExitPool>[];
+  for (int i = 0; i < pools.length; i++) {
+    final ExitPool pool = pools[i];
+    if (pool.id.trim().isNotEmpty && seen.add(pool.id)) {
+      out.add(pool);
+      continue;
+    }
+    final String base =
+        pool.id.trim().isEmpty ? 'pool-recovered-${i + 1}' : '${pool.id}-dup';
+    String candidate = pool.id.trim().isEmpty ? base : '${base}2';
+    int suffix = pool.id.trim().isEmpty ? 2 : 3;
+    while (!taken.add(candidate)) {
+      candidate = '$base${pool.id.trim().isEmpty ? '-' : ''}$suffix';
+      suffix++;
+    }
+    seen.add(candidate);
+    repairs.add(
+      pool.id.trim().isEmpty
+          ? '出口池「${pool.name}」的 id 为空，已改为 $candidate'
+          : '出口池「${pool.name}」的 id 与已有池重复（${pool.id}），'
+              '已改为 $candidate，原引用仍指向第一个同 id 的池',
+    );
+    out.add(pool.copyWithIdentity(id: candidate));
+  }
+  return out;
+}
+
+/// A preserved built-in pool is keyed by its pool id; a stored
+/// entry whose inner id disagrees with its key would restore
+/// under the wrong identity, so the key wins and the repair
+/// is reported.
+ExitPool _preservedPoolWithKeyId(
+  String key,
+  ExitPool pool,
+  List<String> repairs,
+) {
+  if (pool.id == key) return pool;
+  repairs.add('暂存内置池「${pool.name}」的 id（${pool.id}）与暂存键（$key）不一致，已按暂存键修正');
+  return pool.copyWithIdentity(id: key);
+}
+
+// ---------------------------------------------------------------------------
+// Fallback-pool self-heal （存量自愈）
+// ---------------------------------------------------------------------------
+
+/// Outcome kind of [healFallbackPool].
+enum PoolSelfHealKind {
+  /// Nothing anomalous; profile untouched, no notice.
+  none,
+
+  /// Strong evidence of an imported group having overwritten
+  /// the catch-all pool: definition split out, catch-all
+  /// restored, snapshot + one notice produced.
+  healed,
+
+  /// Weak evidence only (plausible intentional narrowing):
+  /// profile untouched, one advisory notice produced.
+  attentionOnly,
+}
+
+/// Result of [healFallbackPool]. [profile] is the healed
+/// profile when [kind] is [PoolSelfHealKind.healed], the
+/// original otherwise. [snapshotJson] is a deep copy of the
+/// pre-heal profile JSON (rollback source) and is non-null
+/// exactly when the profile changed. [notice] is the
+/// one-time user-facing explanation (healed or advisory);
+/// the load layer persists [fingerprint] once shown/applied
+/// so the same state never re-notices or re-heals after a
+/// rollback, while a different corruption fingerprints
+/// differently and heals again.
+class PoolSelfHealResult {
+  const PoolSelfHealResult({
+    required this.profile,
+    required this.kind,
+    required this.evidence,
+    required this.fingerprint,
+    this.notice,
+    this.snapshotJson,
+    this.importedPoolId,
+  });
+
+  final RoutingProfile profile;
+  final PoolSelfHealKind kind;
+
+  /// Evidence codes that fired, e.g.
+  /// `fallback_source_marked`,
+  /// `fallback_explicit_far_below_total_manual_pin`,
+  /// `duplicate_proxy_name`, `other_builtin_source_marked`,
+  /// `fallback_narrowed_manual_pin`.
+  final List<String> evidence;
+  final String fingerprint;
+  final String? notice;
+  final Map<String, dynamic>? snapshotJson;
+
+  /// Id of the split-out imported pool (`Proxy（订阅）`), when
+  /// the definition occupying the catch-all was moved.
+  final String? importedPoolId;
+
+  bool get changed => kind == PoolSelfHealKind.healed;
+  bool get needsAttention => kind != PoolSelfHealKind.none;
+}
+
+Object? _deepCopyJsonValue(Object? value) {
+  if (value is Map) {
+    return <String, dynamic>{
+      for (final MapEntry<dynamic, dynamic> e in value.entries)
+        e.key.toString(): _deepCopyJsonValue(e.value),
+    };
+  }
+  if (value is List) {
+    return <dynamic>[for (final Object? e in value) _deepCopyJsonValue(e)];
+  }
+  return value;
+}
+
+bool _isPristineFallback(ExitPool pool) =>
+    pool.id == kReservedFallbackPoolId &&
+    normalizedPoolName(pool.name) == 'proxy' &&
+    pool.includeAll &&
+    pool.selectorType == SelectorType.auto &&
+    pool.selectedNodeId == null &&
+    pool.nodeIds.isEmpty &&
+    pool.regionFilter.isEmpty &&
+    pool.excludedNodeIds.isEmpty &&
+    pool.chainNodeIds.isEmpty &&
+    !pool.hasDynamicConditions &&
+    !pool.includeDirect &&
+    !pool.includeReject &&
+    (pool.sourceSubscriptionId ?? '').trim().isEmpty;
+
+/// Stable fingerprint of the anomalous state [healFallbackPool]
+/// would act on: the catch-all definition plus any other pool
+/// answering to `Proxy`. Node totals are excluded on purpose —
+/// a subscription update changing the node count must not
+/// re-arm a notice the user already saw (or a heal they
+/// rolled back).
+String poolSelfHealFingerprint(RoutingProfile profile) {
+  final StringBuffer out = StringBuffer(profile.id);
+  for (final ExitPool pool in profile.pools) {
+    if (pool.id == kReservedFallbackPoolId ||
+        normalizedPoolName(pool.name) == 'proxy' ||
+        (isReservedBuiltinPoolId(pool.id) &&
+            (pool.sourceSubscriptionId ?? '').trim().isNotEmpty)) {
+      out
+        ..write('|')
+        ..write(pool.toJson().toString());
+    }
+  }
+  return out.toString();
+}
+
+/// Load-time repair for the catch-all pool having been
+/// overwritten by an imported subscription group (the
+/// `Proxy` select group of a Clash subscription landing on
+/// `pool-proxy`): the fallback then holds only that group's
+/// explicit members, pinned manually, and every other node
+/// falls out of the catch-all （未分组）.
+///
+/// Strong evidence — any one heals automatically:
+///  * `pool-proxy` carries [ExitPool.sourceSubscriptionId]
+///    (built-ins are never subscription-owned);
+///  * the catch-all is explicit-members-only, manually
+///    pinned, and its members are far below the node total
+///    (at most a third, with at least 9 nodes known);
+///  * two pools answer to the name `Proxy`, one of them the
+///    catch-all.
+/// Healing preserves every definition: the imported
+/// definition occupying `pool-proxy` moves to a fresh id
+/// renamed `Proxy（订阅）` (selector, pin, members and source
+/// marker intact), a same-name imported pool already beside
+/// the catch-all is renamed `Proxy（订阅）` in place, and the
+/// catch-all is restored in its original position to
+/// include-all + auto. Policies, `finalPoolId` and every
+/// other reference keep pointing where they pointed — at the
+/// restored catch-all. A pre-heal snapshot and a one-time
+/// notice ride along in the result; nothing is silent.
+///
+/// Weak evidence — explicit-only manual narrowing that is
+/// not far below the total, or duplicate `Proxy` names with
+/// no catch-all pool at all — is plausible user intent: the
+/// profile is returned untouched with an advisory notice
+/// only. Region/dynamic narrowing, auto selection and a
+/// pristine catch-all never trigger anything.
+PoolSelfHealResult healFallbackPool(
+  RoutingProfile profile, {
+  required int totalNodeCount,
+}) {
+  final String fingerprint = poolSelfHealFingerprint(profile);
+  PoolSelfHealResult untouched(
+    PoolSelfHealKind kind,
+    List<String> evidence, [
+    String? notice,
+  ]) =>
+      PoolSelfHealResult(
+        profile: profile,
+        kind: kind,
+        evidence: evidence,
+        fingerprint: fingerprint,
+        notice: notice,
+      );
+
+  final int fallbackIndex =
+      profile.pools.indexWhere((ExitPool p) => p.id == kReservedFallbackPoolId);
+  final List<ExitPool> proxyNamesakes = <ExitPool>[
+    for (final ExitPool pool in profile.pools)
+      if (pool.id != kReservedFallbackPoolId &&
+          normalizedPoolName(pool.name) == 'proxy')
+        pool,
+  ];
+  if (fallbackIndex < 0) {
+    if (proxyNamesakes.length >= 2) {
+      return untouched(
+        PoolSelfHealKind.attentionOnly,
+        const <String>['duplicate_proxy_name'],
+        '检测到 ${proxyNamesakes.length} 个名为「Proxy」的出口池，但没有内置兜底池，'
+        '无法判断哪个是兜底，未自动修改；请在出口池列表里改名区分。',
+      );
+    }
+    return untouched(PoolSelfHealKind.none, const <String>[]);
+  }
+  final ExitPool fallback = profile.pools[fallbackIndex];
+  final bool sourceMarked =
+      (fallback.sourceSubscriptionId ?? '').trim().isNotEmpty;
+  final bool explicitOnly = !fallback.includeAll &&
+      fallback.regionFilter.isEmpty &&
+      !fallback.hasDynamicConditions &&
+      fallback.chainNodeIds.isEmpty &&
+      fallback.nodeIds.isNotEmpty;
+  final bool manualPin = fallback.selectorType == SelectorType.manual &&
+      fallback.selectedNodeId != null &&
+      fallback.nodeIds.contains(fallback.selectedNodeId);
+  final int explicitCount = fallback.nodeIds.toSet().length;
+  final bool farBelowTotal =
+      totalNodeCount >= 9 && explicitCount * 3 <= totalNodeCount;
+  final bool duplicateProxy = proxyNamesakes.isNotEmpty;
+  final List<ExitPool> otherMarkedBuiltins = <ExitPool>[
+    for (final ExitPool pool in profile.pools)
+      if (pool.id != kReservedFallbackPoolId &&
+          isReservedBuiltinPoolId(pool.id) &&
+          (pool.sourceSubscriptionId ?? '').trim().isNotEmpty)
+        pool,
+  ];
+
+  final List<String> evidence = <String>[
+    if (sourceMarked) 'fallback_source_marked',
+    if (explicitOnly && manualPin && farBelowTotal)
+      'fallback_explicit_far_below_total_manual_pin',
+    if (duplicateProxy) 'duplicate_proxy_name',
+    if (otherMarkedBuiltins.isNotEmpty) 'other_builtin_source_marked',
+  ];
+  if (evidence.isEmpty) {
+    if (explicitOnly && manualPin && explicitCount < totalNodeCount) {
+      return untouched(
+        PoolSelfHealKind.attentionOnly,
+        const <String>['fallback_narrowed_manual_pin'],
+        '兜底池「Proxy」当前只包含 $explicitCount 个手动指定的节点'
+        '（全部节点 $totalNodeCount 个），其余节点不在兜底池内。'
+        '这也可能是你有意收窄，未自动修改；如非有意，'
+        '请把兜底池改回「全部节点 + 自动」。',
+      );
+    }
+    return untouched(PoolSelfHealKind.none, const <String>[]);
+  }
+
+  // Strong evidence: split definitions apart, restore the
+  // catch-all in place, keep every reference as-is.
+  final Map<String, dynamic> snapshot =
+      _deepCopyJsonValue(profile.toJson()) as Map<String, dynamic>;
+  final Set<String> usedIds = <String>{
+    for (final ExitPool pool in profile.pools) pool.id,
+  };
+  final Set<String> usedNames = <String>{
+    for (final ExitPool pool in profile.pools) normalizedPoolName(pool.name),
+  };
+  String freshImportedId() {
+    String candidate = 'pool-proxy-subscription';
+    int suffix = 2;
+    while (!usedIds.add(candidate)) {
+      candidate = 'pool-proxy-subscription-$suffix';
+      suffix++;
+    }
+    return candidate;
+  }
+
+  String freshImportedName() {
+    String candidate = 'Proxy（订阅）';
+    int suffix = 2;
+    while (!usedNames.add(normalizedPoolName(candidate))) {
+      candidate = 'Proxy（订阅）$suffix';
+      suffix++;
+    }
+    return candidate;
+  }
+
+  final List<ExitPool> pools = List<ExitPool>.of(profile.pools);
+  // A same-name imported pool already beside the catch-all
+  // keeps its id and members; only its name was colliding.
+  for (int i = 0; i < pools.length; i++) {
+    final ExitPool pool = pools[i];
+    if (pool.id != kReservedFallbackPoolId &&
+        normalizedPoolName(pool.name) == 'proxy') {
+      usedNames.remove(normalizedPoolName(pool.name));
+      pools[i] = pool.copyWithIdentity(name: freshImportedName());
+    }
+  }
+  // Other built-ins keep their definition; only the source
+  // marker that would let a re-import overwrite them goes.
+  for (int i = 0; i < pools.length; i++) {
+    final ExitPool pool = pools[i];
+    if (pool.id != kReservedFallbackPoolId &&
+        isReservedBuiltinPoolId(pool.id) &&
+        (pool.sourceSubscriptionId ?? '').trim().isNotEmpty) {
+      pools[i] = pool.copyWith(clearSourceSubscriptionId: true);
+    }
+  }
+
+  String? importedPoolId;
+  final bool moveDefinition = !_isPristineFallback(fallback) &&
+      (sourceMarked ||
+          (explicitOnly && manualPin && farBelowTotal) ||
+          duplicateProxy);
+  if (moveDefinition) {
+    importedPoolId = freshImportedId();
+    final ExitPool imported = fallback.copyWithIdentity(
+      id: importedPoolId,
+      name: freshImportedName(),
+    );
+    pools[fallbackIndex] = ExitPool(
+      id: kReservedFallbackPoolId,
+      name: 'Proxy',
+      includeAll: true,
+      selectorType: SelectorType.auto,
+      // The pool's own probe URL is a user setting of the
+      // catch-all slot, not part of the imported definition.
+      urltestUrl: fallback.urltestUrl,
+    );
+    pools.insert(fallbackIndex + 1, imported);
+  } else if (sourceMarked) {
+    // Pristine apart from the marker: clearing it is the
+    // whole repair, no duplicate pool is invented.
+    pools[fallbackIndex] = fallback.copyWith(clearSourceSubscriptionId: true);
+  }
+
+  final StringBuffer notice = StringBuffer('已自动修复兜底池：');
+  if (importedPoolId != null) {
+    notice.write('检测到订阅导入的「Proxy」组占用了兜底池，'
+        '已把导入定义移到新池「${pools[fallbackIndex + 1].name}」'
+        '（成员与手动选择保留），兜底池「Proxy」已恢复为全部节点 + 自动；');
+  } else if (duplicateProxy) {
+    notice.write('检测到两个名为「Proxy」的出口池，'
+        '导入的那个已改名为「Proxy（订阅）」，兜底池保持全部节点 + 自动；');
+  } else if (sourceMarked) {
+    notice.write('兜底池「Proxy」带有订阅来源标记，已清除，'
+        '避免订阅更新覆盖兜底池；');
+  }
+  if (otherMarkedBuiltins.isNotEmpty) {
+    notice.write(
+        '内置池${otherMarkedBuiltins.map((ExitPool p) => '「${p.name}」').join('、')}'
+        '的订阅来源标记也已清除（定义保留）；');
+  }
+  notice.write('原有规则与默认出口引用未改动。修复前快照已保存，可回滚。');
+
+  return PoolSelfHealResult(
+    profile: profile.copyWith(pools: pools),
+    kind: PoolSelfHealKind.healed,
+    evidence: evidence,
+    fingerprint: fingerprint,
+    notice: notice.toString(),
+    snapshotJson: snapshot,
+    importedPoolId: importedPoolId,
+  );
 }
 
 // ---------------------------------------------------------------------------

@@ -97,26 +97,23 @@ void main() {
             .toList(),
       );
       final manual = compileConfig(manualProfile, nodes);
-      // Policies carry the manual selector; the shared pool stays
-      // urltest and each policy gets a cloned selector group.
+      // Simple group model: manual pins are direct node routes;
+      // the shared pool stays urltest and no clone group exists.
       final manualPool = (manual['outbounds'] as List)
           .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
       expect(manualPool['type'], 'urltest');
-      final clones = (manual['outbounds'] as List)
-          .where((o) => ((o as Map)['tag'] as String).endsWith('出口'))
-          .toList();
-      expect(clones, isNotEmpty);
-      for (final clone in clones) {
-        expect((clone as Map)['type'], 'selector');
-        expect(clone['default'], 'JP 01');
-      }
+      expect(
+          (manual['outbounds'] as List)
+              .where((o) => ((o as Map)['tag'] as String).contains('·')),
+          isEmpty);
     });
 
-    test('empty pool falls back to direct; direct profile final', () {
+    test('empty pool emits no outbound; direct profile final', () {
       final config = compileConfig(recommendedProfile(), const []);
-      final pool = (config['outbounds'] as List)
-          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
-      expect(pool['outbounds'], <String>['direct']);
+      expect(
+          (config['outbounds'] as List)
+              .where((o) => (o as Map)['tag'] == 'Proxy'),
+          isEmpty);
 
       final direct = compileConfig(directProfile(), nodes);
       expect((direct['route'] as Map)['final'], 'direct');
@@ -208,9 +205,15 @@ void main() {
         selectorType: SelectorType.manual,
         selectedNodeId: 'jp1',
       );
-      final policy = engine.policyForPool('pool-proxy');
-      expect(policy?.selectorType, SelectorType.manual);
-      expect(policy?.selectedNodeId, 'jp1');
+      // v2: rules bind their own dedicated clones, so no rule
+      // is bound to the template/final pool itself; editing it
+      // moves only the final group, rule fields untouched.
+      expect(engine.policyForPool('pool-proxy'), isNull);
+      final policy = engine.profile.policies
+          .firstWhere((p) => p.action.type == FlowActionType.route);
+      expect(policy.hasDirectPin, isFalse);
+      expect(policy.selectedNodeId, isNull);
+      expect(policy.poolId, isNot('pool-proxy'));
 
       final config = compileConfig(engine.profile, engine.nodes);
       final pool = (config['outbounds'] as List)

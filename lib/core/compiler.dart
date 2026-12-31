@@ -18,6 +18,17 @@ import 'ruleset_sources.dart'
 /// used when [CompileOptions.probeUrl] is malformed.
 const String kDefaultProbeUrl = 'https://www.gstatic.com/generate_204';
 
+/// Measurement username pinned to one node's outbound, for
+/// node-level expiry补测： the kernel urltest trigger only
+/// tests a whole group, so the app probes an expired member
+/// directly through the mixed inbound as this user and the
+/// compiler routes it to exactly that node (same mechanism
+/// as the per-pool / per-rule probe users). A pool literally
+/// id'd `node-<nodeId>` claims the name first; that node then
+/// gets no probe user and the engine falls back to a group
+/// trigger for it.
+String probeUsernameForNode(String nodeId) => 'probe-node-$nodeId';
+
 /// Well-known outbound tags emitted by the compiler.
 const String kDirectTag = 'direct';
 const String kTunInTag = 'tun-in';
@@ -448,22 +459,40 @@ class CompileOptions {
       perAppMode == 'include' && effectivePerAppPackages.isEmpty;
 }
 
+/// Chinese mode word for a pool's selector mode （自动 / 智能 /
+/// 手动 / 故障转移 / 负载均衡）, for labels that name a mode.
+String selectorModeTagWord(SelectorType mode) => switch (mode) {
+      SelectorType.auto => '自动',
+      SelectorType.smart => '智能',
+      SelectorType.manual => '手动',
+      SelectorType.failover => '故障转移',
+      SelectorType.loadBalance => '负载均衡',
+    };
+
 /// Route-outbound tag a policy's rule points at, as the kernel
 /// reports it at the head (last element) of a connection's chain:
-/// pool name for a plain route policy, `<policy>出口` when the
-/// policy's selector differs from its pool's (compiler clones a
-/// group), `<policy>二跳` for a chained policy, `direct` for direct
-/// policies, and '' for reject/DNS (no outbound is reported).
+/// the bound dedicated pool's name (one pool, one
+/// selector/urltest outbound; mode lives on the pool, never
+/// the rule), `<policy>二跳` / `<policy>出口` for a chained
+/// policy, the pinned node's name for a direct single-node pin
+/// (pass [nodes] to resolve it; without them the node id is
+/// returned), `direct` for direct policies and direct pins, and
+/// '' for reject/DNS (no outbound is reported).
 ///
 /// This is the *head* tag, not the final node: libbox connection
 /// events carry the final outbound (the selected node) in
 /// `outbound` and the full chain final→outward in `chainList`, so
-/// hit attribution must compare against the chain head. Comparing
-/// against `outbound` directly made every proxied policy look
-/// zero-hit. Name collisions claimed with a ` #2` suffix by the
-/// compiler are not reproduced here (callers that care strip the
-/// suffix, as the insights pool lookup already does).
-String policyOutboundTagLabel(RoutingProfile profile, FlowPolicy policy) {
+/// hit attribution must compare against the chain head. Name
+/// collisions claimed with a ` #2` suffix by the compiler are
+/// not reproduced here (callers that care strip the suffix, as
+/// the insights pool lookup already does). Each pool-bound
+/// rule owns its dedicated pool, so its head tag names that
+/// rule's exit alone.
+String policyOutboundTagLabel(
+  RoutingProfile profile,
+  FlowPolicy policy, {
+  List<ProxyNode> nodes = const <ProxyNode>[],
+}) {
   switch (policy.action.type) {
     case FlowActionType.direct:
       return kDirectTag;
@@ -472,20 +501,25 @@ String policyOutboundTagLabel(RoutingProfile profile, FlowPolicy policy) {
     case FlowActionType.dns:
       return '';
     case FlowActionType.route:
+      final String? directPin = policy.directNodeId;
+      if (directPin == kRejectMemberId) return '';
       // A chain clones members under `<policy>二跳`; an all-none
       // chain clones them detour-free under `<policy>出口` (see
-      // _policyChainTag). Chain off keeps the plain pool /
-      // selector-clone head below.
+      // _policyChainTag). A direct pin is inert inside a chain
+      // (except REJECT above): the chain exit group governs.
       if (policy.chainEnabled) {
         return policy.chainAllNone ? '${policy.name}出口' : '${policy.name}二跳';
       }
+      if (directPin == kDirectMemberId) return kDirectTag;
+      if (directPin != null) {
+        for (final ProxyNode node in nodes) {
+          if (node.id == directPin) return node.name;
+        }
+        return directPin;
+      }
       final ExitPool? pool = profile.poolById(policy.poolId);
       if (pool == null) return '';
-      final bool sameMode = policy.selectorType == pool.selectorType &&
-          (policy.selectorType != SelectorType.manual ||
-              policy.selectedNodeId == null ||
-              policy.selectedNodeId == pool.selectedNodeId);
-      return sameMode ? pool.name : '${policy.name}出口';
+      return pool.name;
   }
 }
 
@@ -783,6 +817,17 @@ Set<String> _brokenFrontNodeIds(
       }
     }
   }
+  // Direct single-node pins: the pinned node must compile even
+  // when no pool contains it (the rule routes straight to its
+  // outbound). Chained rules' pins are inert and do not pull a
+  // node in on their own.
+  for (final FlowPolicy policy in profile.policies) {
+    if (policy.action.type != FlowActionType.route || policy.chainEnabled) {
+      continue;
+    }
+    final ProxyNode? pinned = firstById[policy.directNodeId];
+    if (pinned != null) referenced.add(pinned);
+  }
   // Detour fronts of referenced nodes (transitively): the front
   // outbound must exist or the detour dangles. A node's own
   // upstream chain hops are fronts too, so they join the same
@@ -808,16 +853,16 @@ Set<String> _brokenFrontNodeIds(
       }
     }
   }
-  // Manual pins: pool-level and policy-level selections.
+  // Manual pins: pool group pins and direct single-node pins.
+  // A credential-broken pinned node is kept so validation
+  // names it instead of silently rerouting around the pick.
   final Set<String> pinnedIds = <String>{
     for (final ExitPool pool in profile.pools)
       if (pool.selectorType == SelectorType.manual &&
           pool.selectedNodeId != null)
         pool.selectedNodeId!,
     for (final FlowPolicy policy in profile.policies)
-      if (policy.selectorType == SelectorType.manual &&
-          policy.selectedNodeId != null)
-        policy.selectedNodeId!,
+      if (policy.directNodeId != null) policy.directNodeId!,
   };
   bool invalid(ProxyNode node) => _nodeCredentialProblems(node).isNotEmpty;
   final Set<String> brokenFrontIds =
@@ -879,6 +924,26 @@ Set<String> _brokenFrontNodeIds(
   );
 }
 
+/// Duplicate pool ids make every id-keyed structure
+/// (poolTags, policy/final references, chain hops) ambiguous:
+/// the later pool silently shadows the earlier in each map.
+/// Compilation therefore refuses outright instead of
+/// overwriting; [validateCompileInputs] reports the same
+/// condition as an error issue for the pre-start check, and
+/// [RoutingProfile.fromJson] re-keys duplicates on load, so
+/// reaching here means an in-memory profile was built wrong.
+void _assertNoDuplicatePoolIds(RoutingProfile profile) {
+  final Set<String> seen = <String>{};
+  for (final ExitPool pool in profile.pools) {
+    if (!seen.add(pool.id)) {
+      throw StateError(
+        '出口池 id 重复：${pool.id}（「${pool.name}」），已拒绝编译，'
+        '不会静默覆盖同 id 的池',
+      );
+    }
+  }
+}
+
 /// Outbound tags the compiler will assign: pool id -> tag and
 /// node id -> tag, using the same claim order as [compileConfig]
 /// (direct reserved, pools first, then nodes). The engine uses this
@@ -894,6 +959,7 @@ Set<String> _brokenFrontNodeIds(
   Map<String, List<ChainHop>> chainHopsByNodeId =
       const <String, List<ChainHop>>{},
 }) {
+  _assertNoDuplicatePoolIds(profile);
   final used = <String>{kDirectTag};
   String claim(String wanted, String fallback) {
     var base = wanted.trim();
@@ -933,18 +999,17 @@ Set<String> _brokenFrontNodeIds(
   return (poolTags: poolTags, nodeTags: nodeTags, tagToNodeId: tagToNodeId);
 }
 
-/// Pool ids whose compiled outbound is a real urltest group
-/// (auto / smart / failover / load-balance with at least one
-/// usable member, not a proxy chain). Manual and chain pools
-/// compile to selectors: the kernel never urltests them, so a
-/// latency sweep must neither trigger nor wait on their members
-/// — waiting recorded a fake 经代理测速超时 for every member.
-/// Policy-cloned urltest groups are not listed (their tags are
-/// claimed after chain clones); their interval reports still
-/// land via group events, they are just not sweep-triggered.
+/// Pool ids that compile to a real kernel urltest group: a
+/// non-chain pool whose own mode is a urltest mode （自动 / 智能 /
+/// 故障转移 / 负载均衡） with at least one usable member. Simple
+/// group model: rules carry no mode, so a manual pool never
+/// auto-probes no matter what legacy selector its bound rules
+/// still store, and a urltest pool probes once for every rule
+/// bound to it. Chain pools compile to a selector on the last
+/// hop, never a urltest over their mirrored members. A pool
+/// whose members were all isolated as broken compiles to no
+/// group at all and is excluded.
 Set<String> urltestPoolIds(RoutingProfile profile, List<ProxyNode> nodes) {
-  // Kept nodes only: a pool whose members were all isolated as
-  // broken compiles to an empty selector, not a urltest group.
   final List<ProxyNode> usable = _selectCompiledNodes(
     profile,
     nodes.where((ProxyNode n) => n.isUsableExit).toList(),
@@ -953,16 +1018,13 @@ Set<String> urltestPoolIds(RoutingProfile profile, List<ProxyNode> nodes) {
   final Map<String, ProxyNode> byId = <String, ProxyNode>{
     for (final ProxyNode n in usable) n.id: n,
   };
-  final Set<String> out = <String>{};
-  for (final ExitPool pool in profile.pools) {
-    if (pool.selectorType == SelectorType.manual) continue;
-    // Chain pools compile to a selector on the last hop; a
-    // broken chain compiles to an empty selector, never to a
-    // urltest over its mirrored members.
-    if (pool.isChain) continue;
-    if (_poolMemberIds(pool, usable, byId).isNotEmpty) out.add(pool.id);
-  }
-  return out;
+  return <String>{
+    for (final ExitPool pool in profile.pools)
+      if (!pool.isChain &&
+          pool.selectorType != SelectorType.manual &&
+          _poolMemberIds(pool, usable, byId).isNotEmpty)
+        pool.id,
+  };
 }
 
 /// Usable member ids of [pool] (explicit ∪ dynamic conditions,
@@ -1135,6 +1197,7 @@ CompileResult compileConfigWithWarnings(
       const <String, List<ChainHop>>{},
   CompileOptions options = const CompileOptions(),
 }) {
+  _assertNoDuplicatePoolIds(profile);
   final compiler =
       _Compiler(profile, nodes, detourByNodeId, chainHopsByNodeId, options);
   final config = compiler.compile();
@@ -1363,9 +1426,22 @@ List<CompileIssue> validateCompileInputs(
     warn('probe_url_invalid', '全局测速网址不合法，将使用默认测速地址');
   }
   final Set<String> poolIds = <String>{};
+  final Set<String> poolNames = <String>{};
   for (final ExitPool pool in profile.pools) {
     if (!poolIds.add(pool.id)) {
       error('pool_id_duplicate', '出口池 id 重复：${pool.id}', pool.id);
+    }
+    if (!poolNames.add(normalizedPoolName(pool.name))) {
+      warn('pool_name_duplicate', '出口池名称重复：「${pool.name}」，同名池容易混淆，请改名区分',
+          pool.id);
+    }
+    if (isReservedBuiltinPoolId(pool.id) &&
+        (pool.sourceSubscriptionId ?? '').trim().isNotEmpty) {
+      warn(
+          'builtin_pool_source_marked',
+          '内置出口池「${pool.name}」带有订阅来源标记，订阅更新可能覆盖它；'
+              '重启 App 会自动修复，或手动编辑该池保存一次',
+          pool.id);
     }
     // A pool's own probe URL wins over the global one, but a
     // malformed own URL must not compile into a group probing
@@ -1398,6 +1474,33 @@ List<CompileIssue> validateCompileInputs(
     if (!poolHasExit(pool)) {
       warn('empty_exit_pool',
           '出口池「${pool.name}」没有可用节点，命中它的流量将按兜底走；兜底也不可用时将被拒绝（不会直连）', pool.id);
+    }
+    // 手动 pin 节点被订阅更新删掉/不在成员内：编译回退到
+    // 首个成员（不生成指向不存在 tag 的 default），但要
+    // 明说，不能静默换出口。
+    final String? poolPin = pool.selectedNodeId;
+    if (!pool.isChain &&
+        pool.selectorType == SelectorType.manual &&
+        poolPin == kDirectMemberId &&
+        !pool.includeDirect) {
+      warn(
+          'pool_pin_missing',
+          '出口池「${pool.name}」手动指定的直连成员已被移除，该池不可用，'
+              '命中流量将按兜底走；兜底也不可用时将被拒绝（不会改走池内节点）',
+          pool.id);
+    }
+    if (!pool.isChain &&
+        pool.selectorType == SelectorType.manual &&
+        poolPin != null &&
+        poolPin != kDirectMemberId &&
+        poolPin != kRejectMemberId &&
+        poolHasExit(pool) &&
+        !_poolMemberIds(pool, kept, byId).contains(poolPin)) {
+      warn(
+          'pool_pin_missing',
+          '出口池「${pool.name}」手动指定的节点已不存在（可能被订阅更新删除），'
+              '将回退到池内第一个可用节点；请重新指定节点',
+          pool.id);
     }
   }
   if (!profile.finalDirect) {
@@ -1500,9 +1603,29 @@ List<CompileIssue> validateCompileInputs(
       );
     }
     if (policy.action.type == FlowActionType.route) {
-      if (policy.poolId == null || profile.poolById(policy.poolId) == null) {
+      final ExitPool? pinPool = profile.poolById(policy.poolId);
+      final String? directPin =
+          policy.chainEnabled ? null : policy.directNodeId;
+      final bool directPinUsable = directPin != null &&
+          (directPin == kDirectMemberId ||
+              directPin == kRejectMemberId ||
+              byId.containsKey(directPin));
+      if (pinPool == null && !directPinUsable) {
         warn('policy_pool_missing',
             '策略「${policy.name}」的出口池不存在，命中流量将按兜底走；兜底也不可用时将被拒绝（不会直连）', policy.id);
+      }
+      // 直达节点被订阅更新删掉/隔离：编译回退到绑定池的组
+      // （按池模式选出口），池也不可用时再按规则兜底/全局兜底，
+      // 仍不可用则拒绝——不生成指向不存在 tag 的路由，界面明说。
+      if (directPin != null &&
+          directPin != kDirectMemberId &&
+          directPin != kRejectMemberId &&
+          !byId.containsKey(directPin)) {
+        warn(
+            'policy_pin_missing',
+            '策略「${policy.name}」直达指定的节点已不存在（可能被订阅更新删除），'
+                '${pinPool != null && poolHasExit(pinPool) ? '将回退到出口池「${pinPool.name}」按池模式走' : '绑定池也不可用，将按兜底走，兜底也不可用时将被拒绝（不会直连）'}；请重新指定节点',
+            policy.id);
       }
       // Every chain hop must resolve: a missing / WireGuard /
       // duplicated hop or a hop pool equal to the exit pool
@@ -1744,7 +1867,6 @@ class _Compiler {
       ..._poolOutbounds(),
       ..._chainOutbounds(),
       ..._policyChainOutbounds(),
-      ..._policySelectorOutbounds(),
       ...nodes
           .where((n) => n.protocol != ProxyProtocol.wireguard)
           .map(_nodeOutbound),
@@ -1917,9 +2039,22 @@ class _Compiler {
   String get _finalTag {
     if (profile.finalDirect) return kDirectTag;
     final ExitPool? pool = _finalPool;
-    if (pool != null) return _poolTags[pool.id]!;
+    // An empty final pool emits no outbound at all (no empty
+    // selector placeholder); final points at direct only as a
+    // syntactic tag while the trailing match-all reject in
+    // _route keeps unmatched traffic from ever reaching it.
+    if (pool != null && _poolHasOutbound(pool)) {
+      return _poolTags[pool.id]!;
+    }
     return kDirectTag;
   }
+
+  /// Whether [pool] emits a group outbound: a usable chain, or
+  /// at least one member tag (nodes / DIRECT member). Empty and
+  /// broken-chain pools emit nothing — route rules fall back /
+  /// reject instead of pointing at an empty selector.
+  bool _poolHasOutbound(ExitPool pool) =>
+      _chainTags(pool).isNotEmpty || _memberTags(pool).isNotEmpty;
 
   // -- pools ----------------------------------------------------------------
 
@@ -1985,8 +2120,10 @@ class _Compiler {
         _poolRejects(pool);
   }
 
-  /// True when [pool] is a manual group currently pinned to its
-  /// REJECT member: policies routing to it reject instead.
+  /// True when [pool]'s group is manual pinned to its REJECT
+  /// member: the final exit and every rule bound to the pool
+  /// reject (a direct single-node pin on a rule is the one
+  /// exception, honoured before this in [_applyAction]).
   bool _poolRejects(ExitPool? pool) =>
       pool != null &&
       !pool.isChain &&
@@ -1994,44 +2131,36 @@ class _Compiler {
       pool.selectedNodeId == kRejectMemberId;
 
   List<Map<String, dynamic>> _poolOutbounds() {
-    // A pool outbound uses the pool's own selector only. Policies
-    // whose selector differs route via a cloned group (see
-    // _policySelectorOutbounds), so one policy never rewrites the
-    // shared pool outbound for the others.
-    return profile.pools.map((pool) {
+    // Exactly one selector/urltest outbound per pool: a rule's
+    // dedicated pool serves that rule alone, a template pool
+    // the final exit / fallback / hop uses. Tags are claimed in
+    // _assignTags (pools before nodes), so group tags are
+    // globally unique including the final pool. An empty /
+    // broken-chain pool emits NO outbound: no empty selector,
+    // no placeholder pointing at direct — route rules fall
+    // back or reject (see _applyAction / _finalRejects) and
+    // validation warns empty_exit_pool.
+    return profile.pools.expand((pool) sync* {
       // Proxy chain: the pool is a selector pinned to the last
       // hop's clone (the exit); earlier hops exist only as the
       // detour path of that clone (see _chainOutbounds). The
       // pool's selectorType does not apply to a chain.
       final List<String> chainTags = _chainTags(pool);
       if (chainTags.isNotEmpty) {
-        return <String, dynamic>{
+        yield <String, dynamic>{
           'type': 'selector',
           'tag': _poolTags[pool.id]!,
           'outbounds': <String>[chainTags.last],
           'default': chainTags.last,
           'interrupt_exist_connections': options.interruptExistConnections,
         };
+        return;
       }
+      if (pool.isChain) return; // broken chain: no outbound
 
       final List<String> members = _memberTags(pool);
       final String tag = _poolTags[pool.id]!;
-      if (members.isEmpty) {
-        // Empty pool placeholder: sing-box selectors need a
-        // non-empty member list, but this outbound must never
-        // carry traffic — route rules reject before reaching it
-        // (see _applyAction / _finalRejects), DNS never detours
-        // to it, and it is a selector, not urltest, so latency
-        // sweeps cannot report a fake direct measurement as this
-        // pool's exit latency.
-        return <String, dynamic>{
-          'type': 'selector',
-          'tag': tag,
-          'outbounds': <String>[kDirectTag],
-          'default': kDirectTag,
-          'interrupt_exist_connections': options.interruptExistConnections,
-        };
-      }
+      if (members.isEmpty) return; // empty pool: no outbound
       final List<String> memberTags = members;
       final selector = pool.selectorType;
 
@@ -2044,7 +2173,7 @@ class _Compiler {
               : (selected != null && memberTags.contains(_tagOfId(selected)))
                   ? _tagOfId(selected)!
                   : memberTags.first;
-          return <String, dynamic>{
+          yield <String, dynamic>{
             'type': 'selector',
             'tag': tag,
             'outbounds': memberTags,
@@ -2060,7 +2189,7 @@ class _Compiler {
           // global) lives in _urltestParams. sing-box has no
           // ordered-failover or load-balancing outbound; urltest
           // is the approximation.
-          return _poolUrltest(tag, memberTags, pool, selector);
+          yield _poolUrltest(tag, memberTags, pool, selector);
       }
     }).toList();
   }
@@ -2521,71 +2650,6 @@ class _Compiler {
         () => _claimTag('${policy.name}$suffix', '${policy.id}$suffix'));
   }
 
-  /// Per-policy selector isolation: when a policy's selector mode
-  /// (or manual node) differs from its pool's, it routes via a
-  /// cloned group outbound over the same members, so editing one
-  /// policy's behaviour never rewrites policies sharing the pool.
-  final Map<String, String> _policySelectorTags = <String, String>{};
-
-  String? _policySelectorTag(FlowPolicy policy) {
-    if (policy.action.type != FlowActionType.route || policy.chainEnabled) {
-      return null;
-    }
-    final ExitPool? pool = profile.poolById(policy.poolId);
-    // Selector clones group member tags; a chain pool's hops
-    // must never be regrouped as selectable members (that would
-    // bypass the chain), and an empty pool must reject, not
-    // clone a direct placeholder group. A policy selector
-    // differing from a chain pool's is inert: the chain's last
-    // hop is the exit.
-    if (pool == null || pool.isChain || _memberTags(pool).isEmpty) {
-      return null;
-    }
-    final bool sameMode = policy.selectorType == pool.selectorType &&
-        (policy.selectorType != SelectorType.manual ||
-            policy.selectedNodeId == null ||
-            policy.selectedNodeId == pool.selectedNodeId);
-    if (sameMode) return null;
-    return _policySelectorTags.putIfAbsent(
-        policy.id, () => _claimTag('${policy.name}出口', '${policy.id}出口'));
-  }
-
-  List<Map<String, dynamic>> _policySelectorOutbounds() {
-    final List<Map<String, dynamic>> outbounds = <Map<String, dynamic>>[];
-    for (final FlowPolicy policy in profile.policies) {
-      final String? tag = _policySelectorTag(policy);
-      if (tag == null) continue;
-      final ExitPool pool = profile.poolById(policy.poolId)!;
-      final List<String> memberTags =
-          _memberTags(pool).isEmpty ? <String>[kDirectTag] : _memberTags(pool);
-      switch (policy.selectorType) {
-        case SelectorType.manual:
-          final String? selected = policy.selectedNodeId;
-          outbounds.add(<String, dynamic>{
-            'type': 'selector',
-            'tag': tag,
-            'outbounds': memberTags,
-            'default': selected == kDirectMemberId &&
-                    memberTags.contains(kDirectTag)
-                ? kDirectTag
-                : (selected != null && memberTags.contains(_tagOfId(selected)))
-                    ? _tagOfId(selected)!
-                    : memberTags.first,
-            'interrupt_exist_connections': options.interruptExistConnections,
-          });
-        case SelectorType.auto:
-        case SelectorType.smart:
-        case SelectorType.failover:
-        case SelectorType.loadBalance:
-          // Same mode defaults + per-pool overrides as the pool
-          // outbound itself.
-          outbounds
-              .add(_poolUrltest(tag, memberTags, pool, policy.selectorType));
-      }
-    }
-    return outbounds;
-  }
-
   List<Map<String, dynamic>> _policyChainOutbounds() {
     final List<Map<String, dynamic>> outbounds = <Map<String, dynamic>>[];
     for (final FlowPolicy policy in profile.policies) {
@@ -2640,23 +2704,22 @@ class _Compiler {
           'default': cloneTags.last,
           'interrupt_exist_connections': options.interruptExistConnections,
         });
-      } else if (softHopsOnly && policy.selectorType != SelectorType.manual) {
-        // None/inherit-only chains must not degrade an auto
-        // policy to first-member manual: clones keep the
-        // policy's urltest behaviour. (Concrete hops keep the
-        // historical selector group.)
-        outbounds.add(_poolUrltest(tag, groupTags, pool, policy.selectorType));
+      } else if (softHopsOnly && pool.selectorType != SelectorType.manual) {
+        // None/inherit-only chains must not degrade a urltest
+        // pool to first-member manual: clones keep the pool's
+        // urltest behaviour. (Concrete hops keep the historical
+        // selector group.) The exit group mode/pin is the
+        // dedicated pool's, never a per-rule selector.
+        outbounds.add(_poolUrltest(tag, groupTags, pool, pool.selectorType));
       } else {
-        // Honour a manual pick on the policy: default to that
-        // member's clone instead of always the first.
-        final int selectedIndex = policy.selectorType == SelectorType.manual
-            ? members.indexWhere((n) => n.id == policy.selectedNodeId)
+        final int selectedIndex = pool.selectorType == SelectorType.manual
+            ? members.indexWhere((n) => n.id == pool.selectedNodeId)
             : -1;
         outbounds.add(<String, dynamic>{
           'type': 'selector',
           'tag': tag,
           'outbounds': groupTags,
-          'default': policy.selectedNodeId == kDirectMemberId &&
+          'default': pool.selectedNodeId == kDirectMemberId &&
                   groupTags.contains(kDirectTag)
               ? kDirectTag
               : selectedIndex >= 0
@@ -3553,8 +3616,9 @@ class _Compiler {
         // No detour when final is direct: sing-box fatals at runtime
         // ("detour to an empty direct outbound makes no sense") even
         // though `sing-box check` accepts it. No detour either when
-        // the final pool is empty: detouring to its placeholder
-        // would resolve foreign names direct (leak); the trailing
+        // the final pool is empty (it emits no outbound at all):
+        // detouring anywhere would resolve foreign names direct
+        // (leak); the trailing
         // DNS reject rule below refuses them instead.
         if (!profile.finalDirect && _finalUsable) 'detour': _finalTag,
       },
@@ -3906,6 +3970,27 @@ class _Compiler {
   /// Probe route rules additionally pin the inbound to the
   /// mixed listener, so a probe user on SOCKS/HTTP gains no
   /// pool selection.
+  /// Node id -> outbound tag for members of urltest pools:
+  /// the nodes node-level expiry补测 may probe individually.
+  /// Manual / chain pools never auto-probe, so their members
+  /// get no probe user; WireGuard members compile to no node
+  /// outbound and are excluded (a probe rule to their tag
+  /// would dangle).
+  Map<String, String> _nodeProbeTags() {
+    final Map<String, String> out = <String, String>{};
+    for (final ExitPool pool in profile.pools) {
+      if (pool.isChain || pool.selectorType == SelectorType.manual) {
+        continue;
+      }
+      for (final ProxyNode member in _poolMembers(pool)) {
+        if (member.protocol == ProxyProtocol.wireguard) continue;
+        final String? tag = _nodeTags[member];
+        if (tag != null) out.putIfAbsent(member.id, () => tag);
+      }
+    }
+    return out;
+  }
+
   List<Map<String, dynamic>> _mixedUsers() {
     final Set<String> seen = <String>{};
     Map<String, dynamic> user(String username, String password) =>
@@ -3930,36 +4015,47 @@ class _Compiler {
         if (_policyProbeTag(policy) != null &&
             seen.add(probeUsernameForPolicy(policy.id)))
           user(probeUsernameForPolicy(policy.id), probePassword),
+      // One measurement user per urltest-pool member node, for
+      // node-level expiry补测 (see probeUsernameForNode).
+      for (final String nodeId in _nodeProbeTags().keys)
+        if (seen.add(probeUsernameForNode(nodeId)))
+          user(probeUsernameForNode(nodeId), probePassword),
     ];
   }
 
-  /// Outbound tag a rule-pinned manual exit's probe user routes
-  /// to: the policy's own selector clone (or chain clone, or the
-  /// pool outbound when the policy mirrors the pool), mirroring
-  /// [_applyAction]. Null when the policy is not an enabled
-  /// route rule pinning a real node in a usable, non-REJECT pool
-  /// — DIRECT / REJECT sentinels never fault-switch, so they get
-  /// no probe user either.
+  /// Outbound tag a direct-pin rule's probe user routes to:
+  /// the pinned node's own outbound (the rule routes straight
+  /// there, no selector group), or the chain exit group for a
+  /// chained rule whose bound pool is manual-pinned to a real
+  /// node. Null otherwise: pool-following rules are measured
+  /// through the pool probe user, and DIRECT / REJECT sentinels
+  /// never fault-switch. A REJECT-pinned bound pool does not
+  /// block a direct pin's probe — the pin is the one exception
+  /// to the pool group.
   String? _policyProbeTag(FlowPolicy policy) {
-    if (!policy.enabled ||
-        policy.action.type != FlowActionType.route ||
-        policy.selectorType != SelectorType.manual ||
-        policy.selectedNodeId == null ||
-        policy.selectedNodeId == kDirectMemberId ||
-        policy.selectedNodeId == kRejectMemberId) {
+    if (!policy.enabled || policy.action.type != FlowActionType.route) {
       return null;
     }
-    final ExitPool? pool = profile.poolById(policy.poolId);
-    if (pool == null || !_poolUsable(pool) || _poolRejects(pool)) {
+    if (policy.chainEnabled) {
+      final ExitPool? pool = profile.poolById(policy.poolId);
+      if (pool == null ||
+          pool.selectorType != SelectorType.manual ||
+          pool.selectedNodeId == null ||
+          pool.selectedNodeId == kDirectMemberId ||
+          pool.selectedNodeId == kRejectMemberId) {
+        return null;
+      }
+      final bool chainRequested =
+          policy.chainHops.any((ChainHop h) => h.isConcrete);
+      final String? chainTag = _policyChainTag(policy);
+      if (chainRequested && chainTag == null) return null;
+      return chainTag;
+    }
+    final String? pin = policy.directNodeId;
+    if (pin == null || pin == kDirectMemberId || pin == kRejectMemberId) {
       return null;
     }
-    // A chosen node/pool front that cannot compile fails closed;
-    // explicit-none/inherit never block routing on their own.
-    final bool chainRequested =
-        policy.chainHops.any((ChainHop h) => h.isConcrete);
-    final String? chainTag = _policyChainTag(policy);
-    if (chainRequested && chainTag == null) return null;
-    return chainTag ?? _policySelectorTag(policy) ?? _poolTags[pool.id];
+    return _tagOfId(pin);
   }
 
   /// Top route rules pinning each probe user to its pool's
@@ -4018,6 +4114,17 @@ class _Compiler {
               'action': 'route',
               'outbound': tag,
             },
+      // Node-level expiry补测: pin each member node's probe
+      // user to that node's outbound, so an expired member is
+      // measured alone instead of re-testing its whole group.
+      for (final MapEntry<String, String> e in _nodeProbeTags().entries)
+        if (claimedUsers.add(probeUsernameForNode(e.key)))
+          <String, dynamic>{
+            'inbound': <String>[kMixedInTag],
+            'auth_user': <String>[probeUsernameForNode(e.key)],
+            'action': 'route',
+            'outbound': e.value,
+          },
     ];
   }
 
@@ -4260,7 +4367,7 @@ class _Compiler {
     // route.final cannot reject; a final group pinned to REJECT
     // — or an empty final pool with no exit at all — becomes a
     // trailing match-all reject rule instead of leaking direct
-    // through the placeholder selector.
+    // through a non-existent / direct final tag.
     if (_finalRejects) {
       rules.add(<String, dynamic>{
         'action': 'reject',
@@ -4433,21 +4540,55 @@ class _Compiler {
     switch (policy.action.type) {
       case FlowActionType.route:
         final pool = profile.poolById(policy.poolId);
-        // Manual group pinned to REJECT (or a policy-level REJECT
-        // pick): no reject outbound exists, reject at the rule.
-        if (_poolRejects(pool) || policy.selectedNodeId == kRejectMemberId) {
+        // Direct single-node pin (the one exit that builds no
+        // pool): REJECT pin rejects at the
+        // rule even on a chained rule; a non-chained DIRECT pin
+        // routes direct and a node pin routes straight to that
+        // node's outbound — no pool, no selector group, and it
+        // wins over a REJECT-pinned bound pool. On a chained
+        // rule a node/DIRECT pin is inert (the chain exit group
+        // follows the pool's mode/pin).
+        final String? directPin = policy.directNodeId;
+        if (directPin == kRejectMemberId) {
           rule['action'] = 'reject';
           rule['method'] = 'default';
           break;
         }
-        // A rule-level DIRECT pin on a pool that offers no
-        // DIRECT member must not degrade to the first proxy.
-        final bool directPinBroken =
-            policy.selectorType == SelectorType.manual &&
-                policy.selectedNodeId == kDirectMemberId &&
-                !(pool?.includeDirect ?? false);
+        bool directPinMissing = false;
+        if (!policy.chainEnabled && directPin != null) {
+          if (directPin == kDirectMemberId) {
+            rule['action'] = 'route';
+            rule['outbound'] = kDirectTag;
+            break;
+          }
+          final String? pinTag = _tagOfId(directPin);
+          if (pinTag != null) {
+            rule['action'] = 'route';
+            rule['outbound'] = pinTag;
+            break;
+          }
+          // Pinned node deleted / isolated: fall back to the
+          // bound pool's group (its mode picks the exit), then
+          // the rule/global fallback below — never a dangling
+          // tag, never silently direct.
+          directPinMissing = true;
+          _warn(
+            'policy_pin_missing',
+            '策略「${policy.name}」直达指定的节点已不存在（可能被订阅更新删除），'
+                '${pool != null && _poolUsable(pool) && !_poolRejects(pool) ? '将回退到出口池「${pool.name}」按池模式走' : '绑定池也不可用，将按兜底走，兜底也不可用时将被拒绝（不会直连）'}；请重新指定节点',
+            policy.id,
+          );
+        }
+        // Pool group: every rule bound to the pool shares its
+        // one selector/urltest outbound. A REJECT-pinned pool
+        // rejects its rules (direct pin above already won).
+        if (pool != null && _poolRejects(pool)) {
+          rule['action'] = 'reject';
+          rule['method'] = 'default';
+          break;
+        }
         final bool poolUsable =
-            pool != null && _poolUsable(pool) && !directPinBroken;
+            pool != null && _poolUsable(pool) && _poolHasOutbound(pool);
         final String? chainTag = _policyChainTag(policy);
         // A chosen node/pool front that cannot compile fails closed;
         // explicit-none/inherit never block routing on their own.
@@ -4455,8 +4596,7 @@ class _Compiler {
             policy.chainHops.any((ChainHop h) => h.isConcrete);
         if (poolUsable && (!chainRequested || chainTag != null)) {
           rule['action'] = 'route';
-          rule['outbound'] =
-              chainTag ?? _policySelectorTag(policy) ?? _poolTags[pool.id]!;
+          rule['outbound'] = chainTag ?? _poolTags[pool.id]!;
           break;
         }
         // Pool missing/empty, or its chain front is broken:
@@ -4471,25 +4611,26 @@ class _Compiler {
         }) fallbackResult = _fallbackOf(policy);
         final bool frontBroken = chainRequested && poolUsable;
         // A fallback landing on the very same pool would dial
-        // it bare — around the broken front (or past a broken
-        // DIRECT pin) — so that combination rejects instead.
-        final bool samePoolBypass = (frontBroken || directPinBroken) &&
+        // it bare — around the broken front — so that
+        // combination rejects instead.
+        final bool samePoolBypass = frontBroken &&
             fallbackResult.poolId != null &&
-            fallbackResult.poolId == pool?.id;
+            fallbackResult.poolId == pool.id;
         final String? fallback = samePoolBypass ? null : fallbackResult.tag;
-        _warn(
-          frontBroken ? 'policy_chain_hop_invalid' : 'policy_pool_empty',
-          frontBroken
-              ? (fallback == null
-                  ? '策略「${policy.name}」的链式跳里有不存在、为空、重复或与出口冲突的选择，'
-                      '${samePoolBypass ? '兜底与出口是同一个池，走它会绕过失效前置' : fallbackResult.description}，命中流量将被拒绝（不会直连）'
-                  : '策略「${policy.name}」的链式跳不可用，已按${fallbackResult.description}走')
-              : (fallback == null
-                  ? '策略「${policy.name}」的出口池没有可用节点，'
-                      '${fallbackResult.description}，命中流量将被拒绝（不会直连）'
-                  : '策略「${policy.name}」的出口池没有可用节点，已按${fallbackResult.description}走'),
-          policy.id,
-        );
+        if (!directPinMissing || frontBroken)
+          _warn(
+            frontBroken ? 'policy_chain_hop_invalid' : 'policy_pool_empty',
+            frontBroken
+                ? (fallback == null
+                    ? '策略「${policy.name}」的链式跳里有不存在、为空、重复或与出口冲突的选择，'
+                        '${samePoolBypass ? '兜底与出口是同一个池，走它会绕过失效前置' : fallbackResult.description}，命中流量将被拒绝（不会直连）'
+                    : '策略「${policy.name}」的链式跳不可用，已按${fallbackResult.description}走')
+                : (fallback == null
+                    ? '策略「${policy.name}」的出口池没有可用节点，'
+                        '${fallbackResult.description}，命中流量将被拒绝（不会直连）'
+                    : '策略「${policy.name}」的出口池没有可用节点，已按${fallbackResult.description}走'),
+            policy.id,
+          );
         if (fallback == null) {
           rule['action'] = 'reject';
           rule['method'] = 'default';
@@ -4563,8 +4704,8 @@ class _Compiler {
     }
     if (detour != kDirectTag && !_isUsableOutboundTag(detour)) {
       // Unknown tag (kernel would refuse to start) or an empty
-      // pool's placeholder (would silently download direct):
-      // say so and use the explicit direct client.
+      // pool with no outbound: say so and use the explicit
+      // direct client.
       _warn('ruleset_download_detour_invalid',
           '规则集「${ref.tag}」的下载出口 $detour 不存在或无可用节点，已改直连下载', ref.tag);
       detour = kDirectTag;

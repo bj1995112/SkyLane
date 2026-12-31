@@ -1304,11 +1304,14 @@ class SettingsPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(
+      padding: EdgeInsets.fromLTRB(
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        AppSpacing.pageBottom,
+        // Same formula as the other tab pages: pageBottom
+        // clears the floating nav, viewPadding clears the
+        // system gesture / navigation bar under it.
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
       ),
       children: <Widget>[
         if (showTitle)
@@ -3593,8 +3596,21 @@ class _SettingsContentState extends State<_SettingsContent>
           icon: Icons.speed_outlined,
           color: AppColors.catBlue,
           title: '连接后自动测速',
-          subtitle: '连接后自动/智能池测一次选最快；手动池不测，'
-              '故障转移/负载均衡按各自检查间隔测',
+          subtitle: context.pick(
+            '只管连接那一刻：连接后自动/智能出口池测一次选最快。'
+                '之后各池按下面五种模式的间隔到期补测（已测过的结果'
+                '直接引用、不重复测，手动点测速才强制重测）；'
+                '手动池不自动测。后台被系统冻结错过的，'
+                '回到前台后补测',
+            'Only the connect moment: the auto / smart exit pool '
+                'probes once on connect to pick the fastest. '
+                'After that each pool re-probes when its mode '
+                'interval below expires (fresh results are reused, '
+                'only a manual probe forces a re-test); manual '
+                'pools are never auto-probed. Probes missed while '
+                'frozen in the background catch up on returning '
+                'to the foreground',
+          ),
           value: st.connectProbeEnabled,
           onChanged: (bool v) =>
               _save((AppSettings s) => s.connectProbeEnabled = v),
@@ -4509,7 +4525,16 @@ class _SettingsContentState extends State<_SettingsContent>
         valueLabel: st.homeAnimation == 'always'
             ? context.tr('一直播放')
             : context.pick('几秒后停止', 'Stop after a few seconds'),
-        subtitle: '连接后光环动画，停止更省电',
+        subtitle: context.pick(
+          '同时管连接圆环、数据包河流与实时进出粒子：一直播放，'
+              '或连接后几秒停止更省电（河流与实时进出在流量明显'
+              '变化时会再动几秒）',
+          'Controls the connection ring, packet river and live '
+              'in/out particles together: keep playing, or stop '
+              'a few seconds after connecting to save power '
+              '(the river and live flow wake briefly when the '
+              'traffic rate changes markedly)',
+        ),
         children: _valueOptions<String>(
           title: '首页动画',
           values: const <String>['always', 'stopAfter'],

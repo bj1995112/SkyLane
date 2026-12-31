@@ -516,7 +516,7 @@ rules:
       expect(ids.indexOf('policy-cn'), ids.indexOf('policy-private') + 1);
     });
 
-    test('manual selector uses selected node as default', () {
+    test('manual pin over auto pool is a direct node route', () {
       final profile = RoutingProfile(
         id: 'p',
         name: 'manual',
@@ -536,13 +536,17 @@ rules:
       final config = compileConfig(profile, nodes);
       final outbounds =
           (config['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
-      // Policy selector is the truth source: the shared pool stays
-      // auto and the policy routes via a cloned selector group.
+      // Simple group model: the pool stays auto (final exit),
+      // the manual pin is a direct single-node route — no
+      // cloned selector group is generated.
       final pool = outbounds.firstWhere((o) => o['tag'] == 'Proxy');
       expect(pool['type'], 'urltest');
-      final clone = outbounds.firstWhere((o) => o['tag'] == 'all出口');
-      expect(clone['type'], 'selector');
-      expect(clone['default'], 'JP 01');
+      expect(
+          outbounds.where((o) => (o['tag'] as String).contains('·')), isEmpty);
+      final rules = ((config['route'] as Map)['rules'] as List<dynamic>)
+          .cast<Map<String, dynamic>>();
+      expect(rules.any((r) => r['outbound'] == 'JP 01'), isTrue,
+          reason: 'route 直指节点 outbound');
     });
 
     test('empty pool fails closed: reject, never silent direct', () {
@@ -550,12 +554,10 @@ rules:
       final config = result.config;
       final outbounds =
           (config['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
-      final pool = outbounds.firstWhere((o) => o['tag'] == 'Proxy');
-      // Placeholder selector (not urltest: no fake direct latency),
-      // but route rules reject before traffic can reach it.
-      expect(pool['type'], 'selector');
-      expect(pool['outbounds'], <String>['direct']);
-      expect((config['route'] as Map)['final'], 'Proxy');
+      // Empty pool emits no outbound at all; route.final is a
+      // syntactic direct tag guarded by the trailing reject.
+      expect(outbounds.where((o) => o['tag'] == 'Proxy'), isEmpty);
+      expect((config['route'] as Map)['final'], 'direct');
       final rules = ((config['route'] as Map)['rules'] as List<dynamic>)
           .cast<Map<String, dynamic>>();
       expect(rules.last['action'], 'reject');

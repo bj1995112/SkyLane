@@ -161,11 +161,17 @@ void main() {
         expect(counts[i], greaterThan(counts[i - 1]));
       }
       expect(packetRiverSpeed(51200000), greaterThan(packetRiverSpeed(51200)));
-      expect(packetCountForRate(1 << 30), lessThanOrEqualTo(46));
-      // 实时进出 stream: density/speed follow live count + rate.
+      expect(packetCountForRate(1 << 30), lessThanOrEqualTo(40));
+      // 实时进出 stream: density/speed follow the rate first,
+      // live count second. No app + no bytes is an empty
+      // stream; no app but real bytes still flows (unknown).
+      expect(
+        flowParticleCount(appTotal: 0, totalBps: 0, connected: true),
+        0,
+      );
       expect(
         flowParticleCount(appTotal: 0, totalBps: 1000000, connected: true),
-        0,
+        greaterThan(0),
       );
       expect(
         flowParticleCount(appTotal: 4, totalBps: 1000000, connected: false),
@@ -188,6 +194,185 @@ void main() {
           trafficDecisionColor(k),
       };
       expect(colors, hasLength(DecisionKind.values.length));
+    });
+
+    test('log mapping档位: 0/10K/100K/1M/10M visible steps', () {
+      // (label, bytes/s, norm, river packets, river speed)
+      const List<(String, int, double, int, double)> rows =
+          <(String, int, double, int, double)>[
+        ('0', 0, 0, 0, 0),
+        ('10K', 10 * 1024, 0.128, 9, 0.150),
+        ('100K', 100 * 1024, 0.376, 18, 0.287),
+        ('1M', 1024 * 1024, 0.675, 28, 0.451),
+        ('10M', 10 * 1024 * 1024, 0.977, 39, 0.617),
+      ];
+      for (final (String label, int bps, double norm, int count, double speed)
+          in rows) {
+        expect(trafficRateNormForBps(bps), closeTo(norm, 0.01), reason: label);
+        expect(packetCountForRate(bps), count, reason: label);
+        expect(packetRiverSpeed(bps), closeTo(speed, 0.01), reason: label);
+      }
+      // Every decade step is肉眼可辨, not a rounding wobble.
+      for (int i = 2; i < rows.length; i++) {
+        expect(rows[i].$3 - rows[i - 1].$3, greaterThan(0.24));
+        expect(rows[i].$4 - rows[i - 1].$4, greaterThanOrEqualTo(8));
+        expect(rows[i].$5 - rows[i - 1].$5, greaterThan(0.12));
+      }
+      // Anchor/top of the fixed scale.
+      expect(trafficRateNorm(0.05), closeTo(0.091, 0.01));
+      expect(trafficRateNorm(100), 1);
+      expect(trafficRateNorm(10000), 1);
+      expect(trafficRateNorm(double.nan), 0);
+    });
+
+    test('flow density: rate dominates, appTotal 20 not saturated', () {
+      const List<int> rates = <int>[
+        10 * 1024,
+        100 * 1024,
+        1024 * 1024,
+        10 * 1024 * 1024,
+      ];
+      final List<int> withApps = <int>[
+        for (final int bps in rates)
+          flowParticleCount(appTotal: 20, totalBps: bps, connected: true),
+      ];
+      expect(withApps, <int>[20, 27, 36, 45]);
+      for (int i = 1; i < withApps.length; i++) {
+        expect(withApps[i] - withApps[i - 1], greaterThanOrEqualTo(7));
+      }
+      // No identified app: density still follows the bytes.
+      final List<int> unknownOnly = <int>[
+        for (final int bps in rates)
+          flowParticleCount(appTotal: 0, totalBps: bps, connected: true),
+      ];
+      expect(unknownOnly, <int>[10, 17, 26, 35]);
+      // Connection lift is capped at about 0.08 of speed.
+      final double lift = flowParticleSpeed(
+            appTotal: 100,
+            totalBps: 1024 * 1024,
+            connected: true,
+          ) -
+          packetRiverSpeed(1024 * 1024);
+      expect(lift, closeTo(0.08, 0.001));
+      expect(
+        flowParticleSpeed(appTotal: 0, totalBps: 1024 * 1024, connected: true),
+        packetRiverSpeed(1024 * 1024),
+      );
+      expect(
+        flowParticleSpeed(appTotal: 0, totalBps: 0, connected: true),
+        0,
+      );
+      // Per-lane cap by width: the 92px card lane holds ≤ 14.
+      expect(flowLaneParticleCap(92), lessThanOrEqualTo(14));
+      expect(flowLaneParticleCap(58), lessThan(flowLaneParticleCap(92)));
+      expect(flowLaneParticleCap(0), 0);
+    });
+
+    test('flow particle colours follow real outbound proportions', () {
+      TrafficFlowCounts counts({
+        int proxy = 0,
+        int direct = 0,
+        int unknown = 0,
+        int block = 0,
+        int dns = 0,
+      }) =>
+          TrafficFlowCounts(
+            appTotal: proxy + direct + unknown + block + dns,
+            proxy: proxy,
+            direct: direct,
+            unknown: unknown,
+            block: block,
+            dns: dns,
+            activeTotal: proxy + direct + unknown + block + dns,
+            tcp: 0,
+            udp: 0,
+            otherNetwork: 0,
+          );
+      Map<DecisionKind, int> tally(List<DecisionKind> kinds) =>
+          <DecisionKind, int>{
+            for (final DecisionKind k in DecisionKind.values)
+              k: kinds.where((DecisionKind e) => e == k).length,
+          };
+      // 6/2/1/1/0 over 20 particles allocates exactly, and
+      // kinds interleave instead of clustering by colour.
+      final List<DecisionKind> mixed = flowParticleKinds(
+        counts(proxy: 6, direct: 2, unknown: 1, block: 1),
+        20,
+      );
+      expect(tally(mixed), <DecisionKind, int>{
+        DecisionKind.proxy: 12,
+        DecisionKind.direct: 4,
+        DecisionKind.unknown: 2,
+        DecisionKind.block: 2,
+        DecisionKind.dns: 0,
+      });
+      expect(mixed.take(6).toSet().length, greaterThan(2));
+      // Every bucket present gets its share at lane scale.
+      final Map<DecisionKind, int> lane = tally(flowParticleKinds(
+        counts(proxy: 3, direct: 1, unknown: 1, block: 1, dns: 1),
+        14,
+      ));
+      expect(lane[DecisionKind.proxy], 6);
+      for (final DecisionKind k in <DecisionKind>[
+        DecisionKind.direct,
+        DecisionKind.unknown,
+        DecisionKind.block,
+        DecisionKind.dns,
+      ]) {
+        expect(lane[k], 2, reason: '$k');
+      }
+      // Bytes with no identified app: all unknown grey, never
+      // guessed into proxy/direct.
+      expect(
+        flowParticleKinds(counts(), 9),
+        everyElement(DecisionKind.unknown),
+      );
+      expect(flowParticleKinds(counts(proxy: 1), 0), isEmpty);
+    });
+
+    test('curve depth uses fixed log scale, peak cannot flatten it', () {
+      final DateTime t = DateTime(2026, 12, 31);
+      TrafficPoint p(double down, int i) => TrafficPoint(
+            at: t.add(Duration(seconds: i)),
+            downloadMbps: down,
+            uploadMbps: 0,
+          );
+      const Size size = Size(320, 118);
+      // 100 KB/s ≈ 0.82 Mbps sits at the same depth whether or
+      // not a 100 Mbps peak shares the window.
+      final List<Offset> calm = trafficRiverOffsets(
+        <TrafficPoint>[p(0.8192, 0), p(0.8192, 1)],
+        size,
+        download: true,
+        currentBps: 100 * 1024,
+      );
+      final List<Offset> spiky = trafficRiverOffsets(
+        <TrafficPoint>[p(0.8192, 0), p(100, 1), p(0.8192, 2)],
+        size,
+        download: true,
+        currentBps: 100 * 1024,
+      );
+      expect(spiky.first.dy, calm.first.dy);
+      expect(spiky.last.dy, calm.first.dy);
+      expect(spiky[1].dy, greaterThan(calm.first.dy));
+      // Depth steps across the档位 are clearly separated.
+      double depthOf(double mbps) => trafficRiverOffsets(
+            <TrafficPoint>[p(mbps, 0), p(mbps, 1)],
+            size,
+            download: true,
+            currentBps: 0,
+          ).first.dy;
+      final List<double> depths = <double>[
+        depthOf(0),
+        depthOf(0.08192), // 10 KB/s
+        depthOf(0.8192), // 100 KB/s
+        depthOf(8.38861), // 1 MB/s
+        depthOf(83.88608), // 10 MB/s
+      ];
+      for (int i = 1; i < depths.length; i++) {
+        expect(depths[i] - depths[i - 1], greaterThan(4),
+            reason: 'depth step $i');
+      }
     });
 
     test('river lanes stay in the box, download below upload', () {
@@ -234,6 +419,8 @@ void main() {
       required bool connected,
       required String homeAnimation,
       bool disableAnimations = false,
+      int downloadBps = 2000000,
+      int uploadBps = 300000,
     }) async {
       final DateTime t = DateTime(2026, 12, 31);
       await tester.pumpWidget(
@@ -252,8 +439,8 @@ void main() {
                         uploadMbps: 2,
                       ),
                   ],
-                  downloadBps: connected ? 2000000 : 0,
-                  uploadBps: connected ? 300000 : 0,
+                  downloadBps: connected ? downloadBps : 0,
+                  uploadBps: connected ? uploadBps : 0,
                   connected: connected,
                   homeAnimation: homeAnimation,
                 ),
@@ -330,6 +517,192 @@ void main() {
         await phaseAfter(tester, const Duration(seconds: 1)),
         rested,
       );
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    /// Advance fake time in frame-sized steps so the ticker
+    /// integrates smoothing the way real frames would.
+    Future<void> advance(WidgetTester tester, Duration total) async {
+      int remainingMs = total.inMilliseconds;
+      while (remainingMs > 0) {
+        final int step = remainingMs >= 100 ? 100 : remainingMs;
+        await tester.pump(Duration(milliseconds: step));
+        remainingMs -= step;
+      }
+    }
+
+    TrafficPacketRiverPainter riverPainter(WidgetTester tester) {
+      final CustomPaint paint =
+          tester.widget<CustomPaint>(find.byType(CustomPaint).last);
+      return paint.painter! as TrafficPacketRiverPainter;
+    }
+
+    testWidgets('fake time: phase speed档差 100K vs 10M',
+        (WidgetTester tester) async {
+      Future<double> phaseDelta(int bps) async {
+        final TrafficPacketRiverPainter first = await pumpRiver(
+          tester,
+          connected: true,
+          homeAnimation: 'always',
+          downloadBps: bps,
+          uploadBps: 0,
+        );
+        await advance(tester, const Duration(milliseconds: 500));
+        final double delta =
+            (riverPainter(tester).downloadPhase - first.downloadPhase) % 1;
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        return delta;
+      }
+
+      final double slow = await phaseDelta(100 * 1024);
+      final double fast = await phaseDelta(10 * 1024 * 1024);
+      // ≈ 0.29 vs 0.62 lengths/s over half a second.
+      expect(slow, closeTo(0.14, 0.04));
+      expect(fast, closeTo(0.31, 0.04));
+      expect(fast - slow, greaterThan(0.1));
+    });
+
+    testWidgets('instant 0 sample decays, does not stop dead',
+        (WidgetTester tester) async {
+      await pumpRiver(
+        tester,
+        connected: true,
+        homeAnimation: 'always',
+        downloadBps: 2000000,
+        uploadBps: 0,
+      );
+      await advance(tester, const Duration(milliseconds: 300));
+      // One instantaneous 0 sample: stream keeps flowing while
+      // the smoothed rate decays.
+      await pumpRiver(
+        tester,
+        connected: true,
+        homeAnimation: 'always',
+        downloadBps: 0,
+        uploadBps: 0,
+      );
+      final double phaseAtZero = riverPainter(tester).downloadPhase;
+      await advance(tester, const Duration(milliseconds: 500));
+      final TrafficPacketRiverPainter decaying = riverPainter(tester);
+      expect(decaying.downloadPhase, isNot(phaseAtZero));
+      expect(decaying.downloadBps, greaterThan(0));
+      expect(decaying.downloadBps, lessThan(2000000));
+      // Given a few seconds of true zero it settles to rest.
+      await advance(tester, const Duration(seconds: 6));
+      final double restedPhase = riverPainter(tester).downloadPhase;
+      expect(riverPainter(tester).downloadBps, 0);
+      await advance(tester, const Duration(seconds: 1));
+      expect(riverPainter(tester).downloadPhase, restedPhase);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('stopAfter wakes on marked rate change only',
+        (WidgetTester tester) async {
+      await pumpRiver(
+        tester,
+        connected: true,
+        homeAnimation: 'stopAfter',
+        downloadBps: 100 * 1024,
+        uploadBps: 0,
+      );
+      await advance(tester, const Duration(seconds: 9));
+      final double restedPhase = riverPainter(tester).downloadPhase;
+      await advance(tester, const Duration(seconds: 1));
+      expect(riverPainter(tester).downloadPhase, restedPhase);
+      // Small jitter (100K → 130K) must not wake it.
+      await pumpRiver(
+        tester,
+        connected: true,
+        homeAnimation: 'stopAfter',
+        downloadBps: 130 * 1024,
+        uploadBps: 0,
+      );
+      await advance(tester, const Duration(seconds: 1));
+      expect(riverPainter(tester).downloadPhase, restedPhase);
+      // A marked change (→ 10M) wakes it for another window,
+      // then it rests again.
+      await pumpRiver(
+        tester,
+        connected: true,
+        homeAnimation: 'stopAfter',
+        downloadBps: 10 * 1024 * 1024,
+        uploadBps: 0,
+      );
+      await advance(tester, const Duration(milliseconds: 500));
+      expect(riverPainter(tester).downloadPhase, isNot(restedPhase));
+      await advance(tester, const Duration(seconds: 9));
+      final double restedAgain = riverPainter(tester).downloadPhase;
+      await advance(tester, const Duration(seconds: 1));
+      expect(riverPainter(tester).downloadPhase, restedAgain);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    testWidgets('flow: unknown bytes flow, freeze rules hold',
+        (WidgetTester tester) async {
+      const TrafficFlowCounts noApps = TrafficFlowCounts(
+        appTotal: 0,
+        proxy: 0,
+        direct: 0,
+        unknown: 0,
+        block: 0,
+        dns: 0,
+        activeTotal: 3,
+        tcp: 3,
+        udp: 0,
+        otherNetwork: 0,
+      );
+      Future<TrafficFlowParticlesPainter> pumpFlow({
+        required bool connected,
+        bool disableAnimations = false,
+      }) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: MediaQuery(
+              data: MediaQueryData(disableAnimations: disableAnimations),
+              child: Scaffold(
+                body: SizedBox(
+                  width: 92,
+                  height: 54,
+                  child: TrafficFlowParticles(
+                    flow: noApps,
+                    totalBps: connected ? 1024 * 1024 : 0,
+                    connected: connected,
+                    homeAnimation: 'always',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final CustomPaint paint =
+            tester.widget<CustomPaint>(find.byType(CustomPaint).last);
+        return paint.painter! as TrafficFlowParticlesPainter;
+      }
+
+      TrafficFlowParticlesPainter flowPainter() {
+        final CustomPaint paint =
+            tester.widget<CustomPaint>(find.byType(CustomPaint).last);
+        return paint.painter! as TrafficFlowParticlesPainter;
+      }
+
+      // appTotal 0 but real bytes: unknown-grey stream flows.
+      final TrafficFlowParticlesPainter first = await pumpFlow(connected: true);
+      expect(first.totalBps, greaterThan(0));
+      await advance(tester, const Duration(milliseconds: 500));
+      expect(flowPainter().phase, isNot(first.phase));
+      // Reduced motion freezes it.
+      final TrafficFlowParticlesPainter reduced =
+          await pumpFlow(connected: true, disableAnimations: true);
+      await advance(tester, const Duration(seconds: 1));
+      expect(flowPainter().phase, reduced.phase);
+      // Disconnected freezes and dims it.
+      final TrafficFlowParticlesPainter off = await pumpFlow(connected: false);
+      expect(off.dimmed, isTrue);
+      expect(off.totalBps, 0);
+      await advance(tester, const Duration(seconds: 1));
+      expect(flowPainter().phase, off.phase);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   });

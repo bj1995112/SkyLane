@@ -3,6 +3,9 @@
 // + 高级故障转移/负载均衡， 编辑出口池/测速本池 capsules, enable
 // switch, member search/sort/favorite/rich rows/paging), writing
 // to the same engine pool. No 更多 drawer, no delete capsule.
+// v2: the rule binds its own dedicated pool （兜底代理， cloned
+// from the Proxy template); both surfaces expand that
+// dedicated pool, and panel writes never touch the template.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -115,17 +118,25 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.byIcon(Icons.expand_more).first);
+    // Expand the rule's dedicated pool （兜底代理）, not the
+    // Proxy template it was cloned from.
+    final String dedicatedId = setup.engine.profile.policies.single.poolId!;
+    expect(dedicatedId, isNot('pool-main'));
+    await tester.ensureVisible(find.text('兜底代理'));
+    await tester.tap(find.text('兜底代理'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     _expectSharedPanel();
 
-    // Failover segment writes through to the engine pool.
+    // Failover segment writes through to the dedicated pool
+    // in place; the template pool is untouched.
     await tester.ensureVisible(find.text('故障转移'));
     await tester.tap(find.text('故障转移'));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(setup.engine.profile.poolById('pool-main')!.selectorType,
+    expect(setup.engine.profile.poolById(dedicatedId)!.selectorType,
         SelectorType.failover);
+    expect(setup.engine.profile.poolById('pool-main')!.selectorType,
+        SelectorType.auto);
     expect(find.textContaining('故障转移：每 2 分钟'), findsOneWidget);
 
     // Tapping a member pins it manually; restore returns to the
@@ -133,14 +144,15 @@ void main() {
     await tester.ensureVisible(find.text('节点 02'));
     await tester.tap(find.text('节点 02'));
     await tester.pump(const Duration(milliseconds: 300));
-    ExitPool pool = setup.engine.profile.poolById('pool-main')!;
+    ExitPool pool = setup.engine.profile.poolById(dedicatedId)!;
     expect(pool.selectorType, SelectorType.manual);
     expect(pool.selectedNodeId, 'n2');
+    expect(setup.engine.profile.poolById('pool-main')!.selectedNodeId, 'n1');
     expect(find.text('恢复故障转移'), findsWidgets);
     await tester.ensureVisible(find.text('恢复故障转移').first);
     await tester.tap(find.text('恢复故障转移').first);
     await tester.pump(const Duration(milliseconds: 300));
-    pool = setup.engine.profile.poolById('pool-main')!;
+    pool = setup.engine.profile.poolById(dedicatedId)!;
     expect(pool.selectorType, SelectorType.failover);
 
     // Search filters members.
@@ -170,9 +182,16 @@ void main() {
       ),
     ));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('分组 · 1'));
+    // v2: template Proxy + the rule's dedicated pool = 2
+    // groups; the dedicated pool folds into 规则生成的池.
+    final String dedicatedId = setup.engine.profile.policies.single.poolId!;
+    await tester.tap(find.text('分组 · 2'));
     await tester.pump(const Duration(milliseconds: 300));
-    await tester.tap(find.text('Proxy'));
+    await tester.ensureVisible(find.text('规则生成的池 · 1'));
+    await tester.tap(find.text('规则生成的池 · 1'));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.ensureVisible(find.text('兜底代理'));
+    await tester.tap(find.text('兜底代理'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     _expectSharedPanel();
@@ -190,7 +209,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(poolTile);
     await tester.pump(const Duration(milliseconds: 300));
-    expect(setup.app.isPoolFavoriteNode('pool-main', 'n1'), isTrue);
+    expect(setup.app.isPoolFavoriteNode(dedicatedId, 'n1'), isTrue);
     await tester.tap(find.text('完成'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('本池收藏'), findsOneWidget);

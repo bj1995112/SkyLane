@@ -368,6 +368,21 @@ rules:
       );
       final RoutingProfile restored = RoutingProfile.fromJson(legacy.toJson());
       expect(restored.policies.length, lessThan(10));
+      // Heal aggregates on the legacy shared target BEFORE the
+      // v2 dedicated-pool migration clones per rule: every
+      // condition survives (no hard-cap truncation) and the
+      // merged rule lands on one dedicated pool, not 9261
+      // clones with 7261 rules silently dropped.
+      final int suffixes = restored.policies.fold<int>(
+        0,
+        (int sum, FlowPolicy p) => sum + p.flowClass.domainSuffixes.length,
+      );
+      expect(suffixes, 9261, reason: 'migration must not drop conditions');
+      expect(restored.pools.length, lessThan(10));
+      final ExitPool dedicated =
+          restored.poolById(restored.policies.first.poolId!)!;
+      expect(dedicated.generatedByRule, isTrue);
+      expect(dedicated.originPoolId, 'pool-a');
     });
 
     test('AppStore.load heals and reports healedPolicyCount', () async {

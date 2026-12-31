@@ -1571,7 +1571,7 @@ class _InsightsPageState extends State<InsightsPage> {
     }
     final List<String> names = <String>[
       for (final FlowPolicy p in profile.policies)
-        if (policyOutboundTagLabel(profile, p) == head ||
+        if (policyOutboundTagLabel(profile, p, nodes: engine.nodes) == head ||
             head == '${p.name}二跳' ||
             head == '${p.name}出口')
           p.name,
@@ -3494,8 +3494,9 @@ class PolicyTrafficRow {
 /// (unless already named in a shared row).
 List<PolicyTrafficRow> policyTrafficRows(
   List<OutboundHits> hits,
-  RoutingProfile profile,
-) {
+  RoutingProfile profile, {
+  List<ProxyNode> nodes = const <ProxyNode>[],
+}) {
   // Group hits by outbound first (the engine keys by outbound+rule).
   final Map<String, _HitGroup> groups = <String, _HitGroup>{};
   for (final OutboundHits hit in hits) {
@@ -3579,7 +3580,7 @@ List<PolicyTrafficRow> policyTrafficRows(
           .where((FlowPolicy p) =>
               p.action.type == FlowActionType.route &&
               p.poolId == pool.id &&
-              policyOutboundTagLabel(profile, p) == pool.name)
+              policyOutboundTagLabel(profile, p, nodes: nodes) == pool.name)
           .toList();
       final bool isFinal =
           !profile.finalDirect && profile.finalPoolId == pool.id;

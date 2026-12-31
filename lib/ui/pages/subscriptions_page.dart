@@ -21,6 +21,7 @@ import '../mock_data.dart';
 import '../widgets/chain_hops_editor.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/locate_current.dart';
+import '../widgets/node_detail_sheet.dart';
 import '../widgets/node_picker.dart';
 import '../widgets/pool_card.dart';
 import '../widgets/pool_editor_sheet.dart';
@@ -236,6 +237,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   /// Group cards expanded inline (pool id / 'ungrouped').
   final Set<String> _expandedGroups = <String>{};
+
+  /// 规则生成的池 fold on 代理 → 分组： collapsed by default so
+  /// rule-cloned pools never mix with manually created pools.
+  bool _rulePoolsExpanded = false;
   final Set<String> _updatingIds = <String>{};
 
   @override
@@ -1716,6 +1721,29 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   // Node actions (long-press / more menu, chain proxy)
   // ------------------------------------------------------------------
 
+  /// Node detail sheet （行尾 ⓘ / ⋯ 菜单「查看节点详情」): server /
+  /// port / transport / TLS / latency / source, secrets masked.
+  /// Editing lives inside it too — manual nodes edit for real,
+  /// subscription nodes get the copy-as-manual path (a direct
+  /// edit would be wiped by the next subscription update).
+  Future<void> _openNodeDetail(ExitNode node) => showNodeDetailSheet(
+        context,
+        controller: widget.controller,
+        node: node,
+        onConfigChanged: () => widget.engine?.notifyExternalConfigChange(),
+      );
+
+  /// ⋯ 菜单「编辑节点」: same editor as the detail sheet's button,
+  /// including the subscription-node block + copy-as-manual path.
+  Future<void> _editNode(ExitNode node) async {
+    await showNodeEditSheet(
+      context,
+      controller: widget.controller,
+      node: node,
+      onConfigChanged: () => widget.engine?.notifyExternalConfigChange(),
+    );
+  }
+
   /// Local overlay editor （节点本地覆盖层）: alias / region /
   /// force-usable / hidden, stored beside the subscription so
   /// updates never wipe it.
@@ -1831,6 +1859,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       isScrollControlled: true,
       builder: (BuildContext sheetContext) {
         final String? upstream = _upstreamSummary(node.id);
+        final bool isManual = widget.controller.manualNodes.any(
+          (core.ProxyNode n) => n.id == node.id,
+        );
         return _SheetScaffold(
           title: node.name,
           subtitle: '${node.regionName} · ${node.protocol} · '
@@ -1838,6 +1869,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               '${upstream == null ? '' : ' · $upstream'}',
           cancelLabel: '关闭',
           children: <Widget>[
+            _menuTile(
+              sheetContext,
+              Icons.info_outline,
+              '查看节点详情',
+              'detail',
+              subtitle: '服务器、端口、传输/TLS、延迟与来源；敏感信息打码',
+            ),
+            _menuTile(
+              sheetContext,
+              Icons.edit_outlined,
+              '编辑节点',
+              'edit',
+              subtitle: isManual
+                  ? '手动节点：改服务器/端口/密码，保存立即生效'
+                  : '订阅节点不能直接改（更新会冲掉），点开可复制为手动节点再编辑',
+            ),
             if (!node.isUnsupported) ...<Widget>[
               _menuTile(
                 sheetContext,
@@ -1858,6 +1905,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               Icons.tune_outlined,
               '本地覆盖（别名 / 地区 / 隐藏）',
               'override',
+              subtitle: '只改本机显示与归组，不改服务器；订阅更新不会冲掉',
             ),
             _menuTile(sheetContext, Icons.ios_share_outlined, '分享节点', 'share'),
             _menuTile(
@@ -1873,6 +1921,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
     if (action == null || !mounted) return;
     switch (action) {
+      case 'detail':
+        await _openNodeDetail(node);
+      case 'edit':
+        await _editNode(node);
       case 'override':
         await _editNodeOverride(node);
       case 'speed':
@@ -1938,6 +1990,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     String label,
     String value, {
     bool danger = false,
+    String? subtitle,
   }) {
     final Color color =
         danger ? context.palette.danger : context.palette.textPrimary;
@@ -1945,6 +1998,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       contentPadding: EdgeInsets.zero,
       leading: Icon(icon, size: 18, color: color),
       title: Text(label, style: AppText.of(context).body(color)),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle,
+              style: AppText.of(context)
+                  .bodySmall()
+                  .copyWith(fontSize: AppType.bodyCompact),
+            ),
       onTap: () => Navigator.of(sheetContext).pop(value),
     );
   }
@@ -2197,11 +2258,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       selectedNodeId: node.id,
     );
     widget.controller.setSelectedNodeId(node.id);
+    final int boundRules = engine.profile.policies
+        .where((core.FlowPolicy pol) => pol.poolId == pool.id)
+        .length;
     showSkySnackBar(
       context,
       context.pick(
-        '已固定默认出口为 ${node.name}（手动）',
-        'Default exit pinned to ${node.name} (manual)',
+        '已固定默认出口为 ${node.name}（兜底池模式：手动；影响共用本池的 $boundRules 条规则）',
+        'Default exit pinned to ${node.name} (pool mode: manual; '
+            'affects $boundRules rules using this pool)',
       ),
     );
   }
@@ -2377,6 +2442,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           sources: _sources,
           groups: _groups,
           nodes: _usableNodes,
+          onNodeDetail: _openNodeDetail,
         );
       },
     );
@@ -2398,6 +2464,14 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         setState(() {
           _segment = '分组';
           _expandedGroups.add(result['id']!);
+          // A rule-generated pool lives in the folded section:
+          // unfold it so the searched pool is actually visible.
+          final core.ExitPool? searched =
+              widget.engine?.profile.poolById(result['id']!);
+          if ((searched?.generatedByRule ?? false) ||
+              searched?.originRuleId != null) {
+            _rulePoolsExpanded = true;
+          }
         });
       case 'source':
         setState(() => _segment = '订阅');
@@ -3116,6 +3190,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       ];
     }
     final List<ExitNode> ungrouped = _ungroupedNodes;
+    // Simple group model: pools cloned by a rule edit
+    // (originRuleId set) fold into their own section, marked
+    // with the rule using them; manually created / preset /
+    // imported pools stay in the main list, unmixed.
+    bool isRuleGenerated(ExitGroup g) {
+      final core.ExitPool? pool = widget.engine?.profile.poolById(g.id);
+      return (pool?.generatedByRule ?? false) || pool?.originRuleId != null;
+    }
+
+    final List<ExitGroup> manualGroups =
+        _groups.where((ExitGroup g) => !isRuleGenerated(g)).toList();
+    final List<ExitGroup> ruleGroups = _groups.where(isRuleGenerated).toList();
     return <Widget>[
       Row(
         children: <Widget>[
@@ -3146,9 +3232,61 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         _ungroupedCard(ungrouped),
         const SizedBox(height: AppSpacing.cardGap),
       ],
-      for (int i = 0; i < _groups.length; i++) ...<Widget>[
-        _groupCard(_groups[i]),
-        if (i != _groups.length - 1) const SizedBox(height: AppSpacing.cardGap),
+      for (int i = 0; i < manualGroups.length; i++) ...<Widget>[
+        _groupCard(manualGroups[i]),
+        if (i != manualGroups.length - 1)
+          const SizedBox(height: AppSpacing.cardGap),
+      ],
+      if (ruleGroups.isNotEmpty) ...<Widget>[
+        if (manualGroups.isNotEmpty) const SizedBox(height: AppSpacing.cardGap),
+        _card(
+          child: InkWell(
+            key: const ValueKey<String>('rule-generated-pools-toggle'),
+            onTap: () =>
+                setState(() => _rulePoolsExpanded = !_rulePoolsExpanded),
+            child: Row(
+              children: <Widget>[
+                Icon(Icons.alt_route_outlined,
+                    size: 18, color: context.palette.textSecondary),
+                const SizedBox(width: AppSpacing.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        context.pick(
+                          '规则生成的池 · ${ruleGroups.length}',
+                          'Rule-generated pools · ${ruleGroups.length}',
+                        ),
+                        style: AppText.of(context).sectionTitle().copyWith(
+                              fontSize: AppType.subtitle,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
+                      Text(
+                        context.pick(
+                          '改规则的池模式/成员时克隆的新池，只绑对应规则；默认折叠，不与手动建的池混排。',
+                          'Pools cloned when a rule changed pool mode '
+                              'or members; folded by default.',
+                        ),
+                        style: AppText.of(context).caption(),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  _rulePoolsExpanded ? Icons.expand_less : Icons.expand_more,
+                  color: context.palette.textMuted,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (_rulePoolsExpanded)
+          for (int i = 0; i < ruleGroups.length; i++) ...<Widget>[
+            const SizedBox(height: AppSpacing.cardGap),
+            _groupCard(ruleGroups[i]),
+          ],
       ],
     ];
   }
@@ -3312,6 +3450,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   node: nodes[i],
                   detourName: _upstreamNameOf(nodes[i].id),
                   onNodeMenu: () => _nodeMenu(nodes[i]),
+                  onDetailTap: () => _openNodeDetail(nodes[i]),
                   selected: nodes[i].id == _primaryCurrentNodeId,
                   onTap: () => _selectNode(nodes[i]),
                   favoriteScope: _isFavorite(nodes[i].id)
@@ -3364,7 +3503,26 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       chain: pool.isChain,
       manualFailoverEnabled: widget.controller.settings.manualFailoverEnabled,
       compact: true,
+      probing: _speedTesting,
     );
+  }
+
+  /// 规则生成的池 marking: which rule generated / uses this
+  /// pool, or null for manually created pools.
+  String? _originRuleLabel(ExitGroup group) {
+    final core.ExitPool? pool = widget.engine?.profile.poolById(group.id);
+    final String? originId = pool?.originRuleId;
+    if (originId == null && !(pool?.generatedByRule ?? false)) return null;
+    final List<core.FlowPolicy> policies =
+        widget.engine?.profile.policies ?? const <core.FlowPolicy>[];
+    for (final core.FlowPolicy policy in policies) {
+      if (policy.id == originId) return '规则「${policy.name}」生成';
+    }
+    final List<String> bound = <String>[
+      for (final core.FlowPolicy policy in policies)
+        if (policy.poolId == group.id) policy.name,
+    ];
+    return bound.isEmpty ? '规则生成' : '规则「${bound.first}」使用';
   }
 
   Widget _groupCard(ExitGroup group) {
@@ -3395,7 +3553,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             name: group.name,
             modeLabel: group.isChain
                 ? '代理链'
-                : poolModeShortLabel(poolSelectorOfMode(group.mode)),
+                : poolModeBadgeLabel(context, poolSelectorOfMode(group.mode)),
             modeColor: group.isChain
                 ? AppColors.accentViolet
                 : poolModeColor(context, poolSelectorOfMode(group.mode)),
@@ -3413,9 +3571,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     }}',
             metaLine: '${memberIds.length}节点 · 健康 '
                 '${group.candidateIds.map(_nodeById).where((ExitNode n) => n.latencyMs > 0 && n.score >= 70).length}'
-                '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}',
+                '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}'
+                '${_originRuleLabel(group) == null ? '' : ' · ${_originRuleLabel(group)}'}'
+                '${group.policiesEnabled == false ? ' · 已停用' : ''}',
             timingLine: _poolTimingLine(group),
-            extraBadge: group.policiesEnabled == false ? '已停用' : null,
+            extraBadge: _originRuleLabel(group) == null ? null : '规则生成',
             latencyText: selected?.latencyLabel ?? '无',
             latencyColor: selected == null || selected.latencyMs <= 0
                 ? context.palette.textMuted
@@ -3508,6 +3668,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       globalProbeUrl: widget.engine!.globalProbeUrl,
       probeUrlTester: (String url) =>
           widget.engine!.probeUrlReachable(url, poolId: oldPool?.id),
+      boundRuleCount: oldPool == null
+          ? null
+          : widget.engine!.profile.policies
+              .where((core.FlowPolicy pol) => pol.poolId == oldPool.id)
+              .length,
     );
     if (result == null || !mounted) return;
     if (result.deleteRequested) {
@@ -3527,9 +3692,16 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       return;
     }
     final core.ExitPool pool = result.pool!;
+    final int boundRules = widget.engine!.profile.policies
+        .where((core.FlowPolicy pol) => pol.poolId == pool.id)
+        .length;
     widget.engine!.upsertPool(pool);
     final int members = widget.engine!.poolMembers(pool).length;
-    showSkySnackBar(context, '出口池「${pool.name}」已保存（$members 个成员）');
+    showSkySnackBar(
+      context,
+      '出口池「${pool.name}」已保存（$members 个成员）；成员共享，'
+      '成员与池模式共用，影响共用它的 $boundRules 条规则',
+    );
   }
 
   /// Create / edit a proxy chain: ordered hops, tap to append,
@@ -3856,6 +4028,17 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ),
         ],
       ),
+      const SizedBox(height: AppSpacing.sm),
+      Text(
+        context.pick(
+          '点节点行选它做出口；点行尾 ⓘ 看详情（服务器/端口/延迟），'
+              '点 ⋯ 可编辑节点。手动节点改完真生效，订阅节点需复制为手动节点再改。',
+          'Tap a row to select the exit; tap ⓘ for details '
+              '(server / port / latency) and ⋯ to edit. Manual nodes '
+              'edit for real; subscription nodes must be copied first.',
+        ),
+        style: AppText.of(context).caption(),
+      ),
       const SizedBox(height: AppSpacing.md),
       if (_visibleNodes.isEmpty)
         _emptyState(
@@ -3910,6 +4093,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               node: nodes[i],
               detourName: _upstreamNameOf(nodes[i].id),
               onNodeMenu: () => _nodeMenu(nodes[i]),
+              onDetailTap: () => _openNodeDetail(nodes[i]),
               selected: nodes[i].id == _primaryCurrentNodeId,
               otherPoolNames: _otherPoolNamesOf(nodes[i].id),
               onTap: () => _selectNode(nodes[i]),
@@ -5643,12 +5827,17 @@ class _SearchSheet extends StatefulWidget {
     required this.groups,
     required this.nodes,
     this.currentNodeId,
+    this.onNodeDetail,
   });
 
   final String? currentNodeId;
   final List<SubscriptionSource> sources;
   final List<ExitGroup> groups;
   final List<ExitNode> nodes;
+
+  /// Row-tail ⓘ in search results: detail without locating /
+  /// selecting (tapping the row still locates the node).
+  final ValueChanged<ExitNode>? onNodeDetail;
 
   @override
   State<_SearchSheet> createState() => _SearchSheetState();
@@ -5785,6 +5974,9 @@ class _SearchSheetState extends State<_SearchSheet> {
                                     selected: n.id == widget.currentNodeId,
                                     extraDetail:
                                         '${n.regionName} · ${n.sourceName}',
+                                    onDetailTap: widget.onNodeDetail == null
+                                        ? null
+                                        : () => widget.onNodeDetail!(n),
                                     onTap: () => Navigator.of(context).pop(
                                       <String, String>{
                                         'type': 'node',

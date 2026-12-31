@@ -1,5 +1,6 @@
 /// Manual fault switching （手动故障切换）: one global switch
-/// (default on) for pool pins and rule-specified nodes alike;
+/// (default on) for pool group pins and direct single-node
+/// rule pins alike;
 /// manual pins are never probed on a timer and never move for
 /// latency — only a confirmed fault (evidence + directed retest,
 /// or two directed probes after a health failure) moves the pin
@@ -199,8 +200,9 @@ void main() {
 
   group('confirmed fault switching', () {
     test(
-        'pool pin: evidence + retest failure switches, stays manual, '
-        'mirroring rule follows, distinct rule untouched', () async {
+        'pool pin + same-node rule pin: evidence + retest failure '
+        'switches both own pins, stays manual, distinct rule '
+        'untouched', () async {
       final setupResult = await setup(probeResults: <String, ProbeResult>{
         'hk1': const ProbeResult(error: '连接超时'),
         'jp1': const ProbeResult(latencyMs: 60),
@@ -212,32 +214,43 @@ void main() {
         trigger: 'test',
         evidenceNodeIds: <String>{'hk1'},
       );
-      expect(switched, hasLength(1));
+      // v2: the mirror rule (same pin) migrated onto its own
+      // dedicated clone of the pool; template pool and
+      // dedicated pool are two manual pins and fault-switch
+      // independently — both move off the dead node.
+      expect(switched, hasLength(2));
       final ExitPool pool = engine.profile.poolById('pool-main')!;
       expect(pool.selectorType, SelectorType.manual);
       expect(pool.selectedNodeId, 'jp1', reason: 'fastest available member');
       final FlowPolicy mirror =
           engine.profile.policies.firstWhere((p) => p.id == 'pol-mirror');
-      expect(mirror.selectedNodeId, 'jp1');
+      expect(mirror.hasDirectPin, isFalse);
+      expect(mirror.selectedNodeId, isNull);
+      expect(engine.profile.poolById(mirror.poolId)!.selectedNodeId, 'jp1',
+          reason: 'mirror 专属池 pin 独立故障切换');
       final FlowPolicy rule =
           engine.profile.policies.firstWhere((p) => p.id == 'pol-rule');
       expect(rule.selectedNodeId, 'us1',
           reason: 'a rule pinning its own node is not overwritten');
-      // Persisted explanation, visible after a restart (settings).
-      expect(setupResult.app.settings.manualFailoverEvents, hasLength(1));
+      // Persisted explanations, visible after a restart (settings).
+      expect(setupResult.app.settings.manualFailoverEvents, hasLength(2));
       expect(
           engine.latestManualFailoverForPool('pool-main')?.fromNodeId, 'hk1');
       expect(
           engine.latestManualFailoverForPolicy('pol-mirror')?.toNodeId, 'jp1');
 
-      // User moves the pin by hand: the explanation clears.
+      // User moves the template pool pin by hand: its
+      // explanation clears; the mirror rule's dedicated-pool
+      // explanation is a different pin and stays.
       engine.setPoolSelector('pool-main',
           selectorType: SelectorType.manual, selectedNodeId: 'us1');
       expect(engine.latestManualFailoverForPool('pool-main'), isNull);
-      expect(setupResult.app.settings.manualFailoverEvents, isEmpty);
+      expect(setupResult.app.settings.manualFailoverEvents, hasLength(1));
+      expect(
+          engine.latestManualFailoverForPolicy('pol-mirror')?.toNodeId, 'jp1');
     });
 
-    test('rule-specified node switches only that rule', () async {
+    test('direct-pin node switches only that rule', () async {
       final setupResult = await setup(
         profile: _profile(
           poolSelector: SelectorType.auto,
@@ -343,11 +356,13 @@ void main() {
         probeCalls: calls,
       );
       final EngineController engine = setupResult.engine;
-      // Health-style directed check: pool pin and rule pin both
-      // probed; hk1 fails twice and switches, us1 is healthy.
+      // Health-style directed check: final pool pin, the
+      // mirror rule's dedicated pool pin (v2 clone) and the
+      // direct rule pin probed; hk1 fails twice and both
+      // manual pools switch, us1 is healthy.
       final List<ManualFailoverEvent> switched =
           await engine.checkManualFailover(trigger: 'health');
-      expect(switched, hasLength(1));
+      expect(switched, hasLength(2));
       expect(engine.profile.poolById('pool-main')!.selectedNodeId, 'jp1');
       final int callsAfterSwitch = calls.length;
       // Immediate re-check is debounced: no new probes.
@@ -385,7 +400,7 @@ void main() {
   });
 
   group('compiler probe path', () {
-    test('rule pin gets a probe user routed to its own selector', () {
+    test('direct pin gets a probe user routed to the node itself', () {
       final Map<String, dynamic> config = compileConfig(
         _profile(poolSelector: SelectorType.auto, poolSelected: null),
         <ProxyNode>[
@@ -410,7 +425,7 @@ void main() {
             (r['auth_user'] as List?)?.contains('probe-policy-pol-rule') ==
                 true,
       ) as Map;
-      expect(probeRule['outbound'], 'AI 服务出口');
+      expect(probeRule['outbound'], '美国 01');
       // Manual pool itself still compiles to a selector, never a
       // urltest sweep member.
       final Map<String, dynamic> manualConfig =

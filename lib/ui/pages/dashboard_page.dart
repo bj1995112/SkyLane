@@ -284,6 +284,8 @@ class _DashboardPageState extends State<DashboardPage>
     _lastStructuralSignature = _structuralSignature();
     engine.addListener(_onEngineChange);
     widget.controller.addListener(_onControllerChange);
+    // 首页可见时流量采样提 1 秒（问题4快车道）。
+    engine.setDashboardVisible(widget.active);
     _syncPulse();
     _syncTicker();
   }
@@ -376,6 +378,7 @@ class _DashboardPageState extends State<DashboardPage>
       _scheduleCardTick();
     }
     if (oldWidget.active != widget.active) {
+      engine.setDashboardVisible(widget.active);
       _syncPulse();
       _syncTicker();
       if (widget.active) {
@@ -470,6 +473,7 @@ class _DashboardPageState extends State<DashboardPage>
 
   @override
   void dispose() {
+    engine.setDashboardVisible(false);
     engine.removeListener(_onEngineChange);
     widget.controller.removeListener(_onControllerChange);
     _pulseStopTimer?.cancel();
@@ -1602,7 +1606,7 @@ class _DashboardPageState extends State<DashboardPage>
     final String poolModeLabel = pool == null
         ? ''
         : '${pool.name.endsWith('池') ? pool.name : context.pick('${pool.name}池', '${pool.name} pool')}'
-            ' · ${pool.isChain ? context.pick('代理链', 'Proxy chain') : context.tr(poolModeShortLabel(pool.selectorType))}';
+            ' · ${pool.isChain ? context.pick('代理链', 'Proxy chain') : poolModeBadgeLabel(context, pool.selectorType)}';
     final String regionLabel = node == null
         ? ''
         : node.regionName.isNotEmpty
@@ -1618,17 +1622,21 @@ class _DashboardPageState extends State<DashboardPage>
           ].join(' · ');
     final String probeTimeLabel = pool == null
         ? ''
-        : poolTimingLine(
-            lastProbeAt: engine.poolProbeTiming(pool).lastProbeAt,
-            nextProbeAt: engine.poolProbeTiming(pool).nextProbeAt,
-            lastAttemptAt: engine.poolProbeTiming(pool).lastAttemptAt,
-            lastAttemptAllFailed:
-                engine.poolProbeTiming(pool).lastAttemptAllFailed,
-            connected: connected,
-            manual: pool.selectorType == SelectorType.manual,
-            chain: pool.isChain,
-            manualFailoverEnabled: settings.manualFailoverEnabled,
-          );
+        : () {
+            // One ledger snapshot (no per-field recompute).
+            final timing = engine.poolProbeTiming(pool);
+            return poolTimingLine(
+              lastProbeAt: timing.lastProbeAt,
+              nextProbeAt: timing.nextProbeAt,
+              lastAttemptAt: timing.lastAttemptAt,
+              lastAttemptAllFailed: timing.lastAttemptAllFailed,
+              connected: connected,
+              manual: pool.selectorType == SelectorType.manual,
+              chain: pool.isChain,
+              manualFailoverEnabled: settings.manualFailoverEnabled,
+              probing: _probing || _poolSpeedTestingId == pool.id,
+            );
+          }();
     return ConnectionOrbNodeInfo(
       showNodeName: settings.connectionOrbShowNodeName,
       showPoolMode: settings.connectionOrbShowPoolMode,
@@ -1883,9 +1891,12 @@ class _DashboardPageState extends State<DashboardPage>
     );
   }
 
-  /// Always-dark 数据包河流 panel: current download / upload rates
-  /// over the two flowing streams (download in, upload out), so
-  /// the card reads the same in light and dark themes.
+  /// 数据包河流 panel: current download / upload rates over the
+  /// two flowing streams (download in, upload out). Connected
+  /// keeps the approved dark panel; disconnected switches to the
+  /// theme's own muted surface with primary text, so an idle
+  /// home page stays in the cream palette instead of showing
+  /// two dark navy blocks with washed-out rates.
   Widget _riverPanel(
     BuildContext context, {
     required List<TrafficPoint> history,
@@ -1907,15 +1918,23 @@ class _DashboardPageState extends State<DashboardPage>
       bps: uploadBps,
       color: TrafficRiverColors.upload,
     );
+    final SkyPalette palette = context.palette;
     return Container(
       key: const ValueKey<String>('traffic-packet-river-panel'),
       decoration: BoxDecoration(
-        gradient: const RadialGradient(
-          center: Alignment(-0.6, -1),
-          radius: 1.35,
-          colors: <Color>[Color(0xFF3B2F8F), Color(0xFF17142E)],
-          stops: <double>[0, 0.62],
-        ),
+        gradient: connected
+            ? const RadialGradient(
+                center: Alignment(-0.6, -1),
+                radius: 1.35,
+                colors: <Color>[Color(0xFF3B2F8F), Color(0xFF17142E)],
+                stops: <double>[0, 0.62],
+              )
+            : LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: <Color>[palette.surfaceElevated, palette.surfaceMuted],
+              ),
+        border: connected ? null : Border.all(color: palette.border),
         borderRadius: BorderRadius.circular(22),
       ),
       padding: const EdgeInsets.all(15),
@@ -1982,7 +2001,9 @@ class _DashboardPageState extends State<DashboardPage>
                       )
                     : context.pick(
                         '等待内核流量采样…', 'Waiting for core traffic samples…'),
-            style: AppText.of(context).caption(TrafficRiverColors.textMuted),
+            style: AppText.of(context).caption(
+              connected ? TrafficRiverColors.textMuted : palette.textSecondary,
+            ),
           ),
           // Keep the full peak / average labels available to
           // assistive tech and tests without breaking the graphic.
@@ -2012,6 +2033,7 @@ class _DashboardPageState extends State<DashboardPage>
     required Color color,
   }) {
     final bool upload = icon == Icons.arrow_upward;
+    final SkyPalette palette = context.palette;
     return Column(
       crossAxisAlignment:
           upload ? CrossAxisAlignment.end : CrossAxisAlignment.start,
@@ -2019,15 +2041,24 @@ class _DashboardPageState extends State<DashboardPage>
         Text(
           label,
           textAlign: upload ? TextAlign.end : TextAlign.start,
-          style: AppText.of(context).caption(TrafficRiverColors.textMuted),
+          // Disconnected the label keeps the stream's identity
+          // in the theme's AA accent tones; the rate itself is
+          // full-strength primary text, not white washed to
+          // 55% over a dark panel.
+          style: AppText.of(context).caption(
+            connected
+                ? TrafficRiverColors.textMuted
+                : (upload ? palette.accentCyan : palette.primarySolid),
+          ),
         ),
         Text(
           _formatRate(bps),
           textAlign: upload ? TextAlign.end : TextAlign.start,
           style: AppText.of(context).numeric(
             size: 24,
-            color: TrafficRiverColors.textPrimary
-                .withValues(alpha: connected ? 1 : 0.55),
+            color: connected
+                ? TrafficRiverColors.textPrimary
+                : palette.textPrimary,
           ),
         ),
       ],
@@ -2234,16 +2265,23 @@ class _DashboardPageState extends State<DashboardPage>
     required int totalBps,
   }) {
     final bool tappable = widget.onOpenInsights != null;
+    final SkyPalette palette = context.palette;
     return Container(
       key: const ValueKey<String>('traffic-live-flow-card'),
       decoration: BoxDecoration(
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
+          // Connected keeps the approved dark gradient;
+          // disconnected uses the theme's muted surface (same
+          // treatment as the river panel above) instead of a darker,
+          // desaturated navy that reads as a broken card on
+          // the cream canvas.
           colors: connected
               ? const <Color>[Color(0xFF241F4E), Color(0xFF1479A8)]
-              : const <Color>[Color(0xFF1B2138), Color(0xFF24475C)],
+              : <Color>[palette.surfaceElevated, palette.surfaceMuted],
         ),
+        border: connected ? null : Border.all(color: palette.border),
         borderRadius: BorderRadius.circular(26),
       ),
       padding: const EdgeInsets.all(17),
@@ -2255,7 +2293,7 @@ class _DashboardPageState extends State<DashboardPage>
             style: AppText.of(context).sectionTitle().copyWith(
                   fontSize: AppType.subtitle,
                   fontWeight: FontWeight.w700,
-                  color: Colors.white.withValues(alpha: connected ? 1 : 0.7),
+                  color: connected ? Colors.white : palette.textPrimary,
                 ),
           ),
           const SizedBox(height: 16),
@@ -2356,7 +2394,9 @@ class _DashboardPageState extends State<DashboardPage>
                           overflow: TextOverflow.ellipsis,
                           textAlign: TextAlign.right,
                           style: AppText.of(context).caption(
-                            const Color(0xFFD8E6FF),
+                            connected
+                                ? const Color(0xFFD8E6FF)
+                                : palette.textSecondary,
                           ),
                         )
                       : const SizedBox.shrink(),
@@ -2380,7 +2420,9 @@ class _DashboardPageState extends State<DashboardPage>
                           'internal, LAN and unidentified sources are '
                           'excluded.',
                     ),
-              style: AppText.of(context).caption(const Color(0xFFD8E6FF)),
+              style: AppText.of(context).caption(
+                connected ? const Color(0xFFD8E6FF) : palette.textSecondary,
+              ),
             ),
           ],
         ],
@@ -2396,11 +2438,16 @@ class _DashboardPageState extends State<DashboardPage>
     required String semanticsLabel,
     required VoidCallback? onTap,
   }) {
+    final SkyPalette palette = context.palette;
     final Widget body = Container(
       constraints: const BoxConstraints(minHeight: 82),
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.13),
+        // Translucent white on the connected dark card; a
+        // plain card surface on the disconnected muted card.
+        color:
+            connected ? Colors.white.withValues(alpha: 0.13) : palette.surface,
+        border: connected ? null : Border.all(color: palette.border),
         borderRadius: BorderRadius.circular(20),
       ),
       child: Column(
@@ -2412,14 +2459,17 @@ class _DashboardPageState extends State<DashboardPage>
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: AppText.of(context).bodySmall().copyWith(
-                  color: Colors.white,
+                  color: connected ? Colors.white : palette.textSecondary,
                   fontWeight: FontWeight.w600,
                 ),
           ),
           Text(
             '$count',
             textAlign: TextAlign.center,
-            style: AppText.of(context).numeric(size: 28, color: Colors.white),
+            style: AppText.of(context).numeric(
+              size: 28,
+              color: connected ? Colors.white : palette.textPrimary,
+            ),
           ),
         ],
       ),
@@ -2488,6 +2538,7 @@ class _DashboardPageState extends State<DashboardPage>
     String? detail,
   }) {
     final ValueChanged<InsightsOpenRequest>? open = widget.onOpenInsights;
+    final SkyPalette palette = context.palette;
     final Widget body = ConstrainedBox(
       constraints: BoxConstraints(
         minHeight: 48,
@@ -2510,7 +2561,9 @@ class _DashboardPageState extends State<DashboardPage>
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: AppText.of(context).bodySmall().copyWith(
-                      color: const Color(0xFFD8E6FF),
+                      color: connected
+                          ? const Color(0xFFD8E6FF)
+                          : palette.textSecondary,
                       fontWeight: FontWeight.w600,
                     ),
               ),
@@ -2518,7 +2571,10 @@ class _DashboardPageState extends State<DashboardPage>
             const SizedBox(width: 4),
             Text(
               '$count',
-              style: AppText.of(context).numeric(size: 16, color: Colors.white),
+              style: AppText.of(context).numeric(
+                size: 16,
+                color: connected ? Colors.white : palette.textPrimary,
+              ),
             ),
             if (detail != null) ...<Widget>[
               const SizedBox(width: 4),
@@ -2527,7 +2583,9 @@ class _DashboardPageState extends State<DashboardPage>
                   detail,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: AppText.of(context).caption(const Color(0xFFD8E6FF)),
+                  style: AppText.of(context).caption(
+                    connected ? const Color(0xFFD8E6FF) : palette.textSecondary,
+                  ),
                 ),
               ),
             ],
@@ -2674,17 +2732,28 @@ class _DashboardPageState extends State<DashboardPage>
 
   String _modeNote(BuildContext context, ExitPool pool) {
     final timing = engine.poolProbeTiming(pool);
-    return poolModeNote(
+    final String note = poolModeNote(
       context,
       type: pool.selectorType,
       interval: timing.interval,
       toleranceMs: timing.toleranceMs,
       manualFailoverEnabled: widget.controller.settings.manualFailoverEnabled,
     );
+    // 首页主池 segment edits the pool mode itself (simple
+    // group model): fallback traffic and every rule bound to
+    // this pool use it, so changing it affects them all.
+    final int bound = engine.profile.policies
+        .where((FlowPolicy p) => p.poolId == pool.id)
+        .length;
+    return '$note${context.pick(
+      '这是兜底池的池模式：兜底流量与共用本池的 $bound 条规则都用它，改这里会影响它们。',
+      "This is the fallback pool's mode: fallback traffic and "
+          'the $bound rules using this pool all use it.',
+    )}';
   }
 
-  /// 自动 / 智能 / 手动 segmented control governing the primary
-  /// pool. The note below follows the selected mode and reads
+  /// 自动 / 智能 / 手动 segmented control for the primary
+  /// (fallback) pool's mode. The note below follows the selected mode and reads
   /// interval / tolerance back from settings (the one source),
   /// so changing 测速与省电 updates this card with no second copy.
   Widget _exitModeSegment(BuildContext context, ExitPool pool) {
@@ -2776,7 +2845,7 @@ class _DashboardPageState extends State<DashboardPage>
           ),
           child: Text(
             otherMode
-                ? '当前为${_selectorLabel(pool.selectorType)}模式（策略页设置）。${_modeNote(context, pool)}'
+                ? '池模式为${_selectorLabel(pool.selectorType)}（策略页设置）。${_modeNote(context, pool)}'
                 : _modeNote(context, pool),
             style: AppText.of(context).bodySmall(),
           ),
@@ -2787,8 +2856,8 @@ class _DashboardPageState extends State<DashboardPage>
           // one settings field, flipping here flips everywhere.
           ManualFailoverSwitchRow(
             subtitle: context.pick(
-              '全局开关：改动立即生效，影响所有手动池和手动指定规则。',
-              'Global switch: applies immediately to every manual pool and pinned rule.',
+              '全局开关：改动立即生效，影响所有手动模式的池。',
+              'Global switch: applies immediately to every manual-mode pool.',
             ),
             value: widget.controller.settings.manualFailoverEnabled,
             onChanged: (bool v) => widget.controller.updateSettings(
@@ -2810,6 +2879,9 @@ class _DashboardPageState extends State<DashboardPage>
     SelectorType type,
   ) {
     if (pool.isChain || pool.selectorType == type) return;
+    final int boundRules = engine.profile.policies
+        .where((FlowPolicy p) => p.poolId == pool.id)
+        .length;
     final List<ProxyNode> members = engine.poolMembers(pool);
     if (type == SelectorType.manual) {
       final CurrentExit current = engine.currentExitOf(pool);
@@ -2821,7 +2893,8 @@ class _DashboardPageState extends State<DashboardPage>
             selectorType: SelectorType.manual, selectedNodeId: memberId);
         showSkySnackBar(
           context,
-          '已切换为手动 · 固定${current.isDirect ? '直连 DIRECT' : '拦截 REJECT'}'
+          '池模式已切换为手动 · 固定${current.isDirect ? '直连 DIRECT' : '拦截 REJECT'}'
+          '（影响共用本池的 $boundRules 条规则）'
           '${connected ? '，配置热重载中' : '，下次连接生效'}',
         );
         return;
@@ -2835,7 +2908,8 @@ class _DashboardPageState extends State<DashboardPage>
       _selectPoolNode(pool, node);
       showSkySnackBar(
         context,
-        '已切换为手动 · 固定 ${node.name}'
+        '池模式已切换为手动 · 固定 ${node.name}'
+        '（影响共用本池的 $boundRules 条规则）'
         '${connected ? '，配置热重载中' : '，下次连接生效'}',
       );
       return;
@@ -2844,8 +2918,8 @@ class _DashboardPageState extends State<DashboardPage>
     showSkySnackBar(
       context,
       type == SelectorType.auto
-          ? '已恢复自动选择${connected ? '，配置热重载中' : '，下次连接生效'}'
-          : '已切换为智能选择${connected ? '，配置热重载中' : '，下次连接生效'}',
+          ? '池模式已恢复自动选择（影响共用本池的 $boundRules 条规则）${connected ? '，配置热重载中' : '，下次连接生效'}'
+          : '池模式已切换为智能选择（影响共用本池的 $boundRules 条规则）${connected ? '，配置热重载中' : '，下次连接生效'}',
     );
   }
 
@@ -2867,6 +2941,7 @@ class _DashboardPageState extends State<DashboardPage>
         lastAttemptAt: timing.lastAttemptAt,
         lastAttemptAllFailed: timing.lastAttemptAllFailed,
         connected: connected,
+        probing: _probing || _poolSpeedTestingId == pool.id,
       ));
     }
     return parts.join(' · ');
@@ -3001,8 +3076,7 @@ class _DashboardPageState extends State<DashboardPage>
         for (final FlowPolicy policy in engine.profile.policies)
           if (policy.enabled &&
               policy.action.type == FlowActionType.route &&
-              policy.selectorType == SelectorType.manual &&
-              policy.selectedNodeId != null)
+              policy.hasDirectPin)
             policy,
       ];
 
@@ -3012,9 +3086,18 @@ class _DashboardPageState extends State<DashboardPage>
   /// idle pools fold behind one row so the card stays one
   /// screen.
   Widget _otherRoutes(BuildContext context, {required ExitPool? primary}) {
+    // Rule-generated pools (auto-saved when a rule edit changed
+    // the pool definition) live in the proxy page's folded
+    // section, not here: they would otherwise pile up under
+    // 网络出口/其他路线 on every mode switch. Preset and
+    // hand-built pools sync here as before; the primary/final
+    // pool above is unaffected, and a rule hitting a generated
+    // pool still shows its node as the current exit.
     final List<ExitPool> others = <ExitPool>[
       for (final ExitPool pool in engine.profile.pools)
-        if (pool.id != primary?.id) pool,
+        if (pool.id != primary?.id &&
+            !(pool.generatedByRule && pool.id != engine.profile.finalPoolId))
+          pool,
     ];
     final List<ExitPool> active = others.where(_poolInUse).toList();
     final List<ExitPool> idle =
@@ -3352,6 +3435,9 @@ class _DashboardPageState extends State<DashboardPage>
       globalProbeUrl: engine.globalProbeUrl,
       probeUrlTester: (String url) =>
           engine.probeUrlReachable(url, poolId: pool.id),
+      boundRuleCount: engine.profile.policies
+          .where((FlowPolicy pol) => pol.poolId == pool.id)
+          .length,
     );
     if (result == null || !mounted) return;
     if (result.deleteRequested) {
@@ -3362,8 +3448,15 @@ class _DashboardPageState extends State<DashboardPage>
       );
       return;
     }
+    final int boundRules = engine.profile.policies
+        .where((FlowPolicy pol) => pol.poolId == result.pool!.id)
+        .length;
     engine.upsertPool(result.pool!);
-    showSkySnackBar(context, '出口池「${result.pool!.name}」已保存');
+    showSkySnackBar(
+      context,
+      '出口池「${result.pool!.name}」已保存；成员共享，'
+      '成员与池模式共用，影响共用它的 $boundRules 条规则',
+    );
   }
 
   Future<void> _speedTestPool(ExitPool pool) async {
@@ -3399,17 +3492,25 @@ class _DashboardPageState extends State<DashboardPage>
 
   /// The standard proxy-pool expansion template for [pool],
   /// complete and unchanged. With [onSelectionOverride]
-  /// （规则指定） only a member tap's save target differs: it
-  /// reports the pick instead of pinning the pool.
+  /// （规则指定） only the write targets differ: a member tap
+  /// is a direct pin for that rule, and the 池模式 segment
+  /// reports through [onDraftModeChanged] (changing the mode
+  /// clones a new pool for the rule; the shared pool is not
+  /// rewritten). [draftSelector] is the segment's shown mode.
   Widget _poolPanel(
     ExitPool pool, {
     String? selectionOverrideId,
     ValueChanged<String>? onSelectionOverride,
     ValueChanged<String>? onMemberPinned,
+    SelectorType? draftSelector,
+    void Function(SelectorType type, String? selectedNodeId)?
+        onDraftModeChanged,
   }) {
     return PoolExpansionPanel(
       key: ValueKey<String>('pool-panel-${pool.id}'),
-      group: _poolGroup(pool),
+      group: draftSelector == null
+          ? _poolGroup(pool)
+          : _poolGroup(pool).copyWith(mode: poolModeLabelOf(draftSelector)),
       nodes: widget.exits,
       isPool: true,
       connected: connected,
@@ -3422,6 +3523,7 @@ class _DashboardPageState extends State<DashboardPage>
       detourNameOf: _detourName,
       selectionOverrideId: selectionOverrideId,
       onSelectionOverride: onSelectionOverride,
+      onDraftModeChanged: onDraftModeChanged,
       onMemberPinned: onSelectionOverride != null
           ? null
           : (String nodeId) {
@@ -3479,8 +3581,9 @@ class _DashboardPageState extends State<DashboardPage>
           children: <Widget>[
             PoolCardHeader(
               name: pool.name,
-              modeLabel:
-                  pool.isChain ? '代理链' : poolModeShortLabel(pool.selectorType),
+              modeLabel: pool.isChain
+                  ? '代理链'
+                  : poolModeBadgeLabel(context, pool.selectorType),
               modeColor: pool.isChain
                   ? AppColors.accentViolet
                   : poolModeColor(context, pool.selectorType),
@@ -3509,6 +3612,7 @@ class _DashboardPageState extends State<DashboardPage>
                 manualFailoverEnabled:
                     widget.controller.settings.manualFailoverEnabled,
                 compact: true,
+                probing: _poolSpeedTestingId == pool.id,
               ),
               latencyText: exitById[node?.id]?.latencyLabel ?? '无',
               latencyColor: node == null ||
@@ -3609,26 +3713,15 @@ class _DashboardPageState extends State<DashboardPage>
 
   /// Rule-pinned exit picker: the corresponding pool's
   /// standard expansion template, complete and unchanged —
-  /// tapping a member rewrites only this policy's pinned
-  /// node, never the pool's own selector or other rules
-  /// sharing the pool.
+  /// tapping a member is a direct pin for this policy (no new
+  /// pool); changing the 池模式 segment edits this rule's
+  /// dedicated pool in place, leaving the template pool and
+  /// its other rules untouched.
   void _showRuleNodePicker(BuildContext context, FlowPolicy policy) {
     final ExitPool? pool = engine.profile.poolById(policy.poolId);
     if (pool == null) return;
     void pick(String nodeId, String label) {
-      engine.applyProfile(
-        engine.profile.copyWith(
-          policies: <FlowPolicy>[
-            for (final FlowPolicy p in engine.profile.policies)
-              p.id == policy.id
-                  ? p.copyWith(
-                      selectorType: SelectorType.manual,
-                      selectedNodeId: nodeId,
-                    )
-                  : p,
-          ],
-        ),
-      );
+      engine.updatePolicy(policy.id, selectedNodeId: nodeId);
       Navigator.of(context).pop();
       showSkySnackBar(context, '规则「${policy.name}」指定节点已改为 $label');
     }
@@ -3636,9 +3729,9 @@ class _DashboardPageState extends State<DashboardPage>
     _showSheet(
       context,
       title: policy.name,
-      subtitle: '规则指定节点：与「代理」页同一出口池面板，'
-          '点按节点改为该规则的固定出口，'
-          '不影响「${pool.name}」池本身的选择。',
+      subtitle: '规则指定节点：与「代理」页同一出口池面板。'
+          '点按节点 = 指定单个节点直达固定，不建池；改池模式只改本规则专属池，'
+          '原池「${pool.name}」与其他规则不动。',
       children: <Widget>[
         if (pool.isChain) ...<Widget>[
           const _SheetEmpty(
@@ -3651,23 +3744,86 @@ class _DashboardPageState extends State<DashboardPage>
             _specialPickerRow(
               key: 'rule-picker-reject',
               label: '拦截 REJECT',
-              detail: '本规则手动固定拦截，命中流量直接拒绝',
+              detail: '指定拦截直达固定，命中流量直接拒绝，不建池',
               picked: policy.selectedNodeId == kRejectMemberId,
               onTap: () => pick(kRejectMemberId, '拦截 REJECT'),
             ),
         ] else
-          _poolPanel(
-            pool,
-            selectionOverrideId: policy.selectedNodeId,
-            onSelectionOverride: (String nodeId) {
-              final String label = nodeId == kDirectMemberId
-                  ? '直连 DIRECT'
-                  : nodeId == kRejectMemberId
-                      ? '拦截 REJECT'
-                      : engine.nodes
-                          .firstWhere((ProxyNode n) => n.id == nodeId)
-                          .name;
-              pick(nodeId, label);
+          Builder(
+            builder: (BuildContext context) {
+              ExitPool currentPool = pool;
+              SelectorType draftSelector =
+                  policy.hasDirectPin ? SelectorType.manual : pool.selectorType;
+              return StatefulBuilder(
+                builder: (BuildContext context, StateSetter setSheetState) {
+                  return _poolPanel(
+                    currentPool,
+                    selectionOverrideId: policy.selectedNodeId,
+                    draftSelector: draftSelector,
+                    onDraftModeChanged: (SelectorType type, String? sel) {
+                      if (type == SelectorType.manual) {
+                        // 指定单个节点： direct pin, no pool.
+                        if (sel != null) {
+                          final String label = sel == kDirectMemberId
+                              ? '直连 DIRECT'
+                              : sel == kRejectMemberId
+                                  ? '拦截 REJECT'
+                                  : engine.nodes
+                                      .firstWhere((ProxyNode n) => n.id == sel)
+                                      .name;
+                          pick(sel, label);
+                        }
+                        return;
+                      }
+                      if (type == currentPool.selectorType &&
+                          draftSelector != SelectorType.manual) {
+                        return;
+                      }
+                      // 改池模式： edit the rule's dedicated pool
+                      // in place (clone the template once only if
+                      // this rule does not own one yet); never a
+                      // new pool per switch, template untouched.
+                      engine.updatePolicy(
+                        policy.id,
+                        poolId: currentPool.id,
+                        clearSelectedNodeId: true,
+                      );
+                      final FlowPolicy? bound = engine.profile.policies
+                          .where((FlowPolicy p) => p.id == policy.id)
+                          .firstOrNull;
+                      final ExitPool? dedicated =
+                          engine.profile.poolById(bound?.poolId);
+                      if (dedicated != null) {
+                        engine.setPoolSelector(
+                          dedicated.id,
+                          selectorType: type,
+                          selectedNodeId: dedicated.selectedNodeId,
+                        );
+                        setSheetState(() {
+                          currentPool = engine.profile.poolById(dedicated.id) ??
+                              dedicated;
+                          draftSelector = type;
+                        });
+                        showSkySnackBar(
+                          context,
+                          '规则「${policy.name}」专属池已切到'
+                          '${poolModeLabelOf(type)}，原模板池未改动',
+                        );
+                      }
+                    },
+                    onSelectionOverride: (String nodeId) {
+                      final String label = nodeId == kDirectMemberId
+                          ? '直连 DIRECT'
+                          : nodeId == kRejectMemberId
+                              ? '拦截 REJECT'
+                              : engine.nodes
+                                  .firstWhere((ProxyNode n) => n.id == nodeId)
+                                  .name;
+                      pick(nodeId, label);
+                    },
+                  );
+                },
+              );
             },
           ),
       ],
@@ -3681,7 +3837,9 @@ class _DashboardPageState extends State<DashboardPage>
     _showSheet(
       context,
       title: pool.name,
-      subtitle: '与「代理」页同一出口池面板：模式、成员、测速、编辑都在这里。',
+      subtitle: '与「代理」页同一出口池面板：池模式、成员、测速、编辑都在这里；'
+          '改池模式或成员会影响共用本池的 '
+          '${engine.profile.policies.where((FlowPolicy p) => p.poolId == pool.id).length} 条规则。',
       children: <Widget>[
         _poolPanel(
           pool,

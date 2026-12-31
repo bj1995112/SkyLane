@@ -45,7 +45,9 @@ RoutingProfile _daily() =>
 
 KernelConnectionEvent _event({
   String outbound = '香港节点1',
-  List<String> chain = const <String>['香港节点1', 'AI池'],
+  // Scene migration clones the AI rule onto its dedicated
+  // pool named after the rule, so the chain head is that name.
+  List<String> chain = const <String>['香港节点1', 'AI 服务'],
 }) =>
     KernelConnectionEvent(
       type: 0,
@@ -151,7 +153,7 @@ void main() {
       engine.debugIngestKernelEvent(
           KernelConnectionsEvent(<KernelConnectionEvent>[_event()]));
       expect(engine.outboundHits, hasLength(1));
-      expect(engine.outboundHits.single.outbound, 'AI池');
+      expect(engine.outboundHits.single.outbound, 'AI 服务');
       expect(engine.outboundHits.single.finalOutbound, '香港节点1');
       final List<PolicyDiagnosis> diags =
           diagnosePolicies(engine.profile, engine.outboundHits);
@@ -175,25 +177,30 @@ void main() {
       expect(engine.outboundHits, isEmpty);
     });
 
-    test('selector-clone policy label is <policy>出口', () {
+    test('legacy smart rule migrates to a cloned pool head label', () {
       final RoutingProfile daily = _daily();
-      final RoutingProfile cloned = daily.copyWith(policies: <FlowPolicy>[
-        for (final FlowPolicy p in daily.policies)
-          if (p.id == 'policy-ai')
-            p.copyWith(selectorType: SelectorType.smart)
-          else
-            p,
-      ]);
+      // Simple group model: a legacy per-rule smart selector
+      // over the auto AI pool migrates to a cloned smart pool
+      // named after the rule; the head tag is that pool's name.
+      final RoutingProfile cloned = migrateProfileSimpleGroups(
+        daily.copyWith(policies: <FlowPolicy>[
+          for (final FlowPolicy p in daily.policies)
+            if (p.id == 'policy-ai')
+              p.copyWith(selectorType: SelectorType.smart)
+            else
+              p,
+        ]),
+      );
       final FlowPolicy ai =
           cloned.policies.firstWhere((p) => p.id == 'policy-ai');
-      expect(policyOutboundTagLabel(cloned, ai), 'AI 服务出口');
+      expect(policyOutboundTagLabel(cloned, ai), 'AI 服务');
       final List<PolicyDiagnosis> diags = diagnosePolicies(
         cloned,
         const <OutboundHits>[
           OutboundHits(
-            outbound: 'AI 服务出口',
+            outbound: 'AI 服务',
             finalOutbound: '香港节点1',
-            chain: <String>['香港节点1', 'AI 服务出口'],
+            chain: <String>['香港节点1', 'AI 服务'],
             outboundType: 'vless',
             rule: '',
             connections: 2,

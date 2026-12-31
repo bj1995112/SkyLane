@@ -841,11 +841,13 @@ class _AutomationPageState extends State<_AutomationPage> {
   @override
   Widget build(BuildContext context) {
     return ListView(
-      padding: const EdgeInsets.fromLTRB(
+      // See dashboard: safe-area inset stacks under the floating
+      // nav, so add it on top of pageBottom.
+      padding: EdgeInsets.fromLTRB(
         AppSpacing.page,
         AppSpacing.page,
         AppSpacing.page,
-        AppSpacing.pageBottom,
+        AppSpacing.pageBottom + MediaQuery.viewPaddingOf(context).bottom,
       ),
       children: <Widget>[
         Align(

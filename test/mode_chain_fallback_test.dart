@@ -1,10 +1,11 @@
 /// Mode wording / follow-global fallback / chain degradation /
-/// pool-mode policy sync / DIRECT-REJECT specification
+/// simple-group pool mode / DIRECT-REJECT specification
 /// regressions: every surface must describe and compile the
 /// same truth (urltest approximations named as such, fallback
 /// really following the global final, broken chains failing
-/// closed instead of skipping hops, pool mode changes syncing
-/// only mirroring policies, DIRECT/REJECT pins persisting).
+/// closed instead of skipping hops, pool mode changes moving
+/// sharing rules without rewriting rule fields, direct
+/// DIRECT/REJECT pins persisting).
 library;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -185,13 +186,13 @@ void main() {
             .where((o) => (o['tag'] as String).contains('链路')),
         isEmpty,
       );
-      final Map<String, dynamic> chain =
-          _outbounds(result.config).firstWhere((o) => o['tag'] == 'ChainPool');
-      expect(chain['type'], 'selector');
+      expect(_outbounds(result.config).where((o) => o['tag'] == 'ChainPool'),
+          isEmpty,
+          reason: 'broken chain emits no outbound');
       expect(result.warnings.map((w) => w.code), contains('chain_hop_missing'));
     });
 
-    test('policy selector differing from a chain pool clones nothing', () {
+    test('legacy rule selector over a chain pool is inert', () {
       final RoutingProfile profile = _profile(
         pools: <ExitPool>[
           ExitPool(
@@ -277,7 +278,7 @@ void main() {
     });
   });
 
-  group('pool mode change syncs only mirroring policies', () {
+  group('pool mode change moves only that pool, rules untouched', () {
     EngineController engineWith() {
       final EngineController engine =
           EngineController(store: MemoryEngineStateStore());
@@ -298,22 +299,36 @@ void main() {
       return engine;
     }
 
-    void expectSynced(EngineController engine) {
+    void expectRulesUntouched(EngineController engine) {
+      // The template pool group moved; rule fields are never
+      // rewritten. Migration already cloned every pool-bound
+      // rule onto its own dedicated pool (mirror included) and
+      // turned the manual pin into a direct pin, so none of
+      // them moves with this template pool.
+      expect(
+          engine.profile.poolById('pool')!.selectorType, SelectorType.manual);
+      expect(engine.profile.poolById('pool')!.selectedNodeId, 'n1');
       final Map<String, FlowPolicy> byId = <String, FlowPolicy>{
         for (final FlowPolicy p in engine.profile.policies) p.id: p,
       };
-      expect(byId['mirror']!.selectorType, SelectorType.manual);
-      expect(byId['mirror']!.selectedNodeId, 'n1');
-      expect(byId['own-selector']!.selectorType, SelectorType.failover);
-      expect(byId['own-pin']!.selectorType, SelectorType.manual);
-      expect(byId['own-pin']!.selectedNodeId, 'n2');
+      expect(byId['mirror']!.hasDirectPin, isFalse);
+      expect(byId['mirror']!.poolId, isNot('pool'));
+      expect(engine.profile.poolById(byId['mirror']!.poolId)!.selectorType,
+          SelectorType.auto,
+          reason: 'mirror 的专属池不跟随模板池改模式');
+      expect(byId['own-selector']!.hasDirectPin, isFalse);
+      expect(byId['own-selector']!.poolId, isNot('pool'));
+      expect(
+          engine.profile.poolById(byId['own-selector']!.poolId)!.selectorType,
+          SelectorType.failover);
+      expect(byId['own-pin']!.directNodeId, 'n2');
     }
 
-    test('setPoolSelector (panel/dashboard) preserves overrides', () {
+    test('setPoolSelector moves the group, not rule fields', () {
       final EngineController engine = engineWith();
       engine.setPoolSelector('pool',
           selectorType: SelectorType.manual, selectedNodeId: 'n1');
-      expectSynced(engine);
+      expectRulesUntouched(engine);
     });
 
     test('upsertPool (pool editor save) follows the same rule', () {
@@ -322,7 +337,7 @@ void main() {
             selectorType: SelectorType.manual,
             selectedNodeId: 'n1',
           ));
-      expectSynced(engine);
+      expectRulesUntouched(engine);
     });
 
     test('chain pool selector/exclusion edits are no-ops', () {
@@ -381,14 +396,15 @@ void main() {
       final Map<String, dynamic> pool =
           _outbounds(direct).firstWhere((o) => o['tag'] == 'Pool');
       expect(pool['default'], 'direct');
-      expect(_ruleFor(direct, 'a.example')['outbound'], 'Pool');
+      // The rule's own DIRECT pin is a direct route.
+      expect(_ruleFor(direct, 'a.example')['outbound'], 'direct');
 
       final Map<String, dynamic> reject =
           compileConfig(profileWith(kRejectMemberId), <ProxyNode>[_node('n1')]);
       expect(_ruleFor(reject, 'a.example')['action'], 'reject');
     });
 
-    test('policy DIRECT/REJECT pins compile as specified', () {
+    test('direct DIRECT/REJECT pins compile as specified', () {
       final RoutingProfile profile = _profile(
         pools: <ExitPool>[
           ExitPool(
@@ -409,14 +425,11 @@ void main() {
       );
       final Map<String, dynamic> config =
           compileConfig(profile, <ProxyNode>[_node('n1')]);
-      final String outbound = _ruleFor(config, 'a.example')['outbound'];
-      final Map<String, dynamic> clone =
-          _outbounds(config).firstWhere((o) => o['tag'] == outbound);
-      expect(clone['default'], 'direct');
+      expect(_ruleFor(config, 'a.example')['outbound'], 'direct');
       expect(_ruleFor(config, 'b.example')['action'], 'reject');
     });
 
-    test('DIRECT pin without a DIRECT member falls back, not first proxy', () {
+    test('direct DIRECT pin needs no pool DIRECT member', () {
       final RoutingProfile profile = _profile(
         pools: <ExitPool>[
           ExitPool(id: 'pool', name: 'Pool', nodeIds: <String>['n1']),
@@ -430,7 +443,7 @@ void main() {
       );
       final Map<String, dynamic> config =
           compileConfig(profile, <ProxyNode>[_node('n1')]);
-      expect(_ruleFor(config, 'a.example')['outbound'], 'Good');
+      expect(_ruleFor(config, 'a.example')['outbound'], 'direct');
     });
   });
 }

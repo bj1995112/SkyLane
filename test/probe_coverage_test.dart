@@ -1,10 +1,13 @@
 /// Probe coverage batch: onOpen waits for first frames and
 /// retries refusals (generation marked only on acceptance —
-/// covered in kernel_not_ready_defense_test), the ledger stamps
-/// only on member coverage, unmeasured members keep a pool due,
-/// picker-open补测 for auto pools, _onGroups write-back when the
-/// shared store has no record, NodePickerList live refresh, and
-/// the manual 测速本池 sweep + button.
+/// covered in kernel_not_ready_defense_test), node-level ledger
+/// expiry (a pool is due when any member entry is missing /
+/// expired;补测 probes only the expired members, never the
+/// whole pool — no 75%-coverage stamp), unmeasured members keep
+/// a pool due, picker-open补测 for auto pools, _onGroups
+/// write-back when the shared store has no record,
+/// NodePickerList live refresh, and the manual 测速本池 sweep +
+/// button.
 library;
 
 import 'dart:io';
@@ -111,6 +114,7 @@ void main() {
     List<ExitPool> pools, {
     String finalPoolId = 'pool-a',
     NodeBatchProbe? nodeBatchProbe,
+    NodeUrlProbe? nodeUrlProbe,
   }) async {
     final dir = await Directory.systemTemp.createTemp('skylane-coverage');
     addTearDown(() => dir.deleteTemp());
@@ -123,6 +127,11 @@ void main() {
       rulesetBudget: const Duration(milliseconds: 50),
       exitProbeRetryDelays: const <Duration>[Duration(milliseconds: 10)],
       nodeBatchProbe: nodeBatchProbe,
+      // Default: per-node补测 path unavailable (whole-group
+      // fallback), so no test fires a real HttpClient through
+      // the mixed port. Node-level tests inject a recording
+      // probe and assert exactly which members were补测ed.
+      nodeUrlProbe: nodeUrlProbe ?? (node, url) async => null,
     );
     addTearDown(engine.dispose);
     await Future<void>.delayed(Duration.zero);
@@ -143,6 +152,7 @@ void main() {
   }
 
   test('ledger stamps only on coverage: one fresh member stays due', () async {
+    final List<String> probed = <String>[];
     final (app, engine) = await connectedEngine(
       <ProxyNode>[node('hk1'), node('hk2'), node('hk3'), node('hk4')],
       <ExitPool>[
@@ -152,6 +162,10 @@ void main() {
           nodeIds: <String>['hk1', 'hk2', 'hk3', 'hk4'],
         ),
       ],
+      nodeUrlProbe: (ProxyNode n, String url) async {
+        probed.add(n.id);
+        return const ProbeResult(latencyMs: 80);
+      },
     );
     app.recordLatencies(
         <String, int?>{'hk1': 100, 'hk2': 100, 'hk3': 100, 'hk4': 100});
@@ -160,6 +174,8 @@ void main() {
 
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     // Partial round: only hk1 fresh, the rest an hour old.
+    // Node-level expiry: one fresh member does not make the
+    // pool fresh — the pool stays due (next probe in the past).
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       groupReport('PoolA', <String, (int, int)>{
         'HK1': (90, nowSec),
@@ -168,13 +184,17 @@ void main() {
         'HK4': (100, nowSec - 3600),
       }),
     ]));
-    final int before = urlTestCalls;
-    foregroundReturn(engine);
-    await waitFor(
-        () => urlTestCalls > before, 'partial coverage does not suppress补测');
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    final ExitPool poolA = engine.profile.poolById('pool-a')!;
+    expect(
+      engine.poolProbeTiming(poolA).nextProbeAt!.isAfter(DateTime.now()),
+      isFalse,
+      reason: 'one fresh member: pool still due, not stamped fresh',
+    );
 
-    // 3/4 fresh = 75% coverage: stamps, returns go quiet.
+    // 3/4 fresh: the old 75%-coverage stamp is gone. A
+    // foreground return补测s only the expired member (hk4);
+    // fresh members are not re-probed and no whole-group
+    // urlTestGroup trigger fires.
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       groupReport('PoolA', <String, (int, int)>{
         'HK1': (90, nowSec),
@@ -183,14 +203,29 @@ void main() {
         'HK4': (100, nowSec - 3600),
       }),
     ]));
+    final int before = urlTestCalls;
+    foregroundReturn(engine);
+    await waitFor(() => probed.isNotEmpty, 'expired member补测');
     await Future<void>.delayed(const Duration(milliseconds: 50));
-    final int stamped = urlTestCalls;
+    expect(probed, <String>['hk4'],
+        reason: 'only the expired node is补测ed, fresh nodes untouched');
+    expect(urlTestCalls, before, reason: 'no whole-pool group trigger');
+
+    //补测 landed in the node ledger: every member fresh now,
+    // returns go quiet and next probe is in the future.
+    expect(
+      engine.poolProbeTiming(poolA).nextProbeAt!.isAfter(DateTime.now()),
+      isTrue,
+      reason: 'all members fresh: not due, must not read 已到期',
+    );
     foregroundReturn(engine);
     await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(urlTestCalls, stamped, reason: 'coverage stamp suppresses due');
+    expect(probed, <String>['hk4'], reason: 'fresh pool: no re-probe');
+    expect(urlTestCalls, before);
   });
 
   test('unmeasured member keeps pool due despite coverage stamp', () async {
+    final List<String> probed = <String>[];
     final (app, engine) = await connectedEngine(
       <ProxyNode>[node('hk1'), node('hk2'), node('hk3'), node('hk4')],
       <ExitPool>[
@@ -200,11 +235,18 @@ void main() {
           nodeIds: <String>['hk1', 'hk2', 'hk3', 'hk4'],
         ),
       ],
+      nodeUrlProbe: (ProxyNode n, String url) async {
+        probed.add(n.id);
+        return const ProbeResult(latencyMs: 80);
+      },
     );
     app.recordLatencies(<String, int?>{'hk1': 100, 'hk2': 100, 'hk3': 100});
     await waitFor(() => urlTestCalls >= 1, 'onOpen probe');
     await Future<void>.delayed(const Duration(milliseconds: 50));
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    // hk1-hk3 fresh in the ledger, hk4 never measured: no
+    // coverage stamp can cover hk4, the pool stays due and a
+    // foreground return补测s hk4 alone.
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       groupReport('PoolA', <String, (int, int)>{
         'HK1': (90, nowSec),
@@ -215,14 +257,18 @@ void main() {
     expect(engine.poolHasUnmeasuredMember(engine.profile.pools.first), isTrue);
     final int before = urlTestCalls;
     foregroundReturn(engine);
-    await waitFor(() => urlTestCalls > before, 'unmeasured member is due');
+    await waitFor(() => probed.isNotEmpty, 'unmeasured member补测');
     await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(probed, <String>['hk4'], reason: 'only the unmeasured node is补测ed');
+    expect(urlTestCalls, before, reason: 'no whole-pool group trigger');
+    expect(app.latencyOf('hk4')?.latencyMs, 80);
+    expect(engine.poolHasUnmeasuredMember(engine.profile.pools.first), isFalse);
 
-    app.recordLatencies(<String, int?>{'hk4': 110});
-    final int settled = urlTestCalls;
+    // All measured + fresh in the ledger: returns go quiet.
     foregroundReturn(engine);
     await Future<void>.delayed(const Duration(milliseconds: 120));
-    expect(urlTestCalls, settled, reason: 'all measured + stamped = quiet');
+    expect(probed, <String>['hk4'], reason: 'all measured + fresh = quiet');
+    expect(urlTestCalls, before);
   });
 
   test('_onGroups writes back when shared store has no record', () async {
@@ -255,6 +301,7 @@ void main() {
   });
 
   test('picker-open补测: auto + unmeasured only, debounced', () async {
+    final List<String> probed = <String>[];
     final (app, engine) = await connectedEngine(
       <ProxyNode>[node('hk1'), node('hk2')],
       <ExitPool>[
@@ -267,10 +314,20 @@ void main() {
           selectedNodeId: 'hk1',
         ),
       ],
+      nodeUrlProbe: (ProxyNode n, String url) async {
+        probed.add(n.id);
+        return const ProbeResult(latencyMs: 80);
+      },
     );
     app.recordLatencies(<String, int?>{'hk1': 100});
     await waitFor(() => urlTestCalls >= 1, 'onOpen probe');
     await Future<void>.delayed(const Duration(milliseconds: 50));
+    // hk1 fresh in the node ledger at this pool's URL; hk2
+    // still unmeasured. Picker-open补测 must probe hk2 only.
+    final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
+      groupReport('PoolA', <String, (int, int)>{'HK1': (90, nowSec)}),
+    ]));
     final int before = urlTestCalls;
     expect(engine.maybeProbePoolOnPickerOpen('pool-m'), isFalse,
         reason: 'manual pool never auto-probes');
@@ -278,16 +335,15 @@ void main() {
         reason: 'auto pool with unmeasured member sweeps on open');
     expect(engine.maybeProbePoolOnPickerOpen('pool-a'), isFalse,
         reason: 'in-flight / debounce coalesces reopen');
-    await waitFor(() => urlTestCalls > before, 'picker sweep fired');
-    // Complete the sweep; now every member is measured.
-    final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
-      groupReport('PoolA', <String, (int, int)>{
-        'HK1': (90, nowSec),
-        'HK2': (95, nowSec),
-      }),
-    ]));
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await waitFor(() => probed.isNotEmpty, 'picker补测 fired');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    expect(probed, <String>['hk2'],
+        reason: 'only the unmeasured node is补测ed, fresh hk1 untouched');
+    expect(urlTestCalls, before, reason: 'no whole-pool group trigger');
+    expect(app.latencyOf('hk2')?.latencyMs, 80);
+    // Complete: every member measured, no补测 on reopen.
+    expect(engine.poolHasUnmeasuredMember(engine.profile.poolById('pool-a')!),
+        isFalse);
     expect(engine.maybeProbePoolOnPickerOpen('pool-a'), isFalse,
         reason: 'all measured: no补测');
   });

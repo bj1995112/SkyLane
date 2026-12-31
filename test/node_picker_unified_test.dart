@@ -4,7 +4,9 @@
 // - SpecialNodePickerRow is the one DIRECT / REJECT row.
 // - 首页其他路线 white-base colourful mini-cards show 下次测速
 //   for auto pools on a full-width caption line, and manual
-//   pools never show 下次测速.
+//   pools never show 下次测速. v2: rules bind dedicated pools
+//   (hidden from 其他路线）, so the template pools fold as
+//   闲置路线 until expanded.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
@@ -13,6 +15,7 @@ import 'package:skylane/core/models.dart';
 import 'package:skylane/data/app_controller.dart';
 import 'package:skylane/data/home_cards.dart';
 import 'package:skylane/data/node_view.dart';
+import 'package:skylane/platform/kernel_channel.dart';
 import 'package:skylane/ui/mock_data.dart';
 import 'package:skylane/ui/pages/dashboard_page.dart';
 import 'package:skylane/ui/widgets/node_picker.dart';
@@ -132,6 +135,10 @@ void main() {
       _node('1', '香港 01', 'HK'),
       _node('2', '日本 01', 'JP'),
     ];
+    // Nodes live in the app data layer (as in the real app) so
+    // the kernel group report below does not wipe engine nodes
+    // when it writes latencies back through the controller.
+    controller.state.manualNodes.addAll(nodes);
     controller.recordLatencyOutcomes(
       <String, ({int? ms, String? error})>{
         '1': (ms: 90, error: null),
@@ -168,6 +175,33 @@ void main() {
       ),
     );
     engine.setNodes(nodes);
+    // Probe timing cites the node+URL ledger, not the latency
+    // store: seed it through the real entry — a kernel urltest
+    // group report for the 自动池 template, stamped now. The
+    // rules above bind dedicated clones of 自动池/手动池， so
+    // both templates are idle routes on the home card.
+    final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
+      KernelGroup(
+        tag: '自动池',
+        type: 'urltest',
+        selected: '日本 01',
+        items: <KernelGroupItem>[
+          KernelGroupItem(
+            tag: '香港 01',
+            type: 'vless',
+            urlTestDelayMs: 90,
+            urlTestTimeSec: nowSec,
+          ),
+          KernelGroupItem(
+            tag: '日本 01',
+            type: 'vless',
+            urlTestDelayMs: 60,
+            urlTestTimeSec: nowSec,
+          ),
+        ],
+      ),
+    ]));
 
     tester.view.physicalSize = const Size(780, 3600);
     tester.view.devicePixelRatio = 2.0;
@@ -198,6 +232,13 @@ void main() {
         ),
       ),
     );
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.takeException(), isNull);
+    // v2: the rules' dedicated pools never pile into 其他路线；
+    // their template pools fold behind 闲置路线 until expanded.
+    expect(find.text('闲置路线 2'), findsOneWidget);
+    await tester.ensureVisible(find.text('闲置路线 2'));
+    await tester.tap(find.text('闲置路线 2'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
 

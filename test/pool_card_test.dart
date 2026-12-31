@@ -1,8 +1,87 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:skylane/app/app_theme.dart';
+import 'package:skylane/app/l10n.dart';
 import 'package:skylane/core/models.dart';
 import 'package:skylane/ui/widgets/pool_card.dart';
+
+/// Pumps one pool card header at [width] with page padding, the
+/// way the 代理 / 策略 / 首页 cards sit on screen.
+Future<void> _pumpPoolCard(
+  WidgetTester tester, {
+  double width = 360,
+  double textScale = 1,
+  String language = 'zh-Hans',
+  String name = '流媒体池',
+  String modeLabel = '自动',
+  String regionCode = 'JP',
+  String currentLabel = '当前 🇯🇵 日本高速02|BGP|流媒体',
+  String metaLine = '45节点 · 健康40',
+  String timingLine = '02:18 已测 · 下次 02:33',
+  String latencyText = '122 ms',
+}) async {
+  tester.view.physicalSize = Size(width, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    SkyL10n(
+      language: language,
+      child: MaterialApp(
+        theme: AppTheme.light(),
+        builder: (BuildContext context, Widget? child) => MediaQuery(
+          data: MediaQuery.of(context)
+              .copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.page),
+              child: PoolCardHeader(
+                name: name,
+                modeLabel: modeLabel,
+                modeColor: AppColors.accentBlue,
+                regionCode: regionCode,
+                currentLabel: currentLabel,
+                metaLine: metaLine,
+                timingLine: timingLine,
+                latencyText: latencyText,
+                latencyColor: Colors.green,
+                expanded: false,
+                onTap: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+}
+
+bool _exceeded(WidgetTester tester, String text) {
+  final RenderParagraph paragraph =
+      tester.renderObject<RenderParagraph>(find.text(text).first);
+  return paragraph.didExceedMaxLines;
+}
+
+/// The approved card elements all stay: flag badge, pool name,
+/// mode chip, latency, chevron and the probe-timing line.
+void _expectCardElements(
+  WidgetTester tester, {
+  required String name,
+  required String modeLabel,
+  required String latencyText,
+  required String detailLine,
+}) {
+  expect(find.text(name), findsOneWidget);
+  expect(find.text(modeLabel), findsOneWidget);
+  expect(find.text(latencyText), findsOneWidget);
+  expect(find.byIcon(Icons.expand_more), findsOneWidget);
+  expect(find.text(detailLine), findsOneWidget);
+  expect(tester.takeException(), isNull);
+}
 
 void main() {
   testWidgets('pool mode note: numeric, honest, one interval wording',
@@ -42,33 +121,146 @@ void main() {
       contains('不分摊连接'),
     );
     expect(poolModeShortLabel(SelectorType.smart), '智能');
+    // Simple group model: the badge is the bare pool mode,
+    // no 默认· prefix implying a per-rule mode layer.
+    expect(poolModeBadgeLabel(ctx, SelectorType.smart), '智能');
   });
 
-  testWidgets('PoolCardHeader: three lines, long name ellipsizes',
+  testWidgets('PoolCardHeader: real long node name wraps in full at 360',
       (WidgetTester tester) async {
-    tester.view.physicalSize = const Size(360, 640);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.reset);
-    await tester.pumpWidget(MaterialApp(
-      theme: AppTheme.light(),
-      home: Scaffold(
-        body: PoolCardHeader(
-          name: '流媒体池超长名称超长名称超长名称',
-          modeLabel: '自动',
-          modeColor: AppColors.accentBlue,
-          regionCode: 'JP',
-          currentLabel: '当前 日本专线01|BGP|流媒体超长节点名',
-          metaLine: '45节点 · 健康40',
-          timingLine: '02:18 已测 · 下次 02:33',
-          latencyText: '122 ms',
-          latencyColor: Colors.green,
-          expanded: false,
-          onTap: () {},
-        ),
-      ),
-    ));
-    expect(find.text('自动'), findsOneWidget);
-    expect(find.textContaining('下次 02:33'), findsOneWidget);
+    await _pumpPoolCard(tester);
+    // The badge shows 🇯🇵, so the node name does not repeat it;
+    // the 当前 prefix semantics stay.
+    const String shown = '当前 日本高速02|BGP|流媒体';
+    expect(find.text(shown), findsOneWidget);
+    expect(find.text('🇯🇵'), findsOneWidget);
+    final Text current = tester.widget<Text>(find.text(shown));
+    expect(current.maxLines, 2);
+    // Rendered in full across two lines, not ellipsized.
+    expect(_exceeded(tester, shown), isFalse);
+    expect(
+      tester.getSize(find.text(shown)).height,
+      greaterThan(AppType.bodySmall * 1.4 * 1.5),
+    );
+    _expectCardElements(
+      tester,
+      name: '流媒体池',
+      modeLabel: '自动',
+      latencyText: '122 ms',
+      detailLine: '45节点 · 健康40 · 02:18 已测 · 下次 02:33',
+    );
+  });
+
+  testWidgets('PoolCardHeader: short name keeps the one-line card height',
+      (WidgetTester tester) async {
+    await _pumpPoolCard(tester);
+    final double longHeight =
+        tester.getSize(find.byType(PoolCardHeader)).height;
+    await _pumpPoolCard(tester, currentLabel: '当前 🇯🇵 日本01');
+    expect(find.text('当前 日本01'), findsOneWidget);
+    expect(_exceeded(tester, '当前 日本01'), isFalse);
+    final double shortHeight =
+        tester.getSize(find.byType(PoolCardHeader)).height;
+    // Wrapping is a cap, not a floor: the short card is exactly
+    // one current-node line shorter than the wrapped one.
+    expect(longHeight - shortHeight, greaterThan(10));
+    _expectCardElements(
+      tester,
+      name: '流媒体池',
+      modeLabel: '自动',
+      latencyText: '122 ms',
+      detailLine: '45节点 · 健康40 · 02:18 已测 · 下次 02:33',
+    );
+  });
+
+  testWidgets('PoolCardHeader: flag stripping variants',
+      (WidgetTester tester) async {
+    // No space between flag and name.
+    await _pumpPoolCard(tester, currentLabel: '当前 🇯🇵日本高速02|BGP|流媒体');
+    expect(find.text('当前 日本高速02|BGP|流媒体'), findsOneWidget);
+    expect(find.text('🇯🇵'), findsOneWidget);
+
+    // Chain label: only the first hop's flag is de-duplicated,
+    // later hops keep theirs (the badge does not show them).
+    await _pumpPoolCard(
+      tester,
+      currentLabel: '🇯🇵 日本01 → 🇺🇸 美国01',
+      modeLabel: '代理链',
+    );
+    expect(find.text('日本01 → 🇺🇸 美国01'), findsOneWidget);
+
+    // Subdivision flag (England) strips as one emoji.
+    await _pumpPoolCard(
+      tester,
+      regionCode: 'GB',
+      currentLabel: '当前 \u{1F3F4}\u{E0067}\u{E0062}\u{E0065}'
+          '\u{E006E}\u{E0067}\u{E007F} 伦敦01',
+    );
+    expect(find.text('当前 伦敦01'), findsOneWidget);
+
+    // No flag badge: the emoji is the only region cue, keep it.
+    await _pumpPoolCard(tester, regionCode: '');
+    expect(find.text('当前 🇯🇵 日本高速02|BGP|流媒体'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PoolCardHeader: 320 narrow screen at 1.3x and 2x text',
+      (WidgetTester tester) async {
+    for (final double scale in <double>[1.3, 2]) {
+      await _pumpPoolCard(tester, width: 320, textScale: scale);
+      const String shown = '当前 日本高速02|BGP|流媒体';
+      expect(find.text(shown), findsOneWidget, reason: 'scale $scale');
+      expect(
+        tester.widget<Text>(find.text(shown)).maxLines,
+        2,
+        reason: 'scale $scale',
+      );
+      // No overflow crash and every approved element survives;
+      // past two lines the ellipsis cap still applies at 2x.
+      _expectCardElements(
+        tester,
+        name: '流媒体池',
+        modeLabel: '自动',
+        latencyText: '122 ms',
+        detailLine: '45节点 · 健康40 · 02:18 已测 · 下次 02:33',
+      );
+    }
+  });
+
+  testWidgets('PoolCardHeader: English variant wraps in full at 360',
+      (WidgetTester tester) async {
+    await _pumpPoolCard(
+      tester,
+      language: 'en',
+      name: 'Streaming pool',
+      currentLabel: 'Current 🇯🇵 Japan 02|BGP|Media',
+      metaLine: '45 nodes · 40 healthy',
+      timingLine: '02:18 tested · next 02:33',
+    );
+    const String shown = 'Current Japan 02|BGP|Media';
+    expect(find.text(shown), findsOneWidget);
+    expect(find.text('🇯🇵'), findsOneWidget);
+    expect(_exceeded(tester, shown), isFalse);
+    _expectCardElements(
+      tester,
+      name: 'Streaming pool',
+      modeLabel: 'Auto',
+      latencyText: '122 ms',
+      detailLine: '45 nodes · 40 healthy · 02:18 tested · next 02:33',
+    );
+
+    // English on the narrow screen at 1.3x: still no overflow.
+    await _pumpPoolCard(
+      tester,
+      width: 320,
+      textScale: 1.3,
+      language: 'en',
+      name: 'Streaming pool',
+      currentLabel: 'Current 🇯🇵 Japan 02|BGP|Media',
+      metaLine: '45 nodes · 40 healthy',
+      timingLine: '02:18 tested · next 02:33',
+    );
+    expect(find.text(shown), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

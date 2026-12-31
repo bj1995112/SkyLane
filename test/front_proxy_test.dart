@@ -577,7 +577,10 @@ void main() {
       expect(find.byKey(const ValueKey<String>('front-path-diagram')),
           findsOneWidget);
       expect(find.text('前置 · 经「C节点」中转（自带）'), findsOneWidget);
-      expect(find.text('出口 · 出口池'), findsOneWidget);
+      // v2: the rule exits through its own dedicated pool
+      // （名=规则名）, cloned from the 出口池 template — the
+      // diagram names the dedicated pool, not the template.
+      expect(find.text('出口 · 流媒体'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey<String>('chain-hops-switch')));
       await tester.pump(const Duration(milliseconds: 400));
@@ -616,17 +619,30 @@ void main() {
       final FlowPolicy saved = engine.profile.policies.single;
       expect(saved.chainHops, hasLength(1));
       expect(saved.chainHops.single.mode, ChainFrontMode.pool);
+      // Default preselection must skip the exit's clone-source
+      // template （出口池） and land on the real front pool.
       expect(saved.chainPoolId, 'front');
+      // Saving the chain edits the dedicated pool in place:
+      // still exactly the two templates + the dedicated pool,
+      // bound to the rule, template untouched.
+      expect(engine.profile.pools, hasLength(3));
+      expect(saved.poolId, isNot('exit'));
+      expect(engine.profile.poolById(saved.poolId)?.name, '流媒体');
+      expect(engine.profile.poolById('exit')?.nodeIds, <String>['a']);
       expect(find.textContaining('经「前置池」池中转'), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
     });
 
     testWidgets('no usable front pool: create one and it is selected',
         (WidgetTester tester) async {
+      // v2: the exit's clone-source template is a distinct
+      // pool that can front, so a truly front-less fixture
+      // needs every non-exit pool empty (the dedicated exit
+      // pool itself is blocked as 当前出口池）.
       final EngineController engine = await pumpEditor(
         tester,
         pools: <ExitPool>[
-          ExitPool(id: 'exit', name: '出口池', nodeIds: ['a']),
+          ExitPool(id: 'exit', name: '出口池', nodeIds: const []),
           ExitPool(id: 'empty', name: '空池', nodeIds: const []),
         ],
         policy: uiPolicy(),
@@ -695,7 +711,11 @@ void main() {
       expect(find.textContaining('空池 · 自动 · 无可用节点，不能当前置'), findsOneWidget);
       expect(find.textContaining('拦截池 · 手动 · 当前固定为拦截（REJECT），不能当前置'),
           findsOneWidget);
-      expect(find.textContaining('出口池 · 自动 · 当前出口池，不能同时当前置'), findsOneWidget);
+      // v2: the blocked exit is the rule's dedicated pool
+      // （流媒体）; its clone-source template （出口池） is a
+      // distinct pool and stays selectable as a front.
+      expect(find.textContaining('流媒体 · 自动 · 当前出口池，不能同时当前置'), findsOneWidget);
+      expect(find.textContaining('出口池 · 自动 · 1 个节点'), findsOneWidget);
       await tester.tap(find.textContaining('前置池 · 自动').last);
       await tester.pump(const Duration(milliseconds: 400));
 
@@ -716,7 +736,8 @@ void main() {
       await tester.pump(const Duration(seconds: 5));
     });
 
-    testWidgets('manual section: status sentence, no global switch',
+    testWidgets(
+        'manual section: status sentence + standard panel global switch',
         (WidgetTester tester) async {
       await pumpEditor(
         tester,
@@ -730,7 +751,10 @@ void main() {
       );
       expect(find.textContaining('全局手动故障切换：'), findsOneWidget);
       expect(find.textContaining('在设置和出口池面板改'), findsOneWidget);
-      expect(find.byType(ManualFailoverSwitchRow), findsNothing);
+      // The rule editor reuses the standard pool panel
+      // unchanged, and that template carries the one global
+      // manual-failover switch row in manual mode.
+      expect(find.byType(ManualFailoverSwitchRow), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
     });
   });

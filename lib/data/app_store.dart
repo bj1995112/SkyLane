@@ -1829,6 +1829,8 @@ class StoredState {
     Map<String, NodeOverride>? nodeOverrides,
     Map<String, SubscriptionRollback>? subscriptionRollbacks,
     this.preRestoreSnapshot,
+    this.poolSelfHealSnapshot,
+    this.poolSelfHealHandledFingerprint,
     this.manualEnabled = true,
     this.homeCards,
     this.activeProfile,
@@ -1971,6 +1973,59 @@ class StoredState {
   /// Local recovery aid, not exported in backups.
   PreRestoreSnapshot? preRestoreSnapshot;
 
+  /// Pre-heal snapshot of the active profile taken by the
+  /// load-time fallback-pool self-heal (see
+  /// [applyPoolSelfHealOnLoad]): `{capturedAt, profileId,
+  /// profile}` where `profile` is the whole pre-heal
+  /// [RoutingProfile] JSON. Persisted so the heal stays
+  /// rollback-able across restarts ([rollbackPoolSelfHeal]);
+  /// cleared on rollback or dismiss. Null when no heal is
+  /// outstanding.
+  Map<String, dynamic>? poolSelfHealSnapshot;
+
+  /// Fingerprint of the anomalous pool state already healed
+  /// or already advised about (see
+  /// [poolSelfHealFingerprint]). Persisted so the same state
+  /// produces its explanation exactly once and a rolled-back
+  /// heal is not re-applied on the next launch; a different
+  /// corruption fingerprints differently and heals again.
+  String? poolSelfHealHandledFingerprint;
+
+  /// The self-heal outcome applied/advised by this load, for
+  /// the UI to present once (the same text is in
+  /// [loadNotices]). Transient, never serialised.
+  PoolSelfHealResult? lastPoolSelfHeal;
+
+  /// True when this load changed the document for pool
+  /// self-heal / pool-id repair and the repaired document
+  /// should be persisted (AppStore already writes it back
+  /// best-effort; the controller may also treat this as a
+  /// repaired load). Transient, never serialised.
+  bool poolSelfHealApplied = false;
+
+  /// Rolls the active profile back to the pre-heal snapshot.
+  /// The restored state's fingerprint is recorded as handled
+  /// first, so the next load does not simply heal it again;
+  /// the user can still fix the pools by hand. Returns false
+  /// when no snapshot is outstanding.
+  bool rollbackPoolSelfHeal() {
+    final Object? raw = poolSelfHealSnapshot?['profile'];
+    if (raw is! Map) return false;
+    final RoutingProfile restored = RoutingProfile.fromJson(
+      raw.map(
+          (dynamic k, dynamic v) => MapEntry<String, dynamic>(k.toString(), v)),
+    );
+    activeProfile = restored;
+    poolSelfHealHandledFingerprint = poolSelfHealFingerprint(restored);
+    poolSelfHealSnapshot = null;
+    return true;
+  }
+
+  /// Accepts the heal and drops its rollback snapshot.
+  void dismissPoolSelfHeal() {
+    poolSelfHealSnapshot = null;
+  }
+
   /// Human-readable load-time notices (migration, salvage,
   /// backup restore, pre-heal archive, future-schema refusal).
   /// Transient, never serialised; the controller surfaces them
@@ -2048,6 +2103,10 @@ class StoredState {
               .map((k, v) => MapEntry<String, dynamic>(k, v.toJson())),
         if (preRestoreSnapshot != null)
           'preRestoreSnapshot': preRestoreSnapshot!.toJson(),
+        if (poolSelfHealSnapshot != null)
+          'poolSelfHealSnapshot': poolSelfHealSnapshot,
+        if (poolSelfHealHandledFingerprint != null)
+          'poolSelfHealHandledFingerprint': poolSelfHealHandledFingerprint,
         'settings': settings.toJson(),
       };
 
@@ -2139,6 +2198,12 @@ class StoredState {
       preRestoreSnapshot: json['preRestoreSnapshot'] is Map
           ? PreRestoreSnapshot.fromJson(asMap(json['preRestoreSnapshot']))
           : null,
+      poolSelfHealSnapshot: json['poolSelfHealSnapshot'] is Map &&
+              (json['poolSelfHealSnapshot'] as Map).isNotEmpty
+          ? asMap(json['poolSelfHealSnapshot'])
+          : null,
+      poolSelfHealHandledFingerprint:
+          json['poolSelfHealHandledFingerprint']?.toString(),
       settings: AppSettings.fromJson(asMap(json['settings'])),
     );
   }
@@ -2930,6 +2995,80 @@ Map<String, dynamic> _migrateV1ToV2(Map<String, dynamic> doc) {
   return out;
 }
 
+/// Load-time pool repair, run on every parsed document
+/// before it reaches the controller:
+///
+///  * pool-id repairs [RoutingProfile.fromJson] already made
+///    (duplicate/empty ids re-keyed) are surfaced as a load
+///    notice instead of staying silent;
+///  * the active profile goes through [healFallbackPool]
+///    against the full node count. Strong evidence heals
+///    (imported definition split to `Proxy（订阅）`, catch-all
+///    restored include-all + auto, references untouched),
+///    weak evidence only advises. Either way the explanation
+///    is added to [StoredState.loadNotices] exactly once for
+///    that anomalous state: the fingerprint is persisted in
+///    [StoredState.poolSelfHealHandledFingerprint], a heal's
+///    pre-state snapshot in
+///    [StoredState.poolSelfHealSnapshot] for rollback, and
+///    [StoredState.lastPoolSelfHeal] carries the structured
+///    event for the UI. A state whose fingerprint is already
+///    handled — including one the user rolled back — is left
+///    exactly as found.
+///
+/// Returns true when the document changed (heal applied,
+/// advisory recorded, or pool-id repairs to persist), so the
+/// caller writes the repaired document back once instead of
+/// re-detecting the same state on every launch. Other entry
+/// points that materialise a [StoredState] outside
+/// [AppStore.load] (backup restore) should call this too
+/// before persisting.
+bool applyPoolSelfHealOnLoad(StoredState state) {
+  bool changed = false;
+  final List<String> repairs = <String>[
+    ...?state.activeProfile?.loadPoolIdRepairs,
+    for (final RoutingProfile profile in state.userScenarios)
+      ...profile.loadPoolIdRepairs,
+    for (final SubscriptionTemplate template
+        in state.subscriptionTemplates) ...<String>[
+      ...template.profile.loadPoolIdRepairs,
+      ...?template.baseProfile?.loadPoolIdRepairs,
+    ],
+    for (final RoutingProfile profile in state.importedProfileBases.values)
+      ...profile.loadPoolIdRepairs,
+  ];
+  if (repairs.isNotEmpty) {
+    state.loadNotices.add(
+      '出口池 id 已修复（${repairs.length} 处）：${repairs.join('；')}',
+    );
+    changed = true;
+  }
+  final RoutingProfile? active = state.activeProfile;
+  if (active != null) {
+    final PoolSelfHealResult result = healFallbackPool(
+      active,
+      totalNodeCount: state.allNodes.length,
+    );
+    if (result.needsAttention &&
+        result.fingerprint != state.poolSelfHealHandledFingerprint) {
+      state.poolSelfHealHandledFingerprint = result.fingerprint;
+      state.lastPoolSelfHeal = result;
+      if (result.changed) {
+        state.activeProfile = result.profile;
+        state.poolSelfHealSnapshot = <String, dynamic>{
+          'capturedAt': DateTime.now().toIso8601String(),
+          'profileId': active.id,
+          'profile': result.snapshotJson,
+        };
+      }
+      if (result.notice != null) state.loadNotices.add(result.notice!);
+      changed = true;
+    }
+  }
+  if (changed) state.poolSelfHealApplied = true;
+  return changed;
+}
+
 /// Reads/writes [StoredState] as one JSON file, with two
 /// rotating backup generations (`<file>.bak.1`, `<file>.bak.2`)
 /// refreshed on every save. Load prefers a complete document:
@@ -3185,6 +3324,24 @@ class AppStore {
     }
     state.healedPolicyCount = _rawPolicyCount(json) - _statePolicyCount(state);
     if (state.healedPolicyCount < 0) state.healedPolicyCount = 0;
+    // Pool self-heal / pool-id repair: apply once, explain
+    // once (loadNotices + lastPoolSelfHeal), and write the
+    // repaired document back so the same anomalous state is
+    // not re-detected — and re-explained — on every launch.
+    // The pre-heal snapshot rides inside the document for
+    // rollback; the rotating backups keep the original too.
+    // Best-effort: a failed write-back leaves the in-memory
+    // repair in place and says so, rather than failing load.
+    if (applyPoolSelfHealOnLoad(state)) {
+      try {
+        await saveEncoded(
+          jsonEncode(state.toJson()),
+          blockedReason: state.loadBlockedReason,
+        );
+      } catch (_) {
+        state.loadNotices.add('出口池修复结果未能保存，下次启动会再次检测');
+      }
+    }
     // Heal truncation (>2000 policies in one profile) is lossy:
     // archive the original document first and say so, instead of
     // letting the controller persist the truncated state over
