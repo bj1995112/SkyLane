@@ -18,6 +18,8 @@ import '../../data/qr_scanner.dart';
 import '../../platform/kernel_channel.dart';
 import '../../data/subscription_service.dart';
 import '../mock_data.dart';
+import '../widgets/card_style_picker.dart';
+import '../widgets/card_system.dart';
 import '../widgets/chain_hops_editor.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/locate_current.dart';
@@ -144,11 +146,14 @@ core.ProxyNode? singleShareLinkNodeForSelfBuilt(
 }
 
 /// 代理 — large title with speed-test / search actions and a black
-/// circular add button, segmented 订阅·N / 分组·N / 全部·N capsule,
-/// subscription cards, purpose groups and the flat node list.
-/// Adding goes through a drawer: six dashed cards in a 2x3 grid
-/// （链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, with 本地文件 /
-/// 粘贴配置 kept as secondary entries at the drawer bottom.
+/// circular add button, segmented 订阅·N / 出口·N / 全部·N capsule,
+/// subscription cards, exit cards （专属 / 共用 / 单一） and the flat
+/// node list (ungrouped nodes are a filter on 全部， not a card).
+/// Adding goes through the + drawer: six dashed cards in a 2x3 grid
+/// （链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, 本地文件 /
+/// 粘贴配置 as secondary entries, and exit creation （新建出口池 /
+/// 新建代理链 / 按地区生成） folded into the same drawer instead of
+/// a button row on the 出口 tab.
 /// Importing a
 /// subscription that also carries strategy data asks for the import
 /// scope in a sheet stacked over the import sheet.
@@ -237,7 +242,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       ];
   String _sortMode = '延迟评分';
 
-  /// 全部 segment filter capsule: 全部 / 可用 / 收藏.
+  /// 全部 segment filter: 全部 / 可用 / 收藏 / 未分组
+  /// （未分组 = 不在任何出口池中的节点， formerly its own card
+  /// on the 出口 tab).
   String _nodeFilter = '全部';
 
   /// Node-list paging: subscriptions can carry thousands of
@@ -245,7 +252,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
   /// render one page and grow by a page per 显示更多 tap.
   static const int _nodePageSize = 60;
   int _allNodesCap = _nodePageSize;
-  final Map<String, int> _groupCaps = <String, int>{};
 
   Widget _showMoreRow(int shown, int total, VoidCallback onMore) {
     if (shown >= total) return const SizedBox.shrink();
@@ -331,17 +337,28 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     });
   }
 
-  /// Group cards expanded inline (pool id / 'ungrouped').
+  /// Exit cards expanded inline (pool id / 'single-<policyId>').
   final Set<String> _expandedGroups = <String>{};
 
-  /// 规则专属池 fold on 代理 → 分组： collapsed by default so
-  /// rule-dedicated pools never mix with the fallback / manual
-  /// pools in the main list.
-  /// Exit-kind filter: 全部 / 专属 / 共用 / 单一.
+  /// Shared pools whose 使用本池的规则 fold is open (pool id);
+  /// collapsed by default so a shared pool card stays one card
+  /// until the user wants the per-rule detach entries.
+  final Set<String> _expandedSharedRules = <String>{};
+
+  /// Subscription cards expanded inline (source id); collapsed
+  /// by default to name + format/node-count route summary, tap
+  /// the header to expand quota / update info and operations.
+  final Set<String> _expandedSources = <String>{};
+
+  /// Shared-rule rows expanded inline (policy id); collapsed
+  /// to name + route, tap to expand the detach operations.
+  final Set<String> _expandedSharedRuleRows = <String>{};
+
+  /// Exit-kind filter on 代理 → 出口： 全部 / 专属 / 共用 / 单一.
   String _exitKindFilter = '全部';
 
   /// Disabled dedicated pools （规则已关闭的专属池） are hidden
-  /// from 代理 → 分组 by default; the 显示已停用 switch at the
+  /// from 代理 → 出口 by default; the 显示已停用 switch at the
   /// top of the tab reveals them so they can be inspected
   /// and deleted.
   bool _showDisabledPools = false;
@@ -354,11 +371,26 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           ?.inactiveDedicatedPoolIds ??
       const <String>{};
 
-  /// Group count as shown: disabled dedicated pools count
-  /// only while 显示已停用 is on.
-  int get _shownGroupCount => _showDisabledPools
-      ? _groups.length
-      : _groups.where((ExitGroup g) => !_disabledPoolIds.contains(g.id)).length;
+  /// Single-node exits （单一）: route rules pinned to one node,
+  /// shown as their own cards on the 出口 tab.
+  List<core.FlowPolicy> get _singlePolicies => <core.FlowPolicy>[
+        for (final core.FlowPolicy policy
+            in widget.engine?.profile.policies ?? const <core.FlowPolicy>[])
+          if (policy.action.type == core.FlowActionType.route &&
+              policy.hasDirectPin)
+            policy,
+      ];
+
+  /// 出口 segment count: the same caliber as the tab's 全部
+  /// filter chip (shown pools + single-node exits); disabled
+  /// dedicated pools count only while 显示已停用 is on.
+  int get _shownExitCount =>
+      (_showDisabledPools
+          ? _groups.length
+          : _groups
+              .where((ExitGroup g) => !_disabledPoolIds.contains(g.id))
+              .length) +
+      _singlePolicies.length;
   final Set<String> _updatingIds = <String>{};
 
   @override
@@ -826,6 +858,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       list = list.where((ExitNode n) => n.latencyMs > 0).toList();
     } else if (_nodeFilter == '收藏') {
       list = list.where((ExitNode n) => _isFavorite(n.id)).toList();
+    } else if (_nodeFilter == '未分组') {
+      final Set<String> ungroupedIds =
+          _ungroupedNodes.map((ExitNode n) => n.id).toSet();
+      list = list.where((ExitNode n) => ungroupedIds.contains(n.id)).toList();
     }
     if (q.isNotEmpty) {
       list = list
@@ -1479,10 +1515,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Add drawer: six dashed cards (2 columns x 3 rows: 链接 / 扫码 /
-  /// 协议地址 / 自建节点 / 端点 / 局域网）, same in the empty and
-  /// populated states; 本地文件 / 粘贴配置 stay reachable as secondary
-  /// entries at the bottom so no import path is lost.
+  /// Add drawer （右上角 +): six dashed cards (2 columns x 3 rows:
+  /// 链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, same in the
+  /// empty and populated states; 本地文件 / 粘贴配置 stay reachable
+  /// as secondary entries, and exit creation （新建出口池 /
+  /// 新建代理链 / 按地区生成） lives here too — the 出口 tab no
+  /// longer carries its own creation button row.
   Future<void> _openAddSheet() async {
     final String? action = await showModalBottomSheet<String>(
       context: context,
@@ -1509,6 +1547,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         await _startEndpoint();
       case 'lan':
         await _startLanShare();
+      case 'pool':
+        await _openPoolEditor();
+      case 'chain':
+        await _openChainEditor();
+      case 'region':
+        await _regenerateRegionPools();
     }
   }
 
@@ -2113,6 +2157,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             _menuTile(sheetContext, Icons.ios_share_outlined, '分享节点', 'share'),
             _menuTile(
               sheetContext,
+              Icons.palette_outlined,
+              '单卡样式',
+              'cardStyle',
+              subtitle: '只改这一张节点卡的外观与信息样式，恢复默认跟随全局',
+            ),
+            _menuTile(
+              sheetContext,
               Icons.delete_outline,
               '删除节点',
               'delete',
@@ -2139,6 +2190,13 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
           _isFavorite(node.id)
               ? '已全局收藏 ${node.name}，全部池置顶'
               : '已取消全局收藏 ${node.name}',
+        );
+      case 'cardStyle':
+        await showCardStyleEditorSheet(
+          context,
+          scope: CardStyleScope.proxy,
+          slotId: 'node.${node.id}',
+          slotLabel: node.name,
         );
       case 'detour':
         await _pickDetour(node);
@@ -2407,7 +2465,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  /// Tapping a node on 全部 / 未分组 pins it as the default
+  /// Tapping a node on 全部 (incl. the 未分组 filter) pins it
+  /// as the default
   /// pool's manual exit — the same pool the home card governs,
   /// so the highlight, home exit and real traffic agree. A node
   /// outside the default pool asks before joining it; nothing
@@ -2566,34 +2625,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     }
   }
 
-  /// 定位当前 inside 未分组： same glow, scoped to that card.
-  Future<void> _locateCurrentUngrouped(List<ExitNode> nodes) async {
-    final String? nodeId = _primaryCurrentNodeId;
-    final int index =
-        nodeId == null ? -1 : nodes.indexWhere((ExitNode n) => n.id == nodeId);
-    if (index < 0) {
-      showSkySnackBar(
-        context,
-        context.pick('默认出口的当前节点不在未分组中',
-            'The default current node is not in the ungrouped list'),
-      );
-      return;
-    }
-    setState(() {
-      _expandedGroups.add('ungrouped');
-      final int cap = _groupCaps['ungrouped'] ?? _nodePageSize;
-      if (cap <= index) _groupCaps['ungrouped'] = index + 1;
-      _highlightId = nodeId;
-    });
-    _highlightTimer?.cancel();
-    _highlightTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _highlightId = null);
-    });
-    await WidgetsBinding.instance.endOfFrame;
-    if (!mounted) return;
-    await scrollRowIntoView(context, _rowKey('ungrouped', nodeId!));
-  }
-
   /// Filter/sort drawer for 全部： 显示范围 + 排序， applied
   /// immediately, drawer stays open for a second change.
   void _openAllFilterDrawer() {
@@ -2601,9 +2632,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       context,
       title: '筛选与排序',
       footerNote: context.pick(
-        '「收藏」只含全局收藏；仅本池收藏只在对应池内置顶，不出现在这里。',
+        '「收藏」只含全局收藏；仅本池收藏只在对应池内置顶，不出现在这里。'
+            '「未分组」是不在任何出口池中的节点。',
         'Favorites here means global favorites only; pool-only '
-            'favorites pin inside their pool.',
+            'favorites pin inside their pool. Ungrouped means '
+            'nodes in no exit pool.',
       ),
       sections: (BuildContext sheetContext) => <Widget>[
         StatefulBuilder(
@@ -2620,7 +2653,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 const DrawerSectionLabel('显示范围'),
-                for (final String filter in const <String>['全部', '可用', '收藏'])
+                for (final String filter in const <String>[
+                  '全部',
+                  '可用',
+                  '收藏',
+                  '未分组'
+                ])
                   DrawerOptionTile(
                     label: context.tr(filter),
                     selected: _nodeFilter == filter,
@@ -2678,9 +2716,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       case 'group':
         // No separate detail drawer any more: the shared pool
         // expansion panel is the one editing surface, so search
-        // just lands on the 分组 tab with that pool expanded.
+        // just lands on the 出口 tab with that pool expanded.
         setState(() {
-          _segment = '分组';
+          _segment = '出口';
           _expandedGroups.add(result['id']!);
           _exitKindFilter = '全部';
           // A searched disabled pool is hidden by default;
@@ -2767,7 +2805,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                         SegmentedCapsule(
                           options: <String>[
                             '订阅 · ${_sources.length}',
-                            '分组 · $_shownGroupCount',
+                            '出口 · $_shownExitCount',
                             '全部 · ${_visibleNodes.length}',
                           ],
                           selected: _segmentLabel(),
@@ -2780,7 +2818,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     ),
                   ),
                   if (_segment == '订阅') ..._subscriptionTabSlivers(context),
-                  if (_segment == '分组') ..._groupsTabSlivers(context),
+                  if (_segment == '出口') ..._exitsTabSlivers(context),
                   if (_segment == '全部') ..._allNodesTabSlivers(context),
                 ],
               ),
@@ -2838,8 +2876,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   String _segmentLabel() {
     switch (_segment) {
-      case '分组':
-        return '分组 · $_shownGroupCount';
+      case '出口':
+        return '出口 · $_shownExitCount';
       case '全部':
         return '全部 · ${_visibleNodes.length}';
       default:
@@ -2881,7 +2919,8 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         const SizedBox(width: AppSpacing.sm),
         _headerIconButton(
           context,
-          tooltip: context.tr('搜索节点、分组与订阅'),
+          tooltip:
+              context.pick('搜索节点、出口与订阅', 'Search nodes, exits & subscriptions'),
           onTap: _openSearch,
           child: Icon(
             Icons.search,
@@ -2891,7 +2930,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         const SizedBox(width: AppSpacing.sm),
         Tooltip(
-          message: context.tr('添加订阅'),
+          message: context.tr('添加'),
           child: Material(
             color: context.palette.capsuleSelected,
             shape: const CircleBorder(),
@@ -2943,7 +2982,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  Widget _card({required Widget child}) {
+  /// Card shell: SkyCard appearance from the card-style
+  /// config (global < [scope] < per-card [slotId]) when the
+  /// provider is mounted; legacy surface otherwise (isolated
+  /// tests). Inner layout/padding stay the card's own.
+  Widget _card({
+    required Widget child,
+    CardStyleScope scope = CardStyleScope.proxy,
+    String? slotId,
+  }) {
+    if (context.hasCardStyleProvider) {
+      return SkyCard(
+        style: context.resolvedCardStyle(scope: scope, slotId: slotId),
+        contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+        child: child,
+      );
+    }
     return Container(
       padding: const EdgeInsets.all(AppSpacing.cardPadding),
       decoration: BoxDecoration(
@@ -2962,6 +3016,11 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
       child: child,
     );
   }
+
+  ResolvedCardStyle? _cardStyle(CardStyleScope scope, String slotId) =>
+      context.hasCardStyleProvider
+          ? context.resolvedCardStyle(scope: scope, slotId: slotId)
+          : null;
 
   /// Centred empty state: icon disc, title, explanation and a
   /// black capsule action button.
@@ -3178,9 +3237,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     final bool updating = _updatingIds.contains(source.id);
     final ImportScope scope =
         _scopeBySourceId[source.id] ?? ImportScope.nodesOnly;
+    final ResolvedCardStyle? style =
+        _cardStyle(CardStyleScope.subscription, 'subscription.${source.id}');
+    bool shows(CardInfoField field) =>
+        style == null || style.fields.contains(field);
+    final bool expanded = _expandedSources.contains(source.id);
+    void toggleExpanded() => setState(() => expanded
+        ? _expandedSources.remove(source.id)
+        : _expandedSources.add(source.id));
     return Opacity(
       opacity: source.enabled ? 1 : 0.55,
       child: _card(
+        scope: CardStyleScope.subscription,
+        slotId: 'subscription.${source.id}',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -3202,15 +3271,25 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 ),
                 const SizedBox(width: AppSpacing.sm),
                 Expanded(
-                  child: Text(
-                    source.name,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: AppText.of(context).sectionTitle().copyWith(
-                          fontSize: AppType.subtitle,
-                          fontWeight: FontWeight.w700,
-                        ),
+                  child: InkWell(
+                    key: ValueKey<String>('source-toggle-${source.id}'),
+                    onTap: toggleExpanded,
+                    child: Text(
+                      source.name,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.of(context).sectionTitle().copyWith(
+                            fontSize: AppType.subtitle,
+                            fontWeight: FontWeight.w700,
+                          ),
+                    ),
                   ),
+                ),
+                CardStyleEntryButton(
+                  slotId: 'subscription.${source.id}',
+                  slotLabel: source.name,
+                  scope: CardStyleScope.subscription,
+                  compact: true,
                 ),
                 PopupMenuButton<String>(
                   tooltip: '更多操作',
@@ -3285,6 +3364,24 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                     ),
                   ],
                 ),
+                IconButton(
+                  key: ValueKey<String>('source-expand-${source.id}'),
+                  tooltip: expanded ? '折叠' : '展开',
+                  constraints:
+                      const BoxConstraints(minWidth: 28, minHeight: 44),
+                  style: IconButton.styleFrom(
+                    minimumSize: const Size(28, 44),
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    expanded ? Icons.expand_less : Icons.expand_more,
+                    size: 20,
+                    color: context.palette.textMuted,
+                  ),
+                  onPressed: toggleExpanded,
+                ),
               ],
             ),
             const SizedBox(height: AppSpacing.s6),
@@ -3307,112 +3404,124 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 _countCapsule(source.nodeCount),
               ],
             ),
-            if (source.host.isNotEmpty) ...<Widget>[
-              const SizedBox(height: AppSpacing.s6),
-              // Host gets its own line: a long host can no longer
-              // eat the format / node-count chips beside it.
-              Text(
-                source.host,
-                style: AppText.of(context)
-                    .bodySmall()
-                    .copyWith(fontSize: AppType.bodyCompact),
-              ),
-            ],
-            const SizedBox(height: AppSpacing.md),
-            if (hasQuota)
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: SkyProgressBar(
-                      fraction: source.usageFraction,
-                      color: source.usageFraction > 0.85
-                          ? context.palette.warning
-                          : AppColors.accent,
-                    ),
-                  ),
-                  const SizedBox(width: AppSpacing.md),
-                  Text(
-                    '${source.usedGb.toStringAsFixed(1)} / '
-                    '${source.totalGb.toStringAsFixed(0)} GB',
-                    style: AppText.of(
-                      context,
-                    ).mono(size: 12, color: context.palette.textSecondary),
-                  ),
-                ],
-              )
-            else
-              Text(
-                '无流量配额信息',
-                style: AppText.of(context)
-                    .bodySmall()
-                    .copyWith(fontSize: AppType.bodyCompact),
-              ),
-            const SizedBox(height: AppSpacing.sm),
-            Text(
-              '上次更新 ${source.updatedLabel}'
-              '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
-              style: AppText.of(context)
-                  .bodySmall()
-                  .copyWith(fontSize: AppType.bodyCompact),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            // Wrap, not Row: at 320px / large text the switch,
-            // label and two actions overflow a single row.
-            Wrap(
-              crossAxisAlignment: WrapCrossAlignment.center,
-              spacing: AppSpacing.sm,
-              children: <Widget>[
+            if (expanded) ...<Widget>[
+              if (source.host.isNotEmpty &&
+                  shows(CardInfoField.node)) ...<Widget>[
+                const SizedBox(height: AppSpacing.s6),
+                // Host gets its own line: a long host can no longer
+                // eat the format / node-count chips beside it.
+                Text(
+                  source.host,
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
+                ),
+              ],
+              const SizedBox(height: AppSpacing.md),
+              if (!shows(CardInfoField.traffic))
+                const SizedBox.shrink()
+              else if (hasQuota)
                 Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: <Widget>[
-                    Switch(
-                      value: source.enabled,
-                      onChanged: (bool value) =>
-                          _setSourceEnabled(source, value),
+                    Expanded(
+                      child: SkyProgressBar(
+                        fraction: source.usageFraction,
+                        color: source.usageFraction > 0.85
+                            ? context.palette.warning
+                            : AppColors.accent,
+                      ),
                     ),
+                    const SizedBox(width: AppSpacing.md),
                     Text(
-                      context.tr(source.enabled ? '已启用' : '已停用'),
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: AppType.bodyCompact),
+                      '${source.usedGb.toStringAsFixed(1)} / '
+                      '${source.totalGb.toStringAsFixed(0)} GB',
+                      style: AppText.of(
+                        context,
+                      ).mono(size: 12, color: context.palette.textSecondary),
                     ),
                   ],
+                )
+              else
+                Text(
+                  '无流量配额信息',
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
                 ),
-                // Manual speed test / update stay available while
-                // disabled; only auto / 全部更新 skip it.
-                TextButton.icon(
-                  onPressed: _speedTesting
-                      ? null
-                      : () => _speedTestNodes(
-                            _sourceNodes(source),
-                            scopeLabel: '「${source.name}」',
-                            forceTcp: !source.enabled,
-                            coverAll: true,
-                          ),
-                  icon: const Icon(Icons.bolt_outlined, size: 16),
-                  label: const Text('测速'),
+              if (shows(CardInfoField.updatedAt)) ...<Widget>[
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  '上次更新 ${source.updatedLabel}'
+                  '${source.expiresLabel.isEmpty ? '' : ' · ${source.expiresLabel}'}',
+                  style: AppText.of(context)
+                      .bodySmall()
+                      .copyWith(fontSize: AppType.bodyCompact),
                 ),
-                if (source.id != 'manual')
-                  TextButton.icon(
-                    onPressed: updating ? null : () => _updateSource(source),
-                    icon: updating
-                        ? const SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.refresh, size: 16),
-                    label: Text(updating ? '更新中…' : '更新'),
-                  ),
               ],
-            ),
+              const SizedBox(height: AppSpacing.sm),
+              // Wrap, not Row: at 320px / large text the switch,
+              // label and two actions overflow a single row.
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: AppSpacing.sm,
+                children: <Widget>[
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Switch(
+                        value: source.enabled,
+                        onChanged: (bool value) =>
+                            _setSourceEnabled(source, value),
+                      ),
+                      Text(
+                        context.tr(source.enabled ? '已启用' : '已停用'),
+                        style: AppText.of(context)
+                            .bodySmall()
+                            .copyWith(fontSize: AppType.bodyCompact),
+                      ),
+                    ],
+                  ),
+                  // Manual speed test / update stay available while
+                  // disabled; only auto / 全部更新 skip it.
+                  TextButton.icon(
+                    onPressed: _speedTesting
+                        ? null
+                        : () => _speedTestNodes(
+                              _sourceNodes(source),
+                              scopeLabel: '「${source.name}」',
+                              forceTcp: !source.enabled,
+                              coverAll: true,
+                            ),
+                    icon: const Icon(Icons.bolt_outlined, size: 16),
+                    label: const Text('测速'),
+                  ),
+                  if (source.id != 'manual')
+                    TextButton.icon(
+                      onPressed: updating ? null : () => _updateSource(source),
+                      icon: updating
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.refresh, size: 16),
+                      label: Text(updating ? '更新中…' : '更新'),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
     );
   }
 
-  // --- 分组 segment ---------------------------------------------------
+  // --- 出口 segment ---------------------------------------------------
+
+  /// Nodes in no exit pool; surfaced as the 未分组 filter on
+  /// 全部， not as a card here. Reads every group (hidden
+  /// disabled pools included) so their members do not
+  /// resurface as ungrouped.
 
   List<ExitNode> get _ungroupedNodes {
     final Set<String> grouped = <String>{
@@ -3442,7 +3551,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  List<Widget> _groupsTabSlivers(BuildContext context) {
+  List<Widget> _exitsTabSlivers(BuildContext context) {
     // Pools stay manageable (incl. deleting a disabled
     // dedicated pool) even with no visible nodes; the empty
     // state is only for a profile with no pools at all.
@@ -3451,30 +3560,22 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         SliverToBoxAdapter(
           child: _emptyState(
             icon: Icons.folder_off_outlined,
-            title: '暂无分组',
-            subtitle: '导入订阅后会按用途与地区生成出口分组，'
-                '每组可单独选择出口节点。',
-            actionLabel: '添加订阅',
+            title: '暂无出口',
+            subtitle: '导入订阅后会生成共用出口，规则也会生成专属/单一出口；'
+                '点右上角 + 可新建出口池或代理链。',
+            actionLabel: '添加',
             onAction: _openAddSheet,
           ),
         ),
       ];
     }
-    final List<ExitNode> ungrouped = _ungroupedNodes;
     bool isDedicated(ExitGroup g) => _poolOfGroup(g)?.isDedicatedPool ?? false;
-    final List<core.FlowPolicy> singlePolicies = <core.FlowPolicy>[
-      for (final core.FlowPolicy policy
-          in widget.engine?.profile.policies ?? const <core.FlowPolicy>[])
-        if (policy.action.type == core.FlowActionType.route &&
-            policy.hasDirectPin)
-          policy,
-    ];
+    final List<core.FlowPolicy> singlePolicies = _singlePolicies;
     // Disabled dedicated pools (owning rule closed) hide by
     // default: closing a rule must not leave its pool sitting
     // in the proxy list. The 显示已停用 switch at the top
     // reveals them for inspection / deletion. Counts follow
-    // what is shown; _ungroupedNodes still reads every group
-    // so a hidden pool's members do not resurface as 未分组.
+    // what is shown.
     final Set<String> disabledPoolIds = _disabledPoolIds;
     final int disabledCount =
         _groups.where((ExitGroup g) => disabledPoolIds.contains(g.id)).length;
@@ -3505,32 +3606,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            Row(
-              children: <Widget>[
-                _capsuleAction(
-                  Icons.add_circle_outline,
-                  '新建出口池',
-                  () => _openPoolEditor(),
-                  expand: true,
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                _capsuleAction(
-                  Icons.alt_route_outlined,
-                  '新建代理链',
-                  () => _openChainEditor(),
-                  expand: true,
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                _capsuleAction(
-                  Icons.public_outlined,
-                  '按地区生成',
-                  _regenerateRegionPools,
-                  expand: true,
-                ),
-              ],
-            ),
             if (disabledCount > 0) ...<Widget>[
-              const SizedBox(height: AppSpacing.md),
               Row(
                 children: <Widget>[
                   Expanded(
@@ -3581,10 +3657,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               ),
             ),
             const SizedBox(height: AppSpacing.md),
-            if (ungrouped.isNotEmpty && _exitKindFilter == '全部') ...<Widget>[
-              _ungroupedCard(ungrouped),
-              const SizedBox(height: AppSpacing.cardGap),
-            ],
           ],
         ),
       ),
@@ -3612,7 +3684,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
             subtitle: !_showDisabledPools && disabledCount > 0
                 ? '有 $disabledCount 个已停用专属池被隐藏，'
                     '打开顶部「显示已停用」开关查看。'
-                : '切换筛选查看其他出口。',
+                : shownGroups.isEmpty && singlePolicies.isEmpty
+                    ? '点右上角 + 新建出口池/代理链，或导入带策略组的订阅。'
+                    : '切换筛选查看其他出口。',
           ),
         ),
     ];
@@ -3685,127 +3759,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         )
             .caption(context.palette.success)
             .copyWith(fontWeight: FontWeight.w700),
-      ),
-    );
-  }
-
-  Widget _ungroupedCard(List<ExitNode> nodes) {
-    final bool expanded = _expandedGroups.contains('ungrouped');
-    return _card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          InkWell(
-            onTap: () => setState(
-              () => expanded
-                  ? _expandedGroups.remove('ungrouped')
-                  : _expandedGroups.add('ungrouped'),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Container(
-                  width: AppSpacing.iconTile,
-                  height: AppSpacing.iconTile,
-                  decoration: BoxDecoration(
-                    color: context.palette.surfaceMuted,
-                    borderRadius: BorderRadius.circular(AppRadius.iconTile),
-                  ),
-                  child: Icon(
-                    Icons.folder_outlined,
-                    size: 18,
-                    color: context.palette.textSecondary,
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        '未分组',
-                        style: AppText.of(context).sectionTitle().copyWith(
-                              fontSize: AppType.subtitle,
-                              fontWeight: FontWeight.w700,
-                            ),
-                      ),
-                      const SizedBox(height: AppSpacing.s6),
-                      Wrap(
-                        spacing: AppSpacing.s6,
-                        runSpacing: AppSpacing.s6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[_countCapsule(nodes.length)],
-                      ),
-                      const SizedBox(height: AppSpacing.s6),
-                      Text(
-                        '不在任何出口池中的节点',
-                        style: AppText.of(
-                          context,
-                        ).bodySmall().copyWith(fontSize: AppType.bodyCompact),
-                      ),
-                    ],
-                  ),
-                ),
-                Icon(
-                  expanded ? Icons.expand_less : Icons.expand_more,
-                  color: context.palette.textMuted,
-                ),
-              ],
-            ),
-          ),
-          if (expanded) ...<Widget>[
-            const SizedBox(height: AppSpacing.md),
-            Align(
-              alignment: Alignment.centerRight,
-              child: _capsuleAction(
-                Icons.my_location_outlined,
-                '定位当前',
-                () => _locateCurrentUngrouped(nodes),
-              ),
-            ),
-            const SizedBox(height: AppSpacing.sm),
-            for (int i = 0;
-                i <
-                    (nodes.length < (_groupCaps['ungrouped'] ?? _nodePageSize)
-                        ? nodes.length
-                        : (_groupCaps['ungrouped'] ?? _nodePageSize));
-                i++) ...<Widget>[
-              LocateGlow(
-                key: _rowKey('ungrouped', nodes[i].id),
-                highlighted: _highlightId == nodes[i].id,
-                child: NodePickerRow(
-                  node: nodes[i],
-                  detourName: _upstreamNameOf(nodes[i].id),
-                  onNodeMenu: () => _nodeMenu(nodes[i]),
-                  onDetailTap: () => _openNodeDetail(nodes[i]),
-                  selected: nodes[i].id == _primaryCurrentNodeId,
-                  onTap: () => _selectNode(nodes[i]),
-                  favoriteScope: _isFavorite(nodes[i].id)
-                      ? FavoriteScope.global
-                      : FavoriteScope.none,
-                  onFavoriteTap: () {
-                    widget.controller.toggleFavoriteNode(nodes[i].id);
-                    showSkySnackBar(
-                      context,
-                      _isFavorite(nodes[i].id)
-                          ? '已全局收藏 ${nodes[i].name}，全部池置顶'
-                          : '已取消全局收藏 ${nodes[i].name}',
-                    );
-                  },
-                ),
-              ),
-              if (i != nodes.length - 1) const SizedBox(height: AppSpacing.sm),
-            ],
-            _showMoreRow(
-              nodes.length < (_groupCaps['ungrouped'] ?? _nodePageSize)
-                  ? nodes.length
-                  : (_groupCaps['ungrouped'] ?? _nodePageSize),
-              nodes.length,
-              () => setState(() => _groupCaps['ungrouped'] =
-                  (_groupCaps['ungrouped'] ?? _nodePageSize) + _nodePageSize),
-            ),
-          ],
-        ],
       ),
     );
   }
@@ -3919,31 +3872,353 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     );
   }
 
-  Future<void> _showSharedRules(core.ExitPool pool) async {
-    final core.RoutingProfile? profile = widget.engine?.profile;
-    if (profile == null) return;
-    final List<core.FlowPolicy> bound = profile.policiesUsingPool(pool.id);
-    await showDialog<void>(
-      context: context,
-      builder: (BuildContext context) => AlertDialog(
-        title: Text('共用「${pool.name}」的规则'),
-        content: Text(bound.isEmpty
-            ? '暂无规则共用；新建规则选共用出口时可选择它。'
-            : bound
-                .map((core.FlowPolicy p) =>
-                    '· ${p.name}${p.enabled ? '' : '（已关闭）'}')
-                .join('\n')),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(),
-            child: const Text('知道了'),
+  /// 使用本池的规则 fold inside a shared pool's expanded
+  /// card: collapsed by default; expanding lists every rule
+  /// bound to this pool with per-rule 剥离专属 / 剥离单一
+  /// entries, so one rule can leave the shared pool without
+  /// converting the whole pool or touching the other rules.
+  Widget _sharedRulesSection(
+    ExitGroup group,
+    core.ExitPool pool,
+    List<core.FlowPolicy> bound,
+  ) {
+    final bool expanded = _expandedSharedRules.contains(pool.id);
+    return Container(
+      decoration: BoxDecoration(
+        color: context.palette.surfaceMuted,
+        borderRadius: BorderRadius.circular(AppRadius.seg),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          InkWell(
+            key: ValueKey<String>('shared-rules-${pool.id}'),
+            onTap: () => setState(() => expanded
+                ? _expandedSharedRules.remove(pool.id)
+                : _expandedSharedRules.add(pool.id)),
+            borderRadius: BorderRadius.circular(AppRadius.seg),
+            child: Padding(
+              padding: const EdgeInsets.all(AppSpacing.md),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    Icons.group_outlined,
+                    size: 18,
+                    color: context.palette.textSecondary,
+                  ),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          '使用本池的规则 · ${bound.length}',
+                          style: AppText.of(context)
+                              .bodySmall(context.palette.textPrimary)
+                              .copyWith(fontWeight: FontWeight.w700),
+                        ),
+                        Text(
+                          '展开可把某条规则剥离为专属/单一出口，'
+                          '其他共用规则不受影响',
+                          style: AppText.of(context).caption(),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                    expanded ? Icons.expand_less : Icons.expand_more,
+                    color: context.palette.textMuted,
+                  ),
+                ],
+              ),
+            ),
           ),
+          if (expanded)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.md,
+                0,
+                AppSpacing.md,
+                AppSpacing.md,
+              ),
+              child: bound.isEmpty
+                  ? Text(
+                      '暂无规则使用本池；新建规则选共用出口时可选择它。',
+                      style: AppText.of(context).caption(),
+                    )
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        for (int i = 0; i < bound.length; i++) ...<Widget>[
+                          _sharedRuleRow(group, pool, bound[i]),
+                          if (i != bound.length - 1)
+                            const SizedBox(height: AppSpacing.sm),
+                        ],
+                      ],
+                    ),
+            ),
         ],
       ),
     );
   }
 
-  Future<bool> _confirmExitConvert(String title, String body) async {
+  Widget _sharedRuleRow(
+    ExitGroup group,
+    core.ExitPool pool,
+    core.FlowPolicy policy,
+  ) {
+    final bool route = policy.action.type == core.FlowActionType.route;
+    final bool expanded = _expandedSharedRuleRows.contains(policy.id);
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: context.palette.surface,
+        borderRadius: BorderRadius.circular(AppRadius.seg),
+        border: Border.all(color: context.palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          InkWell(
+            key: ValueKey<String>('shared-rule-toggle-${policy.id}'),
+            onTap: () => setState(() => expanded
+                ? _expandedSharedRuleRows.remove(policy.id)
+                : _expandedSharedRuleRows.add(policy.id)),
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '${policy.name}${policy.enabled ? '' : '（已关闭）'}',
+                    style: AppText.of(context)
+                        .bodySmall(context.palette.textPrimary)
+                        .copyWith(fontWeight: FontWeight.w700),
+                  ),
+                ),
+                Icon(
+                  expanded ? Icons.expand_less : Icons.expand_more,
+                  size: 18,
+                  color: context.palette.textMuted,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            route ? '共用本池 · 改本池的节点/模式，这条规则一起变' : '非路由规则，仅保留本池引用，不走本池出口',
+            style: AppText.of(context).caption(),
+          ),
+          if (expanded && route) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              children: <Widget>[
+                KeyedSubtree(
+                  key: ValueKey<String>('detach-dedicated-${policy.id}'),
+                  child: _capsuleAction(
+                    Icons.alt_route_outlined,
+                    '剥离专属',
+                    () => _detachRuleToDedicated(pool, policy),
+                  ),
+                ),
+                KeyedSubtree(
+                  key: ValueKey<String>('detach-single-${policy.id}'),
+                  child: _capsuleAction(
+                    Icons.push_pin_outlined,
+                    '剥离单一',
+                    () => _detachRuleToSingle(group, pool, policy),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Detach one rule from a shared pool into its own dedicated
+  /// pool: the engine clones this pool for the rule (members /
+  /// mode / pin unchanged), the shared pool and its other
+  /// rules stay exactly as they were.
+  Future<void> _detachRuleToDedicated(
+    core.ExitPool pool,
+    core.FlowPolicy policy,
+  ) async {
+    final EngineController? engine = widget.engine;
+    if (engine == null) return;
+    final bool ok = await _confirmExitConvert(
+      '剥离为专属出口？',
+      '规则「${policy.name}」将克隆一份共用池「${pool.name}」'
+          '成为它的专属出口，成员与模式不变；之后改它不影响'
+          '仍共用本池的其他规则。',
+      confirmLabel: '剥离专属',
+    );
+    if (!ok || !mounted) return;
+    // Engine detach: clones the shared pool into this rule's
+    // own dedicated (editable) pool; shared pool and other
+    // rules stay untouched.
+    engine.detachPolicyFromSharedPool(policy.id);
+    core.FlowPolicy? after;
+    for (final core.FlowPolicy p in engine.profile.policies) {
+      if (p.id == policy.id) after = p;
+    }
+    final core.ExitPool? boundPool =
+        after == null ? null : engine.profile.poolById(after.poolId);
+    final bool done = after != null &&
+        !after.sharedExit &&
+        !after.hasDirectPin &&
+        boundPool != null &&
+        boundPool.id != pool.id &&
+        boundPool.isDedicatedPool;
+    showSkySnackBar(
+      context,
+      done
+          ? '规则「${policy.name}」已剥离为专属出口「${boundPool.name}」，'
+              '其他共用规则不受影响'
+          : '剥离失败：规则「${policy.name}」仍共用本池，未改动',
+    );
+  }
+
+  /// Detach one rule from a shared pool into a single pinned
+  /// node: the pool's current node when there is one (exit
+  /// unchanged), otherwise the user picks from the pool's
+  /// candidates. The rule then shows under the 单一 filter,
+  /// where it can switch node or convert back.
+  Future<void> _detachRuleToSingle(
+    ExitGroup group,
+    core.ExitPool pool,
+    core.FlowPolicy policy,
+  ) async {
+    final EngineController? engine = widget.engine;
+    if (engine == null) return;
+    final String? currentId = _currentByPoolId[pool.id]?.node?.id;
+    final bool currentUsable =
+        currentId != null && group.candidateIds.contains(currentId);
+    String? nodeId;
+    if (currentUsable) {
+      final bool ok = await _confirmExitConvert(
+        '剥离为单一节点？',
+        '规则「${policy.name}」将固定走当前节点'
+            '「${_nodeById(currentId).name}」，不再跟随共用池'
+            '「${pool.name}」切换；其他共用规则不受影响。'
+            '之后可在「单一」筛选中换节点或改回专属/共用。',
+        confirmLabel: '剥离单一',
+      );
+      if (!ok || !mounted) return;
+      nodeId = currentId;
+    } else {
+      final bool hasCandidate = group.candidateIds
+          .map(_nodeById)
+          .any((ExitNode n) => n.isSelectableExit);
+      if (!hasCandidate) {
+        showSkySnackBar(
+          context,
+          '本池暂无可用节点，无法剥离单一；先给本池加节点再试',
+        );
+        return;
+      }
+      nodeId = await _pickSingleNode(group, policy);
+      if (nodeId == null || !mounted) return;
+    }
+    // Engine detach to a single pin, keeping a dedicated
+    // clone as the retained (editable) pool for switching back.
+    engine.detachPolicyFromSharedPool(policy.id, singleNodeId: nodeId);
+    core.FlowPolicy? after;
+    for (final core.FlowPolicy p in engine.profile.policies) {
+      if (p.id == policy.id) after = p;
+    }
+    final bool done = after != null &&
+        after.hasDirectPin &&
+        after.directNodeId == nodeId &&
+        !after.sharedExit;
+    showSkySnackBar(
+      context,
+      done
+          ? '规则「${policy.name}」已剥离为单一节点'
+              '「${_nodeById(nodeId).name}」，其他共用规则不受影响'
+          : '剥离失败：规则「${policy.name}」仍共用本池，未改动',
+    );
+  }
+
+  /// Node picker for 剥离单一 when the shared pool has no
+  /// current node to pin: the pool's own candidates, searchable,
+  /// same node row template as everywhere else.
+  Future<String?> _pickSingleNode(
+    ExitGroup group,
+    core.FlowPolicy policy,
+  ) {
+    final List<ExitNode> candidates = group.candidateIds
+        .map(_nodeById)
+        .where((ExitNode n) => n.isSelectableExit)
+        .toList();
+    String query = '';
+    return showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      builder: (BuildContext sheetContext) {
+        return StatefulBuilder(
+          builder: (BuildContext context, StateSetter sheetSetState) {
+            final List<ExitNode> filtered = query.isEmpty
+                ? candidates
+                : candidates
+                    .where((ExitNode n) =>
+                        n.name.toLowerCase().contains(query) ||
+                        n.regionName.contains(query))
+                    .toList();
+            return _SheetScaffold(
+              title: '选择单一节点',
+              subtitle: '规则「${policy.name}」将固定走所选节点，'
+                  '不再跟随共用池切换；其他共用规则不受影响。',
+              children: <Widget>[
+                TextField(
+                  onChanged: (String value) =>
+                      sheetSetState(() => query = value.trim().toLowerCase()),
+                  style: AppText.of(context).body(),
+                  decoration: skyInputDecoration(
+                    context,
+                    label: context.tr('搜索节点'),
+                    hint: context.pick('节点名称或地区', 'Node name or region'),
+                    icon: Icons.search,
+                  ),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                if (filtered.isEmpty)
+                  Text(
+                    '没有匹配的节点',
+                    style: AppText.of(context).caption(),
+                  )
+                else
+                  SizedBox(
+                    height: 420,
+                    child: ListView.builder(
+                      itemCount: filtered.length,
+                      itemBuilder: (BuildContext context, int i) => Padding(
+                        padding: const EdgeInsets.only(bottom: AppSpacing.sm),
+                        child: NodePickerRow(
+                          node: filtered[i],
+                          selected: false,
+                          detourName: _upstreamNameOf(filtered[i].id),
+                          onTap: () =>
+                              Navigator.of(sheetContext).pop(filtered[i].id),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<bool> _confirmExitConvert(
+    String title,
+    String body, {
+    String confirmLabel = '确认切换',
+  }) async {
     return await showDialog<bool>(
           context: context,
           builder: (BuildContext context) => AlertDialog(
@@ -3956,7 +4231,7 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               ),
               FilledButton(
                 onPressed: () => Navigator.of(context).pop(true),
-                child: const Text('确认切换'),
+                child: Text(confirmLabel),
               ),
             ],
           ),
@@ -4147,24 +4422,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               );
             }
           }),
-        ] else ...<Widget>[
-          _capsuleAction(
-              Icons.group_outlined, '共用规则', () => _showSharedRules(pool)),
-          _capsuleAction(Icons.alt_route_outlined, '改专属', () async {
-            if (bound.isEmpty) {
-              showSkySnackBar(context, '先让一条规则共用它，才能改专属');
-              return;
-            }
-            final bool ok = await _confirmExitConvert(
-              '改成专属出口？',
-              '共用规则：${bound.map((p) => p.name).join('、')}。\n「${bound.first.name}」保留本池，其他规则各克隆专属池，出口不变。',
-            );
-            if (!ok || !mounted) return;
-            final bool done =
-                engine.convertPoolToDedicated(pool.id, bound.first.id);
-            showSkySnackBar(context, done ? '已改成专属出口' : '它还是默认出口/兜底/链跳，不能改专属');
-          }),
         ],
+        // Shared pools have no whole-pool convert action:
+        // rules detach one at a time in 使用本池的规则 below.
       ],
     );
   }
@@ -4194,10 +4454,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return Opacity(
       opacity: policy.enabled ? 1 : 0.55,
       child: _card(
+        scope: CardStyleScope.proxy,
+        slotId: 'single.${policy.id}',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             PoolCardHeader(
+              style: _cardStyle(CardStyleScope.proxy, 'single.${policy.id}'),
+              trailing: CardStyleEntryButton(
+                slotId: 'single.${policy.id}',
+                slotLabel: group.name,
+                scope: CardStyleScope.proxy,
+                compact: true,
+              ),
               name: group.name,
               modeLabel: '手动',
               modeColor: AppColors.neutral,
@@ -4333,10 +4602,19 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
     return Opacity(
       opacity: inactive ? 0.55 : 1,
       child: _card(
+        scope: CardStyleScope.proxy,
+        slotId: 'pool.${group.id}',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             PoolCardHeader(
+              style: _cardStyle(CardStyleScope.proxy, 'pool.${group.id}'),
+              trailing: CardStyleEntryButton(
+                slotId: 'pool.${group.id}',
+                slotLabel: group.name,
+                scope: CardStyleScope.proxy,
+                compact: true,
+              ),
               name: group.name,
               modeLabel: group.isChain
                   ? '代理链'
@@ -4379,6 +4657,12 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
               ...<Widget>[
                 _exitKindActions(group),
                 const SizedBox(height: AppSpacing.md),
+                if (pool != null &&
+                    !pool.isDedicatedPool &&
+                    widget.engine != null) ...<Widget>[
+                  _sharedRulesSection(group, pool, boundPolicies),
+                  const SizedBox(height: AppSpacing.md),
+                ],
                 if (pool != null) ...<Widget>[
                   _showOnHomeRow(group),
                   const SizedBox(height: AppSpacing.md),
@@ -5012,6 +5296,18 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                   _allNodesCap = _nodePageSize;
                 }),
               )
+            else if (nodes.isEmpty && _nodeFilter == '未分组')
+              _emptyState(
+                icon: Icons.folder_outlined,
+                title: '暂无未分组节点',
+                subtitle: '所有可用节点都已在某个出口池中；'
+                    '不在任何出口池中的节点会出现在这里。',
+                actionLabel: '查看全部节点',
+                onAction: () => setState(() {
+                  _nodeFilter = '全部';
+                  _allNodesCap = _nodePageSize;
+                }),
+              )
             else if (nodes.isEmpty && _nodeFilter == '可用')
               _emptyState(
                 icon: Icons.bolt_outlined,
@@ -5121,10 +5417,12 @@ class _AddEntry {
   final Color color;
 }
 
-/// Add drawer: six dashed cards in a 2-column x 3-row grid
-/// （链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, shown the same
-/// whether or not any subscription exists yet. 本地文件 / 粘贴配置 are
-/// kept as secondary entries at the bottom. Pops with the chosen
+/// Add drawer （右上角 +): six dashed cards in a 2-column x 3-row
+/// grid （链接 / 扫码 / 协议地址 / 自建节点 / 端点 / 局域网）, shown
+/// the same whether or not any subscription exists yet. 本地文件 /
+/// 粘贴配置 are secondary entries, and exit creation （新建出口池 /
+/// 新建代理链 / 按地区生成） is folded in at the bottom — it used
+/// to be a button row on the 出口 tab. Pops with the chosen
 /// action name.
 class _AddSheet extends StatelessWidget {
   const _AddSheet({required this.lanShareEnabled});
@@ -5193,12 +5491,35 @@ class _AddSheet extends StatelessWidget {
         AppColors.accentViolet,
       ),
     ];
+    const List<_AddEntry> exits = <_AddEntry>[
+      _AddEntry(
+        Icons.add_circle_outline,
+        '新建出口池',
+        '一组节点共用一个出口，多条规则可共用；改池一起变',
+        'pool',
+        AppColors.accent,
+      ),
+      _AddEntry(
+        Icons.alt_route_outlined,
+        '新建代理链',
+        '流量按顺序经每一跳转发，最后一跳为出口',
+        'chain',
+        AppColors.accentViolet,
+      ),
+      _AddEntry(
+        Icons.public_outlined,
+        '按地区生成',
+        '按当前节点地区生成/更新地区出口池',
+        'region',
+        AppColors.accentBlue,
+      ),
+    ];
     return _SheetScaffold(
-      title: '添加订阅',
+      title: '添加',
       subtitle: '支持主流订阅格式，节点全部保留（不去重）；'
           '带策略的订阅导入前会询问范围。'
           '自建节点手动填写各协议参数（含 socks/http 网页代理），'
-          '保存到「手动添加」。',
+          '保存到「手动添加」。新建出口在最下方。',
       children: <Widget>[
         for (int row = 0; row < 3; row++) ...<Widget>[
           // IntrinsicHeight + stretch: when a label/subtitle
@@ -5229,7 +5550,73 @@ class _AddSheet extends StatelessWidget {
             ],
           ),
         ),
+        const SizedBox(height: AppSpacing.lg),
+        Text(
+          context.pick('新建出口', 'New exit'),
+          style: AppText.of(context)
+              .bodySmall(context.palette.textPrimary)
+              .copyWith(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        for (int i = 0; i < exits.length; i++) ...<Widget>[
+          _exitEntry(context, exits[i]),
+          if (i != exits.length - 1) const SizedBox(height: AppSpacing.sm),
+        ],
       ],
+    );
+  }
+
+  /// Exit-creation entry at the drawer bottom: full-width row
+  /// with the purpose spelled out, same pop-with-action
+  /// contract as the cards above.
+  Widget _exitEntry(BuildContext context, _AddEntry entry) {
+    return Material(
+      color: context.palette.surface,
+      borderRadius: BorderRadius.circular(AppRadius.gridTile),
+      child: InkWell(
+        key: ValueKey<String>('add-exit-${entry.action}'),
+        onTap: () => Navigator.of(context).pop(entry.action),
+        borderRadius: BorderRadius.circular(AppRadius.gridTile),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.md,
+            vertical: AppSpacing.md,
+          ),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(AppRadius.gridTile),
+            border: Border.all(color: context.palette.border),
+          ),
+          child: Row(
+            children: <Widget>[
+              Icon(entry.icon, size: 20, color: entry.color),
+              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      context.tr(entry.label),
+                      style: AppText.of(context)
+                          .body()
+                          .copyWith(fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      context.tr(entry.subtitle),
+                      style: AppText.of(context).caption(),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: context.palette.textMuted,
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -6852,7 +7239,7 @@ class _SearchSheetState extends State<_SearchSheet> {
                   decoration: skyInputDecoration(
                     context,
                     label: '搜索',
-                    hint: '节点、分组或订阅名称',
+                    hint: '节点、出口或订阅名称',
                     icon: Icons.search,
                   ),
                 ),
@@ -6895,7 +7282,7 @@ class _SearchSheetState extends State<_SearchSheet> {
                                 ),
                             ],
                             if (groups.isNotEmpty) ...<Widget>[
-                              _sectionLabel(context, '分组'),
+                              _sectionLabel(context, '出口'),
                               for (final ExitGroup g in groups)
                                 ListTile(
                                   contentPadding: EdgeInsets.zero,

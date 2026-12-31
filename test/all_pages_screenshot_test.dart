@@ -169,7 +169,7 @@ void main() {
     await start(tester, ThemeMode.light);
     await _tapText(tester, '代理');
     await _shot(tester, 'proxy_subscriptions');
-    await _tapText(tester, '分组 · 1', last: false);
+    await _tapText(tester, '出口 · 1', last: false);
     await _shot(tester, 'proxy_groups');
     await _tapText(tester, '全部 · 8', last: false);
     await _shot(tester, 'proxy_all');

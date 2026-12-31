@@ -74,7 +74,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('关规则：专属池停用、不上首页、不编译不测速；重开恢复同一池', () {
-    final RoutingProfile off = _profile(<FlowPolicy>[_rule('a', enabled: false)]);
+    final RoutingProfile off =
+        _profile(<FlowPolicy>[_rule('a', enabled: false)]);
     final ExitPool pool = off.poolById('pool-a')!;
     expect(off.isPoolInactive(pool), isTrue);
     expect(off.homePools.map((p) => p.id), isNot(contains('pool-a')));
@@ -124,7 +125,9 @@ void main() {
     final RoutingProfile profile = _profile(<FlowPolicy>[
       _rule('a', poolId: 'pool-proxy', sharedExit: true),
       _rule('b', poolId: 'pool-proxy', sharedExit: true),
-    ], pools: <ExitPool>[_shared()]);
+    ], pools: <ExitPool>[
+      _shared()
+    ]);
     final RoutingProfile migrated = migrateProfileSimpleGroups(profile);
     expect(migrated.pools, hasLength(1));
     expect(migrated.policies.every((p) => p.poolId == 'pool-proxy'), isTrue);
@@ -140,7 +143,7 @@ void main() {
     expect(engine.profile.pools, hasLength(1));
   });
 
-  test('专属改共用、共用改专属（其他规则克隆保留出口）', () {
+  test('专属改共用；整池改专属已禁用（默认出口更不能转）', () {
     final EngineController engine =
         EngineController(store: MemoryEngineStateStore());
     addTearDown(engine.dispose);
@@ -157,7 +160,7 @@ void main() {
     expect(engine.convertPoolToDedicated('pool-proxy', 'a'), isFalse);
   });
 
-  test('共用改专属：非默认池可转，其他规则各得克隆', () {
+  test('整池改专属已禁用：非默认池也拒绝，规则仍共用原池', () {
     final ExitPool shared = ExitPool(
       id: 'pool-shared',
       name: '共用池',
@@ -174,17 +177,17 @@ void main() {
       ],
       pools: <ExitPool>[_shared(), shared],
     ));
-    expect(engine.convertPoolToDedicated('pool-shared', 'a'), isTrue);
-    final FlowPolicy a =
-        engine.profile.policies.firstWhere((p) => p.id == 'a');
-    final FlowPolicy b =
-        engine.profile.policies.firstWhere((p) => p.id == 'b');
+    // 整池改专属已禁用：改走逐条规则剥离
+    // （detachPolicyFromSharedPool，见 shared_pool_detach_test）。
+    expect(engine.convertPoolToDedicated('pool-shared', 'a'), isFalse);
+    final FlowPolicy a = engine.profile.policies.firstWhere((p) => p.id == 'a');
+    final FlowPolicy b = engine.profile.policies.firstWhere((p) => p.id == 'b');
     expect(a.poolId, 'pool-shared');
-    expect(a.sharedExit, isFalse);
-    expect(b.poolId, isNot('pool-shared'));
-    expect(b.sharedExit, isFalse);
-    expect(engine.profile.poolById(b.poolId)!.isDedicatedPool, isTrue);
-    expect(engine.profile.poolById(b.poolId)!.selectorType,
+    expect(a.sharedExit, isTrue);
+    expect(b.poolId, 'pool-shared');
+    expect(b.sharedExit, isTrue);
+    expect(engine.profile.poolById('pool-shared')!.isDedicatedPool, isFalse);
+    expect(engine.profile.poolById('pool-shared')!.selectorType,
         SelectorType.smart);
   });
 

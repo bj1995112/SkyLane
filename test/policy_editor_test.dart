@@ -52,11 +52,15 @@ Future<EngineController> _pumpStrategy(
   }
   await tester.enterText(find.byType(TextField).first, 'AI 服务');
   await tester.pump(const Duration(milliseconds: 300));
-  if (viaConditionIcon) {
-    await tester.tap(find.byTooltip('编辑条件').first);
-  } else {
-    await tester.tap(find.text('AI 服务').last);
-  }
+  // Rule cards are collapsed by default: tap expands, then the
+  // expanded actions open the same editor.
+  await tester.tap(find.text('AI 服务').last);
+  await tester.pump(const Duration(milliseconds: 400));
+  final Finder editAction =
+      find.text(viaConditionIcon ? '编辑条件' : '编辑规则').last;
+  await tester.ensureVisible(editAction);
+  await tester.pump(const Duration(milliseconds: 300));
+  await tester.tap(editAction);
   await tester.pump(const Duration(milliseconds: 600));
   expect(find.text('规则详情'), findsOneWidget);
   // Row and condition icon open the same unified editor.

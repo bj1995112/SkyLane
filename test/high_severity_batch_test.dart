@@ -333,7 +333,7 @@ void main() {
         ),
       ));
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('分组 · 2'));
+      await tester.tap(find.text('出口 · 2'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('当前 直连'), findsOneWidget);
       expect(find.textContaining('当前 无'), findsOneWidget);

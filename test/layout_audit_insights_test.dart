@@ -432,11 +432,15 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
     // All-nodes tab: filter capsules + sort + node rows.
-    await tester.tap(find.textContaining('All').first);
+    await tester.scrollUntilVisible(find.textContaining('All ·').first, 100,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.textContaining('All ·').first);
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
-    // Groups tab: three expanded capsule actions wrap, not shrink.
-    await tester.tap(find.textContaining('Groups').first);
+    // Exits tab: three expanded capsule actions wrap, not shrink.
+    await tester.scrollUntilVisible(find.textContaining('Exit ·').first, 100,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(find.textContaining('Exit ·').first);
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
   });

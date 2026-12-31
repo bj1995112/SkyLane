@@ -13,6 +13,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/models.dart';
+import '../ui/widgets/card_style.dart';
 import 'net_diagnostics.dart';
 
 /// One persisted automation rule (Wi-Fi SSID, time-of-day window or
@@ -507,6 +508,8 @@ class AppSettings {
     List<String>? toolsExpandedGroups,
     List<String>? exitRiskSources,
     List<CustomUnlockTarget>? customUnlockTargets,
+    this.cardStyleConfig = CardStyleConfig.factory,
+    this.cardPresetLibrary = const CardPresetLibrary(),
   })  : automationRules = automationRules ?? <AutomationRule>[],
         automationHistory = automationHistory ?? <AutomationHistoryEntry>[],
         disabledUnlockTargets = disabledUnlockTargets ?? <String>[],
@@ -910,6 +913,16 @@ class AppSettings {
   /// the engine wiring in engine_controller).
   final List<AutomationHistoryEntry> automationHistory;
 
+  /// 卡片样式：全局默认 + 规则/代理/订阅三处覆盖 + 单卡
+  /// （slot）覆盖，见 card_style.dart。推荐值即出厂默认
+  /// （奶油渐变 + 详细、无覆盖）；恢复推荐只重置配置，
+  /// 不删用户保存的 [cardPresetLibrary] 我的样式。
+  CardStyleConfig cardStyleConfig;
+
+  /// 用户保存的命名卡片样式（我的样式），与配置分开持久化，
+  /// 恢复推荐/重置样式都不动它。
+  CardPresetLibrary cardPresetLibrary;
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'themeMode': themeMode,
         'themeId': themeId,
@@ -1028,6 +1041,8 @@ class AppSettings {
         'automationHistory': automationHistory
             .map((AutomationHistoryEntry e) => e.toJson())
             .toList(),
+        'cardStyleConfig': cardStyleConfig.toJson(),
+        'cardPresetLibrary': cardPresetLibrary.toJson(),
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
@@ -1292,6 +1307,14 @@ class AppSettings {
                 )
                 .toList()
             : <AutomationHistoryEntry>[],
+        cardStyleConfig: json['cardStyleConfig'] is Map
+            ? CardStyleConfig.fromJson(
+                (json['cardStyleConfig'] as Map).cast<String, dynamic>())
+            : CardStyleConfig.factory,
+        cardPresetLibrary: json['cardPresetLibrary'] is Map
+            ? CardPresetLibrary.fromJson(
+                (json['cardPresetLibrary'] as Map).cast<String, dynamic>())
+            : const CardPresetLibrary(),
       );
 }
 

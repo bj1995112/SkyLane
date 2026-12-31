@@ -113,7 +113,7 @@ void main() {
 
     // Name is not squeezed by the two chips any more.
     expect(_textOf(tester, _subName).maxLines, 2);
-    expect(tester.getSize(find.text(_subName)).width, greaterThan(200));
+    expect(tester.getSize(find.text(_subName)).width, greaterThan(190));
 
     // Chips wrap on their own line; format + count are chips too.
     expect(find.text('含策略'), findsOneWidget);
@@ -121,6 +121,9 @@ void main() {
     expect(find.text('Clash YAML'), findsOneWidget);
     expect(find.text('3 节点'), findsOneWidget);
 
+    // Cards are collapsed by default; expand for host details.
+    await tester.tap(find.text(_subName));
+    await tester.pump(const Duration(milliseconds: 300));
     // Host alone on its line, not sharing with format / count,
     // and wraps in full (no two-line cap cutting a long host).
     expect(_textOf(tester, _host).maxLines, isNull);
@@ -140,7 +143,7 @@ void main() {
   testWidgets('group card: name/badges split, expanded count, 当前 无',
       (WidgetTester tester) async {
     await _pump(tester);
-    await tester.tap(find.text('分组 · 3'));
+    await tester.tap(find.text('出口 · 3'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
 

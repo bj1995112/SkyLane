@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
 import '../../core/models.dart' as core;
+import 'card_system.dart';
 import 'common_widgets.dart';
 import 'exit_node_tile.dart';
 import 'manual_failover_switch.dart';
@@ -293,6 +294,8 @@ class PoolCardHeader extends StatelessWidget {
     this.compact = false,
     this.onTap,
     this.onLongPress,
+    this.style,
+    this.trailing,
   });
 
   final String name;
@@ -321,6 +324,15 @@ class PoolCardHeader extends StatelessWidget {
   final bool compact;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
+
+  /// Resolved card style governing the information layout:
+  /// meta line = 状态 field, timing line = 更新时间 field,
+  /// current node = 走向， latency column = 延迟. Null keeps
+  /// the legacy single detail line (isolated tests).
+  final ResolvedCardStyle? style;
+
+  /// Extra control after the latency column (单卡样式入口）.
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
@@ -445,12 +457,14 @@ class PoolCardHeader extends StatelessWidget {
                       // never truncates that either. The badge
                       // already shows the flag, so a flag emoji at
                       // the start of the node name is dropped.
-                      Text(
-                        _currentLabelForDisplay(currentLabel, regionCode),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: AppText.of(context).bodySmall(),
-                      ),
+                      if (style == null ||
+                          style!.fields.contains(CardInfoField.route))
+                        Text(
+                          _currentLabelForDisplay(currentLabel, regionCode),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: AppText.of(context).bodySmall(),
+                        ),
                     ],
                   ),
                 ),
@@ -458,19 +472,21 @@ class PoolCardHeader extends StatelessWidget {
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: <Widget>[
-                    Text(
-                      latencyText,
-                      maxLines: 1,
-                      // Never wrap or ellipsize the latency: the
-                      // Expanded name column yields, this column
-                      // keeps its measured intrinsic width.
-                      softWrap: false,
-                      style: AppText.of(context).mono(
-                        size: AppType.bodyCompact,
-                        color: latencyColor,
-                        weight: FontWeight.w700,
+                    if (style == null ||
+                        style!.fields.contains(CardInfoField.latency))
+                      Text(
+                        latencyText,
+                        maxLines: 1,
+                        // Never wrap or ellipsize the latency: the
+                        // Expanded name column yields, this column
+                        // keeps its measured intrinsic width.
+                        softWrap: false,
+                        style: AppText.of(context).mono(
+                          size: AppType.bodyCompact,
+                          color: latencyColor,
+                          weight: FontWeight.w700,
+                        ),
                       ),
-                    ),
                     Icon(
                       expanded == null
                           ? Icons.chevron_right
@@ -482,6 +498,7 @@ class PoolCardHeader extends StatelessWidget {
                     ),
                   ],
                 ),
+                if (trailing != null) trailing!,
               ],
             ),
             if (detailLine.isNotEmpty || !badgesInline) ...<Widget>[
@@ -498,14 +515,38 @@ class PoolCardHeader extends StatelessWidget {
                 ),
               if (detailLine.isNotEmpty) ...<Widget>[
                 if (!badgesInline) const SizedBox(height: AppSpacing.xs),
-                // Full card width, no line cap: member/health ·
-                // 已测 · 下次 wraps onto as many lines as it
-                // needs (320dp, 2x text, English) instead of
-                // truncating the next-probe time.
-                Text(
-                  detailLine,
-                  style: AppText.of(context).caption(),
-                ),
+                if (style == null)
+                  // Full card width, no line cap: member/health ·
+                  // 已测 · 下次 wraps onto as many lines as it
+                  // needs (320dp, 2x text, English) instead of
+                  // truncating the next-probe time.
+                  Text(
+                    detailLine,
+                    style: AppText.of(context).caption(),
+                  )
+                else
+                  // Information style decides the layout and
+                  // which of 成员/健康 （状态） and 测速时间
+                  // （更新时间） show: 简洁/徽标 keep 状态，
+                  // 详细 shows both as rows, 自定义 follows
+                  // the checked fields.
+                  CardInfoView(
+                    style: style!,
+                    items: <CardInfoItem>[
+                      if (metaLine != null && metaLine!.isNotEmpty)
+                        CardInfoItem(
+                          field: CardInfoField.status,
+                          label: context.pick('成员', 'Members'),
+                          value: metaLine!,
+                        ),
+                      if (timingLine != null && timingLine!.isNotEmpty)
+                        CardInfoItem(
+                          field: CardInfoField.updatedAt,
+                          label: context.pick('测速', 'Probed'),
+                          value: timingLine!,
+                        ),
+                    ],
+                  ),
               ],
             ],
           ],

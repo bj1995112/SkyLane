@@ -189,7 +189,11 @@ Future<void> _openExistingRule(WidgetTester tester, String name) async {
   }
   await tester.enterText(find.byType(TextField).first, name);
   await tester.pump(const Duration(milliseconds: 300));
-  await _tapVisible(tester, find.text(name).last);
+  // Card may already be expanded from a previous open.
+  if (find.text('编辑规则').evaluate().isEmpty) {
+    await _tapVisible(tester, find.text(name).last);
+  }
+  await _tapVisible(tester, find.text('编辑规则').last);
   expect(find.text('规则详情'), findsOneWidget);
 }
 
@@ -337,17 +341,17 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await _openNewRule(tester, name: '第二条', domain: 'second.example.com');
     await _tapVisible(tester, find.text('共用出口').last);
-    await _tapVisible(tester, find.textContaining('Proxy · 共用').last);
-    expect(find.textContaining('我的规则（专属'), findsNothing);
+    await _tapVisible(tester, find.textContaining('Proxy · 0条规则在用').last);
+    expect(find.textContaining('我的规则（专属 ·'), findsNothing);
     expect(find.text('AI池'), findsNothing);
     await _tapVisible(
-        tester, find.textContaining('Proxy · 共用 0 条规则').last);
+        tester, find.textContaining('Proxy · 0条规则在用').last);
     await _tapVisible(
         tester, find.byKey(const ValueKey<String>('show-dedicated-pools')));
-    await _tapVisible(tester, find.textContaining('Proxy · 共用').last);
-    expect(find.textContaining('我的规则（专属 · 选后改共用）'), findsOneWidget);
+    await _tapVisible(tester, find.textContaining('Proxy · 0条规则在用').last);
+    expect(find.textContaining('我的规则（专属 · 1条规则在用 · 选后改共用）'), findsOneWidget);
     await _tapVisible(
-        tester, find.textContaining('我的规则（专属 · 选后改共用）').last);
+        tester, find.textContaining('我的规则（专属 · 1条规则在用 · 选后改共用）').last);
     await _saveRule(tester);
     final FlowPolicy created = _rule(engine, '第二条');
     expect(created.sharedExit, isTrue);

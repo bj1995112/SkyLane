@@ -55,7 +55,16 @@ FlowPolicy _r(String id, String name, String pool,
     );
 
 void main() {
-  setUpAll(_fonts);
+  setUpAll(() async {
+    await _fonts();
+    const MethodChannel methods = MethodChannel('com.skylane.app/kernel');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(methods, (MethodCall call) async => null);
+    const MethodChannel events =
+        MethodChannel('com.skylane.app/kernel_events');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(events, (MethodCall call) async => null);
+  });
   testWidgets('exit kinds', (tester) async {
     final AppController app = AppController();
     app.state.manualNodes
@@ -101,7 +110,7 @@ void main() {
               onAskImportScopeChanged: (_) {})),
     ));
     await tester.pump(const Duration(milliseconds: 500));
-    await tester.tap(find.textContaining('分组'));
+    await tester.tap(find.textContaining('出口 ·'));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.textContaining('预置模板'), findsNothing);
     // Disabled dedicated pool hidden by default; the

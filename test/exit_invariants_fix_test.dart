@@ -279,7 +279,7 @@ void main() {
       expect(directEngine.convertPoolToDedicated('pool-s', 'a'), isFalse);
     });
 
-    test('改专属：他人 pin / direct 保留引用各得专属克隆，不指向 keeper 池', () {
+    test('整池改专属已禁用：他人 pin / direct 保留引用也不动', () {
       final EngineController engine = engineFor(_profile(
         <FlowPolicy>[
           _rule('a', poolId: 'pool-s', sharedExit: true),
@@ -288,22 +288,20 @@ void main() {
         ],
         pools: <ExitPool>[_shared(), _shared(id: 'pool-s', name: '共用池')],
       ));
-      expect(engine.convertPoolToDedicated('pool-s', 'a'), isTrue);
-      expect(policyOf(engine, 'a').sharedExit, isFalse);
+      expect(engine.convertPoolToDedicated('pool-s', 'a'), isFalse);
+      expect(policyOf(engine, 'a').poolId, 'pool-s');
+      expect(policyOf(engine, 'a').sharedExit, isTrue);
       for (final String id in <String>['b', 'c']) {
         final FlowPolicy p = policyOf(engine, id);
-        expect(p.poolId, isNot('pool-s'));
+        expect(p.poolId, 'pool-s');
         expect(p.sharedExit, isFalse);
-        expect(
-          isDedicatedPoolForRule(engine.profile.poolById(p.poolId)!, id),
-          isTrue,
-        );
       }
+      expect(engine.profile.poolById('pool-s')!.isDedicatedPool, isFalse);
       expect(policyOf(engine, 'b').hasDirectPin, isTrue);
       expect(policyOf(engine, 'c').action.type, FlowActionType.direct);
     });
 
-    test('改专属：keeper 无引用旧专属清掉，他人被暂存引用的旧专属保留', () {
+    test('整池改专属已禁用：旧专属不清理、绑定不改', () {
       final EngineController engine = engineFor(_profile(
         <FlowPolicy>[
           _rule('a', poolId: 'pool-s', sharedExit: true),
@@ -319,12 +317,14 @@ void main() {
           'x': PolicyPoolBinding(poolId: 'pool-b-old'),
         },
       ));
-      expect(engine.convertPoolToDedicated('pool-s', 'a'), isTrue);
-      expect(engine.profile.poolById('pool-a-old'), isNull);
+      expect(engine.convertPoolToDedicated('pool-s', 'a'), isFalse);
+      expect(engine.profile.poolById('pool-a-old'), isNotNull);
       expect(engine.profile.poolById('pool-b-old'), isNotNull);
-      expect(policyOf(engine, 'b').poolId, isNot('pool-b-old'));
-      expect(policyOf(engine, 'b').poolId, isNot('pool-s'));
-      expect(policyOf(engine, 'b').sharedExit, isFalse);
+      expect(policyOf(engine, 'a').poolId, 'pool-s');
+      expect(policyOf(engine, 'a').sharedExit, isTrue);
+      expect(policyOf(engine, 'b').poolId, 'pool-s');
+      expect(policyOf(engine, 'b').sharedExit, isTrue);
+      expect(engine.profile.poolById('pool-s')!.isDedicatedPool, isFalse);
     });
   });
 

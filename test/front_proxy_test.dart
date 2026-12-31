@@ -538,6 +538,10 @@ void main() {
       await tester.enterText(find.byType(TextField).first, '流媒体');
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('流媒体').last);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.ensureVisible(find.text('编辑规则').last);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('编辑规则').last);
       await tester.pump(const Duration(milliseconds: 600));
       expect(find.text('规则详情'), findsOneWidget);
       await tester.ensureVisible(find.text('链式代理（多跳）'));
@@ -719,10 +723,22 @@ void main() {
       await tester.ensureVisible(find.text('共用出口'));
       await tester.tap(find.text('共用出口'));
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.ensureVisible(find.textContaining('出口池 · 共用'));
-      await tester.tap(find.textContaining('出口池 · 共用').last);
+      await tester.ensureVisible(find.text('选共用出口'));
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.descendant(
+        of: find.ancestor(
+            of: find.text('选共用出口'), matching: find.byType(Column)),
+        matching: find.byType(DropdownButtonFormField<String>),
+      ).first);
       await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find.textContaining('前置池 · 共用').last);
+      // Pick the front pool itself as the shared exit: collision
+      // is retained with a notice, never auto-reselected.
+      final Finder frontAsExit = find.byWidgetPredicate((Widget w) =>
+          w is Text &&
+          (w.data ?? '').contains('前置池 · ') &&
+          (w.data ?? '').contains('条规则在用'));
+      await tester.ensureVisible(frontAsExit.last);
+      await tester.tap(frontAsExit.last);
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.textContaining('没有自动改选'), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));

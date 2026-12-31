@@ -1,0 +1,1391 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+
+/// Card style system: data model (no rendering).
+///
+/// Three layers decide how any card looks, weakest first:
+///   factory defaults < global patch < scope patch < slot patch
+/// * global: the user's default for every card;
+/// * scope ([CardStyleScope.rules] / [CardStyleScope.proxy] /
+///   [CardStyleScope.subscription]): every card in that area;
+/// * slot: one specific place, addressed by a caller-chosen id
+///   (e.g. `'home.exit'`), overriding scope and global.
+///
+/// A [CardStylePatch] is sparse: null fields mean "follow the layer
+/// below", so a scope can change only the corner radius while the
+/// rest keeps following the global style. Custom values merge
+/// field-by-field for the same reason.
+///
+/// The ten built-in appearances are full templates, not just names:
+/// `CardTemplates.of(appearance, palette)` (card_system.dart)
+/// materialises every custom field from the template, so custom
+/// editing always starts from a complete copy of the chosen
+/// template — never from a blank form.
+///
+/// Rendering lives in card_system.dart ([SkyCard] is re-exported
+/// from there together with this file), the collapsible editor in
+/// card_style_picker.dart. Nothing here touches existing pages;
+/// pages opt in by resolving a style and handing it to a card.
+
+/// The ten built-in card appearances （内置模板）.
+enum CardAppearance {
+  creamGradient('奶油渐变', 'Cream Gradient'),
+  cloudWhite('云朵白', 'Cloud White'),
+  deepSeaNight('深海夜', 'Deep Sea Night'),
+  rainbowBorder('彩虹描边', 'Rainbow Border'),
+  mint('薄荷', 'Mint'),
+  sakura('樱花', 'Sakura'),
+  sunset('落日', 'Sunset'),
+  minimal('极简', 'Minimal'),
+  frostedGlass('毛玻璃', 'Frosted Glass'),
+  starrySky('星空', 'Starry Sky');
+
+  const CardAppearance(this.label, this.labelEn);
+
+  final String label;
+  final String labelEn;
+
+  static CardAppearance? parse(String? name) {
+    for (final CardAppearance value in CardAppearance.values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+}
+
+/// How a card lays out its information fields.
+enum CardInfoStyle {
+  compact('简洁', 'Compact'),
+  detailed('详细', 'Detailed'),
+  badge('徽标', 'Badges'),
+  custom('自定义', 'Custom Fields');
+
+  const CardInfoStyle(this.label, this.labelEn);
+
+  final String label;
+  final String labelEn;
+
+  static CardInfoStyle? parse(String? name) {
+    for (final CardInfoStyle value in CardInfoStyle.values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+}
+
+/// A checkable information field a card can show. Callers supply
+/// values keyed by field; the info style decides which of the
+/// supplied fields are actually rendered (custom = the user's
+/// checked set).
+enum CardInfoField {
+  status('状态', 'Status'),
+  route('走向', 'Route'),
+  latency('延迟', 'Latency'),
+  speed('速度', 'Speed'),
+  traffic('流量', 'Traffic'),
+  connections('连接数', 'Connections'),
+  duration('时长', 'Duration'),
+  node('节点', 'Node'),
+  protocol('协议', 'Protocol'),
+  region('地区', 'Region'),
+  updatedAt('更新时间', 'Updated');
+
+  const CardInfoField(this.label, this.labelEn);
+
+  final String label;
+  final String labelEn;
+
+  static CardInfoField? parse(String? name) {
+    for (final CardInfoField value in CardInfoField.values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+
+  /// Fields each info style shows when the user has not checked a
+  /// custom set. [CardInfoStyle.custom] uses [customDefaults]
+  /// until the user ticks their own fields.
+  static List<CardInfoField> defaultsFor(CardInfoStyle style) =>
+      switch (style) {
+        CardInfoStyle.compact => const <CardInfoField>[
+            CardInfoField.status,
+            CardInfoField.route,
+            CardInfoField.latency,
+            CardInfoField.speed,
+          ],
+        CardInfoStyle.badge => const <CardInfoField>[
+            CardInfoField.status,
+            CardInfoField.route,
+            CardInfoField.latency,
+            CardInfoField.protocol,
+            CardInfoField.region,
+          ],
+        CardInfoStyle.detailed => CardInfoField.values,
+        CardInfoStyle.custom => customDefaults,
+      };
+
+  static const List<CardInfoField> customDefaults = <CardInfoField>[
+    CardInfoField.status,
+    CardInfoField.route,
+    CardInfoField.latency,
+    CardInfoField.speed,
+    CardInfoField.traffic,
+  ];
+}
+
+/// Where a style patch applies. [global] is the default layer;
+/// the other three override it for their whole area.
+enum CardStyleScope {
+  global('全局', 'Global'),
+  rules('规则', 'Rules'),
+  proxy('代理', 'Proxy'),
+  subscription('订阅', 'Subscriptions');
+
+  const CardStyleScope(this.label, this.labelEn);
+
+  final String label;
+  final String labelEn;
+
+  static CardStyleScope? parse(String? name) {
+    for (final CardStyleScope value in CardStyleScope.values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+}
+
+/// Direction of the two-colour background gradient.
+enum CardGradientDirection {
+  diagonalDown('斜向', 'Diagonal', Alignment.topLeft, Alignment.bottomRight),
+  horizontal('横向', 'Horizontal', Alignment.centerLeft, Alignment.centerRight),
+  vertical('纵向', 'Vertical', Alignment.topCenter, Alignment.bottomCenter),
+  diagonalUp(
+      '反斜', 'Reverse Diagonal', Alignment.bottomLeft, Alignment.topRight);
+
+  const CardGradientDirection(this.label, this.labelEn, this.begin, this.end);
+
+  final String label;
+  final String labelEn;
+  final Alignment begin;
+  final Alignment end;
+
+  static CardGradientDirection? parse(String? name) {
+    for (final CardGradientDirection value in CardGradientDirection.values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+}
+
+/// Shape of the badges in [CardInfoStyle.badge] (and of field
+/// chips generally).
+enum CardBadgeShape {
+  pill('胶囊', 'Pill'),
+  rounded('圆角', 'Rounded'),
+  square('方形', 'Square'),
+  outline('描边', 'Outline');
+
+  const CardBadgeShape(this.label, this.labelEn);
+
+  final String label;
+  final String labelEn;
+
+  /// Corner radius for a badge of [height] in this shape.
+  double radiusFor(double height) => switch (this) {
+        CardBadgeShape.pill => height / 2,
+        CardBadgeShape.rounded => 8,
+        CardBadgeShape.square => 2,
+        CardBadgeShape.outline => height / 2,
+      };
+
+  static CardBadgeShape? parse(String? name) {
+    for (final CardBadgeShape value in CardBadgeShape.values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+}
+
+/// Overall breathing room: scales card padding and the gaps
+/// between information rows (on top of the explicit padding /
+/// line-spacing values).
+enum CardDensity {
+  compact('紧凑', 'Compact', 0.75),
+  standard('标准', 'Standard', 1),
+  spacious('宽松', 'Spacious', 1.3);
+
+  const CardDensity(this.label, this.labelEn, this.factor);
+
+  final String label;
+  final String labelEn;
+
+  /// Multiplier for padding and row gaps.
+  final double factor;
+
+  static CardDensity? parse(String? name) {
+    for (final CardDensity value in CardDensity.values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+}
+
+/// Animated border effect. Rendered on its own repaint-only layer
+/// (see card_system.dart), so the card content never rebuilds for
+/// the animation; [none] and reduced-motion render statically.
+enum CardBorderEffect {
+  none('关闭', 'Off'),
+  shimmer('流光', 'Shimmer'),
+  breathing('呼吸', 'Breathing'),
+  rainbowFlow('彩虹流动', 'Rainbow Flow');
+
+  const CardBorderEffect(this.label, this.labelEn);
+
+  final String label;
+  final String labelEn;
+
+  static CardBorderEffect? parse(String? name) {
+    for (final CardBorderEffect value in CardBorderEffect.values) {
+      if (value.name == name) return value;
+    }
+    return null;
+  }
+}
+
+/// Semantic tone of one information item; colours the value in
+/// badge style and tints it in the other styles.
+enum CardInfoTone { neutral, success, warning, danger, accent }
+
+const Object _unset = Object();
+
+double? _clampNum(Object? raw, double min, double max) {
+  if (raw is! num) return null;
+  final double value = raw.toDouble();
+  if (value.isNaN || value.isInfinite) return null;
+  return value.clamp(min, max);
+}
+
+Color? _colorOf(Object? raw) =>
+    raw is num ? Color(raw.toInt() & 0xFFFFFFFF) : null;
+
+/// Every customisable visual value of a card. All fields are
+/// nullable: null means "follow the template / layer below".
+/// A materialised copy of a built-in template (see
+/// `CardTemplates.of`) has every field set, which is what the
+/// custom editor starts from.
+class CardCustomStyle {
+  const CardCustomStyle({
+    this.backgroundColor,
+    this.backgroundOpacity,
+    this.gradientStart,
+    this.gradientEnd,
+    this.gradientDirection,
+    this.cornerRadius,
+    this.borderColor,
+    this.borderWidth,
+    this.borderRainbow,
+    this.shadowStrength,
+    this.padding,
+    this.showAccentBar,
+    this.accentBarColor,
+    this.accentBarWidth,
+    this.titleColor,
+    this.titleFontSize,
+    this.subtitleColor,
+    this.subtitleFontSize,
+    this.latencyColor,
+    this.latencyFontSize,
+    this.badgeShape,
+    this.badgeBackgroundColor,
+    this.density,
+    this.lineSpacing,
+    this.fontScale,
+    this.blurSigma,
+    this.starField,
+    this.borderEffect,
+    this.borderEffectSpeed,
+    this.borderEffectIntensity,
+    this.adaptiveHeight,
+    this.fixedHeight,
+  });
+
+  /// Solid background. Setting this (without a gradient) replaces
+  /// the template gradient; text colours are re-derived for
+  /// contrast unless they are set explicitly.
+  final Color? backgroundColor;
+
+  /// 0..1 opacity applied to the background / gradient.
+  final double? backgroundOpacity;
+
+  /// Two-colour gradient; both stops must be set to take effect.
+  final Color? gradientStart;
+  final Color? gradientEnd;
+  final CardGradientDirection? gradientDirection;
+
+  /// Corner radius, 0..40.
+  final double? cornerRadius;
+
+  final Color? borderColor;
+
+  /// Border width, 0..6 (0 = no static border).
+  final double? borderWidth;
+
+  /// Rainbow gradient border instead of [borderColor].
+  final bool? borderRainbow;
+
+  /// 0..1; 0 removes the shadow entirely.
+  final double? shadowStrength;
+
+  /// Inner padding, 4..32 (before the density factor).
+  final double? padding;
+
+  /// Left accent bar （左边条）.
+  final bool? showAccentBar;
+  final Color? accentBarColor;
+
+  /// Accent bar width, 0..10.
+  final double? accentBarWidth;
+
+  final Color? titleColor;
+
+  /// Title font size, 11..26 (before [fontScale]).
+  final double? titleFontSize;
+  final Color? subtitleColor;
+
+  /// Subtitle font size, 9..20 (before [fontScale]).
+  final double? subtitleFontSize;
+
+  /// Colour/size of the latency field wherever it is rendered.
+  final Color? latencyColor;
+
+  /// Latency font size, 10..24 (before [fontScale]).
+  final double? latencyFontSize;
+
+  final CardBadgeShape? badgeShape;
+
+  /// Badge fill; badge text is derived for contrast. When unset,
+  /// badges use per-tone tints instead.
+  final Color? badgeBackgroundColor;
+
+  final CardDensity? density;
+
+  /// Text line-height multiplier, 1.0..1.9.
+  final double? lineSpacing;
+
+  /// Overall font multiplier, 0.8..1.4, applied on top of the
+  /// per-role sizes.
+  final double? fontScale;
+
+  /// Backdrop blur （毛玻璃）, 0..30; 0 disables the blur layer.
+  final double? blurSigma;
+
+  /// Star particles over the background （星空）.
+  final bool? starField;
+
+  final CardBorderEffect? borderEffect;
+
+  /// Effect speed multiplier, 0.25..3.
+  final double? borderEffectSpeed;
+
+  /// Effect strength, 0..1 (highlight brightness / pulse depth).
+  final double? borderEffectIntensity;
+
+  /// 自适应高度：true (default) the card height fits its
+  /// content; false the card takes [fixedHeight] and its
+  /// content scrolls inside, so every card in a list lines
+  /// up at one height without losing operations.
+  final bool? adaptiveHeight;
+
+  /// Fixed card height when [adaptiveHeight] is off, 96..360.
+  final double? fixedHeight;
+
+  bool get isEmpty =>
+      backgroundColor == null &&
+      backgroundOpacity == null &&
+      gradientStart == null &&
+      gradientEnd == null &&
+      gradientDirection == null &&
+      cornerRadius == null &&
+      borderColor == null &&
+      borderWidth == null &&
+      borderRainbow == null &&
+      shadowStrength == null &&
+      padding == null &&
+      showAccentBar == null &&
+      accentBarColor == null &&
+      accentBarWidth == null &&
+      titleColor == null &&
+      titleFontSize == null &&
+      subtitleColor == null &&
+      subtitleFontSize == null &&
+      latencyColor == null &&
+      latencyFontSize == null &&
+      badgeShape == null &&
+      badgeBackgroundColor == null &&
+      density == null &&
+      lineSpacing == null &&
+      fontScale == null &&
+      blurSigma == null &&
+      starField == null &&
+      borderEffect == null &&
+      borderEffectSpeed == null &&
+      borderEffectIntensity == null &&
+      adaptiveHeight == null &&
+      fixedHeight == null;
+
+  /// True when every field carries a value (a materialised
+  /// template copy, as the custom editor works on).
+  bool get isComplete => !isEmpty && _allSet;
+
+  bool get _allSet =>
+      backgroundColor != null &&
+      backgroundOpacity != null &&
+      gradientStart != null &&
+      gradientEnd != null &&
+      gradientDirection != null &&
+      cornerRadius != null &&
+      borderColor != null &&
+      borderWidth != null &&
+      borderRainbow != null &&
+      shadowStrength != null &&
+      padding != null &&
+      showAccentBar != null &&
+      accentBarColor != null &&
+      accentBarWidth != null &&
+      titleColor != null &&
+      titleFontSize != null &&
+      subtitleColor != null &&
+      subtitleFontSize != null &&
+      latencyColor != null &&
+      latencyFontSize != null &&
+      badgeShape != null &&
+      badgeBackgroundColor != null &&
+      density != null &&
+      lineSpacing != null &&
+      fontScale != null &&
+      blurSigma != null &&
+      starField != null &&
+      borderEffect != null &&
+      borderEffectSpeed != null &&
+      borderEffectIntensity != null &&
+      adaptiveHeight != null &&
+      fixedHeight != null;
+
+  /// This style laid over [base]: set fields win, null fields
+  /// keep the base value.
+  CardCustomStyle mergeOver(CardCustomStyle base) => CardCustomStyle(
+        backgroundColor: backgroundColor ?? base.backgroundColor,
+        backgroundOpacity: backgroundOpacity ?? base.backgroundOpacity,
+        gradientStart: gradientStart ?? base.gradientStart,
+        gradientEnd: gradientEnd ?? base.gradientEnd,
+        gradientDirection: gradientDirection ?? base.gradientDirection,
+        cornerRadius: cornerRadius ?? base.cornerRadius,
+        borderColor: borderColor ?? base.borderColor,
+        borderWidth: borderWidth ?? base.borderWidth,
+        borderRainbow: borderRainbow ?? base.borderRainbow,
+        shadowStrength: shadowStrength ?? base.shadowStrength,
+        padding: padding ?? base.padding,
+        showAccentBar: showAccentBar ?? base.showAccentBar,
+        accentBarColor: accentBarColor ?? base.accentBarColor,
+        accentBarWidth: accentBarWidth ?? base.accentBarWidth,
+        titleColor: titleColor ?? base.titleColor,
+        titleFontSize: titleFontSize ?? base.titleFontSize,
+        subtitleColor: subtitleColor ?? base.subtitleColor,
+        subtitleFontSize: subtitleFontSize ?? base.subtitleFontSize,
+        latencyColor: latencyColor ?? base.latencyColor,
+        latencyFontSize: latencyFontSize ?? base.latencyFontSize,
+        badgeShape: badgeShape ?? base.badgeShape,
+        badgeBackgroundColor: badgeBackgroundColor ?? base.badgeBackgroundColor,
+        density: density ?? base.density,
+        lineSpacing: lineSpacing ?? base.lineSpacing,
+        fontScale: fontScale ?? base.fontScale,
+        blurSigma: blurSigma ?? base.blurSigma,
+        starField: starField ?? base.starField,
+        borderEffect: borderEffect ?? base.borderEffect,
+        borderEffectSpeed: borderEffectSpeed ?? base.borderEffectSpeed,
+        borderEffectIntensity:
+            borderEffectIntensity ?? base.borderEffectIntensity,
+        adaptiveHeight: adaptiveHeight ?? base.adaptiveHeight,
+        fixedHeight: fixedHeight ?? base.fixedHeight,
+      );
+
+  /// Copy with fields replaced; pass null explicitly to clear a
+  /// field back to "follow below".
+  CardCustomStyle copyWith({
+    Object? backgroundColor = _unset,
+    Object? backgroundOpacity = _unset,
+    Object? gradientStart = _unset,
+    Object? gradientEnd = _unset,
+    Object? gradientDirection = _unset,
+    Object? cornerRadius = _unset,
+    Object? borderColor = _unset,
+    Object? borderWidth = _unset,
+    Object? borderRainbow = _unset,
+    Object? shadowStrength = _unset,
+    Object? padding = _unset,
+    Object? showAccentBar = _unset,
+    Object? accentBarColor = _unset,
+    Object? accentBarWidth = _unset,
+    Object? titleColor = _unset,
+    Object? titleFontSize = _unset,
+    Object? subtitleColor = _unset,
+    Object? subtitleFontSize = _unset,
+    Object? latencyColor = _unset,
+    Object? latencyFontSize = _unset,
+    Object? badgeShape = _unset,
+    Object? badgeBackgroundColor = _unset,
+    Object? density = _unset,
+    Object? lineSpacing = _unset,
+    Object? fontScale = _unset,
+    Object? blurSigma = _unset,
+    Object? starField = _unset,
+    Object? borderEffect = _unset,
+    Object? borderEffectSpeed = _unset,
+    Object? borderEffectIntensity = _unset,
+    Object? adaptiveHeight = _unset,
+    Object? fixedHeight = _unset,
+  }) {
+    return CardCustomStyle(
+      backgroundColor: identical(backgroundColor, _unset)
+          ? this.backgroundColor
+          : backgroundColor as Color?,
+      backgroundOpacity: identical(backgroundOpacity, _unset)
+          ? this.backgroundOpacity
+          : backgroundOpacity as double?,
+      gradientStart: identical(gradientStart, _unset)
+          ? this.gradientStart
+          : gradientStart as Color?,
+      gradientEnd: identical(gradientEnd, _unset)
+          ? this.gradientEnd
+          : gradientEnd as Color?,
+      gradientDirection: identical(gradientDirection, _unset)
+          ? this.gradientDirection
+          : gradientDirection as CardGradientDirection?,
+      cornerRadius: identical(cornerRadius, _unset)
+          ? this.cornerRadius
+          : cornerRadius as double?,
+      borderColor: identical(borderColor, _unset)
+          ? this.borderColor
+          : borderColor as Color?,
+      borderWidth: identical(borderWidth, _unset)
+          ? this.borderWidth
+          : borderWidth as double?,
+      borderRainbow: identical(borderRainbow, _unset)
+          ? this.borderRainbow
+          : borderRainbow as bool?,
+      shadowStrength: identical(shadowStrength, _unset)
+          ? this.shadowStrength
+          : shadowStrength as double?,
+      padding: identical(padding, _unset) ? this.padding : padding as double?,
+      showAccentBar: identical(showAccentBar, _unset)
+          ? this.showAccentBar
+          : showAccentBar as bool?,
+      accentBarColor: identical(accentBarColor, _unset)
+          ? this.accentBarColor
+          : accentBarColor as Color?,
+      accentBarWidth: identical(accentBarWidth, _unset)
+          ? this.accentBarWidth
+          : accentBarWidth as double?,
+      titleColor: identical(titleColor, _unset)
+          ? this.titleColor
+          : titleColor as Color?,
+      titleFontSize: identical(titleFontSize, _unset)
+          ? this.titleFontSize
+          : titleFontSize as double?,
+      subtitleColor: identical(subtitleColor, _unset)
+          ? this.subtitleColor
+          : subtitleColor as Color?,
+      subtitleFontSize: identical(subtitleFontSize, _unset)
+          ? this.subtitleFontSize
+          : subtitleFontSize as double?,
+      latencyColor: identical(latencyColor, _unset)
+          ? this.latencyColor
+          : latencyColor as Color?,
+      latencyFontSize: identical(latencyFontSize, _unset)
+          ? this.latencyFontSize
+          : latencyFontSize as double?,
+      badgeShape: identical(badgeShape, _unset)
+          ? this.badgeShape
+          : badgeShape as CardBadgeShape?,
+      badgeBackgroundColor: identical(badgeBackgroundColor, _unset)
+          ? this.badgeBackgroundColor
+          : badgeBackgroundColor as Color?,
+      density:
+          identical(density, _unset) ? this.density : density as CardDensity?,
+      lineSpacing: identical(lineSpacing, _unset)
+          ? this.lineSpacing
+          : lineSpacing as double?,
+      fontScale:
+          identical(fontScale, _unset) ? this.fontScale : fontScale as double?,
+      blurSigma:
+          identical(blurSigma, _unset) ? this.blurSigma : blurSigma as double?,
+      starField:
+          identical(starField, _unset) ? this.starField : starField as bool?,
+      borderEffect: identical(borderEffect, _unset)
+          ? this.borderEffect
+          : borderEffect as CardBorderEffect?,
+      borderEffectSpeed: identical(borderEffectSpeed, _unset)
+          ? this.borderEffectSpeed
+          : borderEffectSpeed as double?,
+      borderEffectIntensity: identical(borderEffectIntensity, _unset)
+          ? this.borderEffectIntensity
+          : borderEffectIntensity as double?,
+      adaptiveHeight: identical(adaptiveHeight, _unset)
+          ? this.adaptiveHeight
+          : adaptiveHeight as bool?,
+      fixedHeight: identical(fixedHeight, _unset)
+          ? this.fixedHeight
+          : fixedHeight as double?,
+    );
+  }
+
+  /// Numeric fields clamped to their documented ranges; invalid
+  /// (NaN/infinite) values drop back to null.
+  CardCustomStyle sanitized() => CardCustomStyle(
+        backgroundColor: backgroundColor,
+        backgroundOpacity: _clampNum(backgroundOpacity, 0, 1),
+        gradientStart: gradientStart,
+        gradientEnd: gradientEnd,
+        gradientDirection: gradientDirection,
+        cornerRadius: _clampNum(cornerRadius, 0, 40),
+        borderColor: borderColor,
+        borderWidth: _clampNum(borderWidth, 0, 6),
+        borderRainbow: borderRainbow,
+        shadowStrength: _clampNum(shadowStrength, 0, 1),
+        padding: _clampNum(padding, 4, 32),
+        showAccentBar: showAccentBar,
+        accentBarColor: accentBarColor,
+        accentBarWidth: _clampNum(accentBarWidth, 0, 10),
+        titleColor: titleColor,
+        titleFontSize: _clampNum(titleFontSize, 11, 26),
+        subtitleColor: subtitleColor,
+        subtitleFontSize: _clampNum(subtitleFontSize, 9, 20),
+        latencyColor: latencyColor,
+        latencyFontSize: _clampNum(latencyFontSize, 10, 24),
+        badgeShape: badgeShape,
+        badgeBackgroundColor: badgeBackgroundColor,
+        density: density,
+        lineSpacing: _clampNum(lineSpacing, 1, 1.9),
+        fontScale: _clampNum(fontScale, 0.8, 1.4),
+        blurSigma: _clampNum(blurSigma, 0, 30),
+        starField: starField,
+        borderEffect: borderEffect,
+        borderEffectSpeed: _clampNum(borderEffectSpeed, 0.25, 3),
+        borderEffectIntensity: _clampNum(borderEffectIntensity, 0, 1),
+        adaptiveHeight: adaptiveHeight,
+        fixedHeight: _clampNum(fixedHeight, 96, 360),
+      );
+
+  Map<String, dynamic> toJson() {
+    final CardCustomStyle s = sanitized();
+    return <String, dynamic>{
+      if (s.backgroundColor != null)
+        'backgroundColor': s.backgroundColor!.toARGB32(),
+      if (s.backgroundOpacity != null) 'backgroundOpacity': s.backgroundOpacity,
+      if (s.gradientStart != null) 'gradientStart': s.gradientStart!.toARGB32(),
+      if (s.gradientEnd != null) 'gradientEnd': s.gradientEnd!.toARGB32(),
+      if (s.gradientDirection != null)
+        'gradientDirection': s.gradientDirection!.name,
+      if (s.cornerRadius != null) 'cornerRadius': s.cornerRadius,
+      if (s.borderColor != null) 'borderColor': s.borderColor!.toARGB32(),
+      if (s.borderWidth != null) 'borderWidth': s.borderWidth,
+      if (s.borderRainbow != null) 'borderRainbow': s.borderRainbow,
+      if (s.shadowStrength != null) 'shadowStrength': s.shadowStrength,
+      if (s.padding != null) 'padding': s.padding,
+      if (s.showAccentBar != null) 'showAccentBar': s.showAccentBar,
+      if (s.accentBarColor != null)
+        'accentBarColor': s.accentBarColor!.toARGB32(),
+      if (s.accentBarWidth != null) 'accentBarWidth': s.accentBarWidth,
+      if (s.titleColor != null) 'titleColor': s.titleColor!.toARGB32(),
+      if (s.titleFontSize != null) 'titleFontSize': s.titleFontSize,
+      if (s.subtitleColor != null) 'subtitleColor': s.subtitleColor!.toARGB32(),
+      if (s.subtitleFontSize != null) 'subtitleFontSize': s.subtitleFontSize,
+      if (s.latencyColor != null) 'latencyColor': s.latencyColor!.toARGB32(),
+      if (s.latencyFontSize != null) 'latencyFontSize': s.latencyFontSize,
+      if (s.badgeShape != null) 'badgeShape': s.badgeShape!.name,
+      if (s.badgeBackgroundColor != null)
+        'badgeBackgroundColor': s.badgeBackgroundColor!.toARGB32(),
+      if (s.density != null) 'density': s.density!.name,
+      if (s.lineSpacing != null) 'lineSpacing': s.lineSpacing,
+      if (s.fontScale != null) 'fontScale': s.fontScale,
+      if (s.blurSigma != null) 'blurSigma': s.blurSigma,
+      if (s.starField != null) 'starField': s.starField,
+      if (s.borderEffect != null) 'borderEffect': s.borderEffect!.name,
+      if (s.borderEffectSpeed != null) 'borderEffectSpeed': s.borderEffectSpeed,
+      if (s.borderEffectIntensity != null)
+        'borderEffectIntensity': s.borderEffectIntensity,
+      if (s.adaptiveHeight != null) 'adaptiveHeight': s.adaptiveHeight,
+      if (s.fixedHeight != null) 'fixedHeight': s.fixedHeight,
+    };
+  }
+
+  factory CardCustomStyle.fromJson(Map<String, dynamic> json) {
+    bool? flag(String key) => json[key] is bool ? json[key] as bool : null;
+    return CardCustomStyle(
+      backgroundColor: _colorOf(json['backgroundColor']),
+      backgroundOpacity: _clampNum(json['backgroundOpacity'], 0, 1),
+      gradientStart: _colorOf(json['gradientStart']),
+      gradientEnd: _colorOf(json['gradientEnd']),
+      gradientDirection:
+          CardGradientDirection.parse(json['gradientDirection'] as String?),
+      cornerRadius: _clampNum(json['cornerRadius'], 0, 40),
+      borderColor: _colorOf(json['borderColor']),
+      borderWidth: _clampNum(json['borderWidth'], 0, 6),
+      borderRainbow: flag('borderRainbow'),
+      shadowStrength: _clampNum(json['shadowStrength'], 0, 1),
+      padding: _clampNum(json['padding'], 4, 32),
+      showAccentBar: flag('showAccentBar'),
+      accentBarColor: _colorOf(json['accentBarColor']),
+      accentBarWidth: _clampNum(json['accentBarWidth'], 0, 10),
+      titleColor: _colorOf(json['titleColor']),
+      titleFontSize: _clampNum(json['titleFontSize'], 11, 26),
+      subtitleColor: _colorOf(json['subtitleColor']),
+      subtitleFontSize: _clampNum(json['subtitleFontSize'], 9, 20),
+      latencyColor: _colorOf(json['latencyColor']),
+      latencyFontSize: _clampNum(json['latencyFontSize'], 10, 24),
+      badgeShape: CardBadgeShape.parse(json['badgeShape'] as String?),
+      badgeBackgroundColor: _colorOf(json['badgeBackgroundColor']),
+      density: CardDensity.parse(json['density'] as String?),
+      lineSpacing: _clampNum(json['lineSpacing'], 1, 1.9),
+      fontScale: _clampNum(json['fontScale'], 0.8, 1.4),
+      blurSigma: _clampNum(json['blurSigma'], 0, 30),
+      starField: flag('starField'),
+      borderEffect: CardBorderEffect.parse(json['borderEffect'] as String?),
+      borderEffectSpeed: _clampNum(json['borderEffectSpeed'], 0.25, 3),
+      borderEffectIntensity: _clampNum(json['borderEffectIntensity'], 0, 1),
+      adaptiveHeight: flag('adaptiveHeight'),
+      fixedHeight: _clampNum(json['fixedHeight'], 96, 360),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is CardCustomStyle &&
+      other.backgroundColor == backgroundColor &&
+      other.backgroundOpacity == backgroundOpacity &&
+      other.gradientStart == gradientStart &&
+      other.gradientEnd == gradientEnd &&
+      other.gradientDirection == gradientDirection &&
+      other.cornerRadius == cornerRadius &&
+      other.borderColor == borderColor &&
+      other.borderWidth == borderWidth &&
+      other.borderRainbow == borderRainbow &&
+      other.shadowStrength == shadowStrength &&
+      other.padding == padding &&
+      other.showAccentBar == showAccentBar &&
+      other.accentBarColor == accentBarColor &&
+      other.accentBarWidth == accentBarWidth &&
+      other.titleColor == titleColor &&
+      other.titleFontSize == titleFontSize &&
+      other.subtitleColor == subtitleColor &&
+      other.subtitleFontSize == subtitleFontSize &&
+      other.latencyColor == latencyColor &&
+      other.latencyFontSize == latencyFontSize &&
+      other.badgeShape == badgeShape &&
+      other.badgeBackgroundColor == badgeBackgroundColor &&
+      other.density == density &&
+      other.lineSpacing == lineSpacing &&
+      other.fontScale == fontScale &&
+      other.blurSigma == blurSigma &&
+      other.starField == starField &&
+      other.borderEffect == borderEffect &&
+      other.borderEffectSpeed == borderEffectSpeed &&
+      other.borderEffectIntensity == borderEffectIntensity &&
+      other.adaptiveHeight == adaptiveHeight &&
+      other.fixedHeight == fixedHeight;
+
+  @override
+  int get hashCode => Object.hashAll(<Object?>[
+        backgroundColor,
+        backgroundOpacity,
+        gradientStart,
+        gradientEnd,
+        gradientDirection,
+        cornerRadius,
+        borderColor,
+        borderWidth,
+        borderRainbow,
+        shadowStrength,
+        padding,
+        showAccentBar,
+        accentBarColor,
+        accentBarWidth,
+        titleColor,
+        titleFontSize,
+        subtitleColor,
+        subtitleFontSize,
+        latencyColor,
+        latencyFontSize,
+        badgeShape,
+        badgeBackgroundColor,
+        density,
+        lineSpacing,
+        fontScale,
+        blurSigma,
+        starField,
+        borderEffect,
+        borderEffectSpeed,
+        borderEffectIntensity,
+        adaptiveHeight,
+        fixedHeight,
+      ]);
+}
+
+/// One sparse layer of card style: appearance template, info
+/// style, checked fields and custom values. Null = follow below.
+class CardStylePatch {
+  const CardStylePatch({
+    this.appearance,
+    this.infoStyle,
+    this.fields,
+    this.custom,
+  });
+
+  final CardAppearance? appearance;
+  final CardInfoStyle? infoStyle;
+
+  /// Checked fields for [CardInfoStyle.custom]. An explicitly
+  /// empty set is honoured (show no fields); null follows below.
+  final Set<CardInfoField>? fields;
+
+  final CardCustomStyle? custom;
+
+  bool get isEmpty =>
+      appearance == null &&
+      infoStyle == null &&
+      fields == null &&
+      (custom == null || custom!.isEmpty);
+
+  /// This patch laid over [base]; custom values merge
+  /// field-by-field, the checked-field set replaces wholesale.
+  CardStylePatch mergeOver(CardStylePatch base) => CardStylePatch(
+        appearance: appearance ?? base.appearance,
+        infoStyle: infoStyle ?? base.infoStyle,
+        fields: fields ?? base.fields,
+        custom: (custom ?? const CardCustomStyle())
+            .mergeOver(base.custom ?? const CardCustomStyle()),
+      );
+
+  CardStylePatch copyWith({
+    Object? appearance = _unset,
+    Object? infoStyle = _unset,
+    Object? fields = _unset,
+    Object? custom = _unset,
+  }) {
+    return CardStylePatch(
+      appearance: identical(appearance, _unset)
+          ? this.appearance
+          : appearance as CardAppearance?,
+      infoStyle: identical(infoStyle, _unset)
+          ? this.infoStyle
+          : infoStyle as CardInfoStyle?,
+      fields: identical(fields, _unset)
+          ? this.fields
+          : fields as Set<CardInfoField>?,
+      custom:
+          identical(custom, _unset) ? this.custom : custom as CardCustomStyle?,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        if (appearance != null) 'appearance': appearance!.name,
+        if (infoStyle != null) 'infoStyle': infoStyle!.name,
+        if (fields != null)
+          'fields': <String>[
+            for (final CardInfoField f in CardInfoField.values)
+              if (fields!.contains(f)) f.name,
+          ],
+        if (custom != null && !custom!.isEmpty) 'custom': custom!.toJson(),
+      };
+
+  factory CardStylePatch.fromJson(Map<String, dynamic> json) {
+    Set<CardInfoField>? fields;
+    final Object? rawFields = json['fields'];
+    if (rawFields is List) {
+      fields = <CardInfoField>{
+        for (final Object? raw in rawFields)
+          if (raw is String && CardInfoField.parse(raw) != null)
+            CardInfoField.parse(raw)!,
+      };
+    }
+    final Object? rawCustom = json['custom'];
+    return CardStylePatch(
+      appearance: CardAppearance.parse(json['appearance'] as String?),
+      infoStyle: CardInfoStyle.parse(json['infoStyle'] as String?),
+      fields: fields,
+      custom: rawCustom is Map
+          ? CardCustomStyle.fromJson(rawCustom.cast<String, dynamic>())
+          : null,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is CardStylePatch &&
+      other.appearance == appearance &&
+      other.infoStyle == infoStyle &&
+      setEquals(other.fields, fields) &&
+      (other.custom ?? const CardCustomStyle()) ==
+          (custom ?? const CardCustomStyle());
+
+  @override
+  int get hashCode => Object.hash(
+        appearance,
+        infoStyle,
+        fields == null ? null : Object.hashAllUnordered(fields!),
+        custom ?? const CardCustomStyle(),
+      );
+}
+
+/// A fully layered style, ready to render: appearance and info
+/// style are decided, [fields] is the effective field set for the
+/// info style, and [custom] carries the merged custom values
+/// (still sparse — the template fills the gaps at render time,
+/// see `ResolvedCardStyle.visual` in card_system.dart).
+class ResolvedCardStyle {
+  const ResolvedCardStyle({
+    required this.appearance,
+    required this.infoStyle,
+    required this.fields,
+    required this.checkedFields,
+    required this.custom,
+  });
+
+  final CardAppearance appearance;
+  final CardInfoStyle infoStyle;
+
+  /// Fields to render, in catalog order.
+  final List<CardInfoField> fields;
+
+  /// The user's checked set for custom style (defaults when the
+  /// user has never ticked anything); the editor binds to this.
+  final Set<CardInfoField> checkedFields;
+
+  final CardCustomStyle custom;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ResolvedCardStyle &&
+      other.appearance == appearance &&
+      other.infoStyle == infoStyle &&
+      listEquals(other.fields, fields) &&
+      setEquals(other.checkedFields, checkedFields) &&
+      other.custom == custom;
+
+  @override
+  int get hashCode => Object.hash(appearance, infoStyle, Object.hashAll(fields),
+      Object.hashAllUnordered(checkedFields), custom);
+}
+
+/// The whole persisted card-style configuration: one global
+/// default patch, one patch per non-global scope, and per-slot
+/// overrides keyed by caller-chosen ids.
+class CardStyleConfig {
+  const CardStyleConfig({
+    this.global = factoryGlobal,
+    this.scopes = const <CardStyleScope, CardStylePatch>{},
+    this.slots = const <String, CardStylePatch>{},
+  });
+
+  /// Factory default: 奶油渐变 + 详细， no custom values.
+  static const CardStylePatch factoryGlobal = CardStylePatch(
+    appearance: CardAppearance.creamGradient,
+    infoStyle: CardInfoStyle.detailed,
+    // 自适应高度默认开（推荐）：custom 未设置即开，
+    // 关则固定高度（见 CardVisualSpec.adaptiveHeight）。
+  );
+
+  static const CardStyleConfig factory = CardStyleConfig();
+
+  final CardStylePatch global;
+
+  /// Patches for rules / proxy / subscription (never global).
+  final Map<CardStyleScope, CardStylePatch> scopes;
+
+  /// Per-place overrides, keyed by slot id (e.g. `'home.exit'`).
+  final Map<String, CardStylePatch> slots;
+
+  /// The patch stored at one layer, or null when that layer
+  /// follows the one below. The global layer always exists.
+  CardStylePatch? patchFor(
+      {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
+    if (slotId != null) return slots[slotId];
+    if (scope == CardStyleScope.global) return global;
+    return scopes[scope];
+  }
+
+  bool hasOverride(
+      {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
+    final CardStylePatch? patch = patchFor(scope: scope, slotId: slotId);
+    return patch != null && !patch.isEmpty;
+  }
+
+  /// Layers factory < global < scope < slot into a renderable
+  /// style. Pass [scope] for the card's area and/or [slotId] for
+  /// one specific place.
+  ResolvedCardStyle resolve(
+      {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
+    CardStylePatch merged = factoryGlobal
+        .mergeOver(const CardStylePatch(custom: CardCustomStyle()));
+    merged = global.mergeOver(merged);
+    final CardStylePatch? scopePatch = scopes[scope];
+    if (scope != CardStyleScope.global && scopePatch != null) {
+      merged = scopePatch.mergeOver(merged);
+    }
+    final CardStylePatch? slotPatch = slotId == null ? null : slots[slotId];
+    if (slotPatch != null) merged = slotPatch.mergeOver(merged);
+    final CardInfoStyle infoStyle = merged.infoStyle ?? CardInfoStyle.detailed;
+    final Set<CardInfoField> checked =
+        merged.fields ?? CardInfoField.customDefaults.toSet();
+    final List<CardInfoField> effective = infoStyle == CardInfoStyle.custom
+        ? <CardInfoField>[
+            for (final CardInfoField f in CardInfoField.values)
+              if (checked.contains(f)) f,
+          ]
+        : CardInfoField.defaultsFor(infoStyle);
+    return ResolvedCardStyle(
+      appearance: merged.appearance ?? CardAppearance.creamGradient,
+      infoStyle: infoStyle,
+      fields: effective,
+      checkedFields: checked,
+      custom: (merged.custom ?? const CardCustomStyle()).sanitized(),
+    );
+  }
+
+  /// Replaces one layer's patch. An empty patch at scope/slot
+  /// level removes the override （恢复跟随全局）.
+  CardStyleConfig withPatch(CardStylePatch patch,
+      {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
+    if (slotId != null) {
+      final Map<String, CardStylePatch> next =
+          Map<String, CardStylePatch>.of(slots);
+      if (patch.isEmpty) {
+        next.remove(slotId);
+      } else {
+        next[slotId] = patch;
+      }
+      return CardStyleConfig(global: global, scopes: scopes, slots: next);
+    }
+    if (scope == CardStyleScope.global) {
+      return CardStyleConfig(global: patch, scopes: scopes, slots: slots);
+    }
+    final Map<CardStyleScope, CardStylePatch> next =
+        Map<CardStyleScope, CardStylePatch>.of(scopes);
+    if (patch.isEmpty) {
+      next.remove(scope);
+    } else {
+      next[scope] = patch;
+    }
+    return CardStyleConfig(global: global, scopes: next, slots: slots);
+  }
+
+  CardStyleConfig updatePatch(
+    CardStylePatch Function(CardStylePatch current) update, {
+    CardStyleScope scope = CardStyleScope.global,
+    String? slotId,
+  }) {
+    final CardStylePatch current =
+        patchFor(scope: scope, slotId: slotId) ?? const CardStylePatch();
+    return withPatch(update(current), scope: scope, slotId: slotId);
+  }
+
+  /// 恢复默认 for one layer: scope/slot overrides are removed so
+  /// they follow global again; the global layer returns to the
+  /// factory default. Other layers are untouched.
+  CardStyleConfig resetLayer(
+      {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
+    if (slotId != null || scope != CardStyleScope.global) {
+      return withPatch(const CardStylePatch(), scope: scope, slotId: slotId);
+    }
+    return CardStyleConfig(global: factoryGlobal, scopes: scopes, slots: slots);
+  }
+
+  /// Clears only the custom values at one layer, keeping its
+  /// appearance / info-style choices.
+  CardStyleConfig resetCustom(
+      {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
+    return updatePatch((CardStylePatch p) => p.copyWith(custom: null),
+        scope: scope, slotId: slotId);
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'global': global.toJson(),
+        if (scopes.isNotEmpty)
+          'scopes': <String, dynamic>{
+            for (final MapEntry<CardStyleScope, CardStylePatch> e
+                in scopes.entries)
+              e.key.name: e.value.toJson(),
+          },
+        if (slots.isNotEmpty)
+          'slots': <String, dynamic>{
+            for (final MapEntry<String, CardStylePatch> e in slots.entries)
+              e.key: e.value.toJson(),
+          },
+      };
+
+  factory CardStyleConfig.fromJson(Map<String, dynamic> json) {
+    CardStylePatch patchOf(Object? raw) => raw is Map
+        ? CardStylePatch.fromJson(raw.cast<String, dynamic>())
+        : const CardStylePatch();
+    final Map<CardStyleScope, CardStylePatch> scopes =
+        <CardStyleScope, CardStylePatch>{};
+    final Object? rawScopes = json['scopes'];
+    if (rawScopes is Map) {
+      for (final MapEntry<dynamic, dynamic> e in rawScopes.entries) {
+        final CardStyleScope? scope = CardStyleScope.parse(e.key as String?);
+        if (scope != null && scope != CardStyleScope.global) {
+          final CardStylePatch patch = patchOf(e.value);
+          if (!patch.isEmpty) scopes[scope] = patch;
+        }
+      }
+    }
+    final Map<String, CardStylePatch> slots = <String, CardStylePatch>{};
+    final Object? rawSlots = json['slots'];
+    if (rawSlots is Map) {
+      for (final MapEntry<dynamic, dynamic> e in rawSlots.entries) {
+        final String key = '${e.key}'.trim();
+        if (key.isEmpty || key.length > 64 || slots.length >= 200) continue;
+        final CardStylePatch patch = patchOf(e.value);
+        if (!patch.isEmpty) slots[key] = patch;
+      }
+    }
+    return CardStyleConfig(
+      global: patchOf(json['global']),
+      scopes: scopes,
+      slots: slots,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is CardStyleConfig &&
+      other.global == global &&
+      mapEquals(other.scopes, scopes) &&
+      mapEquals(other.slots, slots);
+
+  @override
+  int get hashCode => Object.hash(
+        global,
+        Object.hashAllUnordered(scopes.entries.map(
+            (MapEntry<CardStyleScope, CardStylePatch> e) =>
+                Object.hash(e.key, e.value))),
+        Object.hashAllUnordered(slots.entries.map(
+            (MapEntry<String, CardStylePatch> e) =>
+                Object.hash(e.key, e.value))),
+      );
+}
+
+/// One user-saved named style （我的样式）. [patch] is stored
+/// complete (materialised from a template, then edited), so
+/// applying it anywhere reproduces the same look.
+class CardStylePreset {
+  const CardStylePreset({
+    required this.id,
+    required this.name,
+    required this.patch,
+    this.builtinOrigin,
+    this.createdAtMs = 0,
+  });
+
+  final String id;
+  final String name;
+  final CardStylePatch patch;
+
+  /// Set when this preset was copied from a built-in template.
+  final CardAppearance? builtinOrigin;
+  final int createdAtMs;
+
+  CardStylePreset copyWith({String? id, String? name, CardStylePatch? patch}) {
+    return CardStylePreset(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      patch: patch ?? this.patch,
+      builtinOrigin: builtinOrigin,
+      createdAtMs: createdAtMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'name': name,
+        'patch': patch.toJson(),
+        if (builtinOrigin != null) 'builtinOrigin': builtinOrigin!.name,
+        'createdAtMs': createdAtMs,
+      };
+
+  static CardStylePreset? fromJson(Map<String, dynamic> json) {
+    final Object? id = json['id'];
+    if (id is! String || id.trim().isEmpty) return null;
+    final Object? rawPatch = json['patch'];
+    return CardStylePreset(
+      id: id.trim(),
+      name: CardPresetLibrary.sanitizeName(json['name'] as String?),
+      patch: rawPatch is Map
+          ? CardStylePatch.fromJson(rawPatch.cast<String, dynamic>())
+          : const CardStylePatch(),
+      builtinOrigin: CardAppearance.parse(json['builtinOrigin'] as String?),
+      createdAtMs:
+          json['createdAtMs'] is num ? (json['createdAtMs'] as num).toInt() : 0,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is CardStylePreset &&
+      other.id == id &&
+      other.name == name &&
+      other.patch == patch &&
+      other.builtinOrigin == builtinOrigin &&
+      other.createdAtMs == createdAtMs;
+
+  @override
+  int get hashCode => Object.hash(id, name, patch, builtinOrigin, createdAtMs);
+}
+
+/// The user's saved-style library: save with a name, duplicate,
+/// rename, delete, copy a built-in template in, and apply a saved
+/// style to any layer of a [CardStyleConfig].
+class CardPresetLibrary {
+  const CardPresetLibrary([this.presets = const <CardStylePreset>[]]);
+
+  final List<CardStylePreset> presets;
+
+  static const int maxPresets = 100;
+
+  CardStylePreset? byId(String id) {
+    for (final CardStylePreset preset in presets) {
+      if (preset.id == id) return preset;
+    }
+    return null;
+  }
+
+  static String sanitizeName(String? raw) {
+    final String name = (raw ?? '').trim();
+    if (name.isEmpty) return '未命名样式';
+    return name.length > 40 ? name.substring(0, 40) : name;
+  }
+
+  /// [base], or [base] 副本 / 副本2… until it is unique.
+  String uniqueName(String base) {
+    final String clean = sanitizeName(base);
+    final Set<String> taken = <String>{
+      for (final CardStylePreset p in presets) p.name,
+    };
+    if (!taken.contains(clean)) return clean;
+    String candidate = '$clean 副本';
+    int n = 2;
+    while (taken.contains(candidate)) {
+      candidate = '$clean 副本$n';
+      n++;
+    }
+    return candidate;
+  }
+
+  String _uniqueId(String seed) {
+    String candidate = seed;
+    int n = 2;
+    while (byId(candidate) != null) {
+      candidate = '$seed-$n';
+      n++;
+    }
+    return candidate;
+  }
+
+  /// Saves [patch] under [name] (uniquified). Returns the new
+  /// library; the saved preset is `result.presets.last`.
+  CardPresetLibrary save(String name, CardStylePatch patch,
+      {String? id, int? nowMs, CardAppearance? builtinOrigin}) {
+    if (presets.length >= maxPresets) return this;
+    final int stamp = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    final CardStylePreset preset = CardStylePreset(
+      id: _uniqueId(id ?? 'preset-$stamp'),
+      name: uniqueName(name),
+      patch: patch,
+      builtinOrigin: builtinOrigin,
+      createdAtMs: stamp,
+    );
+    return CardPresetLibrary(<CardStylePreset>[...presets, preset]);
+  }
+
+  /// Copies a built-in template into the library as an editable
+  /// named style. [templatePatch] comes from
+  /// `CardTemplates.of(appearance, palette)` so the copy is
+  /// complete, never blank.
+  CardPresetLibrary copyBuiltin(
+      CardAppearance appearance, CardStylePatch templatePatch,
+      {String? name, String? id, int? nowMs}) {
+    return save(name ?? '${appearance.label} 副本', templatePatch,
+        id: id, nowMs: nowMs, builtinOrigin: appearance);
+  }
+
+  /// Duplicates a saved style under a uniquified 副本 name.
+  CardPresetLibrary duplicate(String id, {String? newId, int? nowMs}) {
+    final CardStylePreset? source = byId(id);
+    if (source == null || presets.length >= maxPresets) return this;
+    final int stamp = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    return CardPresetLibrary(<CardStylePreset>[
+      ...presets,
+      CardStylePreset(
+        id: _uniqueId(newId ?? 'preset-$stamp'),
+        name: uniqueName(source.name),
+        patch: source.patch,
+        builtinOrigin: source.builtinOrigin,
+        createdAtMs: stamp,
+      ),
+    ]);
+  }
+
+  CardPresetLibrary rename(String id, String name) {
+    if (byId(id) == null) return this;
+    final String clean = sanitizeName(name);
+    return CardPresetLibrary(<CardStylePreset>[
+      for (final CardStylePreset p in presets)
+        if (p.id == id) p.copyWith(name: clean) else p,
+    ]);
+  }
+
+  CardPresetLibrary delete(String id) {
+    if (byId(id) == null) return this;
+    return CardPresetLibrary(<CardStylePreset>[
+      for (final CardStylePreset p in presets)
+        if (p.id != id) p,
+    ]);
+  }
+
+  /// Applies a saved style to one layer of [config], replacing
+  /// that layer's patch wholesale.
+  CardStyleConfig apply(CardStyleConfig config, String id,
+      {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
+    final CardStylePreset? preset = byId(id);
+    if (preset == null) return config;
+    return config.withPatch(preset.patch, scope: scope, slotId: slotId);
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'presets': <Map<String, dynamic>>[
+          for (final CardStylePreset p in presets) p.toJson(),
+        ],
+      };
+
+  factory CardPresetLibrary.fromJson(Map<String, dynamic> json) {
+    final Object? raw = json['presets'];
+    if (raw is! List) return const CardPresetLibrary();
+    final List<CardStylePreset> result = <CardStylePreset>[];
+    final Set<String> seen = <String>{};
+    for (final Object? entry in raw) {
+      if (result.length >= maxPresets) break;
+      if (entry is! Map) continue;
+      final CardStylePreset? preset =
+          CardStylePreset.fromJson(entry.cast<String, dynamic>());
+      if (preset != null && seen.add(preset.id)) result.add(preset);
+    }
+    return CardPresetLibrary(result);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is CardPresetLibrary && listEquals(other.presets, presets);
+
+  @override
+  int get hashCode => Object.hashAll(presets);
+}

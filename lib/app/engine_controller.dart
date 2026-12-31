@@ -4654,150 +4654,148 @@ class EngineController extends ChangeNotifier {
     return true;
   }
 
-  /// Convert a shared pool to [keepPolicyId]'s dedicated pool.
-  /// Every other rule referencing it as its exit / retained
-  /// pin reference gets its own dedicated clone (reusing its
-  /// old dedicated pool in place when nothing else references
-  /// that pool) so no exit definition moves and nobody keeps
-  /// pointing at the keeper's dedicated pool. Final (retained
-  /// final included) / fallback / hop / stashed references
-  /// keep pointing at the original pool, so conversion is
-  /// refused while those exist (it would no longer be purely
-  /// dedicated). Returns false — without touching the
-  /// profile — for a missing / already dedicated pool, a
-  /// keeper that is not a route rule truly bound to it, or
-  /// any refused reference; success is verified against the
-  /// converted profile before it is persisted.
-  bool convertPoolToDedicated(String poolId, String keepPolicyId) {
-    final ExitPool? pool = _profile.poolById(poolId);
-    if (pool == null || pool.isDedicatedPool) return false;
-    final FlowPolicy? keep = _profile.policies
-        .where((FlowPolicy p) => p.id == keepPolicyId)
-        .firstOrNull;
-    if (keep == null ||
-        keep.poolId != poolId ||
-        keep.hasDirectPin ||
-        keep.action.type != FlowActionType.route) {
+  /// Detach ONE rule from the shared pool it currently exits
+  /// through — the per-rule replacement for converting a whole
+  /// shared pool to dedicated (see [convertPoolToDedicated],
+  /// disabled). Only [policyId] moves; the shared pool itself
+  /// (id, name, members, mode, pin, markers) and every other
+  /// rule bound to it — plus final / fallback / hop references
+  /// to it — stay exactly as they were, so detaching one rule
+  /// can never move another rule's exit.
+  ///
+  /// Two shapes, mirroring the two exit kinds:
+  /// - pool (default): the rule gets its own dedicated pool
+  ///   cloned from the shared pool via [clonePoolForRule] —
+  ///   full member口径 (explicit members, includeAll, region /
+  ///   source / protocol / name筛选， exclusions, chain hops,
+  ///   DIRECT / REJECT membership), selector mode, manual pin
+  ///   and per-pool probe URL all copy, so the exit definition
+  ///   does not change at detach time. Afterwards the clone is
+  ///   the rule's dedicated pool and is edited in place
+  ///   ([upsertPool] / [setPoolSelector]) like any other:
+  ///   editing its members or mode moves only this rule, never
+  ///   the shared pool or the rules still sharing it. An old
+  ///   dedicated pool of this rule that nothing else references
+  ///   is overwritten in place (same id, custom name kept)
+  ///   instead of leaving an orphan beside the clone; a
+  ///   referenced one stays untouched and the clone is fresh.
+  /// - single node ([singleNodeId] given): the rule becomes a
+  ///   direct single-node pin on that node. The same dedicated
+  ///   clone is still made and kept as the rule's retained
+  ///   [FlowPolicy.poolId] (inactive while pinned: not shown,
+  ///   not probed), so the rule no longer references the shared
+  ///   pool at all and switching back to a pool mode rebinds
+  ///   its own editable copy instead of rejoining the shared
+  ///   pool. The node id is taken as given (existence is not
+  ///   checked, same as a pin saved through [updatePolicy]);
+  ///   a blank id is refused.
+  ///
+  /// Returns false — without touching the profile — when the
+  /// rule does not exist, is not a route rule, already carries
+  /// a direct pin, or is not bound to a live non-dedicated
+  /// (shared) pool; success is verified against the detached
+  /// profile (clone ownership, shared pool byte-identical,
+  /// other rules unmoved) before it is persisted.
+  bool detachPolicyFromSharedPool(
+    String policyId, {
+    String? singleNodeId,
+  }) {
+    final FlowPolicy? policy =
+        _profile.policies.where((FlowPolicy p) => p.id == policyId).firstOrNull;
+    if (policy == null ||
+        policy.hasDirectPin ||
+        policy.action.type != FlowActionType.route) {
       return false;
     }
-    final bool otherRefs = _profile.finalPoolId == poolId ||
-        _profile.preservedReferencedPoolIds.contains(poolId) ||
-        _profile.policies.any((FlowPolicy p) =>
-            p.fallbackPoolId == poolId || p.hopPoolIds.contains(poolId));
-    if (otherRefs) return false;
+    if (singleNodeId != null && singleNodeId.trim().isEmpty) return false;
+    final ExitPool? shared = _profile.poolById(policy.poolId);
+    if (shared == null || shared.isDedicatedPool) return false;
     final RoutingProfile before = _profile;
     final Set<String> retentionRefs = _retentionReferencedPoolIds;
-    List<ExitPool> pools = List<ExitPool>.of(_profile.pools);
-    final Map<String, String> rebound = <String, String>{};
-    final Set<String> stashCopyIdsToDrop = <String>{poolId};
-    final Set<String> reusedPoolIds = <String>{};
-    for (final FlowPolicy p in _profile.policies) {
-      if (p.id == keepPolicyId || p.poolId != poolId) continue;
-      ExitPool clone = clonePoolForRule(
-        template: pool,
-        ruleId: p.id,
-        ruleName: p.name,
-        existingPools: <ExitPool>[
-          ...pools,
-          ..._profile.preservedBuiltinPools.values,
-          ..._profile.preservedScenePools.values,
-        ],
-        sourceTemplateId: p.sourceTemplateId,
-        sourceModified: p.sourceModified,
-      );
-      final ExitPool? existingDedicated = pools
-          .where((ExitPool candidate) =>
-              isDedicatedPoolForRule(candidate, p.id) &&
-              candidate.id != poolId &&
-              !reusedPoolIds.contains(candidate.id) &&
-              !retentionRefs.contains(candidate.id))
-          .firstOrNull;
-      if (existingDedicated != null) {
-        clone = clone
-            .copyWithIdentity(
-              id: existingDedicated.id,
-              name: existingDedicated.customName
-                  ? existingDedicated.name
-                  : uniqueDedicatedPoolName(
-                      p.name,
-                      <ExitPool>[
-                        ...pools,
-                        ..._profile.preservedBuiltinPools.values,
-                        ..._profile.preservedScenePools.values,
-                      ],
-                      excludePoolId: existingDedicated.id),
-            )
-            .copyWith(customName: existingDedicated.customName);
-        reusedPoolIds.add(existingDedicated.id);
-        stashCopyIdsToDrop.add(existingDedicated.id);
-        pools = pools
-            .map((ExitPool candidate) =>
-                candidate.id == existingDedicated.id ? clone : candidate)
-            .toList();
-      } else {
-        pools.add(clone);
-      }
-      rebound[p.id] = clone.id;
+    ExitPool clone = clonePoolForRule(
+      template: shared,
+      ruleId: policyId,
+      ruleName: policy.name,
+      existingPools: _poolsForNaming,
+      sourceTemplateId: policy.sourceTemplateId,
+      sourceModified: policy.sourceModified,
+    );
+    final Set<String> stashCopyIdsToDrop = <String>{};
+    final ExitPool? existingDedicated = _profile.pools
+        .where((ExitPool candidate) =>
+            isDedicatedPoolForRule(candidate, policyId) &&
+            candidate.id != shared.id &&
+            !retentionRefs.contains(candidate.id))
+        .firstOrNull;
+    final List<ExitPool> pools;
+    if (existingDedicated != null) {
+      clone = clone
+          .copyWithIdentity(
+            id: existingDedicated.id,
+            name: existingDedicated.customName
+                ? existingDedicated.name
+                : uniqueDedicatedPoolName(policy.name, _poolsForNaming,
+                    excludePoolId: existingDedicated.id),
+          )
+          .copyWith(customName: existingDedicated.customName);
+      stashCopyIdsToDrop.add(existingDedicated.id);
+      pools = _profile.pools
+          .map((ExitPool candidate) =>
+              candidate.id == existingDedicated.id ? clone : candidate)
+          .toList();
+    } else {
+      pools = <ExitPool>[..._profile.pools, clone];
     }
-    // The keeper's old dedicated pool elsewhere is now a
-    // rebound leftover: drop it when nothing references it,
-    // keep it inactive when something does.
-    pools = pools.where((ExitPool candidate) {
-      final bool drop = isDedicatedPoolForRule(candidate, keepPolicyId) &&
-          candidate.id != poolId &&
-          !retentionRefs.contains(candidate.id);
-      if (drop) stashCopyIdsToDrop.add(candidate.id);
-      return !drop;
-    }).toList();
-    pools = pools
-        .map((ExitPool p) => p.id == poolId
-            ? p.copyWith(
-                originRuleId: keepPolicyId,
-                generatedByRule: true,
-                clearSourceTemplateId: true,
-              )
-            : p)
-        .toList();
-    RoutingProfile enforce(RoutingProfile profile) => _withoutStashCopies(
-          profile.copyWith(
-            pools: profile.pools
-                .map((ExitPool p) => p.id == poolId
-                    ? p.copyWith(
-                        originRuleId: keepPolicyId,
-                        generatedByRule: true,
-                        clearSourceTemplateId: true,
-                      )
-                    : p)
-                .toList(),
-            policies: profile.policies
-                .map((FlowPolicy p) => rebound.containsKey(p.id)
-                    ? p.copyWith(poolId: rebound[p.id], sharedExit: false)
-                    : p.id == keepPolicyId
-                        ? p.copyWith(poolId: poolId, sharedExit: false)
-                        : p)
-                .toList(),
-          ),
-          stashCopyIdsToDrop,
-        );
-    final RoutingProfile candidate = enforce(_markUserEdit(
-      before,
-      enforce(_profile.copyWith(pools: pools)),
-    ));
-    final ExitPool? converted = candidate.poolById(poolId);
-    final bool ok = converted != null &&
-        isDedicatedPoolForRule(converted, keepPolicyId) &&
+    final FlowPolicy detached = singleNodeId == null
+        ? policy.copyWith(
+            poolId: clone.id,
+            selectorType: SelectorType.auto,
+            clearSelectedNodeId: true,
+            sharedExit: false,
+          )
+        : policy.copyWith(
+            poolId: clone.id,
+            selectorType: SelectorType.manual,
+            selectedNodeId: singleNodeId,
+            sharedExit: false,
+          );
+    final RoutingProfile candidate = _withoutStashCopies(
+      _markUserEdit(
+        before,
+        _profile.copyWith(
+          pools: pools,
+          policies: _profile.policies
+              .map((FlowPolicy p) => p.id == policyId ? detached : p)
+              .toList(),
+        ),
+      ),
+      stashCopyIdsToDrop,
+    );
+    final FlowPolicy? saved = candidate.policies
+        .where((FlowPolicy p) => p.id == policyId)
+        .firstOrNull;
+    final ExitPool? savedClone = candidate.poolById(clone.id);
+    final ExitPool? savedShared = candidate.poolById(shared.id);
+    final bool ok = saved != null &&
+        saved.poolId == clone.id &&
+        !saved.sharedExit &&
+        (singleNodeId == null
+            ? !saved.hasDirectPin
+            : saved.directNodeId == singleNodeId) &&
+        savedClone != null &&
+        isDedicatedPoolForRule(savedClone, policyId) &&
+        savedClone.originPoolId == shared.id &&
+        savedShared != null &&
+        !savedShared.isDedicatedPool &&
+        jsonEncode(savedShared.toJson()) == jsonEncode(shared.toJson()) &&
         candidate.policies.every((FlowPolicy p) {
-          if (p.id == keepPolicyId) {
-            return p.poolId == poolId && !p.sharedExit && !p.hasDirectPin;
-          }
-          if (rebound.containsKey(p.id)) {
-            final ExitPool? clone = candidate.poolById(rebound[p.id]);
-            return p.poolId == rebound[p.id] &&
-                !p.sharedExit &&
-                clone != null &&
-                isDedicatedPoolForRule(clone, p.id);
-          }
-          return p.poolId != poolId;
+          if (p.id == policyId) return true;
+          final FlowPolicy? old =
+              before.policies.where((FlowPolicy o) => o.id == p.id).firstOrNull;
+          return old != null &&
+              p.poolId == old.poolId &&
+              p.sharedExit == old.sharedExit &&
+              p.directNodeId == old.directNodeId;
         });
     if (!ok) return false;
     _profile = candidate;
@@ -4806,6 +4804,16 @@ class EngineController extends ChangeNotifier {
     _reloadIfRunning();
     return true;
   }
+
+  /// DISABLED: converting a whole shared pool into one rule's
+  /// dedicated pool (rebinding every other rule onto clones)
+  /// is no longer supported — it moved exits the user did not
+  /// point at. Detach rules one at a time instead with
+  /// [detachPolicyFromSharedPool], which leaves the shared
+  /// pool and its remaining rules untouched. The signature is
+  /// kept so existing callers still compile; it always
+  /// returns false and never touches the profile.
+  bool convertPoolToDedicated(String poolId, String keepPolicyId) => false;
 
   /// Rename a dedicated exit without renaming its rule.
   /// The new name must be free across live pools, stashed

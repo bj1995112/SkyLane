@@ -8,6 +8,8 @@ import 'app/app_theme.dart';
 import 'app/engine_controller.dart';
 import 'app/l10n.dart';
 import 'data/app_controller.dart';
+import 'data/app_store.dart' show AppSettings;
+import 'ui/widgets/card_system.dart';
 
 /// SkyLane entry point. Light theme by default (warm cream); the
 /// persisted theme choice wins once state is loaded.
@@ -107,7 +109,20 @@ class _SkyLaneAppState extends State<SkyLaneApp> with WidgetsBindingObserver {
           ],
           builder: (BuildContext context, Widget? child) => SkyL10n(
             language: language,
-            child: child ?? const SizedBox.shrink(),
+            // Card-style truth for every page/sheet: persisted
+            // config + saved-style library from AppSettings,
+            // edits debounce-persist back through updateSettings.
+            child: CardStyleScopeProvider(
+              config: widget.appController.settings.cardStyleConfig,
+              library: widget.appController.settings.cardPresetLibrary,
+              onPersist: (CardStyleConfig config, CardPresetLibrary library) {
+                widget.appController.updateSettings((AppSettings s) {
+                  s.cardStyleConfig = config;
+                  s.cardPresetLibrary = library;
+                });
+              },
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
           home: AppShell(
             appController: widget.appController,

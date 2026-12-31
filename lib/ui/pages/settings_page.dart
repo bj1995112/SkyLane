@@ -22,6 +22,8 @@ import '../../data/update_service.dart';
 import '../../platform/device_state.dart';
 import '../../platform/kernel_channel.dart';
 import '../widgets/app_picker_sheet.dart';
+import '../widgets/card_style_picker.dart';
+import '../widgets/card_system.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/connection_orb.dart';
 import '../widgets/exit_risk_settings.dart';
@@ -514,6 +516,14 @@ const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
     en: 'Orb node information',
     keywords: 'orb node name pool mode latency protocol region probe time '
         '节点名 池名 模式 延迟 协议 地区 测速时间'
+  ),
+  (
+    group: '显示与省电',
+    zh: '卡片样式',
+    en: 'Card style',
+    keywords: 'card style appearance template cream gradient info compact '
+        'detailed badge custom preset 卡片 外观 模板 奶油渐变 信息样式 '
+        '简洁 详细 徽标 自定义 我的样式 全局 规则 代理 订阅 单卡'
   ),
   // 连接
   (
@@ -2189,6 +2199,10 @@ class _SettingsContentState extends State<_SettingsContent>
           item('圆环协议和地区', _onOff(s.connectionOrbShowProtocolRegion),
               _onOff(true)),
           item('圆环测速时间', _onOff(s.connectionOrbShowProbeTime), _onOff(true)),
+          // 卡片样式推荐 = 出厂默认（奶油渐变 · 详细、无覆盖）；
+          // 我的样式库是用户资产，恢复推荐不删。
+          item('卡片样式', _cardStyleSummary(s.cardStyleConfig),
+              _cardStyleSummary(CardStyleConfig.factory)),
         ];
       case '连接':
         return <({String label, String current, String recommended})>[
@@ -2489,6 +2503,7 @@ class _SettingsContentState extends State<_SettingsContent>
           final bool connectionOrbShowProtocolRegion =
               s.connectionOrbShowProtocolRegion;
           final bool connectionOrbShowProbeTime = s.connectionOrbShowProbeTime;
+          final CardStyleConfig cardStyleConfig = s.cardStyleConfig;
           _save((AppSettings v) {
             v.trafficRefreshSeconds = 2;
             v.backgroundTrafficStatsSeconds = 60;
@@ -2502,7 +2517,11 @@ class _SettingsContentState extends State<_SettingsContent>
             v.connectionOrbShowLatency = true;
             v.connectionOrbShowProtocolRegion = true;
             v.connectionOrbShowProbeTime = true;
+            v.cardStyleConfig = CardStyleConfig.factory;
           });
+          if (context.hasCardStyleProvider) {
+            context.setCardStyleConfig(CardStyleConfig.factory);
+          }
           _notifyRecommended(group, () {
             _save((AppSettings v) {
               v.trafficRefreshSeconds = trafficRefresh;
@@ -2518,7 +2537,11 @@ class _SettingsContentState extends State<_SettingsContent>
               v.connectionOrbShowProtocolRegion =
                   connectionOrbShowProtocolRegion;
               v.connectionOrbShowProbeTime = connectionOrbShowProbeTime;
+              v.cardStyleConfig = cardStyleConfig;
             });
+            if (context.hasCardStyleProvider) {
+              context.setCardStyleConfig(cardStyleConfig);
+            }
             _showUndone();
           });
         }
@@ -2894,7 +2917,7 @@ class _SettingsContentState extends State<_SettingsContent>
       ('测速规则', '测速 urltest 间隔 容差 自动 智能 手动 故障转移 负载均衡 测速网址', _probeRulesGroup),
       (
         '显示与省电',
-        '流量刷新 后台统计 首页动画 连接圆环 彩虹粒子 玻璃云球 颜色 速度 粒子 节点名 池名 模式 延迟 协议 地区 测速时间 动画 省电',
+        '流量刷新 后台统计 首页动画 连接圆环 彩虹粒子 玻璃云球 颜色 速度 粒子 节点名 池名 模式 延迟 协议 地区 测速时间 动画 省电 卡片样式 外观 模板 信息样式 我的样式',
         _displayPowerGroup
       ),
       ('连接', '开机自连 kill switch 严格路由 局域网 lan 端口 认证 密码', _connectionGroup),
@@ -4526,6 +4549,17 @@ class _SettingsContentState extends State<_SettingsContent>
     ];
   }
 
+  /// 卡片样式摘要：全局外观 · 信息样式，另有范围/单卡覆盖时
+  /// 一并报数，差异预览与行值共用同一口径。
+  String _cardStyleSummary(CardStyleConfig config) {
+    final ResolvedCardStyle global = config.resolve();
+    final int overrides = config.scopes.length + config.slots.length;
+    final bool adaptive = global.custom.adaptiveHeight ?? true;
+    return '${global.appearance.label} · ${global.infoStyle.label}'
+        '${adaptive ? '' : ' · 固定高度'}'
+        '${overrides == 0 ? '' : ' · $overrides 处单独设置'}';
+  }
+
   Widget _displayPowerGroup() {
     final AppSettings st = _settings;
     final List<Widget> items = <Widget>[
@@ -4619,6 +4653,51 @@ class _SettingsContentState extends State<_SettingsContent>
             '中间只显示状态，下方三行节点信息可逐项开关。持续播放与否由「首页动画」决定',
         panel: false,
         children: _connectionOrbEditor(st),
+      ),
+      _probeRow(
+        title: '卡片样式',
+        valueLabel: _cardStyleSummary(
+          context.hasCardStyleProvider
+              ? context.cardStyleConfig
+              : st.cardStyleConfig,
+        ),
+        subtitle: '规则、代理、订阅列表里卡片的外观与信息样式：先选全局默认，'
+            '再按规则/代理/订阅分别覆盖；单张卡点卡上的调色板图标单独改，'
+            '优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
+            '信息样式决定卡上显示哪些字段；改完立即生效并保存，'
+            '自适应高度默认开，关则固定高度；恢复推荐回到奶油渐变 · 详细 · 自适应（我的样式不删）。',
+        panel: false,
+        children: <Widget>[
+          CardStylePicker(
+            config: context.hasCardStyleProvider
+                ? context.cardStyleConfig
+                : st.cardStyleConfig,
+            library: context.hasCardStyleProvider
+                ? context.cardPresetLibrary
+                : st.cardPresetLibrary,
+            initiallyExpanded: true,
+            title: context.pick('外观与信息样式', 'Appearance & Info Style'),
+            onConfigChanged: (CardStyleConfig next) {
+              if (context.hasCardStyleProvider) {
+                // Provider restyles lists now and debounce-
+                // persists; mirror into settings in place so
+                // the recommended diff reads the live value.
+                st.cardStyleConfig = next;
+                context.setCardStyleConfig(next);
+              } else {
+                _save((AppSettings v) => v.cardStyleConfig = next);
+              }
+            },
+            onLibraryChanged: (CardPresetLibrary next) {
+              if (context.hasCardStyleProvider) {
+                st.cardPresetLibrary = next;
+                context.setCardPresetLibrary(next);
+              } else {
+                _save((AppSettings v) => v.cardPresetLibrary = next);
+              }
+            },
+          ),
+        ],
       ),
     ];
     return SkyGroupCard(

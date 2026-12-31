@@ -21,6 +21,8 @@ import '../../data/app_store.dart'
 import '../../data/node_view.dart' show protocolLabelOf, regionNameOf;
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
+import '../widgets/card_style_picker.dart';
+import '../widgets/card_system.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/connection_orb.dart';
 import '../widgets/exit_node_tile.dart';
@@ -4609,90 +4611,108 @@ class _DashboardPageState extends State<DashboardPage>
         pool.selectorType == SelectorType.manual
             ? engine.latestManualFailoverForPool(pool.id)
             : null;
+    final ResolvedCardStyle? style = context.hasCardStyleProvider
+        ? context.resolvedCardStyle(
+            scope: CardStyleScope.proxy, slotId: 'pool.${pool.id}')
+        : null;
+    final Widget body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        PoolCardHeader(
+          style: style,
+          trailing: CardStyleEntryButton(
+            slotId: 'pool.${pool.id}',
+            slotLabel: pool.name,
+            scope: CardStyleScope.proxy,
+            compact: true,
+          ),
+          name: pool.name,
+          modeLabel: pool.isChain
+              ? '代理链'
+              : poolModeBadgeLabel(context, pool.selectorType),
+          modeColor: pool.isChain
+              ? AppColors.accentViolet
+              : poolModeColor(context, pool.selectorType),
+          // 规则模板池 / 预置模板池 / 规则专属池 side by
+          // side: the badge distinguishes them, showOnHome
+          // alone decides visibility.
+          extraBadge: poolScopeLabel(context, pool),
+          regionCode: node?.region ?? '',
+          currentLabel: pool.isChain
+              ? (node == null
+                  ? '代理链不可用（有失效跳）'
+                  : pool.chainNodeIds
+                      .map((String id) => exitById[id]?.name ?? '失效跳')
+                      .join(' → '))
+              : '本池当前 ${node?.name ?? switch (current.basis) {
+                    CurrentExitBasis.direct => '直连',
+                    CurrentExitBasis.reject => '拦截',
+                    _ => '无',
+                  }}',
+          metaLine: '${candidates.length}节点 · 健康 $healthy'
+              '${pool.excludedNodeIds.isEmpty ? '' : ' · 已排除 ${pool.excludedNodeIds.length}'}',
+          timingLine: poolTimingLine(
+            lastProbeAt: timing.lastProbeAt,
+            nextProbeAt: timing.nextProbeAt,
+            lastAttemptAt: timing.lastAttemptAt,
+            lastAttemptAllFailed: timing.lastAttemptAllFailed,
+            connected: connected,
+            manual: pool.selectorType == SelectorType.manual,
+            chain: pool.isChain,
+            manualFailoverEnabled:
+                widget.controller.settings.manualFailoverEnabled,
+            compact: true,
+            probing: _poolSpeedTestingId == pool.id,
+          ),
+          latencyText: exitById[node?.id]?.latencyLabel ?? '无',
+          latencyColor: node == null || (exitById[node.id]?.latencyMs ?? 0) <= 0
+              ? context.palette.textMuted
+              : context.palette.latencyColor(exitById[node.id]!.latencyMs),
+          expanded: expanded,
+          onTap: () => setState(() => expanded
+              ? _expandedRoutePools.remove(pool.id)
+              : _expandedRoutePools.add(pool.id)),
+        ),
+        if (failoverEvent != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            failoverEvent.describe(english: context.l10n.isEnglish),
+            style: AppText.of(context).caption(),
+          ),
+        ],
+        if (expanded) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          _poolPanel(pool),
+        ],
+      ],
+    );
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: Container(
-        key: ValueKey<String>('exit-route-pool-${pool.id}'),
-        padding: const EdgeInsets.all(AppSpacing.cardPadding),
-        decoration: BoxDecoration(
-          color: context.palette.surface,
-          borderRadius: BorderRadius.circular(AppRadius.card),
-          border: Border.all(color: context.palette.border),
-          boxShadow: <BoxShadow>[
-            BoxShadow(
-              color: context.palette.shadowColor,
-              blurRadius: 24,
-              offset: const Offset(0, 8),
-              spreadRadius: -14,
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            PoolCardHeader(
-              name: pool.name,
-              modeLabel: pool.isChain
-                  ? '代理链'
-                  : poolModeBadgeLabel(context, pool.selectorType),
-              modeColor: pool.isChain
-                  ? AppColors.accentViolet
-                  : poolModeColor(context, pool.selectorType),
-              // 规则模板池 / 预置模板池 / 规则专属池 side by
-              // side: the badge distinguishes them, showOnHome
-              // alone decides visibility.
-              extraBadge: poolScopeLabel(context, pool),
-              regionCode: node?.region ?? '',
-              currentLabel: pool.isChain
-                  ? (node == null
-                      ? '代理链不可用（有失效跳）'
-                      : pool.chainNodeIds
-                          .map((String id) => exitById[id]?.name ?? '失效跳')
-                          .join(' → '))
-                  : '本池当前 ${node?.name ?? switch (current.basis) {
-                        CurrentExitBasis.direct => '直连',
-                        CurrentExitBasis.reject => '拦截',
-                        _ => '无',
-                      }}',
-              metaLine: '${candidates.length}节点 · 健康 $healthy'
-                  '${pool.excludedNodeIds.isEmpty ? '' : ' · 已排除 ${pool.excludedNodeIds.length}'}',
-              timingLine: poolTimingLine(
-                lastProbeAt: timing.lastProbeAt,
-                nextProbeAt: timing.nextProbeAt,
-                lastAttemptAt: timing.lastAttemptAt,
-                lastAttemptAllFailed: timing.lastAttemptAllFailed,
-                connected: connected,
-                manual: pool.selectorType == SelectorType.manual,
-                chain: pool.isChain,
-                manualFailoverEnabled:
-                    widget.controller.settings.manualFailoverEnabled,
-                compact: true,
-                probing: _poolSpeedTestingId == pool.id,
+      child: style == null
+          ? Container(
+              key: ValueKey<String>('exit-route-pool-${pool.id}'),
+              padding: const EdgeInsets.all(AppSpacing.cardPadding),
+              decoration: BoxDecoration(
+                color: context.palette.surface,
+                borderRadius: BorderRadius.circular(AppRadius.card),
+                border: Border.all(color: context.palette.border),
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: context.palette.shadowColor,
+                    blurRadius: 24,
+                    offset: const Offset(0, 8),
+                    spreadRadius: -14,
+                  ),
+                ],
               ),
-              latencyText: exitById[node?.id]?.latencyLabel ?? '无',
-              latencyColor: node == null ||
-                      (exitById[node.id]?.latencyMs ?? 0) <= 0
-                  ? context.palette.textMuted
-                  : context.palette.latencyColor(exitById[node.id]!.latencyMs),
-              expanded: expanded,
-              onTap: () => setState(() => expanded
-                  ? _expandedRoutePools.remove(pool.id)
-                  : _expandedRoutePools.add(pool.id)),
+              child: body,
+            )
+          : SkyCard(
+              key: ValueKey<String>('exit-route-pool-${pool.id}'),
+              style: style,
+              contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+              child: body,
             ),
-            if (failoverEvent != null) ...<Widget>[
-              const SizedBox(height: AppSpacing.xs),
-              Text(
-                failoverEvent.describe(english: context.l10n.isEnglish),
-                style: AppText.of(context).caption(),
-              ),
-            ],
-            if (expanded) ...<Widget>[
-              const SizedBox(height: AppSpacing.md),
-              _poolPanel(pool),
-            ],
-          ],
-        ),
-      ),
     );
   }
 

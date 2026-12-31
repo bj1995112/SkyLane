@@ -492,7 +492,7 @@ void main() {
     ));
     await tester.pump(const Duration(milliseconds: 300));
     // Segment count excludes the hidden disabled pool.
-    await tester.tap(find.text('分组 · 1'));
+    await tester.tap(find.text('出口 · 1'));
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Proxy'), findsWidgets);
     expect(find.text('停用专属池'), findsNothing);

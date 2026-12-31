@@ -127,7 +127,10 @@ Future<void> _openRule(WidgetTester tester, String name) async {
   }
   await tester.enterText(find.byType(TextField).first, name);
   await tester.pump(const Duration(milliseconds: 300));
-  await _tapVisible(tester, find.text(name).last);
+  if (find.text('编辑规则').evaluate().isEmpty) {
+    await _tapVisible(tester, find.text(name).last);
+  }
+  await _tapVisible(tester, find.text('编辑规则').last);
   expect(find.text('规则详情'), findsOneWidget);
 }
 
@@ -179,7 +182,7 @@ void main() {
 
     await _openRule(tester, '规则A');
     // Current bound exit is the shared pool, not 残留专属.
-    expect(find.textContaining('共用池 · 共用 2 条规则'), findsOneWidget);
+    expect(find.textContaining('共用池 · 2条规则在用'), findsOneWidget);
     await _openPanel(tester);
     expect(find.text('JP 02'), findsWidgets);
     final Finder panelSwitch =

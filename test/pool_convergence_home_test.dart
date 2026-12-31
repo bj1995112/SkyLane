@@ -438,7 +438,7 @@ void main() {
         ),
       ));
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('分组 · 3'));
+      await tester.tap(find.text('出口 · 3'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('Proxy'), findsOneWidget);
       expect(find.text('我的池'), findsOneWidget);
@@ -499,7 +499,7 @@ void main() {
         ),
       ));
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('分组 · 31'));
+      await tester.tap(find.text('出口 · 31'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('手动池0'), findsOneWidget);
       expect(find.text('手动池29'), findsNothing,

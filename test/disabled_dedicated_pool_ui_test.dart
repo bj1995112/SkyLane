@@ -80,7 +80,7 @@ Future<EngineController> _pump(
 /// Opens 分组， turns 显示已停用 on, expands the disabled pool
 /// card and taps 删除停用池.
 Future<void> _revealAndTapDelete(WidgetTester tester) async {
-  await tester.tap(find.textContaining('分组 ·'));
+  await tester.tap(find.textContaining('出口 ·'));
   await tester.pump(const Duration(milliseconds: 300));
   expect(find.text('停用专属池'), findsNothing,
       reason: 'disabled dedicated pool hidden by default');

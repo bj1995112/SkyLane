@@ -213,7 +213,7 @@ void main() {
     expect(find.text('同名机场'), findsNWidgets(2));
 
     // Pool card expanded area carries the home-style segments.
-    await tester.tap(find.textContaining('分组 ·'));
+    await tester.tap(find.textContaining('出口 ·'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('主池'));
     await tester.pump(const Duration(milliseconds: 300));

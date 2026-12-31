@@ -255,7 +255,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(_page(setup));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.textContaining('分组 ·'));
+    await tester.tap(find.textContaining('出口 ·'));
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.text('Proxy').first);
     await tester.pump(const Duration(milliseconds: 400));
