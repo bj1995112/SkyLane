@@ -146,6 +146,7 @@ void main() {
       source: 'urltest',
     );
     controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     FlowPolicy policy(String id, String poolId) => FlowPolicy(
           id: id,
           name: id,

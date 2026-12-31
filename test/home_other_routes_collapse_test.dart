@@ -1,4 +1,4 @@
-// 首页「其他路线」折叠开关：默认展开，点标题行收起后只留
+// 首页「其他路线」折叠开关：默认折叠，点标题行展开；收起后只留
 // 展开行（显示池数），再点展开恢复；状态经 StoredState 持久
 // 记住，不进设置页。
 import 'package:flutter/material.dart';
@@ -24,26 +24,33 @@ ProxyNode _node(String id, String name, String region) => ProxyNode(
     );
 
 void main() {
-  test('collapsed state persists via StoredState, default expanded', () {
-    expect(StoredState().homeOtherRoutesCollapsed, isFalse);
+  test('collapsed state persists via StoredState, default collapsed', () {
+    expect(StoredState().homeOtherRoutesCollapsed, isTrue);
     expect(StoredState.fromJson(<String, dynamic>{}).homeOtherRoutesCollapsed,
-        isFalse);
+        isTrue);
     final StoredState folded = StoredState(homeOtherRoutesCollapsed: true);
     expect(folded.toJson()['homeOtherRoutesCollapsed'], isTrue);
     expect(
       StoredState.fromJson(folded.toJson()).homeOtherRoutesCollapsed,
       isTrue,
     );
-    // Garbage reads back as expanded, never crashes.
+    // Explicit expanded is remembered; garbage falls back to collapsed.
+    final StoredState expanded =
+        StoredState(homeOtherRoutesCollapsed: false);
+    expect(expanded.toJson()['homeOtherRoutesCollapsed'], isFalse);
+    expect(
+      StoredState.fromJson(expanded.toJson()).homeOtherRoutesCollapsed,
+      isFalse,
+    );
     expect(
       StoredState.fromJson(
         <String, dynamic>{'homeOtherRoutesCollapsed': 'yes'},
       ).homeOtherRoutesCollapsed,
-      isFalse,
+      isTrue,
     );
   });
 
-  testWidgets('其他路线：默认展开，收起只留展开行+池数，再展开恢复', (WidgetTester tester) async {
+  testWidgets('其他路线：默认折叠，展开后记住，收起只留展开行+池数', (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
     addTearDown(() {
@@ -97,43 +104,43 @@ void main() {
 
     const ValueKey<String> toggle =
         ValueKey<String>('home-other-routes-toggle');
-    // 默认展开：两张其他路线池卡都在，标题行显示池数与收起。
-    expect(controller.homeOtherRoutesCollapsed, isFalse);
+    // 默认折叠：只留展开行（标题+池数+展开），池卡不显示。
+    expect(controller.homeOtherRoutesCollapsed, isTrue);
     expect(find.text('其他路线'), findsOneWidget);
     expect(find.text('2 个池'), findsOneWidget);
-    expect(find.text('收起'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(toggle), matching: find.text('展开')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-        findsOneWidget);
+        findsNothing);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
-        findsOneWidget);
+        findsNothing);
 
-    // 点标题行收起：只留展开行（标题+池数+展开），池卡全没。
+    // 点标题行展开：两张其他路线池卡出现，状态记住展开。
     await tester.ensureVisible(find.byKey(toggle));
     await tester.tap(find.byKey(toggle));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
-    expect(controller.homeOtherRoutesCollapsed, isTrue);
+    expect(controller.homeOtherRoutesCollapsed, isFalse);
     expect(find.text('其他路线'), findsOneWidget);
     expect(find.text('2 个池'), findsOneWidget);
-    expect(find.text('展开'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(toggle), matching: find.text('收起')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-        findsNothing);
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
-        findsNothing);
+        findsOneWidget);
 
-    // 再点展开：池卡恢复，状态回到展开。
+    // 再点收起：只留展开行，状态回到折叠。
     await tester.tap(find.byKey(toggle));
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
-    expect(controller.homeOtherRoutesCollapsed, isFalse);
-    expect(find.text('收起'), findsOneWidget);
+    expect(controller.homeOtherRoutesCollapsed, isTrue);
+    expect(find.descendant(of: find.byKey(toggle), matching: find.text('展开')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-        findsOneWidget);
+        findsNothing);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-idle')),
-        findsOneWidget);
+        findsNothing);
   });
 
-  testWidgets('已折叠状态进首页直接是折叠行', (WidgetTester tester) async {
+  testWidgets('已展开状态进首页直接展开', (WidgetTester tester) async {
     final AppController controller = AppController();
     final EngineController engine = EngineController(app: controller);
     addTearDown(() {
@@ -142,7 +149,7 @@ void main() {
     });
     final List<ProxyNode> nodes = <ProxyNode>[_node('1', '香港 01', 'HK')];
     controller.setHomeCards(<String>[HomeCards.exit]);
-    controller.setHomeOtherRoutesCollapsed(true);
+    controller.setHomeOtherRoutesCollapsed(false);
     engine.applyProfile(
       engine.profile.copyWith(
         finalPoolId: 'pool-proxy',
@@ -180,8 +187,8 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('其他路线'), findsOneWidget);
     expect(find.text('1 个池'), findsOneWidget);
-    expect(find.text('展开'), findsOneWidget);
+    expect(find.descendant(of: find.byKey(const ValueKey<String>('home-other-routes-toggle')), matching: find.text('收起')), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-        findsNothing);
+        findsOneWidget);
   });
 }

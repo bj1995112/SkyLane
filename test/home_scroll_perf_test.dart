@@ -92,6 +92,7 @@ void main() {
     final List<ExitNode> exits = <ExitNode>[
       for (final ProxyNode n in nodes) exitNodeOf(n, sourceName: '测试'),
     ];
+    controller.setHomeTrafficCollapsed(false);
     tester.view.physicalSize = const Size(780, 9000);
     tester.view.devicePixelRatio = 2.0;
     addTearDown(tester.view.reset);
@@ -128,7 +129,7 @@ void main() {
     print('rebuilds on 5 log-only notifies: ${counter.counts}');
     expect(counter.of('NetworkCard'), 0,
         reason: 'network card data did not change');
-    expect(counter.of('SectionCard'), 0,
+    expect(counter.of('TrafficPacketRiver'), 0,
         reason: 'traffic/session card data did not change');
 
     // A real traffic sample still updates the traffic card.
@@ -142,7 +143,7 @@ void main() {
       connectionsOut: 3,
     )));
     await tester.pump(const Duration(milliseconds: 500));
-    expect(counter.of('SectionCard'), greaterThan(0),
+    expect(counter.of('SkyCard'), greaterThan(0),
         reason: 'traffic card must refresh on a traffic sample');
 
     await tester.pumpWidget(const SizedBox.shrink());

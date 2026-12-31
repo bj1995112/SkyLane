@@ -156,7 +156,7 @@ void main() {
     expect(find.text(shown), findsOneWidget);
     expect(find.text('🇯🇵'), findsOneWidget);
     final Text current = tester.widget<Text>(find.text(shown));
-    expect(current.maxLines, 2);
+    expect(current.maxLines, isNull);
     // Rendered in full across two lines, not ellipsized.
     expect(_exceeded(tester, shown), isFalse);
     expect(
@@ -234,11 +234,11 @@ void main() {
       expect(find.text(shown), findsOneWidget, reason: 'scale $scale');
       expect(
         tester.widget<Text>(find.text(shown)).maxLines,
-        2,
+        isNull,
         reason: 'scale $scale',
       );
       // No overflow crash and every approved element survives;
-      // past two lines the ellipsis cap still applies at 2x.
+      // wraps in full, no ellipsis cap.
       _expectCardElements(
         tester,
         name: '流媒体池',
@@ -362,10 +362,10 @@ void main() {
     }
   });
 
-  testWidgets('PoolCardHeader: wide card keeps badges by the name',
+  testWidgets('PoolCardHeader: badges fixed under the name at any width',
       (WidgetTester tester) async {
-    // 412dp leaves room for name + both badges + latency, so
-    // the approved name-row badge placement is unchanged.
+    // Even at 412dp badges stay on their own row under the
+    // name — placement never depends on width.
     await _pumpPoolCard(
       tester,
       width: 412,
@@ -374,8 +374,7 @@ void main() {
     );
     final Rect name = tester.getRect(find.text('流媒体池'));
     final Rect badge = tester.getRect(find.text('规则专属池'));
-    expect(badge.top, lessThan(name.bottom));
-    expect(badge.bottom, greaterThan(name.top));
+    expect(badge.top, greaterThanOrEqualTo(name.bottom - 0.5));
     expect(
       _exceeded(tester, '45节点 · 健康 40 · 02:18 已测 · 下次 02:33'),
       isFalse,
@@ -417,6 +416,8 @@ void main() {
     expect(fields.name, '流媒体池');
     expect(fields.modeLabel, '自动');
     expect(fields.extraBadge, '共用');
+    expect(
+        fields.badges.map((CardBadge b) => b.label), <String>['共用 · 0条', '自动']);
     expect(fields.currentLabel, '本池当前 日本01');
     expect(fields.metaLine, '45节点 · 健康 40 · 已排除 1');
     expect(fields.timingLine, '02:18 已测 · 下次 02:33');
@@ -448,6 +449,7 @@ void main() {
     expect(single.name, '日本01');
     expect(single.modeLabel, '手动');
     expect(single.extraBadge, '单一');
+    expect(single.badges.map((CardBadge b) => b.label), <String>['单一', '手动']);
     expect(single.currentLabel, '规则「流媒体」固定');
     expect(single.metaLine, '单一节点 · 不建池');
     expect(single.timingLine, '');
@@ -463,14 +465,12 @@ void main() {
   testWidgets(
       'PoolCardHeader: trailing edit entry never squeezes the '
       'pool name away', (WidgetTester tester) async {
-    // 375dp, 自动 + 专属 badges: without a trailing entry the
-    // badges sit beside the name; with the exit page's edit
-    // entry they must drop to their own row instead of
-    // shrinking the pool name to a stub.
+    // Badges always sit under the name; the trailing edit
+    // entry cannot squeeze the name either way.
     await _pumpPoolCard(tester, width: 375, extraBadge: '专属');
     Rect name = tester.getRect(find.text('流媒体池'));
     Rect badge = tester.getRect(find.text('专属'));
-    expect(badge.top, lessThan(name.bottom));
+    expect(badge.top, greaterThanOrEqualTo(name.bottom - 0.5));
     expect(_exceeded(tester, '流媒体池'), isFalse);
 
     await _pumpPoolCard(

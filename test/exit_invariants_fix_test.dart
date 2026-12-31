@@ -448,7 +448,7 @@ void main() {
         pools: <ExitPool>[_dedicated()],
         finalPoolId: null,
       ));
-      expect(engine.renameDedicatedPool('pool-a', 'Proxy'), isFalse);
+      expect(engine.renameDedicatedPool('pool-a', '兜底池'), isFalse);
       expect(engine.renameDedicatedPool('pool-a', '我的出口'), isTrue);
       expect(engine.profile.poolById('pool-a')!.name, '我的出口');
       expect(engine.profile.poolById('pool-a')!.customName, isTrue);

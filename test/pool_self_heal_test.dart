@@ -74,12 +74,12 @@ int _ungroupedCount(RoutingProfile profile, List<ProxyNode> nodes) {
 void main() {
   group('pool name conflict (editor block)', () {
     test('built-in names are reserved for other pools', () {
-      expect(poolNameConflict('Proxy'), contains('内置'));
-      expect(poolNameConflict(' proxy '), contains('内置'));
+      expect(poolNameConflict('兜底池'), contains('内置'));
+      expect(poolNameConflict(' 兜底池 '), contains('内置'));
       expect(poolNameConflict('AI池'), contains('内置'));
       expect(poolNameConflict('流媒体池', poolId: 'pool-ai'), contains('内置'));
       // The built-in pool itself may keep its own name.
-      expect(poolNameConflict('Proxy', poolId: 'pool-proxy'), isNull);
+      expect(poolNameConflict('兜底池', poolId: 'pool-proxy'), isNull);
       expect(poolNameConflict('AI池', poolId: 'pool-ai'), isNull);
     });
 
@@ -122,7 +122,7 @@ void main() {
                         protocolWire: 'trojan',
                       ),
                     ],
-                    initialName: 'Proxy',
+                    initialName: '兜底池',
                     initialPickedIds: const <String>{'a'},
                     otherPoolNames: const <String>['日本池'],
                   );
@@ -318,7 +318,7 @@ void main() {
 
       final RoutingProfile healed = result.profile;
       final ExitPool fallback = healed.poolById('pool-proxy')!;
-      expect(fallback.name, 'Proxy');
+      expect(fallback.name, '兜底池');
       expect(fallback.includeAll, isTrue);
       expect(fallback.selectorType, SelectorType.auto);
       expect(fallback.selectedNodeId, isNull);
@@ -525,7 +525,7 @@ void main() {
       expect(pools, hasLength(2));
       final ExitPool fallback = pools.first;
       expect(fallback.id, 'pool-proxy');
-      expect(fallback.name, 'Proxy');
+      expect(fallback.name, '兜底池');
       expect(fallback.includeAll, isTrue);
       expect(fallback.selectorType, SelectorType.auto);
       expect(fallback.sourceSubscriptionId, isNull);
@@ -552,7 +552,7 @@ void main() {
       expect(fallback.nodeIds, <String>['old-1']);
       expect(fallback.selectedNodeId, 'old-1');
       expect(outcome.profile.pools, hasLength(2));
-      expect(outcome.profile.pools.last.name, isNot('Proxy'));
+      expect(outcome.profile.pools.last.name, 'Proxy');
       expect(outcome.profile.pools.last.nodeIds, hasLength(12));
     });
   });

@@ -242,7 +242,7 @@ rules:
         'outbounds': <Map<String, dynamic>>[
           <String, dynamic>{
             'type': 'selector',
-            'tag': 'Proxy',
+            'tag': '兜底池',
             'outbounds': <String>['node-a'],
           },
           <String, dynamic>{
@@ -273,6 +273,29 @@ rules:
   });
 
   group('model JSON round-trip', () {
+    test('default Proxy pool migrates to 兜底池, custom name kept', () {
+      expect(
+          ExitPool.fromJson(<String, dynamic>{
+            'id': 'pool-proxy',
+            'name': 'Proxy',
+          }).name,
+          '兜底池');
+      expect(
+          ExitPool.fromJson(<String, dynamic>{
+            'id': 'pool-proxy',
+            'name': 'Proxy',
+            'customName': true,
+          }).name,
+          'Proxy');
+      expect(
+          ExitPool.fromJson(<String, dynamic>{
+            'id': 'pool-proxy',
+            'name': '我的出口',
+            'customName': true,
+          }).name,
+          '我的出口');
+    });
+
     test('profile survives toJson/fromJson', () {
       final original = recommendedProfile();
       final restored = RoutingProfile.fromJson(
@@ -338,8 +361,8 @@ rules:
       final byTag = <String, Map<String, dynamic>>{
         for (final o in outbounds) o['tag'] as String: o,
       };
-      expect(byTag['Proxy']?['type'], 'urltest');
-      expect(byTag['Proxy']?['outbounds'],
+      expect(byTag['兜底池']?['type'], 'urltest');
+      expect(byTag['兜底池']?['outbounds'],
           containsAll(<String>['HK 01', 'JP 01']));
       expect(byTag['direct']?['type'], 'direct');
       expect(byTag.containsKey('block'), isFalse);
@@ -358,7 +381,7 @@ rules:
       // private-direct, then policies in order (ads reject before
       // CN direct), final = Proxy pool.
       final route = config['route'] as Map<String, dynamic>;
-      expect(route['final'], 'Proxy');
+      expect(route['final'], '兜底池');
       final rules =
           (route['rules'] as List<dynamic>).cast<Map<String, dynamic>>();
       expect(rules[0]['action'], 'sniff');
@@ -505,7 +528,7 @@ rules:
             .firstWhere((s) => s.containsKey('domain_suffix'))['domain_suffix'],
         contains('gmail.com'),
       );
-      expect(mailRules.single['outbound'], 'Proxy');
+      expect(mailRules.single['outbound'], '兜底池');
 
       // Preset order: ads, private, CN, then proxy categories.
       final ids = recommendedProfile().policies.map((p) => p.id).toList();
@@ -539,7 +562,7 @@ rules:
       // Simple group model: the pool stays auto (final exit),
       // the manual pin is a direct single-node route — no
       // cloned selector group is generated.
-      final pool = outbounds.firstWhere((o) => o['tag'] == 'Proxy');
+      final pool = outbounds.firstWhere((o) => o['tag'] == '兜底池');
       expect(pool['type'], 'urltest');
       expect(
           outbounds.where((o) => (o['tag'] as String).contains('·')), isEmpty);
@@ -556,7 +579,7 @@ rules:
           (config['outbounds'] as List<dynamic>).cast<Map<String, dynamic>>();
       // Empty pool emits no outbound at all; route.final is a
       // syntactic direct tag guarded by the trailing reject.
-      expect(outbounds.where((o) => o['tag'] == 'Proxy'), isEmpty);
+      expect(outbounds.where((o) => o['tag'] == '兜底池'), isEmpty);
       expect((config['route'] as Map)['final'], 'direct');
       final rules = ((config['route'] as Map)['rules'] as List<dynamic>)
           .cast<Map<String, dynamic>>();

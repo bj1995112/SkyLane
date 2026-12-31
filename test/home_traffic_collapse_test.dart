@@ -1,4 +1,4 @@
-// 首页「流量与会话」卡折叠：标题旁开关默认展开全貌，右上角
+// 首页「流量与会话」卡折叠：默认收起，用户展开后记住，右上角
 // 样式菜单归类四种折叠样式（五格小卡 / 速率主视觉 /
 // 深色迷你河流 / 双圆环），切换即预览并经 StoredState 持久
 // 记住，不进设置页。折叠数据与展开同源真实值，入口保留。
@@ -36,11 +36,16 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   _mockKernelChannels();
 
-  test('collapsed + style persist via StoredState, defaults expanded', () {
-    expect(StoredState().homeTrafficCollapsed, isFalse);
+  test('collapsed + style persist via StoredState, defaults collapsed', () {
+    expect(StoredState().homeTrafficCollapsed, isTrue);
     expect(StoredState().homeTrafficCollapsedStyle,
         HomeTrafficCollapsedStyle.fiveTiles);
-    expect(StoredState.fromJson(<String, dynamic>{}).homeTrafficCollapsed,
+    expect(
+        StoredState.fromJson(<String, dynamic>{}).homeTrafficCollapsed, isTrue);
+    // Explicit expanded survives restart.
+    expect(
+        StoredState.fromJson(StoredState(homeTrafficCollapsed: false).toJson())
+            .homeTrafficCollapsed,
         isFalse);
     for (final HomeTrafficCollapsedStyle style
         in HomeTrafficCollapsedStyle.values) {
@@ -52,12 +57,12 @@ void main() {
       expect(back.homeTrafficCollapsed, isTrue, reason: style.name);
       expect(back.homeTrafficCollapsedStyle, style, reason: style.name);
     }
-    // Garbage reads back as expanded + five tiles, never crashes.
+    // Garbage reads back as default collapsed + five tiles.
     final StoredState garbage = StoredState.fromJson(<String, dynamic>{
       'homeTrafficCollapsed': 'yes',
       'homeTrafficCollapsedStyle': 'nope',
     });
-    expect(garbage.homeTrafficCollapsed, isFalse);
+    expect(garbage.homeTrafficCollapsed, isTrue);
     expect(
         garbage.homeTrafficCollapsedStyle, HomeTrafficCollapsedStyle.fiveTiles);
   });
@@ -219,12 +224,18 @@ void main() {
       }
     });
 
-    testWidgets('默认展开全貌，收起五格，菜单切换四样式并记住', (WidgetTester tester) async {
+    testWidgets('默认收起五格，展开全貌并记住，菜单切换四样式', (WidgetTester tester) async {
       feedConnectedData();
       await pumpCard(tester);
       expect(tester.takeException(), isNull);
 
-      // 默认展开：现状全貌（河流面板 + 统计 + 实时进出）原样。
+      // 默认收起五格；展开后全貌原样。
+      expect(controller.homeTrafficCollapsed, isTrue);
+      expect(find.byKey(const ValueKey<String>('traffic-collapsed-five-tiles')),
+          findsOneWidget);
+      await tester.tap(
+          find.byKey(const ValueKey<String>('home-traffic-collapse-toggle')));
+      await tester.pump(const Duration(milliseconds: 500));
       expect(controller.homeTrafficCollapsed, isFalse);
       expect(controller.homeTrafficCollapsedStyle,
           HomeTrafficCollapsedStyle.fiveTiles);

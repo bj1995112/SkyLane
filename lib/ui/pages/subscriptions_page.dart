@@ -3789,22 +3789,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   /// 规则生成的池 marking: which rule generated / uses this
   /// pool, or null for manually created pools.
-  String? _originRuleLabel(ExitGroup group) {
-    final core.ExitPool? pool = _poolOfGroup(group);
-    final String? originId = pool?.originRuleId;
-    if (originId == null && !(pool?.generatedByRule ?? false)) return null;
-    final List<core.FlowPolicy> policies =
-        widget.engine?.profile.policies ?? const <core.FlowPolicy>[];
-    for (final core.FlowPolicy policy in policies) {
-      if (policy.id == originId) return '规则「${policy.name}」生成';
-    }
-    final List<String> bound = <String>[
-      for (final core.FlowPolicy policy in policies)
-        if (policy.poolId == group.id) policy.name,
-    ];
-    return bound.isEmpty ? '规则专属' : '规则「${bound.first}」使用';
-  }
-
   /// Writes [pool] back wherever it lives: a stashed preset
   /// template stays in the stash, a live pool upserts in
   /// place. (upsertPool keeps stashed templates stashed too;
@@ -4672,12 +4656,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                               (ExitNode n) => n.latencyMs > 0 && n.score >= 70)
                           .length,
                       excludedCount: group.excludedIds.length,
-                      extraMetaParts: <String>[
-                        if (_originRuleLabel(group) != null)
-                          _originRuleLabel(group)!,
-                        if (!pool.isDedicatedPool)
-                          '共用 ${boundPolicies.length} 条规则',
-                      ],
+                      profile: profile,
+                      currentBasisLabel: selected == null
+                          ? null
+                          : _currentByPoolId[group.id]?.basisLabel,
                       timingLine:
                           inactive ? '规则已关闭 · 不测速' : _poolTimingLine(group),
                       regionCode: selected?.regionCode ?? '',

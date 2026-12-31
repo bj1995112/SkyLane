@@ -20,7 +20,7 @@ import 'package:skylane/ui/pages/subscriptions_page.dart';
 
 ExitPool _fallback({bool showOnHome = true}) => ExitPool(
       id: kFallbackPoolId,
-      name: 'Proxy',
+      name: '兜底池',
       includeAll: true,
       showOnHome: showOnHome,
     );
@@ -440,7 +440,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.tap(find.text('出口 · 3'));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('Proxy'), findsOneWidget);
+      expect(find.text('兜底池'), findsOneWidget);
       expect(find.text('我的池'), findsOneWidget);
       expect(find.text('AI规则'), findsOneWidget);
       expect(find.text('AI池'), findsNothing);

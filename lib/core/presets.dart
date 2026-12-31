@@ -36,7 +36,7 @@ RuleSetRef _geoip(String country) => RuleSetRef(
       url: geoipUrl(country),
     );
 
-/// The shared "Proxy" exit pool: every imported node, auto-selected.
+/// The shared 兜底池 exit pool: every imported node, auto-selected.
 /// It is the catch-all （兜底） pool: `route.final` and every preset
 /// policy without a purpose pool bind here. The id and name predate
 /// the purpose pools and stay unchanged so persisted profiles, the
@@ -44,7 +44,7 @@ RuleSetRef _geoip(String country) => RuleSetRef(
 /// working exactly as before.
 ExitPool proxyPool() => ExitPool(
       id: kFallbackPoolId,
-      name: 'Proxy',
+      name: '兜底池',
       includeAll: true,
     );
 

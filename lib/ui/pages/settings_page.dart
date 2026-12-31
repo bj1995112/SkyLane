@@ -523,7 +523,7 @@ const List<_SettingsIndexEntry> _settingsIndex = <_SettingsIndexEntry>[
     en: 'Card style',
     keywords: 'card style appearance template cream gradient info compact '
         'detailed badge custom preset 卡片 外观 模板 奶油渐变 信息样式 '
-        '简洁 详细 徽标 自定义 我的样式 全局 规则 代理 订阅 单卡'
+        '简洁 详细 徽标 自定义 我的样式 全局 首页 流量 网络 规则 代理 订阅 单卡'
   ),
   // 连接
   (
@@ -4296,7 +4296,7 @@ class _SettingsContentState extends State<_SettingsContent>
               nodeName: context.pick('节点名称', 'Node name'),
               latencyLabel: '66ms',
               latencyColor: context.palette.success,
-              poolModeLabel: context.pick('Proxy池 · 自动', 'Proxy pool · Auto'),
+              poolModeLabel: context.pick('兜底池 · 自动', 'Fallback pool · Auto'),
               protocolRegionLabel:
                   context.pick('VLESS · 中国香港', 'VLESS · Hong Kong, China'),
               probeTimeLabel: context.pick(
@@ -4661,8 +4661,9 @@ class _SettingsContentState extends State<_SettingsContent>
               ? context.cardStyleConfig
               : st.cardStyleConfig,
         ),
-        subtitle: '规则、代理、订阅列表里卡片的外观与信息样式：先选全局默认，'
-            '再按规则/代理/订阅分别覆盖；单张卡点卡上的调色板图标单独改，'
+        subtitle: '首页流量/网络、规则、代理、订阅卡片的外观与信息样式：先选全局默认，'
+            '再按首页/规则/代理/订阅分别覆盖（首页只改外观，流量与网络卡可在首页范围里单独改）；'
+            '单张卡点卡上的调色板图标单独改，'
             '优先级最高。外观是整套模板（底色、描边、圆角、阴影等），'
             '信息样式决定卡上显示哪些字段；点保存后生效，'
             '自适应高度默认开，关则固定高度；恢复推荐回到奶油渐变 · 详细 · 自适应（我的样式不删）。',

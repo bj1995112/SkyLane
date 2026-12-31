@@ -1515,7 +1515,13 @@ class ExitPool {
 
   factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
         id: _str(json['id']),
-        name: _str(json['name']),
+        // Default fallback pool renamed Proxy → 兜底池;
+        // a user-customised name is preserved verbatim.
+        name: _str(json['id']) == 'pool-proxy' &&
+                _str(json['name']) == 'Proxy' &&
+                !_bool(json['customName'])
+            ? '兜底池'
+            : _str(json['name']),
         nodeIds: _strList(json['nodeIds']),
         regionFilter: _strList(json['regionFilter']),
         excludedNodeIds: _strList(json['excludedNodeIds']),
@@ -1558,12 +1564,12 @@ class ExitPool {
 /// import mapper, compiler, engine upsert — can reach them
 /// without a cycle. Keep the two tables in sync; a pool id in
 /// this map is a built-in pool, and its name is reserved for
-/// that id alone (a user/imported pool may not take `Proxy`,
+/// that id alone (a user/imported pool may not take `兜底池`,
 /// `AI池`, … even in a scene that does not preset that pool,
 /// because a later scene switch would then hold two pools
 /// answering to the same name).
 const Map<String, String> kReservedBuiltinPoolNames = <String, String>{
-  'pool-proxy': 'Proxy',
+  'pool-proxy': '兜底池',
   'pool-ai': 'AI池',
   'pool-streaming': '流媒体池',
   'pool-game': '游戏池',
@@ -4922,7 +4928,7 @@ PoolSelfHealResult healFallbackPool(
       return untouched(
         PoolSelfHealKind.attentionOnly,
         const <String>['fallback_narrowed_manual_pin'],
-        '兜底池「Proxy」当前只包含 $explicitCount 个手动指定的节点'
+        '兜底池当前只包含 $explicitCount 个手动指定的节点'
         '（全部节点 $totalNodeCount 个），其余节点不在兜底池内。'
         '这也可能是你有意收窄，未自动修改；如非有意，'
         '请把兜底池改回「全部节点 + 自动」。',
@@ -4996,7 +5002,7 @@ PoolSelfHealResult healFallbackPool(
     );
     pools[fallbackIndex] = ExitPool(
       id: kReservedFallbackPoolId,
-      name: 'Proxy',
+      name: '兜底池',
       includeAll: true,
       selectorType: SelectorType.auto,
       // The pool's own probe URL is a user setting of the
@@ -5014,12 +5020,12 @@ PoolSelfHealResult healFallbackPool(
   if (importedPoolId != null) {
     notice.write('检测到订阅导入的「Proxy」组占用了兜底池，'
         '已把导入定义移到新池「${pools[fallbackIndex + 1].name}」'
-        '（成员与手动选择保留），兜底池「Proxy」已恢复为全部节点 + 自动；');
+        '（成员与手动选择保留），兜底池已恢复为全部节点 + 自动；');
   } else if (duplicateProxy) {
-    notice.write('检测到两个名为「Proxy」的出口池，'
+    notice.write('检测到导入的「Proxy」组与兜底池重名，'
         '导入的那个已改名为「Proxy（订阅）」，兜底池保持全部节点 + 自动；');
   } else if (sourceMarked) {
-    notice.write('兜底池「Proxy」带有订阅来源标记，已清除，'
+    notice.write('兜底池带有订阅来源标记，已清除，'
         '避免订阅更新覆盖兜底池；');
   }
   if (otherMarkedBuiltins.isNotEmpty) {

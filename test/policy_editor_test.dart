@@ -153,7 +153,7 @@ void main() {
     // 标签已不存在）.
     final List<dynamic> outbounds = config['outbounds'] as List;
     final Map<dynamic, dynamic> poolOutbound =
-        outbounds.firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+        outbounds.firstWhere((o) => (o as Map)['tag'] == '兜底池') as Map;
     expect(poolOutbound['type'], 'urltest');
     expect(
       outbounds.where((o) => '${(o as Map)['tag']}'.contains('手动')),
@@ -215,7 +215,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     // Pool card shows reference count.
-    expect(find.textContaining('共用 0 条规则'), findsWidgets);
+    expect(find.textContaining('共用 · 0条'), findsWidgets);
     final Finder jpCard = find.text('日本').first;
     // Purpose pools push the appended 日本 card below the fold.
     await tester.scrollUntilVisible(jpCard, 200,
@@ -276,7 +276,7 @@ void main() {
     final Map<String, dynamic> config =
         compileConfig(engine.profile, engine.nodes);
     final Map<dynamic, dynamic> poolOutbound = (config['outbounds'] as List)
-        .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+        .firstWhere((o) => (o as Map)['tag'] == '兜底池') as Map;
     expect(poolOutbound['outbounds'], <String>['JP 01']);
     // JSON round-trip keeps the exclusion (backward compatible).
     final ExitPool restored = ExitPool.fromJson(pool.toJson());

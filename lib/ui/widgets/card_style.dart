@@ -6,8 +6,10 @@ import 'package:flutter/material.dart';
 /// Three layers decide how any card looks, weakest first:
 ///   factory defaults < global patch < scope patch < slot patch
 /// * global: the user's default for every card;
-/// * scope ([CardStyleScope.rules] / [CardStyleScope.proxy] /
-///   [CardStyleScope.subscription]): every card in that area;
+/// * scope ([CardStyleScope.home] / [CardStyleScope.rules] /
+///   [CardStyleScope.proxy] / [CardStyleScope.subscription]):
+///   every card in that area; home covers the traffic and
+///   network shells only (appearance, no info fields);
 /// * slot: one specific place, addressed by a caller-chosen id
 ///   (e.g. `'home.exit'`), overriding scope and global.
 ///
@@ -150,9 +152,11 @@ enum CardInfoField {
 }
 
 /// Where a style patch applies. [global] is the default layer;
-/// the other three override it for their whole area.
+/// the others override it for their whole area. [home] manages
+/// only the home traffic / network card shells' appearance.
 enum CardStyleScope {
   global('全局', 'Global'),
+  home('首页', 'Home'),
   rules('规则', 'Rules'),
   proxy('代理', 'Proxy'),
   subscription('订阅', 'Subscriptions');
@@ -208,6 +212,17 @@ enum CardKind {
     CardInfoField.updatedAt,
   ]),
 
+  /// Home traffic shell: appearance only, its real content
+  /// （河流 / 统计 / 实时进出） is never field-gated.
+  homeTraffic('首页流量卡', 'Home Traffic Card', <CardInfoField>[]),
+
+  /// Home network shell: appearance only, exit measurement
+  /// content is never field-gated.
+  homeNetwork('首页网络卡', 'Home Network Card', <CardInfoField>[]),
+
+  /// The home scope spans the traffic and network shells.
+  home('首页卡片', 'Home Cards', <CardInfoField>[]),
+
   /// The global layer: every field any real card renders.
   all('全部卡片', 'All Cards', CardInfoField.values);
 
@@ -231,9 +246,12 @@ enum CardKind {
       }
       if (slotId.startsWith('node.')) return CardKind.node;
       if (slotId.startsWith('subscription.')) return CardKind.subscription;
+      if (slotId == 'home.traffic') return CardKind.homeTraffic;
+      if (slotId == 'home.network') return CardKind.homeNetwork;
     }
     return switch (scope) {
       CardStyleScope.global => CardKind.all,
+      CardStyleScope.home => CardKind.home,
       CardStyleScope.rules => CardKind.rule,
       CardStyleScope.proxy => CardKind.proxy,
       CardStyleScope.subscription => CardKind.subscription,
@@ -251,6 +269,10 @@ enum CardKind {
             CardKind.rule,
           ],
         CardKind.proxy => const <CardKind>[CardKind.pool, CardKind.node],
+        CardKind.home => const <CardKind>[
+            CardKind.homeTraffic,
+            CardKind.homeNetwork,
+          ],
         _ => <CardKind>[this],
       };
 }
@@ -1297,7 +1319,7 @@ class CardStyleConfig {
 
   final CardStylePatch global;
 
-  /// Patches for rules / proxy / subscription (never global).
+  /// Patches for home / rules / proxy / subscription (never global).
   final Map<CardStyleScope, CardStylePatch> scopes;
 
   /// Per-place overrides, keyed by slot id (e.g. `'home.exit'`).

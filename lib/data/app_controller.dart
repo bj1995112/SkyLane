@@ -329,7 +329,7 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
-  /// 首页「其他路线」折叠状态（默认展开，持久记住；只在
+  /// 首页「其他路线」折叠状态（默认折叠，展开后持久记住；只在
   /// 首页标题行切换，不进设置页）。
   bool get homeOtherRoutesCollapsed => _state.homeOtherRoutesCollapsed;
 
@@ -339,13 +339,35 @@ class AppController extends ChangeNotifier {
     _persist();
   }
 
-  /// 首页「流量与会话」卡折叠状态（默认展开，持久记住；只在
+  /// 首页「流量与会话」卡折叠状态（默认收起，展开记住，持久记住；只在
   /// 卡片标题旁切换，不进设置页）。
   bool get homeTrafficCollapsed => _state.homeTrafficCollapsed;
 
   void setHomeTrafficCollapsed(bool collapsed) {
     if (_state.homeTrafficCollapsed == collapsed) return;
     _state.homeTrafficCollapsed = collapsed;
+    _persist();
+  }
+
+  /// 首页连接 / 默认出口 / 网络出口卡折叠（默认展开，持久记住）。
+  bool get homeConnectionCollapsed => _state.homeConnectionCollapsed;
+  void setHomeConnectionCollapsed(bool collapsed) {
+    if (_state.homeConnectionCollapsed == collapsed) return;
+    _state.homeConnectionCollapsed = collapsed;
+    _persist();
+  }
+
+  bool get homeExitCollapsed => _state.homeExitCollapsed;
+  void setHomeExitCollapsed(bool collapsed) {
+    if (_state.homeExitCollapsed == collapsed) return;
+    _state.homeExitCollapsed = collapsed;
+    _persist();
+  }
+
+  bool get homeNetworkCollapsed => _state.homeNetworkCollapsed;
+  void setHomeNetworkCollapsed(bool collapsed) {
+    if (_state.homeNetworkCollapsed == collapsed) return;
+    _state.homeNetworkCollapsed = collapsed;
     _persist();
   }
 

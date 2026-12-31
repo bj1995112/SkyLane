@@ -541,7 +541,7 @@ void main() {
       final int nowSec = now.millisecondsSinceEpoch ~/ 1000;
       e.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
         KernelGroup(
-          tag: 'Proxy',
+          tag: '兜底池',
           type: 'urltest',
           selected: 'JP1',
           items: <KernelGroupItem>[

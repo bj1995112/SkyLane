@@ -948,19 +948,23 @@ class CardInfoBadge extends StatelessWidget {
             Icon(icon, size: 13 * spec.fontScale, color: foreground),
             const SizedBox(width: AppSpacing.xs),
           ],
-          Text(
-            '$label $value',
-            style: TextStyle(
-              fontFamily: AppFonts.ui,
-              fontFamilyFallback: AppFonts.uiFallback,
-              fontSize: (isLatency
-                      ? spec.latencyFontSize
-                      : AppType.caption * spec.fontScale)
-                  .clamp(9, 20),
-              fontWeight: FontWeight.w600,
-              height: spec.lineSpacing,
-              color: foreground,
-              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+          Flexible(
+            child: Text(
+              '$label $value',
+              softWrap: true,
+              overflow: TextOverflow.visible,
+              style: TextStyle(
+                fontFamily: AppFonts.ui,
+                fontFamilyFallback: AppFonts.uiFallback,
+                fontSize: (isLatency
+                        ? spec.latencyFontSize
+                        : AppType.caption * spec.fontScale)
+                    .clamp(9, 20),
+                fontWeight: FontWeight.w600,
+                height: spec.lineSpacing,
+                color: foreground,
+                fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],
@@ -1119,6 +1123,9 @@ class SkyCard extends StatefulWidget {
     this.initiallyExpanded = true,
     this.expanded,
     this.onExpansionChanged,
+    this.collapsedSummary,
+    this.foldKey,
+    this.ignoreFixedHeight = false,
     this.margin,
     this.contentPadding,
   });
@@ -1144,6 +1151,18 @@ class SkyCard extends StatefulWidget {
   /// Controlled expansion; null = manage internally.
   final bool? expanded;
   final ValueChanged<bool>? onExpansionChanged;
+
+  /// Shown under the header while collapsed (the fold summary:
+  /// key numbers stay visible, body folds away).
+  final Widget? collapsedSummary;
+
+  /// Key on the fold capsule, for tests / finders.
+  final Key? foldKey;
+
+  /// Home shells opt out of fixed-height internal scrolling
+  /// (nested scroll on the home page is unusable); appearance
+  /// still follows the style.
+  final bool ignoreFixedHeight;
   final EdgeInsetsGeometry? margin;
 
   /// The wrapped content's own inner layout padding. The
@@ -1208,6 +1227,43 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
     }
   }
 
+  Widget _bodyOrSummary(
+      BuildContext context, CardVisualSpec spec, bool hasHeader) {
+    if (!widget.collapsible || _isExpanded) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          if (hasHeader)
+            SizedBox(height: AppSpacing.md * spec.density.factor),
+          if (widget.items.isNotEmpty)
+            CardInfoView(style: widget.style, items: widget.items, spec: spec),
+          if (widget.child != null) ...<Widget>[
+            if (widget.items.isNotEmpty)
+              SizedBox(height: AppSpacing.md * spec.density.factor),
+            _scaledContent(context, spec, widget.child!),
+          ],
+          if (widget.footer != null) ...<Widget>[
+            SizedBox(height: AppSpacing.md * spec.density.factor),
+            _scaledContent(context, spec, widget.footer!),
+          ],
+        ],
+      );
+    }
+    if (widget.collapsedSummary == null) {
+      return const SizedBox(width: double.infinity);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        if (hasHeader)
+          SizedBox(height: AppSpacing.sm * spec.density.factor),
+        _scaledContent(context, spec, widget.collapsedSummary!),
+      ],
+    );
+  }
+
   void _toggle() {
     final bool next = !_isExpanded;
     if (widget.expanded == null) setState(() => _expanded = next);
@@ -1233,36 +1289,18 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
         children: <Widget>[
           if (hasHeader) _header(context, spec),
           if (hasBody)
-            AnimatedSize(
-              duration: AppMotion.effective(context, AppMotion.standard),
-              curve: AppMotion.easeOut,
-              alignment: Alignment.topCenter,
-              child: (!widget.collapsible || _isExpanded)
-                  ? Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        if (hasHeader)
-                          SizedBox(height: AppSpacing.md * spec.density.factor),
-                        if (widget.items.isNotEmpty)
-                          CardInfoView(
-                              style: widget.style,
-                              items: widget.items,
-                              spec: spec),
-                        if (widget.child != null) ...<Widget>[
-                          if (widget.items.isNotEmpty)
-                            SizedBox(
-                                height: AppSpacing.md * spec.density.factor),
-                          _scaledContent(context, spec, widget.child!),
-                        ],
-                        if (widget.footer != null) ...<Widget>[
-                          SizedBox(height: AppSpacing.md * spec.density.factor),
-                          _scaledContent(context, spec, widget.footer!),
-                        ],
-                      ],
-                    )
-                  : const SizedBox(width: double.infinity),
-            ),
+            // Summary cards swap body/summary without AnimatedSize:
+            // live summary content (duration tickers, LayoutBuilders)
+            // mutating during AnimatedSize layout throws.
+            (widget.collapsedSummary != null
+                ? _bodyOrSummary(context, spec, hasHeader)
+                : AnimatedSize(
+                    duration:
+                        AppMotion.effective(context, AppMotion.standard),
+                    curve: AppMotion.easeOut,
+                    alignment: Alignment.topCenter,
+                    child: _bodyOrSummary(context, spec, hasHeader),
+                  )),
         ],
       ),
     );
@@ -1279,6 +1317,9 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
       textMuted: spec.subtitleColor,
       border: spec.borderColor,
       borderStrong: spec.borderColor,
+      surface: spec.badgeBackgroundColor,
+      backgroundRaised: spec.badgeBackgroundColor,
+      capsuleTrack: spec.badgeBackgroundColor,
       surfaceMuted: spec.badgeBackgroundColor,
       surfaceElevated: spec.badgeBackgroundColor,
       accentCyan: spec.latencyColor,
@@ -1400,7 +1441,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
         child: card,
       );
     }
-    if (!spec.adaptiveHeight) {
+    if (!spec.adaptiveHeight && !widget.ignoreFixedHeight) {
       // Fixed-height layout: one height for every card in the
       // list; content taller than the card scrolls inside it
       // instead of being clipped away.
@@ -1457,63 +1498,142 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
   }
 
   Widget _header(BuildContext context, CardVisualSpec spec) {
-    final Widget row = Row(
+    final Widget titleColumn = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        if (widget.leading != null) ...<Widget>[
-          widget.leading!,
-          SizedBox(width: AppSpacing.md * spec.density.factor),
-        ],
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              if (widget.title != null)
-                Text(
-                  widget.title!,
-                  style: TextStyle(
-                    fontFamily: AppFonts.ui,
-                    fontFamilyFallback: AppFonts.uiFallback,
-                    fontSize: spec.titleFontSize,
-                    fontWeight: FontWeight.w700,
-                    height: spec.lineSpacing,
-                    color: spec.titleColor,
-                  ),
-                ),
-              if (widget.subtitle != null)
-                Text(
-                  widget.subtitle!,
-                  style: TextStyle(
-                    fontFamily: AppFonts.ui,
-                    fontFamilyFallback: AppFonts.uiFallback,
-                    fontSize: spec.subtitleFontSize,
-                    fontWeight: FontWeight.w400,
-                    height: spec.lineSpacing,
-                    color: spec.subtitleColor,
-                  ),
-                ),
-            ],
+        if (widget.title != null)
+          Text(
+            widget.title!,
+            style: TextStyle(
+              fontFamily: AppFonts.ui,
+              fontFamilyFallback: AppFonts.uiFallback,
+              fontSize: spec.titleFontSize,
+              fontWeight: FontWeight.w700,
+              height: spec.lineSpacing,
+              color: spec.titleColor,
+            ),
           ),
-        ),
-        if (widget.trailing != null) widget.trailing!,
-        if (widget.collapsible)
-          AnimatedRotation(
-            turns: _isExpanded ? 0.5 : 0,
-            duration: AppMotion.effective(context, AppMotion.quick),
-            child: Icon(Icons.keyboard_arrow_down,
-                size: 20 * spec.fontScale, color: spec.subtitleColor),
+        if (widget.subtitle != null)
+          Text(
+            widget.subtitle!,
+            style: TextStyle(
+              fontFamily: AppFonts.ui,
+              fontFamilyFallback: AppFonts.uiFallback,
+              fontSize: spec.subtitleFontSize,
+              fontWeight: FontWeight.w400,
+              height: spec.lineSpacing,
+              color: spec.subtitleColor,
+            ),
           ),
       ],
     );
-    if (!widget.collapsible) return row;
+    final Widget? capsule = !widget.collapsible
+        ? null
+        : Container(
+            key: widget.foldKey,
+            constraints: const BoxConstraints(minHeight: 36),
+            padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.s10, vertical: AppSpacing.xs),
+            decoration: BoxDecoration(
+              color: spec.badgeBackgroundColor,
+              border: Border.all(color: spec.borderColor),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Flexible(
+                  child: Text(
+                    _isExpanded
+                        ? context.pick('收起', 'Collapse')
+                        : context.pick('展开', 'Expand'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: AppFonts.ui,
+                      fontFamilyFallback: AppFonts.uiFallback,
+                      fontSize: AppType.caption * spec.fontScale,
+                      fontWeight: FontWeight.w700,
+                      color: spec.subtitleColor,
+                    ),
+                  ),
+                ),
+                AnimatedRotation(
+                  turns: _isExpanded ? 0.5 : 0,
+                  duration: AppMotion.effective(context, AppMotion.quick),
+                  child: Icon(Icons.keyboard_arrow_down,
+                      size: 18 * spec.fontScale, color: spec.subtitleColor),
+                ),
+              ],
+            ),
+          );
+    final Widget header = LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final bool stack = constraints.maxWidth < 380 ||
+            MediaQuery.textScalerOf(context).scale(1) > 1.3;
+        final List<Widget> controls = <Widget>[
+          if (widget.trailing != null) widget.trailing!,
+          if (capsule != null) ...<Widget>[
+            const SizedBox(width: AppSpacing.sm),
+            capsule,
+          ],
+        ];
+        if (stack && controls.isNotEmpty) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  if (widget.leading != null) ...<Widget>[
+                    widget.leading!,
+                    SizedBox(width: AppSpacing.md * spec.density.factor),
+                  ],
+                  Expanded(child: titleColumn),
+                ],
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Wrap(
+                spacing: AppSpacing.sm,
+                runSpacing: AppSpacing.sm,
+                children: controls,
+              ),
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            if (widget.leading != null) ...<Widget>[
+              widget.leading!,
+              SizedBox(width: AppSpacing.md * spec.density.factor),
+            ],
+            Expanded(child: titleColumn),
+            if (widget.trailing != null)
+              Flexible(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: widget.trailing!,
+                ),
+              ),
+            if (capsule != null) ...<Widget>[
+              const SizedBox(width: AppSpacing.sm),
+              capsule,
+            ],
+          ],
+        );
+      },
+    );
+    if (!widget.collapsible) return header;
     return Semantics(
       button: true,
       expanded: _isExpanded,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: _toggle,
-        child: row,
+        child: header,
       ),
     );
   }
+
 }

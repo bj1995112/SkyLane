@@ -50,7 +50,7 @@ ProxyNode _node(String id, String name, String region) => ProxyNode(
     pools: <ExitPool>[
       ExitPool(
         id: 'pool-proxy',
-        name: 'Proxy',
+        name: '兜底池',
         nodeIds: <String>['n1', 'n2'],
         selectorType: selector,
         selectedNodeId: selected,
@@ -257,7 +257,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     await tester.tap(find.textContaining('出口 ·'));
     await tester.pump(const Duration(milliseconds: 400));
-    await tester.tap(find.text('Proxy').first);
+    await tester.tap(find.text('兜底池').first);
     await tester.pump(const Duration(milliseconds: 400));
 
     expect(find.text('延迟 ★'), findsOneWidget);

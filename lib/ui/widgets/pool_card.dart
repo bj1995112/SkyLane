@@ -37,6 +37,34 @@ String poolModeBadgeLabel(BuildContext context, core.SelectorType type) =>
       },
     );
 
+/// One attribute badge on a card's fixed attribute row.
+/// Order: 兜底 → 处置 → 属性 → 模式. Always directly under
+/// the card name, folded or expanded.
+class CardBadge {
+  const CardBadge(this.label, this.color);
+  final String label;
+  final Color color;
+}
+
+/// Fixed attribute row under a card name; wraps on narrow
+/// screens instead of squeezing the name.
+class AttributeBadgeRow extends StatelessWidget {
+  const AttributeBadgeRow({super.key, required this.badges});
+  final List<CardBadge> badges;
+  @override
+  Widget build(BuildContext context) {
+    if (badges.isEmpty) return const SizedBox.shrink();
+    return Wrap(
+      spacing: AppSpacing.s6,
+      runSpacing: AppSpacing.xs,
+      children: <Widget>[
+        for (final CardBadge badge in badges)
+          TagChip(label: badge.label, color: badge.color),
+      ],
+    );
+  }
+}
+
 /// Whether [pool] is one rule's exclusive pool （专属池） rather
 /// than a template pool （预置 / 手动建的模板池）.
 bool poolIsRuleExclusivePool(core.ExitPool pool) =>
@@ -278,15 +306,14 @@ class PoolCardFields {
     required this.latencyText,
     required this.latencyColor,
     this.extraBadge,
+    this.badges = const <CardBadge>[],
   });
 
-  /// Fields for one stored pool. [memberCount] counts every
-  /// candidate including excluded ones (the caliber both
-  /// pages already used), [healthyCount] the usable members
-  /// scoring healthy; [extraMetaParts] appends page-specific
-  /// facts （规则生成 / 共用 N 条规则 / 默认出口的地区·协议·
-  /// 判定依据） to the same meta slot instead of inventing a
-  /// second line. [currentName] is the bare current node (or
+  /// Fields for one stored pool. Attribute facts derive
+  /// here from [profile] — 兜底 / 共用·N条 badges, 专属
+  /// origin rule — never assembled per page.
+  /// [currentDetailParts] carries only current-node facts.
+  /// [currentName] is the bare current node (or
   /// 直连 / 拦截 / 无） and gains the 本池当前 scope prefix
   /// here; a chain passes its hop list with [chainLabel] and
   /// keeps it verbatim.
@@ -298,27 +325,58 @@ class PoolCardFields {
     required int memberCount,
     required int healthyCount,
     int excludedCount = 0,
-    List<String> extraMetaParts = const <String>[],
+    core.RoutingProfile? profile,
+    List<String> currentDetailParts = const <String>[],
+    String? currentBasisLabel,
     required String timingLine,
     required String regionCode,
     required String latencyText,
     required Color latencyColor,
   }) {
+    final bool fallback = profile?.isDefaultExitPool(pool.id) ?? false;
+    final int sharedCount = profile?.policiesUsingPool(pool.id).length ?? 0;
+    final String? originName = pool.originRuleId == null
+        ? null
+        : profile?.policies
+            .where((core.FlowPolicy p) => p.id == pool.originRuleId)
+            .firstOrNull
+            ?.name;
+    final String modeLabel =
+        pool.isChain ? '代理链' : poolModeBadgeLabel(context, pool.selectorType);
+    final Color modeColor = pool.isChain
+        ? AppColors.accentViolet
+        : poolModeColor(context, pool.selectorType);
     return PoolCardFields(
       name: pool.name.trim().isEmpty
           ? context.pick('出口池', 'Exit pool')
           : pool.name,
-      modeLabel:
-          pool.isChain ? '代理链' : poolModeBadgeLabel(context, pool.selectorType),
-      modeColor: pool.isChain
-          ? AppColors.accentViolet
-          : poolModeColor(context, pool.selectorType),
+      modeLabel: modeLabel,
+      modeColor: modeColor,
       extraBadge: poolScopeLabel(context, pool),
+      badges: <CardBadge>[
+        if (fallback)
+          CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
+        if (pool.isDedicatedPool)
+          CardBadge(context.pick('专属', 'Dedicated'), AppColors.accentViolet)
+        else
+          CardBadge(
+            context.pick('共用 · $sharedCount条', 'Shared · $sharedCount'),
+            AppColors.neutral,
+          ),
+        CardBadge(modeLabel, modeColor),
+      ],
       currentLabel: chainLabel ? currentName : '本池当前 $currentName',
       metaLine: <String>[
         '$memberCount节点 · 健康 $healthyCount',
         if (excludedCount > 0) '已排除 $excludedCount',
-        for (final String part in extraMetaParts)
+        if (originName != null && originName.isNotEmpty) '规则「$originName」生成',
+        if (currentBasisLabel != null && currentBasisLabel.isNotEmpty)
+          currentBasisLabel == '预计'
+              ? pool.selectorType == core.SelectorType.smart
+                  ? '预计 · 界面评分最高（内核按延迟选）'
+                  : '预计 · 延迟最低'
+              : currentBasisLabel,
+        for (final String part in currentDetailParts)
           if (part.isNotEmpty) part,
       ].join(' · '),
       timingLine: timingLine,
@@ -348,6 +406,10 @@ class PoolCardFields {
       modeLabel: '手动',
       modeColor: AppColors.neutral,
       extraBadge: '单一',
+      badges: const <CardBadge>[
+        CardBadge('单一', AppColors.catAmber),
+        CardBadge('手动', AppColors.neutral),
+      ],
       currentLabel: '规则「$policyName」固定${policyEnabled ? '' : ' · 规则已关闭'}',
       metaLine: '单一节点 · 不建池',
       timingLine: '',
@@ -361,6 +423,7 @@ class PoolCardFields {
   final String modeLabel;
   final Color modeColor;
   final String? extraBadge;
+  final List<CardBadge> badges;
   final String currentLabel;
   final String metaLine;
   final String timingLine;
@@ -369,28 +432,9 @@ class PoolCardFields {
   final Color latencyColor;
 }
 
-/// Unified pool card header, reused by 代理分组 / 策略出口池 /
-/// 首页其他路线 (same non-compact card). When collapsed: flag
-/// badge + pool name + mode chip + latency + chevron; the
-/// current node below the pool name; member count · health ·
-/// last/next probe (or manual/chain wording) on the last line.
-/// The pool name ellipsizes on one line, but the current node
-/// wraps to a second line instead of truncating (a real name
-/// like 日本高速02|BGP|流媒体 must read in full at 360px);
-/// short names stay on one line, so their card height is
-/// unchanged, and the latency column is never pushed off-card.
-///
-/// Badge placement is measured, not guessed from width alone:
-/// the chip(s) stay beside the pool name only when flag +
-/// a readable name + chips + the full latency really fit
-/// (a 360dp screen leaves ~292dp inside the 首页 card, where
-/// 自动 + 规则专属池 beside the name left it a stub and, moved
-/// onto the detail line, squeezed 下次测速 into an ellipsis).
-/// Otherwise the chips take their own row above the detail
-/// line, which then wraps at full card width with no line cap
-/// — the next-probe time is never truncated, at 320dp, large
-/// text or in English. A flag emoji at the start of the node
-/// name is not repeated when the badge already shows it.
+/// Unified pool card header: name owns the title row and
+/// wraps in full; attribute row fixed under the name at
+/// every width, folded or expanded.
 class PoolCardHeader extends StatelessWidget {
   const PoolCardHeader({
     super.key,
@@ -404,6 +448,7 @@ class PoolCardHeader extends StatelessWidget {
     this.metaLine,
     this.timingLine,
     this.extraBadge,
+    this.badges = const <CardBadge>[],
     this.expanded,
     this.compact = false,
     this.onTap,
@@ -436,6 +481,7 @@ class PoolCardHeader extends StatelessWidget {
       modeLabel: fields.modeLabel,
       modeColor: fields.modeColor,
       extraBadge: fields.extraBadge,
+      badges: fields.badges,
       currentLabel: fields.currentLabel,
       metaLine: fields.metaLine,
       timingLine: fields.timingLine,
@@ -472,6 +518,7 @@ class PoolCardHeader extends StatelessWidget {
   /// e.g. `02:18 已测 · 下次 02:33` / `手动固定 · 故障才换`.
   final String? timingLine;
   final String? extraBadge;
+  final List<CardBadge> badges;
 
   /// Null hides the expand chevron (home compact rows show ›).
   final bool? expanded;
@@ -495,250 +542,119 @@ class PoolCardHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // The pool name never disappears: it is not a card-style
-    // field, and an empty stored name still titles the card.
     final String displayName =
         name.trim().isEmpty ? context.pick('出口池', 'Exit pool') : name;
     final String detailLine = <String>[
       if (metaLine != null && metaLine!.isNotEmpty) metaLine!,
       if (timingLine != null && timingLine!.isNotEmpty) timingLine!,
     ].join(' · ');
-    return LayoutBuilder(
-      builder: (BuildContext context, BoxConstraints constraints) {
-        final TextStyle nameStyle = AppText.of(context).sectionTitle().copyWith(
-              fontSize: compact ? AppType.bodyCompact : AppType.subtitle,
-              fontWeight: FontWeight.w700,
-            );
-        // Measure the real chip / latency widths (translated
-        // labels, current text scale) instead of a fixed width
-        // threshold: 自动 alone fits beside the name at 360dp,
-        // 自动 + 规则专属池 does not, and English / large text
-        // changes both. Chips keep the approved name-row spot
-        // only when a readable name (its full width when short,
-        // ~84dp scaled otherwise) and the whole latency fit too.
-        double textWidth(String text, TextStyle style) {
-          final TextPainter painter = TextPainter(
-            text: TextSpan(text: text, style: style),
-            textDirection: Directionality.of(context),
-            textScaler: MediaQuery.textScalerOf(context),
-            maxLines: 1,
-          )..layout();
-          final double width = painter.width;
-          painter.dispose();
-          return width;
-        }
-
-        final TextStyle chipStyle =
-            AppText.of(context).caption().copyWith(fontWeight: FontWeight.w600);
-        double chipWidth(String label) {
-          // TagChip: sm padding each side, 1dp border, 200 cap.
-          final double width =
-              textWidth(context.tr(label), chipStyle) + AppSpacing.sm * 2 + 2;
-          return width > 200 ? 200 : width;
-        }
-
-        final List<String> badgeLabels = <String>[
-          modeLabel,
-          if (extraBadge != null) extraBadge!,
-        ];
-        final double badgesWidth = badgeLabels
-                .map(chipWidth)
-                .fold<double>(0, (double sum, double w) => sum + w) +
-            AppSpacing.s6 * (badgeLabels.length - 1);
-        final double latencyWidth = textWidth(
-          latencyText,
-          AppText.of(context).mono(
-            size: AppType.bodyCompact,
-            color: latencyColor,
-            weight: FontWeight.w700,
-          ),
+    final List<CardBadge> shownBadges = badges.isNotEmpty
+        ? badges
+        : <CardBadge>[
+            if (extraBadge != null) CardBadge(extraBadge!, AppColors.neutral),
+            CardBadge(modeLabel, modeColor),
+          ];
+    final TextStyle nameStyle = AppText.of(context).sectionTitle().copyWith(
+          fontSize: compact ? AppType.bodyCompact : AppType.subtitle,
+          fontWeight: FontWeight.w700,
         );
-        final double readableNameWidth = textWidth(displayName, nameStyle)
-            .clamp(0, MediaQuery.textScalerOf(context).scale(84));
-        // The trailing edit entry (exit page only) also eats
-        // name-row width: reserve it here, or the badges stay
-        // inline on paper and squeeze the pool name to a stub
-        // on screen. Home cards pass no trailing, so their
-        // name keeps the full row.
-        final double trailingWidth = trailing == null ? 0 : 28;
-        final bool badgesInline = constraints.maxWidth >=
-            AppSpacing.iconTile +
-                AppSpacing.md +
-                readableNameWidth +
-                AppSpacing.s6 +
-                badgesWidth +
-                AppSpacing.sm +
-                (latencyWidth > 18 ? latencyWidth : 18) +
-                trailingWidth;
-        final List<Widget> badges = <Widget>[
-          TagChip(label: modeLabel, color: modeColor),
-          if (extraBadge != null)
-            TagChip(label: extraBadge!, color: AppColors.neutral),
-        ];
-        final Widget body = Column(
-          mainAxisSize: MainAxisSize.min,
+    final Widget body = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Row(
-              // Top-aligned: the latency stays at the card's
-              // top-right even when the current node wraps to
-              // two lines, instead of drifting to mid-card.
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                if (regionCode.isNotEmpty)
-                  RegionBadge(code: regionCode, size: AppSpacing.iconTile)
-                else
-                  Container(
-                    width: AppSpacing.iconTile,
-                    height: AppSpacing.iconTile,
-                    decoration: BoxDecoration(
-                      color: modeColor.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(AppRadius.iconTile),
-                    ),
-                    child:
-                        Icon(Icons.route_outlined, size: 18, color: modeColor),
-                  ),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Row(
-                        children: <Widget>[
-                          Flexible(
-                            child: Text(
-                              displayName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: nameStyle,
-                            ),
-                          ),
-                          if (badgesInline)
-                            for (final Widget badge in badges) ...<Widget>[
-                              const SizedBox(width: AppSpacing.s6),
-                              badge,
-                            ],
-                        ],
-                      ),
-                      const SizedBox(height: AppSpacing.xxs),
-                      // Current node owns its line and wraps to a
-                      // second one instead of ellipsizing a real
-                      // long name away; member count / health rides
-                      // the timing line below, so wrapping here
-                      // never truncates that either. The badge
-                      // already shows the flag, so a flag emoji at
-                      // the start of the node name is dropped.
-                      if (style == null ||
-                          style!.fields.contains(CardInfoField.route))
-                        Text(
-                          _currentLabelForDisplay(currentLabel, regionCode),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: AppText.of(context).bodySmall(),
-                        ),
-                    ],
-                  ),
+            if (regionCode.isNotEmpty)
+              RegionBadge(code: regionCode, size: AppSpacing.iconTile)
+            else
+              Container(
+                width: AppSpacing.iconTile,
+                height: AppSpacing.iconTile,
+                decoration: BoxDecoration(
+                  color: modeColor.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(AppRadius.iconTile),
                 ),
-                const SizedBox(width: AppSpacing.sm),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: <Widget>[
-                    if (style == null ||
-                        style!.fields.contains(CardInfoField.latency))
-                      Text(
-                        latencyText,
-                        maxLines: 1,
-                        // Never wrap or ellipsize the latency: the
-                        // Expanded name column yields, this column
-                        // keeps its measured intrinsic width.
-                        softWrap: false,
-                        style: AppText.of(context).mono(
+                child: Icon(Icons.route_outlined, size: 18, color: modeColor),
+              ),
+            const SizedBox(width: AppSpacing.md),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(displayName,
+                      softWrap: true,
+                      overflow: TextOverflow.visible,
+                      style: nameStyle),
+                  const SizedBox(height: AppSpacing.xs),
+                  AttributeBadgeRow(badges: shownBadges),
+                  if (style == null ||
+                      style!.fields.contains(CardInfoField.route)) ...<Widget>[
+                    const SizedBox(height: AppSpacing.xs),
+                    Text(
+                      _currentLabelForDisplay(currentLabel, regionCode),
+                      softWrap: true,
+                      overflow: TextOverflow.visible,
+                      style: AppText.of(context).bodySmall(),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: <Widget>[
+                if (style == null ||
+                    style!.fields.contains(CardInfoField.latency))
+                  Text(latencyText,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: AppText.of(context).mono(
                           size: AppType.bodyCompact,
                           color: latencyColor,
-                          weight: FontWeight.w700,
-                        ),
-                      ),
-                    if (showChevron)
-                      Icon(
-                        expanded == null
-                            ? Icons.chevron_right
-                            : expanded!
-                                ? Icons.expand_less
-                                : Icons.expand_more,
-                        size: 18,
-                        color: context.palette.textMuted,
-                      ),
-                  ],
-                ),
-                if (trailing != null) trailing!,
+                          weight: FontWeight.w700)),
+                if (showChevron)
+                  Icon(
+                      expanded == null
+                          ? Icons.chevron_right
+                          : expanded!
+                              ? Icons.expand_less
+                              : Icons.expand_more,
+                      size: 18,
+                      color: context.palette.textMuted),
               ],
             ),
-            if (detailLine.isNotEmpty || !badgesInline) ...<Widget>[
-              const SizedBox(height: AppSpacing.s6),
-              // Badges that did not fit beside the name take
-              // their own row — never the detail line's left
-              // edge, where they squeezed 下次测速 into an
-              // ellipsis on the 首页 exclusive-pool card.
-              if (!badgesInline)
-                Wrap(
-                  spacing: AppSpacing.s6,
-                  runSpacing: AppSpacing.xs,
-                  children: badges,
-                ),
-              if (detailLine.isNotEmpty) ...<Widget>[
-                if (!badgesInline) const SizedBox(height: AppSpacing.xs),
-                if (style == null)
-                  // Full card width, no line cap: member/health ·
-                  // 已测 · 下次 wraps onto as many lines as it
-                  // needs (320dp, 2x text, English) instead of
-                  // truncating the next-probe time.
-                  Text(
-                    detailLine,
-                    style: AppText.of(context).caption(),
-                  )
-                else
-                  // Information style decides the layout and
-                  // which of 成员/健康 （状态） and 测速时间
-                  // （更新时间） show: 简洁/徽标 keep 状态，
-                  // 详细 shows both as rows, 自定义 follows
-                  // the checked fields.
-                  CardInfoView(
-                    style: style!,
-                    items: <CardInfoItem>[
-                      if (metaLine != null && metaLine!.isNotEmpty)
-                        CardInfoItem(
-                          field: CardInfoField.status,
-                          label: context.pick('成员', 'Members'),
-                          value: metaLine!,
-                        ),
-                      if (timingLine != null && timingLine!.isNotEmpty)
-                        CardInfoItem(
-                          field: CardInfoField.updatedAt,
-                          label: context.pick('测速', 'Probed'),
-                          value: timingLine!,
-                        ),
-                    ],
-                  ),
-              ],
-            ],
+            if (trailing != null) trailing!,
           ],
-        );
-        // One minimum card height on every surface: a card
-        // whose style hides fields (or a short single-node
-        // card) keeps the same size as its neighbours instead
-        // of collapsing; longer names / detail still grow it.
-        final Widget sized = ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 64),
-          child: body,
-        );
-        if (onTap == null && onLongPress == null) return sized;
-        return InkWell(
-          onTap: onTap,
-          onLongPress: onLongPress,
-          borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          child: sized,
-        );
-      },
+        ),
+        if (detailLine.isNotEmpty) ...<Widget>[
+          const SizedBox(height: AppSpacing.s6),
+          if (style == null)
+            Text(detailLine, style: AppText.of(context).caption())
+          else
+            CardInfoView(style: style!, items: <CardInfoItem>[
+              if (metaLine != null && metaLine!.isNotEmpty)
+                CardInfoItem(
+                    field: CardInfoField.status,
+                    label: context.pick('成员', 'Members'),
+                    value: metaLine!),
+              if (timingLine != null && timingLine!.isNotEmpty)
+                CardInfoItem(
+                    field: CardInfoField.updatedAt,
+                    label: context.pick('测速', 'Probed'),
+                    value: timingLine!),
+            ]),
+        ],
+      ],
     );
+    final Widget sized = ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 64), child: body);
+    if (onTap == null && onLongPress == null) return sized;
+    return InkWell(
+        onTap: onTap,
+        onLongPress: onLongPress,
+        borderRadius: BorderRadius.circular(AppRadius.innerCard),
+        child: sized);
   }
 }

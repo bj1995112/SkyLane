@@ -147,10 +147,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
 
-    // Unified pool card: long pool names ellipsize on one line.
-    expect(_textOf(tester, _groupName).maxLines, 1);
-    // Name shares the header row with mode chip + latency now;
-    // it must still keep a readable width, not a stub.
+    // Unified pool card: pool names wrap in full, never ellipsize;
+    // badges sit in their own row below and never steal name width.
+    expect(_textOf(tester, _groupName).maxLines, isNull);
     expect(tester.getSize(find.text(_groupName)).width, greaterThan(100));
     // Pool badge reads the bare pool mode (no 默认· prefix).
     expect(find.text('自动'), findsWidgets);

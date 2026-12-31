@@ -283,7 +283,7 @@ void main() {
   });
 
   testWidgets(
-      'collapsed card is one line of route with default-exit '
+      'collapsed card badge row under name with fallback '
       'label; expanded fields are full width, single edit button',
       (WidgetTester tester) async {
     await _pump(
@@ -302,12 +302,18 @@ void main() {
     final Finder route =
         find.byKey(const ValueKey<String>('policy-route-rule-a'));
     expect(route, findsOneWidget);
-    // Name and exit sit on the same single line.
-    final double nameY = tester.getTopLeft(find.text('规则A').last).dy;
-    final Finder exitText = find.textContaining('默认出口');
-    expect(exitText, findsWidgets);
-    expect(tester.getTopLeft(exitText.last).dy, closeTo(nameY, 4));
-    expect(tester.getSize(route).height, lessThanOrEqualTo(28));
+    // Badges fixed under the name; route below them, same-name
+    // pool deduped to 专属池, fallback carried by 兜底 badge.
+    final double nameBottom =
+        tester.getBottomLeft(find.text('规则A').last).dy;
+    expect(find.text('兜底'), findsWidgets);
+    expect(find.text('代理'), findsWidgets);
+    expect(find.text('专属'), findsWidgets);
+    expect(tester.getTopLeft(find.text('兜底').last).dy,
+        greaterThanOrEqualTo(nameBottom - 1));
+    expect(find.text('→ 专属池'), findsOneWidget);
+    expect(tester.getTopLeft(route).dy,
+        greaterThan(tester.getBottomLeft(find.text('兜底').last).dy - 1));
     expect(find.text('编辑规则'), findsNothing);
     expect(find.text('编辑条件'), findsNothing);
     expect(find.textContaining('匹配'), findsNothing);
@@ -319,11 +325,13 @@ void main() {
     // Full card width (390 page - page padding - card insets),
     // far wider than the header text squeezed beside controls.
     expect(tester.getSize(fields).width, greaterThan(300));
-    expect(find.text('处置'), findsOneWidget);
+    expect(find.text('状态'), findsOneWidget);
     expect(find.text('匹配'), findsOneWidget);
     expect(find.text('出口'), findsOneWidget);
     expect(find.text('当前'), findsOneWidget);
-    expect(find.textContaining('默认出口 · 规则A（专属）'), findsOneWidget);
+    expect(find.text('专属池'), findsWidgets);
+    expect(find.text('兜底'), findsWidgets);
+    expect(find.text('专属'), findsWidgets);
     expect(find.text('编辑规则'), findsOneWidget);
     expect(find.text('编辑条件'), findsNothing);
     final Finder editButton = find.byKey(

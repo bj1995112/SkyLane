@@ -208,11 +208,11 @@ class _SceneNameDialogState extends State<_SceneNameDialog> {
 
 /// Built-in pool names a rule's exclusive pool may never take,
 /// even when the active scene does not preset that pool right
-/// now （兜底 Proxy + the purpose pools). Auto naming avoids
+/// now （兜底池 + the purpose pools). Auto naming avoids
 /// them (suffix) instead of colliding with the built-in
 /// identity the scene heals back.
 const Set<String> ruleDraftBuiltinPoolNames = <String>{
-  'Proxy',
+  '兜底池',
   'AI池',
   '流媒体池',
   '游戏池',
@@ -2456,19 +2456,15 @@ class _StrategyPageState extends State<StrategyPage> {
         (!policy.chainEnabled || policy.directNodeId == kRejectMemberId);
     final bool isDefaultExit =
         exitPool != null && _profile.isDefaultExitPool(exitPool.id);
-    final String exitKindSuffix = exitPool == null
-        ? ''
-        : exitPool.isDedicatedPool
-            ? '（专属）'
-            : '（共用 · '
-                '${_profile.policiesUsingPool(exitPool.id).length}'
-                '条规则在用）';
+    final String poolName = poolDisplayName(_profile, policy.poolId);
     final String exitLabel = switch (policy.action.type) {
       FlowActionType.route => effectivePin
           ? '固定单节点'
-          : '${isDefaultExit ? '默认出口 · ' : ''}'
-              '${poolDisplayName(_profile, policy.poolId)}'
-              '$exitKindSuffix',
+          : poolName == policy.name
+              ? (exitPool?.isDedicatedPool ?? false)
+                  ? '专属池'
+                  : '共用池'
+              : poolName,
       FlowActionType.direct => '本机直连',
       FlowActionType.block || FlowActionType.reject => '拒绝连接',
       FlowActionType.dns => 'DNS',
@@ -2485,6 +2481,38 @@ class _StrategyPageState extends State<StrategyPage> {
       FlowActionType.block || FlowActionType.reject => AppColors.catRed,
       FlowActionType.dns => AppColors.catAmber,
     };
+    // Fixed attribute row under the name, folded or
+    // expanded: 兜底 → 处置 → 属性 → 模式. Badges carry the
+    // attributes, so route/field text never repeats them.
+    final List<CardBadge> badges = <CardBadge>[
+      if (catchAll || isDefaultExit)
+        CardBadge(context.pick('兜底', 'Fallback'), context.palette.warning),
+      CardBadge(behaviour, behaviourColor),
+      if (policy.action.type == FlowActionType.route) ...<CardBadge>[
+        if (effectivePin)
+          CardBadge(context.pick('单一', 'Single'), AppColors.catAmber)
+        else if (exitPool != null)
+          exitPool.isDedicatedPool
+              ? CardBadge(
+                  context.pick('专属', 'Dedicated'), AppColors.accentViolet)
+              : CardBadge(
+                  context.pick(
+                      '共用 · ${_profile.policiesUsingPool(exitPool.id).length}条',
+                      'Shared · ${_profile.policiesUsingPool(exitPool.id).length}'),
+                  AppColors.neutral),
+        if (effectivePin)
+          CardBadge(context.pick('手动', 'Manual'), AppColors.neutral)
+        else if (exitPool != null)
+          CardBadge(
+            exitPool.isChain
+                ? '代理链'
+                : poolModeBadgeLabel(context, exitPool.selectorType),
+            exitPool.isChain
+                ? AppColors.accentViolet
+                : poolModeColor(context, exitPool.selectorType),
+          ),
+      ],
+    ];
     final ResolvedCardStyle? style =
         _cardStyle(CardStyleScope.rules, 'policy.${policy.id}');
     final bool expanded = _expandedPolicies.contains(policy.id);
@@ -2564,88 +2592,34 @@ class _StrategyPageState extends State<StrategyPage> {
             Expanded(
               child: Opacity(
                 opacity: policy.enabled ? 1 : 0.45,
-                child: expanded
-                    ? Wrap(
-                        spacing: AppSpacing.sm,
-                        runSpacing: AppSpacing.xxs,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: <Widget>[
-                          Text(
-                            policy.name,
-                            softWrap: true,
-                            overflow: TextOverflow.visible,
-                            style: AppText.of(context).body().copyWith(
-                                fontSize: AppType.title,
-                                fontWeight: FontWeight.w700),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.sm,
-                                vertical: AppSpacing.s3),
-                            decoration: BoxDecoration(
-                              color: behaviourColor.withValues(alpha: 0.12),
-                              borderRadius:
-                                  BorderRadius.circular(AppRadius.pill),
-                            ),
-                            child: Text(
-                              behaviour,
-                              style: TextStyle(
-                                color: behaviourColor,
-                                fontSize: AppType.label,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          if (catchAll)
-                            Text(
-                              '兜底',
-                              style: TextStyle(
-                                color: context.palette.textMuted,
-                                fontSize: AppType.label,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                        ],
-                      )
-                    : Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      policy.name,
+                      softWrap: true,
+                      overflow: TextOverflow.visible,
+                      style: AppText.of(context).body().copyWith(
+                          fontSize: AppType.title, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
+                    AttributeBadgeRow(badges: badges),
+                    if (!expanded) ...<Widget>[
+                      const SizedBox(height: AppSpacing.xs),
+                      // Folded route wraps in full — never an
+                      // ellipsis hiding the exit.
+                      Text(
                         key: ValueKey<String>('policy-route-${policy.id}'),
-                        children: <Widget>[
-                          Flexible(
-                            flex: 3,
-                            child: Text(
-                              policy.name,
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppText.of(context).body().copyWith(
-                                  fontSize: AppType.title,
-                                  fontWeight: FontWeight.w700),
-                            ),
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: AppSpacing.xs),
-                            child: Icon(
-                              Icons.arrow_forward,
-                              size: 14,
-                              color: context.palette.textMuted,
-                            ),
-                          ),
-                          Flexible(
-                            flex: 2,
-                            child: Text(
-                              '$exitLabel$frontLabel'
-                              '${catchAll ? '（兜底）' : ''}',
-                              maxLines: 1,
-                              softWrap: false,
-                              overflow: TextOverflow.ellipsis,
-                              style: AppText.of(context)
-                                  .bodySmall(context.palette.textSecondary)
-                                  .copyWith(fontSize: AppType.labelLarge),
-                            ),
-                          ),
-                        ],
+                        '→ $exitLabel$frontLabel',
+                        softWrap: true,
+                        overflow: TextOverflow.visible,
+                        style: AppText.of(context)
+                            .bodySmall(context.palette.textSecondary)
+                            .copyWith(fontSize: AppType.labelLarge),
                       ),
+                    ],
+                  ],
+                ),
               ),
             ),
             if (expanded)
@@ -2753,9 +2727,10 @@ class _StrategyPageState extends State<StrategyPage> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: <Widget>[
                                   fieldRow(
-                                    context.pick('处置', 'Action'),
-                                    '$behaviour · '
-                                    '${policy.enabled ? context.pick('已启用', 'Enabled') : context.pick('已关闭', 'Disabled')}',
+                                    context.pick('状态', 'Status'),
+                                    policy.enabled
+                                        ? context.pick('已启用', 'Enabled')
+                                        : context.pick('已关闭', 'Disabled'),
                                   ),
                                   fieldRow(
                                     context.pick('匹配', 'Match'),
@@ -2799,8 +2774,9 @@ class _StrategyPageState extends State<StrategyPage> {
                                   CardInfoItem(
                                     field: CardInfoField.status,
                                     label: context.pick('状态', 'Status'),
-                                    value: '$behaviour · '
-                                        '${policy.enabled ? context.pick('已启用', 'Enabled') : context.pick('已关闭', 'Disabled')}',
+                                    value: policy.enabled
+                                        ? context.pick('已启用', 'Enabled')
+                                        : context.pick('已关闭', 'Disabled'),
                                   ),
                                 ],
                               ),
@@ -4596,7 +4572,16 @@ class _StrategyPageState extends State<StrategyPage> {
     final Widget header = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        PoolCardHeader(
+        PoolCardHeader.fromFields(
+          fields: PoolCardFields.forSingle(
+            context,
+            nodeName: node?.name ?? policy.directNodeId ?? '单一节点',
+            policyName: policy.name,
+            policyEnabled: policy.enabled,
+            regionCode: node?.region ?? '',
+            latencyText: '—',
+            latencyColor: context.palette.textMuted,
+          ),
           style: style,
           trailing: CardStyleEntryButton(
             slotId: 'single.${policy.id}',
@@ -4604,17 +4589,6 @@ class _StrategyPageState extends State<StrategyPage> {
             scope: CardStyleScope.proxy,
             compact: true,
           ),
-          name: node?.name ?? policy.directNodeId ?? '单一节点',
-          modeLabel: '手动',
-          modeColor: AppColors.neutral,
-          regionCode: node?.region ?? '',
-          currentLabel:
-              '规则「${policy.name}」固定${policy.enabled ? '' : ' · 规则已关闭'}',
-          metaLine: '单一节点 · 不建池 · 在代理页切换节点',
-          timingLine: '',
-          extraBadge: '单一',
-          latencyText: '—',
-          latencyColor: context.palette.textMuted,
           expanded: expanded,
           onTap: () => setState(() => expanded
               ? _expandedSingles.remove(policy.id)
@@ -4684,7 +4658,87 @@ class _StrategyPageState extends State<StrategyPage> {
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            PoolCardHeader(
+            // Same factory / fields / badge row as 首页 and
+            // 代理 → 出口 for the same pool.
+            PoolCardHeader.fromFields(
+              fields: model == null
+                  ? PoolCardFields(
+                      name: pool.name,
+                      modeLabel: poolModeBadgeLabel(context, selector),
+                      modeColor: poolModeColor(context, selector),
+                      currentLabel: currentLabel,
+                      metaLine: '${candidates.length}节点 · 健康 0',
+                      timingLine: '',
+                      regionCode: current?.node?.region ?? '',
+                      latencyText: '无',
+                      latencyColor: context.palette.textMuted,
+                    )
+                  : PoolCardFields.forPool(
+                      context,
+                      pool: model,
+                      profile: _profile,
+                      currentBasisLabel:
+                          current?.node == null ? null : current!.basisLabel,
+                      currentName: switch (current?.basis) {
+                        CurrentExitBasis.direct => '直连',
+                        CurrentExitBasis.reject => '拦截',
+                        CurrentExitBasis.none ||
+                        null =>
+                          members.isEmpty ? '暂无节点' : '未选',
+                        _ => current!.node!.name,
+                      },
+                      memberCount: candidates.length,
+                      healthyCount: candidates
+                          .where((ProxyNode n) =>
+                              latencyScore(widget.controller
+                                  ?.latencyOf(n.id)
+                                  ?.latencyMs) >=
+                              70)
+                          .length,
+                      excludedCount: excludedIds.length,
+                      timingLine: inactive
+                          ? '规则已关闭 · 不测速'
+                          : () {
+                              final timing = _engine.poolProbeTiming(model);
+                              return poolTimingLine(
+                                lastProbeAt: timing.lastProbeAt,
+                                nextProbeAt: timing.nextProbeAt,
+                                lastAttemptAt: timing.lastAttemptAt,
+                                lastAttemptAllFailed:
+                                    timing.lastAttemptAllFailed,
+                                connected: _engine.connected,
+                                manual: selector == SelectorType.manual,
+                                chain: model.isChain,
+                                manualFailoverEnabled:
+                                    _engine.manualFailoverEnabled,
+                                compact: true,
+                                probing: _poolSpeedTesting,
+                              );
+                            }(),
+                      regionCode: current?.node?.region ?? '',
+                      latencyText: () {
+                        final int? ms = current?.node == null
+                            ? null
+                            : widget.controller
+                                ?.latencyOf(current!.node!.id)
+                                ?.latencyMs;
+                        return current?.node == null
+                            ? '无'
+                            : (ms != null && ms > 0)
+                                ? '$ms ms'
+                                : '未测速';
+                      }(),
+                      latencyColor: () {
+                        final int? ms = current?.node == null
+                            ? null
+                            : widget.controller
+                                ?.latencyOf(current!.node!.id)
+                                ?.latencyMs;
+                        return (ms != null && ms > 0)
+                            ? context.palette.latencyColor(ms)
+                            : context.palette.textMuted;
+                      }(),
+                    ),
               style: style,
               trailing: CardStyleEntryButton(
                 slotId: 'pool.${pool.id}',
@@ -4692,63 +4746,6 @@ class _StrategyPageState extends State<StrategyPage> {
                 scope: CardStyleScope.proxy,
                 compact: true,
               ),
-              name: pool.name,
-              modeLabel: (model?.isChain ?? false)
-                  ? '代理链'
-                  : poolModeBadgeLabel(context, selector),
-              modeColor: (model?.isChain ?? false)
-                  ? AppColors.accentViolet
-                  : poolModeColor(context, selector),
-              regionCode: current?.node?.region ?? '',
-              currentLabel: currentLabel,
-              metaLine: '${members.length}节点'
-                  '${excludedIds.isEmpty ? '' : ' · 已排除 ${excludedIds.length}'}'
-                  '${model != null && !model.isDedicatedPool ? ' · 共用 $refCount 条规则' : ''}',
-              timingLine: inactive
-                  ? '规则已关闭 · 不测速'
-                  : model == null
-                      ? ''
-                      : () {
-                          // One ledger snapshot: never recompute the
-                          // due time per field (double clock).
-                          final timing = _engine.poolProbeTiming(model);
-                          return poolTimingLine(
-                            lastProbeAt: timing.lastProbeAt,
-                            nextProbeAt: timing.nextProbeAt,
-                            lastAttemptAt: timing.lastAttemptAt,
-                            lastAttemptAllFailed: timing.lastAttemptAllFailed,
-                            connected: _engine.connected,
-                            manual: selector == SelectorType.manual,
-                            chain: model.isChain,
-                            manualFailoverEnabled:
-                                _engine.manualFailoverEnabled,
-                            compact: true,
-                            probing: _poolSpeedTesting,
-                          );
-                        }(),
-              latencyText: () {
-                final int? ms = current?.node == null
-                    ? null
-                    : widget.controller
-                        ?.latencyOf(current!.node!.id)
-                        ?.latencyMs;
-                return current?.node == null
-                    ? '无'
-                    : (ms != null && ms > 0)
-                        ? '$ms ms'
-                        : '未测速';
-              }(),
-              latencyColor: () {
-                final int? ms = current?.node == null
-                    ? null
-                    : widget.controller
-                        ?.latencyOf(current!.node!.id)
-                        ?.latencyMs;
-                return (ms != null && ms > 0)
-                    ? context.palette.latencyColor(ms)
-                    : context.palette.textMuted;
-              }(),
-              extraBadge: model == null ? null : poolScopeLabel(context, model),
               expanded: pool.expanded,
               onTap: () => setState(() {
                 if (pool.expanded) {

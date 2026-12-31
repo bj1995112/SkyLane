@@ -472,17 +472,53 @@ class _CardStylePickerState extends State<CardStylePicker> {
               _draftConfig.hasOverride(slotId: widget.slotId)
                   ? '此处已单独设置，未设置项跟随作用范围与全局。'
                   : '此处暂跟随作用范围与全局，改动后只影响此处。'),
+        if (widget.slotId == null && _scope == CardStyleScope.home) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          for (final (String slot, String label) in const <(String, String)>[
+            ('home.traffic', '流量与会话'),
+            ('home.network', '网络出口'),
+          ])
+            ListTile(
+              key: ValueKey<String>('card-home-slot-$slot'),
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              title: Text(context.pick('$label · 单独设置', '$label · Individual')),
+              subtitle: Text(context.pick(
+                _draftConfig.hasOverride(slotId: slot)
+                    ? '已单独设置，未设置项跟随首页与全局'
+                    : '暂跟随首页与全局，点开单独改这一张',
+                _draftConfig.hasOverride(slotId: slot)
+                    ? 'Individually set; unset items follow Home and Global'
+                    : 'Follows Home and Global; tap to restyle only this card',
+              )),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => showCardStyleEditorSheet(
+                context,
+                scope: CardStyleScope.home,
+                slotId: slot,
+                slotLabel: label,
+              ),
+            ),
+        ],
         _sectionTitle(context, '外观模板', 'Appearance Templates'),
         _appearanceGrid(context, resolved),
         if (_hasCustom) _hint(context, '已自定义：切换模板会清掉自定义数值，改回跟随新模板（可撤销）。'),
-        _sectionTitle(context, '信息样式', 'Information Style'),
-        _infoStyleRow(context, resolved),
-        if (resolved.infoStyle == CardInfoStyle.custom) ...<Widget>[
-          const SizedBox(height: AppSpacing.sm),
-          _fieldChecks(context, resolved),
+        // Home traffic / network shells are appearance-only:
+        // their real content is never field-gated, so offering
+        // info styles there would be dead settings.
+        if (_preview.fields.isNotEmpty) ...<Widget>[
+          _sectionTitle(context, '信息样式', 'Information Style'),
+          _infoStyleRow(context, resolved),
+          if (resolved.infoStyle == CardInfoStyle.custom) ...<Widget>[
+            const SizedBox(height: AppSpacing.sm),
+            _fieldChecks(context, resolved),
+          ],
+        ] else
+          _hint(context, '首页流量卡与网络卡只改外观，卡内真实内容不按字段隐藏。'),
+        if (_preview.fields.isNotEmpty) ...<Widget>[
+          _sectionTitle(context, '卡片高度', 'Card Height'),
+          _adaptiveHeightRow(context, resolved),
         ],
-        _sectionTitle(context, '卡片高度', 'Card Height'),
-        _adaptiveHeightRow(context, resolved),
         _customSection(context, resolved),
         if (_draftLibrary != null && widget.onLibraryChanged != null)
           _presetSection(context, resolved),
@@ -773,6 +809,27 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 ],
               ],
             ),
+          CardKind.homeTraffic || CardKind.homeNetwork || CardKind.home =>
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                nameRow(
+                  kind == CardKind.homeNetwork
+                      ? context.pick('网络出口 · 示例', 'Network Exit · Sample')
+                      : context.pick('流量与会话 · 示例', 'Traffic · Sample'),
+                  <Widget>[chip(context.pick('展开', 'Expand'))],
+                ),
+                const SizedBox(height: AppSpacing.s6),
+                Text(
+                  kind == CardKind.homeNetwork
+                      ? context.pick('日本 · 203.0.113.8 · 纯净度 92',
+                          'Japan · 203.0.113.8 · Purity 92')
+                      : context.pick('↓ 12.4 MB/s · ↑ 1.2 MB/s · 活跃 8',
+                          'Down 12.4 MB/s · Up 1.2 MB/s · Active 8'),
+                  style: AppText.of(context).bodySmall(),
+                ),
+              ],
+            ),
           CardKind.rule || CardKind.all => Padding(
               padding: const EdgeInsets.fromLTRB(
                   AppSpacing.lg, AppSpacing.s13, AppSpacing.sm, AppSpacing.s13),
@@ -815,7 +872,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
     final EdgeInsetsGeometry padding = switch (kind) {
       CardKind.pool ||
       CardKind.proxy ||
-      CardKind.subscription =>
+      CardKind.subscription ||
+      CardKind.homeTraffic ||
+      CardKind.homeNetwork ||
+      CardKind.home =>
         const EdgeInsets.all(AppSpacing.cardPadding),
       CardKind.node || CardKind.rule || CardKind.all => EdgeInsets.zero,
     };

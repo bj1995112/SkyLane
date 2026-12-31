@@ -261,7 +261,7 @@ class _ConnectionOrbPreviewState extends State<ConnectionOrbPreview>
 /// orb, in the approved default layout:
 ///
 ///   node name  66ms
-///   Proxy池 · 自动 · VLESS · 中国香港
+///   兜底池 · 自动 · VLESS · 中国香港
 ///   20:56 已测速 · 下次测速 21:11
 ///
 /// The five visibility switches are independent. Hiding one

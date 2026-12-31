@@ -50,7 +50,7 @@ void main() {
           containsAll(<String>['dns-remote', 'dns-direct', 'dns-fake']));
 
       final route = config['route'] as Map;
-      expect(route['final'], 'Proxy');
+      expect(route['final'], '兜底池');
       expect(route['auto_detect_interface'], isTrue);
       final ruleSets = route['rule_set'] as List;
       expect(ruleSets, hasLength(25));
@@ -59,7 +59,7 @@ void main() {
         expect(ref['type'], 'remote');
         expect(ref['format'], 'binary');
         expect(ref['url'], endsWith('.srs'));
-        expect((ref['http_client'] as Map)['detour'], 'Proxy');
+        expect((ref['http_client'] as Map)['detour'], '兜底池');
         expect(ref['update_interval'], '168h');
       }
 
@@ -81,7 +81,7 @@ void main() {
     test('pool compiles to urltest by default, selector when manual', () {
       final auto = compileConfig(recommendedProfile(), nodes);
       final autoPool = (auto['outbounds'] as List)
-          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+          .firstWhere((o) => (o as Map)['tag'] == '兜底池') as Map;
       expect(autoPool['type'], 'urltest');
       expect(autoPool['outbounds'], containsAll(<String>['HK 01', 'JP 01']));
 
@@ -100,7 +100,7 @@ void main() {
       // Simple group model: manual pins are direct node routes;
       // the shared pool stays urltest and no clone group exists.
       final manualPool = (manual['outbounds'] as List)
-          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+          .firstWhere((o) => (o as Map)['tag'] == '兜底池') as Map;
       expect(manualPool['type'], 'urltest');
       expect(
           (manual['outbounds'] as List)
@@ -112,7 +112,7 @@ void main() {
       final config = compileConfig(recommendedProfile(), const []);
       expect(
           (config['outbounds'] as List)
-              .where((o) => (o as Map)['tag'] == 'Proxy'),
+              .where((o) => (o as Map)['tag'] == '兜底池'),
           isEmpty);
 
       final direct = compileConfig(directProfile(), nodes);
@@ -217,7 +217,7 @@ void main() {
 
       final config = compileConfig(engine.profile, engine.nodes);
       final pool = (config['outbounds'] as List)
-          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+          .firstWhere((o) => (o as Map)['tag'] == '兜底池') as Map;
       expect(pool['type'], 'selector');
       expect(pool['default'], 'JP 01');
 
@@ -229,7 +229,7 @@ void main() {
           SelectorType.manual);
       final globalConfig = compileConfig(engine.profile, engine.nodes);
       final globalPool = (globalConfig['outbounds'] as List)
-          .firstWhere((o) => (o as Map)['tag'] == 'Proxy') as Map;
+          .firstWhere((o) => (o as Map)['tag'] == '兜底池') as Map;
       expect(globalPool['type'], 'selector');
       expect(globalPool['default'], 'JP 01');
     });

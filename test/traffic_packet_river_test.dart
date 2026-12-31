@@ -845,6 +845,7 @@ void main() {
       disposed = false;
       controller = AppController();
       controller.setHomeCards(<String>[HomeCards.trafficSession]);
+      controller.setHomeTrafficCollapsed(false); // 本组看展开卡，显式展开（默认收起）
       engine = EngineController(
         app: controller,
         store: MemoryEngineStateStore(),

@@ -105,6 +105,7 @@ void main() {
       source: 'urltest',
     );
     controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     // After controller writes: its notify syncs engine nodes from
     // the (empty) data layer, so seed engine nodes last.
     engine.setNodes(nodes);
@@ -162,9 +163,9 @@ void main() {
     // title row), 本池当前 node, member · health meta, and no
     // card-style edit entry anywhere on home.
     final Finder defaultCard =
-        find.byKey(const ValueKey<String>('exit-default-pool-pool-proxy'));
+        find.byKey(const ValueKey<String>('home-exit-card'));
     expect(defaultCard, findsOneWidget);
-    expect(find.descendant(of: defaultCard, matching: find.text('Proxy')),
+    expect(find.descendant(of: defaultCard, matching: find.text('兜底池')),
         findsOneWidget);
     expect(find.descendant(of: defaultCard, matching: find.text('本池当前 日本 01')),
         findsOneWidget);
@@ -255,6 +256,7 @@ void main() {
       source: 'urltest',
     );
     controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     engine.applyProfile(
       engine.profile.copyWith(
         name: longScene,
@@ -314,7 +316,7 @@ void main() {
     // the card.
     final Finder nameFinder = find.textContaining('香港超长节点名称用于测试窄屏两行显示完整内容');
     expect(nameFinder, findsOneWidget);
-    expect(tester.widget<Text>(nameFinder).maxLines, 2);
+    expect(tester.widget<Text>(nameFinder).maxLines, isNull);
     expect(tester.getSize(nameFinder).height, greaterThan(24));
     expect(find.textContaining(longSource), findsNothing);
     expect(
@@ -376,6 +378,7 @@ void main() {
       source: 'urltest',
     );
     controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     FlowPolicy policy(
       String id,
       String name, {
@@ -398,7 +401,7 @@ void main() {
         finalPoolId: 'pool-proxy',
         finalDirect: false,
         pools: <ExitPool>[
-          ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+          ExitPool(id: 'pool-proxy', name: '兜底池', includeAll: true),
           ExitPool(id: 'pool-stream', name: '流媒体池', includeAll: true),
           ExitPool(id: 'pool-idle', name: '闲置池', includeAll: true),
           // Rule-exclusive pool: showOnHome defaults on, so
@@ -513,19 +516,19 @@ void main() {
     }
 
     // Rule-pinned exit: rule name · pinned node · latency ·
-    // 规则指定， long node name capped at two lines.
+    // 规则指定， long node name wraps in full.
     expect(
         inRow('exit-route-rule-rule-1', find.text('我的自定义规则')), findsOneWidget);
     expect(inRow('exit-route-rule-rule-1', find.text('规则指定')), findsOneWidget);
     final Finder pinnedName =
         inRow('exit-route-rule-rule-1', find.text(longNode));
     expect(pinnedName, findsOneWidget);
-    expect(tester.widget<Text>(pinnedName).maxLines, 2);
-    expect(tester.widget<Text>(pinnedName).overflow, TextOverflow.ellipsis);
+    expect(tester.widget<Text>(pinnedName).maxLines, isNull);
+    expect(tester.widget<Text>(pinnedName).overflow, TextOverflow.visible);
     expect(
         inRow('exit-route-rule-rule-1', find.text('180 ms')), findsOneWidget);
     expect(
-      inRow('exit-route-rule-rule-1', find.textContaining('经「Proxy」池')),
+      inRow('exit-route-rule-rule-1', find.textContaining('经「兜底池」')),
       findsOneWidget,
     );
     expect(find.text('已停用规则'), findsNothing);
@@ -566,7 +569,7 @@ void main() {
     // none of them carries a card-style edit entry.
     final double cardWidth = tester
         .getSize(
-            find.byKey(const ValueKey<String>('exit-default-pool-pool-proxy')))
+            find.byKey(const ValueKey<String>('home-exit-card')))
         .width;
     expect(
         tester
@@ -635,12 +638,13 @@ void main() {
       source: 'urltest',
     );
     controller.setHomeCards(<String>[HomeCards.exit]);
+    controller.setHomeOtherRoutesCollapsed(false); // 本测试看其他路线卡，显式展开（默认折叠）
     engine.applyProfile(
       engine.profile.copyWith(
         finalPoolId: 'pool-proxy',
         finalDirect: false,
         pools: <ExitPool>[
-          ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+          ExitPool(id: 'pool-proxy', name: '兜底池', includeAll: true),
           ExitPool(id: 'pool-stream', name: '流媒体池', includeAll: true),
           ExitPool(
             id: 'pool-hidden',
@@ -714,7 +718,7 @@ void main() {
         find.descendant(
           of: find
               .byKey(const ValueKey<String>('exit-default-pool-pool-proxy')),
-          matching: find.text('Proxy'),
+          matching: find.text('兜底池'),
         ),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
@@ -732,7 +736,7 @@ void main() {
     expect(
         find.descendant(
           of: find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-          matching: find.text('共用'),
+          matching: find.textContaining('共用 ·'),
         ),
         findsOneWidget);
     expect(

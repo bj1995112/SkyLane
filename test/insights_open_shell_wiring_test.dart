@@ -31,6 +31,9 @@ void main() {
     addTearDown(tester.view.reset);
     final AppController app = AppController();
     app.state.settings.autoCheckUpdate = false;
+    // Traffic card defaults collapsed; this test taps its
+    // expanded flow tiles.
+    app.setHomeTrafficCollapsed(false);
     final EngineController engine =
         EngineController(app: app, store: MemoryEngineStateStore());
     await tester.pumpWidget(MaterialApp(

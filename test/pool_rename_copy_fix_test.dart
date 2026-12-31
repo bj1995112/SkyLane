@@ -49,7 +49,7 @@ RoutingProfile _profile({Map<String, ExitPool>? preservedScenePools}) =>
       name: '全功能',
       policies: <FlowPolicy>[_aiPolicy()],
       pools: <ExitPool>[
-        ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+        ExitPool(id: 'pool-proxy', name: '兜底池', includeAll: true),
         _aiDedicated(),
       ],
       preservedBuiltinPools: <String, ExitPool>{'pool-ai': _aiTemplate()},
@@ -203,7 +203,7 @@ void main() {
         id: 'preset-full',
         name: '全功能',
         pools: <ExitPool>[
-          ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+          ExitPool(id: 'pool-proxy', name: '兜底池', includeAll: true),
         ],
         preservedBuiltinPools: <String, ExitPool>{'pool-ai': _aiTemplate()},
         finalPoolId: 'pool-proxy',
@@ -334,7 +334,7 @@ void main() {
             ),
           ],
           pools: <ExitPool>[
-            ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+            ExitPool(id: 'pool-proxy', name: '兜底池', includeAll: true),
             ExitPool(
               id: 'pool-rule-pol-off',
               name: '已关规则',
@@ -400,7 +400,7 @@ void main() {
           ),
         ],
         pools: <ExitPool>[
-          ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+          ExitPool(id: 'pool-proxy', name: '兜底池', includeAll: true),
           ExitPool(
             id: 'pool-rule-pol-pin',
             name: '指定规则',
@@ -463,7 +463,7 @@ void main() {
         ),
       ],
       pools: <ExitPool>[
-        ExitPool(id: 'pool-proxy', name: 'Proxy', includeAll: true),
+        ExitPool(id: 'pool-proxy', name: '兜底池', includeAll: true),
         ExitPool(
           id: 'pool-rule-pol-off',
           name: '停用专属池',
@@ -494,7 +494,7 @@ void main() {
     // Segment count excludes the hidden disabled pool.
     await tester.tap(find.text('出口 · 1'));
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('Proxy'), findsWidgets);
+    expect(find.text('兜底池'), findsWidgets);
     expect(find.text('停用专属池'), findsNothing);
     expect(find.text('显示已停用'), findsOneWidget);
     expect(find.textContaining('已停用专属池 1 个'), findsOneWidget);

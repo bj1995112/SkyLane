@@ -135,7 +135,7 @@ void main() {
       expect(ruleFor('geosite-category-games')['outbound'], '游戏池');
       expect(ruleFor('geosite-apple')['outbound'], 'direct');
       expect(ruleFor('geosite-microsoft')['outbound'], 'direct');
-      expect(route['final'], 'Proxy');
+      expect(route['final'], '兜底池');
       final Set<String> declared = <String>{
         for (final Object? r in route['rule_set'] as List)
           (r as Map)['tag'].toString(),

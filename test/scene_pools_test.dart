@@ -205,7 +205,7 @@ void main() {
         for (final Map<String, dynamic> o in outbounds) o['tag'] as String: o,
       };
       for (final String tag in <String>[
-        'Proxy',
+        '兜底池',
         'AI池',
         '流媒体池',
         '游戏池',
@@ -219,7 +219,7 @@ void main() {
       }
       final Map<String, dynamic> route =
           (config['route'] as Map).cast<String, dynamic>();
-      expect(route['final'], 'Proxy');
+      expect(route['final'], '兜底池');
       final List<Map<String, dynamic>> rules =
           (route['rules'] as List).cast<Map<String, dynamic>>();
       String outboundOf(String ruleSet) =>

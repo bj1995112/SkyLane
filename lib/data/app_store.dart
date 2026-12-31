@@ -1935,8 +1935,11 @@ class StoredState {
     this.poolSelfHealHandledFingerprint,
     this.manualEnabled = true,
     this.homeCards,
-    this.homeOtherRoutesCollapsed = false,
-    this.homeTrafficCollapsed = false,
+    this.homeOtherRoutesCollapsed = true,
+    this.homeTrafficCollapsed = true,
+    this.homeConnectionCollapsed = false,
+    this.homeExitCollapsed = false,
+    this.homeNetworkCollapsed = false,
     this.homeTrafficCollapsedStyle = HomeTrafficCollapsedStyle.fiveTiles,
     this.activeProfile,
     AppSettings? settings,
@@ -2028,14 +2031,20 @@ class StoredState {
   /// Null = never customised, resolves to the default layout.
   List<String>? homeCards;
 
-  /// 首页「其他路线」区是否折叠（默认展开）。只在首页点按
+  /// 首页「其他路线」区是否折叠（默认折叠，展开后记住）。只在首页点按
   /// 标题行切换，不进设置页；折叠后只留一行展开入口。
   bool homeOtherRoutesCollapsed;
 
-  /// 首页「流量与会话」卡是否折叠（默认展开全貌）。只在
+  /// 首页「流量与会话」卡是否折叠（默认收起，用户展开后记住）。只在
   /// 卡片标题旁切换，不进设置页；折叠后按
   /// [homeTrafficCollapsedStyle] 显示紧凑样式。
   bool homeTrafficCollapsed;
+
+  /// 首页连接 / 默认出口 / 网络出口卡是否折叠（默认展开，
+  /// 折叠后只留标题行与摘要，状态持久记住）。
+  bool homeConnectionCollapsed;
+  bool homeExitCollapsed;
+  bool homeNetworkCollapsed;
 
   /// 流量卡折叠样式（卡片右上角选择并记住，不进设置页）。
   HomeTrafficCollapsedStyle homeTrafficCollapsedStyle;
@@ -2199,8 +2208,13 @@ class StoredState {
             subscriptionTemplates.map((t) => t.toJson()).toList(),
         'userScenarios': userScenarios.map((p) => p.toJson()).toList(),
         if (homeCards != null) 'homeCards': homeCards,
-        if (homeOtherRoutesCollapsed) 'homeOtherRoutesCollapsed': true,
-        if (homeTrafficCollapsed) 'homeTrafficCollapsed': true,
+        'homeOtherRoutesCollapsed': homeOtherRoutesCollapsed,
+        // Always written: expanded (false) must survive restart
+        // now that collapsed is the default.
+        'homeTrafficCollapsed': homeTrafficCollapsed,
+        if (homeConnectionCollapsed) 'homeConnectionCollapsed': true,
+        if (homeExitCollapsed) 'homeExitCollapsed': true,
+        if (homeNetworkCollapsed) 'homeNetworkCollapsed': true,
         if (homeTrafficCollapsedStyle != HomeTrafficCollapsedStyle.fiveTiles)
           'homeTrafficCollapsedStyle': homeTrafficCollapsedStyle.name,
         'customImportTemplates':
@@ -2283,8 +2297,13 @@ class StoredState {
               .map((Object? v) => v.toString())
               .toList()
           : null,
-      homeOtherRoutesCollapsed: json['homeOtherRoutesCollapsed'] == true,
-      homeTrafficCollapsed: json['homeTrafficCollapsed'] == true,
+      homeOtherRoutesCollapsed: json['homeOtherRoutesCollapsed'] != false,
+      // Absent (old documents) = never chosen = default collapsed;
+      // explicit false = user expanded, remembered.
+      homeTrafficCollapsed: json['homeTrafficCollapsed'] != false,
+      homeConnectionCollapsed: json['homeConnectionCollapsed'] == true,
+      homeExitCollapsed: json['homeExitCollapsed'] == true,
+      homeNetworkCollapsed: json['homeNetworkCollapsed'] == true,
       homeTrafficCollapsedStyle:
           HomeTrafficCollapsedStyle.fromName(json['homeTrafficCollapsedStyle']),
       activeProfile: json['activeProfile'] is Map

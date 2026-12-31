@@ -369,7 +369,7 @@ void main() {
       '测速时间',
       '节点名称',
       '66ms',
-      'Proxy池 · 自动 · VLESS · 中国香港',
+      '兜底池 · 自动 · VLESS · 中国香港',
       '20:56 已测速 · 下次测速 21:11',
     ]) {
       expect(find.text(label), findsOneWidget, reason: label);
@@ -462,11 +462,11 @@ void main() {
     );
     // Probe timing cites the node+URL ledger, not the latency
     // store: seed it through the real entry — a kernel urltest
-    // group report for the Proxy pool, stamped now.
+    // group report for the fallback pool, stamped now.
     final int nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       KernelGroup(
-        tag: 'Proxy',
+        tag: '兜底池',
         type: 'urltest',
         selected: '日本01',
         items: <KernelGroupItem>[
@@ -530,7 +530,7 @@ void main() {
     // the real probe ledger line all come from the current exit.
     expect(orbInfo(find.text('日本01')), findsOneWidget);
     expect(orbInfo(find.text('60ms')), findsOneWidget);
-    expect(orbInfo(find.textContaining('Proxy池 · 自动 · VLESS')), findsOneWidget);
+    expect(orbInfo(find.textContaining('兜底池 · 自动 · VLESS')), findsOneWidget);
     expect(orbInfo(find.textContaining('已测速 · 下次测速')), findsOneWidget);
 
     // Manual pin switch: node, latency, mode and probe wording
@@ -543,7 +543,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1200));
     expect(orbInfo(find.text('香港01 · 专线')), findsOneWidget);
     expect(orbInfo(find.text('90ms')), findsOneWidget);
-    expect(orbInfo(find.textContaining('Proxy池 · 手动 · VLESS · 中国香港')),
+    expect(orbInfo(find.textContaining('兜底池 · 手动 · VLESS · 中国香港')),
         findsOneWidget);
     expect(orbInfo(find.textContaining('手动固定')), findsOneWidget);
 
@@ -564,7 +564,7 @@ void main() {
     final int nowSec2 = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     engine.debugIngestKernelEvent(KernelGroupsEvent(<KernelGroup>[
       KernelGroup(
-        tag: 'Proxy',
+        tag: '兜底池',
         type: 'urltest',
         selected: '香港01 · 专线',
         items: <KernelGroupItem>[
@@ -586,7 +586,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1200));
     expect(orbInfo(find.text('香港01 · 专线')), findsOneWidget);
     expect(orbInfo(find.text('20ms')), findsOneWidget);
-    expect(orbInfo(find.textContaining('Proxy池 · 智能 · VLESS · 中国香港')),
+    expect(orbInfo(find.textContaining('兜底池 · 智能 · VLESS · 中国香港')),
         findsOneWidget);
     expect(orbInfo(find.textContaining('已测速 · 下次测速')), findsOneWidget);
     expect(tester.takeException(), isNull);

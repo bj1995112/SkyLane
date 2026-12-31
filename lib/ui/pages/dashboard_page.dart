@@ -18,7 +18,7 @@ import '../../data/app_store.dart'
         HomeTrafficCollapsedStyle,
         ManualFailoverEvent,
         NodeLatency;
-import '../../data/node_view.dart' show protocolLabelOf, regionNameOf;
+import '../../data/node_view.dart' show protocolLabelOf;
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
 import '../widgets/card_system.dart';
@@ -160,6 +160,9 @@ class _DashboardPageState extends State<DashboardPage>
       widget.controller.homeOtherRoutesCollapsed,
       widget.controller.homeTrafficCollapsed,
       widget.controller.homeTrafficCollapsedStyle,
+      widget.controller.homeConnectionCollapsed,
+      widget.controller.homeExitCollapsed,
+      widget.controller.homeNetworkCollapsed,
     ]);
   }
 
@@ -661,7 +664,7 @@ class _DashboardPageState extends State<DashboardPage>
   int _commonSignature(BuildContext context) {
     final ThemeData theme = Theme.of(context);
     final settings = widget.controller.settings;
-    return Object.hash(
+    return Object.hashAll(<Object?>[
       theme.brightness,
       theme.colorScheme.primary.toARGB32(),
       MediaQuery.textScalerOf(context).scale(10),
@@ -679,7 +682,11 @@ class _DashboardPageState extends State<DashboardPage>
       settings.connectionOrbShowLatency,
       settings.connectionOrbShowProtocolRegion,
       settings.connectionOrbShowProbeTime,
-    );
+      identityHashCode(context.cardStyleConfig),
+      widget.controller.homeConnectionCollapsed,
+      widget.controller.homeExitCollapsed,
+      widget.controller.homeNetworkCollapsed,
+    ]);
   }
 
   /// Data signature per card: a tick whose signature is
@@ -927,12 +934,31 @@ class _DashboardPageState extends State<DashboardPage>
   }
 
   Widget _cardById(BuildContext context, String id) => switch (id) {
-        HomeCards.connection => Column(
-            children: <Widget>[
-              _powerSection(context),
-              const SizedBox(height: AppSpacing.md),
-              _modeSegment(context),
-            ],
+        HomeCards.connection => SkyCard(
+            key: const ValueKey<String>('home-connection-card'),
+            style: context.resolvedCardStyle(),
+            title: context.tr('连接状态'),
+            subtitle: context.pick(
+                connected ? '已连接' : '未连接', connected ? 'Connected' : 'Disconnected'),
+            collapsible: true,
+            expanded: !widget.controller.homeConnectionCollapsed,
+            onExpansionChanged: (bool expanded) =>
+                widget.controller.setHomeConnectionCollapsed(!expanded),
+            foldKey: const ValueKey<String>('home-connection-fold'),
+            collapsedSummary: Text(
+              '${context.tr(_stateLabel)} · ${_modeLabels[_mode]}'
+              '${widget.selectedExit == null ? '' : ' · ${widget.selectedExit!.name}'}',
+              style: AppText.of(context).bodySmall(),
+            ),
+            ignoreFixedHeight: true,
+            contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+            child: Column(
+              children: <Widget>[
+                _powerSection(context),
+                const SizedBox(height: AppSpacing.md),
+                _modeSegment(context),
+              ],
+            ),
           ),
         HomeCards.trafficSession => _trafficSessionCard(context),
         HomeCards.exit => _exitStackCard(context),
@@ -961,6 +987,11 @@ class _DashboardPageState extends State<DashboardPage>
         settings.lanPort == engine.profile.mixedPort &&
         engine.profile.mixedPort > 0;
     return NetworkCard(
+      style: context.resolvedCardStyle(
+          scope: CardStyleScope.home, slotId: 'home.network'),
+      collapsed: widget.controller.homeNetworkCollapsed,
+      onExpansionChanged: (bool expanded) =>
+          widget.controller.setHomeNetworkCollapsed(!expanded),
       connected: connected,
       proxyPort: connected ? engine.profile.mixedPort : 0,
       pools: _networkProbeOptions(),
@@ -1906,7 +1937,7 @@ class _DashboardPageState extends State<DashboardPage>
         snap.sessionDownlinkBytes + snap.sessionUplinkBytes;
     final int downloadBps = connected ? (traffic?.downlinkBps ?? 0) : 0;
     final int uploadBps = connected ? (traffic?.uplinkBps ?? 0) : 0;
-    // 折叠开关在标题旁、样式选择收进右上角（默认展开，状态与
+    // 折叠开关在标题旁、样式选择收进右上角（默认收起，展开记住，状态与
     // 样式持久记住，不进设置页）。展开保留现状全貌：河流面板、
     // 统计行、实时进出与全部点按入口原样；折叠只换紧凑样式，
     // 数据同源真实值，本次/今日/活跃入口在紧凑样式里保留。
@@ -1919,150 +1950,56 @@ class _DashboardPageState extends State<DashboardPage>
         : (snap.hasData
             ? context.pick('未连接 · 上次会话数据', 'Disconnected · last session data')
             : context.pick('未连接 · 无实时数据', 'Disconnected · no live data'));
-    return SectionCard(
+    return SkyCard(
+      key: const ValueKey<String>('home-traffic-card'),
+      style: context.resolvedCardStyle(
+          scope: CardStyleScope.home, slotId: 'home.traffic'),
+      title: context.tr('流量与会话'),
+      subtitle: subtitle,
+      trailing: _trafficStyleMenu(context, style: style),
+      collapsible: true,
+      expanded: !collapsed,
+      onExpansionChanged: (bool expanded) =>
+          widget.controller.setHomeTrafficCollapsed(!expanded),
+      foldKey: const ValueKey<String>('home-traffic-collapse-toggle'),
+      collapsedSummary: _trafficCollapsedBody(
+        context,
+        style: style,
+        history: history,
+        snap: snap,
+        rates: rates,
+        flow: flow,
+        sessionTotal: sessionTotal,
+        downloadBps: downloadBps,
+        uploadBps: uploadBps,
+      ),
+      ignoreFixedHeight: true,
+      contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: <Widget>[
-                    // Wrap, not Row: 窄屏 / 大字号 / 英文长标题时
-                    // 开关自动落到标题下一行，绝不挤压溢出；
-                    // 常规宽度开关紧挨标题旁。
-                    Wrap(
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: AppSpacing.sm,
-                      runSpacing: AppSpacing.xs,
-                      children: <Widget>[
-                        Text(
-                          context.tr('流量与会话'),
-                          style: AppText.of(context).sectionTitle().copyWith(
-                                fontSize: AppType.subtitle,
-                                fontWeight: FontWeight.w700,
-                              ),
-                        ),
-                        _trafficCollapseToggle(context, collapsed: collapsed),
-                      ],
-                    ),
-                    const SizedBox(height: AppSpacing.s3),
-                    Text(
-                      subtitle,
-                      style: AppText.of(context)
-                          .bodySmall()
-                          .copyWith(fontSize: AppType.bodyCompact),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: AppSpacing.sm),
-              _trafficStyleMenu(context, style: style),
-            ],
+          _riverPanel(
+            context,
+            history: history,
+            rates: rates,
+            downloadBps: downloadBps,
+            uploadBps: uploadBps,
           ),
           const SizedBox(height: AppSpacing.md),
-          if (!collapsed) ...<Widget>[
-            _riverPanel(
-              context,
-              history: history,
-              rates: rates,
-              downloadBps: downloadBps,
-              uploadBps: uploadBps,
-            ),
-            const SizedBox(height: AppSpacing.md),
-            _trafficStatGrid(
-              context,
-              snap: snap,
-              rates: rates,
-              flow: flow,
-              sessionTotal: sessionTotal,
-            ),
-            const SizedBox(height: AppSpacing.md),
-            _liveFlowSection(
-              context,
-              flow,
-              totalBps: downloadBps + uploadBps,
-            ),
-          ] else
-            _trafficCollapsedBody(
-              context,
-              style: style,
-              history: history,
-              snap: snap,
-              rates: rates,
-              flow: flow,
-              sessionTotal: sessionTotal,
-              downloadBps: downloadBps,
-              uploadBps: uploadBps,
-            ),
-        ],
-      ),
-    );
-  }
-
-  /// 标题旁的折叠开关：收起 / 展开，状态持久记住。
-  Widget _trafficCollapseToggle(
-    BuildContext context, {
-    required bool collapsed,
-  }) {
-    final SkyPalette palette = context.palette;
-    final String label = collapsed
-        ? context.pick('展开', 'Expand')
-        : context.pick('收起', 'Collapse');
-    return Semantics(
-      button: true,
-      label: context.pick(
-        '流量与会话，点按$label',
-        'Traffic & Session, tap to $label',
-      ),
-      child: ExcludeSemantics(
-        child: Material(
-          color: palette.surfaceMuted,
-          borderRadius: BorderRadius.circular(AppRadius.pill),
-          child: InkWell(
-            key: const ValueKey<String>('home-traffic-collapse-toggle'),
-            onTap: () => widget.controller.setHomeTrafficCollapsed(!collapsed),
-            borderRadius: BorderRadius.circular(AppRadius.pill),
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 36),
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.s10,
-                vertical: AppSpacing.xs,
-              ),
-              decoration: BoxDecoration(
-                border: Border.all(color: palette.border),
-                borderRadius: BorderRadius.circular(AppRadius.pill),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  // Flexible + ellipsis: 窄屏大字号英文标签可
-                  // 收缩，语义标签仍是完整文案，绝不溢出。
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context).caption().copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: palette.textSecondary,
-                          ),
-                    ),
-                  ),
-                  Icon(
-                    collapsed
-                        ? Icons.keyboard_arrow_down
-                        : Icons.keyboard_arrow_up,
-                    size: 18,
-                    color: palette.textMuted,
-                  ),
-                ],
-              ),
-            ),
+          _trafficStatGrid(
+            context,
+            snap: snap,
+            rates: rates,
+            flow: flow,
+            sessionTotal: sessionTotal,
           ),
-        ),
+          const SizedBox(height: AppSpacing.md),
+          _liveFlowSection(
+            context,
+            flow,
+            totalBps: downloadBps + uploadBps,
+          ),
+        ],
       ),
     );
   }
@@ -3618,75 +3555,62 @@ class _DashboardPageState extends State<DashboardPage>
         pool == null ? const <ProxyNode>[] : engine.poolMembers(pool);
     final ({ProxyNode? node, String basis}) current =
         pool == null ? (node: null, basis: '') : _currentExitOf(pool, members);
+    final ResolvedCardStyle style = pool == null
+        ? context.resolvedCardStyle()
+        : context.resolvedCardStyle(
+            scope: CardStyleScope.proxy, slotId: 'pool.${pool.id}');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Padding(
-          padding: const EdgeInsets.only(
-              left: AppSpacing.xxs, bottom: AppSpacing.sm),
-          child: Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  context.tr('默认出口'),
-                  style: AppText.of(context).sectionTitle(),
-                ),
-              ),
-              // The pool name lives on the exit card below
-              // (same field set as every other pool card),
-              // never squeezed into this title row where a
-              // long name wrapped away beside the speed entry.
-              IconButton(
-                tooltip: context.tr(_probing ? '测速中…' : '测速'),
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                onPressed:
-                    widget.exits.isEmpty ? null : () => _showSpeedTest(context),
-                icon: Icon(
-                  _probing
-                      ? Icons.hourglass_top_outlined
-                      : Icons.speed_outlined,
-                  size: 20,
-                  color: AppColors.accentBlue,
-                ),
-              ),
-            ],
+        SkyCard(
+          key: const ValueKey<String>('home-exit-card'),
+          style: style,
+          title: context.tr('默认出口'),
+          trailing: IconButton(
+            tooltip: context.tr(_probing ? '测速中…' : '测速'),
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            onPressed:
+                widget.exits.isEmpty ? null : () => _showSpeedTest(context),
+            icon: Icon(
+              _probing ? Icons.hourglass_top_outlined : Icons.speed_outlined,
+              size: 20,
+              color: AppColors.accentBlue,
+            ),
           ),
-        ),
-        SectionCard(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              if (pool == null || widget.exits.isEmpty)
-                _emptyExit(context, expandable: pools.isNotEmpty)
-              else ...<Widget>[
-                _exitModeSegment(context, pool),
-                const SizedBox(height: AppSpacing.md),
-                _currentExitInfo(
-                  context,
-                  pool,
-                  members,
-                  current.node,
-                  current.basis,
-                ),
-              ],
-              _otherRoutes(context, primary: pool),
-            ],
+          collapsible: true,
+          expanded: !widget.controller.homeExitCollapsed,
+          onExpansionChanged: (bool expanded) =>
+              widget.controller.setHomeExitCollapsed(!expanded),
+          foldKey: const ValueKey<String>('home-exit-fold'),
+          ignoreFixedHeight: true,
+          collapsedSummary: Text(
+            pool == null
+                ? context.pick('暂无默认出口', 'No default exit')
+                : '${pool.name} · ${current.node?.name ?? context.pick('无当前节点', 'No current node')}',
+            style: AppText.of(context).bodySmall(),
           ),
+          contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+          child: (pool == null || widget.exits.isEmpty)
+              ? _emptyExit(context, expandable: pools.isNotEmpty)
+              : Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    _exitModeSegment(context, pool),
+                    const SizedBox(height: AppSpacing.md),
+                    _currentExitInfo(
+                      context,
+                      pool,
+                      members,
+                      current.node,
+                      embedded: true,
+                    ),
+                  ],
+                ),
         ),
+        _otherRoutes(context, primary: pool),
       ],
     );
   }
-
-  /// Role of the pool heading the 默认出口 card: it is the
-  /// default exit pool (`finalPoolId`) unless the scene's
-  /// default exit is direct, in which case this pool only
-  /// governs proxied categories and must not pose as default.
-  String _poolRoleLabel(ExitPool pool) =>
-      engine.profile.finalPoolId == pool.id && !engine.profile.finalDirect
-          ? '默认出口'
-          : engine.profile.finalDirect
-              ? '默认出口为直连'
-              : '出口池';
 
   static String _formatClock(DateTime at) {
     String two(int v) => v.toString().padLeft(2, '0');
@@ -3974,9 +3898,9 @@ class _DashboardPageState extends State<DashboardPage>
     BuildContext context,
     ExitPool pool,
     List<ProxyNode> members,
-    ProxyNode? node,
-    String basis,
-  ) {
+    ProxyNode? node, {
+    bool embedded = false,
+  }) {
     final Map<String, int?> latencies = _latencyMs;
     final bool measured = node != null && latencies.containsKey(node.id);
     final int? latencyMs = node == null ? null : latencies[node.id];
@@ -4014,10 +3938,7 @@ class _DashboardPageState extends State<DashboardPage>
         ? context.resolvedCardStyle(
             scope: CardStyleScope.proxy, slotId: 'pool.${pool.id}')
         : null;
-    return _exitCardShell(
-      key: ValueKey<String>('exit-default-pool-${pool.id}'),
-      style: style,
-      child: PoolCardHeader.fromFields(
+    final Widget header = PoolCardHeader.fromFields(
         fields: PoolCardFields.forPool(
           context,
           pool: pool,
@@ -4026,19 +3947,16 @@ class _DashboardPageState extends State<DashboardPage>
           memberCount: engine.poolCandidates(pool).length,
           healthyCount: healthy,
           excludedCount: pool.excludedNodeIds.length,
-          extraMetaParts: <String>[
-            _poolRoleLabel(pool),
+          profile: engine.profile,
+          currentBasisLabel:
+              node == null ? null : engine.currentExitOf(pool).basisLabel,
+          currentDetailParts: <String>[
             if (node == null)
               pool.isChain
                   ? '整条链不会跳过失效跳或退化为普通池；到「代理」页编辑代理链修复'
                   : members.isEmpty
                       ? '该出口池暂无成员，到「代理」页编辑成员后显示默认出口'
                       : '还没有测速结果，连接后内核会选出当前节点'
-            else ...<String>[
-              '${regionNameOf(node.region)} · '
-                  '${protocolLabelOf(node.protocol)}',
-              basis,
-            ],
           ],
           timingLine: _timingLine(pool, node),
           regionCode: node?.region ?? '',
@@ -4051,7 +3969,17 @@ class _DashboardPageState extends State<DashboardPage>
         // same slot.
         showChevron: tappable,
         onTap: tappable ? () => _showPoolMemberPicker(context, pool) : null,
-      ),
+      );
+    if (embedded) {
+      return KeyedSubtree(
+        key: ValueKey<String>('exit-default-pool-${pool.id}'),
+        child: header,
+      );
+    }
+    return _exitCardShell(
+      key: ValueKey<String>('exit-default-pool-${pool.id}'),
+      style: style,
+      child: header,
     );
   }
 
@@ -4083,7 +4011,7 @@ class _DashboardPageState extends State<DashboardPage>
   /// and a pool switched off never shows. No idle folding and
   /// no exclusive-pool exclusion — the count on screen is
   /// exactly the count the user opted into. The whole section
-  /// can be folded from its header row (default expanded,
+  /// can be folded from its header row (default collapsed,
   /// persisted); folded, only that row with the pool count
   /// stays. The default exit pool heads the card above and is
   /// not repeated here.
@@ -4110,7 +4038,7 @@ class _DashboardPageState extends State<DashboardPage>
       return const SizedBox.shrink();
     }
     final bool onlyPinned = others.isEmpty && !_directRouteInUse;
-    // 折叠开关：默认展开，点标题行收起/展开，状态持久记住
+    // 折叠开关：默认折叠，点标题行展开/收起，状态持久记住
     // （AppController.homeOtherRoutesCollapsed，不进设置页）。
     // 折叠后只留这一行展开入口，行上显示池数。
     final bool collapsed = widget.controller.homeOtherRoutesCollapsed;
@@ -4245,28 +4173,24 @@ class _DashboardPageState extends State<DashboardPage>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Flexible(
-                          child: Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppText.of(context).sectionTitle().copyWith(
-                                  fontSize: AppType.subtitle,
-                                  fontWeight: FontWeight.w700,
-                                ),
+                    Text(
+                      title,
+                      softWrap: true,
+                      overflow: TextOverflow.visible,
+                      style: AppText.of(context).sectionTitle().copyWith(
+                            fontSize: AppType.subtitle,
+                            fontWeight: FontWeight.w700,
                           ),
-                        ),
-                        const SizedBox(width: AppSpacing.s6),
-                        TagChip(label: badge, color: badgeColor),
-                      ],
                     ),
-                    const SizedBox(height: AppSpacing.xxs),
+                    const SizedBox(height: AppSpacing.xs),
+                    AttributeBadgeRow(
+                      badges: <CardBadge>[CardBadge(badge, badgeColor)],
+                    ),
+                    const SizedBox(height: AppSpacing.xs),
                     Text(
                       nodeLabel,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
+                      softWrap: true,
+                      overflow: TextOverflow.visible,
                       style: AppText.of(context).bodySmall(),
                     ),
                   ],
@@ -4302,8 +4226,8 @@ class _DashboardPageState extends State<DashboardPage>
           const SizedBox(height: AppSpacing.s6),
           Text(
             detail,
-            maxLines: detailMaxLines,
-            overflow: TextOverflow.ellipsis,
+            softWrap: true,
+            overflow: TextOverflow.visible,
             style: AppText.of(context).caption(),
           ),
         ],
@@ -4633,6 +4557,8 @@ class _DashboardPageState extends State<DashboardPage>
             memberCount: candidates.length,
             healthyCount: healthy,
             excludedCount: pool.excludedNodeIds.length,
+            profile: engine.profile,
+            currentBasisLabel: node == null ? null : current.basisLabel,
             timingLine: poolTimingLine(
               lastProbeAt: timing.lastProbeAt,
               nextProbeAt: timing.nextProbeAt,
@@ -4716,7 +4642,7 @@ class _DashboardPageState extends State<DashboardPage>
                 selectedId != kDirectMemberId &&
                 selectedId != kRejectMemberId
             ? '指定节点不在「${pool.name}」成员中，点按重新选择'
-            : '经「${pool.name}」池 · 手动固定，不定期测速'
+            : '经「${pool.name}」${pool.name.endsWith('池') ? '' : '池'} · 手动固定，不定期测速'
                 '${failoverEvent == null ? '' : '\n${failoverEvent.describe(english: context.l10n.isEnglish)}'}';
     return _routeTile(
       context,

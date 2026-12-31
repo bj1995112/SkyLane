@@ -44,6 +44,7 @@ import '../../data/exit_risk.dart';
 import '../../data/exit_risk_keys.dart';
 import '../../data/geo_names_zh.dart';
 import '../../data/network_info.dart';
+import 'card_system.dart';
 import 'exit_risk_report_view.dart';
 
 /// One selectable measurement exit on the network card: the
@@ -59,7 +60,7 @@ class NetworkProbeOption {
     this.expectsBlock = false,
   });
 
-  /// Display name, e.g. `默认出口 · Proxy` or the pool name.
+  /// Display name, e.g. `默认出口 · 兜底池` or the pool name.
   final String name;
 
   /// Exit pool id; null only for the direct default exit.
@@ -122,6 +123,9 @@ class NetworkCard extends StatefulWidget {
     this.fetcher,
     this.riskReportFetcher,
     this.hostnameFetcher,
+    this.style,
+    this.collapsed = false,
+    this.onExpansionChanged,
   });
 
   final bool connected;
@@ -166,6 +170,14 @@ class NetworkCard extends StatefulWidget {
   /// checked and a key is saved).
   final ExitRiskReportFetcher? riskReportFetcher;
   final ExitHostnameFetcher? hostnameFetcher;
+
+  /// Home-scope card appearance; null keeps the built-in
+  /// cream-lavender shell (isolated tests).
+  final ResolvedCardStyle? style;
+
+  /// Folded: title row + summary only, measurement continues.
+  final bool collapsed;
+  final ValueChanged<bool>? onExpansionChanged;
 
   @override
   State<NetworkCard> createState() => _NetworkCardState();
@@ -572,9 +584,88 @@ class _NetworkCardState extends State<NetworkCard> {
     final ({String ip, String detail, bool failed}) v6 =
         _familyState(context, exit, snap, selected, ipv6: true);
     final SkyPalette palette = context.palette;
-    // 奶油淡紫渐变：奶油面 → 主色淡染。全部由 palette
-    // token 派生，浅色主题是定版的奶油淡紫，深色主题自动
-    // 变成深底淡紫，不写死色值。
+    final Widget refresh = IconButton(
+      tooltip: context.tr('刷新网络信息'),
+      constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+      onPressed: _loading ? null : () => _refresh(force: true),
+      icon: _loading
+          ? const SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : const Icon(Icons.refresh, size: 20),
+    );
+    final Widget body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (widget.connected && widget.pools.isNotEmpty) ...<Widget>[
+          _poolSelector(context, selected),
+          const SizedBox(height: AppSpacing.md),
+        ],
+        _hero(context, exit, selected, leak),
+        const SizedBox(height: AppSpacing.md),
+        _exitRow(context,
+            ipv6: false,
+            state: v4,
+            snap: snap,
+            selected: selected,
+            leak: leak),
+        const SizedBox(height: AppSpacing.sm),
+        _exitRow(context,
+            ipv6: true,
+            state: v6,
+            snap: snap,
+            selected: selected,
+            leak: leak),
+        if (_report != null) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          ExitRiskHitChips(report: _report!),
+          const SizedBox(height: AppSpacing.sm),
+          ExitRiskSourceChips(report: _report!),
+        ] else if (_riskLoading) ...<Widget>[
+          const SizedBox(height: AppSpacing.md),
+          Text(
+            context.pick(
+                '纯净度检测中（多源查询等齐合并）…', 'Checking purity across sources…'),
+            style: AppText.of(context).caption(),
+          ),
+        ],
+        const SizedBox(height: AppSpacing.md),
+        _footer(context, snap, leak),
+      ],
+    );
+    final String summary = <String>[
+      if (exit != null && exit.hasGeo)
+        exit.locationLabelFor(chinese: !context.l10n.isEnglish),
+      if (v4.ip.isNotEmpty) v4.ip,
+      if (_report?.score != null)
+        context.pick('纯净度 ${_report!.score}', 'Purity ${_report!.score}'),
+      if (selected != null) selected.name,
+    ].join(' · ');
+    if (widget.style != null) {
+      return SkyCard(
+        key: const ValueKey<String>('home-network-card'),
+        style: widget.style!,
+        title: context.pick('网络出口', 'Network exit'),
+        trailing: refresh,
+        collapsible: true,
+        expanded: !widget.collapsed,
+        onExpansionChanged: widget.onExpansionChanged,
+        foldKey: const ValueKey<String>('home-network-fold'),
+        ignoreFixedHeight: true,
+        collapsedSummary: Text(
+          summary.isEmpty
+              ? context.pick('出口待测', 'Exit pending')
+              : summary,
+          style: AppText.of(context).bodySmall(),
+        ),
+        contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+        child: body,
+      );
+    }
+    // No style (isolated tests): built-in cream-lavender shell,
+    // palette-derived so dark themes stay readable.
     final Color cream = palette.surfaceElevated;
     final Color lavender = Color.alphaBlend(
         palette.primaryGradientStart.withValues(alpha: 0.22), cream);
@@ -622,55 +713,11 @@ class _NetworkCardState extends State<NetworkCard> {
                       fontSize: AppType.subtitle, fontWeight: FontWeight.w700),
                 ),
               ),
-              IconButton(
-                tooltip: context.tr('刷新网络信息'),
-                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
-                onPressed: _loading ? null : () => _refresh(force: true),
-                icon: _loading
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : const Icon(Icons.refresh, size: 20),
-              ),
+              refresh,
             ],
           ),
           const SizedBox(height: AppSpacing.sm),
-          if (widget.connected && widget.pools.isNotEmpty) ...<Widget>[
-            _poolSelector(context, selected),
-            const SizedBox(height: AppSpacing.md),
-          ],
-          _hero(context, exit, selected, leak),
-          const SizedBox(height: AppSpacing.md),
-          _exitRow(context,
-              ipv6: false,
-              state: v4,
-              snap: snap,
-              selected: selected,
-              leak: leak),
-          const SizedBox(height: AppSpacing.sm),
-          _exitRow(context,
-              ipv6: true,
-              state: v6,
-              snap: snap,
-              selected: selected,
-              leak: leak),
-          if (_report != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.md),
-            ExitRiskHitChips(report: _report!),
-            const SizedBox(height: AppSpacing.sm),
-            ExitRiskSourceChips(report: _report!),
-          ] else if (_riskLoading) ...<Widget>[
-            const SizedBox(height: AppSpacing.md),
-            Text(
-              context.pick(
-                  '纯净度检测中（多源查询等齐合并）…', 'Checking purity across sources…'),
-              style: AppText.of(context).caption(),
-            ),
-          ],
-          const SizedBox(height: AppSpacing.md),
-          _footer(context, snap, leak),
+          body,
         ],
       ),
     );
