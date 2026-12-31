@@ -1,7 +1,8 @@
 // Card system: layered style model (global < scope < slot),
-// built-in templates materialised as the custom-editing starting
-// point, named preset library, info styles, animated border
-// effects and the collapsible picker.
+// fields clipped to the card kind, sparse-diff writes, built-in
+// templates + blank start, named preset library, info styles,
+// animated border effects and the draft picker (sticky real
+// preview, save / cancel / undo).
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -564,7 +565,7 @@ void main() {
               items: _items));
       expect(find.text('延迟 42 ms'), findsOneWidget);
       expect(find.text('协议 VLESS'), findsOneWidget);
-      expect(find.byType(CardInfoBadge), findsNWidgets(4));
+      expect(find.byType(CardInfoBadge), findsNWidgets(5));
 
       await _pump(
           tester,
@@ -658,8 +659,168 @@ void main() {
     });
   });
 
-  group('collapsible picker', () {
-    testWidgets('collapsed by default, expands to live preview',
+  group('card kind fields + sparse diff', () {
+    test('kind comes from slot prefix, else scope', () {
+      expect(CardKind.of(slotId: 'policy.p1'), CardKind.rule);
+      expect(CardKind.of(slotId: 'pool.p1'), CardKind.pool);
+      expect(CardKind.of(slotId: 'single.p1'), CardKind.pool);
+      expect(CardKind.of(slotId: 'node.n1'), CardKind.node);
+      expect(CardKind.of(slotId: 'subscription.s1'), CardKind.subscription);
+      expect(CardKind.of(scope: CardStyleScope.rules), CardKind.rule);
+      expect(CardKind.of(scope: CardStyleScope.proxy), CardKind.proxy);
+      expect(CardKind.of(), CardKind.all);
+    });
+
+    test('info defaults are clipped to fields the card renders', () {
+      expect(
+          CardInfoField.defaultsFor(
+              CardInfoStyle.compact, CardKind.subscription),
+          <CardInfoField>[CardInfoField.traffic]);
+      expect(CardInfoField.defaultsFor(CardInfoStyle.compact, CardKind.node),
+          <CardInfoField>[CardInfoField.latency]);
+      expect(CardInfoField.defaultsFor(CardInfoStyle.detailed, CardKind.rule),
+          CardKind.rule.fields);
+      // Subscription scope + compact keeps the traffic bar.
+      const CardStyleConfig config = CardStyleConfig(
+        scopes: <CardStyleScope, CardStylePatch>{
+          CardStyleScope.subscription:
+              CardStylePatch(infoStyle: CardInfoStyle.compact),
+        },
+      );
+      expect(config.resolve(scope: CardStyleScope.subscription).fields,
+          <CardInfoField>[CardInfoField.traffic]);
+      // Custom checked set is clipped per kind, raw set kept.
+      final ResolvedCardStyle node = const CardStyleConfig(
+        global: CardStylePatch(
+          infoStyle: CardInfoStyle.custom,
+          fields: <CardInfoField>{
+            CardInfoField.latency,
+            CardInfoField.traffic,
+          },
+        ),
+      ).resolve(scope: CardStyleScope.proxy, slotId: 'node.n1');
+      expect(node.fields, <CardInfoField>[CardInfoField.latency]);
+      expect(node.checkedFields, contains(CardInfoField.traffic));
+      // Dead fields are gone from the catalog entirely.
+      expect(CardInfoField.values.map((CardInfoField f) => f.name),
+          isNot(contains('speed')));
+    });
+
+    test('diffAgainst keeps only what differs from below', () {
+      const CardStylePatch inherited = CardStylePatch(
+        appearance: CardAppearance.mint,
+        infoStyle: CardInfoStyle.compact,
+        custom: CardCustomStyle(cornerRadius: 24, fontScale: 1.1),
+      );
+      const CardStylePatch patch = CardStylePatch(
+        appearance: CardAppearance.mint, // same as below: dropped
+        infoStyle: CardInfoStyle.badge,
+        custom: CardCustomStyle(cornerRadius: 24, shadowStrength: 0),
+      );
+      final CardStylePatch sparse = patch.diffAgainst(inherited);
+      expect(sparse.appearance, isNull);
+      expect(sparse.infoStyle, CardInfoStyle.badge);
+      expect(sparse.custom!.toJson().keys, <String>['shadowStrength']);
+
+      const CardStyleConfig config = CardStyleConfig(
+        global: CardStylePatch(appearance: CardAppearance.mint),
+        scopes: <CardStyleScope, CardStylePatch>{
+          CardStyleScope.proxy: CardStylePatch(infoStyle: CardInfoStyle.badge),
+        },
+      );
+      final CardStylePatch belowSlot = config.inheritedPatchFor(
+          scope: CardStyleScope.proxy, slotId: 'pool.p1');
+      expect(belowSlot.appearance, CardAppearance.mint);
+      expect(belowSlot.infoStyle, CardInfoStyle.badge);
+      expect(
+          config.inheritedPatchFor().appearance, CardAppearance.creamGradient);
+    });
+
+    test('blank start is a plain solid surface, gradient switch wins', () {
+      final CardStylePatch blank = CardTemplates.blank(SkyPalette.light);
+      expect(blank.custom!.isComplete, isTrue);
+      expect(blank.custom!.gradientEnabled, isFalse);
+      expect(blank.custom!.shadowStrength, 0);
+      final CardVisualSpec blankSpec =
+          CardStyleConfig(global: blank).resolve().visual(SkyPalette.light);
+      expect(blankSpec.gradient, isNull);
+
+      // Explicit solid beats inherited gradient stops; explicit
+      // gradient beats a solid colour.
+      final CardVisualSpec solid = _style(
+        custom: const CardCustomStyle(
+          backgroundColor: Color(0xFF123456),
+          gradientStart: Color(0xFF000000),
+          gradientEnd: Color(0xFFFFFFFF),
+          gradientEnabled: false,
+        ),
+      ).visual(SkyPalette.light);
+      expect(solid.gradient, isNull);
+      final CardVisualSpec gradient = _style(
+        custom: const CardCustomStyle(
+          backgroundColor: Color(0xFF123456),
+          gradientStart: Color(0xFF000000),
+          gradientEnd: Color(0xFFFFFFFF),
+          gradientEnabled: true,
+        ),
+      ).visual(SkyPalette.light);
+      expect(gradient.gradient, isNotNull);
+    });
+
+    testWidgets('padding / density / font scale reach wrapped content',
+        (WidgetTester tester) async {
+      Future<Size> textSize(CardCustomStyle custom) async {
+        await _pump(
+          tester,
+          SkyCard(
+            style: _style(custom: custom),
+            contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+            child: const Text('真实内容', style: TextStyle(fontSize: 14)),
+          ),
+          size: const Size(390, 844),
+        );
+        await tester.pump();
+        return tester.getSize(find.text('真实内容'));
+      }
+
+      final Size base = await textSize(const CardCustomStyle());
+      final Size scaled = await textSize(const CardCustomStyle(fontScale: 1.4));
+      expect(scaled.height, greaterThan(base.height));
+
+      Future<double> textLeft(CardCustomStyle custom) async {
+        await _pump(
+          tester,
+          SkyCard(
+            style: _style(custom: custom),
+            contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+            child: const Text('真实内容'),
+          ),
+          size: const Size(390, 844),
+        );
+        await tester.pump();
+        return tester.getTopLeft(find.text('真实内容')).dx;
+      }
+
+      expect(await textLeft(const CardCustomStyle(padding: 36)),
+          greaterThan(await textLeft(const CardCustomStyle())));
+      expect(
+          await textLeft(const CardCustomStyle(density: CardDensity.spacious)),
+          greaterThan(await textLeft(const CardCustomStyle())));
+    });
+  });
+
+  group('draft picker: sticky preview, save / cancel / undo', () {
+    Future<void> tapVisible(WidgetTester tester, Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.tap(finder);
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+
+    Future<void> save(WidgetTester tester) => tapVisible(
+        tester, find.byKey(const ValueKey<String>('card-editor-save')));
+
+    testWidgets('collapsed by default, expands to sticky real preview',
         (WidgetTester tester) async {
       await _pump(
         tester,
@@ -667,22 +828,47 @@ void main() {
           config: CardStyleConfig.factory,
           onConfigChanged: (_) {},
         ),
+        size: const Size(390, 844),
       );
       expect(find.byKey(const ValueKey<String>('card-style-preview')),
           findsNothing);
       await tester
           .tap(find.byKey(const ValueKey<String>('card-style-picker-header')));
-      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey<String>('card-style-preview')),
           findsOneWidget);
-      expect(find.text('实时预览'), findsOneWidget);
-      expect(find.byKey(const ValueKey<String>('card-appearance-mint')),
+      expect(find.textContaining('真实预览'), findsOneWidget);
+      // Global layer previews a concrete card (pool first) and
+      // can switch the preview kind.
+      expect(find.textContaining('香港池 · 示例'), findsOneWidget);
+      await tester
+          .tap(find.byKey(const ValueKey<String>('card-preview-kind-node')));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('东京 01 · 示例'), findsOneWidget);
+
+      // Preview stays pinned while the controls scroll.
+      final double previewTop = tester
+          .getTopLeft(find.byKey(const ValueKey<String>('card-preview-sticky')))
+          .dy;
+      await tester.drag(
+          find.byKey(const ValueKey<String>('card-editor-scroll')),
+          const Offset(0, -320));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(
+          tester
+              .getTopLeft(
+                  find.byKey(const ValueKey<String>('card-preview-sticky')))
+              .dy,
+          previewTop);
+      expect(find.byKey(const ValueKey<String>('card-style-preview')),
           findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
-    testWidgets('scope switch edits only that scope',
+    testWidgets('scope edit is a draft until save, writes only the diff',
         (WidgetTester tester) async {
       CardStyleConfig config = CardStyleConfig.factory;
+      int emits = 0;
       await _pump(
         tester,
         StatefulBuilder(
@@ -690,25 +876,70 @@ void main() {
             return CardStylePicker(
               config: config,
               initiallyExpanded: true,
-              onConfigChanged: (CardStyleConfig next) =>
-                  setState(() => config = next),
+              onConfigChanged: (CardStyleConfig next) {
+                emits++;
+                setState(() => config = next);
+              },
             );
           },
         ),
       );
-      await tester.tap(find.byKey(const ValueKey<String>('card-scope-proxy')));
-      await tester.pump();
-      await tester.ensureVisible(
-          find.byKey(const ValueKey<String>('card-appearance-mint')));
-      await tester
-          .tap(find.byKey(const ValueKey<String>('card-appearance-mint')));
-      await tester.pump();
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-scope-proxy')));
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-appearance-mint')));
+      // Draft only: nothing emitted yet.
+      expect(emits, 0);
+      expect(config.resolve(scope: CardStyleScope.proxy).appearance,
+          CardAppearance.creamGradient);
+      await save(tester);
+      expect(emits, 1);
       expect(config.resolve(scope: CardStyleScope.proxy).appearance,
           CardAppearance.mint);
       expect(config.resolve().appearance, CardAppearance.creamGradient);
+      // Only the changed field was written for that layer.
+      expect(config.scopes[CardStyleScope.proxy]!.toJson(),
+          <String, dynamic>{'appearance': 'mint'});
     });
 
-    testWidgets('custom editing starts from the template copy',
+    testWidgets('undo steps back, cancel discards',
+        (WidgetTester tester) async {
+      CardStyleConfig config = CardStyleConfig.factory;
+      int emits = 0;
+      await _pump(
+        tester,
+        StatefulBuilder(
+          builder: (BuildContext context, StateSetter setState) {
+            return CardStylePicker(
+              config: config,
+              initiallyExpanded: true,
+              onConfigChanged: (CardStyleConfig next) {
+                emits++;
+                setState(() => config = next);
+              },
+            );
+          },
+        ),
+      );
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-appearance-mint')));
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-appearance-sakura')));
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-editor-undo')));
+      await save(tester);
+      expect(config.resolve().appearance, CardAppearance.mint);
+
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-appearance-sunset')));
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-editor-cancel')));
+      await save(tester);
+      expect(config.resolve().appearance, CardAppearance.mint);
+      expect(emits, 1); // the cancelled draft never emitted
+    });
+
+    testWidgets('custom from template writes one field, groups fold',
         (WidgetTester tester) async {
       CardStyleConfig config = const CardStyleConfig(
         global: CardStylePatch(appearance: CardAppearance.sakura),
@@ -726,53 +957,38 @@ void main() {
           },
         ),
       );
-      final Finder start =
-          find.byKey(const ValueKey<String>('card-start-custom'));
-      await tester.ensureVisible(start);
-      await tester.tap(start);
-      await tester.pump(const Duration(milliseconds: 400));
-      // Complete copy of the sakura template, not blank.
-      final CardCustomStyle custom = config.global.custom!;
-      expect(custom.isComplete, isTrue);
-      expect(custom.cornerRadius, AppRadius.card);
-      expect(
-          custom.gradientStart,
-          CardTemplates.of(CardAppearance.sakura, SkyPalette.light)
-              .custom!
-              .gradientStart);
-      // Editors are now visible with template values.
-      // Slider label plus the 圆角 badge-shape chip.
-      expect(find.text('圆角'), findsNWidgets(2));
-      expect(find.text('左边条'), findsOneWidget);
-      expect(find.text('徽标形状'), findsOneWidget);
-      expect(find.text('边框动态效果'), findsOneWidget);
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-start-custom')));
+      // Groups are collapsible; only 背景 starts open.
+      expect(find.byKey(const ValueKey<String>('card-custom-group-accent')),
+          findsOneWidget);
+      expect(find.text('显示左边条'), findsNothing);
+      await tapVisible(tester,
+          find.byKey(const ValueKey<String>('card-custom-group-accent')));
+      expect(find.text('显示左边条'), findsOneWidget);
 
-      // Turning on 流光 writes the effect into the copy.
+      await tapVisible(tester,
+          find.byKey(const ValueKey<String>('card-custom-group-effect')));
       final Finder shimmer = find.byKey(const ValueKey<String>(
           'card-border-effect-CardBorderEffect.shimmer'));
-      await tester.scrollUntilVisible(shimmer, 200,
-          scrollable: find.byType(Scrollable).first);
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(shimmer);
-      await tester.pump(const Duration(milliseconds: 100));
-      expect(config.global.custom!.borderEffect, CardBorderEffect.shimmer);
-      // Let the AnimatedSize finish growing before scrolling on.
-      await tester.pump(const Duration(milliseconds: 800));
+      await tapVisible(tester, shimmer);
       expect(find.text('效果速度'), findsOneWidget);
+      expect(config.global.custom, isNull); // still a draft
+      await save(tester);
+      // One slider/chip = one written field, no template copy.
+      expect(config.global.custom!.toJson().keys, <String>['borderEffect']);
+      expect(config.global.custom!.borderEffect, CardBorderEffect.shimmer);
+      expect(config.global.appearance, CardAppearance.sakura);
 
-      // 恢复模板默认 clears the copy again.
-      final Finder clear =
-          find.byKey(const ValueKey<String>('card-clear-custom'));
-      await tester.scrollUntilVisible(clear, 200,
-          scrollable: find.byType(Scrollable).first);
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(clear);
-      await tester.pump(const Duration(milliseconds: 400));
+      // 清除自定义 back to the template, again only on save.
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-clear-custom')));
+      await save(tester);
       expect(config.global.custom, isNull);
       expect(config.global.appearance, CardAppearance.sakura);
     });
 
-    testWidgets('custom info style field checkboxes drive the preview',
+    testWidgets('blank entry + colour point-select write only diffs',
         (WidgetTester tester) async {
       CardStyleConfig config = CardStyleConfig.factory;
       await _pump(
@@ -788,25 +1004,72 @@ void main() {
           },
         ),
       );
-      final Finder customChip =
-          find.byKey(const ValueKey<String>('card-info-custom'));
-      await tester.ensureVisible(customChip);
-      await tester.tap(customChip);
-      await tester.pump();
-      expect(config.resolve().infoStyle, CardInfoStyle.custom);
-      expect(find.text('42 ms'), findsOneWidget);
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-start-blank')));
+      await save(tester);
+      expect(config.resolve().appearance, CardAppearance.minimal);
+      expect(config.global.custom!.isComplete, isFalse);
+      expect(config.resolve().visual(SkyPalette.light).gradient, isNull);
 
-      final Finder latencyChip =
-          find.byKey(const ValueKey<String>('card-field-latency'));
-      await tester.ensureVisible(latencyChip);
-      await tester.tap(latencyChip);
-      await tester.pump();
-      expect(config.resolve().checkedFields,
-          isNot(contains(CardInfoField.latency)));
-      expect(find.text('42 ms'), findsNothing);
+      // Colour rows are tap-to-pick: open, tap a swatch, done.
+      final Finder colour =
+          find.byKey(const ValueKey<String>('card-color-background'));
+      await tapVisible(tester, colour);
+      await tester
+          .tap(find.byKey(const ValueKey<String>('card-swatch-DB2777')));
+      await tester.pump(const Duration(milliseconds: 400));
+      await save(tester);
+      expect(config.global.custom!.backgroundColor, const Color(0xFFDB2777));
+      // gradientEnabled equals the minimal template's, so the
+      // diff drops it; the render is still solid.
+      expect(config.global.custom!.gradientEnabled, isNull);
+      expect(config.resolve().visual(SkyPalette.light).gradient, isNull);
     });
 
-    testWidgets('preset save / copy builtin / duplicate / delete / apply',
+    testWidgets('field checkboxes follow the card kind',
+        (WidgetTester tester) async {
+      CardStyleConfig config = CardStyleConfig.factory;
+      await _pump(
+        tester,
+        StatefulBuilder(
+          builder: (BuildContext context, StateSetter setState) {
+            return CardStylePicker(
+              config: config,
+              slotId: 'node.n1',
+              slotLabel: '东京 01',
+              initialScope: CardStyleScope.proxy,
+              initiallyExpanded: true,
+              onConfigChanged: (CardStyleConfig next) =>
+                  setState(() => config = next),
+            );
+          },
+        ),
+      );
+      // Node preview, node fields only.
+      expect(find.textContaining('东京 01 · 示例'), findsOneWidget);
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-info-custom')));
+      for (final String field in <String>['region', 'protocol', 'latency']) {
+        expect(
+            find.byKey(ValueKey<String>('card-field-$field')), findsOneWidget);
+      }
+      for (final String field in <String>['traffic', 'route', 'status']) {
+        expect(find.byKey(ValueKey<String>('card-field-$field')), findsNothing);
+      }
+      expect(find.text('42 ms'), findsOneWidget);
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-field-latency')));
+      expect(find.text('42 ms'), findsNothing); // preview follows draft
+      expect(config.resolve(slotId: 'node.n1').checkedFields,
+          contains(CardInfoField.latency)); // not saved yet
+      await save(tester);
+      expect(config.resolve(slotId: 'node.n1').checkedFields,
+          isNot(contains(CardInfoField.latency)));
+      expect(config.slots['node.n1']!.toJson().keys,
+          containsAll(<String>['infoStyle', 'fields']));
+    });
+
+    testWidgets('preset library is draft until save',
         (WidgetTester tester) async {
       CardStyleConfig config = CardStyleConfig.factory;
       CardPresetLibrary library = const CardPresetLibrary();
@@ -827,58 +1090,50 @@ void main() {
         ),
       );
 
-      // Copy the built-in template into the library.
-      final Finder copyBuiltin =
-          find.byKey(const ValueKey<String>('card-copy-builtin'));
-      await tester.ensureVisible(copyBuiltin);
-      await tester.tap(copyBuiltin);
-      await tester.pump();
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-copy-builtin')));
+      expect(library.presets, isEmpty); // draft
+      await save(tester);
       expect(library.presets, hasLength(1));
       expect(library.presets.single.name, '奶油渐变 副本');
       expect(library.presets.single.patch.custom!.isComplete, isTrue);
 
-      // Save the current look under a chosen name.
-      final Finder save =
-          find.byKey(const ValueKey<String>('card-save-preset'));
-      await tester.ensureVisible(save);
-      await tester.tap(save);
-      await tester.pump(const Duration(milliseconds: 400));
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-save-preset')));
       await tester.enterText(
           find.byKey(const ValueKey<String>('card-preset-name')), '我的样式');
       await tester
           .tap(find.byKey(const ValueKey<String>('card-preset-save-confirm')));
       await tester.pump(const Duration(milliseconds: 400));
+      expect(library.presets, hasLength(1));
+      await save(tester);
       expect(library.presets, hasLength(2));
       expect(library.presets.last.name, '我的样式');
 
-      // Duplicate then delete the duplicate.
       final String savedId = library.presets.last.id;
-      final Finder duplicate =
-          find.byKey(ValueKey<String>('card-preset-copy-$savedId'));
-      await tester.ensureVisible(duplicate);
-      await tester.tap(duplicate);
-      await tester.pump();
+      await tapVisible(
+          tester, find.byKey(ValueKey<String>('card-preset-copy-$savedId')));
+      await save(tester);
       expect(library.presets, hasLength(3));
       final String copyId = library.presets.last.id;
-      final Finder delete =
-          find.byKey(ValueKey<String>('card-preset-delete-$copyId'));
-      await tester.ensureVisible(delete);
-      await tester.tap(delete);
-      await tester.pump(const Duration(milliseconds: 400));
+      await tapVisible(
+          tester, find.byKey(ValueKey<String>('card-preset-delete-$copyId')));
       await tester.tap(
           find.byKey(const ValueKey<String>('card-preset-delete-confirm')));
       await tester.pump(const Duration(milliseconds: 400));
+      await save(tester);
       expect(library.presets, hasLength(2));
 
-      // Apply writes the preset into the global layer.
-      config = const CardStyleConfig(
-          global: CardStylePatch(appearance: CardAppearance.mint));
-      final Finder apply =
-          find.byKey(ValueKey<String>('card-preset-apply-$savedId'));
-      await tester.ensureVisible(apply);
-      await tester.tap(apply);
-      await tester.pump();
+      // Apply writes only the diff against the layer below.
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-appearance-mint')));
+      await save(tester);
+      expect(config.resolve().appearance, CardAppearance.mint);
+      await tapVisible(
+          tester, find.byKey(ValueKey<String>('card-preset-apply-$savedId')));
+      await save(tester);
       expect(config.resolve().appearance, CardAppearance.creamGradient);
+      expect(config.global, CardStyleConfig.factoryGlobal);
     });
 
     testWidgets('slot picker edits only that slot and resets to follow',
@@ -890,8 +1145,9 @@ void main() {
           builder: (BuildContext context, StateSetter setState) {
             return CardStylePicker(
               config: config,
-              slotId: 'home.exit',
-              slotLabel: '首页当前出口',
+              slotId: 'pool.p1',
+              slotLabel: '香港池',
+              initialScope: CardStyleScope.proxy,
               initiallyExpanded: true,
               onConfigChanged: (CardStyleConfig next) =>
                   setState(() => config = next),
@@ -901,21 +1157,20 @@ void main() {
       );
       expect(
           find.byKey(const ValueKey<String>('card-scope-proxy')), findsNothing);
-      await tester.ensureVisible(
+      await tapVisible(tester,
           find.byKey(const ValueKey<String>('card-appearance-starrySky')));
-      await tester
-          .tap(find.byKey(const ValueKey<String>('card-appearance-starrySky')));
-      await tester.pump();
-      expect(config.resolve(slotId: 'home.exit').appearance,
+      expect(config.hasOverride(slotId: 'pool.p1'), isFalse);
+      await save(tester);
+      expect(config.resolve(slotId: 'pool.p1').appearance,
           CardAppearance.starrySky);
+      expect(config.slots['pool.p1']!.toJson(),
+          <String, dynamic>{'appearance': 'starrySky'});
       expect(config.resolve().appearance, CardAppearance.creamGradient);
 
-      final Finder reset =
-          find.byKey(const ValueKey<String>('card-reset-layer'));
-      await tester.ensureVisible(reset);
-      await tester.tap(reset);
-      await tester.pump();
-      expect(config.hasOverride(slotId: 'home.exit'), isFalse);
+      await tapVisible(
+          tester, find.byKey(const ValueKey<String>('card-reset-layer')));
+      await save(tester);
+      expect(config.hasOverride(slotId: 'pool.p1'), isFalse);
     });
   });
 }

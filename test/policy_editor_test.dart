@@ -26,9 +26,8 @@ ProxyNode _node(String id, String name, String region) => ProxyNode(
 
 Future<EngineController> _pumpStrategy(
   WidgetTester tester,
-  List<ProxyNode> nodes, {
-  bool viaConditionIcon = false,
-}) async {
+  List<ProxyNode> nodes,
+) async {
   final AppController app = AppController();
   app.state.manualNodes.addAll(nodes);
   final EngineController engine = EngineController(app: app);
@@ -52,18 +51,19 @@ Future<EngineController> _pumpStrategy(
   }
   await tester.enterText(find.byType(TextField).first, 'AI 服务');
   await tester.pump(const Duration(milliseconds: 300));
-  // Rule cards are collapsed by default: tap expands, then the
-  // expanded actions open the same editor.
+  // Rule cards are collapsed by default (one line of 走向）:
+  // tap expands, then the single 编辑规则 button opens the
+  // unified editor — there is no separate 编辑条件 entry.
   await tester.tap(find.text('AI 服务').last);
   await tester.pump(const Duration(milliseconds: 400));
-  final Finder editAction =
-      find.text(viaConditionIcon ? '编辑条件' : '编辑规则').last;
+  expect(find.text('编辑条件'), findsNothing);
+  final Finder editAction = find.text('编辑规则').last;
   await tester.ensureVisible(editAction);
   await tester.pump(const Duration(milliseconds: 300));
   await tester.tap(editAction);
   await tester.pump(const Duration(milliseconds: 600));
   expect(find.text('规则详情'), findsOneWidget);
-  // Row and condition icon open the same unified editor.
+  // The single edit button opens the unified editor.
   expect(find.text('1 匹配什么'), findsOneWidget);
   expect(find.text('2 怎么处置'), findsOneWidget);
   return engine;
@@ -286,9 +286,9 @@ void main() {
         engine.poolMembers(engine.profile.poolById('pool-proxy')!).length, 2);
   });
 
-  testWidgets('condition icon opens the same unified editor',
+  testWidgets('single edit button opens the unified editor',
       (WidgetTester tester) async {
-    await _pumpStrategy(tester, const <ProxyNode>[], viaConditionIcon: true);
+    await _pumpStrategy(tester, const <ProxyNode>[]);
   });
 
   testWidgets('new rule: name, conditions, exit and placement in one sheet',

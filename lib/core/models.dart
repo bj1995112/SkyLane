@@ -3206,6 +3206,15 @@ class RoutingProfile {
 
   bool isPoolReferenced(String poolId) => referencedPoolIds.contains(poolId);
 
+  /// Whether [poolId] is the default exit: the pool unmatched
+  /// traffic leaves through (route.final). One definition for
+  /// every 「默认出口」 label, so the rule card, the shared-pool
+  /// picker and the fallback picker can never disagree. A
+  /// stored [finalPoolId] behind final-direct is not the
+  /// current default exit and is not labelled as one.
+  bool isDefaultExitPool(String? poolId) =>
+      !finalDirect && poolId != null && finalPoolId == poolId;
+
   /// Pool ids stashed wiring references: every preserved
   /// policy binding's pool / fallback / chain hops, plus the
   /// stashed final exit. These are not live references (see
@@ -3855,6 +3864,85 @@ RoutingProfile removePolicyWithDedicatedPool(
           in profile.preservedScenePools.entries)
         if (e.value.originRuleId != policyId || referenced.contains(e.key))
           e.key: e.value,
+    },
+  );
+}
+
+/// Auto-cleans the old dedicated pool(s) of rule [policyId]
+/// after the rule's exit attribute changed （专属 → 共用 /
+/// 固定单节点， or 代理 → 直连 / 拦截）: a dedicated pool the
+/// rule no longer exits through is residue and is removed
+/// instead of lingering in the live list (and in the stash,
+/// where a scene switch would resurrect it).
+///
+/// A pool is kept — never silently deleted — when anything
+/// still needs it: it is the rule's current dedicated exit,
+/// it is [keepPoolId] (the member-draft holder a single-node
+/// save just wrote), it is the default exit ([finalPoolId],
+/// live or stashed — unmatched traffic still leaves through
+/// it), another rule binds / falls back / hops through it,
+/// this rule's own fallback / chain hops name it, or stashed
+/// scene wiring references it. Shared / template pools are
+/// never touched: they are standalone exits, not residue.
+/// When the removed pool was the rule's retained [poolId]
+/// reference, that reference (and a stale sharedExit) is
+/// cleared with it, so no dangling binding remains. Returns
+/// [profile] itself when there is nothing to clean.
+RoutingProfile pruneDedicatedPoolResidue(
+  RoutingProfile profile,
+  String policyId, {
+  String? keepPoolId,
+}) {
+  final FlowPolicy? owner =
+      profile.policies.where((FlowPolicy p) => p.id == policyId).firstOrNull;
+  if (owner == null) return profile;
+  final Set<String> referenced = <String>{
+    if (profile.finalPoolId != null) profile.finalPoolId!,
+    ...profile.preservedReferencedPoolIds,
+    for (final FlowPolicy p in profile.policies)
+      ...<String?>[
+        // The owner's own binding is the residue reference
+        // being cleaned, not a reason to keep the pool; its
+        // fallback / hops are real wiring and do keep it.
+        if (p.id != policyId) p.poolId,
+        p.fallbackPoolId,
+        ...p.hopPoolIds,
+      ].whereType<String>(),
+  };
+  bool isCurrentExit(ExitPool pool) =>
+      owner.action.type == FlowActionType.route &&
+      !owner.hasDirectPin &&
+      !owner.sharedExit &&
+      owner.poolId == pool.id;
+  final Set<String> removed = <String>{
+    for (final ExitPool pool in profile.pools)
+      if (isDedicatedPoolForRule(pool, policyId) &&
+          pool.id != keepPoolId &&
+          !isCurrentExit(pool) &&
+          !referenced.contains(pool.id))
+        pool.id,
+  };
+  if (removed.isEmpty) return profile;
+  return profile.copyWith(
+    policies: <FlowPolicy>[
+      for (final FlowPolicy p in profile.policies)
+        if (p.id == policyId && removed.contains(p.poolId))
+          p.copyWith(clearPoolId: true, sharedExit: false)
+        else
+          p,
+    ],
+    pools: profile.pools
+        .where((ExitPool pool) => !removed.contains(pool.id))
+        .toList(),
+    preservedBuiltinPools: <String, ExitPool>{
+      for (final MapEntry<String, ExitPool> e
+          in profile.preservedBuiltinPools.entries)
+        if (!removed.contains(e.key)) e.key: e.value,
+    },
+    preservedScenePools: <String, ExitPool>{
+      for (final MapEntry<String, ExitPool> e
+          in profile.preservedScenePools.entries)
+        if (!removed.contains(e.key)) e.key: e.value,
     },
   );
 }

@@ -85,16 +85,17 @@ void main() {
     // Four CJK glyphs at body size need well over the ~32px the
     // old row (badge + two 48px arrow buttons) left for it.
     expect(tester.getSize(title).width, greaterThan(56));
-    // Condition edit buttons keep a 44px target (in the expanded
-    // card actions; cards are collapsed by default).
+    // The expanded card has a single 编辑规则 button (no
+    // separate 编辑条件） keeping a 44px target; cards are
+    // collapsed to one line of 走向 by default.
     await tester.tap(title);
     await tester.pump(const Duration(milliseconds: 400));
-    final Finder cond = find.text('编辑条件');
-    expect(cond, findsWidgets);
-    final Finder condButton = find.ancestor(
-        of: cond.first, matching: find.byType(OutlinedButton));
-    expect(tester.getSize(condButton.first).height,
-        greaterThanOrEqualTo(44));
+    expect(find.text('编辑条件'), findsNothing);
+    final Finder edit = find.text('编辑规则');
+    expect(edit, findsWidgets);
+    final Finder editButton =
+        find.ancestor(of: edit.first, matching: find.byType(FilledButton));
+    expect(tester.getSize(editButton.first).height, greaterThanOrEqualTo(44));
   });
 
   testWidgets('rule table at 320px + 2x text does not overflow',

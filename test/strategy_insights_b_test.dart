@@ -74,6 +74,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text(victimName).last);
     await tester.pump(const Duration(milliseconds: 400));
+    // Expanded card can land with the button at/below the fold;
+    // scroll it fully into view before tapping (same pattern as
+    // policy_editor_test / front_proxy_test).
+    await tester.ensureVisible(find.text('编辑规则').last);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('编辑规则').last);
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     await tester.ensureVisible(find.text('删除这条策略'));
@@ -117,6 +122,11 @@ void main() {
     await tester
         .tap(find.text(engine.profile.policies.first.name).last);
     await tester.pump(const Duration(milliseconds: 400));
+    // Expanded card can land with the button at/below the fold;
+    // scroll it fully into view before tapping (same pattern as
+    // policy_editor_test / front_proxy_test).
+    await tester.ensureVisible(find.text('编辑规则').last);
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('编辑规则').last);
     await tester.pumpAndSettle(const Duration(milliseconds: 100));
     // First text field in the sheet is the policy name.

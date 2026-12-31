@@ -24,6 +24,7 @@ Future<void> _pumpPoolCard(
   String metaLine = '45节点 · 健康40',
   String timingLine = '02:18 已测 · 下次 02:33',
   String latencyText = '122 ms',
+  Widget? trailing,
 }) async {
   tester.view.physicalSize = Size(width, 900);
   tester.view.devicePixelRatio = 1;
@@ -57,6 +58,7 @@ Future<void> _pumpPoolCard(
                   latencyColor: Colors.green,
                   expanded: false,
                   onTap: () {},
+                  trailing: trailing,
                 ),
               ),
             ),
@@ -380,5 +382,138 @@ void main() {
     );
     _expectLatencyIntact(tester, '122 ms');
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PoolCardFields factory: one field set, pool name kept',
+      (WidgetTester tester) async {
+    late BuildContext ctx;
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.light(),
+      home: Builder(builder: (BuildContext c) {
+        ctx = c;
+        return const SizedBox();
+      }),
+    ));
+    // Home and exit page build the same fields from the same
+    // pool: name, mode + scope badges, 本池当前, member ·
+    // health · excluded meta, timing, latency.
+    final PoolCardFields fields = PoolCardFields.forPool(
+      ctx,
+      pool: ExitPool(
+        id: 'p1',
+        name: '流媒体池',
+        includeAll: true,
+        excludedNodeIds: const <String>['n9'],
+      ),
+      currentName: '日本01',
+      memberCount: 45,
+      healthyCount: 40,
+      excludedCount: 1,
+      timingLine: '02:18 已测 · 下次 02:33',
+      regionCode: 'JP',
+      latencyText: '122 ms',
+      latencyColor: Colors.green,
+    );
+    expect(fields.name, '流媒体池');
+    expect(fields.modeLabel, '自动');
+    expect(fields.extraBadge, '共用');
+    expect(fields.currentLabel, '本池当前 日本01');
+    expect(fields.metaLine, '45节点 · 健康 40 · 已排除 1');
+    expect(fields.timingLine, '02:18 已测 · 下次 02:33');
+
+    // An empty stored pool name never leaves a nameless card.
+    final PoolCardFields unnamed = PoolCardFields.forPool(
+      ctx,
+      pool: ExitPool(id: 'p2', name: '  ', includeAll: true),
+      currentName: '无',
+      memberCount: 0,
+      healthyCount: 0,
+      timingLine: '',
+      regionCode: '',
+      latencyText: '无',
+      latencyColor: Colors.grey,
+    );
+    expect(unnamed.name, '出口池');
+
+    // Single pinned node: same slots, 手动 + 单一.
+    final PoolCardFields single = PoolCardFields.forSingle(
+      ctx,
+      nodeName: '日本01',
+      policyName: '流媒体',
+      policyEnabled: true,
+      regionCode: 'JP',
+      latencyText: '60 ms',
+      latencyColor: Colors.green,
+    );
+    expect(single.name, '日本01');
+    expect(single.modeLabel, '手动');
+    expect(single.extraBadge, '单一');
+    expect(single.currentLabel, '规则「流媒体」固定');
+    expect(single.metaLine, '单一节点 · 不建池');
+    expect(single.timingLine, '');
+  });
+
+  testWidgets('PoolCardHeader: empty name still titles the card',
+      (WidgetTester tester) async {
+    await _pumpPoolCard(tester, name: '');
+    expect(find.text('出口池'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'PoolCardHeader: trailing edit entry never squeezes the '
+      'pool name away', (WidgetTester tester) async {
+    // 375dp, 自动 + 专属 badges: without a trailing entry the
+    // badges sit beside the name; with the exit page's edit
+    // entry they must drop to their own row instead of
+    // shrinking the pool name to a stub.
+    await _pumpPoolCard(tester, width: 375, extraBadge: '专属');
+    Rect name = tester.getRect(find.text('流媒体池'));
+    Rect badge = tester.getRect(find.text('专属'));
+    expect(badge.top, lessThan(name.bottom));
+    expect(_exceeded(tester, '流媒体池'), isFalse);
+
+    await _pumpPoolCard(
+      tester,
+      width: 375,
+      extraBadge: '专属',
+      trailing: const SizedBox(width: 28, height: 44),
+    );
+    name = tester.getRect(find.text('流媒体池'));
+    badge = tester.getRect(find.text('专属'));
+    expect(badge.top, greaterThanOrEqualTo(name.bottom - 0.5));
+    // Name still rendered in full, latency intact.
+    expect(_exceeded(tester, '流媒体池'), isFalse);
+    _expectLatencyIntact(tester, '122 ms');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PoolCardHeader: one minimum height on every surface',
+      (WidgetTester tester) async {
+    // A card with fields hidden / nothing to report keeps
+    // the uniform card height instead of collapsing.
+    tester.view.physicalSize = const Size(360, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: const Scaffold(
+          body: PoolCardHeader(
+            name: '流媒体池',
+            modeLabel: '自动',
+            modeColor: AppColors.accentBlue,
+            currentLabel: '本池当前 日本01',
+            latencyText: '122 ms',
+            latencyColor: Colors.green,
+            expanded: false,
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(tester.getSize(find.byType(PoolCardHeader)).height,
+        greaterThanOrEqualTo(64));
+    expect(find.text('流媒体池'), findsOneWidget);
   });
 }

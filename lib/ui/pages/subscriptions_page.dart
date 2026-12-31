@@ -4459,7 +4459,21 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            PoolCardHeader(
+            // Same unified field factory as the pool cards
+            // (and the home cards); the exit page keeps the
+            // card-style edit entry, home does not.
+            PoolCardHeader.fromFields(
+              fields: PoolCardFields.forSingle(
+                context,
+                nodeName: group.name,
+                policyName: policy.name,
+                policyEnabled: policy.enabled,
+                regionCode: group.regionCode,
+                latencyText: node?.latencyLabel ?? '无',
+                latencyColor: node == null || node.latencyMs <= 0
+                    ? context.palette.textMuted
+                    : context.palette.latencyColor(node.latencyMs),
+              ),
               style: _cardStyle(CardStyleScope.proxy, 'single.${policy.id}'),
               trailing: CardStyleEntryButton(
                 slotId: 'single.${policy.id}',
@@ -4467,19 +4481,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 scope: CardStyleScope.proxy,
                 compact: true,
               ),
-              name: group.name,
-              modeLabel: '手动',
-              modeColor: AppColors.neutral,
-              regionCode: group.regionCode,
-              currentLabel:
-                  '规则「${policy.name}」固定${policy.enabled ? '' : ' · 规则已关闭'}',
-              metaLine: '单一节点 · 不建池',
-              timingLine: '',
-              extraBadge: '单一',
-              latencyText: node?.latencyLabel ?? '无',
-              latencyColor: node == null || node.latencyMs <= 0
-                  ? context.palette.textMuted
-                  : context.palette.latencyColor(node.latencyMs),
               expanded: expanded,
               onTap: () => setState(() {
                 if (expanded) {
@@ -4607,7 +4608,84 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            PoolCardHeader(
+            // Unified fields via the one factory — identical
+            // field set, wording and caliber to the home
+            // default/other pool cards for the same pool. The
+            // exit page keeps the card-style edit entry
+            // (trailing); home cards pass none. A group with
+            // no stored pool (region group) still titles the
+            // card with its group name, never a blank.
+            PoolCardHeader.fromFields(
+              fields: pool == null
+                  ? PoolCardFields(
+                      name: group.name.trim().isEmpty ? '出口池' : group.name,
+                      modeLabel: group.isChain
+                          ? '代理链'
+                          : poolModeBadgeLabel(
+                              context, poolSelectorOfMode(group.mode)),
+                      modeColor: group.isChain
+                          ? AppColors.accentViolet
+                          : poolModeColor(
+                              context, poolSelectorOfMode(group.mode)),
+                      currentLabel: group.isChain
+                          ? (chainBroken
+                              ? '代理链不可用（有失效跳）'
+                              : chainNames.isEmpty
+                                  ? '暂无跳'
+                                  : chainNames.join(' → '))
+                          : '本池当前 ${selected?.name ?? switch (_currentByPoolId[group.id]?.basis) {
+                                CurrentExitBasis.direct => '直连',
+                                CurrentExitBasis.reject => '拦截',
+                                _ => '无',
+                              }}',
+                      metaLine: '${memberIds.length}节点 · 健康 '
+                          '${group.candidateIds.map(_nodeById).where((ExitNode n) => n.latencyMs > 0 && n.score >= 70).length}'
+                          '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}',
+                      timingLine:
+                          inactive ? '规则已关闭 · 不测速' : _poolTimingLine(group),
+                      regionCode: selected?.regionCode ?? '',
+                      latencyText: selected?.latencyLabel ?? '无',
+                      latencyColor: selected == null || selected.latencyMs <= 0
+                          ? context.palette.textMuted
+                          : context.palette.latencyColor(selected.latencyMs),
+                    )
+                  : PoolCardFields.forPool(
+                      context,
+                      pool: pool,
+                      currentName: group.isChain
+                          ? (chainBroken
+                              ? '代理链不可用（有失效跳）'
+                              : chainNames.isEmpty
+                                  ? '暂无跳'
+                                  : chainNames.join(' → '))
+                          : selected?.name ??
+                              switch (_currentByPoolId[group.id]?.basis) {
+                                CurrentExitBasis.direct => '直连',
+                                CurrentExitBasis.reject => '拦截',
+                                _ => '无',
+                              },
+                      chainLabel: group.isChain,
+                      memberCount: memberIds.length,
+                      healthyCount: group.candidateIds
+                          .map(_nodeById)
+                          .where(
+                              (ExitNode n) => n.latencyMs > 0 && n.score >= 70)
+                          .length,
+                      excludedCount: group.excludedIds.length,
+                      extraMetaParts: <String>[
+                        if (_originRuleLabel(group) != null)
+                          _originRuleLabel(group)!,
+                        if (!pool.isDedicatedPool)
+                          '共用 ${boundPolicies.length} 条规则',
+                      ],
+                      timingLine:
+                          inactive ? '规则已关闭 · 不测速' : _poolTimingLine(group),
+                      regionCode: selected?.regionCode ?? '',
+                      latencyText: selected?.latencyLabel ?? '无',
+                      latencyColor: selected == null || selected.latencyMs <= 0
+                          ? context.palette.textMuted
+                          : context.palette.latencyColor(selected.latencyMs),
+                    ),
               style: _cardStyle(CardStyleScope.proxy, 'pool.${group.id}'),
               trailing: CardStyleEntryButton(
                 slotId: 'pool.${group.id}',
@@ -4615,36 +4693,6 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                 scope: CardStyleScope.proxy,
                 compact: true,
               ),
-              name: group.name,
-              modeLabel: group.isChain
-                  ? '代理链'
-                  : poolModeBadgeLabel(context, poolSelectorOfMode(group.mode)),
-              modeColor: group.isChain
-                  ? AppColors.accentViolet
-                  : poolModeColor(context, poolSelectorOfMode(group.mode)),
-              regionCode: selected?.regionCode ?? '',
-              currentLabel: group.isChain
-                  ? (chainBroken
-                      ? '代理链不可用（有失效跳）'
-                      : chainNames.isEmpty
-                          ? '暂无跳'
-                          : chainNames.join(' → '))
-                  : '当前 ${selected?.name ?? switch (_currentByPoolId[group.id]?.basis) {
-                        CurrentExitBasis.direct => '直连',
-                        CurrentExitBasis.reject => '拦截',
-                        _ => '无',
-                      }}',
-              metaLine: '${memberIds.length}节点 · 健康 '
-                  '${group.candidateIds.map(_nodeById).where((ExitNode n) => n.latencyMs > 0 && n.score >= 70).length}'
-                  '${group.excludedIds.isEmpty ? '' : ' · 已排除 ${group.excludedIds.length}'}'
-                  '${_originRuleLabel(group) == null ? '' : ' · ${_originRuleLabel(group)}'}'
-                  '${pool != null && !pool.isDedicatedPool ? ' · 共用 ${boundPolicies.length} 条规则' : ''}',
-              timingLine: inactive ? '规则已关闭 · 不测速' : _poolTimingLine(group),
-              extraBadge: pool == null ? null : poolScopeLabel(context, pool),
-              latencyText: selected?.latencyLabel ?? '无',
-              latencyColor: selected == null || selected.latencyMs <= 0
-                  ? context.palette.textMuted
-                  : context.palette.latencyColor(selected.latencyMs),
               expanded: expanded,
               onTap: () => setState(
                 () => expanded

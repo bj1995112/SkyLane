@@ -146,16 +146,16 @@ void main() {
     final EngineController engine = EngineController(app: app);
     await tester.pumpWidget(_wrap(_dashboard(app, engine)));
     await tester.pump(const Duration(milliseconds: 300));
-    // Scroll the exit card into view.
-    await tester.scrollUntilVisible(find.text('自动'), 200,
+    // Scroll the exit card into view. Target the segment by key:
+    // pool cards on the same page also carry a bare '自动' mode
+    // badge, so find.text('自动') is ambiguous.
+    final Finder segment =
+        find.byKey(const ValueKey<String>('exit-mode-segment-auto'));
+    await tester.scrollUntilVisible(segment, 200,
         scrollable: find.byType(Scrollable).first);
     await tester.pump(const Duration(milliseconds: 300));
-    final Finder segment = find.ancestor(
-      of: find.text('自动'),
-      matching: find.byType(InkWell),
-    );
-    expect(segment, findsWidgets);
-    expect(tester.getSize(segment.first).height, greaterThanOrEqualTo(44));
+    expect(segment, findsOneWidget);
+    expect(tester.getSize(segment).height, greaterThanOrEqualTo(44));
 
     // Back to the top and enter card edit mode for the drag handle.
     await tester.drag(find.byType(ListView).first, const Offset(0, 2000));

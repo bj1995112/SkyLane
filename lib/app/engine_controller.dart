@@ -4359,8 +4359,13 @@ class EngineController extends ChangeNotifier {
   /// as-is; a retained template pool clones once into the
   /// dedicated pool. Renaming the rule ([name]) renames its
   /// dedicated pool to match (numeric suffix past collisions,
-  /// never a prompt). Mode is never stored on the rule: edit
-  /// the dedicated pool ([setPoolSelector] / [upsertPool]),
+  /// never a prompt). Changing the exit attribute away from
+  /// the dedicated pool — a true-shared binding, a bare
+  /// [clearPoolId], or a non-route [action] — auto-cleans the
+  /// old dedicated pool unless the default exit or other
+  /// wiring still references it. Mode is never stored on the
+  /// rule: edit the dedicated pool ([setPoolSelector] /
+  /// [upsertPool]),
   /// whose pin survives mode switches.
   void updatePolicy(
     String policyId, {
@@ -4569,6 +4574,29 @@ class EngineController extends ChangeNotifier {
         }
       }
     }
+    // Exit-attribute change leaves no residue: switching the
+    // disposition away from route （直连 / 拦截 / DNS） drops the
+    // whole exit wiring (binding, pin, chain, fallback) with
+    // it, and the old dedicated pool is auto-cleaned below —
+    // kept only when the default exit or other wiring still
+    // references it (see pruneDedicatedPoolResidue). A bare
+    // clearPoolId likewise abandons the dedicated pool. A
+    // direct pin alone is not an attribute change here (node
+    // pickers pin within the current exit), so its retained
+    // pool reference above stands.
+    final bool nonRoute = action != null && action.type != FlowActionType.route;
+    final bool abandonExit =
+        nonRoute || (clearPoolId && selectedNodeId == null);
+    if (nonRoute) {
+      out = out.copyWith(
+        clearPoolId: true,
+        selectorType: SelectorType.auto,
+        clearSelectedNodeId: true,
+        sharedExit: false,
+        chainHops: const <ChainHop>[],
+        clearFallback: true,
+      );
+    }
     // Final invariant sweep for the edited rule, whatever
     // branch ran (rename-only, action change, clearPoolId):
     // sharedExit survives only on a route, non-pin rule bound
@@ -4592,6 +4620,14 @@ class EngineController extends ChangeNotifier {
       ),
       stashCopyIdsToDrop,
     );
+    if (abandonExit || out.sharedExit) {
+      // True-shared binding and abandoned exits auto-clean
+      // the rule's old dedicated pool(s); a pool the default
+      // exit / fallback / hops / another rule / stashed
+      // wiring still references is kept, never dangled.
+      _profile =
+          pruneDedicatedPoolResidue(_profile, policyId, keepPoolId: out.poolId);
+    }
     if (ruleSetTags != null) {
       _profile = _withRuleSetsEnabled(_profile, ruleSetTags.toSet());
     }

@@ -22,8 +22,17 @@ import 'package:flutter/material.dart';
 /// editing always starts from a complete copy of the chosen
 /// template — never from a blank form.
 ///
+/// Only differences are ever written: a layer's patch is the
+/// sparse diff against the layer below (see
+/// [CardStylePatch.diffAgainst] and
+/// [CardStyleConfig.inheritedPatchFor]), so touching one slider
+/// stores one field — it never freezes a complete template copy
+/// into the config and blocks the layers below from showing
+/// through everywhere else.
+///
 /// Rendering lives in card_system.dart ([SkyCard] is re-exported
-/// from there together with this file), the collapsible editor in
+/// from there together with this file), the draft editor (sticky
+/// real-card preview, save / cancel / undo) in
 /// card_style_picker.dart. Nothing here touches existing pages;
 /// pages opt in by resolving a style and handing it to a card.
 
@@ -81,10 +90,7 @@ enum CardInfoField {
   status('状态', 'Status'),
   route('走向', 'Route'),
   latency('延迟', 'Latency'),
-  speed('速度', 'Speed'),
   traffic('流量', 'Traffic'),
-  connections('连接数', 'Connections'),
-  duration('时长', 'Duration'),
   node('节点', 'Node'),
   protocol('协议', 'Protocol'),
   region('地区', 'Region'),
@@ -102,34 +108,44 @@ enum CardInfoField {
     return null;
   }
 
-  /// Fields each info style shows when the user has not checked a
-  /// custom set. [CardInfoStyle.custom] uses [customDefaults]
-  /// until the user ticks their own fields.
-  static List<CardInfoField> defaultsFor(CardInfoStyle style) =>
-      switch (style) {
-        CardInfoStyle.compact => const <CardInfoField>[
-            CardInfoField.status,
-            CardInfoField.route,
-            CardInfoField.latency,
-            CardInfoField.speed,
-          ],
-        CardInfoStyle.badge => const <CardInfoField>[
-            CardInfoField.status,
-            CardInfoField.route,
-            CardInfoField.latency,
-            CardInfoField.protocol,
-            CardInfoField.region,
-          ],
-        CardInfoStyle.detailed => CardInfoField.values,
-        CardInfoStyle.custom => customDefaults,
-      };
+  /// Fields [style] shows on a [kind] card when the user has not
+  /// checked a custom set. Only fields that kind of card really
+  /// renders are ever returned, so 简洁 on a subscription card
+  /// keeps its traffic bar instead of hiding everything the card
+  /// has. [CardInfoStyle.custom] uses [customDefaults] (clipped
+  /// to the kind) until the user ticks their own fields.
+  static List<CardInfoField> defaultsFor(CardInfoStyle style,
+      [CardKind kind = CardKind.all]) {
+    List<CardInfoField> pick(List<CardInfoField> wanted) => <CardInfoField>[
+          for (final CardInfoField f in kind.fields)
+            if (wanted.contains(f)) f,
+        ];
+    return switch (style) {
+      CardInfoStyle.compact => pick(const <CardInfoField>[
+          CardInfoField.status,
+          CardInfoField.route,
+          CardInfoField.latency,
+          CardInfoField.traffic,
+        ]),
+      CardInfoStyle.badge => pick(const <CardInfoField>[
+          CardInfoField.status,
+          CardInfoField.route,
+          CardInfoField.latency,
+          CardInfoField.traffic,
+          CardInfoField.protocol,
+          CardInfoField.region,
+        ]),
+      CardInfoStyle.detailed => kind.fields,
+      CardInfoStyle.custom => pick(customDefaults),
+    };
+  }
 
   static const List<CardInfoField> customDefaults = <CardInfoField>[
     CardInfoField.status,
     CardInfoField.route,
     CardInfoField.latency,
-    CardInfoField.speed,
     CardInfoField.traffic,
+    CardInfoField.node,
   ];
 }
 
@@ -152,6 +168,91 @@ enum CardStyleScope {
     }
     return null;
   }
+}
+
+/// Which real card a style lands on. Each kind renders only its
+/// own [fields] — the editor offers exactly those checkboxes and
+/// previews that card, instead of offering every field on every
+/// card (速度 / 连接数 / 时长 were removed from [CardInfoField]
+/// for the same reason: no real card ever rendered them).
+enum CardKind {
+  rule('规则卡', 'Rule Card', <CardInfoField>[
+    CardInfoField.status,
+    CardInfoField.route,
+    CardInfoField.node,
+  ]),
+  pool('出口池卡', 'Pool Card', <CardInfoField>[
+    CardInfoField.status,
+    CardInfoField.route,
+    CardInfoField.latency,
+    CardInfoField.updatedAt,
+  ]),
+  node('节点卡', 'Node Card', <CardInfoField>[
+    CardInfoField.latency,
+    CardInfoField.protocol,
+    CardInfoField.region,
+  ]),
+  subscription('订阅卡', 'Subscription Card', <CardInfoField>[
+    CardInfoField.traffic,
+    CardInfoField.node,
+    CardInfoField.updatedAt,
+  ]),
+
+  /// The 代理 scope covers pool cards and node rows together.
+  proxy('代理卡', 'Proxy Cards', <CardInfoField>[
+    CardInfoField.status,
+    CardInfoField.route,
+    CardInfoField.latency,
+    CardInfoField.protocol,
+    CardInfoField.region,
+    CardInfoField.updatedAt,
+  ]),
+
+  /// The global layer: every field any real card renders.
+  all('全部卡片', 'All Cards', CardInfoField.values);
+
+  const CardKind(this.label, this.labelEn, this.fields);
+
+  final String label;
+  final String labelEn;
+
+  /// Fields this kind of card actually renders, catalog order.
+  final List<CardInfoField> fields;
+
+  /// The kind behind one layer: a slot id's prefix names its
+  /// card (`policy.` / `pool.` / `single.` / `node.` /
+  /// `subscription.`), otherwise the scope decides.
+  static CardKind of(
+      {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
+    if (slotId != null) {
+      if (slotId.startsWith('policy.')) return CardKind.rule;
+      if (slotId.startsWith('pool.') || slotId.startsWith('single.')) {
+        return CardKind.pool;
+      }
+      if (slotId.startsWith('node.')) return CardKind.node;
+      if (slotId.startsWith('subscription.')) return CardKind.subscription;
+    }
+    return switch (scope) {
+      CardStyleScope.global => CardKind.all,
+      CardStyleScope.rules => CardKind.rule,
+      CardStyleScope.proxy => CardKind.proxy,
+      CardStyleScope.subscription => CardKind.subscription,
+    };
+  }
+
+  /// Concrete cards a preview can show for this kind: the global
+  /// and proxy layers span several card types, so their editor
+  /// lets the user switch the preview between them.
+  List<CardKind> get previewKinds => switch (this) {
+        CardKind.all => const <CardKind>[
+            CardKind.pool,
+            CardKind.node,
+            CardKind.subscription,
+            CardKind.rule,
+          ],
+        CardKind.proxy => const <CardKind>[CardKind.pool, CardKind.node],
+        _ => <CardKind>[this],
+      };
 }
 
 /// Direction of the two-colour background gradient.
@@ -280,6 +381,7 @@ class CardCustomStyle {
     this.gradientStart,
     this.gradientEnd,
     this.gradientDirection,
+    this.gradientEnabled,
     this.cornerRadius,
     this.borderColor,
     this.borderWidth,
@@ -321,6 +423,13 @@ class CardCustomStyle {
   final Color? gradientStart;
   final Color? gradientEnd;
   final CardGradientDirection? gradientDirection;
+
+  /// 纯色 / 渐变 switch. Null keeps the legacy inference (a solid
+  /// colour with no gradient stop is solid, otherwise gradient);
+  /// an explicit false forces a solid fill even when a layer
+  /// below supplies gradient stops, which a sparse patch could
+  /// not otherwise switch off.
+  final bool? gradientEnabled;
 
   /// Corner radius, 0..40.
   final double? cornerRadius;
@@ -405,6 +514,7 @@ class CardCustomStyle {
       gradientStart == null &&
       gradientEnd == null &&
       gradientDirection == null &&
+      gradientEnabled == null &&
       cornerRadius == null &&
       borderColor == null &&
       borderWidth == null &&
@@ -443,6 +553,7 @@ class CardCustomStyle {
       gradientStart != null &&
       gradientEnd != null &&
       gradientDirection != null &&
+      gradientEnabled != null &&
       cornerRadius != null &&
       borderColor != null &&
       borderWidth != null &&
@@ -479,6 +590,7 @@ class CardCustomStyle {
         gradientStart: gradientStart ?? base.gradientStart,
         gradientEnd: gradientEnd ?? base.gradientEnd,
         gradientDirection: gradientDirection ?? base.gradientDirection,
+        gradientEnabled: gradientEnabled ?? base.gradientEnabled,
         cornerRadius: cornerRadius ?? base.cornerRadius,
         borderColor: borderColor ?? base.borderColor,
         borderWidth: borderWidth ?? base.borderWidth,
@@ -517,6 +629,7 @@ class CardCustomStyle {
     Object? gradientStart = _unset,
     Object? gradientEnd = _unset,
     Object? gradientDirection = _unset,
+    Object? gradientEnabled = _unset,
     Object? cornerRadius = _unset,
     Object? borderColor = _unset,
     Object? borderWidth = _unset,
@@ -561,6 +674,9 @@ class CardCustomStyle {
       gradientDirection: identical(gradientDirection, _unset)
           ? this.gradientDirection
           : gradientDirection as CardGradientDirection?,
+      gradientEnabled: identical(gradientEnabled, _unset)
+          ? this.gradientEnabled
+          : gradientEnabled as bool?,
       cornerRadius: identical(cornerRadius, _unset)
           ? this.cornerRadius
           : cornerRadius as double?,
@@ -647,6 +763,7 @@ class CardCustomStyle {
         gradientStart: gradientStart,
         gradientEnd: gradientEnd,
         gradientDirection: gradientDirection,
+        gradientEnabled: gradientEnabled,
         cornerRadius: _clampNum(cornerRadius, 0, 40),
         borderColor: borderColor,
         borderWidth: _clampNum(borderWidth, 0, 6),
@@ -686,6 +803,7 @@ class CardCustomStyle {
       if (s.gradientEnd != null) 'gradientEnd': s.gradientEnd!.toARGB32(),
       if (s.gradientDirection != null)
         'gradientDirection': s.gradientDirection!.name,
+      if (s.gradientEnabled != null) 'gradientEnabled': s.gradientEnabled,
       if (s.cornerRadius != null) 'cornerRadius': s.cornerRadius,
       if (s.borderColor != null) 'borderColor': s.borderColor!.toARGB32(),
       if (s.borderWidth != null) 'borderWidth': s.borderWidth,
@@ -728,6 +846,7 @@ class CardCustomStyle {
       gradientEnd: _colorOf(json['gradientEnd']),
       gradientDirection:
           CardGradientDirection.parse(json['gradientDirection'] as String?),
+      gradientEnabled: flag('gradientEnabled'),
       cornerRadius: _clampNum(json['cornerRadius'], 0, 40),
       borderColor: _colorOf(json['borderColor']),
       borderWidth: _clampNum(json['borderWidth'], 0, 6),
@@ -758,6 +877,127 @@ class CardCustomStyle {
     );
   }
 
+  /// Only the fields that differ from [base] — the sparse form
+  /// that gets written. A field equal to the baseline (template
+  /// or layer below) is dropped, so it keeps following that
+  /// baseline instead of being frozen at today's value.
+  CardCustomStyle diffAgainst(CardCustomStyle base) => CardCustomStyle(
+        backgroundColor:
+            backgroundColor != null && backgroundColor != base.backgroundColor
+                ? backgroundColor
+                : null,
+        backgroundOpacity: backgroundOpacity != null &&
+                backgroundOpacity != base.backgroundOpacity
+            ? backgroundOpacity
+            : null,
+        gradientStart:
+            gradientStart != null && gradientStart != base.gradientStart
+                ? gradientStart
+                : null,
+        gradientEnd: gradientEnd != null && gradientEnd != base.gradientEnd
+            ? gradientEnd
+            : null,
+        gradientDirection: gradientDirection != null &&
+                gradientDirection != base.gradientDirection
+            ? gradientDirection
+            : null,
+        gradientEnabled:
+            gradientEnabled != null && gradientEnabled != base.gradientEnabled
+                ? gradientEnabled
+                : null,
+        cornerRadius: cornerRadius != null && cornerRadius != base.cornerRadius
+            ? cornerRadius
+            : null,
+        borderColor: borderColor != null && borderColor != base.borderColor
+            ? borderColor
+            : null,
+        borderWidth: borderWidth != null && borderWidth != base.borderWidth
+            ? borderWidth
+            : null,
+        borderRainbow:
+            borderRainbow != null && borderRainbow != base.borderRainbow
+                ? borderRainbow
+                : null,
+        shadowStrength:
+            shadowStrength != null && shadowStrength != base.shadowStrength
+                ? shadowStrength
+                : null,
+        padding: padding != null && padding != base.padding ? padding : null,
+        showAccentBar:
+            showAccentBar != null && showAccentBar != base.showAccentBar
+                ? showAccentBar
+                : null,
+        accentBarColor:
+            accentBarColor != null && accentBarColor != base.accentBarColor
+                ? accentBarColor
+                : null,
+        accentBarWidth:
+            accentBarWidth != null && accentBarWidth != base.accentBarWidth
+                ? accentBarWidth
+                : null,
+        titleColor: titleColor != null && titleColor != base.titleColor
+            ? titleColor
+            : null,
+        titleFontSize:
+            titleFontSize != null && titleFontSize != base.titleFontSize
+                ? titleFontSize
+                : null,
+        subtitleColor:
+            subtitleColor != null && subtitleColor != base.subtitleColor
+                ? subtitleColor
+                : null,
+        subtitleFontSize: subtitleFontSize != null &&
+                subtitleFontSize != base.subtitleFontSize
+            ? subtitleFontSize
+            : null,
+        latencyColor: latencyColor != null && latencyColor != base.latencyColor
+            ? latencyColor
+            : null,
+        latencyFontSize:
+            latencyFontSize != null && latencyFontSize != base.latencyFontSize
+                ? latencyFontSize
+                : null,
+        badgeShape: badgeShape != null && badgeShape != base.badgeShape
+            ? badgeShape
+            : null,
+        badgeBackgroundColor: badgeBackgroundColor != null &&
+                badgeBackgroundColor != base.badgeBackgroundColor
+            ? badgeBackgroundColor
+            : null,
+        density: density != null && density != base.density ? density : null,
+        lineSpacing: lineSpacing != null && lineSpacing != base.lineSpacing
+            ? lineSpacing
+            : null,
+        fontScale:
+            fontScale != null && fontScale != base.fontScale ? fontScale : null,
+        blurSigma:
+            blurSigma != null && blurSigma != base.blurSigma ? blurSigma : null,
+        starField:
+            starField != null && starField != base.starField ? starField : null,
+        borderEffect: borderEffect != null && borderEffect != base.borderEffect
+            ? borderEffect
+            : null,
+        borderEffectSpeed: borderEffectSpeed != null &&
+                borderEffectSpeed != base.borderEffectSpeed
+            ? borderEffectSpeed
+            : null,
+        borderEffectIntensity: borderEffectIntensity != null &&
+                borderEffectIntensity != base.borderEffectIntensity
+            ? borderEffectIntensity
+            : null,
+        adaptiveHeight:
+            adaptiveHeight != null && adaptiveHeight != base.adaptiveHeight
+                ? adaptiveHeight
+                : null,
+        fixedHeight: fixedHeight != null && fixedHeight != base.fixedHeight
+            ? fixedHeight
+            : null,
+      );
+
+  /// JSON keys of the fields set on this (sparse) style — what
+  /// the editor's group headers use for their 已改动 dot.
+  Set<String> get setKeys => toJson().keys.toSet();
+
   @override
   bool operator ==(Object other) =>
       other is CardCustomStyle &&
@@ -766,6 +1006,7 @@ class CardCustomStyle {
       other.gradientStart == gradientStart &&
       other.gradientEnd == gradientEnd &&
       other.gradientDirection == gradientDirection &&
+      other.gradientEnabled == gradientEnabled &&
       other.cornerRadius == cornerRadius &&
       other.borderColor == borderColor &&
       other.borderWidth == borderWidth &&
@@ -801,6 +1042,7 @@ class CardCustomStyle {
         gradientStart,
         gradientEnd,
         gradientDirection,
+        gradientEnabled,
         cornerRadius,
         borderColor,
         borderWidth,
@@ -887,6 +1129,35 @@ class CardStylePatch {
     );
   }
 
+  /// This patch reduced to what actually differs from the layer
+  /// below ([inherited]): an appearance / info style / checked
+  /// set equal to the inherited one is dropped, and custom
+  /// values are diffed against [customBaseline] (the inherited
+  /// custom values laid over the effective template — the editor
+  /// passes that, since templates live in card_system.dart;
+  /// without it the inherited custom values alone are the
+  /// baseline). The result is what gets written: 只写改动.
+  CardStylePatch diffAgainst(CardStylePatch inherited,
+      {CardCustomStyle? customBaseline}) {
+    final CardCustomStyle customDiff = (custom ?? const CardCustomStyle())
+        .diffAgainst(
+            customBaseline ?? inherited.custom ?? const CardCustomStyle());
+    final Set<CardInfoField> inheritedChecked =
+        inherited.fields ?? CardInfoField.customDefaults.toSet();
+    return CardStylePatch(
+      appearance: appearance != null && appearance != inherited.appearance
+          ? appearance
+          : null,
+      infoStyle: infoStyle != null && infoStyle != inherited.infoStyle
+          ? infoStyle
+          : null,
+      fields: fields != null && !setEquals(fields, inheritedChecked)
+          ? fields
+          : null,
+      custom: customDiff.isEmpty ? null : customDiff,
+    );
+  }
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         if (appearance != null) 'appearance': appearance!.name,
         if (infoStyle != null) 'infoStyle': infoStyle!.name,
@@ -949,6 +1220,7 @@ class ResolvedCardStyle {
     required this.fields,
     required this.checkedFields,
     required this.custom,
+    this.kind = CardKind.all,
   });
 
   final CardAppearance appearance;
@@ -963,9 +1235,35 @@ class ResolvedCardStyle {
 
   final CardCustomStyle custom;
 
+  /// The card this style was resolved for; [fields] is already
+  /// clipped to what that kind of card renders.
+  final CardKind kind;
+
+  /// The same style as it lands on a [kind] card: appearance and
+  /// custom values unchanged, effective fields recomputed for
+  /// that kind. The editor previews the global / proxy layers on
+  /// each concrete card type through this.
+  ResolvedCardStyle forKind(CardKind kind) {
+    if (kind == this.kind) return this;
+    return ResolvedCardStyle(
+      appearance: appearance,
+      infoStyle: infoStyle,
+      fields: infoStyle == CardInfoStyle.custom
+          ? <CardInfoField>[
+              for (final CardInfoField f in kind.fields)
+                if (checkedFields.contains(f)) f,
+            ]
+          : CardInfoField.defaultsFor(infoStyle, kind),
+      checkedFields: checkedFields,
+      custom: custom,
+      kind: kind,
+    );
+  }
+
   @override
   bool operator ==(Object other) =>
       other is ResolvedCardStyle &&
+      other.kind == kind &&
       other.appearance == appearance &&
       other.infoStyle == infoStyle &&
       listEquals(other.fields, fields) &&
@@ -974,7 +1272,7 @@ class ResolvedCardStyle {
 
   @override
   int get hashCode => Object.hash(appearance, infoStyle, Object.hashAll(fields),
-      Object.hashAllUnordered(checkedFields), custom);
+      Object.hashAllUnordered(checkedFields), custom, kind);
 }
 
 /// The whole persisted card-style configuration: one global
@@ -1020,6 +1318,24 @@ class CardStyleConfig {
     return patch != null && !patch.isEmpty;
   }
 
+  /// Everything below one layer, merged: what that layer
+  /// inherits when it sets nothing. The global layer inherits
+  /// the factory default; a scope inherits factory < global; a
+  /// slot inherits factory < global < its scope. Diffing a
+  /// layer's patch against this (see [CardStylePatch.diffAgainst])
+  /// yields the sparse form that gets written.
+  CardStylePatch inheritedPatchFor(
+      {CardStyleScope scope = CardStyleScope.global, String? slotId}) {
+    CardStylePatch merged = factoryGlobal;
+    if (slotId == null && scope == CardStyleScope.global) return merged;
+    merged = global.mergeOver(merged);
+    if (slotId != null && scope != CardStyleScope.global) {
+      final CardStylePatch? scopePatch = scopes[scope];
+      if (scopePatch != null) merged = scopePatch.mergeOver(merged);
+    }
+    return merged;
+  }
+
   /// Layers factory < global < scope < slot into a renderable
   /// style. Pass [scope] for the card's area and/or [slotId] for
   /// one specific place.
@@ -1037,18 +1353,20 @@ class CardStyleConfig {
     final CardInfoStyle infoStyle = merged.infoStyle ?? CardInfoStyle.detailed;
     final Set<CardInfoField> checked =
         merged.fields ?? CardInfoField.customDefaults.toSet();
+    final CardKind kind = CardKind.of(scope: scope, slotId: slotId);
     final List<CardInfoField> effective = infoStyle == CardInfoStyle.custom
         ? <CardInfoField>[
-            for (final CardInfoField f in CardInfoField.values)
+            for (final CardInfoField f in kind.fields)
               if (checked.contains(f)) f,
           ]
-        : CardInfoField.defaultsFor(infoStyle);
+        : CardInfoField.defaultsFor(infoStyle, kind);
     return ResolvedCardStyle(
       appearance: merged.appearance ?? CardAppearance.creamGradient,
       infoStyle: infoStyle,
       fields: effective,
       checkedFields: checked,
       custom: (merged.custom ?? const CardCustomStyle()).sanitized(),
+      kind: kind,
     );
   }
 

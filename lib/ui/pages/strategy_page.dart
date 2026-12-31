@@ -530,8 +530,9 @@ class _StrategyPageState extends State<StrategyPage> {
   /// Expanded pool ids (view-only state).
   final Set<String> _expandedPools = <String>{};
 
-  /// Expanded rule-card ids; collapsed by default to name +
-  /// 出口走向， tap expands 匹配/当前 info and edit operations.
+  /// Expanded rule-card ids; collapsed by default to one
+  /// line of 走向 （名称 → 出口）, tap expands the full-width
+  /// 处置/匹配/出口/当前 fields and the single edit button.
   final Set<String> _expandedPolicies = <String>{};
 
   /// Expanded single-exit row ids (policy id).
@@ -2279,9 +2280,9 @@ class _StrategyPageState extends State<StrategyPage> {
                 ),
                 Text(
                   context.pick(
-                      '从上往下首中即停 · 拖拽调序 · 点卡展开信息与编辑',
+                      '从上往下首中即停 · 拖拽调序 · 点卡展开字段与编辑',
                       'First match wins · drag to reorder · '
-                          'row and conditions open the same editor'),
+                          'tap a card to expand its fields and edit'),
                   style: AppText.of(context)
                       .bodySmall(context.palette.textSecondary),
                 ),
@@ -2443,18 +2444,18 @@ class _StrategyPageState extends State<StrategyPage> {
       {bool draggable = true}) {
     final bool catchAll = _isCatchAll(policy);
     final String behaviour = _behaviourLabelOf(policy);
-    // 走向信息完整：匹配（条件实际值）/ 出口（池名 + 默认·专属·
-    // 共用口径）/ 当前（引擎同一解析的当前节点），三行全展示、
-    // 全折行，不计数代替、不截断。固定单节点 inside a chain is
-    // inert except the REJECT sentinel, mirroring the compiler.
+    // 折叠一行走向（名称 → 出口，默认出口标明）；展开后
+    // 处置 / 匹配（条件实际值）/ 出口（池名 + 默认·专属·共用
+    // 口径）/ 当前（引擎同一解析的当前节点）整宽字段全折行，
+    // 不计数代替。固定单节点 inside a chain is inert except
+    // the REJECT sentinel, mirroring the compiler.
     final ExitPool? exitPool = policy.action.type == FlowActionType.route
         ? _profile.poolOrPreservedById(policy.poolId)
         : null;
     final bool effectivePin = policy.hasDirectPin &&
         (!policy.chainEnabled || policy.directNodeId == kRejectMemberId);
-    final bool isDefaultExit = exitPool != null &&
-        !_profile.finalDirect &&
-        _profile.finalPoolId == exitPool.id;
+    final bool isDefaultExit =
+        exitPool != null && _profile.isDefaultExitPool(exitPool.id);
     final String exitKindSuffix = exitPool == null
         ? ''
         : exitPool.isDedicatedPool
@@ -2487,29 +2488,65 @@ class _StrategyPageState extends State<StrategyPage> {
     final ResolvedCardStyle? style =
         _cardStyle(CardStyleScope.rules, 'policy.${policy.id}');
     final bool expanded = _expandedPolicies.contains(policy.id);
-    final Widget cardBody = Material(
-      color: AppColors.transparent,
-      child: InkWell(
-        key: ValueKey<String>('policy-toggle-${policy.id}'),
-        onTap: () => setState(() => expanded
-            ? _expandedPolicies.remove(policy.id)
-            : _expandedPolicies.add(policy.id)),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(
-              AppSpacing.lg, AppSpacing.s13, AppSpacing.sm, AppSpacing.s13),
+    // Collapsed: exactly one line of 走向 — 名称 → 出口 (the
+    // default exit is labelled inside the exit text), both
+    // sides ellipsizing instead of wrapping the card taller.
+    // Expanded: the name wraps in full in the header, then
+    // the 处置 / 匹配 / 出口 / 当前 fields span the card's
+    // full width below the header — never squeezed beside
+    // the switch / drag handle — wrapping in full, with a
+    // single 编辑规则 button. Conditions live inside that
+    // editor; there is no separate 编辑条件 entry.
+    Widget fieldRow(String label, String value) => Padding(
+          padding: const EdgeInsets.only(bottom: AppSpacing.xs),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              Container(
-                width: 4,
-                height: 40,
-                decoration: BoxDecoration(
-                  color: policy.enabled
-                      ? behaviourColor
-                      : behaviourColor.withValues(alpha: 0.3),
-                  borderRadius: BorderRadius.circular(AppRadius.xxs),
+              SizedBox(
+                width: 44,
+                child: Text(
+                  label,
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textMuted)
+                      .copyWith(
+                          fontSize: AppType.labelLarge,
+                          fontWeight: FontWeight.w700),
                 ),
               ),
-              const SizedBox(width: AppSpacing.md),
+              Expanded(
+                child: Text(
+                  value,
+                  softWrap: true,
+                  overflow: TextOverflow.visible,
+                  style: AppText.of(context)
+                      .bodySmall(context.palette.textSecondary)
+                      .copyWith(fontSize: AppType.labelLarge),
+                ),
+              ),
+            ],
+          ),
+        );
+    // Narrow cards (320px): the one-line route must not
+    // squeeze the rule name to a stub beside switch + drag,
+    // so the index drops, controls compact and the name
+    // takes the larger flex share.
+    final Widget header = LayoutBuilder(
+      builder: (BuildContext context, BoxConstraints constraints) {
+        final bool narrow = constraints.maxWidth < 320;
+        return Row(
+          children: <Widget>[
+            Container(
+              width: 4,
+              height: 40,
+              decoration: BoxDecoration(
+                color: policy.enabled
+                    ? behaviourColor
+                    : behaviourColor.withValues(alpha: 0.3),
+                borderRadius: BorderRadius.circular(AppRadius.xxs),
+              ),
+            ),
+            SizedBox(width: narrow ? AppSpacing.sm : AppSpacing.md),
+            if (!narrow)
               ConstrainedBox(
                 constraints: const BoxConstraints(minWidth: 22),
                 child: Text(
@@ -2524,13 +2561,11 @@ class _StrategyPageState extends State<StrategyPage> {
                   ),
                 ),
               ),
-              Expanded(
-                child: Opacity(
-                  opacity: policy.enabled ? 1 : 0.45,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Wrap(
+            Expanded(
+              child: Opacity(
+                opacity: policy.enabled ? 1 : 0.45,
+                child: expanded
+                    ? Wrap(
                         spacing: AppSpacing.sm,
                         runSpacing: AppSpacing.xxs,
                         crossAxisAlignment: WrapCrossAlignment.center,
@@ -2571,164 +2606,216 @@ class _StrategyPageState extends State<StrategyPage> {
                               ),
                             ),
                         ],
+                      )
+                    : Row(
+                        key: ValueKey<String>('policy-route-${policy.id}'),
+                        children: <Widget>[
+                          Flexible(
+                            flex: 3,
+                            child: Text(
+                              policy.name,
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.of(context).body().copyWith(
+                                  fontSize: AppType.title,
+                                  fontWeight: FontWeight.w700),
+                            ),
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: AppSpacing.xs),
+                            child: Icon(
+                              Icons.arrow_forward,
+                              size: 14,
+                              color: context.palette.textMuted,
+                            ),
+                          ),
+                          Flexible(
+                            flex: 2,
+                            child: Text(
+                              '$exitLabel$frontLabel'
+                              '${catchAll ? '（兜底）' : ''}',
+                              maxLines: 1,
+                              softWrap: false,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.of(context)
+                                  .bodySmall(context.palette.textSecondary)
+                                  .copyWith(fontSize: AppType.labelLarge),
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: AppSpacing.s3),
-                      if (!expanded)
-                        // Collapsed route summary: 出口走向 only.
-                        Text(
-                          '出口：$exitLabel$frontLabel',
-                          softWrap: true,
-                          overflow: TextOverflow.visible,
-                          style: AppText.of(context)
-                              .bodySmall(context.palette.textSecondary)
-                              .copyWith(fontSize: AppType.labelLarge),
-                        )
-                      else if (style == null)
-                        // 匹配 / 出口 / 当前 each on its own
-                        // line, wrapping in full: no maxLines,
-                        // no ellipsis, however long the
-                        // condition values or node names are.
-                        for (final String line in <String>[
-                          '匹配：'
-                              '${policy.flowClass.name.trim().isEmpty ? '' : '${policy.flowClass.name} · '}'
-                              '${_classDetail(policy.flowClass)}',
-                          '出口：$exitLabel$frontLabel',
-                          '当前：$currentLabel',
-                        ])
-                          Text(
-                            line,
-                            softWrap: true,
-                            overflow: TextOverflow.visible,
-                            style: AppText.of(context)
-                                .bodySmall(context.palette.textSecondary)
-                                .copyWith(fontSize: AppType.labelLarge),
-                          )
-                      else
-                        // 信息样式：匹配/出口是走向字段，
-                        // 当前是节点字段；简洁/徽标只留走向，
-                        // 详细三行全显，自定义按勾选。
-                        CardInfoView(
-                          style: style,
-                          items: <CardInfoItem>[
-                            CardInfoItem(
-                              field: CardInfoField.route,
-                              label: context.pick('匹配', 'Match'),
-                              value:
-                                  '${policy.flowClass.name.trim().isEmpty ? '' : '${policy.flowClass.name} · '}'
-                                  '${_classDetail(policy.flowClass)}',
-                            ),
-                            CardInfoItem(
-                              field: CardInfoField.route,
-                              label: context.pick('出口', 'Exit'),
-                              value: '$exitLabel$frontLabel',
-                            ),
-                            CardInfoItem(
-                              field: CardInfoField.node,
-                              label: context.pick('当前', 'Current'),
-                              value: currentLabel,
-                            ),
-                            CardInfoItem(
-                              field: CardInfoField.status,
-                              label: context.pick('状态', 'Status'),
-                              value: policy.enabled
-                                  ? context.pick('已启用', 'Enabled')
-                                  : context.pick('已关闭', 'Disabled'),
-                            ),
-                          ],
-                        ),
-                      if (expanded) ...<Widget>[
-                        const SizedBox(height: AppSpacing.sm),
-                        Wrap(
-                          spacing: AppSpacing.sm,
-                          runSpacing: AppSpacing.sm,
-                          children: <Widget>[
-                            FilledButton.tonalIcon(
-                              key: ValueKey<String>('policy-edit-${policy.id}'),
-                              onPressed: () => _editPolicy(policy),
-                              icon: const Icon(Icons.edit_outlined, size: 16),
-                              label: Text(context.pick('编辑规则', 'Edit rule')),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () =>
-                                  _editPolicy(policy, focusConditions: true),
-                              icon: const Icon(Icons.hub_outlined, size: 16),
-                              label:
-                                  Text(context.pick('编辑条件', 'Edit conditions')),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ],
-                  ),
+              ),
+            ),
+            if (expanded)
+              CardStyleEntryButton(
+                slotId: 'policy.${policy.id}',
+                slotLabel: policy.name,
+                scope: CardStyleScope.rules,
+                compact: true,
+              ),
+            Icon(
+              expanded ? Icons.expand_less : Icons.expand_more,
+              size: 20,
+              color: context.palette.textMuted,
+            ),
+            skyIosSwitch(
+              context,
+              compact: narrow,
+              value: policy.enabled,
+              onChanged: (bool v) {
+                final bool moved = _engine.setPolicyEnabled(policy.id, v);
+                if (v && moved) {
+                  showSkySnackBar(
+                    context,
+                    context.pick(
+                      '已启用，并移到国内直连等宽分类前面，避免被遮蔽',
+                      'Enabled and moved ahead of the broad '
+                          'category rules so it is not shadowed',
+                    ),
+                  );
+                }
+              },
+            ),
+            if (catchAll)
+              SizedBox(
+                width: narrow ? 40 : 44,
+                height: 44,
+                child: Icon(
+                  Icons.lock_outline,
+                  size: 18,
+                  color: context.palette.textMuted,
                 ),
-              ),
-              if (expanded)
-                CardStyleEntryButton(
-                  slotId: 'policy.${policy.id}',
-                  slotLabel: policy.name,
-                  scope: CardStyleScope.rules,
-                  compact: true,
+              )
+            else if (!draggable)
+              IconButton(
+                tooltip:
+                    context.pick('搜索时不可拖拽', 'Dragging is off while searching'),
+                constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                onPressed: () => showSkySnackBar(
+                  context,
+                  context.pick('搜索时不可拖拽，清空搜索后恢复调序',
+                      'Clear the search to drag-reorder again'),
                 ),
-              Icon(
-                expanded ? Icons.expand_less : Icons.expand_more,
-                size: 20,
-                color: context.palette.textMuted,
-              ),
-              skyIosSwitch(
-                context,
-                value: policy.enabled,
-                onChanged: (bool v) {
-                  final bool moved = _engine.setPolicyEnabled(policy.id, v);
-                  if (v && moved) {
-                    showSkySnackBar(
-                      context,
-                      context.pick(
-                        '已启用，并移到国内直连等宽分类前面，避免被遮蔽',
-                        'Enabled and moved ahead of the broad '
-                            'category rules so it is not shadowed',
-                      ),
-                    );
-                  }
-                },
-              ),
-              if (catchAll)
-                SizedBox(
-                  width: 44,
+                icon: Icon(
+                  Icons.drag_indicator,
+                  size: 22,
+                  color: context.palette.textMuted.withValues(alpha: 0.35),
+                ),
+              )
+            else
+              ReorderableDragStartListener(
+                index: index,
+                child: SizedBox(
+                  width: narrow ? 40 : 44,
                   height: 44,
                   child: Icon(
-                    Icons.lock_outline,
-                    size: 18,
-                    color: context.palette.textMuted,
-                  ),
-                )
-              else if (!draggable)
-                IconButton(
-                  tooltip: context.pick(
-                      '搜索时不可拖拽', 'Dragging is off while searching'),
-                  constraints:
-                      const BoxConstraints(minWidth: 44, minHeight: 44),
-                  onPressed: () => showSkySnackBar(
-                    context,
-                    context.pick('搜索时不可拖拽，清空搜索后恢复调序',
-                        'Clear the search to drag-reorder again'),
-                  ),
-                  icon: Icon(
                     Icons.drag_indicator,
                     size: 22,
-                    color: context.palette.textMuted.withValues(alpha: 0.35),
+                    color: context.palette.textMuted,
                   ),
-                )
-              else
-                ReorderableDragStartListener(
-                  index: index,
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: Icon(
-                      Icons.drag_indicator,
-                      size: 22,
-                      color: context.palette.textMuted,
-                    ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+    final Widget cardBody = Material(
+      color: AppColors.transparent,
+      child: InkWell(
+        key: ValueKey<String>('policy-toggle-${policy.id}'),
+        onTap: () => setState(() => expanded
+            ? _expandedPolicies.remove(policy.id)
+            : _expandedPolicies.add(policy.id)),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg, AppSpacing.s13, AppSpacing.sm, AppSpacing.s13),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              header,
+              if (expanded)
+                Padding(
+                  // Full card width: the outer right padding is
+                  // sm, so sm more aligns fields with the left
+                  // lg inset instead of the header controls.
+                  padding: const EdgeInsets.only(
+                      top: AppSpacing.sm, right: AppSpacing.sm),
+                  child: Column(
+                    key: ValueKey<String>('policy-fields-${policy.id}'),
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      Opacity(
+                        opacity: policy.enabled ? 1 : 0.45,
+                        child: style == null
+                            ? Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: <Widget>[
+                                  fieldRow(
+                                    context.pick('处置', 'Action'),
+                                    '$behaviour · '
+                                    '${policy.enabled ? context.pick('已启用', 'Enabled') : context.pick('已关闭', 'Disabled')}',
+                                  ),
+                                  fieldRow(
+                                    context.pick('匹配', 'Match'),
+                                    '${policy.flowClass.name.trim().isEmpty ? '' : '${policy.flowClass.name} · '}'
+                                    '${_classDetail(policy.flowClass)}',
+                                  ),
+                                  fieldRow(
+                                    context.pick('出口', 'Exit'),
+                                    '$exitLabel$frontLabel',
+                                  ),
+                                  fieldRow(
+                                    context.pick('当前', 'Current'),
+                                    currentLabel,
+                                  ),
+                                ],
+                              )
+                            // 信息样式：匹配/出口是走向字段，
+                            // 当前是节点字段；简洁/徽标只留走向，
+                            // 详细全显，自定义按勾选。字段区
+                            // 同样整宽，不再被表头控件挤压。
+                            : CardInfoView(
+                                style: style,
+                                items: <CardInfoItem>[
+                                  CardInfoItem(
+                                    field: CardInfoField.route,
+                                    label: context.pick('匹配', 'Match'),
+                                    value:
+                                        '${policy.flowClass.name.trim().isEmpty ? '' : '${policy.flowClass.name} · '}'
+                                        '${_classDetail(policy.flowClass)}',
+                                  ),
+                                  CardInfoItem(
+                                    field: CardInfoField.route,
+                                    label: context.pick('出口', 'Exit'),
+                                    value: '$exitLabel$frontLabel',
+                                  ),
+                                  CardInfoItem(
+                                    field: CardInfoField.node,
+                                    label: context.pick('当前', 'Current'),
+                                    value: currentLabel,
+                                  ),
+                                  CardInfoItem(
+                                    field: CardInfoField.status,
+                                    label: context.pick('状态', 'Status'),
+                                    value: '$behaviour · '
+                                        '${policy.enabled ? context.pick('已启用', 'Enabled') : context.pick('已关闭', 'Disabled')}',
+                                  ),
+                                ],
+                              ),
+                      ),
+                      const SizedBox(height: AppSpacing.sm),
+                      FilledButton.tonalIcon(
+                        key: ValueKey<String>('policy-edit-${policy.id}'),
+                        onPressed: () => _editPolicy(policy),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(44),
+                        ),
+                        icon: const Icon(Icons.edit_outlined, size: 16),
+                        label: Text(context.pick('编辑规则', 'Edit rule')),
+                      ),
+                    ],
                   ),
                 ),
             ],
@@ -7808,11 +7895,11 @@ class _StrategyPageState extends State<StrategyPage> {
   }
 
   /// Unified rule editor: name, placement (new rules), match
-  /// conditions and exit in one sheet. Row tap and the condition
-  /// icon open this same editor.
+  /// conditions and exit in one sheet — the rule card's single
+  /// 编辑规则 button opens it; there is no separate condition
+  /// entry.
   Future<void> _editPolicy(FlowPolicy? policy,
-      {bool focusConditions = false,
-      String? prefillName,
+      {String? prefillName,
       String? prefillDomain,
       String? prefillPackage,
       List<String> prefillDomains = const <String>[],
@@ -7958,8 +8045,6 @@ class _StrategyPageState extends State<StrategyPage> {
         _profile.policies.any((FlowPolicy p) => p.id == 'policy-cn');
     NewRulePlacement placement =
         hasCnDirect ? NewRulePlacement.afterCn : NewRulePlacement.end;
-    final GlobalKey conditionSectionKey = GlobalKey();
-    bool focusScheduled = false;
     String behaviour = policy == null
         ? 'proxy'
         : switch (policy.action.type) {
@@ -7968,6 +8053,7 @@ class _StrategyPageState extends State<StrategyPage> {
             FlowActionType.dns => 'dns',
             FlowActionType.route => 'proxy',
           };
+    final String originalBehaviour = behaviour;
     // Exclusive-pool model: a rule that selects a pool clones
     // that template pool into its own exclusive pool on first
     // save and afterwards only ever edits that exclusive pool
@@ -8022,6 +8108,22 @@ class _StrategyPageState extends State<StrategyPage> {
                     !boundIsOwnPool)
             ? 'shared'
             : 'dedicated';
+    final String originalExitKind = exitKind;
+    // 改出口属性 = 处置 chips 变了（代理 ↔ 直连/拦截），或
+    // 明确点了专属/共用/固定单节点 chips 换属性。保存时旧
+    // 专属池自动清理、旧绑定不残留（见 save 处
+    // pruneDedicatedPoolResidue）。面板里点一个节点 / 切
+    // 手动模式只是当前出口内选节点（pin），不是改属性：
+    // 保留池引用，切回池模式还是原池。没改属性的保存
+    // （含只换节点、只改条件）原样保留残留专属池，打开
+    // 编辑器本身什么都不动。切过去又切回来等于没改。
+    bool explicitExitKindSwitch = false;
+    bool exitAttributeChanged() =>
+        policy != null &&
+        (behaviour != originalBehaviour ||
+            (explicitExitKindSwitch &&
+                behaviour == 'proxy' &&
+                exitKind != originalExitKind));
     bool dedicatedNameTouched = false;
     // 专属池默认不出现在共用下拉里：只有用户打开「显示专属池」
     // 开关才列出（选后改共用）。Opening a rule whose bound exit
@@ -8032,17 +8134,20 @@ class _StrategyPageState extends State<StrategyPage> {
     // 共用下拉命名：默认出口池标「默认出口 · 池名」，每项都带
     // 「N条规则在用」，一眼看出改它会牵动几条规则。
     String sharedPoolOptionLabel(ExitPool p) =>
-        '${!_profile.finalDirect && _profile.finalPoolId == p.id ? '默认出口 · ' : ''}'
+        '${_profile.isDefaultExitPool(p.id) ? '默认出口 · ' : ''}'
         '${p.name} · ${_profile.policiesUsingPool(p.id).length}条规则在用';
     // The one dedicated entry that may show with the switch off:
     // this rule's own current binding, labelled as such (never a
-    // plain name masquerading as a shared pool).
+    // plain name masquerading as a shared pool), with the
+    // default-exit mark when it is the default exit.
     String boundFallbackOptionLabel(String id) {
       final ExitPool? bound = _profile.poolOrPreservedById(id);
       if (bound == null) return '失效出口（原绑定）';
+      final String prefix =
+          _profile.isDefaultExitPool(bound.id) ? '默认出口 · ' : '';
       return bound.isDedicatedPool
-          ? '${bound.name}（专属 · 当前绑定）'
-          : '${bound.name}（当前绑定）';
+          ? '$prefix${bound.name}（专属 · 当前绑定）'
+          : '$prefix${bound.name}（当前绑定）';
     }
 
     final TextEditingController dedicatedNameController = TextEditingController(
@@ -8255,17 +8360,6 @@ class _StrategyPageState extends State<StrategyPage> {
           dirty: () => dirty(),
           child: StatefulBuilder(
             builder: (BuildContext context, StateSetter setSheetState) {
-              if (focusConditions && !focusScheduled) {
-                focusScheduled = true;
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  final BuildContext? target =
-                      conditionSectionKey.currentContext;
-                  if (target != null) {
-                    Scrollable.ensureVisible(target,
-                        duration: AppMotion.slow, alignment: 0.05);
-                  }
-                });
-              }
               final ExitPool? pool = syntheticDedicated()
                   ? ExitPool(
                       id: '__new_exit__',
@@ -8308,6 +8402,25 @@ class _StrategyPageState extends State<StrategyPage> {
                   ownPool != null && poolId == ownPool.id
                       ? ownPool.originPoolId
                       : null;
+              // 改出口属性的清理/保留说明，保存前明示：旧专属池
+              // 自动清理；但它若是默认出口（未命中规则的流量
+              // 还走它）或被其他接线引用，则保留并标明。
+              final bool ownIsDefaultExit =
+                  ownPool != null && _profile.isDefaultExitPool(ownPool.id);
+              final bool abandoningOwnPool = ownPool != null &&
+                  (behaviour != 'proxy' ||
+                      poolId != ownPool.id ||
+                      (exitKind == 'single' && !draftMembersEdited));
+              final String cleanupNote =
+                  !exitAttributeChanged() || !abandoningOwnPool
+                      ? ''
+                      : ownIsDefaultExit
+                          ? '原专属池「${ownPool.name}」是默认出口，未命中规则的流量还走它，保存后保留不删。'
+                          : '保存后旧专属池自动清理（被默认出口或其他规则引用时保留）。';
+              final String selectedDefaultNote =
+                  _profile.isDefaultExitPool(poolId)
+                      ? '所选是默认出口，未命中任何规则的流量也走它。'
+                      : '';
               return Padding(
                 padding: EdgeInsets.only(
                   bottom: MediaQuery.of(context).viewInsets.bottom,
@@ -8399,118 +8512,111 @@ class _StrategyPageState extends State<StrategyPage> {
                             ),
                         ],
                         const SizedBox(height: AppSpacing.md),
-                        Container(
-                          key: conditionSectionKey,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              context.pick('1 匹配什么', '1 Match what'),
+                              style: AppText.of(context).caption(),
+                            ),
+                            if (policy != null && !policy.enabled)
+                              Padding(
+                                padding:
+                                    const EdgeInsets.only(top: AppSpacing.xs),
+                                child: Text(
+                                  context.pick(
+                                    '这条规则已停用：打开下方「启用」保存后才生效。',
+                                    'This rule is disabled: turn on Enabled below and save for it to take effect.',
+                                  ),
+                                  style: AppText.of(context)
+                                      .bodySmall(context.palette.danger),
+                                ),
+                              ),
+                            const SizedBox(height: AppSpacing.xs),
+                            if (_profile.policies.isNotEmpty)
+                              _dropdownField<String>(
+                                label: context.pick('只复制条件（不复制出口）',
+                                    'Copy conditions only (not the exit)'),
+                                value: copySourceId,
+                                options: <(String, String)>[
+                                  (
+                                    '',
+                                    context.pick(
+                                        '不复制，自己填', 'No copy, fill in myself')
+                                  ),
+                                  for (final FlowPolicy p
+                                      in _profile.policies.take(200))
+                                    if (p.id != policy?.id)
+                                      (p.id, p.flowClass.name),
+                                ],
+                                onChanged: (String v) {
+                                  if (v.isEmpty) {
+                                    setSheetState(() => copySourceId = '');
+                                    return;
+                                  }
+                                  final FlowPolicy source = _profile.policies
+                                      .firstWhere((FlowPolicy p) => p.id == v);
+                                  final List<ConditionRow> oldRows =
+                                      conditionRows;
+                                  setSheetState(() {
+                                    copySourceId = v;
+                                    conditionBase = source.flowClass;
+                                    logic = source.flowClass.logic;
+                                    invert = source.flowClass.invert;
+                                    allConditions =
+                                        classConditions(source.flowClass);
+                                    hiddenConditions =
+                                        allConditions.length > editableCap
+                                            ? allConditions.sublist(editableCap)
+                                            : const <(String, String)>[];
+                                    conditionRows = (allConditions.length >
+                                                editableCap
+                                            ? allConditions.sublist(
+                                                0, editableCap)
+                                            : allConditions)
+                                        .map(((String, String) r) => (
+                                              r.$1,
+                                              TextEditingController(text: r.$2)
+                                            ))
+                                        .toList();
+                                  });
+                                  Future<void>.delayed(AppMotion.slow, () {
+                                    for (final ConditionRow r in oldRows) {
+                                      r.$2.dispose();
+                                    }
+                                  });
+                                },
+                              ),
+                            const SizedBox(height: AppSpacing.sm),
+                            ChoiceChips(
+                              options: const <String>['任一命中', '全部命中'],
+                              selected: logic == FlowLogic.or ? '任一命中' : '全部命中',
+                              onSelected: (String v) => setSheetState(
+                                () => logic =
+                                    v == '任一命中' ? FlowLogic.or : FlowLogic.and,
+                              ),
+                            ),
+                            _switchRow(
+                              title: '取反',
+                              subtitle: '命中时不算这条',
+                              value: invert,
+                              onChanged: (bool v) =>
+                                  setSheetState(() => invert = v),
+                            ),
+                            if (hiddenConditions.isNotEmpty)
                               Text(
-                                context.pick('1 匹配什么', '1 Match what'),
+                                '共 ${allConditions.length} 条条件，此处编辑前 '
+                                '$editableCap 条，其余 ${hiddenConditions.length} '
+                                '条原样保留',
                                 style: AppText.of(context).caption(),
                               ),
-                              if (policy != null && !policy.enabled)
-                                Padding(
-                                  padding:
-                                      const EdgeInsets.only(top: AppSpacing.xs),
-                                  child: Text(
-                                    context.pick(
-                                      '这条规则已停用：打开下方「启用」保存后才生效。',
-                                      'This rule is disabled: turn on Enabled below and save for it to take effect.',
-                                    ),
-                                    style: AppText.of(context)
-                                        .bodySmall(context.palette.danger),
-                                  ),
-                                ),
-                              const SizedBox(height: AppSpacing.xs),
-                              if (_profile.policies.isNotEmpty)
-                                _dropdownField<String>(
-                                  label: context.pick('只复制条件（不复制出口）',
-                                      'Copy conditions only (not the exit)'),
-                                  value: copySourceId,
-                                  options: <(String, String)>[
-                                    (
-                                      '',
-                                      context.pick(
-                                          '不复制，自己填', 'No copy, fill in myself')
-                                    ),
-                                    for (final FlowPolicy p
-                                        in _profile.policies.take(200))
-                                      if (p.id != policy?.id)
-                                        (p.id, p.flowClass.name),
-                                  ],
-                                  onChanged: (String v) {
-                                    if (v.isEmpty) {
-                                      setSheetState(() => copySourceId = '');
-                                      return;
-                                    }
-                                    final FlowPolicy source = _profile.policies
-                                        .firstWhere(
-                                            (FlowPolicy p) => p.id == v);
-                                    final List<ConditionRow> oldRows =
-                                        conditionRows;
-                                    setSheetState(() {
-                                      copySourceId = v;
-                                      conditionBase = source.flowClass;
-                                      logic = source.flowClass.logic;
-                                      invert = source.flowClass.invert;
-                                      allConditions =
-                                          classConditions(source.flowClass);
-                                      hiddenConditions = allConditions.length >
-                                              editableCap
-                                          ? allConditions.sublist(editableCap)
-                                          : const <(String, String)>[];
-                                      conditionRows =
-                                          (allConditions.length > editableCap
-                                                  ? allConditions.sublist(
-                                                      0, editableCap)
-                                                  : allConditions)
-                                              .map(((String, String) r) => (
-                                                    r.$1,
-                                                    TextEditingController(
-                                                        text: r.$2)
-                                                  ))
-                                              .toList();
-                                    });
-                                    Future<void>.delayed(AppMotion.slow, () {
-                                      for (final ConditionRow r in oldRows) {
-                                        r.$2.dispose();
-                                      }
-                                    });
-                                  },
-                                ),
-                              const SizedBox(height: AppSpacing.sm),
-                              ChoiceChips(
-                                options: const <String>['任一命中', '全部命中'],
-                                selected:
-                                    logic == FlowLogic.or ? '任一命中' : '全部命中',
-                                onSelected: (String v) => setSheetState(
-                                  () => logic = v == '任一命中'
-                                      ? FlowLogic.or
-                                      : FlowLogic.and,
-                                ),
-                              ),
-                              _switchRow(
-                                title: '取反',
-                                subtitle: '命中时不算这条',
-                                value: invert,
-                                onChanged: (bool v) =>
-                                    setSheetState(() => invert = v),
-                              ),
-                              if (hiddenConditions.isNotEmpty)
-                                Text(
-                                  '共 ${allConditions.length} 条条件，此处编辑前 '
-                                  '$editableCap 条，其余 ${hiddenConditions.length} '
-                                  '条原样保留',
-                                  style: AppText.of(context).caption(),
-                                ),
-                              ConditionRowsEditor(
-                                rows: conditionRows,
-                                ruleSetTags: ruleSetTags,
-                                logic: logic,
-                                onChanged: () => setSheetState(() {}),
-                              ),
-                            ],
-                          ),
+                            ConditionRowsEditor(
+                              rows: conditionRows,
+                              ruleSetTags: ruleSetTags,
+                              logic: logic,
+                              onChanged: () => setSheetState(() {}),
+                            ),
+                          ],
                         ),
                         const SizedBox(height: AppSpacing.sm),
                         const SizedBox(height: AppSpacing.md),
@@ -8539,6 +8645,14 @@ class _StrategyPageState extends State<StrategyPage> {
                             };
                           }),
                         ),
+                        if (behaviour != 'proxy' && exitAttributeChanged())
+                          Padding(
+                            padding: const EdgeInsets.only(top: AppSpacing.xs),
+                            child: Text(
+                              '保存后清掉原出口绑定，不残留。$cleanupNote',
+                              style: AppText.of(context).caption(),
+                            ),
+                          ),
                         if (behaviour == 'proxy') ...<Widget>[
                           const SizedBox(height: AppSpacing.md),
                           Text(context.pick('3 走哪个出口池', '3 Which exit pool'),
@@ -8560,6 +8674,7 @@ class _StrategyPageState extends State<StrategyPage> {
                               };
                               exitTouched = true;
                               if (oldKind == exitKind) return;
+                              explicitExitKindSwitch = true;
                               // Explicit kind switch is the one
                               // moment a residual own pool may
                               // become the exit again （专属出口）;
@@ -8697,7 +8812,8 @@ class _StrategyPageState extends State<StrategyPage> {
                                         p.originRuleId != policy?.id)
                                       (
                                         p.id,
-                                        '${p.name}（专属 · '
+                                        '${_profile.isDefaultExitPool(p.id) ? '默认出口 · ' : ''}'
+                                            '${p.name}（专属 · '
                                             '${_profile.policiesUsingPool(p.id).length}条规则在用 · '
                                             '选后改共用）',
                                       ),
@@ -8748,9 +8864,9 @@ class _StrategyPageState extends State<StrategyPage> {
                             child: Text(
                               switch (exitKind) {
                                 'shared' =>
-                                  '共用规则：${_profile.policiesUsingPool(poolId).where((FlowPolicy p) => p.id != policy?.id).map((FlowPolicy p) => p.name).join('、').isEmpty ? '暂无其他规则' : _profile.policiesUsingPool(poolId).where((FlowPolicy p) => p.id != policy?.id).map((FlowPolicy p) => p.name).join('、')}。改这里一起变。',
-                                'single' => '只走选中的一个节点，不建池。',
-                                _ => '',
+                                  '共用规则：${_profile.policiesUsingPool(poolId).where((FlowPolicy p) => p.id != policy?.id).map((FlowPolicy p) => p.name).join('、').isEmpty ? '暂无其他规则' : _profile.policiesUsingPool(poolId).where((FlowPolicy p) => p.id != policy?.id).map((FlowPolicy p) => p.name).join('、')}。改这里一起变。$selectedDefaultNote$cleanupNote',
+                                'single' => '只走选中的一个节点，不建池。$cleanupNote',
+                                _ => selectedDefaultNote,
                               },
                               style: AppText.of(context).caption(),
                             ),
@@ -9154,7 +9270,13 @@ class _StrategyPageState extends State<StrategyPage> {
                           label: '出口不可用时',
                           value: fallback,
                           options: <(String, String)>[
-                            ('global', '跟随全局兜底'),
+                            (
+                              'global',
+                              _profile.finalDirect
+                                  ? '跟随全局兜底（默认出口 · 直连）'
+                                  : '跟随全局兜底（默认出口 · '
+                                      '${_profile.poolOrPreservedById(_profile.finalPoolId)?.name ?? '未设'}）'
+                            ),
                             ('direct', '直连'),
                             if (fallback != 'global' &&
                                 fallback != 'direct' &&
@@ -9168,7 +9290,12 @@ class _StrategyPageState extends State<StrategyPage> {
                             // (an already-stored one stays listed
                             // so it can be changed).
                             for (final ExitPool p in _profile.sharedPools)
-                              (p.id, '出口池 · ${p.name}'),
+                              (
+                                p.id,
+                                '出口池 · '
+                                    '${_profile.isDefaultExitPool(p.id) ? '默认出口 · ' : ''}'
+                                    '${p.name}'
+                              ),
                             if (fallback != 'global' &&
                                 fallback != 'direct' &&
                                 _profile.poolById(fallback) != null &&
@@ -9176,7 +9303,9 @@ class _StrategyPageState extends State<StrategyPage> {
                                     .any((ExitPool p) => p.id == fallback))
                               (
                                 fallback,
-                                '出口池 · ${_profile.poolById(fallback)!.name}',
+                                '出口池 · '
+                                    '${_profile.isDefaultExitPool(fallback) ? '默认出口 · ' : ''}'
+                                    '${_profile.poolById(fallback)!.name}',
                               ),
                           ],
                           onChanged: (String v) =>
@@ -9411,7 +9540,7 @@ class _StrategyPageState extends State<StrategyPage> {
     final String savedPolicyId =
         policy?.id ?? 'pol-${DateTime.now().millisecondsSinceEpoch}';
     // Exclusive-pool save (final model, no interception, no
-    // definition comparison, no reuse, no orphan cleanup):
+    // definition comparison, no reuse):
     //  - Pool mode, rule has an exclusive pool: the draft
     //    (or the explicitly re-picked template definition)
     //    is written into that pool in place — same id, so
@@ -9427,14 +9556,25 @@ class _StrategyPageState extends State<StrategyPage> {
     //    and preserves the current bound pool reference
     //    exactly (shared / template / exclusive / dangling /
     //    pool-less), never rebinding to a residual exclusive
-    //    pool. Member edits made while pinning are preserved
+    //    pool — unless the pin is an exit-attribute change
+    //    （专属/共用 → 固定单节点）, where the old binding is
+    //    dropped and the old exclusive pool auto-cleaned
+    //    below instead of lingering as residue. Member edits
+    //    made while pinning are preserved
     //    too: written into the exclusive pool in place when
     //    one exists, or cloned once into a new exclusive
     //    pool that the pin then references, so the draft is
     //    not lost and the original shared / template pool is
     //    not rewritten.
     //  - Non-route behaviours keep the current bound pool
-    //    reference untouched for a later switch back.
+    //    reference untouched when nothing changed; switching
+    //    代理 → 直连/拦截 is an exit-attribute change and
+    //    drops the binding + cleans the old exclusive pool.
+    //  - Switching 专属 → 共用 likewise auto-cleans the old
+    //    exclusive pool. A pool the default exit / fallback /
+    //    hops / another rule / stashed wiring still references
+    //    is always kept (and labelled 默认出口 where it is
+    //    the default), never dangled.
     // The exclusive pool is named after the rule: renaming
     // the rule renames its pool on save (suffix on collision,
     // no dialog, no interception). Own current name excluded
@@ -9608,14 +9748,25 @@ class _StrategyPageState extends State<StrategyPage> {
                         _engine.nodes.any((ProxyNode n) => n.id == nodeId)))
             ? nodeId
             : (members.isEmpty ? null : members.first.id);
-    final bool savedSharedExit = routeBehaviour
-        ? (exitKind == 'shared' && !directPin) ||
+    // 改出口属性无残留：非代理处置、或纯单节点 pin（无成员
+    // 草稿 holder）不再保留旧出口绑定；旧专属池在下面落盘
+    // 前自动清理。没改属性时旧口径不变（纯 pin 保留引用、
+    // 失效绑定原样保留）。
+    final bool exitChanged = exitAttributeChanged();
+    final bool dropRetainedRef = exitChanged &&
+        (!routeBehaviour ||
+            (exitKind == 'single' &&
+                directPin &&
+                clonedPool == null &&
+                updatedOwnPool == null));
+    final bool savedSharedExit = !routeBehaviour || dropRetainedRef
+        ? false
+        : (exitKind == 'shared' && !directPin) ||
             (directPin &&
                 clonedPool == null &&
                 updatedOwnPool == null &&
                 policy?.sharedExit == true &&
-                pool?.id == policy?.poolId)
-        : (policy?.sharedExit ?? false);
+                pool?.id == policy?.poolId);
     final FlowPolicy saved = FlowPolicy(
       id: savedPolicyId,
       name: name,
@@ -9625,9 +9776,14 @@ class _StrategyPageState extends State<StrategyPage> {
       // pool took over: a pure pin keeps pointing at its
       // bound pool, and a dangling bound id the user did not
       // replace is kept instead of being silently dropped or
-      // swapped for the fallback.
-      poolId: pool?.id ??
-          (policy != null && poolId == policy.poolId ? policy.poolId : null),
+      // swapped for the fallback. An exit-attribute change
+      // is the exception: the old reference is dropped.
+      poolId: dropRetainedRef
+          ? null
+          : pool?.id ??
+              (policy != null && poolId == policy.poolId
+                  ? policy.poolId
+                  : null),
       selectorType: directPin ? SelectorType.manual : SelectorType.auto,
       selectedNodeId: directPin ? pickedNodeId : null,
       enabled: enabled,
@@ -9638,9 +9794,15 @@ class _StrategyPageState extends State<StrategyPage> {
           ? chainHops
           : const <ChainHop>[],
       logHits: logHits,
-      fallbackPoolId:
-          fallback == 'global' || fallback == 'direct' ? null : fallback,
-      fallbackDirect: fallback == 'direct',
+      // 出口不可用时兜底只对代理规则有意义；改成直连/拦截
+      // 时一并清掉，不残留旧兜底指向。
+      fallbackPoolId: exitChanged && !routeBehaviour
+          ? null
+          : fallback == 'global' || fallback == 'direct'
+              ? null
+              : fallback,
+      fallbackDirect:
+          exitChanged && !routeBehaviour ? false : fallback == 'direct',
       sourceTemplateId: policy?.sourceTemplateId,
       sourceModified: policy?.sourceModified ?? false,
       sharedExit: savedSharedExit,
@@ -9672,10 +9834,7 @@ class _StrategyPageState extends State<StrategyPage> {
       if (index < 0) return;
       policies[index] = saved;
     }
-    // A residual exclusive pool is never dropped by a shared /
-    // single-node save: it stays for an explicit switch back
-    // to 专属出口， exactly as it was.
-    _engine.applyProfile(_profile.copyWith(
+    RoutingProfile candidate = _profile.copyWith(
       policies: policies,
       pools: <ExitPool>[
         for (final ExitPool p in _profile.pools)
@@ -9690,14 +9849,32 @@ class _StrategyPageState extends State<StrategyPage> {
             _profile.poolById(updatedSharedPool.id) == null)
           updatedSharedPool,
       ],
-    ));
+    );
+    // 改出口属性：旧专属池自动清理。没改属性的保存不碰
+    // 残留专属池（它等用户明确切回专属出口时复用）；清理
+    // 时被默认出口 / 兜底 / 跳 / 其他规则 / 暂存接线引用
+    // 的池保留，不制造悬空引用。成员草稿 holder 与新绑定
+    // 的专属池是当前出口，keepPoolId 保住。
+    bool cleanedOldPool = false;
+    if (exitChanged) {
+      final RoutingProfile pruned = pruneDedicatedPoolResidue(
+        candidate,
+        savedPolicyId,
+        keepPoolId: saved.poolId,
+      );
+      cleanedOldPool = pruned.pools.length < candidate.pools.length;
+      candidate = pruned;
+    }
+    _engine.applyProfile(candidate);
     // Visual order is the match order: renumber priorities to match.
     _applyPolicyOrder(_profile.policies);
     showSkySnackBar(
       context,
       selector == SelectorType.manual && pickedNodeId == null
           ? '规则已保存，导入节点后再选'
-          : '规则已保存',
+          : cleanedOldPool
+              ? '规则已保存，旧专属池已自动清理'
+              : '规则已保存',
     );
   }
 

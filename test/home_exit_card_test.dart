@@ -157,8 +157,23 @@ void main() {
     // mode note reads interval/tolerance from settings.
     expect(pool().selectorType, SelectorType.auto);
     expect(find.text('默认出口'), findsOneWidget);
-    expect(find.text('日本 01'), findsOneWidget);
-    expect(find.textContaining('Proxy · 默认出口'), findsOneWidget);
+    // Default exit is the same pool card as every other exit:
+    // pool name on the card itself (never squeezed into the
+    // title row), 本池当前 node, member · health meta, and no
+    // card-style edit entry anywhere on home.
+    final Finder defaultCard =
+        find.byKey(const ValueKey<String>('exit-default-pool-pool-proxy'));
+    expect(defaultCard, findsOneWidget);
+    expect(find.descendant(of: defaultCard, matching: find.text('Proxy')),
+        findsOneWidget);
+    expect(find.descendant(of: defaultCard, matching: find.text('本池当前 日本 01')),
+        findsOneWidget);
+    expect(
+        find.descendant(
+            of: defaultCard, matching: find.textContaining('节点 · 健康')),
+        findsOneWidget);
+    expect(find.byIcon(Icons.palette_outlined), findsNothing);
+    expect(find.byIcon(Icons.palette), findsNothing);
     expect(find.textContaining('自动：每 15 分钟'), findsOneWidget);
     expect(find.textContaining('50ms'), findsOneWidget);
     expect(find.textContaining('预计 · 延迟最低'), findsOneWidget);
@@ -193,7 +208,7 @@ void main() {
     expect(find.text('恢复自动选择'), findsNothing);
 
     // Tap the current node: shared picker with search.
-    await tester.tap(find.text('日本 01'));
+    await tester.tap(find.text('本池当前 日本 01'));
     await tester.pumpAndSettle();
     expect(find.text('香港 01'), findsOneWidget);
     await tester.enterText(find.byType(TextField).last, '美国');
@@ -293,10 +308,13 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.takeException(), isNull);
 
-    // Name wraps fully; source/server/scene chips are gone.
-    final Finder nameFinder = find.text(longName);
+    // Current node wraps on the unified pool card (本池当前
+    // prefix, flag badge de-duplicates the emoji); source /
+    // server / scene chips are gone and the pool name titles
+    // the card.
+    final Finder nameFinder = find.textContaining('香港超长节点名称用于测试窄屏两行显示完整内容');
     expect(nameFinder, findsOneWidget);
-    expect(tester.widget<Text>(nameFinder).maxLines, isNull);
+    expect(tester.widget<Text>(nameFinder).maxLines, 2);
     expect(tester.getSize(nameFinder).height, greaterThan(24));
     expect(find.textContaining(longSource), findsNothing);
     expect(
@@ -325,7 +343,7 @@ void main() {
     await tester.tap(find.text('手动'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('节点08'), findsNothing);
-    await tester.tap(find.text('节点02'));
+    await tester.tap(find.text('本池当前 节点02'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, '节点08');
     await tester.pump(const Duration(milliseconds: 300));
@@ -543,6 +561,28 @@ void main() {
       findsOneWidget,
     );
 
+    // One card size on home: default exit, other pools and
+    // the rule-pinned card are all the same full width, and
+    // none of them carries a card-style edit entry.
+    final double cardWidth = tester
+        .getSize(
+            find.byKey(const ValueKey<String>('exit-default-pool-pool-proxy')))
+        .width;
+    expect(
+        tester
+            .getSize(find
+                .byKey(const ValueKey<String>('exit-route-pool-pool-stream')))
+            .width,
+        cardWidth);
+    expect(
+        tester
+            .getSize(
+                find.byKey(const ValueKey<String>('exit-route-rule-rule-1')))
+            .width,
+        cardWidth);
+    expect(find.byIcon(Icons.palette_outlined), findsNothing);
+    expect(find.byIcon(Icons.palette), findsNothing);
+
     // Tap the rule row: node picker scoped to the rule; picking
     // rewrites only this rule, never the pool selector.
     await tester.ensureVisible(
@@ -669,7 +709,14 @@ void main() {
     // other routes show every showOnHome pool (exclusive
     // included) and never the switched-off one.
     expect(find.text('默认出口'), findsOneWidget);
-    expect(find.textContaining('Proxy · 默认出口'), findsOneWidget);
+    // Pool name titles the default card itself.
+    expect(
+        find.descendant(
+          of: find
+              .byKey(const ValueKey<String>('exit-default-pool-pool-proxy')),
+          matching: find.text('Proxy'),
+        ),
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-excl')),
@@ -731,7 +778,15 @@ void main() {
     expect(engine.profile.finalPoolId, 'pool-stream');
     expect(engine.profile.finalDirect, isFalse);
     expect(find.textContaining('已设为默认出口：「流媒体池」池'), findsOneWidget);
-    expect(find.textContaining('流媒体池 · 默认出口'), findsOneWidget);
+    // The new default pool now titles the default card, with
+    // its role in the meta line; it leaves 其他路线.
+    expect(
+        find.descendant(
+          of: find
+              .byKey(const ValueKey<String>('exit-default-pool-pool-stream')),
+          matching: find.text('流媒体池'),
+        ),
+        findsOneWidget);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
         findsNothing);
     expect(find.byKey(const ValueKey<String>('exit-route-pool-pool-proxy')),

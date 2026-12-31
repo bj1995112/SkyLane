@@ -21,11 +21,9 @@ import '../../data/app_store.dart'
 import '../../data/node_view.dart' show protocolLabelOf, regionNameOf;
 import '../../platform/kernel_channel.dart';
 import '../mock_data.dart';
-import '../widgets/card_style_picker.dart';
 import '../widgets/card_system.dart';
 import '../widgets/common_widgets.dart';
 import '../widgets/connection_orb.dart';
-import '../widgets/exit_node_tile.dart';
 import '../widgets/log_center.dart';
 import '../widgets/manual_failover_switch.dart';
 import '../widgets/network_card.dart';
@@ -3634,14 +3632,10 @@ class _DashboardPageState extends State<DashboardPage>
                   style: AppText.of(context).sectionTitle(),
                 ),
               ),
-              if (pool != null)
-                Flexible(
-                  child: Text(
-                    '${pool.name} · ${_poolRoleLabel(pool)}',
-                    textAlign: TextAlign.right,
-                    style: AppText.of(context).bodySmall(),
-                  ),
-                ),
+              // The pool name lives on the exit card below
+              // (same field set as every other pool card),
+              // never squeezed into this title row where a
+              // long name wrapped away beside the speed entry.
               IconButton(
                 tooltip: context.tr(_probing ? '测速中…' : '测速'),
                 constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
@@ -3778,6 +3772,7 @@ class _DashboardPageState extends State<DashboardPage>
                         : AppColors.transparent,
                     borderRadius: BorderRadius.circular(AppRadius.segButton),
                     child: InkWell(
+                      key: ValueKey<String>('exit-mode-segment-${type.name}'),
                       onTap: () => _switchExitMode(context, pool, type),
                       borderRadius: BorderRadius.circular(AppRadius.segButton),
                       child: Container(
@@ -3906,24 +3901,75 @@ class _DashboardPageState extends State<DashboardPage>
           ? '${_formatClock(changed.at)} 切换到此节点'
           : '当前节点自 ${_formatClock(changed.at)} 起显示');
     }
-    if (pool.selectorType == SelectorType.manual) {
-      parts.add('固定节点');
-    } else {
-      parts.add(poolTimingLine(
-        lastProbeAt: timing.lastProbeAt,
-        nextProbeAt: timing.nextProbeAt,
-        lastAttemptAt: timing.lastAttemptAt,
-        lastAttemptAllFailed: timing.lastAttemptAllFailed,
-        connected: connected,
-        probing: _probing || _poolSpeedTestingId == pool.id,
-      ));
-    }
+    // Same compact timing wording as every other pool card
+    // （首页其他路线 / 代理 → 出口）: 已测 · 下次, 手动固定 ·
+    // 故障才换 — one caliber, read from the same ledger.
+    parts.add(poolTimingLine(
+      lastProbeAt: timing.lastProbeAt,
+      nextProbeAt: timing.nextProbeAt,
+      lastAttemptAt: timing.lastAttemptAt,
+      lastAttemptAllFailed: timing.lastAttemptAllFailed,
+      connected: connected,
+      manual: pool.selectorType == SelectorType.manual,
+      chain: pool.isChain,
+      manualFailoverEnabled: widget.controller.settings.manualFailoverEnabled,
+      compact: true,
+      probing: _probing || _poolSpeedTestingId == pool.id,
+    ));
     return parts.join(' · ');
   }
 
-  /// Simplified current node: tap it to pick another node (the
-  /// shared NodePickerList). No chips, source, server, scene,
-  /// score or inline member list — those live on the proxy page.
+  /// The one home exit-card shell: full width, same padding /
+  /// radius / border / shadow for the default exit, every
+  /// other pool, rule-pinned and direct card — no card is a
+  /// smaller variant of another. A resolved card style swaps
+  /// the decoration (SkyCard) at the same size; the style is
+  /// edited on the exit page, home shows no edit entry.
+  Widget _exitCardShell({
+    required Key key,
+    ResolvedCardStyle? style,
+    required Widget child,
+  }) {
+    if (style != null) {
+      return SizedBox(
+        width: double.infinity,
+        child: SkyCard(
+          key: key,
+          style: style,
+          contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
+          child: child,
+        ),
+      );
+    }
+    return Container(
+      key: key,
+      width: double.infinity,
+      padding: const EdgeInsets.all(AppSpacing.cardPadding),
+      decoration: BoxDecoration(
+        color: context.palette.surface,
+        borderRadius: BorderRadius.circular(AppRadius.card),
+        border: Border.all(color: context.palette.border),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: context.palette.shadowColor,
+            blurRadius: 24,
+            offset: const Offset(0, 8),
+            spreadRadius: -14,
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+
+  /// The default exit as the same pool card every other exit
+  /// uses （首页其他路线 / 代理 → 出口）: full width, unified
+  /// [PoolCardFields] （池名 / 模式 / 专属·共用 / 本池当前 /
+  /// 成员·健康 / 测速 / 延迟）, no card-style edit entry.
+  /// Tap picks another node (the shared picker); the pool's
+  /// role, the node's region · protocol and how the current
+  /// node was determined ride the meta slot, so no field the
+  /// old bespoke row showed is lost.
   Widget _currentExitInfo(
     BuildContext context,
     ExitPool pool,
@@ -3944,83 +3990,67 @@ class _DashboardPageState extends State<DashboardPage>
     final Color latencyColor = latencyMs == null
         ? context.palette.textMuted
         : context.palette.latencyColor(latencyMs);
-    final String title = node?.name ??
-        (pool.isChain
+    final Map<String, ExitNode> exitById = <String, ExitNode>{
+      for (final ExitNode exit in widget.exits) exit.id: exit,
+    };
+    final int healthy = members.where((ProxyNode n) {
+      final ExitNode? exit = exitById[n.id];
+      return exit != null && exit.latencyMs > 0 && exit.score >= 70;
+    }).length;
+    final bool tappable = members.isNotEmpty && !pool.isChain;
+    final String currentName = pool.isChain
+        ? (node == null
             ? '代理链不可用（有失效跳）'
-            : members.isEmpty
-                ? '该出口池暂无成员'
-                : '由内核自动选择');
-    final String detail = node == null
-        ? (pool.isChain
-            ? '整条链不会跳过失效跳或退化为普通池；到「代理」页编辑代理链修复。'
-            : members.isEmpty
-                ? '到「代理」页编辑「${pool.name}」的成员后，这里会显示默认出口。'
-                : '还没有测速结果，连接后内核会选出当前节点。')
-        : '${regionNameOf(node.region)} · '
-            '${protocolLabelOf(node.protocol)} · $basis';
-    return Semantics(
-      button: members.isNotEmpty && !pool.isChain,
-      label: members.isEmpty || pool.isChain ? title : '$title，点按换节点',
-      child: InkWell(
-        onTap: members.isEmpty || pool.isChain
-            ? null
-            : () => _showPoolMemberPicker(context, pool),
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 56),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: <Widget>[
-                RegionBadge(code: node?.region ?? '--', size: 48),
-                const SizedBox(width: AppSpacing.md),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        title,
-                        style: AppText.of(context)
-                            .body(context.palette.textPrimary)
-                            .copyWith(
-                              fontWeight: FontWeight.w700,
-                              fontSize: AppType.bodyStrong,
-                            ),
-                      ),
-                      const SizedBox(height: AppSpacing.xxs),
-                      Text(detail, style: AppText.of(context).bodySmall()),
-                      Text(
-                        _timingLine(pool, node),
-                        style: AppText.of(context).caption(),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: AppSpacing.sm),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: <Widget>[
-                    Text(
-                      latencyLabel,
-                      style: AppText.of(context).mono(
-                        size: 15,
-                        color: latencyColor,
-                        weight: FontWeight.w700,
-                      ),
-                    ),
-                    if (members.isNotEmpty && !pool.isChain)
-                      Icon(
-                        Icons.chevron_right,
-                        size: 18,
-                        color: context.palette.textMuted,
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
+            : pool.chainNodeIds
+                .map((String id) => exitById[id]?.name ?? '失效跳')
+                .join(' → '))
+        : node?.name ??
+            switch (engine.currentExitOf(pool).basis) {
+              CurrentExitBasis.direct => '直连',
+              CurrentExitBasis.reject => '拦截',
+              _ => '无',
+            };
+    final ResolvedCardStyle? style = context.hasCardStyleProvider
+        ? context.resolvedCardStyle(
+            scope: CardStyleScope.proxy, slotId: 'pool.${pool.id}')
+        : null;
+    return _exitCardShell(
+      key: ValueKey<String>('exit-default-pool-${pool.id}'),
+      style: style,
+      child: PoolCardHeader.fromFields(
+        fields: PoolCardFields.forPool(
+          context,
+          pool: pool,
+          currentName: currentName,
+          chainLabel: pool.isChain,
+          memberCount: engine.poolCandidates(pool).length,
+          healthyCount: healthy,
+          excludedCount: pool.excludedNodeIds.length,
+          extraMetaParts: <String>[
+            _poolRoleLabel(pool),
+            if (node == null)
+              pool.isChain
+                  ? '整条链不会跳过失效跳或退化为普通池；到「代理」页编辑代理链修复'
+                  : members.isEmpty
+                      ? '该出口池暂无成员，到「代理」页编辑成员后显示默认出口'
+                      : '还没有测速结果，连接后内核会选出当前节点'
+            else ...<String>[
+              '${regionNameOf(node.region)} · '
+                  '${protocolLabelOf(node.protocol)}',
+              basis,
+            ],
+          ],
+          timingLine: _timingLine(pool, node),
+          regionCode: node?.region ?? '',
+          latencyText: latencyLabel,
+          latencyColor: latencyColor,
         ),
+        style: style,
+        // No trailing: home cards carry no edit entry; the
+        // card style is edited on the exit page for the
+        // same slot.
+        showChevron: tappable,
+        onTap: tappable ? () => _showPoolMemberPicker(context, pool) : null,
       ),
     );
   }
@@ -4167,15 +4197,12 @@ class _DashboardPageState extends State<DashboardPage>
     return (text: '$ms ms', color: context.palette.latencyColor(ms));
   }
 
-  /// One white-base, colourful-accent route mini-card: title +
-  /// mode badge on the first line, the (possibly long) node name
-  /// wrapping to at most two lines under it, and the latency
-  /// pinned to the right so long node names can never push it
-  /// off-card. The probe/basis caption （含下次测速小字） sits on
-  /// its own full-width line under the row — never squeezed by
-  /// the latency column or ellipsised behind it — on the plain
-  /// surface (white in light themes) with the accent only on the
-  /// icon tile, badge and border.
+  /// Rule-pinned / direct route card in the exact pool-card
+  /// format: same full-width shell, title size, badge chip,
+  /// current-node line, full-width detail line and latency
+  /// column as [PoolCardHeader] — the home exit list is one
+  /// card size with one field layout, whatever the route
+  /// kind. Colour lives in the icon tile and badge only.
   Widget _routeTile(
     BuildContext context, {
     required Key key,
@@ -4195,25 +4222,14 @@ class _DashboardPageState extends State<DashboardPage>
         (badgeAccent
             ? context.palette.accentCyan
             : context.palette.primarySolid);
-    final Widget card = Container(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.md,
-        vertical: AppSpacing.s10,
-      ),
-      decoration: BoxDecoration(
-        // White base (theme surface), colour lives in the accent
-        // icon tile / badge / border only.
-        color: context.palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.innerCard),
-        border: Border.all(
-          color: badgeColor.withValues(alpha: 0.38),
-        ),
-      ),
+    final Widget body = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 64),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               Container(
                 width: AppSpacing.iconTile,
@@ -4236,37 +4252,14 @@ class _DashboardPageState extends State<DashboardPage>
                             title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: AppText.of(context)
-                                .body(context.palette.textPrimary)
-                                .copyWith(
+                            style: AppText.of(context).sectionTitle().copyWith(
+                                  fontSize: AppType.subtitle,
                                   fontWeight: FontWeight.w700,
-                                  fontSize: AppType.bodyCompact,
-                                  height: 1.3,
                                 ),
                           ),
                         ),
                         const SizedBox(width: AppSpacing.s6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: AppSpacing.s6,
-                            vertical: AppSpacing.xxs,
-                          ),
-                          decoration: BoxDecoration(
-                            color: badgeColor.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(AppRadius.pill),
-                          ),
-                          child: Text(
-                            badge,
-                            maxLines: 1,
-                            style: AppText.of(context)
-                                .caption(badgeColor)
-                                .copyWith(
-                                  fontSize: AppType.label,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1.25,
-                                ),
-                          ),
-                        ),
+                        TagChip(label: badge, color: badgeColor),
                       ],
                     ),
                     const SizedBox(height: AppSpacing.xxs),
@@ -4274,9 +4267,7 @@ class _DashboardPageState extends State<DashboardPage>
                       nodeLabel,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
-                      style: AppText.of(context)
-                          .bodySmall(context.palette.textPrimary)
-                          .copyWith(height: 1.35),
+                      style: AppText.of(context).bodySmall(),
                     ),
                   ],
                 ),
@@ -4288,6 +4279,7 @@ class _DashboardPageState extends State<DashboardPage>
                   Text(
                     latencyText,
                     maxLines: 1,
+                    softWrap: false,
                     style: AppText.of(context).mono(
                       size: AppType.bodyCompact,
                       color: latencyColor,
@@ -4304,10 +4296,10 @@ class _DashboardPageState extends State<DashboardPage>
               ),
             ],
           ),
-          // Full-width caption line: basis + 已测速 / 下次测速
-          // small text is never covered or truncated by the
-          // latency / chevron column above.
-          const SizedBox(height: AppSpacing.xs),
+          // Full-width detail line, same slot as the pool
+          // card's member · health · timing line: never
+          // squeezed by the latency / chevron column.
+          const SizedBox(height: AppSpacing.s6),
           Text(
             detail,
             maxLines: detailMaxLines,
@@ -4317,8 +4309,8 @@ class _DashboardPageState extends State<DashboardPage>
         ],
       ),
     );
+    final Widget card = _exitCardShell(key: key, child: body);
     return Padding(
-      key: key,
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
       child: Semantics(
         button: onTap != null,
@@ -4328,10 +4320,10 @@ class _DashboardPageState extends State<DashboardPage>
             ? card
             : Material(
                 color: AppColors.transparent,
-                borderRadius: BorderRadius.circular(AppRadius.innerCard),
+                borderRadius: BorderRadius.circular(AppRadius.card),
                 child: InkWell(
                   onTap: onTap,
-                  borderRadius: BorderRadius.circular(AppRadius.innerCard),
+                  borderRadius: BorderRadius.circular(AppRadius.card),
                   child: card,
                 ),
               ),
@@ -4618,56 +4610,50 @@ class _DashboardPageState extends State<DashboardPage>
     final Widget body = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        PoolCardHeader(
+        // Unified fields via the one factory, and no trailing
+        // edit entry: home cards are display + expand only,
+        // the card style is edited on the exit page.
+        PoolCardHeader.fromFields(
+          fields: PoolCardFields.forPool(
+            context,
+            pool: pool,
+            currentName: pool.isChain
+                ? (node == null
+                    ? '代理链不可用（有失效跳）'
+                    : pool.chainNodeIds
+                        .map((String id) => exitById[id]?.name ?? '失效跳')
+                        .join(' → '))
+                : node?.name ??
+                    switch (current.basis) {
+                      CurrentExitBasis.direct => '直连',
+                      CurrentExitBasis.reject => '拦截',
+                      _ => '无',
+                    },
+            chainLabel: pool.isChain,
+            memberCount: candidates.length,
+            healthyCount: healthy,
+            excludedCount: pool.excludedNodeIds.length,
+            timingLine: poolTimingLine(
+              lastProbeAt: timing.lastProbeAt,
+              nextProbeAt: timing.nextProbeAt,
+              lastAttemptAt: timing.lastAttemptAt,
+              lastAttemptAllFailed: timing.lastAttemptAllFailed,
+              connected: connected,
+              manual: pool.selectorType == SelectorType.manual,
+              chain: pool.isChain,
+              manualFailoverEnabled:
+                  widget.controller.settings.manualFailoverEnabled,
+              compact: true,
+              probing: _poolSpeedTestingId == pool.id,
+            ),
+            regionCode: node?.region ?? '',
+            latencyText: exitById[node?.id]?.latencyLabel ?? '无',
+            latencyColor: node == null ||
+                    (exitById[node.id]?.latencyMs ?? 0) <= 0
+                ? context.palette.textMuted
+                : context.palette.latencyColor(exitById[node.id]!.latencyMs),
+          ),
           style: style,
-          trailing: CardStyleEntryButton(
-            slotId: 'pool.${pool.id}',
-            slotLabel: pool.name,
-            scope: CardStyleScope.proxy,
-            compact: true,
-          ),
-          name: pool.name,
-          modeLabel: pool.isChain
-              ? '代理链'
-              : poolModeBadgeLabel(context, pool.selectorType),
-          modeColor: pool.isChain
-              ? AppColors.accentViolet
-              : poolModeColor(context, pool.selectorType),
-          // 规则模板池 / 预置模板池 / 规则专属池 side by
-          // side: the badge distinguishes them, showOnHome
-          // alone decides visibility.
-          extraBadge: poolScopeLabel(context, pool),
-          regionCode: node?.region ?? '',
-          currentLabel: pool.isChain
-              ? (node == null
-                  ? '代理链不可用（有失效跳）'
-                  : pool.chainNodeIds
-                      .map((String id) => exitById[id]?.name ?? '失效跳')
-                      .join(' → '))
-              : '本池当前 ${node?.name ?? switch (current.basis) {
-                    CurrentExitBasis.direct => '直连',
-                    CurrentExitBasis.reject => '拦截',
-                    _ => '无',
-                  }}',
-          metaLine: '${candidates.length}节点 · 健康 $healthy'
-              '${pool.excludedNodeIds.isEmpty ? '' : ' · 已排除 ${pool.excludedNodeIds.length}'}',
-          timingLine: poolTimingLine(
-            lastProbeAt: timing.lastProbeAt,
-            nextProbeAt: timing.nextProbeAt,
-            lastAttemptAt: timing.lastAttemptAt,
-            lastAttemptAllFailed: timing.lastAttemptAllFailed,
-            connected: connected,
-            manual: pool.selectorType == SelectorType.manual,
-            chain: pool.isChain,
-            manualFailoverEnabled:
-                widget.controller.settings.manualFailoverEnabled,
-            compact: true,
-            probing: _poolSpeedTestingId == pool.id,
-          ),
-          latencyText: exitById[node?.id]?.latencyLabel ?? '无',
-          latencyColor: node == null || (exitById[node.id]?.latencyMs ?? 0) <= 0
-              ? context.palette.textMuted
-              : context.palette.latencyColor(exitById[node.id]!.latencyMs),
           expanded: expanded,
           onTap: () => setState(() => expanded
               ? _expandedRoutePools.remove(pool.id)
@@ -4688,31 +4674,11 @@ class _DashboardPageState extends State<DashboardPage>
     );
     return Padding(
       padding: const EdgeInsets.only(bottom: AppSpacing.sm),
-      child: style == null
-          ? Container(
-              key: ValueKey<String>('exit-route-pool-${pool.id}'),
-              padding: const EdgeInsets.all(AppSpacing.cardPadding),
-              decoration: BoxDecoration(
-                color: context.palette.surface,
-                borderRadius: BorderRadius.circular(AppRadius.card),
-                border: Border.all(color: context.palette.border),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: context.palette.shadowColor,
-                    blurRadius: 24,
-                    offset: const Offset(0, 8),
-                    spreadRadius: -14,
-                  ),
-                ],
-              ),
-              child: body,
-            )
-          : SkyCard(
-              key: ValueKey<String>('exit-route-pool-${pool.id}'),
-              style: style,
-              contentPadding: const EdgeInsets.all(AppSpacing.cardPadding),
-              child: body,
-            ),
+      child: _exitCardShell(
+        key: ValueKey<String>('exit-route-pool-${pool.id}'),
+        style: style,
+        child: body,
+      ),
     );
   }
 

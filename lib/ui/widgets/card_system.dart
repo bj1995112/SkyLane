@@ -21,10 +21,13 @@ export 'card_style.dart';
 /// SkyCard(style: style, title: '当前出口', items: <CardInfoItem>[...])
 /// ```
 ///
-/// Custom editing starts from a template copy, never blank:
-/// [CardTemplates.of] materialises every custom field of a
-/// built-in appearance, and [CardTemplates.materialize] fills a
-/// sparse patch from its template so editors show real values.
+/// Custom editing has two entries: from a template
+/// ([CardTemplates.of] materialises every custom field, and
+/// [CardTemplates.materialize] fills a sparse patch from its
+/// template so editors show real values) or from blank
+/// ([CardTemplates.blank], a plain surface with no decoration).
+/// Either way only the fields the user actually changes are
+/// written, as a sparse diff — see card_style.dart.
 
 /// Full template definitions for the ten built-in appearances.
 abstract final class CardTemplates {
@@ -77,6 +80,7 @@ abstract final class CardTemplates {
           backgroundColor: palette.surface,
           gradientStart: palette.surface,
           gradientEnd: palette.surface,
+          gradientEnabled: false,
           borderColor: palette.primarySolid,
           borderWidth: 2,
           borderRainbow: true,
@@ -125,6 +129,7 @@ abstract final class CardTemplates {
           backgroundColor: palette.surface,
           gradientStart: palette.surface,
           gradientEnd: palette.surface,
+          gradientEnabled: false,
           cornerRadius: 12,
           borderColor: palette.borderStrong,
           accentBarColor: palette.textMuted,
@@ -191,6 +196,7 @@ abstract final class CardTemplates {
     CardBadgeShape badgeShape = CardBadgeShape.pill,
     double blurSigma = 0,
     bool starField = false,
+    bool gradientEnabled = true,
   }) {
     return CardCustomStyle(
       // Gradient templates still carry a solid twin (the gradient
@@ -204,6 +210,7 @@ abstract final class CardTemplates {
       gradientStart: gradientStart,
       gradientEnd: gradientEnd,
       gradientDirection: CardGradientDirection.diagonalDown,
+      gradientEnabled: gradientEnabled,
       cornerRadius: cornerRadius,
       borderColor: borderColor,
       borderWidth: borderWidth,
@@ -264,6 +271,33 @@ abstract final class CardTemplates {
         custom: style.custom,
       ),
       palette,
+    );
+  }
+
+  /// The blank starting point （空白开始）: a plain palette surface,
+  /// solid fill, hairline border, no shadow / accent bar / blur /
+  /// stars / border effect. Complete like a template copy, so
+  /// the editor binds to real values; saving still writes only
+  /// the diff against the layer below.
+  static CardStylePatch blank(SkyPalette palette) {
+    return CardStylePatch(
+      appearance: CardAppearance.minimal,
+      infoStyle: CardInfoStyle.detailed,
+      fields: CardInfoField.customDefaults.toSet(),
+      custom: _base(
+        backgroundColor: palette.surface,
+        gradientStart: palette.surface,
+        gradientEnd: palette.surface,
+        gradientEnabled: false,
+        cornerRadius: AppRadius.card,
+        borderColor: palette.border,
+        accentBarColor: palette.primarySolid,
+        titleColor: palette.textPrimary,
+        subtitleColor: palette.textSecondary,
+        latencyColor: palette.accentCyan,
+        badgeBackgroundColor: palette.surfaceMuted,
+        shadowStrength: 0,
+      ),
     );
   }
 }
@@ -404,9 +438,17 @@ class CardVisualSpec {
     // sets only the solid colour (no gradient stop) is a solid
     // card, and setting one gradient stop tints the template's
     // other stop.
-    final bool useGradient = !(explicit.backgroundColor != null &&
-        explicit.gradientStart == null &&
-        explicit.gradientEnd == null);
+    // The explicit switch wins. Without one: a written gradient
+    // stop means gradient, a lone solid colour means solid, and
+    // with neither written the template's own fill decides
+    // (极简 / 彩虹描边 / 空白 are solid templates, so a sparse
+    // patch that diffed their switch away still renders solid).
+    final bool useGradient = explicit.gradientEnabled ??
+        (explicit.gradientStart != null || explicit.gradientEnd != null
+            ? true
+            : explicit.backgroundColor != null
+                ? false
+                : template.gradientEnabled ?? true);
     final double opacity = c.backgroundOpacity ?? 1;
     Color fade(Color color) => color.withValues(alpha: color.a * opacity);
     final Color solid = fade(c.backgroundColor ?? template.backgroundColor!);
@@ -1104,9 +1146,10 @@ class SkyCard extends StatefulWidget {
   final ValueChanged<bool>? onExpansionChanged;
   final EdgeInsetsGeometry? margin;
 
-  /// Overrides the style's own padding — for wrapping existing
-  /// card content that already carries its inner layout, so the
-  /// appearance applies without double padding.
+  /// The wrapped content's own inner layout padding. The
+  /// style's padding / density still apply on top of it (see
+  /// [_SkyCardState._effectivePadding]), so those settings are
+  /// never dead on real cards that pass their own padding.
   final EdgeInsetsGeometry? contentPadding;
 
   @override
@@ -1183,7 +1226,7 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
         widget.footer != null;
 
     Widget content = Padding(
-      padding: widget.contentPadding ?? EdgeInsets.all(spec.padding),
+      padding: _effectivePadding(context, spec),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -1210,11 +1253,11 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
                           if (widget.items.isNotEmpty)
                             SizedBox(
                                 height: AppSpacing.md * spec.density.factor),
-                          widget.child!,
+                          _scaledContent(context, spec, widget.child!),
                         ],
                         if (widget.footer != null) ...<Widget>[
                           SizedBox(height: AppSpacing.md * spec.density.factor),
-                          widget.footer!,
+                          _scaledContent(context, spec, widget.footer!),
                         ],
                       ],
                     )
@@ -1370,6 +1413,47 @@ class _SkyCardState extends State<SkyCard> with SingleTickerProviderStateMixin {
       card = Padding(padding: widget.margin!, child: card);
     }
     return card;
+  }
+
+  /// 整体字号 applied to wrapped real-card content: explicit
+  /// text styles ignore DefaultTextStyle, so the font scale
+  /// rides the text scaler instead (multiplied with the system
+  /// scaler, never replacing it). Header / info items already
+  /// carry the scale in their spec sizes and are not wrapped,
+  /// so nothing scales twice.
+  Widget _scaledContent(
+      BuildContext context, CardVisualSpec spec, Widget child) {
+    if (spec.fontScale == 1) return child;
+    final MediaQueryData media = MediaQuery.of(context);
+    return MediaQuery(
+      data: media.copyWith(
+        textScaler:
+            TextScaler.linear(media.textScaler.scale(1) * spec.fontScale),
+      ),
+      child: child,
+    );
+  }
+
+  /// Style padding / density, truly applied: without
+  /// [SkyCard.contentPadding] the style padding is the padding.
+  /// With it, the content's own padding scales by
+  /// style-padding / cardPadding (1 at the template default, so
+  /// untouched cards keep their exact layout), and a zero
+  /// content padding (node / rule rows) gains the excess over
+  /// the default as inset. Shrinking below the default cannot
+  /// eat into the content's own layout, which the preview shows
+  /// honestly because it is the same widget.
+  EdgeInsets _effectivePadding(BuildContext context, CardVisualSpec spec) {
+    final EdgeInsetsGeometry? own = widget.contentPadding;
+    if (own == null) return EdgeInsets.all(spec.padding);
+    final EdgeInsets base = own.resolve(Directionality.of(context));
+    if (base == EdgeInsets.zero) {
+      final double excess = spec.padding - AppSpacing.cardPadding;
+      return EdgeInsets.all(excess > 0 ? excess : 0);
+    }
+    final double factor = spec.padding / AppSpacing.cardPadding;
+    return EdgeInsets.fromLTRB(base.left * factor, base.top * factor,
+        base.right * factor, base.bottom * factor);
   }
 
   Widget _header(BuildContext context, CardVisualSpec spec) {

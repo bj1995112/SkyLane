@@ -255,6 +255,120 @@ String _stripLeadingFlag(String text) {
   return text;
 }
 
+/// The one field set every exit card shows, wherever it
+/// lives （首页默认出口 / 首页其他路线 / 代理 → 出口）: pool
+/// name, mode badge, scope badge （专属 / 共用）, 本池当前 node,
+/// member · health meta and probe timing, latency. Callers
+/// only supply the live values; wording, order and caliber
+/// are decided here once, so the home card and the exit-page
+/// card for the same pool can never drift into two field
+/// sets. The pool name is part of the field set itself —
+/// never a card-style field the user can uncheck, and an
+/// empty stored name falls back to 出口池 instead of leaving
+/// a nameless card.
+class PoolCardFields {
+  const PoolCardFields({
+    required this.name,
+    required this.modeLabel,
+    required this.modeColor,
+    required this.currentLabel,
+    required this.metaLine,
+    required this.timingLine,
+    required this.regionCode,
+    required this.latencyText,
+    required this.latencyColor,
+    this.extraBadge,
+  });
+
+  /// Fields for one stored pool. [memberCount] counts every
+  /// candidate including excluded ones (the caliber both
+  /// pages already used), [healthyCount] the usable members
+  /// scoring healthy; [extraMetaParts] appends page-specific
+  /// facts （规则生成 / 共用 N 条规则 / 默认出口的地区·协议·
+  /// 判定依据） to the same meta slot instead of inventing a
+  /// second line. [currentName] is the bare current node (or
+  /// 直连 / 拦截 / 无） and gains the 本池当前 scope prefix
+  /// here; a chain passes its hop list with [chainLabel] and
+  /// keeps it verbatim.
+  factory PoolCardFields.forPool(
+    BuildContext context, {
+    required core.ExitPool pool,
+    required String currentName,
+    bool chainLabel = false,
+    required int memberCount,
+    required int healthyCount,
+    int excludedCount = 0,
+    List<String> extraMetaParts = const <String>[],
+    required String timingLine,
+    required String regionCode,
+    required String latencyText,
+    required Color latencyColor,
+  }) {
+    return PoolCardFields(
+      name: pool.name.trim().isEmpty
+          ? context.pick('出口池', 'Exit pool')
+          : pool.name,
+      modeLabel:
+          pool.isChain ? '代理链' : poolModeBadgeLabel(context, pool.selectorType),
+      modeColor: pool.isChain
+          ? AppColors.accentViolet
+          : poolModeColor(context, pool.selectorType),
+      extraBadge: poolScopeLabel(context, pool),
+      currentLabel: chainLabel ? currentName : '本池当前 $currentName',
+      metaLine: <String>[
+        '$memberCount节点 · 健康 $healthyCount',
+        if (excludedCount > 0) '已排除 $excludedCount',
+        for (final String part in extraMetaParts)
+          if (part.isNotEmpty) part,
+      ].join(' · '),
+      timingLine: timingLine,
+      regionCode: regionCode,
+      latencyText: latencyText,
+      latencyColor: latencyColor,
+    );
+  }
+
+  /// Fields for a rule's single pinned node （代理 → 出口
+  /// 单一筛选）: same slots as a pool card — node name as the
+  /// title, 手动 + 单一 badges, the owning rule on the
+  /// current line, 单一节点 · 不建池 meta, no probe timing.
+  factory PoolCardFields.forSingle(
+    BuildContext context, {
+    required String nodeName,
+    required String policyName,
+    required bool policyEnabled,
+    required String regionCode,
+    required String latencyText,
+    required Color latencyColor,
+  }) {
+    return PoolCardFields(
+      name: nodeName.trim().isEmpty
+          ? context.pick('单一节点', 'Single node')
+          : nodeName,
+      modeLabel: '手动',
+      modeColor: AppColors.neutral,
+      extraBadge: '单一',
+      currentLabel: '规则「$policyName」固定${policyEnabled ? '' : ' · 规则已关闭'}',
+      metaLine: '单一节点 · 不建池',
+      timingLine: '',
+      regionCode: regionCode,
+      latencyText: latencyText,
+      latencyColor: latencyColor,
+    );
+  }
+
+  final String name;
+  final String modeLabel;
+  final Color modeColor;
+  final String? extraBadge;
+  final String currentLabel;
+  final String metaLine;
+  final String timingLine;
+  final String regionCode;
+  final String latencyText;
+  final Color latencyColor;
+}
+
 /// Unified pool card header, reused by 代理分组 / 策略出口池 /
 /// 首页其他路线 (same non-compact card). When collapsed: flag
 /// badge + pool name + mode chip + latency + chevron; the
@@ -296,7 +410,47 @@ class PoolCardHeader extends StatelessWidget {
     this.onLongPress,
     this.style,
     this.trailing,
+    this.showChevron = true,
   });
+
+  /// Header from the unified [PoolCardFields] set — the one
+  /// construction path for 首页 / 代理出口 cards, so fields,
+  /// order and sizing cannot diverge per page. [trailing] is
+  /// the card-style edit entry: the exit (management) page
+  /// passes it, the home cards pass nothing and show no edit
+  /// entry at all.
+  factory PoolCardHeader.fromFields({
+    Key? key,
+    required PoolCardFields fields,
+    bool? expanded,
+    bool compact = false,
+    VoidCallback? onTap,
+    VoidCallback? onLongPress,
+    ResolvedCardStyle? style,
+    Widget? trailing,
+    bool showChevron = true,
+  }) {
+    return PoolCardHeader(
+      key: key,
+      name: fields.name,
+      modeLabel: fields.modeLabel,
+      modeColor: fields.modeColor,
+      extraBadge: fields.extraBadge,
+      currentLabel: fields.currentLabel,
+      metaLine: fields.metaLine,
+      timingLine: fields.timingLine,
+      regionCode: fields.regionCode,
+      latencyText: fields.latencyText,
+      latencyColor: fields.latencyColor,
+      expanded: expanded,
+      compact: compact,
+      onTap: onTap,
+      onLongPress: onLongPress,
+      style: style,
+      trailing: trailing,
+      showChevron: showChevron,
+    );
+  }
 
   final String name;
   final String modeLabel;
@@ -334,8 +488,17 @@ class PoolCardHeader extends StatelessWidget {
   /// Extra control after the latency column (单卡样式入口）.
   final Widget? trailing;
 
+  /// False hides the chevron entirely (a card with nowhere
+  /// to go, e.g. the home default exit with no members);
+  /// [expanded] null otherwise shows › (tap opens a picker).
+  final bool showChevron;
+
   @override
   Widget build(BuildContext context) {
+    // The pool name never disappears: it is not a card-style
+    // field, and an empty stored name still titles the card.
+    final String displayName =
+        name.trim().isEmpty ? context.pick('出口池', 'Exit pool') : name;
     final String detailLine = <String>[
       if (metaLine != null && metaLine!.isNotEmpty) metaLine!,
       if (timingLine != null && timingLine!.isNotEmpty) timingLine!,
@@ -390,8 +553,14 @@ class PoolCardHeader extends StatelessWidget {
             weight: FontWeight.w700,
           ),
         );
-        final double readableNameWidth = textWidth(name, nameStyle)
+        final double readableNameWidth = textWidth(displayName, nameStyle)
             .clamp(0, MediaQuery.textScalerOf(context).scale(84));
+        // The trailing edit entry (exit page only) also eats
+        // name-row width: reserve it here, or the badges stay
+        // inline on paper and squeeze the pool name to a stub
+        // on screen. Home cards pass no trailing, so their
+        // name keeps the full row.
+        final double trailingWidth = trailing == null ? 0 : 28;
         final bool badgesInline = constraints.maxWidth >=
             AppSpacing.iconTile +
                 AppSpacing.md +
@@ -399,13 +568,15 @@ class PoolCardHeader extends StatelessWidget {
                 AppSpacing.s6 +
                 badgesWidth +
                 AppSpacing.sm +
-                (latencyWidth > 18 ? latencyWidth : 18);
+                (latencyWidth > 18 ? latencyWidth : 18) +
+                trailingWidth;
         final List<Widget> badges = <Widget>[
           TagChip(label: modeLabel, color: modeColor),
           if (extraBadge != null)
             TagChip(label: extraBadge!, color: AppColors.neutral),
         ];
         final Widget body = Column(
+          mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
             Row(
@@ -436,7 +607,7 @@ class PoolCardHeader extends StatelessWidget {
                         children: <Widget>[
                           Flexible(
                             child: Text(
-                              name,
+                              displayName,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: nameStyle,
@@ -487,15 +658,16 @@ class PoolCardHeader extends StatelessWidget {
                           weight: FontWeight.w700,
                         ),
                       ),
-                    Icon(
-                      expanded == null
-                          ? Icons.chevron_right
-                          : expanded!
-                              ? Icons.expand_less
-                              : Icons.expand_more,
-                      size: 18,
-                      color: context.palette.textMuted,
-                    ),
+                    if (showChevron)
+                      Icon(
+                        expanded == null
+                            ? Icons.chevron_right
+                            : expanded!
+                                ? Icons.expand_less
+                                : Icons.expand_more,
+                        size: 18,
+                        color: context.palette.textMuted,
+                      ),
                   ],
                 ),
                 if (trailing != null) trailing!,
@@ -551,15 +723,20 @@ class PoolCardHeader extends StatelessWidget {
             ],
           ],
         );
-        if (onTap == null && onLongPress == null) return body;
+        // One minimum card height on every surface: a card
+        // whose style hides fields (or a short single-node
+        // card) keeps the same size as its neighbours instead
+        // of collapsing; longer names / detail still grow it.
+        final Widget sized = ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 64),
+          child: body,
+        );
+        if (onTap == null && onLongPress == null) return sized;
         return InkWell(
           onTap: onTap,
           onLongPress: onLongPress,
           borderRadius: BorderRadius.circular(AppRadius.innerCard),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 44),
-            child: body,
-          ),
+          child: sized,
         );
       },
     );

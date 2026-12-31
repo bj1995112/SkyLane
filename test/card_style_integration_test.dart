@@ -258,7 +258,9 @@ void main() {
     expect(find.byType(CardStylePicker), findsOneWidget);
     expect(find.textContaining('香港池'), findsWidgets);
     expect(find.textContaining('只改这一张卡'), findsOneWidget);
-    // Picking a template writes only this slot (debounced).
+    // Picking a template is a draft: nothing persists until
+    // 保存， which writes only this slot (debounced) and closes
+    // the sheet.
     final Finder mint =
         find.byKey(const ValueKey<String>('card-appearance-mint'));
     await tester.ensureVisible(mint);
@@ -266,10 +268,17 @@ void main() {
     await tester.tap(mint);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
+    expect(persisted.slots, isEmpty);
+    await tester.tap(find.byKey(const ValueKey<String>('card-editor-save')));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byType(CardStylePicker), findsNothing);
     expect(
       persisted.slots['pool.p1']?.appearance,
       CardAppearance.mint,
     );
+    expect(persisted.slots['pool.p1']!.toJson(),
+        <String, dynamic>{'appearance': 'mint'});
     expect(persisted.global, CardStyleConfig.factoryGlobal);
     expect(persisted.scopes, isEmpty);
   });

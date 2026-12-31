@@ -4,26 +4,38 @@ import '../../app/app_theme.dart';
 import '../../app/l10n.dart';
 import 'card_system.dart';
 
-/// Collapsible card-style selector + custom editor.
+/// Card-style editor: one draft, one sticky real-card preview,
+/// save / cancel / undo.
 ///
 /// One picker edits one layer of a [CardStyleConfig]: the scope
 /// chosen in its 作用范围 row （全局 / 规则 / 代理 / 订阅）, or a
-/// single slot when [slotId] is given （每处覆盖）. Everything is
-/// previewed live on a sample [SkyCard] at the top of the
-/// expanded body, and every change is emitted through
-/// [onConfigChanged] immediately — parents that persist should
-/// debounce the write, not the preview.
+/// single slot when [slotId] is given （每处覆盖）. Edits land in a
+/// local draft only — nothing is emitted (and therefore nothing
+/// persists or restyles the lists behind) until 保存； 取消
+/// discards the draft and 撤销 steps back one edit. Saving
+/// writes only the difference: the edited layer is stored as a
+/// sparse diff against the layer below and the template, so one
+/// slider stores one field and everything else keeps following
+/// the global style / template.
 ///
-/// Custom editing never starts blank: until the layer carries
-/// custom values the editor offers 以模板为起点开始自定义， which
-/// copies the selected built-in template's complete values in;
-/// sliders and colour rows then edit that copy. Switching
-/// template while custom values exist re-seeds from the new
-/// template. 恢复模板默认 clears the copy again.
+/// The preview is pinned above the scrolling controls （吸顶） and
+/// shows the actual card kind being edited （出口池 / 节点 / 订阅 /
+/// 规则； the global and proxy layers can switch the preview
+/// between the cards they cover), with exactly the fields that
+/// kind of card renders — the field checkboxes are clipped to
+/// the same set.
+///
+/// Custom editing has two entries: 以模板为起点 (controls bind to
+/// the template's complete values, saving still writes only the
+/// diff) and 从空白开始 (a plain surface, no decoration). The
+/// custom controls are collapsible groups （背景 / 边框与形状 /
+/// 左边条 / 文字与间距 / 徽标 / 边框动态效果） with a 已改动 dot on
+/// groups carrying a written difference; colours are tap-to-pick
+/// rows that open a swatch + RGB + HEX picker.
 ///
 /// When [library] / [onLibraryChanged] are supplied, a 我的样式
-/// section appears: save the current look under a name, copy the
-/// built-in template in, apply / duplicate / delete saved styles.
+/// section appears. Library changes are draft edits too: they
+/// are emitted on 保存 together with the config.
 class CardStylePicker extends StatefulWidget {
   const CardStylePicker({
     super.key,
@@ -36,6 +48,8 @@ class CardStylePicker extends StatefulWidget {
     this.slotLabel,
     this.initiallyExpanded = false,
     this.title,
+    this.onSaved,
+    this.onCancelled,
   });
 
   final CardStyleConfig config;
@@ -56,23 +70,52 @@ class CardStylePicker extends StatefulWidget {
   final bool initiallyExpanded;
   final String? title;
 
+  /// Called after 保存 emits (the sheet closes itself here), and
+  /// after 取消 discards the draft.
+  final VoidCallback? onSaved;
+  final VoidCallback? onCancelled;
+
   @override
   State<CardStylePicker> createState() => _CardStylePickerState();
 }
 
+/// One undo step: the whole draft as it was before an edit.
+class _DraftSnapshot {
+  const _DraftSnapshot({
+    required this.config,
+    required this.library,
+    required this.scope,
+    required this.previewKind,
+    required this.customStarted,
+  });
+
+  final CardStyleConfig config;
+  final CardPresetLibrary? library;
+  final CardStyleScope scope;
+  final CardKind? previewKind;
+  final bool customStarted;
+}
+
 class _CardStylePickerState extends State<CardStylePicker> {
-  late CardStyleConfig _config;
-  CardPresetLibrary? _library;
+  late CardStyleConfig _baselineConfig;
+  late CardStyleConfig _draftConfig;
+  CardPresetLibrary? _baselineLibrary;
+  CardPresetLibrary? _draftLibrary;
   late CardStyleScope _scope;
   late bool _expanded;
-  bool _customExpanded = true;
+  bool _customStarted = false;
+  final Set<String> _openGroups = <String>{'background'};
+  final List<_DraftSnapshot> _undoStack = <_DraftSnapshot>[];
+  CardKind? _previewKind;
   String? _status;
 
   @override
   void initState() {
     super.initState();
-    _config = widget.config;
-    _library = widget.library;
+    _baselineConfig = widget.config;
+    _draftConfig = widget.config;
+    _baselineLibrary = widget.library;
+    _draftLibrary = widget.library;
     _scope = widget.initialScope;
     _expanded = widget.initiallyExpanded;
   }
@@ -80,78 +123,197 @@ class _CardStylePickerState extends State<CardStylePicker> {
   @override
   void didUpdateWidget(CardStylePicker oldWidget) {
     super.didUpdateWidget(oldWidget);
-    // Adopt external changes (e.g. a reset elsewhere) without
-    // clobbering the draft while the parent echoes our own emits.
-    if (widget.config != oldWidget.config && widget.config != _config) {
-      _config = widget.config;
-    }
-    if (widget.library != oldWidget.library && widget.library != _library) {
-      _library = widget.library;
+    // Adopt external changes (backup restore, 恢复推荐） only
+    // while there is no unsaved draft to lose; our own save echo
+    // is identical to the baseline and ignored either way.
+    if (!_dirty) {
+      if (widget.config != _baselineConfig) {
+        _baselineConfig = widget.config;
+        _draftConfig = widget.config;
+        _undoStack.clear();
+      }
+      if (widget.library != _baselineLibrary) {
+        _baselineLibrary = widget.library;
+        _draftLibrary = widget.library;
+      }
     }
   }
 
+  bool get _dirty =>
+      _draftConfig != _baselineConfig || _draftLibrary != _baselineLibrary;
+
   CardStylePatch get _patch =>
-      _config.patchFor(scope: _scope, slotId: widget.slotId) ??
+      _draftConfig.patchFor(scope: _scope, slotId: widget.slotId) ??
       const CardStylePatch();
 
   ResolvedCardStyle get _resolved =>
-      _config.resolve(scope: _scope, slotId: widget.slotId);
+      _draftConfig.resolve(scope: _scope, slotId: widget.slotId);
+
+  CardKind get _kind => CardKind.of(scope: _scope, slotId: widget.slotId);
+
+  /// The concrete card the preview (and the field checkboxes)
+  /// show: the layer's own kind, or the user's pick among the
+  /// kinds a global / proxy layer covers.
+  CardKind get _preview {
+    final List<CardKind> kinds = _kind.previewKinds;
+    return kinds.contains(_previewKind) ? _previewKind! : kinds.first;
+  }
 
   bool get _hasCustom => _patch.custom != null && !_patch.custom!.isEmpty;
 
-  void _emit(CardStyleConfig config) {
-    setState(() {
-      _config = config;
-      _status = null;
-    });
-    widget.onConfigChanged(config);
+  // ---- draft plumbing --------------------------------------------------
+
+  void _pushUndo() {
+    _undoStack.add(_DraftSnapshot(
+      config: _draftConfig,
+      library: _draftLibrary,
+      scope: _scope,
+      previewKind: _previewKind,
+      customStarted: _customStarted,
+    ));
+    if (_undoStack.length > 50) _undoStack.removeAt(0);
   }
 
-  void _emitLibrary(CardPresetLibrary library, String status) {
+  /// [patch] reduced to the sparse diff that gets written: only
+  /// what differs from the layer below and from the effective
+  /// template. An untouched global layer stays the factory
+  /// patch instead of an empty one.
+  CardStylePatch _sparse(BuildContext context, CardStylePatch patch) {
+    final CardStylePatch inherited =
+        _draftConfig.inheritedPatchFor(scope: _scope, slotId: widget.slotId);
+    final CardAppearance appearance = patch.appearance ??
+        inherited.appearance ??
+        CardAppearance.creamGradient;
+    final CardCustomStyle template =
+        CardTemplates.of(appearance, context.palette).custom!;
+    final CardCustomStyle baseline =
+        (inherited.custom ?? const CardCustomStyle()).mergeOver(template);
+    final CardStylePatch sparse =
+        patch.diffAgainst(inherited, customBaseline: baseline);
+    if (widget.slotId == null &&
+        _scope == CardStyleScope.global &&
+        sparse.isEmpty) {
+      return CardStyleConfig.factoryGlobal;
+    }
+    return sparse;
+  }
+
+  void _setPatch(BuildContext context, CardStylePatch patch,
+      {bool pushUndo = true, String? status}) {
+    if (pushUndo) _pushUndo();
+    final CardStylePatch sparse = _sparse(context, patch);
     setState(() {
-      _library = library;
+      _draftConfig =
+          _draftConfig.withPatch(sparse, scope: _scope, slotId: widget.slotId);
       _status = status;
     });
-    widget.onLibraryChanged?.call(library);
   }
 
-  void _updatePatch(CardStylePatch Function(CardStylePatch) update) {
-    _emit(_config.updatePatch(update, scope: _scope, slotId: widget.slotId));
+  void _updatePatch(
+      BuildContext context, CardStylePatch Function(CardStylePatch) update,
+      {bool pushUndo = true}) {
+    _setPatch(context, update(_patch), pushUndo: pushUndo);
   }
 
-  /// Complete custom values currently in effect (template-filled),
-  /// which is what every editor control binds to.
+  /// Complete custom values currently in effect (template- and
+  /// inheritance-filled), which is what every editor control
+  /// binds to.
   CardCustomStyle _effectiveCustom(BuildContext context) =>
       CardTemplates.materializeResolved(_resolved, context.palette).custom!;
 
-  /// Applies one custom edit, materialising the template copy
-  /// first when the layer has no custom values yet — editing
-  /// always starts from the template, never from blank.
+  /// One custom edit against the complete effective values; the
+  /// sparse diff on write keeps only the fields this edit
+  /// actually changed.
   void _editCustom(
-      BuildContext context, CardCustomStyle Function(CardCustomStyle) edit) {
-    final CardCustomStyle base =
-        _hasCustom ? _patch.custom! : _effectiveCustom(context);
-    _updatePatch((CardStylePatch p) => p.copyWith(custom: edit(base)));
+      BuildContext context, CardCustomStyle Function(CardCustomStyle) edit,
+      {bool pushUndo = true}) {
+    final CardCustomStyle edited = edit(_effectiveCustom(context));
+    _updatePatch(context, (CardStylePatch p) => p.copyWith(custom: edited),
+        pushUndo: pushUndo);
   }
 
-  void _pickAppearance(BuildContext context, CardAppearance appearance) {
-    _updatePatch((CardStylePatch p) {
-      if (_hasCustom) {
-        // Re-seed the custom copy from the newly chosen template.
-        return p.copyWith(
-          appearance: appearance,
-          custom: CardTemplates.of(appearance, context.palette).custom,
-        );
-      }
-      return p.copyWith(appearance: appearance);
+  void _editLibrary(CardPresetLibrary library, String status) {
+    _pushUndo();
+    setState(() {
+      _draftLibrary = library;
+      _status = status;
     });
   }
 
-  void _startCustom(BuildContext context) {
-    final CardCustomStyle seeded = _effectiveCustom(context);
-    _updatePatch((CardStylePatch p) => p.copyWith(custom: seeded));
-    setState(() => _customExpanded = true);
+  void _save() {
+    final bool configChanged = _draftConfig != _baselineConfig;
+    final bool libraryChanged = _draftLibrary != _baselineLibrary;
+    setState(() {
+      _baselineConfig = _draftConfig;
+      _baselineLibrary = _draftLibrary;
+      _undoStack.clear();
+      _status = context.pick('已保存', 'Saved');
+    });
+    if (configChanged) widget.onConfigChanged(_draftConfig);
+    if (libraryChanged && _draftLibrary != null) {
+      widget.onLibraryChanged?.call(_draftLibrary!);
+    }
+    widget.onSaved?.call();
   }
+
+  void _cancel() {
+    setState(() {
+      _draftConfig = _baselineConfig;
+      _draftLibrary = _baselineLibrary;
+      _undoStack.clear();
+      _status = context.pick('已取消，未保存的改动已丢弃', 'Discarded unsaved changes');
+    });
+    widget.onCancelled?.call();
+  }
+
+  void _undo() {
+    if (_undoStack.isEmpty) return;
+    final _DraftSnapshot snapshot = _undoStack.removeLast();
+    setState(() {
+      _draftConfig = snapshot.config;
+      _draftLibrary = snapshot.library;
+      _scope = snapshot.scope;
+      _previewKind = snapshot.previewKind;
+      _customStarted = snapshot.customStarted;
+      _status = context.pick('已撤销一步', 'Undid one step');
+    });
+  }
+
+  // ---- entries: template / blank ---------------------------------------
+
+  void _pickAppearance(BuildContext context, CardAppearance appearance) {
+    // A template is a whole look: picking one clears the custom
+    // diff so the card follows the new template exactly
+    // （撤销 can bring the custom values back).
+    _updatePatch(context,
+        (CardStylePatch p) => p.copyWith(appearance: appearance, custom: null));
+  }
+
+  void _startFromTemplate() {
+    // Opening the editors writes nothing by itself: controls
+    // bind to the template's complete values and only fields
+    // the user then changes are stored.
+    setState(() {
+      _customStarted = true;
+      _openGroups.add('background');
+      _status = null;
+    });
+  }
+
+  void _startFromBlank(BuildContext context) {
+    final CardStylePatch blank = CardTemplates.blank(context.palette);
+    _setPatch(
+      context,
+      _patch.copyWith(appearance: blank.appearance, custom: blank.custom),
+      status: context.pick('已从空白开始，保存后生效', 'Blank start, save to apply'),
+    );
+    setState(() {
+      _customStarted = true;
+      _openGroups.add('background');
+    });
+  }
+
+  // ---- build -------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
@@ -193,7 +355,8 @@ class _CardStylePickerState extends State<CardStylePicker> {
                           '$targetLabel · '
                           '${context.pick(resolved.appearance.label, resolved.appearance.labelEn)} · '
                           '${context.pick(resolved.infoStyle.label, resolved.infoStyle.labelEn)}'
-                          '${_hasCustom ? context.pick(' · 已自定义', ' · Customised') : ''}',
+                          '${_hasCustom ? context.pick(' · 已自定义', ' · Customised') : ''}'
+                          '${_dirty ? context.pick(' · 未保存', ' · Unsaved') : ''}',
                           style: AppText.of(context).bodySmall(),
                         ),
                       ],
@@ -224,60 +387,114 @@ class _CardStylePickerState extends State<CardStylePicker> {
 
   Widget _body(BuildContext context, ResolvedCardStyle resolved) {
     final SkyPalette palette = context.palette;
+    final double controlsHeight =
+        (MediaQuery.sizeOf(context).height * 0.38).clamp(220, 440);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        Divider(color: palette.border, height: 1),
+        // Sticky preview: pinned above the scrolling controls,
+        // so every change is visible where it is made.
+        _previewSection(context, resolved),
+        Divider(color: palette.border, height: 1),
+        SizedBox(
+          height: controlsHeight,
+          child: SingleChildScrollView(
+            key: const ValueKey<String>('card-editor-scroll'),
+            padding: const EdgeInsets.fromLTRB(AppSpacing.cardPadding,
+                AppSpacing.sm, AppSpacing.cardPadding, AppSpacing.lg),
+            child: _controls(context, resolved),
+          ),
+        ),
+        Divider(color: palette.border, height: 1),
+        _actionBar(context),
+      ],
+    );
+  }
+
+  Widget _actionBar(BuildContext context) {
+    final SkyPalette palette = context.palette;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(AppSpacing.cardPadding, 0,
-          AppSpacing.cardPadding, AppSpacing.cardPadding),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.fromLTRB(AppSpacing.cardPadding, AppSpacing.sm,
+          AppSpacing.cardPadding, AppSpacing.md),
+      child: Row(
         children: <Widget>[
-          Divider(color: palette.border, height: 1),
-          const SizedBox(height: AppSpacing.md),
-          _preview(context, resolved),
-          if (_status != null) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            Text(_status!,
-                style: AppText.of(context)
-                    .bodySmall()
-                    .copyWith(color: palette.success)),
-          ],
-          if (widget.slotId == null) ...<Widget>[
-            _sectionTitle(context, '作用范围', 'Applies To'),
-            _scopeRow(context),
-            if (_scope != CardStyleScope.global)
-              _hint(
-                  context,
-                  _config.hasOverride(scope: _scope)
-                      ? '本范围已单独设置，未设置项跟随全局。'
-                      : '本范围暂跟随全局，改动后只影响本范围。'),
-          ] else
-            _hint(
-                context,
-                _config.hasOverride(slotId: widget.slotId)
-                    ? '此处已单独设置，未设置项跟随作用范围与全局。'
-                    : '此处暂跟随作用范围与全局，改动后只影响此处。'),
-          _sectionTitle(context, '外观模板', 'Appearance Templates'),
-          _appearanceGrid(context, resolved),
-          if (_hasCustom) _hint(context, '已自定义：切换模板会以新模板的完整数值重新起步。'),
-          _sectionTitle(context, '信息样式', 'Information Style'),
-          _infoStyleRow(context, resolved),
-          if (resolved.infoStyle == CardInfoStyle.custom) ...<Widget>[
-            const SizedBox(height: AppSpacing.sm),
-            _fieldChecks(context, resolved),
-          ],
-          _sectionTitle(context, '卡片高度', 'Card Height'),
-          _adaptiveHeightRow(context, resolved),
-          _customSection(context, resolved),
-          if (_library != null && widget.onLibraryChanged != null)
-            _presetSection(context, resolved),
-          const SizedBox(height: AppSpacing.lg),
-          _resetRow(context),
+          Expanded(
+            child: Text(
+              _status ??
+                  (_dirty
+                      ? context.pick('有未保存改动', 'Unsaved changes')
+                      : context.pick('改动点保存后生效', 'Save to apply changes')),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.of(context).caption().copyWith(
+                  color: _dirty ? palette.warning : palette.textSecondary),
+            ),
+          ),
+          IconButton(
+            key: const ValueKey<String>('card-editor-undo'),
+            tooltip: context.pick('撤销', 'Undo'),
+            onPressed: _undoStack.isEmpty ? null : _undo,
+            icon: const Icon(Icons.undo),
+          ),
+          OutlinedButton(
+            key: const ValueKey<String>('card-editor-cancel'),
+            onPressed: _cancel,
+            child: Text(context.pick('取消', 'Cancel')),
+          ),
+          const SizedBox(width: AppSpacing.sm),
+          FilledButton(
+            key: const ValueKey<String>('card-editor-save'),
+            onPressed: _save,
+            child: Text(context.pick('保存', 'Save')),
+          ),
         ],
       ),
     );
   }
 
+  Widget _controls(BuildContext context, ResolvedCardStyle resolved) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (widget.slotId == null) ...<Widget>[
+          _sectionTitle(context, '作用范围', 'Applies To'),
+          _scopeRow(context),
+          if (_scope != CardStyleScope.global)
+            _hint(
+                context,
+                _draftConfig.hasOverride(scope: _scope)
+                    ? '本范围已单独设置，未设置项跟随全局。'
+                    : '本范围暂跟随全局，改动后只影响本范围。'),
+        ] else
+          _hint(
+              context,
+              _draftConfig.hasOverride(slotId: widget.slotId)
+                  ? '此处已单独设置，未设置项跟随作用范围与全局。'
+                  : '此处暂跟随作用范围与全局，改动后只影响此处。'),
+        _sectionTitle(context, '外观模板', 'Appearance Templates'),
+        _appearanceGrid(context, resolved),
+        if (_hasCustom) _hint(context, '已自定义：切换模板会清掉自定义数值，改回跟随新模板（可撤销）。'),
+        _sectionTitle(context, '信息样式', 'Information Style'),
+        _infoStyleRow(context, resolved),
+        if (resolved.infoStyle == CardInfoStyle.custom) ...<Widget>[
+          const SizedBox(height: AppSpacing.sm),
+          _fieldChecks(context, resolved),
+        ],
+        _sectionTitle(context, '卡片高度', 'Card Height'),
+        _adaptiveHeightRow(context, resolved),
+        _customSection(context, resolved),
+        if (_draftLibrary != null && widget.onLibraryChanged != null)
+          _presetSection(context, resolved),
+        const SizedBox(height: AppSpacing.lg),
+        _resetRow(context),
+      ],
+    );
+  }
+
   /// 自适应高度开关（默认开，推荐）：开 = 高度随内容；
   /// 关 = 固定高度布局，每张卡同一高度、内容在卡内滚动。
+  /// Editing it writes only the height fields.
   Widget _adaptiveHeightRow(BuildContext context, ResolvedCardStyle resolved) {
     final CardCustomStyle c = _effectiveCustom(context);
     final bool adaptive = c.adaptiveHeight ?? true;
@@ -321,6 +538,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
             (double v) => _editCustom(
               context,
               (CardCustomStyle s) => s.copyWith(fixedHeight: v),
+              pushUndo: false,
             ),
             format: (double v) => '${v.round()}',
           ),
@@ -328,46 +546,288 @@ class _CardStylePickerState extends State<CardStylePicker> {
     );
   }
 
-  Widget _preview(BuildContext context, ResolvedCardStyle resolved) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        Text(context.pick('实时预览', 'Live Preview'),
-            style: AppText.of(context).caption()),
-        const SizedBox(height: AppSpacing.sm),
-        SkyCard(
-          key: const ValueKey<String>('card-style-preview'),
-          style: resolved,
-          title: context.pick('当前出口', 'Current Exit'),
-          subtitle: context.pick(
-              '示例卡片，改动立即生效', 'Sample card, changes apply instantly'),
-          items: <CardInfoItem>[
-            CardInfoItem(
-                field: CardInfoField.status,
-                value: context.pick('已连接', 'Connected'),
-                tone: CardInfoTone.success),
-            CardInfoItem(
-                field: CardInfoField.route, value: context.pick('代理', 'Proxy')),
-            const CardInfoItem(field: CardInfoField.latency, value: '42 ms'),
-            const CardInfoItem(
-                field: CardInfoField.speed, value: '↓ 18.6 MB/s'),
-            const CardInfoItem(field: CardInfoField.traffic, value: '1.2 GB'),
-            const CardInfoItem(field: CardInfoField.connections, value: '36'),
-            CardInfoItem(
-                field: CardInfoField.node,
-                value: context.pick('东京 01', 'Tokyo 01')),
-            const CardInfoItem(field: CardInfoField.protocol, value: 'VLESS'),
-            CardInfoItem(
-                field: CardInfoField.region,
-                value: context.pick('日本', 'Japan')),
-            const CardInfoItem(
-                field: CardInfoField.duration, value: '01:24:10'),
-            const CardInfoItem(field: CardInfoField.updatedAt, value: '12:30'),
+  // ---- sticky real-card preview -----------------------------------------
+
+  Widget _previewSection(BuildContext context, ResolvedCardStyle resolved) {
+    final CardKind preview = _preview;
+    final ResolvedCardStyle style = resolved.forKind(preview);
+    return Container(
+      key: const ValueKey<String>('card-preview-sticky'),
+      padding: const EdgeInsets.fromLTRB(AppSpacing.cardPadding, AppSpacing.md,
+          AppSpacing.cardPadding, AppSpacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Text(
+            '${context.pick('真实预览', 'Live Preview')} · '
+            '${context.pick(preview.label, preview.labelEn)}'
+            '${_dirty ? context.pick('（未保存）', ' (unsaved)') : ''}',
+            style: AppText.of(context).caption(),
+          ),
+          if (_kind.previewKinds.length > 1) ...<Widget>[
+            const SizedBox(height: AppSpacing.xs),
+            Wrap(
+              spacing: AppSpacing.xs,
+              runSpacing: AppSpacing.xs,
+              children: <Widget>[
+                for (final CardKind kind in _kind.previewKinds)
+                  _chip(
+                    context,
+                    context.pick(kind.label, kind.labelEn),
+                    preview == kind,
+                    () => setState(() => _previewKind = kind),
+                    'card-preview-kind-${kind.name}',
+                  ),
+              ],
+            ),
           ],
-        ),
-      ],
+          const SizedBox(height: AppSpacing.sm),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 210),
+            child: SingleChildScrollView(
+              child: _previewCard(context, style, preview),
+            ),
+          ),
+        ],
+      ),
     );
   }
+
+  /// The preview is the real card's structure (same shell
+  /// padding, same field gating, same info layout) with sample
+  /// data, so what is pinned at the top is what the list shows.
+  Widget _previewCard(
+      BuildContext context, ResolvedCardStyle style, CardKind kind) {
+    bool shows(CardInfoField field) => style.fields.contains(field);
+    final SkyPalette outerPalette = context.palette;
+    final Widget child = Builder(
+      builder: (BuildContext context) {
+        final SkyPalette palette = context.palette;
+        Widget chip(String label) => Container(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.sm, vertical: 2),
+              decoration: BoxDecoration(
+                color: palette.surfaceMuted,
+                borderRadius: BorderRadius.circular(AppRadius.pill),
+              ),
+              child: Text(label, style: AppText.of(context).caption()),
+            );
+        Widget nameRow(String name, List<Widget> chips, {Widget? trailing}) =>
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Expanded(
+                  child: Wrap(
+                    spacing: AppSpacing.s6,
+                    runSpacing: AppSpacing.xs,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text(name,
+                          style: AppText.of(context)
+                              .body()
+                              .copyWith(fontWeight: FontWeight.w700)),
+                      ...chips,
+                    ],
+                  ),
+                ),
+                if (trailing != null) trailing,
+              ],
+            );
+        return switch (kind) {
+          CardKind.pool || CardKind.proxy => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Container(
+                      width: AppSpacing.iconTile,
+                      height: AppSpacing.iconTile,
+                      decoration: BoxDecoration(
+                        color: palette.surfaceMuted,
+                        borderRadius: BorderRadius.circular(AppRadius.iconTile),
+                      ),
+                      child: Icon(Icons.route_outlined,
+                          size: 18, color: palette.primarySolid),
+                    ),
+                    const SizedBox(width: AppSpacing.md),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          nameRow(context.pick('香港池 · 示例', 'HK Pool · Sample'),
+                              <Widget>[chip(context.pick('自动', 'Auto'))]),
+                          if (shows(CardInfoField.route))
+                            Text(context.pick('当前 东京 01', 'Current Tokyo 01'),
+                                style: AppText.of(context).bodySmall()),
+                        ],
+                      ),
+                    ),
+                    if (shows(CardInfoField.latency))
+                      Text('42 ms',
+                          style: AppText.of(context).mono(
+                              size: AppType.bodyCompact,
+                              color: outerPalette.latencyColor(42),
+                              weight: FontWeight.w700)),
+                  ],
+                ),
+                const SizedBox(height: AppSpacing.s6),
+                CardInfoView(
+                  style: style,
+                  items: <CardInfoItem>[
+                    CardInfoItem(
+                        field: CardInfoField.status,
+                        label: context.pick('成员', 'Members'),
+                        value:
+                            context.pick('3节点 · 健康 3', '3 nodes · 3 healthy')),
+                    CardInfoItem(
+                        field: CardInfoField.updatedAt,
+                        label: context.pick('测速', 'Probed'),
+                        value: context.pick(
+                            '08:00 已测 · 下次 08:15', '08:00 · next 08:15')),
+                  ],
+                ),
+              ],
+            ),
+          CardKind.node => Padding(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md, vertical: AppSpacing.s10),
+              child: Row(
+                children: <Widget>[
+                  if (shows(CardInfoField.region))
+                    Container(
+                      width: AppSpacing.iconTile,
+                      height: AppSpacing.iconTile,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: palette.surfaceMuted,
+                        borderRadius: BorderRadius.circular(AppRadius.iconTile),
+                      ),
+                      child: Text('JP',
+                          style: AppText.of(context)
+                              .caption()
+                              .copyWith(fontWeight: FontWeight.w700)),
+                    )
+                  else
+                    const SizedBox(width: AppSpacing.iconTile),
+                  const SizedBox(width: AppSpacing.s6),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(context.pick('东京 01 · 示例', 'Tokyo 01 · Sample'),
+                            style: AppText.of(context)
+                                .body()
+                                .copyWith(fontWeight: FontWeight.w700)),
+                        Wrap(
+                          spacing: AppSpacing.sm,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            if (shows(CardInfoField.protocol))
+                              Text('VLESS',
+                                  style: AppText.of(context).bodySmall()),
+                            if (shows(CardInfoField.latency)) chip('42 ms'),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.expand_more, size: 20, color: palette.textMuted),
+                ],
+              ),
+            ),
+          CardKind.subscription => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                nameRow(context.pick('订阅A · 示例', 'Sub A · Sample'),
+                    <Widget>[chip(context.pick('订阅', 'Subscription'))]),
+                if (shows(CardInfoField.node)) ...<Widget>[
+                  const SizedBox(height: AppSpacing.s6),
+                  Text('example.com', style: AppText.of(context).bodySmall()),
+                ],
+                if (shows(CardInfoField.traffic)) ...<Widget>[
+                  const SizedBox(height: AppSpacing.md),
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                          child: LinearProgressIndicator(
+                            value: 0.35,
+                            minHeight: 6,
+                            backgroundColor: palette.surfaceMuted,
+                            color: palette.primarySolid,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: AppSpacing.md),
+                      Text('35.0 / 100 GB',
+                          style: AppText.of(context).mono(size: 12)),
+                    ],
+                  ),
+                ],
+                if (shows(CardInfoField.updatedAt)) ...<Widget>[
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(context.pick('上次更新 12:30', 'Updated 12:30'),
+                      style: AppText.of(context).bodySmall()),
+                ],
+              ],
+            ),
+          CardKind.rule || CardKind.all => Padding(
+              padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg, AppSpacing.s13, AppSpacing.sm, AppSpacing.s13),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  nameRow(context.pick('规则 · 示例', 'Rule · Sample'),
+                      <Widget>[chip(context.pick('代理', 'Proxy'))]),
+                  const SizedBox(height: AppSpacing.s3),
+                  CardInfoView(
+                    style: style,
+                    items: <CardInfoItem>[
+                      CardInfoItem(
+                          field: CardInfoField.route,
+                          label: context.pick('匹配', 'Match'),
+                          value: context.pick(
+                              '域名 example.com', 'Domain example.com')),
+                      CardInfoItem(
+                          field: CardInfoField.route,
+                          label: context.pick('出口', 'Exit'),
+                          value: context.pick('香港池', 'HK Pool')),
+                      CardInfoItem(
+                          field: CardInfoField.node,
+                          label: context.pick('当前', 'Current'),
+                          value: context.pick('东京 01', 'Tokyo 01')),
+                      CardInfoItem(
+                          field: CardInfoField.status,
+                          label: context.pick('状态', 'Status'),
+                          value: context.pick('已启用', 'Enabled'),
+                          tone: CardInfoTone.success),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        };
+      },
+    );
+    // Same shell padding as the real card of this kind.
+    final EdgeInsetsGeometry padding = switch (kind) {
+      CardKind.pool ||
+      CardKind.proxy ||
+      CardKind.subscription =>
+        const EdgeInsets.all(AppSpacing.cardPadding),
+      CardKind.node || CardKind.rule || CardKind.all => EdgeInsets.zero,
+    };
+    return SkyCard(
+      key: const ValueKey<String>('card-style-preview'),
+      style: style,
+      contentPadding: padding,
+      child: child,
+    );
+  }
+
+  // ---- shared controls ----------------------------------------------------
 
   Widget _sectionTitle(BuildContext context, String zh, String en) {
     return Padding(
@@ -405,6 +865,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
       backgroundColor: palette.surfaceMuted,
       side: BorderSide(color: palette.border),
       showCheckmark: false,
+      visualDensity: VisualDensity.compact,
     );
   }
 
@@ -418,7 +879,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
             context,
             context.pick(scope.label, scope.labelEn),
             _scope == scope,
-            () => setState(() => _scope = scope),
+            () => setState(() {
+              _scope = scope;
+              _previewKind = null;
+            }),
             'card-scope-${scope.name}',
           ),
       ],
@@ -538,25 +1002,31 @@ class _CardStylePickerState extends State<CardStylePicker> {
             context.pick(style.label, style.labelEn),
             resolved.infoStyle == style,
             () => _updatePatch(
-                (CardStylePatch p) => p.copyWith(infoStyle: style)),
+                context, (CardStylePatch p) => p.copyWith(infoStyle: style)),
             'card-info-${style.name}',
           ),
       ],
     );
   }
 
+  /// Field checkboxes for the previewed card kind only: fields
+  /// that kind never renders are not offered (they would be dead
+  /// settings). Ticking preserves checked fields of other kinds.
   Widget _fieldChecks(BuildContext context, ResolvedCardStyle resolved) {
+    final CardKind preview = _preview;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        Text(context.pick('勾选要显示的字段', 'Tick the fields to show'),
+        Text(
+            context.pick('勾选要显示的字段（${preview.label}只显示这些）',
+                'Fields to show (${preview.labelEn})'),
             style: AppText.of(context).caption()),
         const SizedBox(height: AppSpacing.sm),
         Wrap(
           spacing: AppSpacing.sm,
           runSpacing: AppSpacing.sm,
           children: <Widget>[
-            for (final CardInfoField field in CardInfoField.values)
+            for (final CardInfoField field in preview.fields)
               FilterChip(
                 key: ValueKey<String>('card-field-${field.name}'),
                 label: Text(context.pick(field.label, field.labelEn)),
@@ -569,8 +1039,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
                   } else {
                     next.remove(field);
                   }
-                  _updatePatch((CardStylePatch p) => p.copyWith(
-                      infoStyle: CardInfoStyle.custom, fields: next));
+                  _updatePatch(
+                      context,
+                      (CardStylePatch p) => p.copyWith(
+                          infoStyle: CardInfoStyle.custom, fields: next));
                 },
               ),
           ],
@@ -579,363 +1051,505 @@ class _CardStylePickerState extends State<CardStylePicker> {
     );
   }
 
-  // ---- custom editor -------------------------------------------------
+  // ---- custom editor: entries + collapsible groups -----------------------
 
   Widget _customSection(BuildContext context, ResolvedCardStyle resolved) {
-    final SkyPalette palette = context.palette;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        InkWell(
-          key: const ValueKey<String>('card-custom-header'),
-          onTap: () => setState(() => _customExpanded = !_customExpanded),
-          child: Padding(
-            padding: const EdgeInsets.only(
-                top: AppSpacing.lg, bottom: AppSpacing.sm),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(context.pick('自定义编辑', 'Customise'),
-                      style: AppText.of(context)
-                          .sectionTitle()
-                          .copyWith(fontSize: AppType.body)),
-                ),
-                AnimatedRotation(
-                  turns: _customExpanded ? 0.5 : 0,
-                  duration: AppMotion.effective(context, AppMotion.quick),
-                  child: Icon(Icons.keyboard_arrow_down,
-                      color: palette.textSecondary),
-                ),
-              ],
-            ),
-          ),
-        ),
-        AnimatedSize(
-          duration: AppMotion.effective(context, AppMotion.standard),
-          curve: AppMotion.easeOut,
-          alignment: Alignment.topCenter,
-          child: !_customExpanded
-              ? const SizedBox(width: double.infinity)
-              : (_hasCustom
-                  ? _customEditors(context, resolved)
-                  : _startCustomPrompt(context, resolved)),
-        ),
-      ],
-    );
-  }
-
-  Widget _startCustomPrompt(BuildContext context, ResolvedCardStyle resolved) {
     final String templateName =
         context.pick(resolved.appearance.label, resolved.appearance.labelEn);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _hint(context,
-            '当前完全跟随「$templateName」模板。开始自定义会先把模板的全部数值复制过来，再在副本上改，不会从空白开始。'),
-        const SizedBox(height: AppSpacing.md),
-        FilledButton.icon(
-          key: const ValueKey<String>('card-start-custom'),
-          onPressed: () => _startCustom(context),
-          icon: const Icon(Icons.copy_all_outlined),
-          label: Text(context.pick(
-              '以「$templateName」为起点开始自定义', 'Customise from $templateName')),
+        _sectionTitle(context, '自定义编辑', 'Customise'),
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
+          children: <Widget>[
+            FilledButton.tonalIcon(
+              key: const ValueKey<String>('card-start-custom'),
+              onPressed: _startFromTemplate,
+              icon: const Icon(Icons.copy_all_outlined, size: 18),
+              label: Text(
+                  context.pick('以「$templateName」为起点', 'From $templateName')),
+            ),
+            OutlinedButton.icon(
+              key: const ValueKey<String>('card-start-blank'),
+              onPressed: () => _startFromBlank(context),
+              icon: const Icon(Icons.crop_square, size: 18),
+              label: Text(context.pick('从空白开始', 'From Blank')),
+            ),
+          ],
         ),
+        _hint(
+            context,
+            _customStarted
+                ? '只保存你改过的项，没改的继续跟随模板与全局。点颜色行选色，分组可折叠。'
+                : '以模板为起点：数值从模板复制过来改；从空白开始：纯色底、无阴影无装饰。两种都只保存改过的项。'),
+        if (_customStarted) ...<Widget>[
+          ..._customGroups(context, resolved),
+          const SizedBox(height: AppSpacing.md),
+          OutlinedButton.icon(
+            key: const ValueKey<String>('card-clear-custom'),
+            onPressed: () => _updatePatch(
+                context, (CardStylePatch p) => p.copyWith(custom: null)),
+            icon: const Icon(Icons.restart_alt),
+            label: Text(context.pick(
+                '恢复模板默认（清除自定义）', 'Back to Template (Clear Custom)')),
+          ),
+        ],
       ],
     );
   }
 
-  Widget _customEditors(BuildContext context, ResolvedCardStyle resolved) {
+  List<Widget> _customGroups(BuildContext context, ResolvedCardStyle resolved) {
     final CardCustomStyle c = _effectiveCustom(context);
+    final Set<String> written = _patch.custom?.setKeys ?? const <String>{};
     void edit(CardCustomStyle Function(CardCustomStyle) fn) =>
         _editCustom(context, fn);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _groupTitle(context, '背景', 'Background'),
-        _colorRow(
-            context,
-            '底色',
-            'Background Colour',
-            c.backgroundColor,
-            (Color color) => edit((CardCustomStyle s) => s.copyWith(
-                backgroundColor: color,
-                gradientStart: null,
-                gradientEnd: null))),
-        _colorRow(
-            context,
-            '渐变起色',
-            'Gradient Start',
-            c.gradientStart,
-            (Color color) =>
-                edit((CardCustomStyle s) => s.copyWith(gradientStart: color))),
-        _colorRow(
-            context,
-            '渐变止色',
-            'Gradient End',
-            c.gradientEnd,
-            (Color color) =>
-                edit((CardCustomStyle s) => s.copyWith(gradientEnd: color))),
-        _chipRow<CardGradientDirection>(
-          context,
-          '渐变方向',
-          'Gradient Direction',
-          CardGradientDirection.values,
-          c.gradientDirection ?? CardGradientDirection.diagonalDown,
-          (CardGradientDirection d) => context.pick(d.label, d.labelEn),
-          (CardGradientDirection d) =>
-              edit((CardCustomStyle s) => s.copyWith(gradientDirection: d)),
-          'card-gradient-direction',
-        ),
-        _slider(
-            context,
-            '背景透明度',
-            'Background Opacity',
-            c.backgroundOpacity ?? 1,
-            0.2,
-            1,
-            (double v) =>
-                edit((CardCustomStyle s) => s.copyWith(backgroundOpacity: v)),
-            format: (double v) => '${(v * 100).round()}%'),
-        _groupTitle(context, '边框与形状', 'Border & Shape'),
-        _slider(
-            context,
-            '圆角',
-            'Corner Radius',
-            c.cornerRadius ?? 20,
-            0,
-            40,
-            (double v) =>
-                edit((CardCustomStyle s) => s.copyWith(cornerRadius: v)),
-            format: (double v) => v.round().toString()),
-        _colorRow(
-            context,
-            '描边颜色',
-            'Border Colour',
-            c.borderColor,
-            (Color color) =>
-                edit((CardCustomStyle s) => s.copyWith(borderColor: color))),
-        _slider(
-            context,
-            '描边宽度',
-            'Border Width',
-            c.borderWidth ?? 1,
-            0,
-            6,
-            (double v) =>
-                edit((CardCustomStyle s) => s.copyWith(borderWidth: v)),
-            format: (double v) => v.toStringAsFixed(1)),
-        _switchRow(
-            context,
-            '彩虹描边',
-            'Rainbow Border',
-            c.borderRainbow ?? false,
-            (bool on) =>
-                edit((CardCustomStyle s) => s.copyWith(borderRainbow: on))),
-        _slider(
-            context,
-            '阴影',
-            'Shadow',
-            c.shadowStrength ?? 0.45,
-            0,
-            1,
-            (double v) =>
-                edit((CardCustomStyle s) => s.copyWith(shadowStrength: v)),
-            format: (double v) => '${(v * 100).round()}%'),
-        _slider(context, '内边距', 'Padding', c.padding ?? 18, 4, 32,
-            (double v) => edit((CardCustomStyle s) => s.copyWith(padding: v)),
-            format: (double v) => v.round().toString()),
-        _slider(context, '毛玻璃模糊', 'Frosted Blur', c.blurSigma ?? 0, 0, 30,
-            (double v) => edit((CardCustomStyle s) => s.copyWith(blurSigma: v)),
-            format: (double v) => v.round().toString()),
-        _switchRow(
-            context,
-            '星空粒子',
-            'Star Particles',
-            c.starField ?? false,
-            (bool on) =>
-                edit((CardCustomStyle s) => s.copyWith(starField: on))),
-        _groupTitle(context, '左边条', 'Left Accent Bar'),
-        _switchRow(
-            context,
-            '显示左边条',
-            'Show Accent Bar',
-            c.showAccentBar ?? false,
-            (bool on) =>
-                edit((CardCustomStyle s) => s.copyWith(showAccentBar: on))),
-        _colorRow(
-            context,
-            '左边条颜色',
-            'Accent Bar Colour',
-            c.accentBarColor,
-            (Color color) =>
-                edit((CardCustomStyle s) => s.copyWith(accentBarColor: color))),
-        _slider(
-            context,
-            '左边条宽度',
-            'Accent Bar Width',
-            c.accentBarWidth ?? 4,
-            0,
-            10,
-            (double v) =>
-                edit((CardCustomStyle s) => s.copyWith(accentBarWidth: v)),
-            format: (double v) => v.toStringAsFixed(1)),
-        _groupTitle(context, '文字', 'Text'),
-        _colorRow(
-            context,
-            '标题颜色',
-            'Title Colour',
-            c.titleColor,
-            (Color color) =>
-                edit((CardCustomStyle s) => s.copyWith(titleColor: color))),
-        _slider(
-            context,
-            '标题字号',
-            'Title Size',
-            c.titleFontSize ?? 15,
-            11,
-            26,
-            (double v) =>
-                edit((CardCustomStyle s) => s.copyWith(titleFontSize: v)),
-            format: (double v) => v.toStringAsFixed(1)),
-        _colorRow(
-            context,
-            '副文字颜色',
-            'Subtitle Colour',
-            c.subtitleColor,
-            (Color color) =>
-                edit((CardCustomStyle s) => s.copyWith(subtitleColor: color))),
-        _slider(
-            context,
-            '副文字字号',
-            'Subtitle Size',
-            c.subtitleFontSize ?? 12.5,
-            9,
-            20,
-            (double v) =>
-                edit((CardCustomStyle s) => s.copyWith(subtitleFontSize: v)),
-            format: (double v) => v.toStringAsFixed(1)),
-        _colorRow(
-            context,
-            '延迟颜色',
-            'Latency Colour',
-            c.latencyColor,
-            (Color color) =>
-                edit((CardCustomStyle s) => s.copyWith(latencyColor: color))),
-        _slider(
-            context,
-            '延迟字号',
-            'Latency Size',
-            c.latencyFontSize ?? 13,
-            10,
-            24,
-            (double v) =>
-                edit((CardCustomStyle s) => s.copyWith(latencyFontSize: v)),
-            format: (double v) => v.toStringAsFixed(1)),
-        _slider(
-            context,
-            '整体字号',
-            'Overall Font Scale',
-            c.fontScale ?? 1,
-            0.8,
-            1.4,
-            (double v) => edit((CardCustomStyle s) => s.copyWith(fontScale: v)),
-            format: (double v) => '${(v * 100).round()}%'),
-        _slider(
-            context,
-            '行距',
-            'Line Spacing',
-            c.lineSpacing ?? 1.35,
-            1,
-            1.9,
-            (double v) =>
-                edit((CardCustomStyle s) => s.copyWith(lineSpacing: v)),
-            format: (double v) => v.toStringAsFixed(2)),
-        _chipRow<CardDensity>(
-          context,
-          '密度',
-          'Density',
-          CardDensity.values,
-          c.density ?? CardDensity.standard,
-          (CardDensity d) => context.pick(d.label, d.labelEn),
-          (CardDensity d) =>
-              edit((CardCustomStyle s) => s.copyWith(density: d)),
-          'card-density',
-        ),
-        _groupTitle(context, '徽标', 'Badges'),
-        _chipRow<CardBadgeShape>(
-          context,
-          '徽标形状',
-          'Badge Shape',
-          CardBadgeShape.values,
-          c.badgeShape ?? CardBadgeShape.pill,
-          (CardBadgeShape s) => context.pick(s.label, s.labelEn),
-          (CardBadgeShape s) =>
-              edit((CardCustomStyle v) => v.copyWith(badgeShape: s)),
-          'card-badge-shape',
-        ),
-        _colorRow(
-            context,
-            '徽标底色',
-            'Badge Background',
-            c.badgeBackgroundColor,
-            (Color color) => edit((CardCustomStyle s) =>
-                s.copyWith(badgeBackgroundColor: color))),
-        _groupTitle(context, '边框动态效果', 'Animated Border'),
-        _chipRow<CardBorderEffect>(
-          context,
-          '效果',
-          'Effect',
-          CardBorderEffect.values,
-          c.borderEffect ?? CardBorderEffect.none,
-          (CardBorderEffect e) => context.pick(e.label, e.labelEn),
-          (CardBorderEffect e) =>
-              edit((CardCustomStyle s) => s.copyWith(borderEffect: e)),
-          'card-border-effect',
-        ),
-        if ((c.borderEffect ?? CardBorderEffect.none) !=
-            CardBorderEffect.none) ...<Widget>[
+    void editSlider(CardCustomStyle Function(CardCustomStyle) fn) =>
+        _editCustom(context, fn, pushUndo: false);
+
+    // Same fill inference as CardVisualSpec.resolve, so the
+    // 纯色 / 渐变 chips never disagree with the preview.
+    final CardCustomStyle rc = resolved.custom;
+    final bool solidMode = !(rc.gradientEnabled ??
+        (rc.gradientStart != null || rc.gradientEnd != null
+            ? true
+            : rc.backgroundColor != null
+                ? false
+                : CardTemplates.of(resolved.appearance, context.palette)
+                        .custom!
+                        .gradientEnabled ??
+                    true));
+
+    final List<(String, String, String, Set<String>, List<Widget>)> groups =
+        <(String, String, String, Set<String>, List<Widget>)>[
+      (
+        'background',
+        '背景',
+        'Background',
+        <String>{
+          'backgroundColor',
+          'backgroundOpacity',
+          'gradientStart',
+          'gradientEnd',
+          'gradientDirection',
+          'gradientEnabled',
+        },
+        <Widget>[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
+            child: Row(
+              children: <Widget>[
+                SizedBox(
+                  width: 96,
+                  child: Text(context.pick('填充', 'Fill'),
+                      style: AppText.of(context).bodySmall()),
+                ),
+                _chip(
+                    context,
+                    context.pick('纯色', 'Solid'),
+                    solidMode,
+                    () => edit((CardCustomStyle s) => s.copyWith(
+                        backgroundColor: s.backgroundColor,
+                        gradientEnabled: false)),
+                    'card-bg-solid'),
+                const SizedBox(width: AppSpacing.sm),
+                _chip(
+                    context,
+                    context.pick('渐变', 'Gradient'),
+                    !solidMode,
+                    () => edit((CardCustomStyle s) =>
+                        s.copyWith(gradientEnabled: true)),
+                    'card-bg-gradient'),
+              ],
+            ),
+          ),
+          if (solidMode)
+            _colorRow(
+                context,
+                'background',
+                '底色',
+                'Background Colour',
+                c.backgroundColor,
+                (Color color) => edit((CardCustomStyle s) =>
+                    s.copyWith(backgroundColor: color, gradientEnabled: false)))
+          else ...<Widget>[
+            _colorRow(
+                context,
+                'gradientStart',
+                '渐变起色',
+                'Gradient Start',
+                c.gradientStart,
+                (Color color) => edit((CardCustomStyle s) =>
+                    s.copyWith(gradientStart: color, gradientEnabled: true))),
+            _colorRow(
+                context,
+                'gradientEnd',
+                '渐变止色',
+                'Gradient End',
+                c.gradientEnd,
+                (Color color) => edit((CardCustomStyle s) =>
+                    s.copyWith(gradientEnd: color, gradientEnabled: true))),
+            _chipRow<CardGradientDirection>(
+              context,
+              '渐变方向',
+              'Gradient Direction',
+              CardGradientDirection.values,
+              c.gradientDirection ?? CardGradientDirection.diagonalDown,
+              (CardGradientDirection d) => context.pick(d.label, d.labelEn),
+              (CardGradientDirection d) =>
+                  edit((CardCustomStyle s) => s.copyWith(gradientDirection: d)),
+              'card-gradient-direction',
+            ),
+          ],
           _slider(
               context,
-              '效果速度',
-              'Effect Speed',
-              c.borderEffectSpeed ?? 1,
-              0.25,
-              3,
+              '背景透明度',
+              'Background Opacity',
+              c.backgroundOpacity ?? 1,
+              0.2,
+              1,
+              (double v) => editSlider(
+                  (CardCustomStyle s) => s.copyWith(backgroundOpacity: v)),
+              format: (double v) => '${(v * 100).round()}%'),
+        ],
+      ),
+      (
+        'border',
+        '边框与形状',
+        'Border & Shape',
+        <String>{
+          'cornerRadius',
+          'borderColor',
+          'borderWidth',
+          'borderRainbow',
+          'shadowStrength',
+          'padding',
+          'blurSigma',
+          'starField',
+        },
+        <Widget>[
+          _slider(
+              context,
+              '圆角',
+              'Corner Radius',
+              c.cornerRadius ?? 20,
+              0,
+              40,
+              (double v) => editSlider(
+                  (CardCustomStyle s) => s.copyWith(cornerRadius: v)),
+              format: (double v) => v.round().toString()),
+          _colorRow(
+              context,
+              'border',
+              '描边颜色',
+              'Border Colour',
+              c.borderColor,
+              (Color color) =>
+                  edit((CardCustomStyle s) => s.copyWith(borderColor: color))),
+          _slider(
+              context,
+              '描边宽度',
+              'Border Width',
+              c.borderWidth ?? 1,
+              0,
+              6,
               (double v) =>
-                  edit((CardCustomStyle s) => s.copyWith(borderEffectSpeed: v)),
-              format: (double v) => '${v.toStringAsFixed(2)}x'),
+                  editSlider((CardCustomStyle s) => s.copyWith(borderWidth: v)),
+              format: (double v) => v.toStringAsFixed(1)),
+          _switchRow(
+              context,
+              '彩虹描边',
+              'Rainbow Border',
+              c.borderRainbow ?? false,
+              (bool on) =>
+                  edit((CardCustomStyle s) => s.copyWith(borderRainbow: on))),
           _slider(
               context,
-              '效果强度',
-              'Effect Intensity',
-              c.borderEffectIntensity ?? 0.7,
+              '阴影',
+              'Shadow',
+              c.shadowStrength ?? 0.45,
               0,
               1,
-              (double v) => edit(
-                  (CardCustomStyle s) => s.copyWith(borderEffectIntensity: v)),
+              (double v) => editSlider(
+                  (CardCustomStyle s) => s.copyWith(shadowStrength: v)),
               format: (double v) => '${(v * 100).round()}%'),
-          _hint(context, '动态效果只重绘边框层，不重建卡片内容；系统开启减少动态效果时自动静止。'),
+          _slider(
+              context,
+              '内边距',
+              'Padding',
+              c.padding ?? 18,
+              4,
+              32,
+              (double v) =>
+                  editSlider((CardCustomStyle s) => s.copyWith(padding: v)),
+              format: (double v) => v.round().toString()),
+          _slider(
+              context,
+              '毛玻璃模糊',
+              'Frosted Blur',
+              c.blurSigma ?? 0,
+              0,
+              30,
+              (double v) =>
+                  editSlider((CardCustomStyle s) => s.copyWith(blurSigma: v)),
+              format: (double v) => v.round().toString()),
+          _switchRow(
+              context,
+              '星空粒子',
+              'Star Particles',
+              c.starField ?? false,
+              (bool on) =>
+                  edit((CardCustomStyle s) => s.copyWith(starField: on))),
         ],
-        const SizedBox(height: AppSpacing.md),
-        OutlinedButton.icon(
-          key: const ValueKey<String>('card-clear-custom'),
-          onPressed: () =>
-              _emit(_config.resetCustom(scope: _scope, slotId: widget.slotId)),
-          icon: const Icon(Icons.restart_alt),
-          label: Text(
-              context.pick('恢复模板默认（清除自定义）', 'Back to Template (Clear Custom)')),
-        ),
-      ],
-    );
+      ),
+      (
+        'accent',
+        '左边条',
+        'Left Accent Bar',
+        <String>{'showAccentBar', 'accentBarColor', 'accentBarWidth'},
+        <Widget>[
+          _switchRow(
+              context,
+              '显示左边条',
+              'Show Accent Bar',
+              c.showAccentBar ?? false,
+              (bool on) =>
+                  edit((CardCustomStyle s) => s.copyWith(showAccentBar: on))),
+          _colorRow(
+              context,
+              'accentBar',
+              '左边条颜色',
+              'Accent Bar Colour',
+              c.accentBarColor,
+              (Color color) => edit(
+                  (CardCustomStyle s) => s.copyWith(accentBarColor: color))),
+          _slider(
+              context,
+              '左边条宽度',
+              'Accent Bar Width',
+              c.accentBarWidth ?? 4,
+              0,
+              10,
+              (double v) => editSlider(
+                  (CardCustomStyle s) => s.copyWith(accentBarWidth: v)),
+              format: (double v) => v.toStringAsFixed(1)),
+        ],
+      ),
+      (
+        'text',
+        '文字与间距',
+        'Text & Spacing',
+        <String>{
+          'titleColor',
+          'subtitleColor',
+          'fontScale',
+          'density',
+        },
+        <Widget>[
+          _colorRow(
+              context,
+              'title',
+              '标题颜色',
+              'Title Colour',
+              c.titleColor,
+              (Color color) =>
+                  edit((CardCustomStyle s) => s.copyWith(titleColor: color))),
+          _colorRow(
+              context,
+              'subtitle',
+              '副文字颜色',
+              'Subtitle Colour',
+              c.subtitleColor,
+              (Color color) => edit(
+                  (CardCustomStyle s) => s.copyWith(subtitleColor: color))),
+          _slider(
+              context,
+              '整体字号',
+              'Overall Font Scale',
+              c.fontScale ?? 1,
+              0.8,
+              1.4,
+              (double v) =>
+                  editSlider((CardCustomStyle s) => s.copyWith(fontScale: v)),
+              format: (double v) => '${(v * 100).round()}%'),
+          _chipRow<CardDensity>(
+            context,
+            '密度',
+            'Density',
+            CardDensity.values,
+            c.density ?? CardDensity.standard,
+            (CardDensity d) => context.pick(d.label, d.labelEn),
+            (CardDensity d) =>
+                edit((CardCustomStyle s) => s.copyWith(density: d)),
+            'card-density',
+          ),
+          _hint(context, '整体字号缩放卡内全部文字，密度缩放内边距与信息行间距，预览与真卡一致。'),
+        ],
+      ),
+      (
+        'badge',
+        '徽标',
+        'Badges',
+        <String>{'badgeShape', 'badgeBackgroundColor'},
+        <Widget>[
+          _chipRow<CardBadgeShape>(
+            context,
+            '徽标形状',
+            'Badge Shape',
+            CardBadgeShape.values,
+            c.badgeShape ?? CardBadgeShape.pill,
+            (CardBadgeShape s) => context.pick(s.label, s.labelEn),
+            (CardBadgeShape s) =>
+                edit((CardCustomStyle v) => v.copyWith(badgeShape: s)),
+            'card-badge-shape',
+          ),
+          _colorRow(
+              context,
+              'badgeBackground',
+              '徽标底色',
+              'Badge Background',
+              c.badgeBackgroundColor,
+              (Color color) => edit((CardCustomStyle s) =>
+                  s.copyWith(badgeBackgroundColor: color))),
+          _hint(context, '徽标形状在信息样式为「徽标」时最明显；徽标底色也是卡内小块的底色。'),
+        ],
+      ),
+      (
+        'effect',
+        '边框动态效果',
+        'Animated Border',
+        <String>{'borderEffect', 'borderEffectSpeed', 'borderEffectIntensity'},
+        <Widget>[
+          _chipRow<CardBorderEffect>(
+            context,
+            '效果',
+            'Effect',
+            CardBorderEffect.values,
+            c.borderEffect ?? CardBorderEffect.none,
+            (CardBorderEffect e) => context.pick(e.label, e.labelEn),
+            (CardBorderEffect e) =>
+                edit((CardCustomStyle s) => s.copyWith(borderEffect: e)),
+            'card-border-effect',
+          ),
+          if ((c.borderEffect ?? CardBorderEffect.none) !=
+              CardBorderEffect.none) ...<Widget>[
+            _slider(
+                context,
+                '效果速度',
+                'Effect Speed',
+                c.borderEffectSpeed ?? 1,
+                0.25,
+                3,
+                (double v) => editSlider(
+                    (CardCustomStyle s) => s.copyWith(borderEffectSpeed: v)),
+                format: (double v) => '${v.toStringAsFixed(2)}x'),
+            _slider(
+                context,
+                '效果强度',
+                'Effect Intensity',
+                c.borderEffectIntensity ?? 0.7,
+                0,
+                1,
+                (double v) => editSlider((CardCustomStyle s) =>
+                    s.copyWith(borderEffectIntensity: v)),
+                format: (double v) => '${(v * 100).round()}%'),
+            _hint(context, '动态效果只重绘边框层，不重建卡片内容；系统开启减少动态效果时自动静止。'),
+          ],
+        ],
+      ),
+    ];
+
+    return <Widget>[
+      for (final (
+            String id,
+            String zh,
+            String en,
+            Set<String> keys,
+            List<Widget> children
+          ) in groups)
+        _group(context, id, zh, en,
+            modified: written.intersection(keys).isNotEmpty,
+            children: children),
+    ];
   }
 
-  Widget _groupTitle(BuildContext context, String zh, String en) {
-    return Padding(
-      padding: const EdgeInsets.only(top: AppSpacing.lg, bottom: AppSpacing.xs),
-      child: Text(context.pick(zh, en),
-          style: AppText.of(context)
-              .caption()
-              .copyWith(fontWeight: FontWeight.w700)),
+  Widget _group(BuildContext context, String id, String zh, String en,
+      {required bool modified, required List<Widget> children}) {
+    final SkyPalette palette = context.palette;
+    final bool open = _openGroups.contains(id);
+    return Container(
+      margin: const EdgeInsets.only(top: AppSpacing.sm),
+      decoration: BoxDecoration(
+        color: palette.surfaceMuted.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(AppRadius.md),
+        border: Border.all(color: palette.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          InkWell(
+            key: ValueKey<String>('card-custom-group-$id'),
+            borderRadius: BorderRadius.circular(AppRadius.md),
+            onTap: () => setState(() {
+              if (open) {
+                _openGroups.remove(id);
+              } else {
+                _openGroups.add(id);
+              }
+            }),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.md, vertical: AppSpacing.s10),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Text(context.pick(zh, en),
+                        style: AppText.of(context)
+                            .bodySmall()
+                            .copyWith(fontWeight: FontWeight.w700)),
+                  ),
+                  if (modified) ...<Widget>[
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: palette.primarySolid,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: AppSpacing.xs),
+                    Text(context.pick('已改动', 'Modified'),
+                        style: AppText.of(context).caption()),
+                    const SizedBox(width: AppSpacing.sm),
+                  ],
+                  AnimatedRotation(
+                    turns: open ? 0.5 : 0,
+                    duration: AppMotion.effective(context, AppMotion.quick),
+                    child: Icon(Icons.keyboard_arrow_down,
+                        color: palette.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: AppMotion.effective(context, AppMotion.standard),
+            curve: AppMotion.easeOut,
+            alignment: Alignment.topCenter,
+            child: open
+                ? Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                        AppSpacing.md, 0, AppSpacing.md, AppSpacing.md),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: children,
+                    ),
+                  )
+                : const SizedBox(width: double.infinity),
+          ),
+        ],
+      ),
     );
   }
 
@@ -955,6 +1569,8 @@ class _CardStylePickerState extends State<CardStylePicker> {
             value: clamped,
             min: min,
             max: max,
+            // One undo step per drag, not per tick.
+            onChangeStart: (_) => _pushUndo(),
             onChanged: onChanged,
           ),
         ),
@@ -1019,6 +1635,8 @@ class _CardStylePickerState extends State<CardStylePicker> {
     );
   }
 
+  // ---- colour point-select -----------------------------------------------
+
   static const List<Color> _swatches = <Color>[
     Color(0xFFFFFFFF),
     Color(0xFFFFF3DC),
@@ -1038,61 +1656,60 @@ class _CardStylePickerState extends State<CardStylePicker> {
     Color(0xFF64748B),
   ];
 
-  Widget _colorRow(BuildContext context, String zh, String en, Color? value,
-      ValueChanged<Color> onPick) {
+  static String _hexOf(Color color) =>
+      '#${color.toARGB32().toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}';
+
+  /// One colour row: current colour dot + hex, tap to pick.
+  /// The swatch wall only exists inside the picker dialog, so
+  /// the editor stays short.
+  Widget _colorRow(BuildContext context, String id, String zh, String en,
+      Color? value, ValueChanged<Color> onPick) {
     final SkyPalette palette = context.palette;
+    final Color current = value ?? palette.primarySolid;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: AppSpacing.xs),
       child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           SizedBox(
             width: 96,
-            child: Padding(
-              padding: const EdgeInsets.only(top: AppSpacing.xs),
-              child: Text(context.pick(zh, en),
-                  style: AppText.of(context).bodySmall()),
-            ),
+            child: Text(context.pick(zh, en),
+                style: AppText.of(context).bodySmall()),
           ),
           Expanded(
-            child: Wrap(
-              spacing: AppSpacing.sm,
-              runSpacing: AppSpacing.sm,
-              children: <Widget>[
-                for (final Color swatch in _swatches)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(AppRadius.pill),
-                    onTap: () => onPick(swatch),
-                    child: Container(
+            child: InkWell(
+              key: ValueKey<String>('card-color-$id'),
+              borderRadius: BorderRadius.circular(AppRadius.pill),
+              onTap: () async {
+                final Color? picked =
+                    await _pickColorDialog(context, zh, en, current);
+                if (picked != null && context.mounted) onPick(picked);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.sm, vertical: AppSpacing.xs),
+                child: Row(
+                  children: <Widget>[
+                    Container(
                       width: 26,
                       height: 26,
                       decoration: BoxDecoration(
-                        color: swatch,
+                        color: current,
                         shape: BoxShape.circle,
-                        border: Border.all(
-                          color: value == swatch
-                              ? palette.primarySolid
-                              : palette.borderStrong,
-                          width: value == swatch ? 2.5 : 1,
-                        ),
+                        border:
+                            Border.all(color: palette.borderStrong, width: 1),
                       ),
                     ),
-                  ),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 30),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: AppSpacing.s10),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () async {
-                    final Color? picked = await _pickColorDialog(
-                        context, value ?? palette.primarySolid);
-                    if (picked != null && context.mounted) onPick(picked);
-                  },
-                  child: Text(context.pick('自定义', 'Custom')),
+                    const SizedBox(width: AppSpacing.sm),
+                    Text(_hexOf(current),
+                        style: AppText.of(context).mono(size: AppType.caption)),
+                    const Spacer(),
+                    Text(context.pick('点选', 'Pick'),
+                        style: AppText.of(context).caption()),
+                    Icon(Icons.chevron_right,
+                        size: 18, color: palette.textMuted),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ],
@@ -1100,17 +1717,14 @@ class _CardStylePickerState extends State<CardStylePicker> {
     );
   }
 
-  Future<Color?> _pickColorDialog(BuildContext context, Color initial) {
+  /// Swatches tap-to-apply; RGB sliders + HEX confirm with 确定.
+  Future<Color?> _pickColorDialog(
+      BuildContext context, String zh, String en, Color initial) {
     double r = initial.r * 255;
     double g = initial.g * 255;
     double b = initial.b * 255;
-    final TextEditingController hex = TextEditingController(
-        text: initial
-            .toARGB32()
-            .toRadixString(16)
-            .padLeft(8, '0')
-            .substring(2)
-            .toUpperCase());
+    final TextEditingController hex =
+        TextEditingController(text: _hexOf(initial).substring(1));
     return showDialog<Color>(
       context: context,
       builder: (BuildContext dialogContext) {
@@ -1141,37 +1755,70 @@ class _CardStylePickerState extends State<CardStylePicker> {
             }
 
             return AlertDialog(
-              title: Text(context.pick('自定义颜色', 'Custom Colour')),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  Container(
-                    height: 44,
-                    decoration: BoxDecoration(
-                      color: current,
-                      borderRadius: BorderRadius.circular(AppRadius.md),
-                      border: Border.all(color: context.palette.borderStrong),
+              title: Text(context.pick(zh, en)),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    Container(
+                      height: 44,
+                      decoration: BoxDecoration(
+                        color: current,
+                        borderRadius: BorderRadius.circular(AppRadius.md),
+                        border: Border.all(color: context.palette.borderStrong),
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: AppSpacing.md),
-                  channel('R', r, (double v) => r = v),
-                  channel('G', g, (double v) => g = v),
-                  channel('B', b, (double v) => b = v),
-                  TextField(
-                    controller: hex,
-                    decoration: const InputDecoration(
-                        labelText: 'HEX', prefixText: '#'),
-                    onSubmitted: (String text) {
-                      final int? parsed = int.tryParse(text.trim(), radix: 16);
-                      if (parsed == null) return;
-                      setDialogState(() {
-                        r = ((parsed >> 16) & 0xFF).toDouble();
-                        g = ((parsed >> 8) & 0xFF).toDouble();
-                        b = (parsed & 0xFF).toDouble();
-                      });
-                    },
-                  ),
-                ],
+                    const SizedBox(height: AppSpacing.md),
+                    Wrap(
+                      spacing: AppSpacing.sm,
+                      runSpacing: AppSpacing.sm,
+                      children: <Widget>[
+                        for (final Color swatch in _swatches)
+                          InkWell(
+                            key: ValueKey<String>(
+                                'card-swatch-${_hexOf(swatch).substring(1)}'),
+                            borderRadius: BorderRadius.circular(AppRadius.pill),
+                            onTap: () =>
+                                Navigator.of(dialogContext).pop(swatch),
+                            child: Container(
+                              width: 34,
+                              height: 34,
+                              decoration: BoxDecoration(
+                                color: swatch,
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: current == swatch
+                                      ? context.palette.primarySolid
+                                      : context.palette.borderStrong,
+                                  width: current == swatch ? 2.5 : 1,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: AppSpacing.md),
+                    channel('R', r, (double v) => r = v),
+                    channel('G', g, (double v) => g = v),
+                    channel('B', b, (double v) => b = v),
+                    TextField(
+                      controller: hex,
+                      decoration: const InputDecoration(
+                          labelText: 'HEX', prefixText: '#'),
+                      onSubmitted: (String text) {
+                        final int? parsed =
+                            int.tryParse(text.trim(), radix: 16);
+                        if (parsed == null) return;
+                        setDialogState(() {
+                          r = ((parsed >> 16) & 0xFF).toDouble();
+                          g = ((parsed >> 8) & 0xFF).toDouble();
+                          b = (parsed & 0xFF).toDouble();
+                        });
+                      },
+                    ),
+                  ],
+                ),
               ),
               actions: <Widget>[
                 TextButton(
@@ -1179,6 +1826,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
                   child: Text(context.pick('取消', 'Cancel')),
                 ),
                 FilledButton(
+                  key: const ValueKey<String>('card-color-confirm'),
                   onPressed: () => Navigator.of(dialogContext).pop(current),
                   child: Text(context.pick('确定', 'OK')),
                 ),
@@ -1190,10 +1838,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
     );
   }
 
-  // ---- preset library ------------------------------------------------
+  // ---- preset library (draft edits, emitted on save) ----------------------
 
   Widget _presetSection(BuildContext context, ResolvedCardStyle resolved) {
-    final CardPresetLibrary library = _library!;
+    final CardPresetLibrary library = _draftLibrary!;
     final SkyPalette palette = context.palette;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1227,22 +1875,19 @@ class _CardStylePickerState extends State<CardStylePicker> {
                 ),
                 TextButton(
                   key: ValueKey<String>('card-preset-apply-${preset.id}'),
-                  onPressed: () {
-                    _emit(library.apply(_config, preset.id,
-                        scope: _scope, slotId: widget.slotId));
-                    setState(() => _status = context.pick(
-                        '已应用「${preset.name}」', 'Applied ${preset.name}'));
-                  },
+                  onPressed: () => _setPatch(context, preset.patch,
+                      status: context.pick('已应用「${preset.name}」，保存后生效',
+                          'Applied ${preset.name}, save to keep')),
                   child: Text(context.pick('应用', 'Apply')),
                 ),
                 IconButton(
                   key: ValueKey<String>('card-preset-copy-${preset.id}'),
                   tooltip: context.pick('复制', 'Duplicate'),
                   icon: const Icon(Icons.copy_outlined, size: 19),
-                  onPressed: () => _emitLibrary(
+                  onPressed: () => _editLibrary(
                       library.duplicate(preset.id),
-                      context.pick(
-                          '已复制「${preset.name}」', 'Duplicated ${preset.name}')),
+                      context.pick('已复制「${preset.name}」，保存后生效',
+                          'Duplicated ${preset.name}, save to keep')),
                 ),
                 IconButton(
                   key: ValueKey<String>('card-preset-delete-${preset.id}'),
@@ -1272,10 +1917,11 @@ class _CardStylePickerState extends State<CardStylePicker> {
                   resolved.appearance,
                   CardTemplates.of(resolved.appearance, context.palette),
                 );
-                _emitLibrary(
+                _editLibrary(
                     next,
-                    context.pick('已把「${resolved.appearance.label}」复制到我的样式',
-                        'Copied ${resolved.appearance.labelEn} to My Styles'));
+                    context.pick(
+                        '已把「${resolved.appearance.label}」复制到我的样式，保存后生效',
+                        'Copied ${resolved.appearance.labelEn}, save to keep'));
               },
               icon: const Icon(Icons.copy_all_outlined),
               label: Text(context.pick('复制「${resolved.appearance.label}」模板',
@@ -1312,7 +1958,7 @@ class _CardStylePickerState extends State<CardStylePicker> {
 
   Future<void> _saveCurrentPreset(
       BuildContext context, ResolvedCardStyle resolved) async {
-    final CardPresetLibrary library = _library!;
+    final CardPresetLibrary library = _draftLibrary!;
     final String scopeName = widget.slotId != null
         ? (widget.slotLabel ?? context.pick('此处', 'Here'))
         : context.pick(_scope.label, _scope.labelEn);
@@ -1342,14 +1988,16 @@ class _CardStylePickerState extends State<CardStylePicker> {
       ),
     );
     if (chosen == null || !context.mounted) return;
+    // A named preset is standalone, so it stores the complete
+    // look; applying it later still writes only the diff.
     final CardPresetLibrary next = library.save(
       chosen,
       CardTemplates.materializeResolved(resolved, context.palette),
     );
-    _emitLibrary(
+    _editLibrary(
         next,
-        context.pick('已保存「${next.presets.last.name}」',
-            'Saved ${next.presets.last.name}'));
+        context.pick('已保存「${next.presets.last.name}」到我的样式，点保存后写入',
+            'Saved ${next.presets.last.name}, tap Save to write'));
   }
 
   Future<void> _confirmDeletePreset(
@@ -1374,8 +2022,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
       ),
     );
     if (confirmed != true || !context.mounted) return;
-    _emitLibrary(_library!.delete(preset.id),
-        context.pick('已删除「${preset.name}」', 'Deleted ${preset.name}'));
+    _editLibrary(
+        _draftLibrary!.delete(preset.id),
+        context.pick('已删除「${preset.name}」，保存后生效',
+            'Deleted ${preset.name}, save to keep'));
   }
 
   Widget _resetRow(BuildContext context) {
@@ -1409,8 +2059,12 @@ class _CardStylePickerState extends State<CardStylePicker> {
           );
           if (confirmed != true || !context.mounted) return;
         }
-        _emit(_config.resetLayer(scope: _scope, slotId: widget.slotId));
-        setState(() => _status = context.pick('已恢复默认', 'Reset to default'));
+        _pushUndo();
+        setState(() {
+          _draftConfig =
+              _draftConfig.resetLayer(scope: _scope, slotId: widget.slotId);
+          _status = context.pick('已恢复默认，保存后生效', 'Reset, save to apply');
+        });
       },
       icon: const Icon(Icons.restart_alt),
       label: Text(label),
@@ -1419,10 +2073,10 @@ class _CardStylePickerState extends State<CardStylePicker> {
 }
 
 /// Opens the one card-style editor template for a single card
-/// ([slotId]) or a whole [scope]: the same collapsible
-/// [CardStylePicker] the settings page embeds, in a bottom
-/// sheet, editing the app-wide provider state so the card
-/// behind the sheet restyles live and the change persists.
+/// ([slotId]) or a whole [scope]: the same [CardStylePicker]
+/// the settings page embeds, in a bottom sheet. Edits preview
+/// on the pinned real-card mock inside the sheet and reach the
+/// app-wide provider only on 保存； 取消 closes without writing.
 /// No second, trimmed editor exists for single cards.
 Future<void> showCardStyleEditorSheet(
   BuildContext context, {
@@ -1430,9 +2084,6 @@ Future<void> showCardStyleEditorSheet(
   String? slotId,
   String? slotLabel,
 }) {
-  // Capture the provider callbacks before the sheet route:
-  // the sheet inherits the provider too, but resolving here
-  // keeps the write path explicit.
   final CardStyleConfig config = context.cardStyleConfig;
   final CardPresetLibrary library = context.cardPresetLibrary;
   return showModalBottomSheet<void>(
@@ -1444,68 +2095,64 @@ Future<void> showCardStyleEditorSheet(
           BorderRadius.vertical(top: Radius.circular(AppRadius.sheet)),
     ),
     builder: (BuildContext sheetContext) {
-      CardStyleConfig currentConfig = config;
-      CardPresetLibrary currentLibrary = library;
-      return StatefulBuilder(
-        builder: (BuildContext context, StateSetter setSheetState) {
-          return SafeArea(
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-              ),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Text(
-                      slotId != null
-                          ? context.pick('单卡样式', 'Card Style')
-                          : context.pick('卡片样式', 'Card Style'),
-                      style: AppText.of(context)
-                          .sectionTitle()
-                          .copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    const SizedBox(height: AppSpacing.xs),
-                    Text(
-                      context.pick(
-                        '只改这一张卡的外观与信息样式；恢复默认后重新跟随全局。'
-                            '全局与各范围的默认在「设置 → 显示与省电 → 卡片样式」里改。',
-                        'Restyles only this card; reset to follow the global '
-                            'style again. Global and scope defaults live in '
-                            'Settings.',
-                      ),
-                      style: AppText.of(context).bodySmall(),
-                    ),
-                    const SizedBox(height: AppSpacing.md),
-                    CardStylePicker(
-                      config: currentConfig,
-                      library: currentLibrary,
-                      initialScope: scope,
-                      slotId: slotId,
-                      slotLabel: slotLabel,
-                      initiallyExpanded: true,
-                      title: slotLabel == null
-                          ? context.pick('卡片样式', 'Card Style')
-                          : context.pick(
-                              '卡片样式 · $slotLabel', 'Card Style · $slotLabel'),
-                      onConfigChanged: (CardStyleConfig next) {
-                        currentConfig = next;
-                        context.setCardStyleConfig(next);
-                        setSheetState(() {});
-                      },
-                      onLibraryChanged: (CardPresetLibrary next) {
-                        currentLibrary = next;
-                        context.setCardPresetLibrary(next);
-                        setSheetState(() {});
-                      },
-                    ),
-                  ],
+      return SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.92,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.all(AppSpacing.lg),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Text(
+                  slotId != null
+                      ? sheetContext.pick('单卡样式', 'Card Style')
+                      : sheetContext.pick('卡片样式', 'Card Style'),
+                  style: AppText.of(sheetContext)
+                      .sectionTitle()
+                      .copyWith(fontWeight: FontWeight.w800),
                 ),
-              ),
+                const SizedBox(height: AppSpacing.xs),
+                Text(
+                  sheetContext.pick(
+                    '只改这一张卡的外观与信息样式；改动先在预览里看，点保存才写入，'
+                        '取消不保存，恢复默认后重新跟随全局。'
+                        '全局与各范围的默认在「设置 → 显示与省电 → 卡片样式」里改。',
+                    'Restyles only this card; changes preview first and '
+                        'are written on Save, Cancel discards them. '
+                        'Global and scope defaults live in Settings.',
+                  ),
+                  style: AppText.of(sheetContext).bodySmall(),
+                ),
+                const SizedBox(height: AppSpacing.md),
+                Flexible(
+                  child: CardStylePicker(
+                    config: config,
+                    library: library,
+                    initialScope: scope,
+                    slotId: slotId,
+                    slotLabel: slotLabel,
+                    initiallyExpanded: true,
+                    title: slotLabel == null
+                        ? sheetContext.pick('卡片样式', 'Card Style')
+                        : sheetContext.pick(
+                            '卡片样式 · $slotLabel', 'Card Style · $slotLabel'),
+                    onConfigChanged: (CardStyleConfig next) {
+                      context.setCardStyleConfig(next);
+                    },
+                    onLibraryChanged: (CardPresetLibrary next) {
+                      context.setCardPresetLibrary(next);
+                    },
+                    onSaved: () => Navigator.of(sheetContext).pop(),
+                    onCancelled: () => Navigator.of(sheetContext).pop(),
+                  ),
+                ),
+              ],
             ),
-          );
-        },
+          ),
+        ),
       );
     },
   );
