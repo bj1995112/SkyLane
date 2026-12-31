@@ -4334,6 +4334,7 @@ class EngineController extends ChangeNotifier {
     FlowAction? action,
     int? priority,
     List<String>? ruleSetTags,
+    bool? sharedExit,
   }) {
     final FlowPolicy? existing =
         _profile.policies.where((p) => p.id == policyId).firstOrNull;
@@ -4354,6 +4355,7 @@ class EngineController extends ChangeNotifier {
         clearPoolId: clearPoolId,
         selectorType: SelectorType.manual,
         selectedNodeId: selectedNodeId,
+        sharedExit: false,
       );
     } else if (poolId != null || clearSelectedNodeId) {
       final String? wanted = clearPoolId ? null : (poolId ?? existing.poolId);
@@ -4364,7 +4366,44 @@ class EngineController extends ChangeNotifier {
       // into the rule's dedicated pool.
       final ExitPool? template = _profile.poolOrPreservedById(wanted);
       String? bound = wanted;
-      if (template != null && !isDedicatedPoolForRule(template, policyId)) {
+      if (sharedExit == true && template != null && !template.isDedicatedPool) {
+        bound = template.id;
+        if (_profile.isPreservedTemplatePool(template.id)) {
+          pools = <ExitPool>[...pools, template];
+        }
+        // Drop this rule's old dedicated pool if nothing else uses it.
+        final Set<String> refs = <String>{
+          if (_profile.finalPoolId != null) _profile.finalPoolId!,
+          for (final FlowPolicy p in _profile.policies)
+            if (p.id != policyId)
+              ...<String?>[
+                p.poolId,
+                p.fallbackPoolId,
+                ...p.hopPoolIds,
+              ].whereType<String>(),
+          for (final FlowPolicy p in _profile.policies)
+            ...<String?>[p.fallbackPoolId, ...p.hopPoolIds].whereType<String>(),
+        };
+        pools = pools
+            .where((ExitPool candidate) =>
+                !isDedicatedPoolForRule(candidate, policyId) ||
+                refs.contains(candidate.id))
+            .toList();
+      } else if (template == null && clearSelectedNodeId && !clearPoolId) {
+        // Single node with no retained pool -> new dedicated,
+        // all nodes auto. No template clone.
+        final ExitPool clone = ExitPool(
+          id: 'pool-${DateTime.now().millisecondsSinceEpoch}',
+          name: uniqueDedicatedPoolName(out.name, pools),
+          includeAll: true,
+          selectorType: SelectorType.auto,
+          originRuleId: policyId,
+          generatedByRule: true,
+        );
+        pools = <ExitPool>[...pools, clone];
+        bound = clone.id;
+      } else if (template != null &&
+          !isDedicatedPoolForRule(template, policyId)) {
         ExitPool clone = clonePoolForRule(
           template: template,
           ruleId: policyId,
@@ -4391,11 +4430,15 @@ class EngineController extends ChangeNotifier {
                 !otherReferences.contains(candidate.id))
             .firstOrNull;
         if (existingDedicated != null) {
-          clone = clone.copyWithIdentity(
-            id: existingDedicated.id,
-            name: uniqueDedicatedPoolName(out.name, pools,
-                excludePoolId: existingDedicated.id),
-          );
+          clone = clone
+              .copyWithIdentity(
+                id: existingDedicated.id,
+                name: existingDedicated.customName
+                    ? existingDedicated.name
+                    : uniqueDedicatedPoolName(out.name, pools,
+                        excludePoolId: existingDedicated.id),
+              )
+              .copyWith(customName: existingDedicated.customName);
           pools = pools
               .map((ExitPool candidate) =>
                   candidate.id == existingDedicated.id ? clone : candidate)
@@ -4410,6 +4453,7 @@ class EngineController extends ChangeNotifier {
         clearPoolId: clearPoolId,
         selectorType: SelectorType.auto,
         clearSelectedNodeId: true,
+        sharedExit: sharedExit ?? existing.sharedExit,
       );
     } else if (clearPoolId) {
       out = out.copyWith(clearPoolId: true);
@@ -4421,7 +4465,7 @@ class EngineController extends ChangeNotifier {
           .where((ExitPool candidate) =>
               isDedicatedPoolForRule(candidate, policyId))
           .firstOrNull;
-      if (dedicated != null) {
+      if (dedicated != null && !dedicated.customName) {
         final String poolName = uniqueDedicatedPoolName(out.name, pools,
             excludePoolId: dedicated.id);
         if (poolName != dedicated.name) {
@@ -4446,6 +4490,114 @@ class EngineController extends ChangeNotifier {
     notifyListeners();
     _reloadIfRunning();
     if (ruleSetTags != null) _backfillRuleSetCache();
+  }
+
+  /// Convert a dedicated pool to a shared exit: same pool id and
+  /// definition, ownership markers cleared so other rules may
+  /// bind it explicitly as shared. Returns false for missing /
+  /// already shared pools.
+  bool convertPoolToShared(String poolId) {
+    final ExitPool? pool = _profile.poolById(poolId);
+    if (pool == null || !pool.isDedicatedPool) return false;
+    final RoutingProfile before = _profile;
+    _profile = _markUserEdit(
+      before,
+      _profile.copyWith(
+        pools: _profile.pools
+            .map((ExitPool p) => p.id == poolId
+                ? p.copyWith(
+                    clearOriginRuleId: true,
+                    generatedByRule: false,
+                    clearSourceTemplateId: true,
+                  )
+                : p)
+            .toList(),
+        policies: _profile.policies
+            .map((FlowPolicy p) =>
+                p.poolId == poolId ? p.copyWith(sharedExit: true) : p)
+            .toList(),
+      ),
+    );
+    _persist();
+    notifyListeners();
+    _reloadIfRunning();
+    return true;
+  }
+
+  /// Convert a shared pool to [keepPolicyId]'s dedicated pool.
+  /// Other bound rules each get a dedicated clone so their exit
+  /// definition does not move. Final/fallback/hop references keep
+  /// pointing at the original pool, so conversion is refused
+  /// while those exist (it would no longer be purely dedicated).
+  bool convertPoolToDedicated(String poolId, String keepPolicyId) {
+    final ExitPool? pool = _profile.poolById(poolId);
+    if (pool == null || pool.isDedicatedPool) return false;
+    final List<FlowPolicy> bound = _profile.policies
+        .where((FlowPolicy p) => p.poolId == poolId && !p.hasDirectPin)
+        .toList();
+    if (!bound.any((FlowPolicy p) => p.id == keepPolicyId)) return false;
+    final bool otherRefs =
+        (!_profile.finalDirect && _profile.finalPoolId == poolId) ||
+            _profile.policies.any((FlowPolicy p) =>
+                p.fallbackPoolId == poolId || p.hopPoolIds.contains(poolId));
+    if (otherRefs) return false;
+    final RoutingProfile before = _profile;
+    List<ExitPool> pools = List<ExitPool>.of(_profile.pools);
+    final Map<String, String> rebound = <String, String>{};
+    for (final FlowPolicy p in bound) {
+      if (p.id == keepPolicyId) continue;
+      final ExitPool clone = clonePoolForRule(
+        template: pool,
+        ruleId: p.id,
+        ruleName: p.name,
+        existingPools: <ExitPool>[
+          ...pools,
+          ..._profile.preservedScenePools.values
+        ],
+      );
+      pools.add(clone);
+      rebound[p.id] = clone.id;
+    }
+    pools = pools
+        .map((ExitPool p) => p.id == poolId
+            ? p.copyWith(
+                originRuleId: keepPolicyId,
+                generatedByRule: true,
+                clearSourceTemplateId: true,
+              )
+            : p)
+        .toList();
+    _profile = _markUserEdit(
+      before,
+      _profile.copyWith(
+        pools: pools,
+        policies: _profile.policies
+            .map((FlowPolicy p) => rebound.containsKey(p.id)
+                ? p.copyWith(poolId: rebound[p.id], sharedExit: false)
+                : p.id == keepPolicyId
+                    ? p.copyWith(sharedExit: false)
+                    : p)
+            .toList(),
+      ),
+    );
+    _persist();
+    notifyListeners();
+    _reloadIfRunning();
+    return true;
+  }
+
+  /// Rename a dedicated exit without renaming its rule.
+  bool renameDedicatedPool(String poolId, String name) {
+    final ExitPool? pool = _profile.poolById(poolId);
+    final String trimmed = name.trim();
+    if (pool == null || !pool.isDedicatedPool || trimmed.isEmpty) return false;
+    if (_profile.pools.any((ExitPool p) =>
+        p.id != poolId &&
+        normalizedPoolName(p.name) == normalizedPoolName(trimmed))) {
+      return false;
+    }
+    upsertPool(pool.copyWith(name: trimmed, customName: true));
+    return true;
   }
 
   /// Deletes a rule and its dedicated pool (kept only when
@@ -4489,27 +4641,20 @@ class EngineController extends ChangeNotifier {
 
   void addFlowClassPolicy(FlowClass flowClass) {
     final String id = 'pol-${DateTime.now().millisecondsSinceEpoch}';
-    // A NEW rule picking the default template pool clones it
-    // into its own dedicated pool; the template (and every rule
-    // already cloned from it) stays untouched.
-    final ExitPool? template =
-        _profile.pools.isEmpty ? null : _profile.pools.first;
-    final ExitPool? pool = template == null
-        ? null
-        : clonePoolForRule(
-            template: template,
-            ruleId: id,
-            ruleName: flowClass.name,
-            existingPools: <ExitPool>[
-              ..._profile.pools,
-              ..._profile.preservedScenePools.values,
-            ],
-          );
+    // New dedicated exit: all nodes, auto mode. No template clone.
+    final ExitPool pool = ExitPool(
+      id: 'pool-${DateTime.now().millisecondsSinceEpoch}',
+      name: uniqueDedicatedPoolName(flowClass.name, _profile.pools),
+      includeAll: true,
+      selectorType: SelectorType.auto,
+      originRuleId: id,
+      generatedByRule: true,
+    );
     final policy = FlowPolicy(
       id: id,
       name: flowClass.name,
       flowClass: flowClass,
-      poolId: pool?.id,
+      poolId: pool.id,
     );
     final List<FlowPolicy> policies = List<FlowPolicy>.of(_profile.policies);
     // Specific user rules go before the broad category policies,
@@ -4521,7 +4666,7 @@ class EngineController extends ChangeNotifier {
     _profile = _withRuleSetsEnabled(
       _profile.copyWith(
         policies: ordered,
-        pools: <ExitPool>[..._profile.pools, if (pool != null) pool],
+        pools: <ExitPool>[..._profile.pools, pool],
       ),
       flowClass.ruleSetTags.toSet(),
     );
@@ -8591,6 +8736,7 @@ class EngineController extends ChangeNotifier {
     };
     final Map<String, ProxyNode> targets = <String, ProxyNode>{};
     for (final ExitPool pool in _profile.pools) {
+      if (_profile.isPoolInactive(pool)) continue;
       for (final ProxyNode member in poolMembers(pool)) {
         if (covered.contains(member.id)) continue;
         if (!member.isUsableExit || member.isInfoNode || member.isXhttpNode) {

@@ -782,7 +782,9 @@ Set<String> _brokenFrontNodeIds(
 ]) {
   final Map<ExitPool, List<ProxyNode>> membersOf = <ExitPool, List<ProxyNode>>{
     for (final ExitPool pool in profile.pools)
-      pool: _poolMemberNodes(pool, usable),
+      pool: profile.isPoolInactive(pool)
+          ? const <ProxyNode>[]
+          : _poolMemberNodes(pool, usable),
   };
   final Set<ProxyNode> referenced = <ProxyNode>{
     for (final List<ProxyNode> members in membersOf.values) ...members,
@@ -795,6 +797,7 @@ Set<String> _brokenFrontNodeIds(
     firstById.putIfAbsent(node.id, () => node);
   }
   for (final ExitPool pool in profile.pools) {
+    if (profile.isPoolInactive(pool)) continue;
     for (final String id in pool.chainNodeIds) {
       final ProxyNode? hop = firstById[id];
       if (hop != null && hop.protocol != ProxyProtocol.wireguard) {
@@ -809,6 +812,7 @@ Set<String> _brokenFrontNodeIds(
   // silently isolating the rule's chosen front away.
   final Set<ProxyNode> policyFronts = <ProxyNode>{};
   for (final FlowPolicy policy in profile.policies) {
+    if (!policy.enabled) continue;
     for (final String frontId in policy.hopNodeIds) {
       final ProxyNode? front = firstById[frontId];
       if (front != null && front.protocol != ProxyProtocol.wireguard) {
@@ -822,7 +826,9 @@ Set<String> _brokenFrontNodeIds(
   // outbound). Chained rules' pins are inert and do not pull a
   // node in on their own.
   for (final FlowPolicy policy in profile.policies) {
-    if (policy.action.type != FlowActionType.route || policy.chainEnabled) {
+    if (!policy.enabled ||
+        policy.action.type != FlowActionType.route ||
+        policy.chainEnabled) {
       continue;
     }
     final ProxyNode? pinned = firstById[policy.directNodeId];
@@ -858,11 +864,12 @@ Set<String> _brokenFrontNodeIds(
   // names it instead of silently rerouting around the pick.
   final Set<String> pinnedIds = <String>{
     for (final ExitPool pool in profile.pools)
-      if (pool.selectorType == SelectorType.manual &&
+      if (!profile.isPoolInactive(pool) &&
+          pool.selectorType == SelectorType.manual &&
           pool.selectedNodeId != null)
         pool.selectedNodeId!,
     for (final FlowPolicy policy in profile.policies)
-      if (policy.directNodeId != null) policy.directNodeId!,
+      if (policy.enabled && policy.directNodeId != null) policy.directNodeId!,
   };
   bool invalid(ProxyNode node) => _nodeCredentialProblems(node).isNotEmpty;
   final Set<String> brokenFrontIds =
@@ -974,7 +981,8 @@ void _assertNoDuplicatePoolIds(RoutingProfile profile) {
   }
 
   final poolTags = <String, String>{
-    for (final pool in profile.pools) pool.id: claim(pool.name, pool.id),
+    for (final pool in profile.pools)
+      if (!profile.isPoolInactive(pool)) pool.id: claim(pool.name, pool.id),
   };
   final nodeTags = <String, String>{};
   final tagToNodeId = <String, String>{};
@@ -1020,7 +1028,8 @@ Set<String> urltestPoolIds(RoutingProfile profile, List<ProxyNode> nodes) {
   };
   return <String>{
     for (final ExitPool pool in profile.pools)
-      if (!pool.isChain &&
+      if (!profile.isPoolInactive(pool) &&
+          !pool.isChain &&
           pool.selectorType != SelectorType.manual &&
           _poolMemberIds(pool, usable, byId).isNotEmpty)
         pool.id,
@@ -1435,6 +1444,7 @@ List<CompileIssue> validateCompileInputs(
       warn('pool_name_duplicate', '出口池名称重复：「${pool.name}」，同名池容易混淆，请改名区分',
           pool.id);
     }
+    if (profile.isPoolInactive(pool)) continue;
     if (isReservedBuiltinPoolId(pool.id) &&
         (pool.sourceSubscriptionId ?? '').trim().isNotEmpty) {
       warn(
@@ -1932,6 +1942,7 @@ class _Compiler {
 
   void _assignTags() {
     for (final pool in profile.pools) {
+      if (profile.isPoolInactive(pool)) continue;
       _poolTags[pool.id] = _claimTag(pool.name, pool.id);
     }
     for (final node in nodes) {
@@ -1993,7 +2004,7 @@ class _Compiler {
       );
     }
     for (final ExitPool pool in profile.pools) {
-      if (!_poolUsable(pool)) {
+      if (!profile.isPoolInactive(pool) && !_poolUsable(pool)) {
         _warn('empty_exit_pool',
             '出口池「${pool.name}」没有可用节点，命中它的流量将按兜底走；兜底也不可用时将被拒绝（不会直连）', pool.id);
       }
@@ -2054,7 +2065,8 @@ class _Compiler {
   /// broken-chain pools emit nothing — route rules fall back /
   /// reject instead of pointing at an empty selector.
   bool _poolHasOutbound(ExitPool pool) =>
-      _chainTags(pool).isNotEmpty || _memberTags(pool).isNotEmpty;
+      !profile.isPoolInactive(pool) &&
+      (_chainTags(pool).isNotEmpty || _memberTags(pool).isNotEmpty);
 
   // -- pools ----------------------------------------------------------------
 
@@ -2107,6 +2119,7 @@ class _Compiler {
   /// with any invalid hop is unusable as a whole — it never
   /// degrades to its remaining hops or mirrored members.
   bool _poolUsable(ExitPool pool) {
+    if (profile.isPoolInactive(pool)) return false;
     if (pool.isChain) return _chainHops(pool).isNotEmpty;
     // A manual DIRECT pin whose DIRECT member was removed must
     // not degrade to the first proxy member.
@@ -2141,6 +2154,7 @@ class _Compiler {
     // back or reject (see _applyAction / _finalRejects) and
     // validation warns empty_exit_pool.
     return profile.pools.expand((pool) sync* {
+      if (profile.isPoolInactive(pool)) return;
       // Proxy chain: the pool is a selector pinned to the last
       // hop's clone (the exit); earlier hops exist only as the
       // detour path of that clone (see _chainOutbounds). The
@@ -2350,6 +2364,7 @@ class _Compiler {
   List<Map<String, dynamic>> _chainOutbounds() {
     final List<Map<String, dynamic>> outbounds = <Map<String, dynamic>>[];
     for (final ExitPool pool in profile.pools) {
+      if (profile.isPoolInactive(pool)) continue;
       final List<ProxyNode> hops = _chainHops(pool);
       if (hops.isEmpty) continue;
       final List<String> tags = _chainTags(pool);

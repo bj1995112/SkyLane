@@ -685,13 +685,13 @@ void main() {
     expect(
         find.descendant(
           of: find.byKey(const ValueKey<String>('exit-route-pool-pool-stream')),
-          matching: find.text('规则模板池'),
+          matching: find.text('共用'),
         ),
         findsOneWidget);
     expect(
         find.descendant(
           of: find.byKey(const ValueKey<String>('exit-route-pool-pool-excl')),
-          matching: find.text('规则专属池'),
+          matching: find.text('专属'),
         ),
         findsOneWidget);
 
@@ -705,7 +705,7 @@ void main() {
     await tester.tap(exclHeader);
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('设为默认出口'), findsNothing);
-    expect(find.textContaining('专属池只服务所属规则，不能设为默认出口'), findsOneWidget);
+    expect(find.textContaining('专属出口不能设默认出口'), findsOneWidget);
     await tester.tap(exclHeader);
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -720,7 +720,6 @@ void main() {
         .ensureVisible(find.descendant(of: panel, matching: find.text('手动')));
     await tester.tap(find.descendant(of: panel, matching: find.text('手动')));
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.textContaining('不影响默认出口「Proxy」'), findsOneWidget);
     expect(engine.profile.finalPoolId, 'pool-proxy');
 
     // 设为默认出口： finalPoolId moves, home card re-heads with

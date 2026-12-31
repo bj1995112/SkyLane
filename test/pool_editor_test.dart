@@ -218,7 +218,7 @@ void main() {
     );
     final PoolEditorResult? Function() result =
         await _openEditor(tester, existing: existing);
-    expect(find.textContaining('代理链池'), findsOneWidget);
+    expect(find.textContaining('代理链在这里'), findsOneWidget);
     await tester.enterText(
       find.byKey(const ValueKey<String>('pool-editor-name')),
       '中转链2',

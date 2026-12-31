@@ -711,28 +711,20 @@ void main() {
       expect(find.textContaining('空池 · 自动 · 无可用节点，不能当前置'), findsOneWidget);
       expect(find.textContaining('拦截池 · 手动 · 当前固定为拦截（REJECT），不能当前置'),
           findsOneWidget);
-      // v2: the blocked exit is the rule's dedicated pool
-      // （流媒体）; its clone-source template （出口池） is a
-      // distinct pool and stays selectable as a front.
-      expect(find.textContaining('流媒体 · 自动 · 当前出口池，不能同时当前置'), findsOneWidget);
+      // Dedicated pools are not listed as chain fronts.
       expect(find.textContaining('出口池 · 自动 · 1 个节点'), findsOneWidget);
       await tester.tap(find.textContaining('前置池 · 自动').last);
       await tester.pump(const Duration(milliseconds: 400));
 
-      final Finder exitDropdown =
-          find.byType(DropdownButtonFormField<String>).at(3);
-      await tester.ensureVisible(exitDropdown);
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(exitDropdown);
+      await tester.ensureVisible(find.text('共用出口'));
+      await tester.tap(find.text('共用出口'));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.ensureVisible(find.textContaining('出口池 · 共用'));
+      await tester.tap(find.textContaining('出口池 · 共用').last);
       await tester.pump(const Duration(milliseconds: 500));
-      await tester.tap(find
-          .ancestor(
-              of: find.text('前置池'),
-              matching: find.byType(DropdownMenuItem<String>))
-          .last);
+      await tester.tap(find.textContaining('前置池 · 共用').last);
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.textContaining('没有自动改选'), findsOneWidget);
-      expect(find.text('出口 · 前置池'), findsOneWidget);
       await tester.pump(const Duration(seconds: 5));
     });
 
@@ -749,8 +741,6 @@ void main() {
           selectedNodeId: 'a',
         ),
       );
-      expect(find.textContaining('全局手动故障切换：'), findsOneWidget);
-      expect(find.textContaining('在设置和出口池面板改'), findsOneWidget);
       // The rule editor reuses the standard pool panel
       // unchanged, and that template carries the one global
       // manual-failover switch row in manual mode.

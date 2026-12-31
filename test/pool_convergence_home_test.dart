@@ -197,7 +197,7 @@ void main() {
       expect(again.preservedBuiltinPools[kAiPoolId]?.name, 'AI池');
     });
 
-    test('clone sources include stashed templates, never dedicated', () {
+    test('shared pools exclude builtin templates and dedicated', () {
       final RoutingProfile out = stashUnreferencedTemplatePools(_profile(
         pools: <ExitPool>[
           _fallback(),
@@ -210,14 +210,14 @@ void main() {
               generatedByRule: true),
         ],
       ));
-      expect(out.cloneSourcePools.map((ExitPool p) => p.id),
-          <String>[kFallbackPoolId, 'pool-mine', kAiPoolId]);
+      expect(out.sharedPools.map((ExitPool p) => p.id),
+          <String>[kFallbackPoolId, 'pool-mine']);
       expect(out.poolOrPreservedById(kAiPoolId)?.name, 'AI池');
     });
   });
 
   group('homePools', () {
-    test('order: fallback, live templates, manual, dedicated; hidden excluded',
+    test('order: fallback, shared, dedicated; templates and hidden excluded',
         () {
       // AI池 is referenced as a fallback, so it stays live and
       // keeps its reserved-order slot; an unreferenced template
@@ -239,10 +239,10 @@ void main() {
         ],
       ));
       expect(profile.homePools.map((ExitPool p) => p.id),
-          <String>[kFallbackPoolId, kAiPoolId, 'pool-mine', 'pool-rule-1']);
+          <String>[kFallbackPoolId, 'pool-mine', 'pool-rule-1']);
     });
 
-    test('stashed template never shows on home; live shown one does', () {
+    test('builtin template never shows on home, stashed or live', () {
       // Clone-source-only templates stay off home even with
       // showOnHome on (dashboard live-pool口径); the flag only
       // takes effect once the template is live again.
@@ -259,7 +259,7 @@ void main() {
         pools: <ExitPool>[_fallback(), _ai()],
       );
       expect(live.homePools.map((ExitPool p) => p.id),
-          <String>[kFallbackPoolId, kAiPoolId]);
+          <String>[kFallbackPoolId]);
       final RoutingProfile liveHidden = _profile(
         pools: <ExitPool>[_fallback(), _ai(showOnHome: false)],
       );
@@ -396,7 +396,7 @@ void main() {
           region: 'HK',
         );
 
-    testWidgets('three sections, template fold, home switch writes stash',
+    testWidgets('exit kinds filter, no template section, home switch',
         (WidgetTester tester) async {
       final AppController app = AppController();
       app.state.manualNodes.addAll(<ProxyNode>[node('n1'), node('n2')]);
@@ -415,7 +415,9 @@ void main() {
             generatedByRule: true,
           ),
         ],
-        policies: <FlowPolicy>[_policy('pol-1', poolId: 'pool-rule-1')],
+        policies: <FlowPolicy>[
+          _policy('pol-1', poolId: 'pool-rule-1').copyWith(name: 'AI规则')
+        ],
         finalPoolId: kFallbackPoolId,
         preservedBuiltinPools: <String, ExitPool>{kAiPoolId: _ai()},
       );
@@ -435,40 +437,34 @@ void main() {
         ),
       ));
       await tester.pump(const Duration(milliseconds: 400));
-      await tester.tap(find.text('分组 · 4'));
+      await tester.tap(find.text('分组 · 3'));
       await tester.pump(const Duration(milliseconds: 300));
-      // Main list: fallback + manual. Folds renamed/separate.
       expect(find.text('Proxy'), findsOneWidget);
       expect(find.text('我的池'), findsOneWidget);
-      expect(find.text('规则专属池 · 1'), findsOneWidget);
-      expect(find.text('预置模板池 · 1'), findsOneWidget);
-      expect(find.textContaining('只作克隆来源'), findsOneWidget);
+      expect(find.text('AI规则'), findsOneWidget);
       expect(find.text('AI池'), findsNothing);
-      expect(find.text('AI规则'), findsNothing);
+      expect(find.textContaining('预置模板'), findsNothing);
+      expect(find.text('专属 · 1'), findsOneWidget);
+      expect(find.text('共用 · 2'), findsOneWidget);
+      expect(find.text('单一 · 0'), findsOneWidget);
 
-      // Template fold expands to the stashed template card.
-      await tester.ensureVisible(find.text('预置模板池 · 1'));
-      await tester.tap(find.text('预置模板池 · 1'));
+      await tester.tap(find.text('专属 · 1'));
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('AI池'), findsOneWidget);
-      expect(find.textContaining('克隆来源 · 新建规则时克隆'), findsOneWidget);
+      expect(find.text('AI规则'), findsOneWidget);
+      expect(find.text('我的池'), findsNothing);
 
-      // Expand template: mode chips + 显示在首页 switch write stash.
-      await tester.ensureVisible(find.text('AI池'));
-      await tester.tap(find.text('AI池'));
+      await tester.ensureVisible(find.text('AI规则'));
+      await tester.tap(find.text('AI规则'));
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.text('显示在首页'), findsOneWidget);
       final Finder homeSwitch =
-          find.byKey(const ValueKey<String>('show-on-home-pool-ai'));
+          find.byKey(const ValueKey<String>('show-on-home-pool-rule-1'));
       await tester.ensureVisible(homeSwitch);
       await tester.tap(homeSwitch);
       await tester.pump(const Duration(milliseconds: 300));
-      expect(engine.profile.poolById(kAiPoolId), isNull,
-          reason: 'toggling home visibility must not resurrect the template');
-      expect(
-          engine.profile.preservedBuiltinPools[kAiPoolId]!.showOnHome, isFalse);
+      expect(engine.profile.poolById('pool-rule-1')!.showOnHome, isFalse);
       expect(engine.profile.homePools.map((ExitPool p) => p.id),
-          isNot(contains(kAiPoolId)));
+          isNot(contains('pool-rule-1')));
       expect(tester.takeException(), isNull);
     });
 

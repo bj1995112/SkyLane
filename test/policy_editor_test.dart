@@ -60,8 +60,8 @@ Future<EngineController> _pumpStrategy(
   await tester.pump(const Duration(milliseconds: 600));
   expect(find.text('规则详情'), findsOneWidget);
   // Row and condition icon open the same unified editor.
-  expect(find.text('匹配条件'), findsOneWidget);
-  expect(find.text('处置方式'), findsOneWidget);
+  expect(find.text('1 匹配什么'), findsOneWidget);
+  expect(find.text('2 怎么处置'), findsOneWidget);
   return engine;
 }
 
@@ -78,19 +78,17 @@ void main() {
     // with no exclusive pool yet clones the template pool on
     // save (pool mode stated, no per-rule mode layer); the old
     // automatic periodic-probing sentence is deleted.
-    expect(find.textContaining('关：按所选池保存（'), findsOneWidget);
-    expect(find.textContaining('不单独固定节点'), findsOneWidget);
-    expect(find.textContaining('这里改的是本规则专属池草稿'), findsOneWidget);
-    expect(find.textContaining('切模式不新增池'), findsWidgets);
-    expect(find.textContaining('打开可在面板里指定单个节点，或改池模式/成员草稿'), findsOneWidget);
+    expect(find.text('3 走哪个出口池'), findsOneWidget);
+    expect(find.textContaining('只影响这条规则'), findsOneWidget);
+    expect(find.textContaining('故障转移、负载均衡都在池模式里选'), findsOneWidget);
     expect(find.textContaining('自动：定期测速'), findsNothing);
     expect(find.text('HK 01'), findsNothing);
 
-    await tester.ensureVisible(find.text('指定节点 / 改池模式与成员'));
+    await tester.ensureVisible(find.text('选节点 / 改池模式'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.descendant(
         of: find.ancestor(
-            of: find.text('指定节点 / 改池模式与成员'), matching: find.byType(Row)),
+            of: find.text('选节点 / 改池模式'), matching: find.byType(Row)),
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
 
@@ -112,8 +110,7 @@ void main() {
     }
     // Rule editor shows only the global state sentence; the
     // switch itself lives in settings / pool panel.
-    expect(find.textContaining('全局手动故障切换：'), findsOneWidget);
-    expect(find.textContaining('在设置和出口池面板改'), findsOneWidget);
+    expect(find.textContaining('全局手动故障切换：'), findsNothing);
     expect(find.text('本池当前节点'), findsOneWidget);
     expect(find.text('定位当前'), findsOneWidget);
     expect(find.text('HK 01'), findsWidgets); // banner (+ row below fold)
@@ -171,11 +168,11 @@ void main() {
   testWidgets('manual selector with no nodes shows an empty state',
       (WidgetTester tester) async {
     await _pumpStrategy(tester, const <ProxyNode>[]);
-    await tester.ensureVisible(find.text('指定节点 / 改池模式与成员'));
+    await tester.ensureVisible(find.text('选节点 / 改池模式'));
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.descendant(
         of: find.ancestor(
-            of: find.text('指定节点 / 改池模式与成员'), matching: find.byType(Row)),
+            of: find.text('选节点 / 改池模式'), matching: find.byType(Row)),
         matching: find.byType(Switch)));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('池内暂无节点'), findsOneWidget);
@@ -214,7 +211,7 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 400));
     // Pool card shows reference count.
-    expect(find.textContaining('未被引用'), findsWidgets);
+    expect(find.textContaining('共用 0 条规则'), findsWidgets);
     final Finder jpCard = find.text('日本').first;
     // Purpose pools push the appended 日本 card below the fold.
     await tester.scrollUntilVisible(jpCard, 200,
@@ -321,9 +318,9 @@ void main() {
     expect(find.text('国内直连之前'), findsOneWidget);
     expect(find.text('国内直连之后'), findsOneWidget);
     expect(find.text('末尾（兜底之前）'), findsOneWidget);
-    expect(find.text('匹配条件'), findsOneWidget);
-    expect(find.text('从已有规则复制条件（可选）'), findsOneWidget);
-    expect(find.text('处置方式'), findsOneWidget);
+    expect(find.text('1 匹配什么'), findsOneWidget);
+    expect(find.text('只复制条件（不复制出口）'), findsOneWidget);
+    expect(find.text('2 怎么处置'), findsOneWidget);
 
     await tester.enterText(find.widgetWithText(TextField, '例如 游戏平台'), '我的规则');
     await tester.enterText(

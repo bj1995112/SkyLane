@@ -4067,7 +4067,11 @@ class _DashboardPageState extends State<DashboardPage>
     // live-only口径.)
     final List<ExitPool> others = <ExitPool>[
       for (final ExitPool pool in engine.profile.pools)
-        if (pool.id != primary?.id && pool.showOnHome) pool,
+        if (pool.id != primary?.id &&
+            pool.showOnHome &&
+            !engine.profile.isPoolInactive(pool) &&
+            !pool.isBuiltinTemplatePool)
+          pool,
     ];
     final List<FlowPolicy> pinned = _rulePinnedPolicies;
     if (others.isEmpty && pinned.isEmpty && !_directRouteInUse) {
@@ -4708,7 +4712,7 @@ class _DashboardPageState extends State<DashboardPage>
       context,
       title: policy.name,
       subtitle: '规则指定节点：与「代理」页同一出口池面板。'
-          '点按节点 = 指定单个节点直达固定，不建池；改池模式只改本规则专属池，'
+          '点节点固定单节点；改模式只影响这条规则。'
           '原池「${pool.name}」与其他规则不动。',
       children: <Widget>[
         if (pool.isChain) ...<Widget>[
@@ -4785,7 +4789,7 @@ class _DashboardPageState extends State<DashboardPage>
                         showSkySnackBar(
                           context,
                           '规则「${policy.name}」专属池已切到'
-                          '${poolModeLabelOf(type)}，原模板池未改动',
+                          '${poolModeLabelOf(type)}',
                         );
                       }
                     },

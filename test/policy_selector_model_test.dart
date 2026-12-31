@@ -550,7 +550,7 @@ void main() {
   });
 
   group('引擎接口', () {
-    test('addFlowClassPolicy 新规则克隆模板池，模板不变', () {
+    test('addFlowClassPolicy 新专属全部节点自动，不克隆模板', () {
       final EngineController engine =
           EngineController(store: MemoryEngineStateStore());
       addTearDown(engine.dispose);
@@ -565,7 +565,7 @@ void main() {
       final ExitPool clone = _dedicated(engine.profile, created.id);
       expect(created.poolId, clone.id);
       expect(created.hasDirectPin, isFalse);
-      expect(clone.originPoolId, 'pool-proxy');
+      expect(clone.originPoolId, isNull);
       expect(clone.name, '新规则');
       expect(engine.profile.poolById('pool-proxy')!.generatedByRule, isFalse);
     });

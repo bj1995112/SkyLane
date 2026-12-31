@@ -49,12 +49,9 @@ bool poolIsRuleExclusivePool(core.ExitPool pool) =>
 /// clone source only and does not show on home.
 String poolScopeLabel(BuildContext context, core.ExitPool pool) {
   if (poolIsRuleExclusivePool(pool)) {
-    return context.pick('规则专属池', 'Rule pool');
+    return context.pick('专属', 'Dedicated');
   }
-  if (core.isReservedBuiltinPoolId(pool.id)) {
-    return context.pick('预置模板池', 'Preset template pool');
-  }
-  return context.pick('规则模板池', 'Rule template pool');
+  return context.pick('共用', 'Shared');
 }
 
 /// What editing this pool actually affects, stated on the
@@ -66,23 +63,10 @@ String poolScopeLabel(BuildContext context, core.ExitPool pool) {
 String poolScopeNote(BuildContext context, core.ExitPool pool) {
   if (poolIsRuleExclusivePool(pool)) {
     return context.pick(
-      '这是某条规则的专属池：改它只影响那条规则，'
-          '原模板池、其他规则和默认出口都不受影响。',
-      'This is one rule\'s own pool: editing it affects only '
-          'that rule, never the template pool, other rules or '
-          'the default exit.',
-    );
+        '专属出口：只影响对应规则。', 'Dedicated exit: affects only its rule.');
   }
-  return context.pick(
-    '这是模板池：改它只影响模板本身和之后新建规则时克隆的来源；'
-        '只有它正是默认出口池时，未命中规则的流量才跟着变，'
-        '已经克隆出的规则专属池不会跟着变。',
-    'This is a template pool: editing it affects only the '
-        'template itself and what new rules clone from; '
-        'unmatched traffic follows only when this pool is the '
-        'default exit pool, and rule pools cloned earlier do '
-        'not change.',
-  );
+  return context.pick('共用出口：改这里，共用它的规则一起变。',
+      'Shared exit: changes apply to every rule using it.');
 }
 
 Color poolModeColor(BuildContext context, core.SelectorType type) =>

@@ -134,14 +134,14 @@ Future<void> _openPoolPanel(WidgetTester tester) async {
   if (find.text('编辑出口池').evaluate().isNotEmpty) return;
   // The switch row may be below the sheet's lazy build extent.
   for (int i = 0;
-      i < 10 && find.text('指定节点 / 改池模式与成员').evaluate().isEmpty;
+      i < 10 && find.text('选节点 / 改池模式').evaluate().isEmpty;
       i++) {
     await tester.drag(
         find.byType(SingleChildScrollView).last, const Offset(0, -500));
     await tester.pump(const Duration(milliseconds: 300));
     if (find.text('编辑出口池').evaluate().isNotEmpty) return;
   }
-  final Finder label = find.text('指定节点 / 改池模式与成员');
+  final Finder label = find.text('选节点 / 改池模式');
   final Finder toggle = find.descendant(
     of: find.ancestor(of: label, matching: find.byType(Row)),
     matching: find.byType(Switch),
@@ -203,7 +203,7 @@ Future<void> _pickRegionAndSave(WidgetTester tester,
   // The pool editor's own save returns to the rule editor draft.
   await _tapVisible(tester, find.text('保存').last);
   expect(find.byKey(const ValueKey<String>('pool-editor-name')), findsNothing);
-  expect(find.textContaining('已改动专属池草稿'), findsOneWidget);
+  expect(find.text('3 走哪个出口池'), findsOneWidget);
   await _saveRule(tester, english: english);
 }
 
@@ -292,7 +292,7 @@ void main() {
       expect(clone.sourceSubscriptionId, isNull);
       expect(clone.generatedByRule, isTrue);
       expect(clone.originRuleId, 'pol-1');
-      expect(clone.originPoolId, 'pool-tpl');
+      expect(clone.originPoolId, isNull);
       expect(poolIsRuleExclusive(clone), isTrue);
       expect(poolIsRuleExclusive(template), isFalse);
       expect(poolIsExclusiveForRule(clone, 'pol-1'), isTrue);
@@ -300,13 +300,13 @@ void main() {
     });
   });
 
-  testWidgets('new rule selecting a pool clones it; template untouched',
+  testWidgets('new dedicated exit starts all-nodes auto, no template clone',
       (WidgetTester tester) async {
     final EngineController engine = await _pump(tester);
     final int poolCount = engine.profile.pools.length;
     await _openNewRule(tester);
-    expect(find.textContaining('新规则默认选模板池：兜底池 Proxy'), findsOneWidget);
-    expect(find.textContaining('保存时克隆它建本规则专属池'), findsOneWidget);
+    expect(find.text('3 走哪个出口池'), findsOneWidget);
+    expect(find.textContaining('只影响这条规则'), findsOneWidget);
     // No comparison / reuse / orphan-cleanup wording anywhere.
     expect(find.textContaining('复用'), findsNothing);
     expect(find.textContaining('孤儿'), findsNothing);
@@ -316,7 +316,7 @@ void main() {
     final ExitPool own = _ownPool(engine, '我的规则');
     expect(own.id, isNot('pool-proxy'));
     expect(own.name, '我的规则');
-    expect(own.originPoolId, 'pool-proxy');
+    expect(own.originPoolId, isNull);
     expect(own.includeAll, isTrue);
     expect(own.selectorType, SelectorType.auto);
     final ExitPool proxy = engine.profile.poolById('pool-proxy')!;
@@ -329,22 +329,31 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
-  testWidgets('new rule picking another template clones that template',
+  testWidgets('shared exit hides dedicated pools until switch on',
       (WidgetTester tester) async {
     final EngineController engine = await _pump(tester);
-    final int poolCount = engine.profile.pools.length;
     await _openNewRule(tester);
-    await _tapVisible(tester, find.text('Proxy').last);
-    await _tapVisible(tester, find.text('AI池（模板池·保存时克隆）').last);
     await _saveRule(tester);
-
-    expect(engine.profile.pools.length, poolCount + 1);
-    final ExitPool own = _ownPool(engine, '我的规则');
-    expect(own.originPoolId, 'pool-ai');
-    // Template stays a stashed clone source, not a live pool.
-    expect(engine.profile.poolById('pool-ai'), isNull);
-    expect(engine.profile.preservedBuiltinPools['pool-ai']!.generatedByRule,
-        isFalse);
+    await tester.pump(const Duration(seconds: 5));
+    await _openNewRule(tester, name: '第二条', domain: 'second.example.com');
+    await _tapVisible(tester, find.text('共用出口').last);
+    await _tapVisible(tester, find.textContaining('Proxy · 共用').last);
+    expect(find.textContaining('我的规则（专属'), findsNothing);
+    expect(find.text('AI池'), findsNothing);
+    await _tapVisible(
+        tester, find.textContaining('Proxy · 共用 0 条规则').last);
+    await _tapVisible(
+        tester, find.byKey(const ValueKey<String>('show-dedicated-pools')));
+    await _tapVisible(tester, find.textContaining('Proxy · 共用').last);
+    expect(find.textContaining('我的规则（专属 · 选后改共用）'), findsOneWidget);
+    await _tapVisible(
+        tester, find.textContaining('我的规则（专属 · 选后改共用）').last);
+    await _saveRule(tester);
+    final FlowPolicy created = _rule(engine, '第二条');
+    expect(created.sharedExit, isTrue);
+    final ExitPool pool = engine.profile.poolById(created.poolId)!;
+    expect(pool.isDedicatedPool, isFalse);
+    expect(_rule(engine, '我的规则').sharedExit, isTrue);
     await tester.pump(const Duration(seconds: 5));
   });
 
@@ -373,7 +382,7 @@ void main() {
       'repeated mode switches update the exclusive pool in place, '
       'pool count and pin retained', (WidgetTester tester) async {
     final EngineController engine = await _pump(tester);
-    // Template pool carries a manual pin; the clone copies it.
+    // Proxy mode must not leak into the new dedicated exit.
     engine.applyProfile(engine.profile.copyWith(pools: <ExitPool>[
       for (final ExitPool pool in engine.profile.pools)
         pool.id == 'pool-proxy'
@@ -387,9 +396,9 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     final ExitPool own = _ownPool(engine, '我的规则');
     final int poolCount = engine.profile.pools.length;
-    expect(own.selectorType, SelectorType.smart);
+    expect(own.selectorType, SelectorType.auto);
     final String? pin = own.selectedNodeId;
-    expect(pin, isNotNull);
+    expect(pin, isNull);
 
     // Failover last: once the pool runs failover the editor's
     // behaviour is 故障转移 and the panel switch hides (the
@@ -443,7 +452,7 @@ void main() {
     expect(engine.profile.poolById('pool-proxy')!.excludedNodeIds, isEmpty);
   });
 
-  testWidgets('two rules on one template with different modes stay independent',
+  testWidgets('two dedicated exits with different modes stay independent',
       (WidgetTester tester) async {
     final EngineController engine = await _pump(tester);
     final int poolCount = engine.profile.pools.length;
@@ -466,8 +475,8 @@ void main() {
     expect(a.id, isNot(b.id));
     expect(a.selectorType, SelectorType.smart);
     expect(b.selectorType, SelectorType.failover);
-    expect(a.originPoolId, 'pool-proxy');
-    expect(b.originPoolId, 'pool-proxy');
+    expect(a.originPoolId, isNull);
+    expect(b.originPoolId, isNull);
 
     // Editing A's mode leaves B and the template alone.
     await _openExistingRule(tester, '规则A');
@@ -481,7 +490,7 @@ void main() {
     expect(_ownPool(engine, '规则B').selectorType, SelectorType.failover);
   });
 
-  testWidgets('single-node pin switched to pool mode clones only once',
+  testWidgets('single-node pin switched to pool mode creates dedicated once',
       (WidgetTester tester) async {
     final EngineController engine = await _pump(tester);
     final int poolCount = engine.profile.pools.length;
@@ -500,7 +509,7 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     expect(engine.profile.pools.length, poolCount + 1);
     final ExitPool own = _ownPool(engine, '我的规则');
-    expect(own.originPoolId, 'pool-proxy');
+    expect(own.originPoolId, isNull);
     expect(_rule(engine, '我的规则').hasDirectPin, isFalse);
 
     // Switching mode again reuses the same exclusive pool.

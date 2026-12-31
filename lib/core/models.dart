@@ -1105,6 +1105,11 @@ const String kRejectMemberId = '__reject__';
 /// dials through the previous one, leaving from the last hop.
 /// By convention [nodeIds] then mirrors [chainNodeIds] so member
 /// counting / display keep working unchanged.
+/// Exit kind is a pool attribute and decides where it appears:
+/// dedicated pools in the dedicated list, shared pools in the
+/// shared list, single-node exits as single cards.
+enum ExitKind { dedicated, shared, single }
+
 class ExitPool {
   ExitPool({
     required this.id,
@@ -1131,6 +1136,7 @@ class ExitPool {
     this.showOnHome = true,
     this.sourceTemplateId,
     this.sourceModified = false,
+    this.customName = false,
   })  : urltestUrl = _normalizedUrltestUrl(urltestUrl),
         nodeIds = nodeIds ?? <String>[],
         regionFilter = regionFilter ?? <String>[],
@@ -1302,6 +1308,10 @@ class ExitPool {
   /// [sourceTemplateId] is null.
   final bool sourceModified;
 
+  /// User renamed this dedicated exit; rule renames no longer
+  /// overwrite it.
+  final bool customName;
+
   /// Whether this pool was stamped by applying a built-in
   /// template (see [sourceTemplateId]).
   bool get isTemplateSourced => sourceTemplateId != null;
@@ -1315,6 +1325,9 @@ class ExitPool {
   /// the generatedByRule flag, or an origin rule left by an
   /// older build that only stamped [originRuleId].
   bool get isDedicatedPool => generatedByRule || originRuleId != null;
+
+  ExitKind get exitKind =>
+      isDedicatedPool ? ExitKind.dedicated : ExitKind.shared;
 
   /// True for a built-in purpose template pool (AI / 流媒体 /
   /// 游戏 / 社交 / 开发）: a clone source for new rules, never
@@ -1379,6 +1392,7 @@ class ExitPool {
     String? sourceTemplateId,
     bool clearSourceTemplateId = false,
     bool? sourceModified,
+    bool? customName,
   }) {
     return ExitPool(
       id: id,
@@ -1420,6 +1434,7 @@ class ExitPool {
       sourceModified: clearSourceTemplateId
           ? false
           : (sourceModified ?? this.sourceModified),
+      customName: customName ?? this.customName,
     );
   }
 
@@ -1453,6 +1468,7 @@ class ExitPool {
         showOnHome: showOnHome,
         sourceTemplateId: sourceTemplateId,
         sourceModified: sourceModified,
+        customName: customName,
       );
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -1494,6 +1510,7 @@ class ExitPool {
         // keys loads as a user pool (never scene-cancelled).
         if (sourceTemplateId != null) 'sourceTemplateId': sourceTemplateId,
         if (sourceModified) 'sourceModified': true,
+        if (customName) 'customName': true,
       };
 
   factory ExitPool.fromJson(Map<String, dynamic> json) => ExitPool(
@@ -1529,6 +1546,7 @@ class ExitPool {
         showOnHome: _bool(json['showOnHome'], true),
         sourceTemplateId: _strOrNull(json['sourceTemplateId']),
         sourceModified: _bool(json['sourceModified']),
+        customName: _bool(json['customName']),
       );
 }
 
@@ -1974,6 +1992,7 @@ class FlowPolicy {
     this.fallbackDirect = false,
     this.sourceTemplateId,
     this.sourceModified = false,
+    this.sharedExit = false,
   }) : chainHops = List<ChainHop>.unmodifiable(
           chainHops ??
               legacyChainHops(
@@ -2112,6 +2131,10 @@ class FlowPolicy {
   /// it came from. Meaningless (false) for user rules.
   final bool sourceModified;
 
+  /// Explicitly shares [poolId] with other rules/final instead
+  /// of owning a dedicated clone. Migration must not split it.
+  final bool sharedExit;
+
   /// Whether this rule was stamped by applying a built-in
   /// template (see [sourceTemplateId]).
   bool get isTemplateSourced => sourceTemplateId != null;
@@ -2150,6 +2173,7 @@ class FlowPolicy {
     String? sourceTemplateId,
     bool clearSourceTemplateId = false,
     bool? sourceModified,
+    bool? sharedExit,
   }) {
     // Legacy single-front params replace the whole chain with
     // one hop; clear flags drop hops of that mode. An explicit
@@ -2203,6 +2227,7 @@ class FlowPolicy {
       sourceModified: clearSourceTemplateId
           ? false
           : (sourceModified ?? this.sourceModified),
+      sharedExit: sharedExit ?? this.sharedExit,
     );
   }
 
@@ -2229,6 +2254,7 @@ class FlowPolicy {
         // old JSON without the keys loads as a user rule.
         if (sourceTemplateId != null) 'sourceTemplateId': sourceTemplateId,
         if (sourceModified) 'sourceModified': true,
+        if (sharedExit) 'sharedExit': true,
       };
 
   factory FlowPolicy.fromJson(Map<String, dynamic> json) => FlowPolicy(
@@ -2253,6 +2279,7 @@ class FlowPolicy {
         fallbackDirect: _bool(json['fallbackDirect']),
         sourceTemplateId: _strOrNull(json['sourceTemplateId']),
         sourceModified: _bool(json['sourceModified']),
+        sharedExit: _bool(json['sharedExit']),
         priority:
             json['priority'] is num ? (json['priority'] as num).toInt() : 0,
       );
@@ -3179,43 +3206,93 @@ class RoutingProfile {
 
   bool isPoolReferenced(String poolId) => referencedPoolIds.contains(poolId);
 
-  /// Clone sources a new rule may pick: every live
-  /// non-dedicated pool (fallback / manual / imported / chain,
-  /// plus a referenced preset template) and every stashed
-  /// preset template not already live, templates in reserved
-  /// order after the live pools. Another rule's dedicated pool
-  /// is never a clone source.
-  List<ExitPool> get cloneSourcePools => <ExitPool>[
-        for (final ExitPool pool in pools)
-          if (!pool.isDedicatedPool) pool,
-        for (final String id in kReservedBuiltinPoolNames.keys)
-          if (id != kReservedFallbackPoolId &&
-              poolById(id) == null &&
-              preservedBuiltinPools[id] != null)
-            preservedBuiltinPools[id]!,
+  /// Policies whose exit is [poolId] (pool-bound, not a direct
+  /// single-node pin retained pool reference alone is still the
+  /// rule's exit definition, so it counts for display).
+  List<FlowPolicy> policiesUsingPool(String poolId) => <FlowPolicy>[
+        for (final FlowPolicy policy in policies)
+          if (policy.poolId == poolId && !policy.hasDirectPin) policy,
       ];
 
-  /// Pools the home multi-pool area shows, in display order:
-  /// the fallback pool, live preset templates (in reserved
-  /// order), manual / imported / chain pools, then
-  /// rule-dedicated pools — each only while its
-  /// [ExitPool.showOnHome] is on (the default for every kind).
-  /// However many are on, that many show. A stashed preset
-  /// template ([preservedBuiltinPools], clone source only)
-  /// never shows here — same live-pool口径 as the dashboard,
-  /// which iterates [pools]: template + its exclusive clones
-  /// side by side would be duplicates, and the exclusive pool
-  /// is the live one. A template returns to this list only
-  /// when it becomes live again (referenced / default exit).
+  /// Dedicated pool kept only so a fixed-single-node rule can
+  /// switch back: not a current exit, never listed/compiled/probed.
+  bool isRetainedPinPool(ExitPool pool) {
+    if (!pool.isDedicatedPool || pool.originRuleId == null) return false;
+    final FlowPolicy? owner =
+        policies.where((FlowPolicy p) => p.id == pool.originRuleId).firstOrNull;
+    return owner != null &&
+        owner.hasDirectPin &&
+        !_activeReferencePoolIds.contains(pool.id);
+  }
+
+  /// Pool ids kept active by live wiring other than a disabled
+  /// dedicated pool's own rule: enabled rules' fallback / chain
+  /// hops, another enabled rule binding the same pool, and the
+  /// final exit. A disabled rule's own binding does not keep
+  /// its dedicated pool compiling or probing.
+  Set<String> get _activeReferencePoolIds {
+    final Set<String> out = <String>{};
+    for (final FlowPolicy policy in policies) {
+      if (!policy.enabled) continue;
+      if (policy.fallbackPoolId != null) out.add(policy.fallbackPoolId!);
+      out.addAll(policy.hopPoolIds);
+      final String? bound = policy.poolId;
+      if (bound != null) {
+        final ExitPool? pool = poolById(bound);
+        // Another enabled rule sharing a pool keeps it active;
+        // the owning rule itself is handled by enabled state.
+        if (pool == null || pool.originRuleId != policy.id) out.add(bound);
+      }
+    }
+    if (!finalDirect && finalPoolId != null) out.add(finalPoolId!);
+    return out;
+  }
+
+  /// Dedicated pools whose owning rule is disabled and which no
+  /// other live wiring references. Derived, never stored:
+  /// closing a rule stops its pool compiling/probing/showing on
+  /// home; reopening restores the same pool in place.
+  Set<String> get inactiveDedicatedPoolIds {
+    final Set<String> keep = _activeReferencePoolIds;
+    final Map<String, FlowPolicy> byId = <String, FlowPolicy>{
+      for (final FlowPolicy policy in policies) policy.id: policy,
+    };
+    return <String>{
+      for (final ExitPool pool in pools)
+        if (pool.isDedicatedPool &&
+            pool.originRuleId != null &&
+            (byId[pool.originRuleId]?.enabled == false ||
+                (byId[pool.originRuleId]?.hasDirectPin ?? false)) &&
+            !keep.contains(pool.id))
+          pool.id,
+    };
+  }
+
+  bool isPoolInactive(ExitPool pool) =>
+      inactiveDedicatedPoolIds.contains(pool.id);
+
+  /// Exit kind for display/filtering: dedicated = one rule's own
+  /// pool; shared = a live pool other rules/final may share.
+  /// Single-node exits are policies with a direct pin, not pools.
+  bool isSharedPool(ExitPool pool) => !pool.isDedicatedPool;
+
+  /// Shared exit pools a rule may pick. Built-in purpose
+  /// templates are not exit pools and never appear here;
+  /// other rules' dedicated pools are listed separately only
+  /// when the user turns on 显示专属池.
+  List<ExitPool> get sharedPools => <ExitPool>[
+        for (final ExitPool pool in pools)
+          if (!pool.isDedicatedPool && !pool.isBuiltinTemplatePool) pool,
+      ];
+
+  @Deprecated('use sharedPools')
+  List<ExitPool> get cloneSourcePools => sharedPools;
+
+  /// Pools shown on home: shared pools, then active dedicated pools.
   List<ExitPool> get homePools {
     final List<ExitPool> out = <ExitPool>[];
     final ExitPool? fallback = poolById(kReservedFallbackPoolId);
     if (fallback != null && fallback.showOnHome) out.add(fallback);
-    for (final String id in kReservedBuiltinPoolNames.keys) {
-      if (id == kReservedFallbackPoolId) continue;
-      final ExitPool? template = poolById(id);
-      if (template != null && template.showOnHome) out.add(template);
-    }
     for (final ExitPool pool in pools) {
       if (!pool.showOnHome ||
           pool.id == kReservedFallbackPoolId ||
@@ -3226,7 +3303,8 @@ class RoutingProfile {
       out.add(pool);
     }
     for (final ExitPool pool in pools) {
-      if (pool.showOnHome && pool.isDedicatedPool) out.add(pool);
+      if (pool.showOnHome && pool.isDedicatedPool && !isPoolInactive(pool))
+        out.add(pool);
     }
     return out;
   }
@@ -3769,7 +3847,7 @@ RoutingProfile removePolicyWithDedicatedPool(
       !source.hasDirectPin &&
       !sourcePool.isChain &&
       !sourcePool.generatedByRule;
-  final ExitPool? clone = sourcePool == null
+  final ExitPool? clone = sourcePool == null || source.sharedExit
       ? null
       : clonePoolForRule(
           template: sourcePool,
@@ -3812,6 +3890,7 @@ RoutingProfile removePolicyWithDedicatedPool(
     logHits: source.logHits,
     fallbackPoolId: source.fallbackPoolId,
     fallbackDirect: source.fallbackDirect,
+    sharedExit: source.sharedExit,
   );
   final List<FlowPolicy> policies = List<FlowPolicy>.of(profile.policies)
     ..insert(index + 1, copy);
@@ -3914,6 +3993,7 @@ RoutingProfile removePolicyWithDedicatedPool(
   // elsewhere) to the rule name, suffixing past collisions.
   // Stable once converged, so migration stays idempotent.
   void syncDedicatedName(ExitPool pool, String ruleName) {
+    if (pool.customName) return;
     final String name =
         uniqueDedicatedPoolName(ruleName, outPools, excludePoolId: pool.id);
     if (name == pool.name) return;
@@ -3962,6 +4042,10 @@ RoutingProfile removePolicyWithDedicatedPool(
         outPolicies.add(policy);
         continue;
       }
+    }
+    if (policy.sharedExit && !pool.isDedicatedPool) {
+      outPolicies.add(poolBound(policy, pool.id));
+      continue;
     }
     if (isDedicatedPoolForRule(pool, policy.id) &&
         claimedDedicated.add(pool.id)) {
@@ -4275,14 +4359,25 @@ RoutingProfile markSourceModifications(
     final ExitPool? old = beforePools[pool.id];
     if (old == null) return pool;
     ExitPool out = pool;
-    if (out.originRuleId == null && old.originRuleId != null) {
+    // Intentional dedicated -> shared conversion clears ownership;
+    // do not restore it as a dropped marker.
+    final bool convertedToShared = old.originRuleId != null &&
+        after.policies.any((FlowPolicy policy) =>
+            policy.id == old.originRuleId &&
+            policy.poolId == pool.id &&
+            policy.sharedExit);
+    if (!convertedToShared &&
+        out.originRuleId == null &&
+        old.originRuleId != null) {
       out = out.copyWith(
         originRuleId: old.originRuleId,
         originPoolId: out.originPoolId ?? old.originPoolId,
         generatedByRule: true,
       );
     }
-    if (out.sourceTemplateId == null && old.sourceTemplateId != null) {
+    if (!convertedToShared &&
+        out.sourceTemplateId == null &&
+        old.sourceTemplateId != null) {
       out = out.copyWith(
         sourceTemplateId: old.sourceTemplateId,
         sourceModified: old.sourceModified,

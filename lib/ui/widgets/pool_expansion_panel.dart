@@ -508,14 +508,6 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         engine.profile.finalPoolId == _group.id;
   }
 
-  /// Name of the current default exit pool, for honest
-  /// non-default edit notices; null when the default exit is
-  /// direct or no pool is bound.
-  String? get _defaultPoolName {
-    final EngineController? engine = widget.engine;
-    if (engine == null || engine.profile.finalDirect) return null;
-    return engine.profile.poolById(engine.profile.finalPoolId)?.name;
-  }
 
   /// What editing this pool in place affects, for snackbars.
   /// The default-exit consequence is always spelled out, so
@@ -528,17 +520,13 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
   String get _scopePhrase {
     final core.ExitPool? pool = _pool;
     if (pool != null && poolIsRuleExclusivePool(pool)) {
-      return '只影响它所属的那条规则，不影响默认出口';
+      return '只影响这条规则';
     }
     if (widget.isPool) {
       if (_isDefaultPool) {
-        return '这是默认出口池，未命中规则的流量跟着变；'
-            '已克隆的规则专属池不跟着变';
+        return '这是默认出口，未命中流量跟着变';
       }
-      final String? defaultName = _defaultPoolName;
-      return '只影响本池，不影响默认出口'
-          '${defaultName == null ? '（直连）' : '「$defaultName」'}'
-          '；已克隆的规则专属池不跟着变';
+      return '共用它的规则一起变';
     }
     return '影响使用本分组的 ${_group.ruleCount} 条规则';
   }
@@ -712,13 +700,12 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
         context,
         mode == '手动选择'
             ? context.pick(
-                '已指定单个节点直达固定：不建池，专属池保留、切回自动直接绑回',
+                '已固定单节点',
                 'Single node pinned directly: no new pool; the '
                     'rule pool is kept for switching back',
               )
             : context.pick(
-                '专属池草稿模式已改为$mode：保存规则时原地更新专属池'
-                    '（切模式不新增池），原模板池不动',
+                '模式已改为$mode，保存规则后生效',
                 'Own-pool draft mode is now $mode; saving the rule '
                     'updates its own pool in place (no new pool), '
                     'the template pool is untouched',
@@ -747,7 +734,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
       showSkySnackBar(
         context,
         context.pick(
-          '专属池草稿已$label：保存规则时原地更新专属池（不新增池），原模板池不动',
+          '已$label，保存规则后生效',
           'Own-pool draft restored; saving the rule updates its '
               'own pool in place, the template pool is untouched',
         ),
@@ -804,8 +791,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
     );
     if (_isDraftMode) {
       final String scope = context.pick(
-        '池模式：这里改的是本规则专属池草稿。改模式或成员保存规则时原地更新专属池'
-            '（切模式不新增池），原模板池不动；指定单个节点直达固定，不建池。',
+        '保存规则后生效。',
         'Pool mode: this edits this rule\'s own-pool draft. '
             'Saving updates that pool in place (switching mode '
             'adds no pool); the template pool stays untouched. '
@@ -1189,8 +1175,8 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                       context,
                       context.pick(
                         excluded
-                            ? '${node.name} 已在专属池草稿中恢复，保存规则时原地更新专属池；原模板池未改动'
-                            : '${node.name} 已在专属池草稿中排除，保存规则时原地更新专属池；原模板池未改动',
+                            ? '${node.name} 已恢复，保存规则后生效'
+                            : '${node.name} 已排除，保存规则后生效',
                         excluded
                             ? '${node.name} restored in the own-pool '
                                 'draft; saved in place with the rule'
@@ -1464,8 +1450,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           const SizedBox(height: AppSpacing.xs),
           Text(
             context.pick(
-              '专属池只服务所属规则，不能设为默认出口；'
-                  '要改默认出口，请在模板池里点「设为默认出口」。',
+              '专属出口不能设默认出口，去共用出口改。',
               'A rule pool serves only its rule and cannot become '
                   'the default exit; set that on a template pool.',
             ),
@@ -1479,8 +1464,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
           Text(
             _isDraftMode && !_isDraft
                 ? context.pick(
-                    '这里改的是本规则专属池：改模式原地更新专属池（不新增池）、原模板池不动；'
-                        '指定单个节点直达固定，不建池。',
+                    '保存规则后生效。',
                     'This edits this rule\'s own pool: mode changes '
                         'update it in place (no new pool), the '
                         'template pool is untouched. Pinning one '
@@ -1488,8 +1472,7 @@ class _PoolExpansionPanelState extends State<PoolExpansionPanel> {
                   )
                 : _isDraft
                     ? context.pick(
-                        '编辑只进本规则专属池草稿：保存规则时原地更新专属池（切模式不新增池），'
-                            '原模板池与其他规则不受影响；指定单个节点直达固定，不建池。',
+                        '保存规则后生效。',
                         'Edits stay in this rule\'s own-pool draft: '
                             'saving updates that pool in place '
                             '(switching mode adds no pool); the '

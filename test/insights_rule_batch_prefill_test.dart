@@ -90,7 +90,7 @@ void main() {
     expect(_fieldWith('com.example.other'), findsOneWidget);
     // Placement and exit are still the user's to pick in the editor.
     expect(find.text('放在哪里'), findsOneWidget);
-    expect(find.text('处置方式'), findsOneWidget);
+    expect(find.text('2 怎么处置'), findsOneWidget);
     expect(find.text('任一命中'), findsOneWidget);
 
     await tester.ensureVisible(find.text('保存'));
@@ -135,7 +135,7 @@ void main() {
         name: '第二批',
         requestId: 2);
     expect(find.text('新建规则'), findsOneWidget);
-    expect(find.text('第二批'), findsOneWidget);
+    expect(find.text('第二批'), findsWidgets);
     expect(find.text('two.example.com'), findsOneWidget);
     expect(find.text('three.example.com'), findsOneWidget);
     expect(find.text('one.example.com'), findsNothing);
@@ -159,7 +159,7 @@ void main() {
     addTearDown(engine.dispose);
     await _pump(tester, engine, package: 'com.example.single', name: '单应用');
     expect(find.text('新建规则'), findsOneWidget);
-    expect(find.text('单应用'), findsOneWidget);
+    expect(find.text('单应用'), findsWidgets);
     expect(find.text('com.example.single'), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
   });

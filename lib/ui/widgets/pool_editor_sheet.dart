@@ -27,7 +27,7 @@ import '../../data/node_view.dart' show regionNameOf;
 import 'common_widgets.dart';
 import '../mock_data.dart' show ExitNode;
 import 'node_picker.dart' show NodePickerRow, SpecialNodePickerRow;
-import 'pool_card.dart' show poolIsRuleExclusivePool, poolScopeNote;
+import 'pool_card.dart' show poolScopeNote;
 import 'probe_url_field.dart';
 
 /// One selectable node row in the pool editor. Callers adapt their
@@ -687,11 +687,9 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                           const SizedBox(height: AppSpacing.xs),
                           Text(
                             widget.draftContext
-                                ? '改的是本规则专属池草稿：保存规则时原地更新专属池'
-                                    '（切模式不新增池），原模板池不动；每个节点都可单独勾选。'
+                                ? '保存规则后生效。'
                                 : _isNew
-                                    ? '新建的是模板池：之后新建规则选它时克隆建专属池；'
-                                        '每个节点都可单独勾选。'
+                                    ? '新建共用出口，规则可共用它。'
                                     : poolScopeNote(context, widget.existing!),
                             style: AppText.of(context).caption(),
                           ),
@@ -715,13 +713,6 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                               icon: Icons.label_outline,
                             ),
                           ),
-                          if (widget.draftContext) ...<Widget>[
-                            const SizedBox(height: AppSpacing.xs),
-                            Text(
-                              '专属池以规则名命名（重名自动加后缀），规则改名保存时同步改名，这里不改名。',
-                              style: AppText.of(context).caption(),
-                            ),
-                          ],
                           if (nameConflict != null) ...<Widget>[
                             const SizedBox(height: AppSpacing.xs),
                             Text(
@@ -735,47 +726,12 @@ class _PoolEditorSheetState extends State<_PoolEditorSheet> {
                           const SizedBox(height: AppSpacing.md),
                           if (_isChain) ...<Widget>[
                             Text(
-                              '这是代理链池：跳的顺序在「代理 → 分组 → 编辑代理链」里维护，'
-                              '这里只改名称和测速网址，不动成员。',
+                              '代理链在这里只改名称和测速网址。',
                               style: AppText.of(context).bodySmall(),
                             ),
                             const SizedBox(height: AppSpacing.md),
                           ] else ...<Widget>[
-                            Text(
-                              widget.draftContext
-                                  ? context.pick(
-                                      '选择模式 · 池模式（专属池草稿：改模式或成员保存规则时'
-                                          '原地更新本规则专属池、切模式不新增池，原模板池不动；'
-                                          '指定单个节点直达固定，不建池）',
-                                      'Choose mode · Pool mode (own-pool '
-                                          'draft: mode or member edits update '
-                                          'this rule\'s own pool in place on '
-                                          'save, no new pool; the template '
-                                          'pool is untouched; pinning one '
-                                          'node is direct)',
-                                    )
-                                  : context.pick(
-                                      _isNew
-                                          ? '选择模式 · 池模式（模板池：新建规则选它时克隆这份成员与模式建专属池）'
-                                          : poolIsRuleExclusivePool(
-                                                  widget.existing!)
-                                              ? '选择模式 · 池模式（规则专属池：改动只影响它所属的那条规则）'
-                                              : '选择模式 · 池模式（模板池：改动只影响模板本身、兜底出口和之后克隆的来源，已克隆的专属池不跟着变）',
-                                      _isNew
-                                          ? 'Choose mode · Pool mode (template '
-                                              'pool: new rules clone these '
-                                              'members and mode into their own pool)'
-                                          : poolIsRuleExclusivePool(
-                                                  widget.existing!)
-                                              ? 'Choose mode · Pool mode (rule '
-                                                  'pool: edits affect only its rule)'
-                                              : 'Choose mode · Pool mode (template '
-                                                  'pool: edits affect only the '
-                                                  'template, fallback and future '
-                                                  'clones)',
-                                    ),
-                              style: AppText.of(context).caption(),
-                            ),
+                            Text('选择模式', style: AppText.of(context).caption()),
                             const SizedBox(height: AppSpacing.sm),
                             ChoiceChips(
                               options:
