@@ -3233,9 +3233,10 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
 
   /// One subscription as a proxy standard card （一种模板）:
   /// left status dot + full name + four summary fields
-  /// （属性 / 格式 / 节点 / 更新）; right rail palette+展开 →
-  /// 启用开关 → 拖拽把手 → 更新主操作 → ⋯ menu, unmoved by
-  /// expanding. Expanded 信息 / 内容 / 操作 run full width
+  /// （属性 / 格式 / 节点 / 更新）; palette+展开 on the title
+  /// row, 拖拽 → 启用主开关 in the switch layer below the
+  /// expanded content, 更新主操作 → ⋯ in the bottom bar,
+  /// unmoved by expanding. Expanded 信息 / 内容 / 操作 run full width
   /// below; 操作 keeps only what the rail does not already
   /// carry （测速 for a normal source; 手动添加's primary is
   /// 测速 itself). The ⋯ menu keeps every management entry.
@@ -3291,7 +3292,9 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
         ),
         expanded: expanded,
         onToggle: () => _toggleCard(ProxyCardKind.subscription, source.id),
-        statusControl: Switch(
+        // 主开关进展开内容下方的开关层，拖拽在它前面；
+        // 底部条只剩主操作 + ⋯。
+        mainSwitch: Switch(
           key: ValueKey<String>('source-enabled-${source.id}'),
           value: source.enabled,
           onChanged: (bool value) => _setSourceEnabled(source, value),
@@ -3456,14 +3459,15 @@ class _SubscriptionsPageState extends State<SubscriptionsPage> {
                             .bodySmall()
                             .copyWith(fontSize: AppType.bodyCompact),
                       ),
-        // 操作段只放功能区没有的：启用开关与更新主操作都在
-        // 右边功能区（展开不移动），这里不重复。手动添加的
-        // 主操作就是测速，操作段说明去向。测速在停用时仍
-        // 可用（手动测速/更新不受停用影响）。
+        // 操作段只放开关层/底部条没有的：启用主开关在
+        // 展开内容下方的开关层、更新主操作在底部条，
+        // 这里不重复。手动添加的主操作就是测速，操作段
+        // 说明去向。测速在停用时仍可用（手动测速/更新
+        // 不受停用影响）。
         actions: source.id == 'manual'
             ? Text(
-                context.pick('启用开关在卡片右边，测速是右边的主操作，删除等管理在 ⋯ 里。',
-                    'Enable switch, speed-test primary action and the ⋯ menu live in the rail on the right.'),
+                context.pick('启用开关在卡片下方的开关层，测速是底部条的主操作，删除等管理在 ⋯ 里。',
+                    'The enable switch sits in the switch layer below, speed test is the bottom bar primary action, and management lives in ⋯.'),
                 style: AppText.of(context).caption(),
               )
             : Wrap(

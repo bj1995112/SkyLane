@@ -209,7 +209,7 @@ void main() {
     });
   });
 
-  testWidgets('订阅卡：标题行调色板+展开、摘要整宽、底部等宽操作条，展开三段整宽操作条在卡底',
+  testWidgets('订阅卡：标题行调色板+展开、摘要整宽、开关层拖拽在主开关前、底部条在卡底',
       (WidgetTester tester) async {
     await _pump(tester);
     expect(tester.takeException(), isNull);
@@ -236,8 +236,9 @@ void main() {
         lessThan(tester.getCenter(foldBtn).dx));
     expect(tester.getCenter(paletteBtn).dy,
         closeTo(tester.getCenter(foldBtn).dy, 2));
-    // 底部操作条顺序：启用开关 → 把手 → 主操作 → ⋯，
-    // 四槽等宽均分（中心等距）、同行、在摘要下面。
+    // 开关层：把手 → 启用主开关两槽等宽均分、同行、
+    // 在摘要下面；底部条：主操作 → ⋯ 两槽等宽，在
+    // 开关层下面。两层横向槽位对齐（各占一半）。
     final Finder updateBtn =
         find.byKey(const ValueKey<String>('proxy-summary-primary-action'));
     final Finder moreBtn =
@@ -247,29 +248,29 @@ void main() {
     expect(moreBtn, findsOneWidget);
     expect(enableSwitch, findsOneWidget);
     expect(find.byIcon(Icons.drag_handle), findsOneWidget);
-    final List<Offset> slotCenters = <Offset>[
-      tester.getCenter(enableSwitch),
-      tester.getCenter(find.byIcon(Icons.drag_handle)),
-      tester.getCenter(updateBtn),
-      tester.getCenter(moreBtn),
-    ];
-    for (int i = 1; i < slotCenters.length; i++) {
-      expect(slotCenters[i].dy, closeTo(slotCenters[0].dy, 0.5),
-          reason: 'slot $i on the bottom bar row');
-      expect(slotCenters[i].dx, greaterThan(slotCenters[i - 1].dx),
-          reason: 'slot $i after slot ${i - 1}');
-    }
-    final double cellStep = slotCenters[1].dx - slotCenters[0].dx;
-    for (int i = 2; i < slotCenters.length; i++) {
-      expect(slotCenters[i].dx - slotCenters[i - 1].dx, closeTo(cellStep, 0.5),
-          reason: 'equal-width cells at slot $i');
-    }
-    expect(slotCenters[0].dy,
-        greaterThan(tester.getBottomLeft(find.text('含策略')).dy));
+    expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
+        findsOneWidget);
+    final Offset dragC = tester.getCenter(find.byIcon(Icons.drag_handle));
+    final Offset switchC = tester.getCenter(enableSwitch);
+    final Offset updateC = tester.getCenter(updateBtn);
+    final Offset moreC = tester.getCenter(moreBtn);
+    expect(switchC.dy, closeTo(dragC.dy, 0.5),
+        reason: 'drag and main switch share the switch layer row');
+    expect(switchC.dx, greaterThan(dragC.dx),
+        reason: 'drag before the main switch');
+    expect(updateC.dy, closeTo(moreC.dy, 0.5),
+        reason: 'primary and more share the bottom bar row');
+    expect(updateC.dy, greaterThan(switchC.dy),
+        reason: 'bottom bar below the switch layer');
+    expect(updateC.dx, closeTo(dragC.dx, 0.5),
+        reason: 'both layers split into equal halves');
+    expect(moreC.dx, closeTo(switchC.dx, 0.5),
+        reason: 'both layers split into equal halves');
+    expect(dragC.dy, greaterThan(tester.getBottomLeft(find.text('含策略')).dy));
     final double updateX = tester.getCenter(updateBtn).dx;
     final double updateY = tester.getCenter(updateBtn).dy;
     final double moreX = tester.getCenter(moreBtn).dx;
-    // 状态只说一次：开关在底部条，摘要/操作段不重复已启用。
+    // 状态只说一次：开关在开关层，摘要/操作段不重复已启用。
     expect(find.text('已启用'), findsNothing);
     // 折叠时三段不出现。
     expect(_section('proxy-section-subscription-sub1', '信息'), findsNothing);
@@ -278,15 +279,24 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(tester.takeException(), isNull);
     _expectSectionsInOrder(tester, 'proxy-section-subscription-sub1');
-    // 展开后操作条恒在卡底：主操作/开关/⋯ 各只出现一次、
-    // 横向槽位不变，纵向落到三段下面；操作段只剩测速，
-    // 不重复更新/启用。
+    // 展开后开关层在三段下面、操作条恒在卡底：主操作/
+    // 开关/⋯ 各只出现一次、横向槽位不变，纵向落到三段
+    // 下面；操作段只剩测速，不重复更新/启用。
     expect(updateBtn, findsOneWidget);
     expect(tester.getCenter(updateBtn).dx, closeTo(updateX, 0.5));
     expect(tester.getCenter(updateBtn).dy, greaterThan(updateY));
     expect(find.text('更新'), findsOneWidget);
     expect(find.text('测速'), findsOneWidget);
     expect(enableSwitch, findsOneWidget);
+    expect(
+        tester.getCenter(enableSwitch).dy,
+        greaterThan(tester
+            .getBottomLeft(_section('proxy-section-subscription-sub1', '操作'))
+            .dy),
+        reason: 'switch layer below the expanded sections');
+    expect(tester.getCenter(enableSwitch).dy,
+        lessThan(tester.getCenter(updateBtn).dy),
+        reason: 'switch layer above the bottom bar');
     expect(find.textContaining('无流量配额信息'), findsOneWidget);
     expect(moreBtn, findsOneWidget);
     expect(tester.getCenter(moreBtn).dx, closeTo(moreX, 0.5));

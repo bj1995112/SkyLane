@@ -366,7 +366,7 @@ void main() {
     final Finder actions =
         find.byKey(const ValueKey<String>('policy-actions-rule-a'));
     // Shared ⋯ button is the compact slot size (32), centred
-    // in its equal-width bottom-bar cell.
+    // in its bottom-bar cell.
     expect(tester.getSize(actions), const Size(32, 32));
     await _tapVisible(tester, actions);
     // Menu carries the original (only) bottom operation.
@@ -380,8 +380,9 @@ void main() {
   });
 
   testWidgets(
-      'switch, drag handle and more share the bottom '
-      'equal-width bar; immediate drag (no long-press)', (tester) async {
+      'drag before main switch in the switch layer, more '
+      'alone in the bottom bar; immediate drag (no long-press)',
+      (tester) async {
     await _pump(
       tester,
       policies: <FlowPolicy>[_rule()],
@@ -398,18 +399,21 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(switchFinder, findsOneWidget);
     expect(dragFinder, findsOneWidget);
-    // Bottom bar (F): switch → handle → ⋯ on one row in
-    // equal-width cells (centres evenly spaced).
+    // Switch layer: drag → main switch on one row in
+    // equal halves （拖拽在主开关前）; ⋯ alone centred in
+    // the bottom bar below the layer.
     final Finder moreFinder =
         find.byKey(const ValueKey<String>('policy-actions-row-rule-a'));
     expect(moreFinder, findsOneWidget);
+    expect(find.byKey(const ValueKey<String>('sky-card-switch-layer')),
+        findsWidgets);
     final Offset switchC = tester.getCenter(switchFinder);
     final Offset dragC = tester.getCenter(dragFinder);
     final Offset moreC = tester.getCenter(moreFinder);
     expect(dragC.dy, closeTo(switchC.dy, 0.5));
-    expect(moreC.dy, closeTo(switchC.dy, 0.5));
-    expect(dragC.dx, greaterThan(switchC.dx));
-    expect(moreC.dx - dragC.dx, closeTo(dragC.dx - switchC.dx, 0.5));
+    expect(switchC.dx, greaterThan(dragC.dx));
+    expect(moreC.dy, greaterThan(switchC.dy));
+    expect(moreC.dx, closeTo((dragC.dx + switchC.dx) / 2, 0.5));
     // Original handle style + immediate drag listener only.
     expect(
       find.descendant(

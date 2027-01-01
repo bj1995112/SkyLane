@@ -8,15 +8,18 @@ import 'card_system.dart';
 /// 代理页标准卡（定版 2027-01-01，一种模板）:
 ///
 /// The proxy page's segments — 订阅 / 出口池 / 单一 / 全部节点 —
-/// all render through the one [SkyCardTemplate]: information
-/// on the left (leading identity + full, never-truncated
-/// title + at most four summary fields, status stated once),
-/// the function rail on the right in its fixed order
-/// （调色板+展开 → 开关/星标 → 把手 → 主操作 → 移出与 ⋯),
-/// nothing occupying space it does not have. Expanding never
-/// moves the rail; the expanded 信息 / 内容 / 操作 sections
-/// ([ProxyCardSections]) run full width underneath. The
-/// primary action and the ⋯ entry live in the rail folded
+/// all render through the one [SkyCardTemplate]: leading
+/// identity + full, never-truncated title + at most four
+/// summary fields (status stated once), 调色板+展开 on the
+/// title row, the expanded 信息 / 内容 / 操作 sections
+/// ([ProxyCardSections]) full width underneath, then the
+/// switch layer when the card has a switch （收藏/把手/
+/// 状态在主开关前面，其余开关跟后）, then the bottom
+/// action bar （主操作 → 附加操作 → 移出与 ⋯). Both layers
+/// run at most three equal cells per row, overflow
+/// continuing right-to-left downwards, never into ⋯;
+/// nothing occupies space it does not have. The primary
+/// action and the ⋯ entry live in the bottom bar folded
 /// and expanded alike, so callers must not repeat them in
 /// the 操作 section.
 ///
@@ -305,8 +308,12 @@ class ProxyStandardCardHeader extends StatelessWidget {
     this.trailing,
     this.summaryFields = const <ProxySummaryField>[],
     this.primaryAction,
+    this.favoriteAction,
     this.statusControl,
     this.dragHandle,
+    this.mainSwitch,
+    this.switches = const <Widget>[],
+    this.extraActions = const <Widget>[],
     this.removeAction,
     this.moreAction,
     this.gap,
@@ -325,8 +332,12 @@ class ProxyStandardCardHeader extends StatelessWidget {
   final Widget? trailing;
   final List<ProxySummaryField> summaryFields;
   final ProxyCardPrimaryAction? primaryAction;
+  final Widget? favoriteAction;
   final Widget? statusControl;
   final Widget? dragHandle;
+  final Widget? mainSwitch;
+  final List<Widget> switches;
+  final List<Widget> extraActions;
   final Widget? removeAction;
   final Widget? moreAction;
 
@@ -350,11 +361,15 @@ class ProxyStandardCardHeader extends StatelessWidget {
       palette: trailing,
       expanded: expanded,
       onExpansionChanged: (_) => onToggle(),
+      favoriteAction: favoriteAction,
       statusControl: statusControl,
       dragHandle: dragHandle,
+      mainSwitch: mainSwitch,
+      switches: switches,
       primaryAction: primaryAction == null
           ? null
           : proxyPrimaryActionButton(context, primaryAction!),
+      extraActions: extraActions,
       removeAction: removeAction,
       moreAction: moreAction,
       gap: gap ?? CardCustomStyle.defaultRailGap,
@@ -522,15 +537,19 @@ class ProxyCardSections extends StatelessWidget {
 
 /// One standard proxy card: appearance shell + the one
 /// [SkyCardTemplate]. Left: [leading] identity, full
-/// [title], at most four [summaryFields]. Right rail, in
-/// fixed order: palette entry for [slotId] + fold capsule,
-/// [statusControl] （开关/星标）, [dragHandle], the
-/// [primaryAction], [removeAction] and [headerExtra] as
-/// the ⋯ more entry — each only when given, never
-/// occupying space otherwise, and unmoved by expanding.
-/// Expanded, the 信息 / 内容 / 操作 sections run full
-/// width underneath; they must not repeat the primary
-/// action or the ⋯ entry.
+/// [title], at most four [summaryFields]; palette entry
+/// for [slotId] + fold capsule on the title row. Below
+/// the expanded 信息 / 内容 / 操作 sections (full width,
+/// never repeating the primary action or the ⋯ entry)
+/// sits the switch layer when the card has a switch:
+/// [favoriteAction] / [dragHandle] / [statusControl]
+/// before [mainSwitch], then [switches] — at most three
+/// per row, overflow right-to-left downwards. The
+/// bottom bar ([primaryAction], [extraActions],
+/// [removeAction], [headerExtra] as ⋯) follows the same
+/// three-per-row rule and overflow never enters ⋯.
+/// Each slot only when given, never occupying space
+/// otherwise, and unmoved by expanding.
 class ProxyStandardCard extends StatelessWidget {
   const ProxyStandardCard({
     super.key,
@@ -547,8 +566,12 @@ class ProxyStandardCard extends StatelessWidget {
     this.primaryAction,
     this.leading,
     this.headerExtra,
+    this.favoriteAction,
     this.statusControl,
     this.dragHandle,
+    this.mainSwitch,
+    this.switches = const <Widget>[],
+    this.extraActions = const <Widget>[],
     this.removeAction,
     this.gap,
     this.sectionKeyPrefix = 'proxy-card-section',
@@ -579,15 +602,32 @@ class ProxyStandardCard extends StatelessWidget {
   /// enters the head row any more.
   final Widget? headerExtra;
 
-  /// 开关或星标 (rail slot two), e.g. a subscription's
-  /// enable switch. Status is stated here once — summary
+  /// 收藏星标；有开关层时排在主开关前面，没有
+  /// 开关时进底部操作条。
+  final Widget? favoriteAction;
+
+  /// 状态指示（选中勾等，不是开关）；位置同
+  /// [favoriteAction]。状态只说一次 — summary
   /// fields and sections must not repeat it.
   final Widget? statusControl;
 
-  /// 拖拽把手 (rail slot three), e.g. a reorder listener.
+  /// 拖拽把手，e.g. a reorder listener；有开关层
+  /// 时排在主开关前面，没有开关时进底部操作条。
   final Widget? dragHandle;
 
-  /// 移出 entry (rail slot five, beside the ⋯).
+  /// 主开关，e.g. a subscription's enable switch:
+  /// 展开内容下方开关层主位，收藏/拖拽在它前面。
+  final Widget? mainSwitch;
+
+  /// 其余开关，跟在主开关后面，每排最多三个、
+  /// 溢出右往左往下排。
+  final List<Widget> switches;
+
+  /// 底部附加操作，跟在主操作后面，每排最多
+  /// 三个、溢出右往左往下排，不进 ⋯。
+  final List<Widget> extraActions;
+
+  /// 移出 entry (bottom bar, beside the ⋯).
   final Widget? removeAction;
 
   /// Left/right gap override; null follows the resolved
@@ -627,11 +667,15 @@ class ProxyStandardCard extends StatelessWidget {
           : null,
       expanded: expanded,
       onExpansionChanged: (_) => onToggle(),
+      favoriteAction: favoriteAction,
       statusControl: statusControl,
       dragHandle: dragHandle,
+      mainSwitch: mainSwitch,
+      switches: switches,
       primaryAction: primaryAction == null
           ? null
           : proxyPrimaryActionButton(context, primaryAction!),
+      extraActions: extraActions,
       removeAction: removeAction,
       moreAction: headerExtra,
       gap: gap ?? style?.railGap ?? CardCustomStyle.defaultRailGap,

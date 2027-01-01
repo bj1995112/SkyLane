@@ -2981,10 +2981,12 @@ class _StrategyPageState extends State<StrategyPage> {
                 onExpansionChanged: (bool e) => setState(() => e
                     ? _expandedPolicies.add(policy.id)
                     : _expandedPolicies.remove(policy.id)),
-                statusControl: KeyedSubtree(
+                // 主开关进展开内容下方的开关层，拖拽在它
+                // 前面；底部条只剩 ⋯。
+                mainSwitch: KeyedSubtree(
                   key: ValueKey<String>('policy-switch-${policy.id}'),
-                  // Same column width as the drag handle below
-                  // so switch/handle centres align in the rail.
+                  // Same column width as the drag handle
+                  // before it in the switch layer.
                   child: SizedBox(
                     width: narrow ? 40 : 44,
                     child: Center(
@@ -3010,8 +3012,8 @@ class _StrategyPageState extends State<StrategyPage> {
                     ),
                   ),
                 ),
-                // Drag handle directly under the switch, same
-                // column (catch-all lock / search-disabled
+                // Drag handle before the main switch in the
+                // switch layer (catch-all lock / search-disabled
                 // handle take the same slot). Handle style and
                 // drag mode unchanged (immediate
                 // ReorderableDragStartListener, no long-press).

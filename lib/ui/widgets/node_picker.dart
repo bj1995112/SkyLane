@@ -496,9 +496,11 @@ class _NodePickerRowState extends State<NodePickerRow> {
         !node.isUnsupported &&
         style.infoStyle != CardInfoStyle.detailed;
 
-    // Rail status slot: selected check + entrance control
-    // （手动单选） + favorite star, in that order; nothing
-    // when none apply.
+    // Bottom bar slots: favorite star first （收藏槽）,
+    // then status = selected check + entrance control
+    // （手动单选）; nothing when none apply. No main
+    // switch on a node card, so no switch layer — the
+    // star stays in the bottom bar beside ⋯.
     final List<Widget> statusControls = <Widget>[
       if (selected && node.isSelectableExit)
         const Icon(
@@ -507,9 +509,11 @@ class _NodePickerRowState extends State<NodePickerRow> {
           color: AppColors.accentViolet,
         ),
       if (trailingControl != null) trailingControl,
-      if (!node.isInfo && !node.isUnsupported && favoriteScope != null)
-        _favoriteStarButton(context, favoriteScope, onFavoriteTap),
     ];
+    final Widget? favoriteStar =
+        !node.isInfo && !node.isUnsupported && favoriteScope != null
+            ? _favoriteStarButton(context, favoriteScope, onFavoriteTap)
+            : null;
     // ⋯ more slot: the node menu where one exists (it
     // carries 查看详情）, otherwise the detail sheet
     // itself — the ⓘ replacement. Info nodes go straight
@@ -665,6 +669,7 @@ class _NodePickerRowState extends State<NodePickerRow> {
               expanded: _expanded,
               onExpansionChanged: (bool value) =>
                   setState(() => _expanded = value),
+              favoriteAction: favoriteStar,
               statusControl: statusControls.isEmpty
                   ? null
                   : Row(
